@@ -192,6 +192,8 @@ data class PlaylistActions(
     val openMeta: () -> Unit = {},
     val addTracks: () -> Unit = {},
     val addRecommendation: (TrackRow) -> Unit = {},
+    /** A suggestion's tap: THAT title, then its radio — never the playlist's row 0. */
+    val playRecommendation: (TrackRow) -> Unit = {},
     val addAllRecommendations: () -> Unit = {},
     val retryRecommendations: () -> Unit = {},
     val toggleFavorite: (() -> Unit)? = null,
@@ -816,7 +818,9 @@ private fun Recommendations(
                         track = track,
                         busy = state.recsBusy || track.key in state.pendingRecs,
                         onAdd = { actions.addRecommendation(track) },
-                        onOpen = { actions.openRow(track, 0) },
+                        // It used to be `openRow(track, 0)`: the playlist from its
+                        // FIRST row — a tap on a suggestion played another title.
+                        onOpen = { actions.playRecommendation(track) },
                     )
                 }
             }

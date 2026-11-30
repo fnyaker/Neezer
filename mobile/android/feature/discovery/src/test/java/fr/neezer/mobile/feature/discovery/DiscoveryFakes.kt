@@ -543,6 +543,11 @@ class FakePlayPort : PlayPort {
         played += Played(rows, start, kind, id)
     }
 
+    /** « Mélanger »: recorded with start -1, the player draws the first row. */
+    override fun shuffleList(rows: List<TrackRow>, kind: String, id: String) {
+        played += Played(rows, -1, kind, id)
+    }
+
     override fun playRow(row: TrackRow, id: String) {
         radios += id
     }

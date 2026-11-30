@@ -615,7 +615,20 @@ impl Machine {
                 start,
                 context,
             } => {
-                let entries = entries_of(tracks);
+                // The tapped row is found in the list AS SENT: a row with no
+                // usable id above it is dropped here, and passing `start` on
+                // unchanged started the row after the one tapped.
+                let mut at = 0;
+                let mut entries = Vec::with_capacity(tracks.len());
+                for (index, track) in tracks.into_iter().enumerate() {
+                    if let Some(entry) = track.entry() {
+                        if index as u32 == start {
+                            at = entries.len();
+                        }
+                        entries.push(entry);
+                    }
+                }
+                let start = at as u32;
                 if entries.is_empty() {
                     return Action::Effects(Vec::new());
                 }

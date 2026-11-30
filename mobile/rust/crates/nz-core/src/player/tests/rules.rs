@@ -1321,3 +1321,39 @@ fn a_shuffle_play_draws_its_first_row_and_turning_it_off_restores_the_order() {
     assert_eq!(keys, ids, "shuffle off restores the list's own order");
     player.shutdown();
 }
+
+/// **The row tapped is the row heard, even below a row with no usable id.**
+///
+/// The core drops a row it cannot name in a URL before the queue sees it; the
+/// tapped index was then passed on unchanged and started the NEXT row. Fails on
+/// that code: « y » plays for a tap on « x ».
+#[test]
+fn a_tap_below_an_unplayable_row_plays_the_row_tapped() {
+    let dir = TempDir::new("tap-below-bad");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("x", &path);
+    bench.track("y", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let bad = crate::player::TrackRef {
+        key: "not a url id".to_owned(),
+        id: "pas/valide".to_owned(),
+        ..track_ref_of("bad", 3)
+    };
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![bad, track_ref_of("x", 3), track_ref_of("y", 3)],
+            start: 1,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 10.0, 0.3);
+    assert_eq!(player.engine.current_id().as_deref(), Some("x"));
+    assert_eq!(
+        player.snapshot().current.map(|now| now.key).as_deref(),
+        Some("x")
+    );
+    player.shutdown();
+}
