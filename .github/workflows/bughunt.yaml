@@ -87,6 +87,15 @@ jobs:
         working-directory: webapp
         run: node test/bughunt/run.mjs --out "$GITHUB_WORKSPACE/bughunt-web"
 
+      - name: Print the report
+        if: always()
+        run: |
+          report="$GITHUB_WORKSPACE/bughunt-web/bughunt-web.md"
+          if [ -f "$report" ]; then
+            cat "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # Uploaded EVEN WHEN THE PASS FOUND A BUG (exit 1) or crashed: the report
       # is the deliverable, and an artifact that only exists on green hides it.
       - name: Keep the report
@@ -180,6 +189,18 @@ jobs:
           ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           mobile/tools/bughunt/explore.sh --serial emulator-5580
+
+      # The report in the job's own log and summary: the artifact is the whole
+      # proof (captures), but a reader who cannot download it (an agent behind a
+      # proxy, a phone) still sees each finding and its cause.
+      - name: Print the report
+        if: always() && steps.harness.outputs.present == 'true'
+        run: |
+          report=mobile/tools/bughunt/out/bughunt-native.md
+          if [ -f "$report" ]; then
+            cat "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Keep the report
         if: always() && steps.harness.outputs.present == 'true'
