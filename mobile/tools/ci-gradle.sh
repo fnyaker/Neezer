@@ -14,6 +14,9 @@
 #   `-XX:+UseParallelGC` sections) and Bitrise's measurement of R8 under GC
 #   pressure (3 GB → 4 GB took a minify build from 5 m 26 s to 3 m 02 s). The
 #   checked-in `gradle.properties` stays the developer's: this is CI only.
+# - Two test JVMs per module (`-Pnz.testForks=2`, read in the root build): the
+#   tail of the JVM suite was one module's classes in one JVM. Robolectric's
+#   download race between forks is gone with the android-all cache.
 set -euo pipefail
 
 project="$(cd "$(dirname "${BASH_SOURCE[0]}")/../android" && pwd)"
@@ -22,7 +25,7 @@ attempts=0
 while true; do
     attempts=$((attempts + 1))
     log="${RUNNER_TEMP:-/tmp}/gradle-mobile-$$-$attempts.log"
-    if gradle -p "$project" "-Dorg.gradle.jvmargs=$jvm" --no-daemon "$@" 2>&1 | tee "$log"; then
+    if gradle -p "$project" "-Dorg.gradle.jvmargs=$jvm" -Pnz.testForks=2 --no-daemon "$@" 2>&1 | tee "$log"; then
         exit 0
     fi
     if ((attempts >= 3)) || ! grep -q "status code 429" "$log"; then

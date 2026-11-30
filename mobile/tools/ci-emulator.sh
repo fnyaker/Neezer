@@ -578,6 +578,22 @@ mapfile -t test_modules < <(
         printf '%s\n' "$module"
     done | sort -u
 )
+# A shard of the modules (the workflow runs two emulators at once):
+# NZ_INSTRUMENTED_ONLY keeps only the listed modules, NZ_INSTRUMENTED_EXCEPT
+# drops them. Both are space-separated Gradle paths (`:feature:lan :app`).
+if [[ -n "${NZ_INSTRUMENTED_ONLY:-}${NZ_INSTRUMENTED_EXCEPT:-}" ]]; then
+    kept=()
+    for module in "${test_modules[@]}"; do
+        if [[ -n "${NZ_INSTRUMENTED_ONLY:-}" && " $NZ_INSTRUMENTED_ONLY " != *" $module "* ]]; then
+            continue
+        fi
+        if [[ " ${NZ_INSTRUMENTED_EXCEPT:-} " == *" $module "* ]]; then
+            continue
+        fi
+        kept+=("$module")
+    done
+    test_modules=("${kept[@]}")
+fi
 if (( ${#test_modules[@]} == 0 )); then
     # Worth saying out loud, and worth its own line in the log: no module declares
     # an androidTest dependency yet, so a test placed in `src/androidTest` today
@@ -632,4 +648,5 @@ fi
 fi # phase != smoke
 
 step "done"
-printf 'smoke_ok=1 doors_opened=%s boot_seconds=%s\n' "$doors" "$boot_seconds"
+# `doors` is the smoke's count: an `instrumented` phase never walked them.
+printf 'phase=%s smoke_ok=1 doors_opened=%s boot_seconds=%s\n' "$phase" "${doors:-n/a}" "$boot_seconds"

@@ -904,11 +904,26 @@ jobs:
   # Every module's instrumented tests, on their OWN emulator: they build their
   # own debug APKs and never read the release one, so they wait for `native`
   # only and run while `apk` minifies and `emulator` walks the release build.
+  #
+  # Two emulators, split by MEASURED weight (run 46411999134, one emulator:
+  # 16.3 min, the critical path): `:feature:lan` (199 s of tests) and `:app`
+  # (37 s) on one, the fourteen other modules (≈ 130 s of tests, but an install
+  # and a build each) on the other.
   instrumented:
-    name: Emulator instrumented tests (headless, KVM)
+    name: Emulator instrumented tests (${{ matrix.shard.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: lan, app
+            only: ":feature:lan :app"
+            except: ""
+          - name: the other modules
+            only: ""
+            except: ":feature:lan :app"
     steps:
       - uses: actions/checkout@v4
 
@@ -1005,6 +1020,8 @@ jobs:
         if: steps.harness.outputs.present == 'true'
         env:
           NZ_EMU_PHASE: instrumented
+          NZ_INSTRUMENTED_ONLY: ${{ matrix.shard.only }}
+          NZ_INSTRUMENTED_EXCEPT: ${{ matrix.shard.except }}
           ANDROID_HOME: /usr/local/lib/android/sdk
           NEEZER_EVIDENCE_DIR: ${{ github.workspace }}/mobile/tools/judge/evidence
         run: mobile/tools/ci-emulator.sh

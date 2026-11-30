@@ -360,7 +360,11 @@ second copy of it.
   journey) follows `apk`. Before: one 22.6 min `apk` (one Gradle invocation, 18 min) then a 17.4 min
   `emulator`, **40 min** (run 46404401412). Every Gradle call goes through `mobile/tools/ci-gradle.sh`
   (the `429` retry, `-Xmx6g -XX:+UseParallelGC` on CI only), and the JVM job keeps Robolectric's
-  android-all jars in `actions/cache` (`~/.m2/repository/org/robolectric`).
+  android-all jars in `actions/cache` (`~/.m2/repository/org/robolectric`). Measured on the first run
+  of the graph (46411999134): **20.4 min** end to end, `native` 4.0, `apk` 5.3, `lint` 4.2, `jvm` 11.6
+  (its last ~4 min one module's classes in one JVM → two test JVMs per module on CI,
+  `-Pnz.testForks=2`), `emulator` 6.2, `instrumented` 16.3 → split on two emulators by measured
+  weight (`:feature:lan` + `:app` / the rest, `NZ_INSTRUMENTED_ONLY` / `_EXCEPT`).
   **`cancel-in-progress` is for pull requests only** (`${{ github.event_name == 'pull_request' }}`),
   and that is a bug fix, not a preference: it was unconditional, so every push to `master` killed the
   run in flight — and **a cancelled run never reaches its cache's post-save step**, which is exactly
