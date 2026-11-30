@@ -539,11 +539,12 @@ impl Machine {
         if self.state.current().is_none() {
             return PlayState::Stopped;
         }
-        if self.state.playing() {
-            PlayState::Playing
-        } else if self.retrying {
-            // A retry in flight says "reprise", not a pause over silence.
+        if self.retrying {
+            // A retry in flight says "reprise" — not a pause over silence, and
+            // not PLAYING over a bar that does not move.
             PlayState::Buffering
+        } else if self.state.playing() {
+            PlayState::Playing
         } else {
             PlayState::Paused
         }
@@ -2153,8 +2154,15 @@ impl Player {
             }
             fault::Action::Stall => {
                 self.publish_fault(text.clone());
+                // The retries are over: nothing is in flight any more. Left
+                // `true`, the paused row read as BUFFERING for ever — the
+                // endless "chargement" of v1.6.10 (reported, reproduced against
+                // a real server answering `X-NS-Error`).
+                work.retry_at = None;
+                work.retrying = None;
                 let effects = {
                     let mut machine = self.lock();
+                    machine.retrying = false;
                     machine.error = Some(text.clone());
                     machine.fault = Some(text);
                     machine.state.apply(nz_player::Command::pause(), now)

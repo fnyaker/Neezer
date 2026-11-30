@@ -70,6 +70,14 @@ impl Faults {
     pub fn retryable(cause: Option<&SourceError>) -> bool {
         match cause {
             Some(SourceError::Offline) | Some(SourceError::NotReady { .. }) => true,
+            // A provider-wide `X-NS-Error` (Deezer out, off, refused) is FINAL
+            // (`webapp/src/lib/api.js`, `nz-api`'s own doc): the server already
+            // retried Deezer within its budget, and asking again fetched the
+            // same instant refusal three times, 17 s of "chargement" before
+            // anything was said (v1.6.10, reported). Any other 5xx is a moment.
+            Some(SourceError::Provider { message, .. }) if provider_sentence(message).is_some() => {
+                false
+            }
             Some(SourceError::Provider { status, .. }) => *status >= 500,
             // A cause the opener never saw (the engine's own decode failure)
             // is not a network moment.
@@ -80,11 +88,21 @@ impl Faults {
     /// The cause as the French sentence the snapshot carries.
     pub fn cause_text(cause: Option<&SourceError>) -> String {
         match cause {
+            Some(SourceError::Provider { message, .. }) if provider_sentence(message).is_some() => {
+                provider_sentence(message).unwrap_or_default().to_owned()
+            }
             Some(error) => error.to_string(),
             // The engine flattened it before we could read it; its sentence is
             // already the right one (rule 3: a cause, never a code).
             None => "Titre illisible".to_owned(),
         }
+    }
+
+    /// Whether the failure is the PROVIDER's (Deezer out, switched off, or
+    /// refused for this account) rather than this title's: the next title would
+    /// meet the same refusal, so skipping only eats the queue.
+    pub fn provider_wide(cause: Option<&SourceError>) -> bool {
+        matches!(cause, Some(SourceError::Provider { message, .. }) if provider_sentence(message).is_some())
     }
 
     /// One failure of the CURRENT track. `has_next` and `repeat_one` are the
@@ -103,6 +121,9 @@ impl Faults {
             }
             // The retry budget is spent on a bad link: a stall, never a skip —
             // the queue did nothing wrong.
+            return Action::Stall;
+        }
+        if Self::provider_wide(cause) {
             return Action::Stall;
         }
         if !has_next || repeat_one || self.skips >= FAULT_SKIPS_MAX {
@@ -133,6 +154,18 @@ impl Faults {
 
     pub fn retries(&self) -> u32 {
         self.retries
+    }
+}
+
+/// The French sentence of a provider-wide refusal, from the `X-NS-Error` code
+/// `source_error` keeps at the head of the message (`"<code>: <body>"`).
+fn provider_sentence(message: &str) -> Option<&'static str> {
+    let code = message.split(':').next().unwrap_or("").trim();
+    match code {
+        "deezer-unreachable" => Some("Deezer est injoignable depuis le serveur"),
+        "deezer-disabled" => Some("Deezer est désactivé sur le serveur"),
+        "deezer-denied" => Some("Deezer n'est pas autorisé pour ce compte"),
+        _ => None,
     }
 }
 
@@ -234,6 +267,21 @@ mod tests {
         assert!(!Faults::retryable(Some(&not_found())));
         assert!(!Faults::retryable(Some(&io())));
         assert!(!Faults::retryable(None));
+        // Deezer out/off/refused, said by the server itself: final, and the
+        // whole queue would meet it — a stall at once, with its sentence.
+        let deezer_out = SourceError::Provider {
+            status: 503,
+            message: "deezer-unreachable: Deezer unreachable".into(),
+        };
+        assert!(!Faults::retryable(Some(&deezer_out)));
+        assert_eq!(
+            Faults::new().failed(Some(&deezer_out), true, false),
+            Action::Stall
+        );
+        assert_eq!(
+            Faults::cause_text(Some(&deezer_out)),
+            "Deezer est injoignable depuis le serveur"
+        );
         assert_eq!(
             Faults::cause_text(Some(&not_found())),
             "titre introuvable sur le serveur",

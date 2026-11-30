@@ -134,6 +134,14 @@ pub struct BenchState {
     /// Tracks whose `/stream` answer is held until the test opens the gate: a
     /// load that is still opening, without a clock.
     pub holds: Mutex<HashMap<String, Arc<Gate>>>,
+    /// Tracks whose `/stream` the server refuses with `X-NS-Error: <code>` and a
+    /// `503`, the way neezer does when Deezer is out, off or refused.
+    pub refused: Mutex<HashMap<String, String>>,
+    /// Tracks the server has NOT archived and nobody is writing (neezer's cold
+    /// title): `/ready` says neither ready nor streaming, a `?start=` slice is
+    /// `409` (and starts nothing), and the whole title is a GENERATED body —
+    /// no length, no byte range — the way `_mark_generated` sends it.
+    pub cold: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -220,6 +228,22 @@ impl Bench {
 
     /// A track whose file is not on disk: the server answers `404`, which is a
     /// verdict about that title and what the fault policy skips.
+    /// `/stream/<id>` answers `503` + `X-NS-Error: <code>` (Deezer out, off
+    /// or refused — `neezer/webui`'s provider refusal, final by contract), or,
+    /// for the code `409`, "not archived yet" with `Retry-After` (a wait).
+    pub fn refuse(&self, id: &str, code: &str) {
+        self.state
+            .refused
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), code.to_owned());
+    }
+
+    /// `id` is a cold title (see [`BenchState::cold`]).
+    pub fn cold(&self, id: &str) {
+        self.state.cold.lock().unwrap().insert(id.to_owned());
+    }
+
     pub fn broken(&self, id: &str) {
         // No entry: `/stream/<id>` answers 404 below.
         let _ = id;
@@ -378,6 +402,12 @@ fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> 
             stream.write_all(&answer)?;
             stream.flush()
         }
+        Answer::Generated(extra, bytes) => {
+            let head = format!("HTTP/1.1 200 X\r\n{extra}\r\nConnection: close\r\n\r\n");
+            stream.write_all(head.as_bytes())?;
+            stream.write_all(&bytes)?;
+            stream.flush()
+        }
         Answer::Body {
             status,
             extra,
@@ -412,6 +442,8 @@ fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> 
 /// paced one can be measured.
 enum Answer {
     Reply(u16, String, Vec<u8>),
+    /// A generated body: no `Content-Length`, the end is the connection's.
+    Generated(String, Vec<u8>),
     Body {
         status: u16,
         extra: String,
@@ -580,6 +612,12 @@ fn route(
             let id = path
                 .trim_start_matches("/api/stream/")
                 .trim_end_matches("/ready");
+            if state.cold.lock().unwrap().contains(id) {
+                return json(
+                    200,
+                    r#"{"ready":false,"cached":false,"offset":false,"streaming":false}"#.to_owned(),
+                );
+            }
             let known = state.tracks.lock().unwrap().contains_key(id);
             let quality = param("q").unwrap_or_else(|| "FLAC".to_owned());
             let _ = quality;
@@ -601,6 +639,21 @@ fn route(
         }
         ("GET", path) if path.starts_with("/api/stream/") => {
             let id = path.trim_start_matches("/api/stream/");
+            if let Some(code) = state.refused.lock().unwrap().get(id).cloned() {
+                if code == "409" {
+                    // "Not archived yet": a wait, which the policy retries.
+                    return Answer::Reply(
+                        409,
+                        "Content-Type: application/json\r\nRetry-After: 1".to_owned(),
+                        br#"{"error":"not archived yet"}"#.to_vec(),
+                    );
+                }
+                return Answer::Reply(
+                    503,
+                    format!("Content-Type: application/json\r\nX-NS-Error: {code}"),
+                    br#"{"error":"Deezer proxy disabled"}"#.to_vec(),
+                );
+            }
             let served = {
                 let tracks = state.tracks.lock().unwrap();
                 tracks.get(id).map(|track| Served {
@@ -615,6 +668,19 @@ fn route(
             let gate = state.holds.lock().unwrap().get(id).cloned();
             if let Some(gate) = gate {
                 gate.wait();
+            }
+            if state.cold.lock().unwrap().contains(id) {
+                if param("start").is_some() {
+                    return Answer::Reply(
+                        409,
+                        "Content-Type: application/json\r\nRetry-After: 2".to_owned(),
+                        br#"{"error":"not archived yet","ready":false,"streaming":false}"#.to_vec(),
+                    );
+                }
+                return Answer::Generated(
+                    "Content-Type: audio/flac\r\nAccept-Ranges: none".to_owned(),
+                    served.bytes,
+                );
             }
             stream_body(&served, headers, param("start"), state)
         }

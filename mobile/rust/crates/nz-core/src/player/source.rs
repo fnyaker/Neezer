@@ -421,9 +421,17 @@ pub fn source_error(error: ApiError) -> SourceError {
         ApiError::Busy { retry_after } | ApiError::NotReady { retry_after } => {
             SourceError::NotReady { retry_after }
         }
+        // The code goes first in the message: the fault policy reads it to
+        // tell a provider-wide refusal (Deezer out) from this title's own.
         ApiError::Provider {
-            status, message, ..
-        } => SourceError::Provider { status, message },
+            status,
+            code,
+            message,
+            ..
+        } => SourceError::Provider {
+            status,
+            message: format!("{code}: {message}"),
+        },
         other => SourceError::Message(other.cause_fr()),
     }
 }

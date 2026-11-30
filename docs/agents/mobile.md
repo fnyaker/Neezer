@@ -8814,3 +8814,34 @@ l'APK de cette PR.
   est peinte avant la pochette, le test attendait « un champ peint » et mesurait la rainure
   (luminance **27**, seuil 90). Le champ porte ce qu'il montre (`player-backdrop` /
   `player-backdrop-cover`) et le test attend la pochette quand il en donne une.
+
+### NC2 — « Je n'arrive pas à lire un son » : le chargement sans fin (2026-11-30, v1.6.10)
+
+**Symptôme** (téléphone réel, v1.6.10) : un titre lancé, l'écran dit « Chargement… » pour toujours,
+aucun son. Reproduit contre le VRAI serveur neezer (`tools/perf_api.py --serve`, Opus généré par
+ffmpeg), pas le banc FLAC : le lecteur Rust joue un titre archivé (Opus 128, 3 s en 3 s), et reste
+en `BUFFERING` pour toujours sur un titre que le serveur refuse. Trois causes, chacune tenue par un
+test qui échoue sur l'ancien code (`player/tests/rules.rs`) :
+
+1. **Un arrêt après les nouvelles tentatives laissait `retrying` vrai** : 2, 5, 10 s puis pause…
+   lue comme `BUFFERING` à jamais, sans phrase. Le `Stall` remet `retrying` (et le retry du worker) à
+   zéro ; pendant une vraie reprise l'état est `BUFFERING` même si la machine « joue »
+   (`a_stall_after_the_retries_is_a_pause_not_an_endless_buffering`).
+2. **`X-NS-Error` était réessayé** alors qu'il est FINAL (le serveur a déjà réessayé Deezer ; le SPA
+   ne redemande pas, `lib/api.js`). Les trois codes (`deezer-unreachable`, `-disabled`, `-denied`)
+   sont au niveau du FOURNISSEUR : le titre suivant subirait le même refus, donc ni nouvel essai ni
+   saut — pause immédiate avec la phrase (« Deezer est injoignable depuis le serveur »). Mesuré :
+   **0,01 s**, **1** requête, au lieu de 17 s et 4 requêtes
+   (`a_provider_refusal_stops_at_once_with_its_cause_and_eats_no_row`).
+3. **Un titre FROID repris à une position** (file restaurée, nouvel essai en cours de titre) : le
+   serveur répond `409` à `?start=` et ne lance RIEN ; `/ready` dit « ni prêt ni en écriture ». Le
+   moteur interrogeait `/ready` pendant `seek_poll_limit` (30 s), barre figée, puis SAUTAIT le titre.
+   Quand rien n'écrit, le moteur ouvre le titre entier (ce qui lance le téléchargement du serveur) et
+   `decode::prepare` jette les trames jusqu'à la position quand le flux ne se rembobine pas (corps
+   généré, sans longueur). Mesuré : son de retour à 3,52 s **0,52 s** après « Lecture »
+   (`a_cold_title_restored_at_a_position_plays_from_there` ; le banc sait maintenant servir un titre
+   froid : `Bench::cold`, et refuser : `Bench::refuse`).
+
+Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pour le vrai serveur
+(Opus généré, sans longueur, `X-NS-Error`, `409`) — rejouer le scénario contre `perf_api --serve`.
+

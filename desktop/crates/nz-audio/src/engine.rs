@@ -1489,6 +1489,7 @@ fn build_at(
             target.unwrap_or(0.0),
             inner.cfg.sample_rate,
             None,
+            true,
         )?;
         return finish(inner, prepared, id, target.unwrap_or(0.0));
     }
@@ -1505,9 +1506,18 @@ fn build_at(
         if !wanted() {
             return Err(EngineError::Decode("remplacé".into()));
         }
+        // A COLD title (not archived, nobody writing it): a slice is refused
+        // and starts nothing server-side, so waiting for `/ready` would wait
+        // the whole `seek_poll_limit` for an answer that never comes — then skip
+        // the title the person resumed. The whole body starts the server's
+        // download; its head is decoded away up to the target below.
+        let mut whole_then_skip = false;
         let ready = if target.is_some() {
             let ready = inner.opener.ready(id, quality)?;
-            if !ready.ready && !ready.offset {
+            if !ready.ready && !ready.offset && !ready.streaming && wait {
+                whole_then_skip = true;
+                None
+            } else if !ready.ready && !ready.offset {
                 if !wait {
                     return Err(EngineError::Source(SourceError::NotReady {
                         retry_after: 2,
@@ -1528,8 +1538,9 @@ fn build_at(
                     return Err(EngineError::Decode("moteur arrêté".into()));
                 }
                 continue;
+            } else {
+                Some(ready)
             }
-            Some(ready)
         } else {
             None
         };
@@ -1541,11 +1552,17 @@ fn build_at(
             (Some(seconds), true) => inner.opener.open(id, quality, Some(seconds), None, lane)?,
             _ => inner.opener.open(id, quality, None, None, lane)?,
         };
+        // A body with a length can be rewound (byte ranges); a generated one
+        // cannot, and its seek is a decode-and-drop (`decode::prepare`).
+        let rewindable = body.len_hint().is_some();
         let position_s = if slice {
             body.start_offset_s()
         } else {
             target.unwrap_or(0.0)
         };
+        if whole_then_skip {
+            tracing::debug!(id, target = ?target, "cold title: the whole body, its head decoded away");
+        }
         let spool_dir = inner.cfg.spool_dir.clone();
         let restart = match (target, slice) {
             // A slice is a window into the track, not the track's bytes: it must
@@ -1573,10 +1590,11 @@ fn build_at(
                 restart,
                 bus: Some(Arc::clone(&inner.events)),
                 ahead,
-                // A body opened at 0 without `?start=` is the whole track;
+                // A body opened at 0 without `?start=` is the whole track (a
+                // cold title's included, whatever position it is played from);
                 // anything else is a window and must never become the cached
                 // track.
-                publish: !slice && target.is_none(),
+                publish: !slice && (target.is_none() || whole_then_skip),
                 stop: Arc::clone(&inner.stopped),
                 spoolers: inner.spoolers.clone(),
             },
@@ -1589,6 +1607,7 @@ fn build_at(
             seek_s,
             inner.cfg.sample_rate,
             Some(probing),
+            rewindable,
         )?;
         return finish(inner, prepared, id, position_s);
     }
