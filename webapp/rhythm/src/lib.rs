@@ -46,7 +46,6 @@ pub mod viz_motion;
 pub mod viz_scene;
 pub mod viz_scope;
 
-use crate::util::MinMax;
 use beat::{Grid, KIND_FULL, KIND_KICK, KIND_LOW, KIND_MID, KIND_ROLL, KIND_SNARE};
 use features::{FeatureExtractor, Features};
 use fft::RealFft;
@@ -57,6 +56,7 @@ use spectrum::{BandPlan, EnergyPlan, BAND_COUNT, FLOOR_DB};
 use style::Style;
 use tempo::Tempo;
 use util::{fast_log10, Biquad, Kind};
+use crate::util::MinMax;
 
 pub const LOOKAHEAD: usize = kick::DECISION_FRAMES;
 const FFT_HI: usize = 2048;
@@ -517,8 +517,7 @@ impl Analyzer {
             for i in 0..FFT_HI {
                 self.scratch[i] = self.ring[(start + i) % RING];
             }
-            self.fft_hi
-                .magnitudes(&self.scratch[..FFT_HI], &[], &mut self.hi_mag);
+            self.fft_hi.magnitudes(&self.scratch[..FFT_HI], &[], &mut self.hi_mag);
             let (a, b) = self.dec_ring.split_at(self.dec_pos);
             // Oldest first: the part after the write head, then before it.
             let lo_src_a = b;
@@ -542,14 +541,8 @@ impl Analyzer {
         {
             let mut bands_db = [0f32; BAND_COUNT];
             let snap = &mut self.snaps[slot];
-            self.bands
-                .read(&self.lo_db, &self.hi_db, &mut bands_db, &mut snap.bands);
-            self.energy.read(
-                &self.lo_mag,
-                &self.hi_mag,
-                &mut snap.energy_db,
-                &mut snap.energy_lin,
-            );
+            self.bands.read(&self.lo_db, &self.hi_db, &mut bands_db, &mut snap.bands);
+            self.energy.read(&self.lo_mag, &self.hi_mag, &mut snap.energy_db, &mut snap.energy_lin);
             // THE CROSSOVER'S THREE WAYS — 20-160 Hz, 160 Hz-2 kHz, 2-16 kHz —
             // as summed power off the FAST spectrum (a 43 ms window). The six
             // energy bands read their low end off the fine one, whose window
@@ -576,26 +569,15 @@ impl Analyzer {
         self.kick.process(&f, t);
         let mut kick_now = 0f32;
         for h in self.kick.kicks.iter() {
-            self.hits.push(Hit {
-                t: h.t,
-                strength: h.strength,
-                snare: false,
-                detail: [h.f0, h.f1, h.path, h.click, h.rel, h.score],
-            });
+            self.hits.push(Hit { t: h.t, strength: h.strength, snare: false, detail: [h.f0, h.f1, h.path, h.click, h.rel, h.score] });
             self.tempo.note_hit(h.t);
             kick_now = kick_now.fmax(h.strength.fmin(1.0));
             if self.level >= LEVEL_RHYTHM {
-                self.grid
-                    .add_event(h.t, h.strength.clamp(0.3, 1.0), KIND_KICK);
+                self.grid.add_event(h.t, h.strength.clamp(0.3, 1.0), KIND_KICK);
             }
         }
         for h in self.kick.snares.iter() {
-            self.hits.push(Hit {
-                t: h.t,
-                strength: h.strength,
-                snare: true,
-                detail: [0.0; 6],
-            });
+            self.hits.push(Hit { t: h.t, strength: h.strength, snare: true, detail: [0.0; 6] });
             self.tempo.note_hit(h.t);
             if self.level >= LEVEL_RHYTHM {
                 self.grid.add_event(h.t, h.strength, KIND_SNARE);
@@ -605,9 +587,7 @@ impl Analyzer {
         let mut onset_now = 0f32;
         if self.level >= LEVEL_RHYTHM {
             self.tempo.hold = self.in_build;
-            let tempo = self
-                .tempo
-                .process(t, f.flux, f.low_flux, f.mid_odf, kick_now, dt);
+            let tempo = self.tempo.process(t, f.flux, f.low_flux, f.mid_odf, kick_now, dt);
             let (odf_full, odf_low) = (tempo.odf_full, tempo.odf_low);
             c_flux = odf_full;
             // The raw onset stream (tempo.js's peak picker), which is both
@@ -622,8 +602,7 @@ impl Analyzer {
                 let v = ((odf_full - thr) / (sd * 3.0 + 1e-9)).clamp(0.0, 1.0);
                 onset_now = v;
                 if v > 0.05 {
-                    self.grid
-                        .add_event(t - kick::DETECT_LATENCY - 0.004, v, KIND_FULL);
+                    self.grid.add_event(t - kick::DETECT_LATENCY - 0.004, v, KIND_FULL);
                 }
             }
             let d = odf_low - self.low_mean;
@@ -650,11 +629,7 @@ impl Analyzer {
                 let v = ((f.mid_odf - thr) / (sd * 3.0 + 1e-9)).clamp(0.05, 1.0);
                 self.grid.add_event(t - kick::DETECT_LATENCY, v, KIND_MID);
             }
-            self.grid.fixed_period = if self.tempo.fixed_bpm > 0.0 {
-                60.0 / self.tempo.fixed_bpm as f64
-            } else {
-                0.0
-            };
+            self.grid.fixed_period = if self.tempo.fixed_bpm > 0.0 { 60.0 / self.tempo.fixed_bpm as f64 } else { 0.0 };
             let tempo = &self.tempo.out;
             self.grid.update(t, self.hop_s, tempo, &f.chroma, f.level);
             if self.grid.initialised() {
@@ -667,9 +642,7 @@ impl Analyzer {
             snap.c_flux = c_flux;
             snap.onset = onset_now;
             snap.debug = match self.kick.candidates.last() {
-                Some(c) => [
-                    c.t as f32, c.f0, c.f1, c.path, c.click, c.drop, c.rel, c.score,
-                ],
+                Some(c) => [c.t as f32, c.f0, c.f1, c.path, c.click, c.drop, c.rel, c.score],
                 None => [0.0; 8],
             };
             self.kick.candidates.clear();
@@ -717,11 +690,7 @@ impl Analyzer {
         // profile's evidence: they are what holds the phase on a one-drop.
         if let Some((kt, _)) = kick {
             if self.profile.kick_grid > 0.0
-                && self
-                    .grid
-                    .psi(kt)
-                    .map(|p| p.abs() > self.profile.kick_grid as f64)
-                    .unwrap_or(false)
+                && self.grid.psi(kt).map(|p| p.abs() > self.profile.kick_grid as f64).unwrap_or(false)
             {
                 kick = None;
             }
@@ -737,11 +706,7 @@ impl Analyzer {
             }
         }
 
-        let onset = if self.level >= LEVEL_RHYTHM {
-            snap.onset
-        } else {
-            0.0
-        };
+        let onset = if self.level >= LEVEL_RHYTHM { snap.onset } else { 0.0 };
 
         let rhythm = self.level >= LEVEL_RHYTHM;
         if rhythm && self.rephase_pending && self.grid.initialised() && f.dynamics > 0.25 {
@@ -793,8 +758,7 @@ impl Analyzer {
         if p.section == pattern::SEC_FULL {
             self.groove_s += dt;
         }
-        self.in_build = matches!(p.section, pattern::SEC_BUILD | pattern::SEC_BREAKDOWN)
-            && self.groove_s >= 4.0;
+        self.in_build = matches!(p.section, pattern::SEC_BUILD | pattern::SEC_BREAKDOWN) && self.groove_s >= 4.0;
         if anchor && rhythm {
             if let Some((kt, _)) = kick {
                 self.grid.anchor_phrase(kt);
@@ -887,10 +851,7 @@ impl Analyzer {
             if b.beat && b.locked {
                 // ...and only while the groove is IN: a build's snare roll is
                 // drums with no kick under them, and it is not a broken beat.
-                let groove = !matches!(
-                    p.section,
-                    pattern::SEC_BUILD | pattern::SEC_BREAKDOWN | pattern::SEC_PAUSE
-                );
+                let groove = !matches!(p.section, pattern::SEC_BUILD | pattern::SEC_BREAKDOWN | pattern::SEC_PAUSE);
                 if self.drums_in_beat && groove {
                     let v = if self.main_in_beat { 1.0 } else { 0.0 };
                     self.four_avg += (v - self.four_avg) * 0.12;
@@ -907,10 +868,8 @@ impl Analyzer {
                 path: kick_detail[2],
                 click: kick_detail[3],
             });
-            self.style
-                .kick_frame(seen, e[0] + e[1], f.flatness, f.piep_late, t);
-            self.style
-                .process(b.locked, b.confidence, f.dynamics, t, dt as f32);
+            self.style.kick_frame(seen, e[0] + e[1], f.flatness, f.piep_late, t);
+            self.style.process(b.locked, b.confidence, f.dynamics, t, dt as f32);
             // A genre recognised LIVE may only confirm the octave the grid is
             // on, never move it: the classifier's own tempo term reads the
             // tracker's BPM, so a family chosen from a wrong octave would
@@ -951,12 +910,7 @@ impl Analyzer {
                 kick.is_some() || snares > 0,
                 &snap.energy_lin,
                 b.offbeat,
-                (kick.is_some() as u32 + snares) as f32
-                    + if snap.onset > 0.0 && kick.is_none() && snares == 0 {
-                        1.0
-                    } else {
-                        0.0
-                    },
+                (kick.is_some() as u32 + snares) as f32 + if snap.onset > 0.0 && kick.is_none() && snares == 0 { 1.0 } else { 0.0 },
                 self.style.kick.decay,
                 self.style.kick.grit,
                 f.dynamics,
@@ -980,11 +934,7 @@ impl Analyzer {
         {
             let (lo, hi) = self.tempo.range();
             if lo > 0.0 && (b.bpm < lo * 0.97 || b.bpm > hi * 1.03) {
-                let cand = if self.profile.half {
-                    b.bpm * 2.0
-                } else {
-                    b.bpm * 0.5
-                };
+                let cand = if self.profile.half { b.bpm * 2.0 } else { b.bpm * 0.5 };
                 if cand >= lo * 0.97 && cand <= hi * 1.03 {
                     self.tempo.seed(cand, 0.8);
                     self.octave_done = true;
@@ -1137,11 +1087,7 @@ impl Analyzer {
         // An older page sends only the two fields the profile used to have:
         // set what it asked for and leave the rest (the pin's groove) alone.
         if id < 0 {
-            self.pattern.drop_lull_beats = if drop_lull_beats > 0.0 {
-                drop_lull_beats as f64
-            } else {
-                pattern::DROP_LULL_CLUB
-            };
+            self.pattern.drop_lull_beats = if drop_lull_beats > 0.0 { drop_lull_beats as f64 } else { pattern::DROP_LULL_CLUB };
             self.pattern.kicks = kicks;
             self.profile_id = id;
             return;
@@ -1171,14 +1117,7 @@ impl Analyzer {
         self.grid.set_profile(p.evidence, p.lock_conf, p.beatless);
         self.grid.set_meter_hint(p.meter);
         self.grid.set_fit_tol(p.phase_tol);
-        self.pattern.set_profile(
-            p.lull,
-            p.kicks,
-            p.build_gain,
-            p.build_min,
-            p.spacing,
-            p.roll_gain,
-        );
+        self.pattern.set_profile(p.lull, p.kicks, p.build_gain, p.build_min, p.spacing, p.roll_gain);
         self.kick.set_profile(
             p.kick_score,
             p.kick_rel,
@@ -1295,13 +1234,7 @@ fn g() -> &'static mut Global {
     // to completion before the next one is called.
     unsafe {
         if G.is_none() {
-            G = Some(Global {
-                a: None,
-                input: vec![0.0; IN_CAP],
-                fam: Vec::new(),
-                probe: Vec::new(),
-                layout: layout_string(),
-            });
+            G = Some(Global { a: None, input: vec![0.0; IN_CAP], fam: Vec::new(), probe: Vec::new(), layout: layout_string() });
         }
         G.as_mut().unwrap()
     }
@@ -1369,18 +1302,12 @@ pub extern "C" fn rhythm_lookahead() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn rhythm_seed(bpm: f32, conf: f32) -> u32 {
-    g().a
-        .as_mut()
-        .map(|a| a.seed(bpm, conf) as u32)
-        .unwrap_or(0)
+    g().a.as_mut().map(|a| a.seed(bpm, conf) as u32).unwrap_or(0)
 }
 
 #[no_mangle]
 pub extern "C" fn rhythm_lock_tempo(bpm: f32) -> u32 {
-    g().a
-        .as_mut()
-        .map(|a| a.lock_tempo(bpm) as u32)
-        .unwrap_or(0)
+    g().a.as_mut().map(|a| a.lock_tempo(bpm) as u32).unwrap_or(0)
 }
 
 #[no_mangle]

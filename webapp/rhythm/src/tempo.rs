@@ -418,8 +418,7 @@ impl Tempo {
         if self.seed_lag > 0.0 {
             w *= 1.0
                 + SEED_BONUS * bump(lag / self.seed_lag)
-                + SEED_OCTAVE
-                    * (bump(lag / (self.seed_lag * 2.0)) + bump(lag / (self.seed_lag * 0.5)));
+                + SEED_OCTAVE * (bump(lag / (self.seed_lag * 2.0)) + bump(lag / (self.seed_lag * 0.5)));
         }
         if self.locked {
             w *= 1.0 + INCUMBENT * bump(lag / (self.period * self.fps));
@@ -477,11 +476,7 @@ impl Tempo {
         fold.iter_mut().for_each(|v| *v = 0.0);
         let mut total = 0.0;
         {
-            let src = if full {
-                &self.work_body
-            } else {
-                &self.work_low
-            };
+            let src = if full { &self.work_body } else { &self.work_low };
             for i in 0..n {
                 fold[i % pp] += src[i];
                 total += src[i];
@@ -572,8 +567,7 @@ impl Tempo {
         // pulse with a hit missing, or something else — a roll, a fill, a
         // syncopation — which, if it happens more than now and then, means
         // there is no single pulse here to read.
-        let (mut on, mut extra, mut multiple, mut other, mut sum) =
-            (0usize, 0usize, 0usize, 0usize, 0f64);
+        let (mut on, mut extra, mut multiple, mut other, mut sum) = (0usize, 0usize, 0usize, 0usize, 0f64);
         let near = |x: f64, k: f64| (x / (med * k) - 1.0).abs() < PULSE_TOL;
         let mut i = 0;
         while i < k {
@@ -635,22 +629,9 @@ impl Tempo {
         };
         #[cfg(feature = "trace")]
         {
-            eprintln!(
-                "  pulse {:?} slower={} holds={}",
-                self.pulse_lag().map(|l| 60.0 * self.fps / l),
-                pulse_slower,
-                pulse_holds
-            );
-            let dbl = if lag_f * 2.0 <= self.lag_max as f32 {
-                self.fold_half_ratio(lag_f * 2.0, true)
-            } else {
-                -9.0
-            };
-            let half = if lag_f / 2.0 >= self.lag_min as f32 {
-                self.fold_half_ratio(lag_f, false)
-            } else {
-                -9.0
-            };
+            eprintln!("  pulse {:?} slower={} holds={}", self.pulse_lag().map(|l| 60.0 * self.fps / l), pulse_slower, pulse_holds);
+            let dbl = if lag_f * 2.0 <= self.lag_max as f32 { self.fold_half_ratio(lag_f * 2.0, true) } else { -9.0 };
+            let half = if lag_f / 2.0 >= self.lag_min as f32 { self.fold_half_ratio(lag_f, false) } else { -9.0 };
             eprintln!("  oct lag={:.1} here={:.3} rSlow={:.2} rFast={:.2} dbl={:.2} half={:.2} lagmax={} lagmin={}", lag_f, here, r_slow, r_fast, dbl, half, self.lag_max, self.lag_min);
         }
         if lag_f * 2.0 <= self.lag_max as f32 {
@@ -682,11 +663,7 @@ impl Tempo {
     }
 
     fn correct_octave(&mut self, lag_f: f32) -> (f32, bool) {
-        let rf = if self.locked {
-            self.period * self.fps
-        } else {
-            lag_f
-        };
+        let rf = if self.locked { self.period * self.fps } else { lag_f };
         let ev = self.octave_evidence(rf);
         self.oct_vote += (ev - self.oct_vote) * OCT_SMOOTH;
         let cooled = self.clock - self.last_oct_at > OCT_COOLDOWN;
@@ -695,10 +672,7 @@ impl Tempo {
         if cooled && self.oct_vote > self.oct_bar(rf, rf * 2.0) && rf * 2.0 <= self.lag_max as f32 {
             level = rf * 2.0;
             moved = true;
-        } else if cooled
-            && self.oct_vote < -self.oct_bar(rf, rf / 2.0)
-            && rf / 2.0 >= self.lag_min as f32
-        {
+        } else if cooled && self.oct_vote < -self.oct_bar(rf, rf / 2.0) && rf / 2.0 >= self.lag_min as f32 {
             level = rf / 2.0;
             moved = true;
         }
@@ -707,8 +681,7 @@ impl Tempo {
             self.oct_vote = 0.0;
             // A move to a faster level while seeded means the seed was at
             // half: re-anchor it where the kicks are.
-            if self.seed_lag > 0.0 && level < rf * 0.75 && (self.seed_lag / level - 2.0).abs() < 0.2
-            {
+            if self.seed_lag > 0.0 && level < rf * 0.75 && (self.seed_lag / level - 2.0).abs() < 0.2 {
                 self.seed_lag /= 2.0;
             }
             self.seed_up = 0.0;
@@ -910,11 +883,7 @@ impl Tempo {
         }
         {
             let cand = &self.cand;
-            self.list.sort_by(|x, y| {
-                cand[*y]
-                    .partial_cmp(&cand[*x])
-                    .unwrap_or(core::cmp::Ordering::Equal)
-            });
+            self.list.sort_by(|x, y| cand[*y].partial_cmp(&cand[*x]).unwrap_or(core::cmp::Ordering::Equal));
         }
         self.shortlist.clear();
         let peak_slots = PEAK_SLOTS * self.fps / 100.0;
@@ -922,10 +891,10 @@ impl Tempo {
             if self.shortlist.len() >= SHORTLIST {
                 break;
             }
-            let dup = self.shortlist.iter().any(|&l| {
-                ((lag as f32 / l as f32).ln()).abs() < BUMP_W
-                    || (lag as f32 - l as f32).abs() < peak_slots
-            });
+            let dup = self
+                .shortlist
+                .iter()
+                .any(|&l| ((lag as f32 / l as f32).ln()).abs() < BUMP_W || (lag as f32 - l as f32).abs() < peak_slots);
             if !dup {
                 self.shortlist.push(lag);
             }
@@ -948,22 +917,10 @@ impl Tempo {
             }
         }
         let y1 = self.tg[winner];
-        let y0 = if winner > self.lag_min {
-            self.tg[winner - 1]
-        } else {
-            y1
-        };
-        let y2 = if winner < self.lag_max {
-            self.tg[winner + 1]
-        } else {
-            y1
-        };
+        let y0 = if winner > self.lag_min { self.tg[winner - 1] } else { y1 };
+        let y2 = if winner < self.lag_max { self.tg[winner + 1] } else { y1 };
         let denom = y0 - 2.0 * y1 + y2;
-        let shift = if denom != 0.0 {
-            0.5 * (y0 - y2) / denom
-        } else {
-            0.0
-        };
+        let shift = if denom != 0.0 { 0.5 * (y0 - y2) / denom } else { 0.0 };
         let lag_f0 = winner as f32 + shift.clamp(-0.5, 0.5);
         let (lag_f, moved) = self.correct_octave(lag_f0);
         let new_period = lag_f / self.fps;
@@ -971,23 +928,13 @@ impl Tempo {
         {
             let mut line = format!(
                 "t={:.2} locked={} bpm={:.1} conf={:.2} vote={:.2} win={:.1} -> {:.1} |",
-                self.clock,
-                self.locked,
-                self.bpm,
-                self.confidence,
-                self.oct_vote,
-                60.0 * self.fps / lag_f0,
-                60.0 * self.fps / lag_f
+                self.clock, self.locked, self.bpm, self.confidence, self.oct_vote,
+                60.0 * self.fps / lag_f0, 60.0 * self.fps / lag_f
             );
             for i in 0..self.shortlist.len() {
                 let l = self.shortlist[i];
                 let gq = self.grid_quality(l as f32);
-                line += &format!(
-                    " {:.1}:{:.3}/gq{:.2}",
-                    60.0 * self.fps / l as f32,
-                    self.cand[l],
-                    gq
-                );
+                line += &format!(" {:.1}:{:.3}/gq{:.2}", 60.0 * self.fps / l as f32, self.cand[l], gq);
             }
             eprintln!("{}", line);
         }
@@ -1079,15 +1026,7 @@ impl Tempo {
 
     /// Feed one frame: the raw SuperFlux, the low-band evidence, and the
     /// strength of a kick CONFIRMED on this frame (0 when none).
-    pub fn process(
-        &mut self,
-        t: f64,
-        flux: f32,
-        low_flux: f32,
-        mid_flux: f32,
-        kick: f32,
-        dt: f32,
-    ) -> &TempoOut {
+    pub fn process(&mut self, t: f64, flux: f32, low_flux: f32, mid_flux: f32, kick: f32, dt: f32) -> &TempoOut {
         let dt = dt.clamp(1e-4, 0.25);
         self.clock += dt;
         self.now_t = t;

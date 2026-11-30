@@ -46,11 +46,7 @@ pub fn measure(channels: &[&[f32]], rate: f64) -> Option<Summary> {
         flatness_hi: spectral::pct(&s.flatness, 0.9),
         entropy: spectral::median(&s.entropy),
         rolloff: spectral::median(&s.rolloff),
-        flux_peak: if mflux > 1e-9 {
-            spectral::pct(&s.flux, 0.9) / mflux
-        } else {
-            1.0
-        },
+        flux_peak: if mflux > 1e-9 { spectral::pct(&s.flux, 0.9) / mflux } else { 1.0 },
         lufs,
         lra,
         frames: s.centroid.len(),
@@ -86,8 +82,7 @@ pub extern "C" fn ms_begin(channels: u32, n: u32, rate: f64) -> u32 {
 pub extern "C" fn ms_channel(c: u32) -> *mut f32 {
     #[allow(static_mut_refs)]
     unsafe {
-        CH.get_mut(c as usize)
-            .map_or(core::ptr::null_mut(), |v| v.as_mut_ptr())
+        CH.get_mut(c as usize).map_or(core::ptr::null_mut(), |v| v.as_mut_ptr())
     }
 }
 
@@ -100,16 +95,8 @@ pub extern "C" fn ms_run() -> u32 {
         match measure(&refs, RATE) {
             Some(s) => {
                 OUT = [
-                    s.centroid,
-                    s.spread,
-                    s.flatness,
-                    s.flatness_hi,
-                    s.entropy,
-                    s.rolloff,
-                    s.flux_peak,
-                    s.lufs.unwrap_or(f64::NAN),
-                    s.lra.unwrap_or(f64::NAN),
-                    s.frames as f64,
+                    s.centroid, s.spread, s.flatness, s.flatness_hi, s.entropy, s.rolloff,
+                    s.flux_peak, s.lufs.unwrap_or(f64::NAN), s.lra.unwrap_or(f64::NAN), s.frames as f64,
                 ];
                 1
             }
@@ -209,10 +196,7 @@ pub extern "C" fn tp_out(i: u32) -> f64 {
 pub extern "C" fn tp_beat(i: u32) -> f64 {
     #[allow(static_mut_refs)]
     unsafe {
-        TEMPO
-            .as_ref()
-            .and_then(|t| t.beats.get(i as usize).copied())
-            .unwrap_or(f64::NAN)
+        TEMPO.as_ref().and_then(|t| t.beats.get(i as usize).copied()).unwrap_or(f64::NAN)
     }
 }
 

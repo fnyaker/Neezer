@@ -218,6 +218,7 @@ impl Biquad {
             self.z2 = 0.0;
         }
     }
+
 }
 
 /// Butterworth Q values for the sections of an order-`2k` cascade.
@@ -252,10 +253,6 @@ mod tests {
     #[test]
     fn butterworth_qs_match_the_tables() {
         let q = butterworth_qs(2);
-        assert!(
-            (q[0] - 0.5412).abs() < 1e-3 && (q[1] - 1.3066).abs() < 1e-3,
-            "{:?}",
-            q
-        );
+        assert!((q[0] - 0.5412).abs() < 1e-3 && (q[1] - 1.3066).abs() < 1e-3, "{:?}", q);
     }
 }

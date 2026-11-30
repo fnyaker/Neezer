@@ -5,11 +5,7 @@
 //! spread of the 3 s short-term loudness. ffmpeg bins the range's histogram at
 //! 0.1 LU; this uses exact percentiles, so a small difference there is expected.
 
-struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
+struct Biquad { b: [f64; 3], a: [f64; 2], z: [f64; 2] }
 
 impl Biquad {
     fn run(&mut self, x: f64) -> f64 {
@@ -29,22 +25,14 @@ fn k_weighting(rate: f64) -> (Biquad, Biquad) {
     let vb = vh.powf(0.4996667741545416);
     let a0 = 1.0 + k / q + k * k;
     let shelf = Biquad {
-        b: [
-            (vh + vb * k / q + k * k) / a0,
-            2.0 * (k * k - vh) / a0,
-            (vh - vb * k / q + k * k) / a0,
-        ],
+        b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
         a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
         z: [0.0; 2],
     };
     let (f1, q1) = (38.13547087602444, 0.5003270373238773);
     let k = (pi * f1 / rate).tan();
     let a0 = 1.0 + k / q1 + k * k;
-    let hp = Biquad {
-        b: [1.0, -2.0, 1.0],
-        a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q1 + k * k) / a0],
-        z: [0.0; 2],
-    };
+    let hp = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q1 + k * k) / a0], z: [0.0; 2] };
     (shelf, hp)
 }
 
@@ -82,39 +70,22 @@ pub fn measure(channels: &[&[f32]], rate: f64) -> Option<(f64, f64)> {
     };
     // Integrated: 400 ms momentary blocks.
     let mom = window(4);
-    let above: Vec<f64> = mom
-        .iter()
-        .copied()
-        .filter(|&p| p > 0.0 && lufs(p) > -70.0)
-        .collect();
+    let above: Vec<f64> = mom.iter().copied().filter(|&p| p > 0.0 && lufs(p) > -70.0).collect();
     if above.is_empty() {
         return None;
     }
     let rel = lufs(above.iter().sum::<f64>() / above.len() as f64) - 10.0;
     let kept: Vec<f64> = above.iter().copied().filter(|&p| lufs(p) > rel).collect();
-    let integrated = if kept.is_empty() {
-        lufs(above.iter().sum::<f64>() / above.len() as f64)
-    } else {
-        lufs(kept.iter().sum::<f64>() / kept.len() as f64)
-    };
+    let integrated = if kept.is_empty() { lufs(above.iter().sum::<f64>() / above.len() as f64) } else { lufs(kept.iter().sum::<f64>() / kept.len() as f64) };
     // Range: 3 s short-term blocks.
-    let short: Vec<f64> = window(30)
-        .into_iter()
-        .filter(|&p| p > 0.0 && lufs(p) > -70.0)
-        .collect();
+    let short: Vec<f64> = window(30).into_iter().filter(|&p| p > 0.0 && lufs(p) > -70.0).collect();
     let lra = if short.is_empty() {
         0.0
     } else {
         let rel = lufs(short.iter().sum::<f64>() / short.len() as f64) - 20.0;
-        let mut l: Vec<f64> = short
-            .iter()
-            .map(|&p| lufs(p))
-            .filter(|&v| v > rel)
-            .collect();
+        let mut l: Vec<f64> = short.iter().map(|&p| lufs(p)).filter(|&v| v > rel).collect();
         l.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-        if l.len() < 2 {
-            0.0
-        } else {
+        if l.len() < 2 { 0.0 } else {
             let at = |q: f64| l[((q * (l.len() - 1) as f64).round() as usize).min(l.len() - 1)];
             at(0.95) - at(0.10)
         }

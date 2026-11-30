@@ -6,13 +6,8 @@ fn main() {
     let ch: usize = a[2].parse().unwrap();
     let mut raw = Vec::new();
     std::io::stdin().read_to_end(&mut raw).unwrap();
-    let all: Vec<f32> = raw
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
-    let planar: Vec<Vec<f32>> = (0..ch)
-        .map(|c| all.iter().skip(c).step_by(ch).copied().collect())
-        .collect();
+    let all: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    let planar: Vec<Vec<f32>> = (0..ch).map(|c| all.iter().skip(c).step_by(ch).copied().collect()).collect();
     let refs: Vec<&[f32]> = planar.iter().map(|v| v.as_slice()).collect();
     match measure::measure(&refs, rate) {
         Some(s) => println!(

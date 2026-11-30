@@ -71,19 +71,13 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
 /// folds it, so `dot4(w, a, b, c, d)[1] == dot(w, b)` to the bit.
 #[inline]
 pub fn dot4(w: &[f32], x0: &[f32], x1: &[f32], x2: &[f32], x3: &[f32]) -> [f32; 4] {
-    let n = w
-        .len()
-        .min(x0.len())
-        .min(x1.len())
-        .min(x2.len())
-        .min(x3.len());
+    let n = w.len().min(x0.len()).min(x1.len()).min(x2.len()).min(x3.len());
     let n8 = n & !7;
     let mut lanes = [[0f32; 4]; 4];
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     unsafe {
         let z = f32x4_splat(0.0);
-        let (mut a0, mut a1, mut b0, mut b1, mut c0, mut c1, mut d0, mut d1) =
-            (z, z, z, z, z, z, z, z);
+        let (mut a0, mut a1, mut b0, mut b1, mut c0, mut c1, mut d0, mut d1) = (z, z, z, z, z, z, z, z);
         let pw = w.as_ptr();
         let (p0, p1, p2, p3) = (x0.as_ptr(), x1.as_ptr(), x2.as_ptr(), x3.as_ptr());
         let mut i = 0;
@@ -100,15 +94,7 @@ pub fn dot4(w: &[f32], x0: &[f32], x1: &[f32], x2: &[f32], x3: &[f32]) -> [f32; 
             d1 = f32x4_add(d1, f32x4_mul(w1, v128_load(p3.add(i + 4) as *const v128)));
             i += 8;
         }
-        for (j, acc) in [
-            f32x4_add(a0, a1),
-            f32x4_add(b0, b1),
-            f32x4_add(c0, c1),
-            f32x4_add(d0, d1),
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (j, acc) in [f32x4_add(a0, a1), f32x4_add(b0, b1), f32x4_add(c0, c1), f32x4_add(d0, d1)].iter().enumerate() {
             lanes[j] = [
                 f32x4_extract_lane::<0>(*acc),
                 f32x4_extract_lane::<1>(*acc),
@@ -152,21 +138,11 @@ pub fn dot4(w: &[f32], x0: &[f32], x1: &[f32], x2: &[f32], x3: &[f32]) -> [f32; 
 /// that order, element for element, with `y` read and written once.
 #[inline]
 pub fn axpy4(y: &mut [f32], a: [f32; 4], x0: &[f32], x1: &[f32], x2: &[f32], x3: &[f32]) {
-    let n = y
-        .len()
-        .min(x0.len())
-        .min(x1.len())
-        .min(x2.len())
-        .min(x3.len());
+    let n = y.len().min(x0.len()).min(x1.len()).min(x2.len()).min(x3.len());
     let n4 = n & !3;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     unsafe {
-        let (v0, v1, v2, v3) = (
-            f32x4_splat(a[0]),
-            f32x4_splat(a[1]),
-            f32x4_splat(a[2]),
-            f32x4_splat(a[3]),
-        );
+        let (v0, v1, v2, v3) = (f32x4_splat(a[0]), f32x4_splat(a[1]), f32x4_splat(a[2]), f32x4_splat(a[3]));
         let py = y.as_mut_ptr();
         let (p0, p1, p2, p3) = (x0.as_ptr(), x1.as_ptr(), x2.as_ptr(), x3.as_ptr());
         let mut i = 0;
@@ -180,11 +156,7 @@ pub fn axpy4(y: &mut [f32], a: [f32; 4], x0: &[f32], x1: &[f32], x2: &[f32], x3:
             i += 4;
         }
     }
-    let start = if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
-        n4
-    } else {
-        0
-    };
+    let start = if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) { n4 } else { 0 };
     let (y, x0, x1, x2, x3) = (&mut y[..n], &x0[..n], &x1[..n], &x2[..n], &x3[..n]);
     for i in start..n {
         let mut v = y[i];
@@ -235,17 +207,7 @@ pub fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
 /// every batch).
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub fn adam(
-    p: &mut [f32],
-    m: &mut [f32],
-    v: &mut [f32],
-    g: &mut [f32],
-    scale: f32,
-    lr: f32,
-    l2: f32,
-    bc1: f32,
-    bc2: f32,
-) {
+pub fn adam(p: &mut [f32], m: &mut [f32], v: &mut [f32], g: &mut [f32], scale: f32, lr: f32, l2: f32, bc1: f32, bc2: f32) {
     const B1: f32 = 0.9;
     const B2: f32 = 0.999;
     const EPS: f32 = 1e-8;
@@ -255,57 +217,25 @@ pub fn adam(
     let rbc2 = (1.0 / (bc2 as f64).sqrt()) as f32;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     unsafe {
-        let (vs, vl2, vb1, vb1c, vb2, vb2c) = (
-            f32x4_splat(scale),
-            f32x4_splat(l2),
-            f32x4_splat(B1),
-            f32x4_splat(1.0 - B1),
-            f32x4_splat(B2),
-            f32x4_splat(1.0 - B2),
-        );
-        let (va, vrb, veps, zero) = (
-            f32x4_splat(step_scale),
-            f32x4_splat(rbc2),
-            f32x4_splat(EPS),
-            f32x4_splat(0.0),
-        );
-        let (pp, pm, pv, pg) = (
-            p.as_mut_ptr(),
-            m.as_mut_ptr(),
-            v.as_mut_ptr(),
-            g.as_mut_ptr(),
-        );
+        let (vs, vl2, vb1, vb1c, vb2, vb2c) =
+            (f32x4_splat(scale), f32x4_splat(l2), f32x4_splat(B1), f32x4_splat(1.0 - B1), f32x4_splat(B2), f32x4_splat(1.0 - B2));
+        let (va, vrb, veps, zero) = (f32x4_splat(step_scale), f32x4_splat(rbc2), f32x4_splat(EPS), f32x4_splat(0.0));
+        let (pp, pm, pv, pg) = (p.as_mut_ptr(), m.as_mut_ptr(), v.as_mut_ptr(), g.as_mut_ptr());
         let mut i = 0;
         while i < n4 {
             let vp = v128_load(pp.add(i) as *const v128);
-            let gi = f32x4_add(
-                f32x4_mul(v128_load(pg.add(i) as *const v128), vs),
-                f32x4_mul(vl2, vp),
-            );
-            let mi = f32x4_add(
-                f32x4_mul(vb1, v128_load(pm.add(i) as *const v128)),
-                f32x4_mul(vb1c, gi),
-            );
-            let vi = f32x4_add(
-                f32x4_mul(vb2, v128_load(pv.add(i) as *const v128)),
-                f32x4_mul(f32x4_mul(vb2c, gi), gi),
-            );
+            let gi = f32x4_add(f32x4_mul(v128_load(pg.add(i) as *const v128), vs), f32x4_mul(vl2, vp));
+            let mi = f32x4_add(f32x4_mul(vb1, v128_load(pm.add(i) as *const v128)), f32x4_mul(vb1c, gi));
+            let vi = f32x4_add(f32x4_mul(vb2, v128_load(pv.add(i) as *const v128)), f32x4_mul(f32x4_mul(vb2c, gi), gi));
             v128_store(pm.add(i) as *mut v128, mi);
             v128_store(pv.add(i) as *mut v128, vi);
-            let step = f32x4_div(
-                f32x4_mul(va, mi),
-                f32x4_add(f32x4_mul(f32x4_sqrt(vi), vrb), veps),
-            );
+            let step = f32x4_div(f32x4_mul(va, mi), f32x4_add(f32x4_mul(f32x4_sqrt(vi), vrb), veps));
             v128_store(pp.add(i) as *mut v128, f32x4_sub(vp, step));
             v128_store(pg.add(i) as *mut v128, zero);
             i += 4;
         }
     }
-    let start = if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
-        n4
-    } else {
-        0
-    };
+    let start = if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) { n4 } else { 0 };
     let (m, v, g) = (&mut m[..n], &mut v[..n], &mut g[..n]);
     for i in start..n {
         let gi = g[i] * scale + l2 * p[i];

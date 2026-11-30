@@ -58,11 +58,7 @@ fn bin_spec(f0: f32, f1: f32, n: usize, hz_per_bin: f32) -> BinSpec {
         };
     }
     let f = ((a + b) / 2.0).clamp(0.0, n as f32 - 1.001);
-    BinSpec {
-        i0: -1,
-        i1: -1,
-        frac: f,
-    }
+    BinSpec { i0: -1, i1: -1, frac: f }
 }
 
 impl BandPlan {
@@ -73,11 +69,7 @@ impl BandPlan {
         let top = 18000f32.fmin(nyquist * 0.92);
         let lowest = 10f32.fmax(22f32.fmin(top / 4.0));
         let mut bands = Vec::with_capacity(BAND_COUNT);
-        let dummy = BinSpec {
-            i0: -1,
-            i1: -1,
-            frac: 0.0,
-        };
+        let dummy = BinSpec { i0: -1, i1: -1, frac: 0.0 };
         for i in 0..BAND_COUNT {
             let f0 = lowest * (top / lowest).powf(i as f32 / BAND_COUNT as f32);
             let f1 = lowest * (top / lowest).powf((i + 1) as f32 / BAND_COUNT as f32);
@@ -91,16 +83,8 @@ impl BandPlan {
             };
             bands.push(BandSpec {
                 mix,
-                lo: if mix < 1.0 {
-                    bin_spec(f0, f1, lo_n, lo_hz)
-                } else {
-                    dummy
-                },
-                hi: if mix > 0.0 {
-                    bin_spec(f0, f1, hi_n, hi_hz)
-                } else {
-                    dummy
-                },
+                lo: if mix < 1.0 { bin_spec(f0, f1, lo_n, lo_hz) } else { dummy },
+                hi: if mix > 0.0 { bin_spec(f0, f1, hi_n, hi_hz) } else { dummy },
             });
         }
         BandPlan { bands }
@@ -173,13 +157,7 @@ impl EnergyPlan {
 
     /// Mean LINEAR power across each band, in dB and linear, from linear
     /// magnitudes (already floored). Power, not magnitude: 10 log10.
-    pub fn read(
-        &self,
-        lo_mag: &[f32],
-        hi_mag: &[f32],
-        out_db: &mut [f32; 6],
-        out_lin: &mut [f32; 6],
-    ) {
+    pub fn read(&self, lo_mag: &[f32], hi_mag: &[f32], out_db: &mut [f32; 6], out_lin: &mut [f32; 6]) {
         for (k, (use_lo, i0, i1)) in self.spec.iter().enumerate() {
             let data = if *use_lo { lo_mag } else { hi_mag };
             let mut sum = 0f32;
@@ -190,11 +168,7 @@ impl EnergyPlan {
                 n += 1.0;
             }
             let mean = if n > 0.0 { sum / n } else { 0.0 };
-            let db = if mean > 0.0 {
-                10.0 * fast_log10(mean)
-            } else {
-                FLOOR_DB
-            };
+            let db = if mean > 0.0 { 10.0 * fast_log10(mean) } else { FLOOR_DB };
             let db = db.fmax(FLOOR_DB);
             out_db[k] = db;
             out_lin[k] = 10f32.powf(db / 10.0);

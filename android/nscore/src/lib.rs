@@ -52,9 +52,7 @@ impl Analyser {
         let n = n.min(self.input.len());
         let made = self.a.push(&self.input[..n]);
         let src = self.a.output();
-        let take = (made * self.frame_len)
-            .min(src.len())
-            .min(self.output.len());
+        let take = (made * self.frame_len).min(src.len()).min(self.output.len());
         self.output[..take].copy_from_slice(&src[..take]);
         take / self.frame_len.max(1)
     }

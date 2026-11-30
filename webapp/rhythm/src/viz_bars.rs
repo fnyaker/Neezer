@@ -126,19 +126,11 @@ impl Bars {
             let mut v = (self.grouped[i] as f64 * Self::gain_at(&gain, t)).fmin(1.0);
             v = v.powf(1.7);
             let s = smooth[i] as f64;
-            let s = if v > s {
-                approach(s, v, 0.035, dt)
-            } else {
-                approach(s, v, 0.16, dt)
-            };
+            let s = if v > s { approach(s, v, 0.035, dt) } else { approach(s, v, 0.16, dt) };
             smooth[i] = s as f32;
             let s = smooth[i] as f64;
             let p = peaks[i] as f64;
-            peaks[i] = if s > p {
-                smooth[i]
-            } else {
-                s.fmax(p - dt * (0.22 + p * 0.35)) as f32
-            };
+            peaks[i] = if s > p { smooth[i] } else { s.fmax(p - dt * (0.22 + p * 0.35)) as f32 };
         }
     }
 }

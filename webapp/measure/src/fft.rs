@@ -15,23 +15,10 @@ impl Fft {
     pub fn new(n: usize) -> Fft {
         assert!(n.is_power_of_two() && n >= 4);
         let bits = n.trailing_zeros();
-        let rev = (0..n)
-            .map(|i| ((i as u32).reverse_bits() >> (32 - bits)) as usize)
-            .collect();
-        let cos = (0..n / 2)
-            .map(|k| (-2.0 * core::f64::consts::PI * k as f64 / n as f64).cos())
-            .collect();
-        let sin = (0..n / 2)
-            .map(|k| (-2.0 * core::f64::consts::PI * k as f64 / n as f64).sin())
-            .collect();
-        Fft {
-            n,
-            rev,
-            cos,
-            sin,
-            re: vec![0.0; n],
-            im: vec![0.0; n],
-        }
+        let rev = (0..n).map(|i| ((i as u32).reverse_bits() >> (32 - bits)) as usize).collect();
+        let cos = (0..n / 2).map(|k| (-2.0 * core::f64::consts::PI * k as f64 / n as f64).cos()).collect();
+        let sin = (0..n / 2).map(|k| (-2.0 * core::f64::consts::PI * k as f64 / n as f64).sin()).collect();
+        Fft { n, rev, cos, sin, re: vec![0.0; n], im: vec![0.0; n] }
     }
 
     /// The forward transform of a complex sequence, in place (`re.len() == n`).

@@ -15,8 +15,8 @@
 //! What is gone is the garbage: the old classifier built a descriptor object,
 //! a list and a sorted copy of every family, ninety times a second.
 
-use crate::util::MinMax;
 use crate::util::{above, below, in_range};
+use crate::util::MinMax;
 
 pub const N_FEAT: usize = 29;
 // Descriptor slots, in the order style.js's RULE_FEATURES names them.
@@ -348,14 +348,7 @@ impl KickShape {
 
     /// One output frame: `kick` is the kick this frame carries, if any;
     /// `piep_late` is features.rs's verdict on the frame PIEP_LATE back.
-    fn process(
-        &mut self,
-        kick: Option<KickSeen>,
-        low_lin: f32,
-        flatness: f32,
-        piep_late: f32,
-        now: f64,
-    ) {
+    fn process(&mut self, kick: Option<KickSeen>, low_lin: f32, flatness: f32, piep_late: f32, now: f64) {
         self.hit = false;
         // The piep starts WITH the kick, so it is read on the three frames
         // after the kick's own — windows ending ~5 to ~37 ms past the onset,
@@ -416,9 +409,7 @@ impl KickShape {
             if self.decay_at == 0.0 && low_lin < self.peak_low * 0.25 && now - self.peak_at > 0.01 {
                 self.decay_at = now;
             }
-            if now - self.t0 > 0.42
-                || (self.decay_at > 0.0 && now - self.decay_at > 0.02 && self.flat_n >= 3.0)
-            {
+            if now - self.t0 > 0.42 || (self.decay_at > 0.0 && now - self.decay_at > 0.02 && self.flat_n >= 3.0) {
                 self.finish(now);
             }
         }
@@ -438,32 +429,19 @@ impl KickShape {
             return;
         }
         self.attack = ((self.peak_at - self.t0) as f32).fmax(0.004);
-        let end = if self.decay_at > 0.0 {
-            self.decay_at
-        } else {
-            now
-        };
+        let end = if self.decay_at > 0.0 { self.decay_at } else { now };
         self.decay = (end - self.peak_at) as f32;
         self.grit = self.flat_sum / self.flat_n;
         // Pitched: the sweep starts high, or it starts in the kick range and
         // falls a long way.
-        let drop = if self.f1 > 0.0 {
-            self.f0 / self.f1
-        } else {
-            1.0
-        };
-        let pitched =
-            ramp(self.f0, 100.0, 160.0).fmax(ramp(drop, 1.4, 2.0) * ramp(self.f0, 80.0, 110.0));
+        let drop = if self.f1 > 0.0 { self.f0 / self.f1 } else { 1.0 };
+        let pitched = ramp(self.f0, 100.0, 160.0).fmax(ramp(drop, 1.4, 2.0) * ramp(self.f0, 80.0, 110.0));
         let noisy = ramp(self.grit, 0.47, 0.57);
         let soft = 1.0 - pitched;
         let hard = pitched * (1.0 - noisy);
         let indus = pitched * noisy;
         if self.f0 > 0.0 {
-            self.f0_avg = if self.f0_avg <= 0.0 {
-                self.f0
-            } else {
-                self.f0_avg + (self.f0 - self.f0_avg) * 0.3
-            };
+            self.f0_avg = if self.f0_avg <= 0.0 { self.f0 } else { self.f0_avg + (self.f0 - self.f0_avg) * 0.3 };
         }
         let k = 0.35 * self.trust;
         self.measured = self.measured.saturating_add(1);
@@ -565,27 +543,12 @@ impl Style {
                 let p1 = next(&mut i).unwrap_or(0.0);
                 let p2 = next(&mut i).unwrap_or(0.0);
                 let p3 = next(&mut i).unwrap_or(0.0);
-                terms.push(Term {
-                    op,
-                    a,
-                    b,
-                    p1,
-                    p2,
-                    p3,
-                });
+                terms.push(Term { op, a, b, p1, p2, p3 });
             }
             if i > t.len() {
                 return false;
             }
-            fams.push(Family {
-                arch: arch.fmin(ARCH_N - 1),
-                tempo_free,
-                fallback,
-                look,
-                range: (lo, hi),
-                groove,
-                terms,
-            });
+            fams.push(Family { arch: arch.fmin(ARCH_N - 1), tempo_free, fallback, look, range: (lo, hi), groove, terms });
         }
         // The profiles follow the families (style.js#profileTable). An older
         // caller's table ends here: the generic profile is the only one.
@@ -609,13 +572,7 @@ impl Style {
                 p.double = flags & 4 != 0;
                 p.beatless = flags & 8 != 0;
                 p.rephase = flags & 0x80 != 0;
-                p.meter = if flags & 0x10 != 0 {
-                    3
-                } else if flags & 0x20 != 0 {
-                    4
-                } else {
-                    0
-                };
+                p.meter = if flags & 0x10 != 0 { 3 } else if flags & 0x20 != 0 { 4 } else { 0 };
                 p.lull = get(2, 0.0).fmax(0.0);
                 p.lock_conf = get(3, 0.12).fmax(0.0);
                 p.kick_score = get(4, 0.55);
@@ -677,11 +634,7 @@ impl Style {
 
     /// Pin the family to the served one (-1 releases it).
     pub fn pin(&mut self, id: i32) {
-        self.pinned = if id >= 0 && (id as usize) < self.families.len() {
-            id
-        } else {
-            -1
-        };
+        self.pinned = if id >= 0 && (id as usize) < self.families.len() { id } else { -1 };
     }
 
     /// How family `id` builds its groove (beat.rs DOWN_MODELS), 0 unknown.
@@ -748,11 +701,7 @@ impl Style {
             sum = 1.0;
             specific = 1.0;
         } else {
-            let tempo_trust = if locked {
-                (confidence * 1.6).clamp(0.25, 1.0)
-            } else {
-                0.0
-            };
+            let tempo_trust = if locked { (confidence * 1.6).clamp(0.25, 1.0) } else { 0.0 };
             for i in 0..self.families.len() {
                 let w = self.eval(&self.families[i], tempo_trust);
                 self.raw[i] = w;
@@ -871,9 +820,7 @@ impl Style {
         let t0 = top[0].1.fmax(0.0);
         let t1 = top[1].1.fmax(0.0);
         let backed = ((self.evidence - 0.05) / (EVIDENCE_FULL - 0.05)).clamp(0.0, 1.0);
-        self.confidence = (t0 * 2.4 * (0.45 + 0.55 * if t0 > 1e-6 { (t0 - t1) / t0 } else { 0.0 }))
-            .clamp(0.0, 1.0)
-            * backed;
+        self.confidence = (t0 * 2.4 * (0.45 + 0.55 * if t0 > 1e-6 { (t0 - t1) / t0 } else { 0.0 })).clamp(0.0, 1.0) * backed;
     }
 
     /// Every family's smoothed weight, in table order.
@@ -882,14 +829,7 @@ impl Style {
     }
 
     /// The kick-shape half, per output frame.
-    pub fn kick_frame(
-        &mut self,
-        kick: Option<KickSeen>,
-        low_lin: f32,
-        flatness: f32,
-        piep: f32,
-        now: f64,
-    ) {
+    pub fn kick_frame(&mut self, kick: Option<KickSeen>, low_lin: f32, flatness: f32, piep: f32, now: f64) {
         self.kick.process(kick, low_lin, flatness, piep, now);
     }
 }
