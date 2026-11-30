@@ -529,3 +529,81 @@ fn stream_opens(bench: &Bench, id: &str) -> usize {
         .filter(|request| request.target() == path)
         .count()
 }
+
+/// **An MP4 whose index comes last plays from the network** — a YouTube m4a.
+///
+/// The probe reads the head only, and an MP4 written without `+faststart`
+/// (ffmpeg's default, yt-dlp's m4a fixup) keeps its `moov` AFTER the data:
+/// « isomp4: missing moov atom », a title the web player plays (it fetches the
+/// end with a Range) and the phone refused. Fails on that code.
+#[test]
+fn an_mp4_with_its_index_at_the_end_plays_from_the_network() {
+    let dir = TempDir::new("m4a-moov-last");
+    let bench = Bench::start();
+    let path = Fixture::ToneM4aMoovLast.write(dir.path());
+    bench.track("yt", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("yt", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 10.0, 0.5);
+    let frames = pump(&mut sink, 0.5);
+    println!("MEASURE m4a moov-last: peak {:.3}", peak(&frames));
+    assert!(peak(&frames) > 0.05, "the m4a played silence");
+    assert!(
+        player.snapshot().error.is_none(),
+        "{:?}",
+        player.snapshot().error
+    );
+    player.shutdown();
+}
+
+/// **A body nobody can decode stops with a sentence — once.**
+///
+/// The probe reads such a body whole, so it is published into the play cache
+/// at its end; "forget the unreadable copy and ask again" then re-downloaded it
+/// for ever while the screen said PLAYING over silence (measured: 16 requests
+/// in 8 s for a WebM). Fails on that code: the requests never stop.
+#[test]
+fn an_undecodable_body_stops_with_a_sentence_and_is_not_fetched_for_ever() {
+    let dir = TempDir::new("undecodable");
+    let bench = Bench::start();
+    let junk = dir.path().join("junk.bin");
+    std::fs::write(&junk, vec![0x42u8; 200 * 1024]).expect("the junk");
+    bench.track("junk", &junk);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("junk", 30)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let stopped = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        snapshot.state == PlayState::Paused && snapshot.error.is_some()
+    });
+    let _ = pump(&mut sink, 3.0);
+    let streams = bench
+        .recorded()
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/junk"))
+        .count();
+    println!(
+        "MEASURE undecodable: {streams} stream request(s), cause {:?}",
+        stopped.error
+    );
+    assert!(streams <= 4, "the body was fetched {streams} times");
+    assert_eq!(
+        stopped.error.as_deref(),
+        Some("format audio non pris en charge")
+    );
+    player.shutdown();
+}

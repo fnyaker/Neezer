@@ -7,6 +7,7 @@ import uniffi.nz_ffi.MenuContext
 import uniffi.nz_ffi.MenuEntry
 import uniffi.nz_ffi.MenuPerson
 import uniffi.nz_ffi.MutationReport
+import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlaylistChoice
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
@@ -171,13 +172,26 @@ class NzTrackActionPlayer(private val player: PlayerApi) : TrackActionPlayer {
     }
 
     override fun startRadio(row: TrackRow) {
-        // `lib/actions.js#startTrackRadio`: a station seeded on this title. One
-        // command: the player asks `/api/radio/track/<id>` on the User lane and
-        // plays the seed first — the tap never waits on the network.
-        player.command(
-            PlayerCommand.StartRadio(kind = "track", id = row.id),
-            System.nanoTime().toULong(),
-        )
+        // `lib/actions.js#startTrackRadio`: a station seeded on this title, the
+        // SEED FIRST. The title being heard keeps playing and the station
+        // replaces what follows (`StartRadio`, the core's path); any other row
+        // is queued itself with the radio context, so it sounds at once and the
+        // player appends the station behind it — the station's own answer need
+        // not hold the seed, and played from its head it started somebody else.
+        val tap = System.nanoTime().toULong()
+        val playing = runCatching { player.snapshot().current?.id }.getOrNull()
+        if (playing == row.id) {
+            player.command(PlayerCommand.StartRadio(kind = "track", id = row.id), tap)
+        } else {
+            player.command(
+                PlayerCommand.PlayQueue(
+                    tracks = listOf(ref(row)),
+                    start = 0u,
+                    context = PlayContext(kind = "radio", id = "track:${row.id}"),
+                ),
+                tap,
+            )
+        }
     }
 
     /** A screen row, as the queue's own reference. */

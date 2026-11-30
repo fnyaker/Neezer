@@ -137,6 +137,25 @@ class AboutModel(
         }
     }
 
+    /**
+     * A tap on one similar title: the similar list FROM it (`NowPlayingMore`'s
+     * `TrackList`, context `similar`). It used to be a `Jump` to the row's
+     * position — but these titles are not in the queue, so the jump landed on
+     * whatever queue row sat at that index.
+     */
+    fun playFrom(player: PlayerPort, row: TrackRow, contextId: String) {
+        val rows = _state.value.similar
+        val start = rows.indexOfFirst { it.key == row.key }
+        if (start < 0) return
+        player.command(
+            PlayerCommand.PlayQueue(
+                tracks = rows.map(::ref),
+                start = start.toUInt(),
+                context = uniffi.nz_ffi.PlayContext(kind = "similar", id = contextId),
+            ),
+        )
+    }
+
     /** « Ajouter à la file »: the same rows, after what is playing. */
     fun queueNext(player: PlayerPort) {
         val rows = _state.value.similar

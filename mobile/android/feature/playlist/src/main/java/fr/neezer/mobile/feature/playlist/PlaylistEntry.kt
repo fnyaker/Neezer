@@ -137,6 +137,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             move = model::move,
             remove = model::removeAt,
             openRow = { _, index -> model.playFrom(index) },
+            playRecommendation = model::playRecommendation,
             more = { row, index ->
                 TrackActions.open(
                     row,

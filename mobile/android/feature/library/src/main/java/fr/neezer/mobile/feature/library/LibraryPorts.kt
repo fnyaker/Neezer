@@ -255,10 +255,17 @@ class NzLibraryPlayer(private val player: PlayerApi) : LibraryPlayer {
     }
 
     override fun playShuffled(tracks: List<TrackRow>, contextKind: String, contextId: String) {
-        // The queue first, then shuffle mode: the SPA's `shufflePlay` keeps the
-        // list whole and lets the player draw from it.
-        play(tracks, 0, contextKind, contextId)
-        player.command(PlayerCommand.SetShuffle(on = true), 0uL)
+        if (tracks.isEmpty()) return
+        // `stores.js#shufflePlay`, the player's own: the WHOLE list shuffled,
+        // from its first row. « Play in order, then shuffle on » kept the list's
+        // first title first, every time.
+        player.command(
+            PlayerCommand.ShufflePlay(
+                tracks = tracks.map(::ref),
+                context = PlayContext(kind = contextKind, id = contextId),
+            ),
+            0uL,
+        )
     }
 
     override fun playNext(row: TrackRow) {

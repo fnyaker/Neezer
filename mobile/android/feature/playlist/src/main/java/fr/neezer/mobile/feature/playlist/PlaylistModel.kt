@@ -1063,6 +1063,11 @@ class PlaylistModel(
         player.play(page, "playlist", state.id, start = index)
     }
 
+    /** A suggestion under the list: that title, then its radio (`playThenRadio`). */
+    fun playRecommendation(row: TrackRow) {
+        player.play(listOf(row), "radio", "track:${row.id}")
+    }
+
     fun playAll() {
         val state = _state.value
         val rows = state.rows ?: return

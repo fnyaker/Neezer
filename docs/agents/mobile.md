@@ -8845,3 +8845,47 @@ test qui échoue sur l'ancien code (`player/tests/rules.rs`) :
 Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pour le vrai serveur
 (Opus généré, sans longueur, `X-NS-Error`, `409`) — rejouer le scénario contre `perf_api --serve`.
 
+### NC3 — « Pour toi » joue un autre titre ; YouTube ne joue pas (2026-11-30, v1.6.11)
+
+1. **Un tap « Pour toi » jouait le premier titre de la radio, pas celui touché.** L'accueil met
+   `[titre]` en file avec un contexte `radio` (`playThenRadio`) ; étant la dernière ligne, il demande
+   aussitôt la suite (`NeedMore`), et la réponse était `auto_extend` — AJOUTER ET AVANCER, la
+   continuation de FIN de file du SPA (`autoExtend`). Le haut-parleur passait à la radio, l'écran
+   nommait encore le titre touché. Règle : pendant que la ligne joue, la suite est AJOUTÉE sans bouger
+   la tête de lecture (`extend`, `Player.svelte#ensureUpcoming`) ; `auto_extend` seulement si la file
+   est finie (`a_tapped_recommendation_plays_itself_and_its_radio_follows` : ancien code index 1,
+   « r1 » entendu).
+2. **Un m4a dont le `moov` suit les données** (ffmpeg sans `+faststart`, le correctif m4a de yt-dlp)
+   ne se sondait pas : la sonde ne lit que la tête (« isomp4: missing moov atom »). Le navigateur, lui,
+   va chercher la fin par une plage. Un corps de longueur connue dont la sonde échoue est rouvert une
+   fois avec les plages permises pendant la sonde
+   (`an_mp4_with_its_index_at_the_end_plays_from_the_network`).
+3. **Un corps illisible était retéléchargé sans fin** (16 requêtes en 8 s, l'écran « en lecture » sur
+   du silence) : la sonde le lit en entier, il est publié dans le cache, et « oublier la copie et
+   redemander » (NC1) recommençait. Une fois par ligne, puis la politique normale ; la phrase est
+   « format audio non pris en charge » (le détail de symphonia va au journal)
+   (`an_undecodable_body_stops_with_a_sentence_and_is_not_fetched_for_ever`).
+4. Les refus YouTube (`youtube-unreachable`, `-disabled`, `-denied`) sont finaux comme ceux de Deezer,
+   avec leur phrase, mais la file PASSE au titre suivant (un titre YouTube est un repli parmi des titres
+   Deezer) ; seul un refus Deezer arrête la file.
+5. **« Lancer la radio »** jouait la liste du serveur depuis sa tête (la graine pas forcément dedans) :
+   le titre en cours continue et la radio le suit, une graine ailleurs passe en tête, le menu envoie la
+   ligne elle-même (`a_track_radio_starts_with_its_own_seed`).
+6. **Lecture aléatoire** : « lire dans l'ordre puis aléatoire » (bibliothèque, playlist, télécommande)
+   commençait toujours par le 1er titre ; la fiche mélangeait elle-même (rien à restaurer). Une seule
+   voie : `PlayerCommand::ShufflePlay` → `nz_player::Command::shuffle_play`
+   (`a_shuffle_play_draws_its_first_row_and_turning_it_off_restores_the_order`). La télécommande :
+   `toggle_shuffle` était « activer » à chaque fois.
+7. **L'index touché après une ligne sans id** : le cœur retirait la ligne puis passait l'index tel quel
+   (la ligne suivante jouait) (`a_tap_below_an_unplayable_row_plays_the_row_tapped`).
+8. **Taps qui jouaient autre chose** : une suggestion sous une playlist (`openRow(track, 0)` = la
+   playlist depuis la ligne 0) ; un titre « similaire » de « À propos » (`Jump` vers une position de la
+   file alors que le titre n'y est pas). Le premier joue ce titre puis sa radio, le second la liste des
+   similaires depuis lui (`NowPlayingMore.svelte`).
+9. **La continuation est sans fin, comme le web** (`Player.svelte#radioSeed`, `autoplay: true` à chaque
+   nouvelle file) : un album, une playlist, une file sans contexte continuent avec la radio de leur
+   DERNIER titre, un artiste avec sa radio, une station de genre avec son style ; seuls un podcast et un
+   mix d'ambiance s'arrêtent (`Context::wants_more`, `need_more`)
+   (`an_album_that_ends_goes_on_with_the_radio_of_its_last_title`). « Lire » un artiste (`PlayEntity`)
+   est sa RADIO (`actions.js#playEntity`).
+

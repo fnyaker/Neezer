@@ -210,7 +210,10 @@ impl Host {
         let mut settings_changed = false;
         for item in pending {
             match item {
-                host::Pending::Command(command) => self.player.apply(&core_commands(command)),
+                host::Pending::Command(command) => {
+                    let shuffle_now = self.player.now().shuffle;
+                    self.player.apply(&core_commands(command, shuffle_now))
+                }
                 host::Pending::Setting { key, value } => {
                     // The crate does not decide what THIS build lends: the key
                     // must be one of ours, and its value is validated by the
@@ -354,11 +357,11 @@ fn entry_of(row: &Row) -> nz_player::Entry {
 
 /// A command that came over the wire, as this player's own commands.
 ///
-/// One wire op can be two of ours: `shuffle_play` replaces the queue AND turns
-/// shuffle on, and `PlayerState::apply` cannot do both in one call. Everything
-/// else is one for one — the wire's tags ARE `commands.js`'s op names, which is
+/// One wire op is one of ours; `toggle_shuffle` reads the player's state
+/// (`shuffle_now`) because the core's command is a SET. Everything else is one
+/// for one — the wire's tags ARE `commands.js`'s op names, which is
 /// why a remote command is DECODED by `nz-remote` and never re-dispatched here.
-pub(crate) fn core_commands(command: WireCommand) -> Vec<player::Command> {
+pub(crate) fn core_commands(command: WireCommand, shuffle_now: bool) -> Vec<player::Command> {
     use nz_player::Command as Wire;
     match command {
         Wire::Play { .. } => vec![player::Command::Play],
@@ -384,7 +387,9 @@ pub(crate) fn core_commands(command: WireCommand) -> Vec<player::Command> {
             v: args.v.clamp(0.0, 1.0) as f32,
         }],
         Wire::ToggleMute { .. } => vec![player::Command::ToggleMute],
-        Wire::ToggleShuffle { .. } => vec![player::Command::SetShuffle { on: true }],
+        // A TOGGLE: it was `on: true` every time, so a controller could turn
+        // shuffle on and never off again.
+        Wire::ToggleShuffle { .. } => vec![player::Command::SetShuffle { on: !shuffle_now }],
         Wire::CycleRepeat { .. } => vec![player::Command::CycleRepeat],
         Wire::AddToQueue { args } => vec![player::Command::AddToQueue {
             tracks: tracks_of(args.tracks),
@@ -397,14 +402,13 @@ pub(crate) fn core_commands(command: WireCommand) -> Vec<player::Command> {
             start: args.start as u32,
             context: args.context,
         }],
-        Wire::ShufflePlay { args } => vec![
-            player::Command::PlayQueue {
-                tracks: tracks_of(args.tracks),
-                start: 0,
-                context: args.context,
-            },
-            player::Command::SetShuffle { on: true },
-        ],
+        // `stores.js#shufflePlay`, the player's own: the WHOLE list shuffled
+        // from its first row. As « play in order, then shuffle on » the first
+        // row was always the list's first.
+        Wire::ShufflePlay { args } => vec![player::Command::ShufflePlay {
+            tracks: tracks_of(args.tracks),
+            context: args.context,
+        }],
     }
 }
 

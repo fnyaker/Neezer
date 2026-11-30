@@ -248,6 +248,13 @@ pub enum PlayerCommand {
         start: u32,
         context: Option<PlayContext>,
     },
+    /// « Lecture aléatoire » of a list the screen holds (`stores.js#shufflePlay`):
+    /// the whole list shuffled, from its first row, the order kept for when
+    /// shuffle is turned off. A screen never shuffles the rows itself.
+    ShufflePlay {
+        tracks: Vec<TrackRef>,
+        context: Option<PlayContext>,
+    },
     /// `album`, `playlist`, `artist`, `favorites`, `flow`, `radio`, `podcast`…
     PlayEntity {
         kind: String,
@@ -799,6 +806,14 @@ fn core_command(cmd: PlayerCommand) -> core::Command {
         } => core::Command::PlayQueue {
             tracks: tracks.into_iter().map(core_track).collect(),
             start,
+            context: context.map(|context| core::Context {
+                kind: context.kind,
+                id: Some(context.id).filter(|id| !id.is_empty()),
+                title: None,
+            }),
+        },
+        PlayerCommand::ShufflePlay { tracks, context } => core::Command::ShufflePlay {
+            tracks: tracks.into_iter().map(core_track).collect(),
             context: context.map(|context| core::Context {
                 kind: context.kind,
                 id: Some(context.id).filter(|id| !id.is_empty()),
@@ -1365,6 +1380,13 @@ mod tests {
                 core::Command::CycleRepeat => PlayerCommand::CycleRepeat,
                 core::Command::SetVolume { v } => PlayerCommand::SetVolume { v },
                 core::Command::ToggleMute => PlayerCommand::ToggleMute,
+                core::Command::ShufflePlay { tracks, context } => PlayerCommand::ShufflePlay {
+                    tracks: tracks.into_iter().map(track_ref).collect(),
+                    context: context.map(|context| PlayContext {
+                        kind: context.kind,
+                        id: context.id.unwrap_or_default(),
+                    }),
+                },
                 core::Command::PlayQueue {
                     tracks,
                     start,

@@ -268,7 +268,7 @@ class ReleaseShelfModel(
     fun shuffle() {
         val rows = _state.value.rows
         if (rows.isEmpty()) return
-        player.playList(rows.shuffled(), 0, CONTEXT_RELEASES, kind)
+        player.shuffleList(rows, CONTEXT_RELEASES, kind)
     }
 
     /** One row of the list: it plays, its ⋯ is MB10's menu (the entry's). */

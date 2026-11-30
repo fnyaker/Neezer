@@ -352,6 +352,13 @@ pub enum Command {
         id: String,
         shuffle: bool,
     },
+    /// « Lecture aléatoire » of a list the screen already holds
+    /// (`stores.js#shufflePlay`): the WHOLE list shuffled, from its first row,
+    /// the original order kept for when shuffle is turned off.
+    ShufflePlay {
+        tracks: Vec<TrackRef>,
+        context: Option<Context>,
+    },
     AddToQueue {
         tracks: Vec<TrackRef>,
     },
@@ -595,12 +602,33 @@ impl Machine {
                 self.effects(nz_player::Command::set_volume(f64::from(v)), now)
             }
             Command::ToggleMute => self.effects(nz_player::Command::toggle_mute(), now),
+            Command::ShufflePlay { tracks, context } => {
+                let entries = entries_of(tracks);
+                if entries.is_empty() {
+                    return Action::Effects(Vec::new());
+                }
+                self.push_progress(now);
+                self.effects(nz_player::Command::shuffle_play(entries, context), now)
+            }
             Command::PlayQueue {
                 tracks,
                 start,
                 context,
             } => {
-                let entries = entries_of(tracks);
+                // The tapped row is found in the list AS SENT: a row with no
+                // usable id above it is dropped here, and passing `start` on
+                // unchanged started the row after the one tapped.
+                let mut at = 0;
+                let mut entries = Vec::with_capacity(tracks.len());
+                for (index, track) in tracks.into_iter().enumerate() {
+                    if let Some(entry) = track.entry() {
+                        if index as u32 == start {
+                            at = entries.len();
+                        }
+                        entries.push(entry);
+                    }
+                }
+                let start = at as u32;
                 if entries.is_empty() {
                     return Action::Effects(Vec::new());
                 }
@@ -718,6 +746,8 @@ struct Work {
     /// What the session heard, for the Flow's own session report.
     heard: Vec<(String, u32)>,
     last_queue_version: u64,
+    /// Rows whose unreadable play-cache copy was already forgotten once.
+    forgot: std::collections::HashSet<String>,
 }
 
 impl Player {
@@ -845,6 +875,7 @@ impl Player {
                 persist_at: 0,
                 heard: Vec::new(),
                 last_queue_version: queue_version,
+                forgot: std::collections::HashSet::new(),
             };
             std::thread::Builder::new()
                 .name("nz-player".to_owned())
@@ -907,7 +938,10 @@ impl Player {
         // rows. A jump to the SAME row keeps its pending voice: a seek that is
         // still opening at the same position is the one the jump wants, and
         // dropping it left no voice at all (`a_jump_after_a_pause_and_a_seek_renders`).
-        let was_queue = matches!(&cmd, Command::PlayQueue { .. });
+        let was_queue = matches!(
+            &cmd,
+            Command::PlayQueue { .. } | Command::ShufflePlay { .. }
+        );
         let was_jump = matches!(&cmd, Command::Jump { .. });
         let was_step = matches!(&cmd, Command::Next | Command::Prev);
         let engine_before = self.engine.current_id();
@@ -1210,6 +1244,7 @@ impl Player {
             persist_at: 0,
             heard: Vec::new(),
             last_queue_version: 0,
+            forgot: std::collections::HashSet::new(),
         };
         self.report_progress(now, &mut work, true);
         self.perform(effects, now, Some(&mut work));
@@ -1702,6 +1737,7 @@ impl Player {
                 .collect()
         };
         let heard = work.heard.clone();
+        let last = exclude.last().cloned();
         let mut gone = self.opener.gone();
         let runtime = self.runtime_handle();
         let answer = {
@@ -1710,13 +1746,29 @@ impl Player {
                 filler.heard(id, *seconds);
             }
             filler.exclude(exclude);
+            // The web's `radioSeed` (`Player.svelte`): a radio refills from its
+            // seed, an artist from the artist's radio, a genre station from its
+            // style, and ANY other list from the radio of its LAST title — the
+            // continuation is endless (`autoplay: true` on every new queue).
+            // Until this, an album or a playlist just stopped at its end.
             match context.kind.as_str() {
                 "flow" => filler.flow(&None, flow::FLOW_REFILL_N),
                 "radio" => {
                     let (kind, id) = split_context(&context);
                     filler.radio(&kind, &id)
                 }
-                _ => Ok(Vec::new()),
+                "artist" | "artist-radio" => match context.id.as_deref() {
+                    Some(id) if !id.is_empty() => {
+                        let id = id.split_once(':').map_or(id, |(_, rest)| rest);
+                        filler.radio("artist", id)
+                    }
+                    _ => last_title_radio(&mut filler, &last),
+                },
+                "genre-radio" => match context.id.as_deref() {
+                    Some(id) if !id.is_empty() => filler.genre(id),
+                    _ => last_title_radio(&mut filler, &last),
+                },
+                _ => last_title_radio(&mut filler, &last),
             }
         };
         match answer {
@@ -1724,7 +1776,20 @@ impl Player {
                 let effects = {
                     let mut machine = self.lock();
                     machine.queue_version += 1;
-                    machine.state.auto_extend(rows, now)
+                    // `NeedMore` is asked as soon as the playing row is the LAST
+                    // one — right after a « Pour toi » tap queued that one title.
+                    // While it still plays, the station's rows are APPENDED and the
+                    // playhead stays (`Player.svelte#ensureUpcoming` → `extend`);
+                    // only a queue that already ran out moves on to them
+                    // (`autoExtend`, the web's end-of-queue continuation). Answered
+                    // with `auto_extend` every time, the tap jumped to the station's
+                    // first row: the screen named David Guetta, the speaker played
+                    // something else (v1.6.11, reported).
+                    if machine.state.playing() {
+                        machine.state.extend(rows, now).1
+                    } else {
+                        machine.state.auto_extend(rows, now)
+                    }
                 };
                 self.perform(effects, now, Some(work));
             }
@@ -1756,7 +1821,11 @@ impl Player {
                     id: Some(id.to_owned()),
                     title: None,
                 };
-                self.play_rows(rows, 0, Some(context), now, work);
+                if shuffle {
+                    self.shuffle_rows_play(rows, context, now, work);
+                } else {
+                    self.play_rows(rows, 0, Some(context), now, work);
+                }
             }
             Ok(Fill::Rows(_)) => self.publish_fault("Cette liste est vide".to_owned()),
             Ok(Fill::Flow { style }) => self.start_flow(&style, now, work),
@@ -1777,12 +1846,55 @@ impl Player {
             filler.radio(kind, id)
         };
         match answer {
-            Ok(rows) if !rows.is_empty() => {
+            Ok(mut rows) if !rows.is_empty() => {
                 let context = Context {
                     kind: "radio".to_owned(),
                     id: Some(format!("{kind}:{id}")),
                     title: None,
                 };
+                // « A radio starts with its own seed, then what sounds like it »
+                // (`actions.js#startTrackRadio`). The station's answer need not
+                // hold the seed, nor lead with it: played from its first row, a
+                // « Lancer la radio » on David Guetta started somebody else.
+                if kind == "track" {
+                    let current_is_seed = {
+                        let machine = self.lock();
+                        machine.state.current().and_then(|entry| entry.reference()) == Some(id)
+                    };
+                    let is_seed = |row: &Entry| row.reference() == Some(id) || row.key() == id;
+                    let seed_in_rows = rows.iter().find(|row| is_seed(row)).cloned();
+                    rows.retain(|row| !is_seed(row));
+                    if current_is_seed {
+                        // The seed is the title being heard: it goes on, and the
+                        // station replaces what was coming after it.
+                        let effects = {
+                            let mut machine = self.lock();
+                            machine.queue_version += 1;
+                            let mut effects = machine.state.replace_upcoming(rows, now);
+                            effects.extend(machine.state.set_context(Some(context), now));
+                            effects
+                        };
+                        self.perform(effects, now, Some(work));
+                        return;
+                    }
+                    let seed = {
+                        let machine = self.lock();
+                        machine
+                            .state
+                            .queue()
+                            .iter()
+                            .find(|entry| is_seed(entry))
+                            .map(|entry| (**entry).clone())
+                            .or(seed_in_rows)
+                    };
+                    if let Some(seed) = seed {
+                        rows.insert(0, seed);
+                    }
+                }
+                if rows.is_empty() {
+                    self.publish_fault("Rien à proposer pour cette radio".to_owned());
+                    return;
+                }
                 self.play_rows(rows, 0, Some(context), now, work);
             }
             Ok(_) => self.publish_fault("Rien à proposer pour cette radio".to_owned()),
@@ -1813,6 +1925,22 @@ impl Player {
             Ok(_) => self.publish_fault("Rien à proposer pour l'instant".to_owned()),
             Err(cause) => self.publish_fault(cause),
         }
+    }
+
+    /// `play_rows`, shuffled by the player (`stores.js#shufflePlay`).
+    fn shuffle_rows_play(&self, rows: Vec<Entry>, context: Context, now: u64, work: &mut Work) {
+        let effects = {
+            let mut machine = self.lock();
+            machine.queue_version += 1;
+            machine.bump();
+            machine
+                .state
+                .apply(nz_player::Command::shuffle_play(rows, Some(context)), now)
+        };
+        self.stop_generation
+            .store(self.engine.max_generation(), Ordering::SeqCst);
+        self.engine.stop_current();
+        self.perform(effects, now, Some(work));
     }
 
     fn play_rows(
@@ -1961,6 +2089,8 @@ impl Player {
     /// handover, so the bar and the notification name the track being heard
     /// (`Player.svelte#adoptIncoming`).
     fn on_started(&self, id: &str, position_s: f64, now: u64, work: &mut Work) {
+        // A row that plays may have its copy forgotten again some other day.
+        work.forgot.remove(id);
         let (current, pending, next) = {
             let machine = self.lock();
             let current = machine
@@ -2094,7 +2224,14 @@ impl Player {
         // The copy is forgotten and the row is asked of the network at once;
         // a second failure finds no copy and meets the policy below. Never a
         // download: that is the person's, and it stays.
-        if !Faults::retryable(cause.as_ref()) && self.forget_cached(&id) {
+        // ONCE per row: a body that cannot be decoded is read whole by the
+        // probe and published again at its end, so "forget and ask again" with
+        // no bound re-downloaded it for ever, silently (measured: 16 requests in
+        // 8 s for a WebM title, the screen PLAYING over silence).
+        if !Faults::retryable(cause.as_ref())
+            && work.forgot.insert(id.clone())
+            && self.forget_cached(&id)
+        {
             tracing::info!(id = %id, "unreadable play-cache copy forgotten, asking the network");
             {
                 let mut machine = self.lock();
@@ -2713,6 +2850,15 @@ pub fn split_context(context: &Context) -> (String, String) {
     match id.split_once(':') {
         Some((kind, rest)) => (kind.to_owned(), rest.to_owned()),
         None => ("track".to_owned(), id),
+    }
+}
+
+/// The radio of a list's LAST title: what an album, a playlist or a queue with
+/// no context continues with once it runs out (the web's `sessionFor` seed).
+fn last_title_radio(filler: &mut Filler<'_>, last: &Option<String>) -> Result<Vec<Entry>, String> {
+    match last {
+        Some(id) => filler.radio("track", id),
+        None => Ok(Vec::new()),
     }
 }
 

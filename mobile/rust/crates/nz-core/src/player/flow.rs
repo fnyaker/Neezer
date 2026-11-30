@@ -107,27 +107,29 @@ impl<'a> Filler<'a> {
             });
         }
         if kind == "radio" {
-            return Ok(Fill::Radio {
-                kind: "track".to_owned(),
-                id: id.to_owned(),
-            });
+            // A radio context's id is `<kind>:<id>` or a bare track id.
+            let (kind, id) = match id.split_once(':') {
+                Some((kind, rest)) => (kind.to_owned(), rest.to_owned()),
+                None => ("track".to_owned(), id.to_owned()),
+            };
+            return Ok(Fill::Radio { kind, id });
         }
         let api = Arc::clone(&self.api);
         let tracks = match kind.as_str() {
             "album" => entries(self.wait(api.album(id))?.tracks),
             "playlist" => entries(self.wait(api.playlist(id))?.tracks),
-            "artist" => entries(self.wait(api.artist_tracks(id))?.tracks),
+            // « Lire » an artist is the artist's RADIO (`actions.js#playEntity`).
+            "artist" => entries(self.wait(api.artist_radio(id))?.tracks),
             "favorites" => entries(self.wait(api.my_favorites())?.tracks),
             "local" | "uploads" => entries(self.wait(api.my_local())?.tracks),
             "podcast" | "show" => self.episodes(id)?,
             "genre" => entries(self.wait(api.genre_radio(id, None))?.tracks),
             other => return Err(format!("Type de liste inconnu : {other}")),
         };
-        let mut rows = tracks;
-        if shuffle {
-            shuffle_rows(&mut rows);
-        }
-        Ok(Fill::Rows(rows))
+        // Shuffling is the PLAYER's (`shuffle_play`): it keeps the order for
+        // when shuffle is turned off, and turns the shuffle flag on.
+        let _ = shuffle;
+        Ok(Fill::Rows(tracks))
     }
 
     /// One Flow request: `n` titles with the session's own vocabulary
@@ -167,6 +169,18 @@ impl<'a> Filler<'a> {
         let mut rows = entries(answer);
         // Never hand back what is already queued or just heard: a station that
         // repeats itself is the reported "the radio plays the same three songs".
+        rows.retain(|row| {
+            !self.exclude.iter().any(|seen| seen == row.key())
+                && !self.heard.iter().any(|(seen, _)| seen == row.key())
+        });
+        Ok(rows)
+    }
+
+    /// A genre station's next titles (`genre-radio`), the queue's own rows
+    /// excluded like a radio's.
+    pub fn genre(&mut self, id: &str) -> Result<Vec<nz_player::Entry>, String> {
+        let api = Arc::clone(&self.api);
+        let mut rows = entries(self.wait(api.genre_radio(id, None))?.tracks);
         rows.retain(|row| {
             !self.exclude.iter().any(|seen| seen == row.key())
                 && !self.heard.iter().any(|(seen, _)| seen == row.key())
@@ -273,61 +287,9 @@ pub fn entries(tracks: Vec<nz_model::Track>) -> Vec<nz_player::Entry> {
         .collect()
 }
 
-/// A shuffle of the rows a `PlayEntity` just fetched. Deterministic on the rows
-/// themselves, which is what a test can assert, and the state machine
-/// re-shuffles properly when the person presses the shuffle button.
-fn shuffle_rows(rows: &mut [nz_player::Entry]) {
-    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
-    for row in rows.iter() {
-        for byte in row.key().bytes() {
-            seed = seed.rotate_left(7) ^ u64::from(byte);
-            seed = seed.wrapping_mul(0x100_0000_01B3);
-        }
-    }
-    let len = rows.len();
-    if len < 2 {
-        return;
-    }
-    for at in (1..len).rev() {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let swap = (seed >> 33) as usize % (at + 1);
-        rows.swap(at, swap);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A shuffle of a fetched list keeps every row, and the same rows give the
-    /// same order — a test can assert where a shuffled album starts.
-    #[test]
-    fn a_shuffle_of_a_fetched_list_keeps_every_row_and_is_reproducible() {
-        let make = || -> Vec<nz_player::Entry> {
-            (0..50)
-                .map(|n| nz_player::Entry::new(format!("key-{n}")))
-                .collect()
-        };
-        let mut first = make();
-        let mut second = make();
-        shuffle_rows(&mut first);
-        shuffle_rows(&mut second);
-        assert_eq!(first, second);
-
-        let mut keys: Vec<&str> = first.iter().map(|row| row.key()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        assert_eq!(keys.len(), 50, "no row was lost or duplicated");
-        let original: Vec<String> = (0..50).map(|n| format!("key-{n}")).collect();
-        let shuffled: Vec<&str> = first.iter().map(|row| row.key()).collect();
-        assert_ne!(
-            shuffled,
-            original.iter().map(String::as_str).collect::<Vec<_>>(),
-            "the order really moved"
-        );
-    }
 
     /// A library row is keyed by its UUID and names the Deezer number as the
     /// reference: the same track from two screens is one queue entry.

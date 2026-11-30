@@ -1135,3 +1135,272 @@ fn a_cold_title_restored_at_a_position_plays_from_there() {
     );
     player.shutdown();
 }
+
+/// **A « Pour toi » tap plays the title tapped, and its radio comes AFTER it.**
+///
+/// The home queues that one title with a `radio` context (`playThenRadio`).
+/// Being the last row, it asks the station for more at once — and the answer
+/// was `auto_extend`, which appends AND moves the playhead: the speaker jumped
+/// to the station's first row while the screen still named the tapped title
+/// (v1.6.11, reported: « je vois David Guetta, j'ai totalement autre chose »).
+/// Fails on that code: the engine plays « r1 ».
+#[test]
+fn a_tapped_recommendation_plays_itself_and_its_radio_follows() {
+    let dir = TempDir::new("reco-radio");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    for id in ["seed", "r1", "r2", "r3"] {
+        bench.track(id, &path);
+    }
+    bench.radio(&["r1", "r2", "r3"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("seed", 45)],
+            start: 0,
+            context: Some(nz_player::Context {
+                kind: "radio".to_owned(),
+                id: Some("seed".to_owned()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let _ = pump_until(&mut sink, &player, 15.0, |snapshot| snapshot.len == 4);
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 1.0);
+    let snapshot = player.snapshot();
+    println!(
+        "MEASURE reco tap: queue {} rows, index {:?}, heard {:?}",
+        snapshot.len,
+        snapshot.index,
+        player.engine.current_id()
+    );
+    assert_eq!(
+        snapshot.index,
+        Some(0),
+        "the playhead moved off the tapped title"
+    );
+    assert_eq!(
+        snapshot.current.map(|now| now.key).as_deref(),
+        Some("seed"),
+        "the screen names another title"
+    );
+    assert_eq!(
+        player.engine.current_id().as_deref(),
+        Some("seed"),
+        "the speaker plays another title"
+    );
+    assert_eq!(
+        snapshot.len, 4,
+        "the station's rows follow the tapped title"
+    );
+    player.shutdown();
+}
+
+/// **« Lancer la radio » starts with its own seed** (`actions.js#startTrackRadio`).
+///
+/// The station's answer need not hold the seed, nor lead with it: played from
+/// its head, a radio on the title being heard cut it and started somebody else.
+/// The title being heard goes on (no reload) and the station follows it; a
+/// seed elsewhere in the queue is played FIRST. Fails on the old code: « r1 ».
+#[test]
+fn a_track_radio_starts_with_its_own_seed() {
+    let dir = TempDir::new("track-radio-seed");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    for id in ["seed", "other", "r1", "r2"] {
+        bench.track(id, &path);
+    }
+    bench.radio(&["r1", "r2"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+
+    // 1. The seed is the title being heard.
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("seed", 45), track_ref_of("other", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 1.0);
+    let before = player.position().position_s;
+    player.command(
+        Command::StartRadio {
+            kind: "track".to_owned(),
+            id: "seed".to_owned(),
+        },
+        2,
+    );
+    let snapshot = pump_until(&mut sink, &player, 10.0, |snapshot| snapshot.len == 3);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    println!(
+        "MEASURE radio on the playing seed: queue {keys:?}, at {:.2} s (was {before:.2})",
+        player.position().position_s
+    );
+    assert_eq!(keys, vec!["seed", "r1", "r2"]);
+    assert_eq!(snapshot.index, Some(0));
+    assert_eq!(player.engine.current_id().as_deref(), Some("seed"));
+    assert!(
+        player.position().position_s >= before,
+        "the seed was restarted"
+    );
+
+    // 2. The seed is another row of the queue: it plays first.
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("other", 45), track_ref_of("seed", 45)],
+            start: 0,
+            context: None,
+        },
+        3,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 0.5);
+    player.command(
+        Command::StartRadio {
+            kind: "track".to_owned(),
+            id: "seed".to_owned(),
+        },
+        4,
+    );
+    let _ = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot
+            .current
+            .as_ref()
+            .is_some_and(|now| now.key == "seed")
+    });
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 0.5);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    println!("MEASURE radio on a queued seed: queue {keys:?}");
+    assert_eq!(keys.first().map(String::as_str), Some("seed"));
+    assert_eq!(player.engine.current_id().as_deref(), Some("seed"));
+    player.shutdown();
+}
+
+/// **« Lecture aléatoire » shuffles the WHOLE list and keeps its order**
+/// (`stores.js#shufflePlay`).
+///
+/// The library and the playlist sent « play in order, then shuffle on »: the
+/// list's FIRST title began every shuffle. The entity sheet shuffled the rows
+/// itself, so turning shuffle off "restored" a shuffled order.
+#[test]
+fn a_shuffle_play_draws_its_first_row_and_turning_it_off_restores_the_order() {
+    let dir = TempDir::new("shuffle-play");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    let ids: Vec<String> = (0..30).map(|n| format!("t{n}")).collect();
+    for id in &ids {
+        bench.track(id, &path);
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut firsts = Vec::new();
+    for round in 0..6 {
+        player.command(
+            Command::ShufflePlay {
+                tracks: ids.iter().map(|id| track_ref_of(id, 3)).collect(),
+                context: None,
+            },
+            round + 1,
+        );
+        let snapshot = pump_until(&mut sink, &player, 5.0, |snapshot| {
+            snapshot.shuffle && snapshot.len == 30 && snapshot.index == Some(0)
+        });
+        firsts.push(snapshot.current.map(|now| now.key).unwrap_or_default());
+    }
+    println!("MEASURE shuffle play: first rows {firsts:?}");
+    assert!(
+        firsts.iter().any(|first| first != "t0"),
+        "every shuffle began with the list's first row: {firsts:?}"
+    );
+    player.command(Command::SetShuffle { on: false }, 9);
+    let _ = pump_until(&mut sink, &player, 5.0, |snapshot| !snapshot.shuffle);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    assert_eq!(keys, ids, "shuffle off restores the list's own order");
+    player.shutdown();
+}
+
+/// **The row tapped is the row heard, even below a row with no usable id.**
+///
+/// The core drops a row it cannot name in a URL before the queue sees it; the
+/// tapped index was then passed on unchanged and started the NEXT row. Fails on
+/// that code: « y » plays for a tap on « x ».
+#[test]
+fn a_tap_below_an_unplayable_row_plays_the_row_tapped() {
+    let dir = TempDir::new("tap-below-bad");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("x", &path);
+    bench.track("y", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let bad = crate::player::TrackRef {
+        key: "not a url id".to_owned(),
+        id: "pas/valide".to_owned(),
+        ..track_ref_of("bad", 3)
+    };
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![bad, track_ref_of("x", 3), track_ref_of("y", 3)],
+            start: 1,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 10.0, 0.3);
+    assert_eq!(player.engine.current_id().as_deref(), Some("x"));
+    assert_eq!(
+        player.snapshot().current.map(|now| now.key).as_deref(),
+        Some("x")
+    );
+    player.shutdown();
+}
+
+/// **An album that ends goes on with the radio of its last title**, like the
+/// web (`Player.svelte#radioSeed`: every new queue is `autoplay`). The phone
+/// stopped dead at the end of every album and playlist. Fails on that code: the
+/// queue never grows and nothing plays after « b ».
+#[test]
+fn an_album_that_ends_goes_on_with_the_radio_of_its_last_title() {
+    let dir = TempDir::new("album-continues");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    for id in ["a", "b", "r1", "r2"] {
+        bench.track(id, &path);
+    }
+    bench.radio(&["r1", "r2"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 1,
+            context: Some(nz_player::Context {
+                kind: "album".to_owned(),
+                id: Some("al1".to_owned()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let grown = pump_until(&mut sink, &player, 10.0, |snapshot| snapshot.len == 4);
+    assert_eq!(grown.index, Some(1), "the top-up never moves the playhead");
+    let asked: Vec<String> = bench
+        .recorded()
+        .iter()
+        .map(Recorded::line)
+        .filter(|line| line.contains("/api/radio/"))
+        .collect();
+    println!("MEASURE album continuation: {asked:?}");
+    assert!(
+        asked.iter().any(|line| line.contains("/api/radio/track/b")),
+        "the continuation is the radio of the LAST title: {asked:?}"
+    );
+    let next = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        snapshot.index == Some(2)
+    });
+    assert_eq!(next.current.map(|now| now.key).as_deref(), Some("r1"));
+    player.shutdown();
+}

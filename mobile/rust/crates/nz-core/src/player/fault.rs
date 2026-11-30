@@ -102,7 +102,11 @@ impl Faults {
     /// refused for this account) rather than this title's: the next title would
     /// meet the same refusal, so skipping only eats the queue.
     pub fn provider_wide(cause: Option<&SourceError>) -> bool {
-        matches!(cause, Some(SourceError::Provider { message, .. }) if provider_sentence(message).is_some())
+        matches!(
+            cause,
+            Some(SourceError::Provider { message, .. })
+                if provider_refusal(message).is_some_and(|(_, whole)| whole)
+        )
     }
 
     /// One failure of the CURRENT track. `has_next` and `repeat_one` are the
@@ -157,16 +161,26 @@ impl Faults {
     }
 }
 
-/// The French sentence of a provider-wide refusal, from the `X-NS-Error` code
-/// `source_error` keeps at the head of the message (`"<code>: <body>"`).
-fn provider_sentence(message: &str) -> Option<&'static str> {
+/// The French sentence of a provider's refusal, from the `X-NS-Error` code
+/// `source_error` keeps at the head of the message (`"<code>: <body>"`), and
+/// whether it holds for the WHOLE queue: Deezer's does (every row of a Deezer
+/// queue would meet it); YouTube's does not — a YouTube title is a fallback
+/// among Deezer ones, so the list moves on past it.
+fn provider_refusal(message: &str) -> Option<(&'static str, bool)> {
     let code = message.split(':').next().unwrap_or("").trim();
     match code {
-        "deezer-unreachable" => Some("Deezer est injoignable depuis le serveur"),
-        "deezer-disabled" => Some("Deezer est désactivé sur le serveur"),
-        "deezer-denied" => Some("Deezer n'est pas autorisé pour ce compte"),
+        "deezer-unreachable" => Some(("Deezer est injoignable depuis le serveur", true)),
+        "deezer-disabled" => Some(("Deezer est désactivé sur le serveur", true)),
+        "deezer-denied" => Some(("Deezer n'est pas autorisé pour ce compte", true)),
+        "youtube-unreachable" => Some(("YouTube est injoignable depuis le serveur", false)),
+        "youtube-disabled" => Some(("YouTube est désactivé sur le serveur", false)),
+        "youtube-denied" => Some(("YouTube n'est pas autorisé pour ce compte", false)),
         _ => None,
     }
+}
+
+fn provider_sentence(message: &str) -> Option<&'static str> {
+    provider_refusal(message).map(|(sentence, _)| sentence)
 }
 
 #[cfg(test)]
@@ -281,6 +295,21 @@ mod tests {
         assert_eq!(
             Faults::cause_text(Some(&deezer_out)),
             "Deezer est injoignable depuis le serveur"
+        );
+        // YouTube's refusal is final too, but a YouTube title is a fallback
+        // among Deezer ones: the list moves on past it.
+        let youtube_out = SourceError::Provider {
+            status: 503,
+            message: "youtube-unreachable: YouTube est injoignable".into(),
+        };
+        assert!(!Faults::retryable(Some(&youtube_out)));
+        assert_eq!(
+            Faults::new().failed(Some(&youtube_out), true, false),
+            Action::Skip
+        );
+        assert_eq!(
+            Faults::cause_text(Some(&youtube_out)),
+            "YouTube est injoignable depuis le serveur"
         );
         assert_eq!(
             Faults::cause_text(Some(&not_found())),

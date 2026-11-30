@@ -45,11 +45,17 @@ impl Context {
         }
     }
 
-    /// Whether a queue that runs out may ask for more instead of stopping: the
-    /// Flow and the radios (`lib/flow.js`, `lib/queryradio.js`). A playlist, an
-    /// album or a show ends where it ends.
+    /// Whether a queue that runs out may ask for more instead of stopping.
+    ///
+    /// The web player's continuation is ENDLESS (`Player.svelte#ensureUpcoming`
+    /// and `#radioSeed`, `stores.js`: every new queue sets `autoplay: true`): a
+    /// radio refills from its seed, an artist from the artist's radio, a genre
+    /// station from its style, and ANY other list — an album, a playlist, the
+    /// favourites — from the radio of its last title. Only a podcast (a show
+    /// ends with its last episode) and a mood mix (`playMood`, `autoplay:
+    /// false`) end where they end; « Vider la file » turns it off (`autoplay`).
     pub fn wants_more(&self) -> bool {
-        matches!(self.kind.as_str(), "flow" | "radio")
+        !matches!(self.kind.as_str(), "podcast" | "show" | "mood")
     }
 }
 
@@ -454,12 +460,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_flow_and_the_radios_ask_for_more() {
+    fn every_list_but_a_show_and_a_mood_continues_like_the_web() {
         assert!(Context::new("flow").wants_more());
         assert!(Context::new("radio").wants_more());
-        assert!(!Context::new("album").wants_more());
-        assert!(!Context::new("playlist").wants_more());
-        assert!(!Context::default().wants_more());
+        assert!(Context::new("album").wants_more());
+        assert!(Context::new("playlist").wants_more());
+        assert!(Context::new("artist").wants_more());
+        assert!(!Context::new("podcast").wants_more());
+        assert!(!Context::new("mood").wants_more());
     }
 
     #[test]

@@ -1497,6 +1497,13 @@ fn build_at(
     // 2. A network body. What the server says decides the mechanism.
     let deadline = Instant::now() + inner.cfg.seek_poll_limit;
     let mut announced_deferred = false;
+    // The probe reads the head only (a seekable source makes symphonia read the
+    // END first). An MP4 whose `moov` index sits AFTER its data — what ffmpeg
+    // writes without `+faststart`, and yt-dlp's m4a fixup does — cannot be
+    // probed that way at all: « isomp4: missing moov atom », a YouTube title
+    // the web player (which fetches the end with a Range) plays and the phone
+    // refused. Such a body is opened once more with ranges allowed in the probe.
+    let mut seek_in_probe = false;
     loop {
         if inner.stopped.load(Ordering::Relaxed) {
             return Err(EngineError::Decode("moteur arrêté".into()));
@@ -1601,14 +1608,27 @@ fn build_at(
         )
         .map_err(|e| EngineError::Decode(format!("tampon disque : {e}")))?;
         let probing = source.probe_handle();
+        if seek_in_probe {
+            probing.store(false, Ordering::Release);
+        }
         let seek_s = if slice { 0.0 } else { target.unwrap_or(0.0) };
-        let prepared = decode::prepare(
+        let prepared = match decode::prepare(
             Box::new(source),
             seek_s,
             inner.cfg.sample_rate,
-            Some(probing),
+            (!seek_in_probe).then_some(probing),
             rewindable,
-        )?;
+        ) {
+            Ok(prepared) => prepared,
+            Err(decode::DecodeError::Unsupported(cause))
+                if !seek_in_probe && rewindable && !slice =>
+            {
+                tracing::debug!(id, %cause, "head-only probe failed: probing again with ranges");
+                seek_in_probe = true;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         return finish(inner, prepared, id, position_s);
     }
 }

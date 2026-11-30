@@ -295,18 +295,16 @@ class NzEntityPlayer(private val player: PlayerApi) : EntityPlayer {
         tapNs: Long,
     ) {
         if (tracks.isEmpty()) return
-        // `stores.js#shufflePlay`: the list is shuffled ONCE, then the queue is
-        // replaced — the player's shuffle flag then keeps the rest in its own
-        // order, which is what the SPA's state does too.
+        // `stores.js#shufflePlay`, the player's own: the whole list shuffled
+        // from its first row, its ORDER kept for when shuffle is turned off (a
+        // list shuffled here first had nothing left to restore).
         player.command(
-            PlayerCommand.PlayQueue(
-                tracks = tracks.shuffled().map(::ref),
-                start = 0u,
+            PlayerCommand.ShufflePlay(
+                tracks = tracks.map(::ref),
                 context = PlayContext(kind = contextKind, id = contextId),
             ),
-            0uL,
+            tapNs.toULong(),
         )
-        player.command(PlayerCommand.SetShuffle(on = true), 0uL)
     }
 
     override fun playNext(row: TrackRow) {

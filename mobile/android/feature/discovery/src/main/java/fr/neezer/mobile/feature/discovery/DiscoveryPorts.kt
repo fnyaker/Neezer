@@ -373,6 +373,9 @@ interface PlayPort {
     fun playRow(row: TrackRow, id: String)
 
     fun playNext(row: TrackRow)
+
+    /** « Mélanger »: the whole list shuffled by the PLAYER (`shufflePlay`). */
+    fun shuffleList(rows: List<TrackRow>, kind: String, id: String)
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -384,6 +387,8 @@ object NoPlay : PlayPort {
     override fun playRow(row: TrackRow, id: String) = Unit
 
     override fun playNext(row: TrackRow) = Unit
+
+    override fun shuffleList(rows: List<TrackRow>, kind: String, id: String) = Unit
 }
 
 /** The real port: `PlayerCommand`, on the player's own worker. */
@@ -401,6 +406,17 @@ class NzPlayPort(private val player: PlayerApi) : PlayPort {
                 // MB3b's context is a kind and an id: the SPA's "Récap 2026"
                 // title has no field to travel in, and inventing one would be a
                 // contract change another lot owns.
+                context = PlayContext(kind = kind, id = id),
+            ),
+            0uL,
+        )
+    }
+
+    override fun shuffleList(rows: List<TrackRow>, kind: String, id: String) {
+        if (rows.isEmpty()) return
+        player.command(
+            PlayerCommand.ShufflePlay(
+                tracks = rows.map(::ref),
                 context = PlayContext(kind = kind, id = id),
             ),
             0uL,

@@ -227,7 +227,12 @@ fn classify(error: SymphoniaError) -> String {
     match error {
         SymphoniaError::IoError(e) => format!("lecture impossible : {e}"),
         SymphoniaError::DecodeError(e) => format!("décodage impossible : {e}"),
-        SymphoniaError::Unsupported(e) => format!("format non pris en charge : {e}"),
+        // The person reads a sentence; symphonia's own words (« core (probe):
+        // no suitable format reader found ») go to the log, not the screen.
+        SymphoniaError::Unsupported(e) => {
+            tracing::debug!(target: "nz_audio", reason = e, "unsupported audio");
+            "format audio non pris en charge".to_owned()
+        }
         SymphoniaError::ResetRequired => "flux réinitialisé".into(),
         other => other.to_string(),
     }

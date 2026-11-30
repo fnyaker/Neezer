@@ -476,4 +476,20 @@ class PlaylistModelTest {
         assertNull("the sheet closes once it added", model.state.value.add)
         assertEquals(1, harness.service.appends)
     }
+
+    /**
+     * A suggestion's tap plays THAT title (then its radio). It was wired to
+     * `openRow(track, 0)`: the playlist from its first row, another title.
+     */
+    @Test
+    fun a_suggestion_tap_plays_the_suggestion_not_the_playlist() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        val suggestion = PlaylistFixtures.tracks(1).first().copy(key = "rec-1", id = "rec-1")
+        model.playRecommendation(suggestion)
+        assertEquals(listOf(1 to "track:rec-1"), harness.player.played)
+    }
 }
+

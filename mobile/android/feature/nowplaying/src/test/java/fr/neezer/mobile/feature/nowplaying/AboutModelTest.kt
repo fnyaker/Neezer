@@ -77,6 +77,28 @@ class AboutModelTest {
         advanceUntilIdle()
     }
 
+    /**
+     * A tap on a similar title plays the similar list FROM it. It was a `Jump`
+     * to the row's position, and these titles are not in the queue: the jump
+     * landed on another title.
+     */
+    @Test
+    fun a_similar_title_tapped_plays_the_list_from_it() = runTest {
+        val service = FakeService()
+        val player = FakePlayerPort()
+        val model = model(service, this)
+        model.load("9001", "9001")
+        advanceUntilIdle()
+
+        val tapped = model.state.value.similar[1]
+        model.playFrom(player, tapped, "9001")
+        val command = player.commands.single() as PlayerCommand.PlayQueue
+        assertEquals(listOf("9002", "9003"), command.tracks.map { it.key })
+        assertEquals(1u, command.start)
+        assertEquals("similar", command.context?.kind)
+        assertTrue(player.commands.none { it is PlayerCommand.Jump })
+    }
+
     /** « Ajouter à la file » appends the same rows and replaces nothing. */
     @Test
     fun queue_next_appends() = runTest {
