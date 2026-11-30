@@ -408,7 +408,7 @@ fn the_position_is_the_seek_target_until_the_seek_lands() {
     }
     let landed = player.position().position_s;
     assert!(
-        landed >= 30.0 && landed < 40.0,
+        (30.0..40.0).contains(&landed),
         "the clock does not run from the target after the seek landed: {landed:.2} s"
     );
     player.shutdown();
