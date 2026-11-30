@@ -240,12 +240,7 @@ fun AboutSheet(
                             .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(NzRadius.field))
                             .clickable(role = Role.Button) {
-                                player.command(
-                                    uniffi.nz_ffi.PlayerCommand.Jump(
-                                        index = row.position,
-                                        key = row.key,
-                                    ),
-                                )
+                                key?.let { about?.playFrom(player, row, it) }
                             }
                             .padding(horizontal = NzSpacing.xs, vertical = NzSpacing.xxs),
                         verticalAlignment = Alignment.CenterVertically,

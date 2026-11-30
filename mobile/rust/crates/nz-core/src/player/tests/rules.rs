@@ -1357,3 +1357,50 @@ fn a_tap_below_an_unplayable_row_plays_the_row_tapped() {
     );
     player.shutdown();
 }
+
+/// **An album that ends goes on with the radio of its last title**, like the
+/// web (`Player.svelte#radioSeed`: every new queue is `autoplay`). The phone
+/// stopped dead at the end of every album and playlist. Fails on that code: the
+/// queue never grows and nothing plays after « b ».
+#[test]
+fn an_album_that_ends_goes_on_with_the_radio_of_its_last_title() {
+    let dir = TempDir::new("album-continues");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    for id in ["a", "b", "r1", "r2"] {
+        bench.track(id, &path);
+    }
+    bench.radio(&["r1", "r2"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 1,
+            context: Some(nz_player::Context {
+                kind: "album".to_owned(),
+                id: Some("al1".to_owned()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let grown = pump_until(&mut sink, &player, 10.0, |snapshot| snapshot.len == 4);
+    assert_eq!(grown.index, Some(1), "the top-up never moves the playhead");
+    let asked: Vec<String> = bench
+        .recorded()
+        .iter()
+        .map(Recorded::line)
+        .filter(|line| line.contains("/api/radio/"))
+        .collect();
+    println!("MEASURE album continuation: {asked:?}");
+    assert!(
+        asked.iter().any(|line| line.contains("/api/radio/track/b")),
+        "the continuation is the radio of the LAST title: {asked:?}"
+    );
+    let next = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        snapshot.index == Some(2)
+    });
+    assert_eq!(next.current.map(|now| now.key).as_deref(), Some("r1"));
+    player.shutdown();
+}

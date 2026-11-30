@@ -8868,4 +8868,24 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
 4. Les refus YouTube (`youtube-unreachable`, `-disabled`, `-denied`) sont finaux comme ceux de Deezer,
    avec leur phrase, mais la file PASSE au titre suivant (un titre YouTube est un repli parmi des titres
    Deezer) ; seul un refus Deezer arrête la file.
+5. **« Lancer la radio »** jouait la liste du serveur depuis sa tête (la graine pas forcément dedans) :
+   le titre en cours continue et la radio le suit, une graine ailleurs passe en tête, le menu envoie la
+   ligne elle-même (`a_track_radio_starts_with_its_own_seed`).
+6. **Lecture aléatoire** : « lire dans l'ordre puis aléatoire » (bibliothèque, playlist, télécommande)
+   commençait toujours par le 1er titre ; la fiche mélangeait elle-même (rien à restaurer). Une seule
+   voie : `PlayerCommand::ShufflePlay` → `nz_player::Command::shuffle_play`
+   (`a_shuffle_play_draws_its_first_row_and_turning_it_off_restores_the_order`). La télécommande :
+   `toggle_shuffle` était « activer » à chaque fois.
+7. **L'index touché après une ligne sans id** : le cœur retirait la ligne puis passait l'index tel quel
+   (la ligne suivante jouait) (`a_tap_below_an_unplayable_row_plays_the_row_tapped`).
+8. **Taps qui jouaient autre chose** : une suggestion sous une playlist (`openRow(track, 0)` = la
+   playlist depuis la ligne 0) ; un titre « similaire » de « À propos » (`Jump` vers une position de la
+   file alors que le titre n'y est pas). Le premier joue ce titre puis sa radio, le second la liste des
+   similaires depuis lui (`NowPlayingMore.svelte`).
+9. **La continuation est sans fin, comme le web** (`Player.svelte#radioSeed`, `autoplay: true` à chaque
+   nouvelle file) : un album, une playlist, une file sans contexte continuent avec la radio de leur
+   DERNIER titre, un artiste avec sa radio, une station de genre avec son style ; seuls un podcast et un
+   mix d'ambiance s'arrêtent (`Context::wants_more`, `need_more`)
+   (`an_album_that_ends_goes_on_with_the_radio_of_its_last_title`). « Lire » un artiste (`PlayEntity`)
+   est sa RADIO (`actions.js#playEntity`).
 

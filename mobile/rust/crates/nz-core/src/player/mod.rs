@@ -1737,6 +1737,7 @@ impl Player {
                 .collect()
         };
         let heard = work.heard.clone();
+        let last = exclude.last().cloned();
         let mut gone = self.opener.gone();
         let runtime = self.runtime_handle();
         let answer = {
@@ -1745,13 +1746,29 @@ impl Player {
                 filler.heard(id, *seconds);
             }
             filler.exclude(exclude);
+            // The web's `radioSeed` (`Player.svelte`): a radio refills from its
+            // seed, an artist from the artist's radio, a genre station from its
+            // style, and ANY other list from the radio of its LAST title — the
+            // continuation is endless (`autoplay: true` on every new queue).
+            // Until this, an album or a playlist just stopped at its end.
             match context.kind.as_str() {
                 "flow" => filler.flow(&None, flow::FLOW_REFILL_N),
                 "radio" => {
                     let (kind, id) = split_context(&context);
                     filler.radio(&kind, &id)
                 }
-                _ => Ok(Vec::new()),
+                "artist" | "artist-radio" => match context.id.as_deref() {
+                    Some(id) if !id.is_empty() => {
+                        let id = id.split_once(':').map_or(id, |(_, rest)| rest);
+                        filler.radio("artist", id)
+                    }
+                    _ => last_title_radio(&mut filler, &last),
+                },
+                "genre-radio" => match context.id.as_deref() {
+                    Some(id) if !id.is_empty() => filler.genre(id),
+                    _ => last_title_radio(&mut filler, &last),
+                },
+                _ => last_title_radio(&mut filler, &last),
             }
         };
         match answer {
@@ -1804,7 +1821,11 @@ impl Player {
                     id: Some(id.to_owned()),
                     title: None,
                 };
-                self.play_rows(rows, 0, Some(context), now, work);
+                if shuffle {
+                    self.shuffle_rows_play(rows, context, now, work);
+                } else {
+                    self.play_rows(rows, 0, Some(context), now, work);
+                }
             }
             Ok(Fill::Rows(_)) => self.publish_fault("Cette liste est vide".to_owned()),
             Ok(Fill::Flow { style }) => self.start_flow(&style, now, work),
@@ -1904,6 +1925,22 @@ impl Player {
             Ok(_) => self.publish_fault("Rien à proposer pour l'instant".to_owned()),
             Err(cause) => self.publish_fault(cause),
         }
+    }
+
+    /// `play_rows`, shuffled by the player (`stores.js#shufflePlay`).
+    fn shuffle_rows_play(&self, rows: Vec<Entry>, context: Context, now: u64, work: &mut Work) {
+        let effects = {
+            let mut machine = self.lock();
+            machine.queue_version += 1;
+            machine.bump();
+            machine
+                .state
+                .apply(nz_player::Command::shuffle_play(rows, Some(context)), now)
+        };
+        self.stop_generation
+            .store(self.engine.max_generation(), Ordering::SeqCst);
+        self.engine.stop_current();
+        self.perform(effects, now, Some(work));
     }
 
     fn play_rows(
@@ -2813,6 +2850,15 @@ pub fn split_context(context: &Context) -> (String, String) {
     match id.split_once(':') {
         Some((kind, rest)) => (kind.to_owned(), rest.to_owned()),
         None => ("track".to_owned(), id),
+    }
+}
+
+/// The radio of a list's LAST title: what an album, a playlist or a queue with
+/// no context continues with once it runs out (the web's `sessionFor` seed).
+fn last_title_radio(filler: &mut Filler<'_>, last: &Option<String>) -> Result<Vec<Entry>, String> {
+    match last {
+        Some(id) => filler.radio("track", id),
+        None => Ok(Vec::new()),
     }
 }
 

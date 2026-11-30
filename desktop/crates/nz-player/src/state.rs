@@ -1086,7 +1086,7 @@ impl PlayerState {
         self.autoplay
             && self.index >= 0
             && self.index + 1 == self.queue.len() as i64
-            && self.context.as_ref().is_some_and(Context::wants_more)
+            && self.context.as_ref().is_none_or(Context::wants_more)
             && self.asked_more.as_deref() != self.current_arc().map(|e| e.key())
     }
 
@@ -1145,8 +1145,10 @@ impl PlayerState {
             effects.push(Effect::PreloadNext(next));
         }
 
+        // A queue with no context continues too (the web's `sessionFor` seeds it
+        // with its last title): it asks under an empty kind.
         if self.should_ask_more()
-            && let Some(context) = self.context.clone()
+            && let Some(context) = self.context.clone().or_else(|| Some(Context::new("")))
         {
             effects.push(Effect::NeedMore { context });
             self.asked_more = key_now;

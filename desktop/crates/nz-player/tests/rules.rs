@@ -166,7 +166,13 @@ fn next_at_the_end_stops_unless_repeat_all() {
         listen(&effects).is_none(),
         "the same row is not a new listen"
     );
-    assert!(need_more(&effects).is_none(), "no context to top up");
+    // The web's continuation is endless: a queue with no context asks for more
+    // (its last title seeds a radio, `Player.svelte#radioSeed`).
+    assert_eq!(
+        need_more(&effects).map(|c| c.kind),
+        Some(String::new()),
+        "a list that runs out asks for its continuation"
+    );
 
     // The same queue with repeat all: back to the top.
     let mut state = playing(&["a", "b"], 1);
@@ -223,13 +229,13 @@ fn a_flow_top_up_is_asked_once_per_row() {
         let effects = state.apply(Command::set_volume(0.5), 1_000 * tick);
         assert!(need_more(&effects).is_none());
     }
-    // Playing an album does not ask at all.
-    let mut album = PlayerState::new();
-    album.apply(
-        Command::play_queue(rows(&["a", "b"]), 1, Some(Context::new("album"))),
+    // A show ends with its last episode: it never asks.
+    let mut show = PlayerState::new();
+    show.apply(
+        Command::play_queue(rows(&["a", "b"]), 1, Some(Context::new("podcast"))),
         0,
     );
-    assert!(need_more(&album.apply(Command::next(), 1_000)).is_none());
+    assert!(need_more(&show.apply(Command::next(), 1_000)).is_none());
 }
 
 #[test]
