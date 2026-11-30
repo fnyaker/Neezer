@@ -269,7 +269,7 @@ class PlayerBackdropTest {
         // « il est peint », jamais une horloge. La boucle est BORNÉE (10 s) et
         // ne teste qu'un fait ; `waitUntil` seul ne voit pas un travail fini sur
         // `Dispatchers.Default` (mesuré : « Condition still not satisfied »).
-        awaitBackdropPainted()
+        awaitBackdropPainted(if (loader != null && cover != null) PLAYER_BACKDROP_COVER_TAG else PLAYER_BACKDROP_TAG)
         // `captureToImage()` attend un redraw de fenêtre que Robolectric ne fait
         // pas (« Condition still not satisfied after 2000 ms », mesuré) : on
         // dessine l'arbre de l'Activity dans un bitmap, ce que fait aussi le
@@ -283,11 +283,16 @@ class PlayerBackdropTest {
         return bitmap.asImageBitmap()
     }
 
-    private fun awaitBackdropPainted() {
+    /**
+     * Since NP1 the groove paints FIRST and the sleeve after: waiting on "a field
+     * is painted" captured the groove and measured it as the cover (luminance
+     * and chroma under the thresholds). A test that gives a sleeve waits for it.
+     */
+    private fun awaitBackdropPainted(tag: String) {
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {
             rule.waitForIdle()
-            if (rule.onAllNodesWithTag(PLAYER_BACKDROP_TAG).fetchSemanticsNodes().isNotEmpty()) return
+            if (rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()) return
             Thread.sleep(10)
         }
         error("le champ du lecteur n'a jamais été peint en 10 s")

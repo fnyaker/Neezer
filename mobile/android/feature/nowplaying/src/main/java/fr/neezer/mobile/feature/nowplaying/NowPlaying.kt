@@ -39,11 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
@@ -418,7 +420,7 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
  * back key and a drag all jumped back to the top before leaving (`transitions.md`
  * P1's own trap) — and a finger could not move it at all.
  *
- * The numbers are the plan's shared ones, no more: **28 % of the sheet height** or
+ * The numbers: **20 % of the sheet height** ([DISMISS_FRACTION]; P2 said 28 %) or
  * **125 dp/s** decides, the dismissal springs at `spring(0.8f, 400f)` (Apple's
  * Music, WWDC 2018, S4) and the snap back at `spring(1f, 400f)` — 100 % damping,
  * so it never overshoots the top edge. The settle is seeded with the release's
@@ -464,7 +466,7 @@ internal fun PlayerSheetFrame(
     var dragStart by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val moves = Sillon.motion.moves
-    val tracker = remember { VelocityTracker() }
+    val path = remember { FingerPath() }
     val settleJob = remember { mutableStateOf<Job?>(null) }
 
     // One settle at a time, from the offset the sheet has NOW and with the speed
@@ -556,9 +558,10 @@ internal fun PlayerSheetFrame(
                     var cancelled = false
                     var travelY = 0f
                     var travelX = 0f
+                    // The finger's path in a FIXED frame ([FingerPath]): the node
+                    // follows the finger, so its local positions cannot carry a speed.
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    tracker.resetTracking()
-                    tracker.addPosition(down.uptimeMillis, down.position)
+                    path.down(down.uptimeMillis)
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -570,19 +573,22 @@ internal fun PlayerSheetFrame(
                                 // only way to tell them apart, and S8 needs to: a cancel
                                 // must not decide.
                                 if (change.isConsumed) cancelled = true
-                                tracker.addPosition(change.uptimeMillis, change.position)
+                                path.move(change.uptimeMillis, change.positionChangeIgnoreConsumed())
                                 break
                             }
                             if (!change.pressed) {
                                 cancelled = true
                                 break
                             }
+                            // Before the claim, a child that took the gesture (the
+                            // cover carousel, the seek rail) consumed it: not ours.
+                            if (!claimed && change.isConsumed) break
                             val delta = change.positionChange()
                             // Fed from the first move, before the axis is decided: the
                             // tracker needs the travel before the slop, or a flick under
                             // the distance reports no velocity at all (SwipeRow measured
                             // the same with two samples).
-                            tracker.addPosition(change.uptimeMillis, change.position)
+                            path.move(change.uptimeMillis, delta)
                             if (!claimed) {
                                 travelY += delta.y
                                 travelX += delta.x
@@ -617,8 +623,11 @@ internal fun PlayerSheetFrame(
                         settleTo(start, 0f, RETURN_DAMPING)
                         return@awaitEachGesture
                     }
-                    val velocity = tracker.calculateVelocity().y.let { if (it.isNaN()) 0f else it }
-                    val dismiss = offsetY > sheetHeight * 0.28f || velocity > flingPx
+                    val velocity = path.velocityY()
+                    // Distance OR a downward flick; a clear flick back UP keeps the
+                    // sheet open even past the distance (the finger changed its mind).
+                    val dismiss = velocity > flingPx ||
+                        (offsetY > sheetHeight * DISMISS_FRACTION && velocity > -flingPx)
                     if (dismiss) {
                         settleTo(sheetHeight, velocity, DISMISS_DAMPING) { onDismiss() }
                     } else {
@@ -631,8 +640,49 @@ internal fun PlayerSheetFrame(
     }
 }
 
+/**
+ * The finger's path in a FIXED frame, and the speed read on it.
+ *
+ * `PlayerSheetFrame` used to feed its `VelocityTracker` with `change.position`,
+ * which is LOCAL to the node — and that node follows the finger 1:1. On a device
+ * a frame runs between two moves, the sheet moves under the finger, the local
+ * position stays where it was, and the tracker read ≈ 0 dp/s: only the distance
+ * could close the player (the field report: "il faut un énorme swipe"). The
+ * deltas (`positionChange`) are screen deltas, so their running sum is the path
+ * the speed is read on, wherever the sheet has gone.
+ */
+internal class FingerPath {
+    private val tracker = VelocityTracker()
+    private var x = 0f
+    private var y = 0f
+
+    fun down(uptimeMillis: Long) {
+        tracker.resetTracking()
+        x = 0f
+        y = 0f
+        tracker.addPosition(uptimeMillis, Offset.Zero)
+    }
+
+    fun move(uptimeMillis: Long, delta: Offset) {
+        x += delta.x
+        y += delta.y
+        tracker.addPosition(uptimeMillis, Offset(x, y))
+    }
+
+    /** Downward speed in px/s; 0 when the samples cannot say. */
+    fun velocityY(): Float = tracker.calculateVelocity().y.let { if (it.isNaN()) 0f else it }
+}
+
 /** The plan's sheet-dismiss speed, `AnchoredDraggableMinFlingVelocity` (S2/S4). */
 private val DISMISS_VELOCITY = 125.dp
+
+/**
+ * The distance that closes the player on a slow release. 28 % (P2) asked for a
+ * long drag on a tall phone (≈ 220 dp on 800 dp); Material's `ModalBottomSheet`
+ * hides past half of its OWN height, but a full-screen sheet is judged against
+ * the thumb's reach, and Apple Music closes a slow drag at about a fifth.
+ */
+internal const val DISMISS_FRACTION = 0.2f
 
 /**
  * The plan's two springs (S4, Apple's Music on WWDC 2018): 80 % damping on the way

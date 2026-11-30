@@ -56,6 +56,7 @@ mod persist;
 mod quality;
 mod sleep;
 mod source;
+mod warm;
 
 #[cfg(test)]
 mod tests;
@@ -463,11 +464,19 @@ pub struct Player {
     stop_generation: AtomicU64,
     duration: AtomicU64,
     buffered: AtomicU64,
+    /// Where a load or a seek was ASKED to start, until its voice speaks
+    /// (`NO_TARGET` otherwise). The engine's clock still runs the OLD voice
+    /// while the new one opens: read raw, the bar jumped back to where the
+    /// finger left it, then forward again a second later — on the screen, the
+    /// notification and the car alike.
+    target: AtomicU64,
     playing: AtomicBool,
     rebuffers: AtomicU64,
     /// The last route the platform named (MB12's verdict reads it).
     route: Mutex<AudioRoute>,
     start: Instant,
+    /// The next titles kept whole on the device (`warm.rs`, `playcache.js`).
+    warmer: warm::Warmer,
 }
 
 /// The locked state: the machine, its settings and what the snapshot carries.
@@ -682,6 +691,8 @@ enum Job {
     Engine(EngineEvent),
     Audio,
     Screen(bool),
+    /// `warm.rs` published this row into the play cache.
+    Warmed(String),
     Shutdown,
 }
 
@@ -742,6 +753,10 @@ impl Player {
         // (docs/agents/lan-nodes.md, *Mobile FFI*).
         let source =
             crate::lan::PlayerSource::new(Arc::clone(&opener) as Arc<dyn nz_audio::StreamOpener>);
+        let (swept, swept_bytes) = sweep_orphan_spools(&core.cache().audio_dir());
+        if swept > 0 {
+            tracing::info!(files = swept, bytes = swept_bytes, "orphan spools removed");
+        }
         let config = EngineConfig {
             sample_rate: 48_000,
             volume: 1.0,
@@ -765,6 +780,7 @@ impl Player {
         let queue_version = 1;
         let machine = Machine::new(state, audio);
         let (jobs, jobs_rx) = std::sync::mpsc::channel();
+        let warm_jobs = Mutex::new(jobs.clone());
 
         let player = Arc::new(Player {
             core: Arc::clone(&core),
@@ -788,10 +804,24 @@ impl Player {
             stop_generation: AtomicU64::new(0),
             duration: AtomicU64::new(0),
             buffered: AtomicU64::new(0),
+            target: AtomicU64::new(NO_TARGET),
             playing: AtomicBool::new(false),
             rebuffers: AtomicU64::new(0),
             route: Mutex::new(AudioRoute::default()),
             start: Instant::now(),
+            warmer: {
+                let jobs = warm_jobs;
+                warm::Warmer::new(
+                    Arc::clone(&core),
+                    runtime.handle().clone(),
+                    Arc::new(move |id| {
+                        let _ = jobs
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner())
+                            .send(Job::Warmed(id));
+                    }),
+                )
+            },
         });
 
         // The settings the engine starts with, applied once so a restored
@@ -953,8 +983,13 @@ impl Player {
 
     /// The HOT read — atomics and the engine's own atomic clock, no lock.
     pub fn position(&self) -> Position {
+        let target = self.target.load(Ordering::SeqCst);
         Position {
-            position_s: self.engine.position(),
+            position_s: if target == NO_TARGET {
+                self.engine.position()
+            } else {
+                f64::from_bits(target)
+            },
             duration_s: f64::from_bits(self.duration.load(Ordering::SeqCst)),
             buffered_s: f64::from_bits(self.buffered.load(Ordering::SeqCst)),
             playing: self.playing.load(Ordering::SeqCst),
@@ -1147,6 +1182,7 @@ impl Player {
             return;
         }
         let _ = self.jobs.send(Job::Shutdown);
+        self.warmer.cancel();
         // Every in-flight wait of the opener gives up at once, so the engine's
         // threads leave the runtime instead of waiting for their next chunk.
         self.opener.shutdown();
@@ -1256,6 +1292,7 @@ impl Player {
                 self.audio_changed(work);
             }
             Job::Screen(on) => self.set_read_ahead(on),
+            Job::Warmed(id) => self.preload_from_disk(&id, work),
         }
         // Every job that can move the transport (an advance, an end, a stall, a
         // sleep deadline) ends here, so the engine hears it in the same turn.
@@ -1290,6 +1327,7 @@ impl Player {
         // The core's total, so `NzCore::memory()` is the app's own number
         // (worker rule 4: counted bytes, never a process's RSS).
         self.core.set_queue_bytes(self.memory_bytes());
+        self.offer_warm();
         let version = self.queue_version();
         if version != work.last_queue_version {
             work.last_queue_version = version;
@@ -1397,6 +1435,10 @@ impl Player {
             machine.pending_load.as_deref() == Some(reference.as_str())
                 && (machine.pending_start - position).abs() < 0.001
         };
+        if !collapses {
+            self.target
+                .store(position.max(0.0).to_bits(), Ordering::SeqCst);
+        }
         if collapses {
             tracing::debug!(id = %reference, position, "load collapsed into the pending one");
         } else if same && position > 0.0 {
@@ -1458,6 +1500,69 @@ impl Player {
             work.retrying = None;
         }
         tracing::debug!(id = %reference, autoplay, position, at = now, "load");
+    }
+
+    /// Offers the rows after the one being heard to the warmer: cheap when the
+    /// plan did not change, which is every job but a track change or an edit.
+    fn offer_warm(&self) {
+        let (rows, current, quality) = {
+            let machine = self.lock();
+            let index = machine.state.index();
+            let rows: Vec<warm::Wanted> = if index < 0 {
+                Vec::new()
+            } else {
+                machine
+                    .state
+                    .queue()
+                    .iter()
+                    .skip(index as usize + 1)
+                    .take(crate::settings::PREFETCH_MAX as usize)
+                    .filter(|entry| !entry.is_podcast())
+                    .filter_map(|entry| entry.reference().map(str::to_owned))
+                    .map(|id| warm::Wanted { id })
+                    .collect()
+            };
+            let current = machine
+                .state
+                .current()
+                .and_then(|entry| entry.reference())
+                .map(str::to_owned);
+            (rows, current, self.quality_locked(&machine))
+        };
+        // The SPA's `get(playable)`: the row being heard has its voice.
+        let playable = current.is_some() && self.engine.current_id() == current;
+        self.warmer
+            .offer(rows, api_quality(to_audio_quality(quality)), playable);
+    }
+
+    /// The warmer finished the NEXT row while its preloaded voice still reads
+    /// the network, or after its preload failed: (re)build that voice from the
+    /// file, so the handover survives a
+    /// tunnel. Never in the last seconds of the row being heard (the handover
+    /// or its crossfade may already be using the voice).
+    fn preload_from_disk(&self, id: &str, work: &mut Work) {
+        let next = {
+            let machine = self.lock();
+            machine.state.next_entry().cloned()
+        };
+        let Some(next) = next else { return };
+        if next.reference() != Some(id) {
+            return;
+        }
+        // The preloaded voice is this row's (network-backed), or there is NONE:
+        // a preload refused by the server (`503` for a cold track on the
+        // Prefetch lane) is never retried by the engine, so without this the
+        // handover opened the stream from scratch — a gap, "pas de
+        // pré-chargement". Another row's voice is left alone.
+        match self.engine.preloaded_id() {
+            Some(preloaded) if preloaded != id => return,
+            _ => {}
+        }
+        let position = self.position();
+        if position.duration_s - position.position_s < PRELOAD_REBUILD_MARGIN_S {
+            return;
+        }
+        self.preload(Some(&next), work);
     }
 
     /// Fills the engine's second voice, once its bounds are known (a voice built
@@ -1759,6 +1864,7 @@ impl Player {
                 if let Some(duration) = duration_s {
                     self.duration.store(duration.to_bits(), Ordering::SeqCst);
                 }
+                self.target.store(NO_TARGET, Ordering::SeqCst);
                 self.first_audible_ns
                     .store(now.saturating_mul(1_000_000), Ordering::SeqCst);
                 self.playing.store(true, Ordering::SeqCst);
@@ -1810,11 +1916,14 @@ impl Player {
                 self.core.note_rebuffer();
             }
             EngineEvent::Seeked { position_s } => {
+                // NOT the end of the wait: the voice is built, not yet heard,
+                // and the clock still counts the old one until `Started`.
                 let mut machine = self.lock();
                 machine.state.set_position(position_s);
                 machine.bump();
             }
             EngineEvent::Error { id, message } => {
+                self.target.store(NO_TARGET, Ordering::SeqCst);
                 let cause = id
                     .as_deref()
                     .and_then(|id| self.opener.failures().take(id))
@@ -1830,19 +1939,16 @@ impl Player {
             } => {
                 // A finished body is a complete track: publish it into the play
                 // cache so a replay reads it from disk (`lib/playcache.js`).
-                let track = nz_model::TrackId::new(id);
-                if let Err(error) =
-                    self.core
-                        .cache()
-                        .play_cache()
-                        .complete(&track, api_quality(quality), bytes)
-                {
-                    tracing::debug!(%error, "the finished body was not published");
+                let heard = self.engine.current_id().as_deref() == Some(id.as_str());
+                publish_spool(self.core.cache(), &id, api_quality(quality), &path, bytes);
+                // The PRELOADED next row completes too: only the row being heard
+                // owns the progress bar's buffered mark.
+                if heard {
+                    self.buffered.store(
+                        f64::from_bits(self.duration.load(Ordering::SeqCst)).to_bits(),
+                        Ordering::SeqCst,
+                    );
                 }
-                self.buffered.store(
-                    f64::from_bits(self.duration.load(Ordering::SeqCst)).to_bits(),
-                    Ordering::SeqCst,
-                );
                 tracing::debug!(path = %path.display(), bytes, "track cached");
             }
         }
@@ -1981,6 +2087,24 @@ impl Player {
             tracing::debug!(id = %id, "a failure for a row that is no longer playing");
             return;
         }
+        // A copy in the PLAY CACHE that cannot be read (a file cut by a full
+        // disk, an older build's bytes) would be read again by every retry and
+        // every later play: the row skipped for ever while the server had it.
+        // The copy is forgotten and the row is asked of the network at once;
+        // a second failure finds no copy and meets the policy below. Never a
+        // download: that is the person's, and it stays.
+        if !Faults::retryable(cause.as_ref()) && self.forget_cached(&id) {
+            tracing::info!(id = %id, "unreadable play-cache copy forgotten, asking the network");
+            {
+                let mut machine = self.lock();
+                if machine.pending_load.as_deref() == Some(id.as_str()) {
+                    machine.pending_load = None;
+                }
+            }
+            work.retry_at = Some(now);
+            work.retrying = Some(id);
+            return;
+        }
         let resolver =
             cause.unwrap_or_else(|| nz_audio::SourceError::Message("Titre illisible".to_owned()));
         self.opener.failures().record(&id, resolver.clone());
@@ -2079,6 +2203,24 @@ impl Player {
         if now.saturating_sub(work.persist_at) >= PERSIST_EVERY_MS {
             self.persist(work);
         }
+    }
+
+    /// Forgets every play-cache copy of a row; `true` when there was one.
+    fn forget_cached(&self, id: &str) -> bool {
+        let track = nz_model::TrackId::new(id);
+        let play_cache = self.core.cache().play_cache();
+        let mut forgot = false;
+        for quality in [
+            nz_api::Quality::Flac,
+            nz_api::Quality::Opus320,
+            nz_api::Quality::Opus128,
+            nz_api::Quality::Opus64,
+        ] {
+            if play_cache.contains(&track, quality) {
+                forgot |= play_cache.forget(&track, quality).unwrap_or(false);
+            }
+        }
+        forgot
     }
 
     fn retry_current(&self, now: u64, work: &mut Work) {
@@ -2378,6 +2520,92 @@ fn entries_of(tracks: Vec<TrackRef>) -> Vec<Entry> {
 fn to_audio_quality(quality: Quality) -> nz_audio::Quality {
     quality.start()
 }
+
+/// Publishes the engine's finished spool into the play cache, then holds the
+/// cache under its cap.
+///
+/// The engine spools under ITS name (`stream-<hash>`, `nz-audio`'s
+/// `spool_path`) and the play cache publishes only what it reserved
+/// (`<digest>.part`), so a bare `complete` always answered « réservation
+/// absente »: until this, NO played track ever entered the play cache, the
+/// replay leaned on the engine's own spool file, and those files were outside
+/// the cap — they grew for ever. The desktop's `publish_spool` (D3) does the
+/// same three steps: reserve, rename, complete.
+pub(crate) fn publish_spool(
+    cache: &nz_cache::Cache,
+    id: &str,
+    quality: nz_api::Quality,
+    path: &std::path::Path,
+    bytes: u64,
+) -> bool {
+    let track = nz_model::TrackId::new(id);
+    let play_cache = cache.play_cache();
+    let reserved = match play_cache.reserve(&track, quality) {
+        Ok(reserved) => reserved,
+        Err(error) => {
+            tracing::debug!(%error, "the play cache could not reserve the finished body");
+            return false;
+        }
+    };
+    if reserved.as_path() != path
+        && std::fs::rename(path, &reserved).is_err()
+        && std::fs::copy(path, &reserved).is_err()
+    {
+        let _ = std::fs::remove_file(&reserved);
+        tracing::debug!("the finished body could not be moved into the play cache");
+        return false;
+    }
+    let published = match play_cache.complete(&track, quality, bytes) {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::debug!(%error, "the finished body was not published");
+            false
+        }
+    };
+    let _ = std::fs::remove_file(path);
+    let cap = cache
+        .kv()
+        .get::<i64>(nz_offline::PLAY_CACHE_CAP_KEY)
+        .filter(|cap| *cap > 0)
+        .unwrap_or(nz_offline::DEFAULT_PLAY_CACHE_CAP);
+    if let Err(error) = play_cache.evict_to(cap) {
+        tracing::debug!(%error, "play cache eviction");
+    }
+    published
+}
+
+/// Removes what the engine left in the audio directory before this version
+/// published its spools: `stream-<hash>` files (complete tracks whose id the
+/// hash no longer names, outside the cap) and `.part.<n>` scratch of a process
+/// that was killed mid-body. Run once, BEFORE the engine exists, so it can never
+/// take a file a live spool is writing. Rule 7: an upgraded phone gets back the
+/// space the old builds leaked.
+fn sweep_orphan_spools(dir: &std::path::Path) -> (u32, u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let (mut files, mut bytes) = (0u32, 0u64);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with("stream-") {
+            continue;
+        }
+        let len = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if std::fs::remove_file(entry.path()).is_ok() {
+            files += 1;
+            bytes += len;
+        }
+    }
+    (files, bytes)
+}
+
+/// How far from the end of the row being heard the preloaded voice may still
+/// be rebuilt from a finished file (a crossfade is at most 12 s).
+const PRELOAD_REBUILD_MARGIN_S: f64 = 15.0;
+
+/// `Player::target` when no load or seek is waiting for its voice.
+const NO_TARGET: u64 = u64::MAX;
 
 fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
     match quality {

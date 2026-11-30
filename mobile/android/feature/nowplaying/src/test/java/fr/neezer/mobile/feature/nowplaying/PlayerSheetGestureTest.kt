@@ -105,7 +105,7 @@ class PlayerSheetGestureTest {
      * **40 % at rest dismisses, and the release continues from the finger.**
      *
      * Slow enough (≈107 dp/s, under the 125 dp/s of the plan's table) that only
-     * the 28 % positional threshold can decide. The frame after the release is
+     * the positional threshold can decide. The frame after the release is
      * read with the clock in the test's hands: an exit that restarted at 0 — what
      * `slideOutVertically` did — would read 0 here.
      */
@@ -207,6 +207,22 @@ class PlayerSheetGestureTest {
         println("MEASURE p2 flick: released at ${"%.1f".format(releasedAt)}dp, settled in $settle ms")
         assertFalse("a 10 % flick above the fling velocity dismisses", NowPlayingState.open)
         rule.onNodeWithTag(TAG).assertDoesNotExist()
+    }
+
+    /**
+     * **A slow drag of a quarter of the sheet closes it** (the distance is now
+     * [DISMISS_FRACTION], 20 %, not 28 %): ≈ 70 dp/s, under the fling.
+     */
+    @Test
+    fun aSlowQuarterDragDismisses() {
+        openSheet()
+        rule.mainClock.autoAdvance = false
+        drag(0.25f, durationMs = 3_000)
+        rule.onNodeWithTag(TAG).performTouchInput { up() }
+        val settle = stepUntil(millis = 2_000) { !NowPlayingState.open }
+        rule.mainClock.autoAdvance = true
+        println("MEASURE p2 slow quarter: settled in $settle ms")
+        assertFalse("a slow 25 % drag dismisses the player", NowPlayingState.open)
     }
 
     /**

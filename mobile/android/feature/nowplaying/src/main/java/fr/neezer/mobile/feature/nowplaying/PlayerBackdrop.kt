@@ -24,6 +24,9 @@ import kotlinx.coroutines.withContext
 /** The 96 px field the backdrop blurs, and the tag that says it is painted. */
 internal const val PLAYER_BACKDROP_TAG = "player-backdrop"
 
+/** The same field once it is the SLEEVE, not the title's groove. */
+internal const val PLAYER_BACKDROP_COVER_TAG = "player-backdrop-cover"
+
 /**
  * La pochette du lecteur, floutée : ce que le SPA appelle son fond « liquid
  * glass » (`MobileNowPlaying.svelte:1415`, `backdrop.js`).
@@ -57,18 +60,19 @@ internal const val PLAYER_BACKDROP_TAG = "player-backdrop"
 @Composable
 internal fun PlayerBackdrop(cover: String?, seed: String?) {
     val loader = LocalNzCoverLoader.current
-    val field by produceState<ImageBitmap?>(null, cover, seed) {
+    // The field and whether it is the SLEEVE (true) or the title's groove.
+    val field by produceState<Pair<ImageBitmap, Boolean>?>(null, cover, seed) {
         // The title's own groove FIRST: `produceState` keeps the previous value
         // while a new one is computed, and a slow sleeve (a mobile link) left the
         // PREVIOUS track's cover behind the new title for seconds.
-        value = withContext(Dispatchers.Default) { nzBlurBitmap(nzGrooveBitmap(seed, BACKDROP_PX)) }
+        value = withContext(Dispatchers.Default) { nzBlurBitmap(nzGrooveBitmap(seed, BACKDROP_PX)) } to false
         if (cover != null) {
             val source = withContext(Dispatchers.Default) { loader?.bitmap(cover, BACKDROP_PX) }
-            if (source != null) value = withContext(Dispatchers.Default) { nzBlurBitmap(source) }
+            if (source != null) value = withContext(Dispatchers.Default) { nzBlurBitmap(source) } to true
         }
     }
     Box(Modifier.fillMaxSize()) {
-        field?.let { bitmap ->
+        field?.let { (bitmap, sleeve) ->
             Image(
                 bitmap = bitmap,
                 contentDescription = null,
@@ -79,8 +83,9 @@ internal fun PlayerBackdrop(cover: String?, seed: String?) {
                 modifier = Modifier
                     .fillMaxSize()
                     // What a bench waits on: "the field is painted", an event,
-                    // never a sleep (rule: tests wait on events, not clocks).
-                    .testTag(PLAYER_BACKDROP_TAG),
+                    // never a sleep (rule: tests wait on events, not clocks) —
+                    // and WHICH field: the groove paints first, the sleeve after.
+                    .testTag(if (sleeve) PLAYER_BACKDROP_COVER_TAG else PLAYER_BACKDROP_TAG),
             )
         }
         Box(

@@ -75,25 +75,45 @@ object NzToasts {
     /** At most five at once. */
     const val Max = 5
 
-    private var nextId = 0L
+    private val nextId = java.util.concurrent.atomic.AtomicLong(0L)
 
     /** The live list. Compose observes it; a screen never mutates it. */
     val toasts = mutableStateListOf<NzToast>()
 
     /** Raise a toast. [text] is a French sentence with its cause, never a code. */
     fun show(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null): NzToast {
-        val toast = NzToast(++nextId, text, actionLabel, onAction)
-        toasts.add(toast)
-        while (toasts.size > Max) toasts.removeAt(0)
+        val toast = NzToast(nextId.incrementAndGet(), text, actionLabel, onAction)
+        onMain {
+            toasts.add(toast)
+            while (toasts.size > Max) toasts.removeAt(0)
+        }
         return toast
     }
 
     fun dismiss(id: Long) {
-        toasts.removeAll { it.id == id }
+        onMain { toasts.removeAll { it.id == id } }
     }
 
     fun clear() {
-        toasts.clear()
+        onMain { toasts.clear() }
+    }
+
+    /**
+     * Every mutation of the list on the MAIN thread. `show` is called from Rust
+     * listener threads (`PlayerFeed.onFault`, a model's IO continuation): a
+     * snapshot list changed there while the main thread dismissed a toast or
+     * applied a frame was a race — `removeAt(0)` on a list the other thread had
+     * just emptied threw, and the process died on a fault that only wanted to
+     * say "titre suivant". On the main thread (and on a JVM test with no
+     * looper) the change is made at once, so a caller reads it back directly.
+     */
+    private fun onMain(change: () -> Unit) {
+        val main = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (main == null || main.isCurrentThread) {
+            change()
+        } else {
+            android.os.Handler(main).post(change)
+        }
     }
 }
 
