@@ -274,6 +274,24 @@ class Adb:
         """§4.1: the windows on screen, read from the window manager (cheap)."""
         return parse_windows(self.shell("dumpsys", "window", "windows", timeout=20))
 
+    def crash_blocks(self) -> list[str]:
+        """Every line of the crash records that name OUR package: the stack too.
+
+        The artifact holds `crash.txt`, but a session that can read the job's
+        log and not its artifacts saw « FATAL EXCEPTION: main » and no frame —
+        the log now carries the stack (bounded) so a crash is fixable from it.
+        """
+        raw = self.run("logcat", "-d", "-b", "crash", timeout=20)
+        if raw is None or raw.returncode != 0:
+            return []
+        blocks: list[list[str]] = [[]]
+        for line in (raw.stdout or "").splitlines():
+            if line.startswith("--------- beginning of"):
+                blocks.append([])
+                continue
+            blocks[-1].append(line)
+        return [line for block in blocks if any(PKG in entry for entry in block) for line in block]
+
     def crash_lines(self) -> list[str]:
         """Only the crash records that name OUR package (the rule of monkey.sh)."""
         raw = self.run("logcat", "-d", "-b", "crash", timeout=20)
@@ -2158,6 +2176,11 @@ def main(argv: list[str]) -> int:
 
     print(summary_line(run), flush=True)
     print(f"bughunt: report={out / 'bughunt-native.md'}", flush=True)
+    stack = adb.crash_blocks()
+    if stack:
+        print("bughunt: crash stack (first 120 lines):", flush=True)
+        for line in stack[:120]:
+            print(f"  {line}", flush=True)
     return 1 if any(row["outcome"] == "exception" for row in walker.rows) else 0
 
 
