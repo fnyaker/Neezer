@@ -38,6 +38,19 @@ plugins {
 // (an annotation at the start of a line, comments excluded) must apply
 // `alias(libs.plugins.kotlin.compose)`.
 subprojects {
+    // A failed JVM test prints its WHOLE message (the measured numbers the
+    // assertion names) in the build's own log: CI showed
+    // only `AssertionError at PlayerBackdropTest.kt:150`, and the report that
+    // holds the rest is an artifact a reader behind a proxy cannot download.
+    tasks.withType<Test>().configureEach {
+        testLogging {
+            events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            showStandardStreams = false
+            showCauses = true
+            showStackTraces = true
+        }
+    }
     pluginManager.withPlugin("org.jetbrains.kotlin.android") {
         val composeApplied = provider { pluginManager.hasPlugin("org.jetbrains.kotlin.plugin.compose") }
         val sources = fileTree("src") { include("**/*.kt") }
