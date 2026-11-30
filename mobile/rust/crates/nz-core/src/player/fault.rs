@@ -70,11 +70,15 @@ impl Faults {
     pub fn retryable(cause: Option<&SourceError>) -> bool {
         match cause {
             Some(SourceError::Offline) | Some(SourceError::NotReady { .. }) => true,
-            // `X-NS-Error` is FINAL (`webapp/src/lib/api.js`, `nz-api`'s own
-            // doc): the server already retried Deezer within its budget, and
-            // asking again fetched the same instant refusal three times, 17 s
-            // of "chargement" before anything was said (v1.6.10, reported).
-            Some(SourceError::Provider { .. }) => false,
+            // A provider-wide `X-NS-Error` (Deezer out, off, refused) is FINAL
+            // (`webapp/src/lib/api.js`, `nz-api`'s own doc): the server already
+            // retried Deezer within its budget, and asking again fetched the
+            // same instant refusal three times, 17 s of "chargement" before
+            // anything was said (v1.6.10, reported). Any other 5xx is a moment.
+            Some(SourceError::Provider { message, .. }) if provider_sentence(message).is_some() => {
+                false
+            }
+            Some(SourceError::Provider { status, .. }) => *status >= 500,
             // A cause the opener never saw (the engine's own decode failure)
             // is not a network moment.
             Some(SourceError::Message(_)) | None => false,
@@ -263,6 +267,21 @@ mod tests {
         assert!(!Faults::retryable(Some(&not_found())));
         assert!(!Faults::retryable(Some(&io())));
         assert!(!Faults::retryable(None));
+        // Deezer out/off/refused, said by the server itself: final, and the
+        // whole queue would meet it — a stall at once, with its sentence.
+        let deezer_out = SourceError::Provider {
+            status: 503,
+            message: "deezer-unreachable: Deezer unreachable".into(),
+        };
+        assert!(!Faults::retryable(Some(&deezer_out)));
+        assert_eq!(
+            Faults::new().failed(Some(&deezer_out), true, false),
+            Action::Stall
+        );
+        assert_eq!(
+            Faults::cause_text(Some(&deezer_out)),
+            "Deezer est injoignable depuis le serveur"
+        );
         assert_eq!(
             Faults::cause_text(Some(&not_found())),
             "titre introuvable sur le serveur",
