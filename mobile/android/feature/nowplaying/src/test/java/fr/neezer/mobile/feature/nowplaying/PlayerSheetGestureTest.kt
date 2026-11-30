@@ -210,46 +210,6 @@ class PlayerSheetGestureTest {
     }
 
     /**
-     * **A flick with a FRAME between its moves dismisses** — what a phone does.
-     *
-     * [aTenPercentFlickDismisses] injects the whole flick in one block: no layout
-     * runs between the moves, so the sheet never moves under the finger and the
-     * old tracker (fed `change.position`, LOCAL to the node that follows the
-     * finger) still read the speed. On a device a frame runs between two moves,
-     * the sheet follows the finger, the local position stays put and the old
-     * tracker read ≈ 0 dp/s: only the distance could close the player (the field
-     * report: "il faut un énorme swipe"). Here each move is its own block with a
-     * frame after it; 4 × 24 dp, 16 ms apart (≈ 1 500 dp/s), 12 % of the sheet —
-     * under the distance. Fails on the old code (the sheet springs back).
-     */
-    @Test
-    fun aFlickWithAFrameBetweenItsMovesDismisses() {
-        openSheet()
-        rule.mainClock.autoAdvance = false
-        rule.onNodeWithTag(TAG).performTouchInput { down(Offset(centerX, top + 40.dp.toPx())) }
-        rule.mainClock.advanceTimeByFrame()
-        rule.waitForIdle()
-        repeat(4) { step ->
-            rule.onNodeWithTag(TAG).performTouchInput {
-                advanceEventTime(16)
-                moveBy(Offset(0f, 24.dp.toPx()))
-                if (step == 3) up()
-            }
-            rule.mainClock.advanceTimeByFrame()
-            rule.waitForIdle()
-        }
-        val releasedAt = sheetTopDp()
-        assertTrue(
-            "the distance alone would not dismiss ($releasedAt dp of ${sheetHeightDp()} dp)",
-            releasedAt < sheetHeightDp() * DISMISS_FRACTION,
-        )
-        val settle = stepUntil(millis = 2_000) { !NowPlayingState.open }
-        rule.mainClock.autoAdvance = true
-        println("MEASURE p2 framed flick: released at ${"%.1f".format(releasedAt)}dp, settled in $settle ms")
-        assertFalse("a flick read across real frames dismisses the player", NowPlayingState.open)
-    }
-
-    /**
      * **A slow drag of a quarter of the sheet closes it** (the distance is now
      * [DISMISS_FRACTION], 20 %, not 28 %): ≈ 70 dp/s, under the fling.
      */

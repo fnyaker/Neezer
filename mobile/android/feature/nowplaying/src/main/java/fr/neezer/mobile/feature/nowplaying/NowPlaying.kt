@@ -466,7 +466,7 @@ internal fun PlayerSheetFrame(
     var dragStart by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val moves = Sillon.motion.moves
-    val tracker = remember { VelocityTracker() }
+    val path = remember { FingerPath() }
     val settleJob = remember { mutableStateOf<Job?>(null) }
 
     // One settle at a time, from the offset the sheet has NOW and with the speed
@@ -558,19 +558,10 @@ internal fun PlayerSheetFrame(
                     var cancelled = false
                     var travelY = 0f
                     var travelX = 0f
-                    // The finger's path in a FIXED frame. `change.position` is in
-                    // this node's local space, and the node moves 1:1 with the
-                    // finger once claimed: on a device (a frame between two moves)
-                    // the local position stays put, so a tracker fed with it read
-                    // ≈ 0 dp/s and only the 28 % distance could close the player —
-                    // the "huge swipe" of the field report. The deltas
-                    // (`positionChange`) are already screen deltas, so their sum is
-                    // the path the velocity is read on.
-                    var pathX = 0f
-                    var pathY = 0f
+                    // The finger's path in a FIXED frame ([FingerPath]): the node
+                    // follows the finger, so its local positions cannot carry a speed.
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    tracker.resetTracking()
-                    tracker.addPosition(down.uptimeMillis, Offset.Zero)
+                    path.down(down.uptimeMillis)
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -582,10 +573,7 @@ internal fun PlayerSheetFrame(
                                 // only way to tell them apart, and S8 needs to: a cancel
                                 // must not decide.
                                 if (change.isConsumed) cancelled = true
-                                val last = change.positionChangeIgnoreConsumed()
-                                pathX += last.x
-                                pathY += last.y
-                                tracker.addPosition(change.uptimeMillis, Offset(pathX, pathY))
+                                path.move(change.uptimeMillis, change.positionChangeIgnoreConsumed())
                                 break
                             }
                             if (!change.pressed) {
@@ -596,13 +584,11 @@ internal fun PlayerSheetFrame(
                             // cover carousel, the seek rail) consumed it: not ours.
                             if (!claimed && change.isConsumed) break
                             val delta = change.positionChange()
-                            pathX += delta.x
-                            pathY += delta.y
                             // Fed from the first move, before the axis is decided: the
                             // tracker needs the travel before the slop, or a flick under
                             // the distance reports no velocity at all (SwipeRow measured
                             // the same with two samples).
-                            tracker.addPosition(change.uptimeMillis, Offset(pathX, pathY))
+                            path.move(change.uptimeMillis, delta)
                             if (!claimed) {
                                 travelY += delta.y
                                 travelX += delta.x
@@ -637,7 +623,7 @@ internal fun PlayerSheetFrame(
                         settleTo(start, 0f, RETURN_DAMPING)
                         return@awaitEachGesture
                     }
-                    val velocity = tracker.calculateVelocity().y.let { if (it.isNaN()) 0f else it }
+                    val velocity = path.velocityY()
                     // Distance OR a downward flick; a clear flick back UP keeps the
                     // sheet open even past the distance (the finger changed its mind).
                     val dismiss = velocity > flingPx ||
@@ -652,6 +638,39 @@ internal fun PlayerSheetFrame(
     ) {
         content()
     }
+}
+
+/**
+ * The finger's path in a FIXED frame, and the speed read on it.
+ *
+ * `PlayerSheetFrame` used to feed its `VelocityTracker` with `change.position`,
+ * which is LOCAL to the node — and that node follows the finger 1:1. On a device
+ * a frame runs between two moves, the sheet moves under the finger, the local
+ * position stays where it was, and the tracker read ≈ 0 dp/s: only the distance
+ * could close the player (the field report: "il faut un énorme swipe"). The
+ * deltas (`positionChange`) are screen deltas, so their running sum is the path
+ * the speed is read on, wherever the sheet has gone.
+ */
+internal class FingerPath {
+    private val tracker = VelocityTracker()
+    private var x = 0f
+    private var y = 0f
+
+    fun down(uptimeMillis: Long) {
+        tracker.resetTracking()
+        x = 0f
+        y = 0f
+        tracker.addPosition(uptimeMillis, Offset.Zero)
+    }
+
+    fun move(uptimeMillis: Long, delta: Offset) {
+        x += delta.x
+        y += delta.y
+        tracker.addPosition(uptimeMillis, Offset(x, y))
+    }
+
+    /** Downward speed in px/s; 0 when the samples cannot say. */
+    fun velocityY(): Float = tracker.calculateVelocity().y.let { if (it.isNaN()) 0f else it }
 }
 
 /** The plan's sheet-dismiss speed, `AnchoredDraggableMinFlingVelocity` (S2/S4). */

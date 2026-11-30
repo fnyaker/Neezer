@@ -8764,9 +8764,11 @@ Quatre causes, chacune tenue par un test qui échoue sur l'ancien code :
    distance (28 %) fermait. Le test P2 injectait tout le geste dans un seul bloc (pas de mise en page
    entre les mouvements) et ne pouvait pas le voir. Règle : la vitesse se lit sur le chemin cumulé
    des `positionChange()` (deltas d'écran). Distance ramenée à **20 %** (`DISMISS_FRACTION`) ; un
-   coup franc vers le HAUT garde la feuille ouverte même au-delà. Tests :
-   `aFlickWithAFrameBetweenItsMovesDismisses` (une frame après chaque mouvement, 12 % à ≈1 500 dp/s),
-   `aSlowQuarterDragDismisses`.
+   coup franc vers le HAUT garde la feuille ouverte même au-delà. Le calcul vit dans `FingerPath` et
+   se teste sur la JVM (`FingerPathTest` : un coup à ≈1 500 dp/s lu au-dessus du seuil ; l'ancienne
+   lecture locale vaut ≈ 0). Un test Robolectric « une frame entre deux mouvements » ne tient pas :
+   chaque bloc `performTouchInput` repart de son horloge d'événements (mesuré : feuille restée ouverte).
+   Plus `aSlowQuarterDragDismisses` (distance seule).
 4. **Une panique de décodage figeait le titre.** Le prober / le décodeur symphonia tournent sur les
    fils `nz-load-*` / `nz-decode-*` sans garde : une panique sur un fichier abîmé tuait le fil en
    silence (ni `Started`, ni `Error`) et la ligne restait « chargement ». `guarded_build` et le corps
@@ -8808,4 +8810,7 @@ l'APK de cette PR.
 - **Rafale de 20 « Suivant » à 100 ms** (le scénario `burst` de la chasse) : le cœur finit sur la 20ᵉ
   ligne, affichée ET entendue (`a_burst_of_twenty_nexts…`, 20 flux ouverts, chacun arrêté quand il est
   remplacé). Un chargeur déjà remplacé n'ouvre plus de flux (`wanted` dans `build_at`).
-
+- **`PlayerBackdropTest` rouge depuis NP1** (masqué par les téléchargements Robolectric) : la rainure
+  est peinte avant la pochette, le test attendait « un champ peint » et mesurait la rainure
+  (luminance **27**, seuil 90). Le champ porte ce qu'il montre (`player-backdrop` /
+  `player-backdrop-cover`) et le test attend la pochette quand il en donne une.
