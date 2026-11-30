@@ -8783,3 +8783,20 @@ native de master testait encore l'APK d'avant NP1 (les runs Mobile suivants éta
 téléchargement Robolectric, pas sur le code), son « burst » `title_changed=0` est donc à relire sur
 l'APK de cette PR.
 
+**Deuxième passe (même PR)** :
+
+- **Un préchargement refusé n'était jamais retenté.** `Engine::preload_next` sur un titre froid reçoit
+  `503` (voie Prefetch) et abandonne ; la reprise ouvrait alors le flux de zéro (un trou). Quand
+  `warm.rs` publie le suivant, `preload_from_disk` construit la voix si elle est ABSENTE, pas
+  seulement si elle lit le réseau.
+- **Une copie illisible du cache de lecture faisait sauter le titre à chaque lecture.** Sur une erreur
+  non réseau, `on_error` oublie les copies du cache (jamais un téléchargement) et redemande la ligne
+  au réseau tout de suite ; un second échec suit la politique normale.
+  `an_unreadable_cached_copy_is_forgotten_and_the_row_plays_from_the_network` (sauté sur l'ancien code).
+- **`PlayCache::forget` effaçait un nom qu'aucun fichier ne porte** (`<digest>` au lieu de
+  `<digest>.<qualité>`) : la ligne partait, les octets restaient hors compte
+  (`forgetting_an_entry_removes_its_file`).
+- **`NzToasts.show` depuis un fil Rust** (`PlayerFeed.onFault`) modifiait une `mutableStateListOf`
+  en concurrence avec le fil principal (`removeAt(0)` contre `dismiss`) : toute mutation passe
+  maintenant par le fil principal (en ligne quand on y est déjà, ou sur la JVM de test).
+

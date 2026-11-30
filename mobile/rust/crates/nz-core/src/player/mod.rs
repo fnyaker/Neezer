@@ -1520,7 +1520,8 @@ impl Player {
     }
 
     /// The warmer finished the NEXT row while its preloaded voice still reads
-    /// the network: rebuild that voice from the file, so the handover survives a
+    /// the network, or after its preload failed: (re)build that voice from the
+    /// file, so the handover survives a
     /// tunnel. Never in the last seconds of the row being heard (the handover
     /// or its crossfade may already be using the voice).
     fn preload_from_disk(&self, id: &str, work: &mut Work) {
@@ -1529,8 +1530,17 @@ impl Player {
             machine.state.next_entry().cloned()
         };
         let Some(next) = next else { return };
-        if next.reference() != Some(id) || self.engine.preloaded_id().as_deref() != Some(id) {
+        if next.reference() != Some(id) {
             return;
+        }
+        // The preloaded voice is this row's (network-backed), or there is NONE:
+        // a preload refused by the server (`503` for a cold track on the
+        // Prefetch lane) is never retried by the engine, so without this the
+        // handover opened the stream from scratch — a gap, "pas de
+        // pré-chargement". Another row's voice is left alone.
+        match self.engine.preloaded_id() {
+            Some(preloaded) if preloaded != id => return,
+            _ => {}
         }
         let position = self.position();
         if position.duration_s - position.position_s < PRELOAD_REBUILD_MARGIN_S {
@@ -2057,6 +2067,24 @@ impl Player {
             tracing::debug!(id = %id, "a failure for a row that is no longer playing");
             return;
         }
+        // A copy in the PLAY CACHE that cannot be read (a file cut by a full
+        // disk, an older build's bytes) would be read again by every retry and
+        // every later play: the row skipped for ever while the server had it.
+        // The copy is forgotten and the row is asked of the network at once;
+        // a second failure finds no copy and meets the policy below. Never a
+        // download: that is the person's, and it stays.
+        if !Faults::retryable(cause.as_ref()) && self.forget_cached(&id) {
+            tracing::info!(id = %id, "unreadable play-cache copy forgotten, asking the network");
+            {
+                let mut machine = self.lock();
+                if machine.pending_load.as_deref() == Some(id.as_str()) {
+                    machine.pending_load = None;
+                }
+            }
+            work.retry_at = Some(now);
+            work.retrying = Some(id);
+            return;
+        }
         let resolver =
             cause.unwrap_or_else(|| nz_audio::SourceError::Message("Titre illisible".to_owned()));
         self.opener.failures().record(&id, resolver.clone());
@@ -2155,6 +2183,24 @@ impl Player {
         if now.saturating_sub(work.persist_at) >= PERSIST_EVERY_MS {
             self.persist(work);
         }
+    }
+
+    /// Forgets every play-cache copy of a row; `true` when there was one.
+    fn forget_cached(&self, id: &str) -> bool {
+        let track = nz_model::TrackId::new(id);
+        let play_cache = self.core.cache().play_cache();
+        let mut forgot = false;
+        for quality in [
+            nz_api::Quality::Flac,
+            nz_api::Quality::Opus320,
+            nz_api::Quality::Opus128,
+            nz_api::Quality::Opus64,
+        ] {
+            if play_cache.contains(&track, quality) {
+                forgot |= play_cache.forget(&track, quality).unwrap_or(false);
+            }
+        }
+        forgot
     }
 
     fn retry_current(&self, now: u64, work: &mut Work) {

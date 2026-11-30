@@ -325,3 +325,57 @@ fn the_next_titles_are_kept_whole_on_the_device_while_one_plays() {
     assert_eq!(streams_of_d, 0, "« d » is outside the window: no request");
     player.shutdown();
 }
+
+/// **An unreadable copy in the play cache is forgotten and the row plays from
+/// the network** — it is not skipped, and not skipped again on every play.
+///
+/// The engine reads the play cache first; a copy it cannot probe failed the
+/// row with a decode error, which the fault policy SKIPS, and the copy stayed
+/// to fail the next play the same way. Fails on that code: « a » is skipped.
+#[test]
+fn an_unreadable_cached_copy_is_forgotten_and_the_row_plays_from_the_network() {
+    let dir = TempDir::new("play-cache-corrupt");
+    let bench = Bench::start();
+    let a = Fixture::Tone440.write(dir.path());
+    let b = Fixture::Tone610.write(dir.path());
+    bench.track("a", &a);
+    bench.track("b", &b);
+    let (core, player) = core_and_player(&dir, bench.base());
+    // A copy of « a » at every quality the ladder may pick: garbage bytes.
+    let track = nz_model::TrackId::new("a");
+    for quality in [
+        nz_api::Quality::Flac,
+        nz_api::Quality::Opus320,
+        nz_api::Quality::Opus128,
+        nz_api::Quality::Opus64,
+    ] {
+        let play = core.cache().play_cache();
+        let partial = play.reserve(&track, quality).expect("a reservation");
+        std::fs::write(&partial, vec![0x5Au8; 64 * 1024]).expect("the junk");
+        play.complete(&track, quality, 64 * 1024)
+            .expect("published");
+    }
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 20.0, 0.3);
+    assert_eq!(
+        player.engine.current_id().as_deref(),
+        Some("a"),
+        "the row with the unreadable copy was skipped instead of played"
+    );
+    let streams = bench
+        .recorded()
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a"))
+        .count();
+    println!("MEASURE corrupt copy: {streams} stream request(s) for « a »");
+    assert!(streams >= 1, "the row was not asked of the network");
+    player.shutdown();
+}

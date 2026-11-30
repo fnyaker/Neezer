@@ -202,8 +202,13 @@ impl<'a> PlayCache<'a> {
                 params![track.as_str(), quality_name(quality)],
             )
         })?;
-        let _ = fs::remove_file(self.cache.audio_dir().join(&digest));
-        let _ = fs::remove_file(self.cache.audio_dir().join(format!("{digest}.part")));
+        // The published file is `<digest>.<quality>` (`complete`'s name): the
+        // bare digest named no file, so a forgotten row left its bytes on the
+        // disk, outside every count.
+        let dir = self.cache.audio_dir();
+        let _ = fs::remove_file(dir.join(format!("{digest}.{}", quality_name(quality))));
+        let _ = fs::remove_file(dir.join(&digest));
+        let _ = fs::remove_file(dir.join(format!("{digest}.part")));
         Ok(removed > 0)
     }
 
@@ -410,6 +415,23 @@ mod tests {
             Some(published.clone())
         );
         assert_eq!(play.total_bytes()?, 4096);
+        Ok(())
+    }
+
+    /// `forget` takes the FILE with the row: it used to remove the bare digest,
+    /// a name no published file has, so the bytes stayed on the disk uncounted.
+    #[test]
+    fn forgetting_an_entry_removes_its_file() -> Result<()> {
+        let dir = TempDir::new("play-forget");
+        let cache = dir.open();
+        let play = cache.play_cache();
+        let partial = play.reserve(&track(), Quality::Opus128)?;
+        fs::write(&partial, vec![3u8; 2048])?;
+        let published = play.complete(&track(), Quality::Opus128, 2048)?;
+        assert!(published.is_file());
+        assert!(play.forget(&track(), Quality::Opus128)?);
+        assert!(!published.exists(), "the forgotten entry's file is gone");
+        assert_eq!(play.lookup(&track(), Quality::Opus128)?, None);
         Ok(())
     }
 
