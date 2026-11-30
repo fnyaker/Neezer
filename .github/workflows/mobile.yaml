@@ -134,27 +134,20 @@ jobs:
         run: cargo test --workspace --locked
 
   # --- the APK ---------------------------------------------------------------
-  apk:
-    name: APK (bindings, Gradle, lint, sizes)
+  # THE NATIVE LIBRARY AND THE BINDINGS, ON THEIR OWN RUNNER.
+  #
+  # They used to be the first half of `apk`, and everything that needs them
+  # (the JVM suite, the lint, the release APK, the instrumented tests) then ran
+  # one after the other on that ONE runner: 22.6 min for `apk`, then 17.4 min of
+  # `emulator`, 40 min end to end (run 46404401412). Split out, the four
+  # consumers start together the moment this job uploads `neezer-mobile-native`
+  # (a cache hit makes it ~1 min: no Rust input changed).
+  native:
+    name: Native library and bindings (cargo-ndk, UniFFI)
     runs-on: ubuntu-latest
-    # Bounded in time: this job measured max 29.7 min and p90 24.9 min; the worst
-    # run of the sample lasted 165 min overall (run 45253172024, two attempts).
-    timeout-minutes: 45
-    permissions:
-      contents: write # attach the native APKs to releases on tags
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.7"
 
       - name: Set up Rust and the Android targets
         run: |
@@ -222,19 +215,12 @@ jobs:
           key: mobile-apk-${{ hashFiles('mobile/rust/Cargo.lock', 'desktop/Cargo.lock') }}
           restore-keys: mobile-apk-
 
-      # The platform/tools the Gradle build compiles and signs with. Pinned, so a
-      # runner image change cannot move them under a build.
-      - name: Install the SDK packages
-        run: |
-          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;36.0.0" "platform-tools"
-
       # The NDK is for `cargo ndk` alone, so it is installed only when the Rust
       # build will actually run: on a cached build there is nothing to link.
       - name: Install the NDK (only when the Rust build will run)
         if: steps.native.outputs.cache-hit != 'true'
         run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
 
       # Idempotent on purpose: the job caches `~/.cargo/bin`, so the second run
@@ -329,6 +315,68 @@ jobs:
       # so a fork without the secrets can still build and test. A TAG may not:
       # the check below refuses a release signed with anything but the stable
       # key.
+      # `master` WRITES the cargo cache, every branch READS it. `actions/cache`
+      # scopes an entry to the ref that saved it, so a save from a pull request is
+      # a second 1.36 GB copy under `refs/pull/<n>/merge` that only that PR can
+      # read — measured: two identical `mobile-apk-<hash>` entries, 1.36 GB each,
+      # for the repository's 10 GB. One writer, one entry.
+      - name: Save the cargo cache (master only)
+        if: github.ref == 'refs/heads/master' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            mobile/rust/target
+          key: mobile-apk-${{ hashFiles('mobile/rust/Cargo.lock', 'desktop/Cargo.lock') }}
+
+  # --- the emulator ----------------------------------------------------------
+  # MQ1 writes `mobile/tools/ci-emulator.sh` (it starts the emulator with the
+  # documented flags, waits for `sys.boot_completed`, installs the APK over the
+  # OLD one and drives the routes). Until then this job says so instead of
+  # pretending: a workflow that silently skips a test is a test that does not
+  # exist.
+
+  apk:
+    # The name is kept for the checks that already know it; the JVM suite and
+    # the lint now run in `jvm` and `lint`, at the same time as this job.
+    name: APK (bindings, Gradle, lint, sizes)
+    needs: native
+    runs-on: ubuntu-latest
+    # Bounded in time: this job measured max 29.7 min and p90 24.9 min; the worst
+    # run of the sample lasted 165 min overall (run 45253172024, two attempts).
+    timeout-minutes: 45
+    permissions:
+      contents: write # attach the native APKs to releases on tags
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.7"
+
+      # The platform/tools the Gradle build compiles and signs with. Pinned, so a
+      # runner image change cannot move them under a build.
+      - name: Install the SDK packages
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: The native library and the bindings (from `native`)
+        uses: actions/download-artifact@v4
+        with:
+          name: neezer-mobile-native
+          path: mobile/android/bridge
+
       - name: Prepare the release keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -376,30 +424,12 @@ jobs:
       #
       # The versionName is the TAG (Gradle strips its `v`), which is what the
       # server declares in `android.native.version`; a master build names its run.
-      - name: The JVM suite, the lint and the release APK
+      - name: The release APK (R8, signed)
         env:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ github.ref_type == 'tag' && github.ref_name || format('2.0.{0}', github.run_number) }}
         run: |
-          # A runner shares its IP with the fleet, and Maven Central answers
-          # `429 Too Many Requests` to a cold Robolectric runtime download
-          # (measured twice on 2026-11-24, `nativeruntime-dist-compat`). That is
-          # not a red test: retry THE SAME invocation only when the log carries
-          # that 429, never for a test, lint or compile failure.
-          attempts=0
-          while true; do
-            attempts=$((attempts + 1))
-            log="$RUNNER_TEMP/gradle-mobile-$attempts.log"
-            if gradle -p mobile/android testDebugUnitTest lintDebug assembleRelease \
-                -Proborazzi.test.verify=true -PskipRust --no-daemon 2>&1 | tee "$log"; then
-              break
-            fi
-            if (( attempts >= 3 )) || ! grep -q "status code 429" "$log"; then
-              exit 1
-            fi
-            echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/3 in 60 s"
-            sleep 60
-          done
+          mobile/tools/ci-gradle.sh assembleRelease -PskipRust
           find mobile/android/app/build/outputs/apk -name '*.apk'
 
       # THE PLATFORM TLS VERIFIER SURVIVES R8, on the minified build ONLY.
@@ -647,28 +677,103 @@ jobs:
             echo "   both apps' assets are on $TAG (neezer.apk is the WebView one)"
           fi
 
-      # `master` WRITES the cargo cache, every branch READS it. `actions/cache`
-      # scopes an entry to the ref that saved it, so a save from a pull request is
-      # a second 1.36 GB copy under `refs/pull/<n>/merge` that only that PR can
-      # read — measured: two identical `mobile-apk-<hash>` entries, 1.36 GB each,
-      # for the repository's 10 GB. One writer, one entry.
-      - name: Save the cargo cache (master only)
-        if: github.ref == 'refs/heads/master' && steps.cargo.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/bin
-            mobile/rust/target
-          key: mobile-apk-${{ hashFiles('mobile/rust/Cargo.lock', 'desktop/Cargo.lock') }}
+  # The JVM suite (Robolectric, the Roborazzi goldens) beside `apk` and `lint`,
+  # not before them on the same runner.
+  jvm:
+    name: JVM tests (Robolectric, goldens)
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
 
-  # --- the emulator ----------------------------------------------------------
-  # MQ1 writes `mobile/tools/ci-emulator.sh` (it starts the emulator with the
-  # documented flags, waits for `sys.boot_completed`, installs the APK over the
-  # OLD one and drives the routes). Until then this job says so instead of
-  # pretending: a workflow that silently skips a test is a test that does not
-  # exist.
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.7"
+
+      # The platform/tools the Gradle build compiles and signs with. Pinned, so a
+      # runner image change cannot move them under a build.
+      - name: Install the SDK packages
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: The native library and the bindings (from `native`)
+        uses: actions/download-artifact@v4
+        with:
+          name: neezer-mobile-native
+          path: mobile/android/bridge
+
+      # Robolectric fetches its android-all runtimes from Maven Central at TEST
+      # time, into ~/.m2, which `setup-gradle` does not cache: every run paid the
+      # download and Maven Central's `429` (two red runs on 2026-11-28/29 were that
+      # alone). Robolectric's own CI advice ("Improving android-all downloading
+      # on CI", robolectric.org, 2023) is to keep the jars between runs.
+      - name: Robolectric's android-all runtimes
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('mobile/android/**/build.gradle.kts') }}
+          restore-keys: robolectric-
+
+      - name: The JVM suite
+        run: mobile/tools/ci-gradle.sh testDebugUnitTest -Proborazzi.test.verify=true -PskipRust
+
+      - name: Keep the test reports (failure only)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-jvm-test-reports
+          path: |
+            mobile/android/**/build/reports/tests/
+            mobile/android/**/build/outputs/roborazzi/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  lint:
+    name: Android lint
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.7"
+
+      # The platform/tools the Gradle build compiles and signs with. Pinned, so a
+      # runner image change cannot move them under a build.
+      - name: Install the SDK packages
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: The native library and the bindings (from `native`)
+        uses: actions/download-artifact@v4
+        with:
+          name: neezer-mobile-native
+          path: mobile/android/bridge
+
+      - name: The lint
+        run: mobile/tools/ci-gradle.sh lintDebug -PskipRust
+
   emulator:
     name: Emulator smoke (headless, KVM)
     runs-on: ubuntu-latest
@@ -782,6 +887,7 @@ jobs:
       - name: Smoke
         if: steps.harness.outputs.present == 'true'
         env:
+          NZ_EMU_PHASE: smoke
           ANDROID_HOME: /usr/local/lib/android/sdk
           NEEZER_EVIDENCE_DIR: ${{ github.workspace }}/mobile/tools/judge/evidence
         run: mobile/tools/ci-emulator.sh
@@ -794,6 +900,131 @@ jobs:
           path: mobile/tools/judge/evidence
           retention-days: 14
           if-no-files-found: warn
+
+  # Every module's instrumented tests, on their OWN emulator: they build their
+  # own debug APKs and never read the release one, so they wait for `native`
+  # only and run while `apk` minifies and `emulator` walks the release build.
+  #
+  # Two emulators, split by MEASURED weight (run 46411999134, one emulator:
+  # 16.3 min, the critical path): `:feature:lan` (199 s of tests) and `:app`
+  # (37 s) on one, the fourteen other modules (≈ 130 s of tests, but an install
+  # and a build each) on the other.
+  instrumented:
+    name: Emulator instrumented tests (${{ matrix.shard.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: lan, app
+            only: ":feature:lan :app"
+            except: ""
+          - name: the other modules
+            only: ""
+            except: ":feature:lan :app"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for the harness
+        id: harness
+        run: |
+          if [ -f mobile/tools/ci-emulator.sh ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Emulator::skipped: no harness yet (MQ1 writes mobile/tools/ci-emulator.sh)"
+          fi
+
+      # The documented recipe: /dev/kvm must be readable by the runner user.
+      - name: Enable KVM
+        if: steps.harness.outputs.present == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: actions/setup-java@v4
+        if: steps.harness.outputs.present == 'true'
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        if: steps.harness.outputs.present == 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.7"
+
+      - uses: actions/download-artifact@v4
+        if: steps.harness.outputs.present == 'true'
+        with:
+          name: neezer-mobile-native
+          path: mobile/android/bridge
+
+      # The same guard the `apk` job ran, on the files that actually arrived: a
+      # library that needs a `.so` the APK does not carry makes the app die at
+      # `System.loadLibrary`, and an artifact is a copy — prove the copy.
+      - name: The handed-over native library is the one the tests will load
+        if: steps.harness.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          # ABSOLUTE: `build-android.sh` `cd`s into `mobile/rust` before it reads
+          # its argument, so a relative path would resolve under that directory
+          # and the guard would answer "absent" on files that are there (measured
+          # on this PR's first run — the guard refused to bless a copy it could
+          # not read, which is the behaviour wanted from a guard).
+          mobile/rust/build-android.sh --check-libs "$GITHUB_WORKSPACE/mobile/android/bridge/src/main/jniLibs"
+          for abi in $NZ_ABIS; do
+            printf '   %-12s %8s bytes\n' "$abi" \
+              "$(stat -c %s "mobile/android/bridge/src/main/jniLibs/$abi/libnz_ffi.so")"
+          done
+          test "$(find mobile/android/bridge/build/generated/uniffi -name '*.kt' | wc -l)" -gt 0
+
+      - name: Install the SDK, the image and the AVD
+        if: steps.harness.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          # `yes | sdkmanager --licenses` is the documented recipe, and under
+          # `pipefail` it fails the step when sdkmanager has nothing left to ask
+          # and closes the pipe first: "yes: standard output: Broken pipe" →
+          # exit 1 (measured on the first run of this job, 2026-11-17). The
+          # licences are what we want, not yes's exit status.
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "emulator" "system-images;android-35;default;x86_64"
+          echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
+            -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
+
+      # The release journey (mobile/tools/release-journey.sh) signs the release
+      # APK in to `tools/perf_api.py --serve` and then walks its screens: the
+      # real server, its own packages.
+      - uses: actions/setup-python@v5
+        if: steps.harness.outputs.present == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Install the bench server
+        if: steps.harness.outputs.present == 'true'
+        run: pip install -e .
+
+      # THE JUDGE'S EVIDENCE (lot T9). `NEEZER_EVIDENCE_DIR` makes the release
+      # journey take one screenshot and one accessibility dump per door plus the
+      # four player captures, and write `journey.txt`, `logcat.txt`, `crash.txt`
+      # and `device.txt` — the artifact the Sonnet judge reads. It is uploaded
+      # EVEN WHEN THE JOURNEY FAILED (`if: always()`): the crash is the thing
+      # worth judging, and an artifact that only exists on a green run hides it.
+      - name: Instrumented tests
+        if: steps.harness.outputs.present == 'true'
+        env:
+          NZ_EMU_PHASE: instrumented
+          NZ_INSTRUMENTED_ONLY: ${{ matrix.shard.only }}
+          NZ_INSTRUMENTED_EXCEPT: ${{ matrix.shard.except }}
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          NEEZER_EVIDENCE_DIR: ${{ github.workspace }}/mobile/tools/judge/evidence
+        run: mobile/tools/ci-emulator.sh
 
   # --- the nightly crawler ---------------------------------------------------
   # Android Monkey on the SIGNED-IN release APK: 3 000 seeded events at 250 ms

@@ -43,6 +43,11 @@ subprojects {
     // only `AssertionError at PlayerBackdropTest.kt:150`, and the report that
     // holds the rest is an artifact a reader behind a proxy cannot download.
     tasks.withType<Test>().configureEach {
+        // Test JVMs per module. 1 on a developer's machine (the default); CI asks
+        // for 2 (`-Pnz.testForks=2`, `mobile/tools/ci-gradle.sh`): run 46411999134
+        // spent its last ~4 min on ONE module's Robolectric classes in ONE JVM
+        // while the other three cores had nothing left to do.
+        maxParallelForks = (findProperty("nz.testForks") as String?)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         testLogging {
             events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
