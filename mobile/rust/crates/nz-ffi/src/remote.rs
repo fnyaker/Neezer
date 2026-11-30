@@ -574,6 +574,13 @@ fn player_command(command: core_player::Command) -> PlayerCommand {
                 id: context.id.unwrap_or_default(),
             }),
         },
+        core_player::Command::ShufflePlay { tracks, context } => PlayerCommand::ShufflePlay {
+            tracks: tracks.into_iter().map(track_ref).collect(),
+            context: context.map(|context| PlayContext {
+                kind: context.kind,
+                id: context.id.unwrap_or_default(),
+            }),
+        },
         core_player::Command::PlayEntity { kind, id, shuffle } => {
             PlayerCommand::PlayEntity { kind, id, shuffle }
         }

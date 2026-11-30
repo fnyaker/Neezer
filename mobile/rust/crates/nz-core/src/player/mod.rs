@@ -352,6 +352,13 @@ pub enum Command {
         id: String,
         shuffle: bool,
     },
+    /// « Lecture aléatoire » of a list the screen already holds
+    /// (`stores.js#shufflePlay`): the WHOLE list shuffled, from its first row,
+    /// the original order kept for when shuffle is turned off.
+    ShufflePlay {
+        tracks: Vec<TrackRef>,
+        context: Option<Context>,
+    },
     AddToQueue {
         tracks: Vec<TrackRef>,
     },
@@ -595,6 +602,14 @@ impl Machine {
                 self.effects(nz_player::Command::set_volume(f64::from(v)), now)
             }
             Command::ToggleMute => self.effects(nz_player::Command::toggle_mute(), now),
+            Command::ShufflePlay { tracks, context } => {
+                let entries = entries_of(tracks);
+                if entries.is_empty() {
+                    return Action::Effects(Vec::new());
+                }
+                self.push_progress(now);
+                self.effects(nz_player::Command::shuffle_play(entries, context), now)
+            }
             Command::PlayQueue {
                 tracks,
                 start,
@@ -910,7 +925,10 @@ impl Player {
         // rows. A jump to the SAME row keeps its pending voice: a seek that is
         // still opening at the same position is the one the jump wants, and
         // dropping it left no voice at all (`a_jump_after_a_pause_and_a_seek_renders`).
-        let was_queue = matches!(&cmd, Command::PlayQueue { .. });
+        let was_queue = matches!(
+            &cmd,
+            Command::PlayQueue { .. } | Command::ShufflePlay { .. }
+        );
         let was_jump = matches!(&cmd, Command::Jump { .. });
         let was_step = matches!(&cmd, Command::Next | Command::Prev);
         let engine_before = self.engine.current_id();

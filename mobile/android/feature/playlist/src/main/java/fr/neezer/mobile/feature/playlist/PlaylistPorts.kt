@@ -393,18 +393,16 @@ class NZPlaylistPlayer(private val player: PlayerApi) : PlaylistPlayer {
 
     override fun shuffle(tracks: List<TrackRow>, contextKind: String, contextId: String) {
         if (tracks.isEmpty()) return
-        // The queue is loaded as it is (`playQueue`, `start = 0`) and the player's
-        // OWN shuffle state does the rest: the order the person sees stays the
-        // playlist's, and the server-side radio rules are the player's.
+        // `stores.js#shufflePlay`, the player's own: the whole list shuffled from
+        // its first row, the playlist's order kept for when shuffle is turned
+        // off. « Play in order, then shuffle on » always began with row 1.
         player.command(
-            PlayerCommand.PlayQueue(
+            PlayerCommand.ShufflePlay(
                 tracks = tracks.map(::ref),
-                start = 0u,
                 context = PlayContext(kind = contextKind, id = contextId),
             ),
             0uL,
         )
-        player.command(PlayerCommand.SetShuffle(on = true), 0uL)
     }
 
     private fun ref(row: TrackRow): TrackRef = TrackRef(

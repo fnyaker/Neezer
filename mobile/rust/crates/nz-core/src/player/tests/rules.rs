@@ -1278,3 +1278,46 @@ fn a_track_radio_starts_with_its_own_seed() {
     assert_eq!(player.engine.current_id().as_deref(), Some("seed"));
     player.shutdown();
 }
+
+/// **« Lecture aléatoire » shuffles the WHOLE list and keeps its order**
+/// (`stores.js#shufflePlay`).
+///
+/// The library and the playlist sent « play in order, then shuffle on »: the
+/// list's FIRST title began every shuffle. The entity sheet shuffled the rows
+/// itself, so turning shuffle off "restored" a shuffled order.
+#[test]
+fn a_shuffle_play_draws_its_first_row_and_turning_it_off_restores_the_order() {
+    let dir = TempDir::new("shuffle-play");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    let ids: Vec<String> = (0..30).map(|n| format!("t{n}")).collect();
+    for id in &ids {
+        bench.track(id, &path);
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut firsts = Vec::new();
+    for round in 0..6 {
+        player.command(
+            Command::ShufflePlay {
+                tracks: ids.iter().map(|id| track_ref_of(id, 3)).collect(),
+                context: None,
+            },
+            round + 1,
+        );
+        let snapshot = pump_until(&mut sink, &player, 5.0, |snapshot| {
+            snapshot.shuffle && snapshot.len == 30 && snapshot.index == Some(0)
+        });
+        firsts.push(snapshot.current.map(|now| now.key).unwrap_or_default());
+    }
+    println!("MEASURE shuffle play: first rows {firsts:?}");
+    assert!(
+        firsts.iter().any(|first| first != "t0"),
+        "every shuffle began with the list's first row: {firsts:?}"
+    );
+    player.command(Command::SetShuffle { on: false }, 9);
+    let _ = pump_until(&mut sink, &player, 5.0, |snapshot| !snapshot.shuffle);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    assert_eq!(keys, ids, "shuffle off restores the list's own order");
+    player.shutdown();
+}
