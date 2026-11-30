@@ -509,7 +509,17 @@ impl Engine {
         let id = id.to_string();
         let loading = Arc::clone(&inner);
         inner.spawn_loader(format!("nz-load-{mark}"), move || {
-            match guarded_build(&loading, &id, quality, start, Lane::User, true) {
+            // A burst of « Suivant » starts a loader per tap: one already
+            // superseded must not open a stream, or it holds one of the User
+            // lane's six slots in front of the row the person last asked for.
+            let wanted = || {
+                !loading.stopped.load(Ordering::Relaxed)
+                    && mark == loading.load_gen.load(Ordering::SeqCst)
+            };
+            if !wanted() {
+                return;
+            }
+            match guarded_build(&loading, &id, quality, start, Lane::User, true, &wanted) {
                 Ok(built) => loading.install_current(mark, &id, quality, built),
                 // A load SUPERSEDED by a later one (the person tapped another
                 // track while this one was still opening) is not a failure:
@@ -561,7 +571,11 @@ impl Engine {
             {
                 return;
             }
-            match guarded_build(&loading, &id, quality, None, Lane::Prefetch, false) {
+            let wanted = || {
+                !loading.stopped.load(Ordering::Relaxed)
+                    && mark == loading.load_gen.load(Ordering::SeqCst)
+            };
+            match guarded_build(&loading, &id, quality, None, Lane::Prefetch, false, &wanted) {
                 Ok(built) => loading.install_next(mark, &id, quality, built),
                 // A prefetch that fails is not a verdict about the track: the
                 // app can try again when it becomes current (rule 3, *A failure
@@ -1186,7 +1200,9 @@ impl Inner {
         // A complete local file (the play cache, or a finished spool) is seeked
         // in place: no request at all.
         if local_path(self, id, quality).is_some() {
-            match guarded_build(self, id, quality, Some(target), Lane::User, false) {
+            match guarded_build(self, id, quality, Some(target), Lane::User, false, &|| {
+                !cancelled()
+            }) {
                 Ok(built) => self.land_seek(mark, id, quality, built),
                 // A seek overtaken by another one, or by a track change, is a
                 // cancellation: the person's later gesture won.
@@ -1206,7 +1222,9 @@ impl Inner {
             }
             match self.opener.ready(id, quality) {
                 Ok(ready) if ready.ready || ready.offset => {
-                    match guarded_build(self, id, quality, Some(target), Lane::User, false) {
+                    match guarded_build(self, id, quality, Some(target), Lane::User, false, &|| {
+                        !cancelled()
+                    }) {
                         Ok(built) => self.land_seek(mark, id, quality, built),
                         Err(e) => {
                             if !cancelled() {
@@ -1420,9 +1438,10 @@ fn guarded_build(
     start: Option<f64>,
     lane: Lane,
     wait: bool,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Built, EngineError> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_at(inner, id, quality, start, lane, wait)
+        build_at(inner, id, quality, start, lane, wait, wanted)
     }))
     .unwrap_or_else(|_| {
         Err(EngineError::Decode(
@@ -1441,6 +1460,7 @@ fn build_at(
     start: Option<f64>,
     lane: Lane,
     wait: bool,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Built, EngineError> {
     // The trim start is the audio's own beginning when the person is not
     // seeking past it (`Player.svelte#loadTrack`: `e.start > 0.25 ? e.start : 0`).
@@ -1479,6 +1499,11 @@ fn build_at(
     loop {
         if inner.stopped.load(Ordering::Relaxed) {
             return Err(EngineError::Decode("moteur arrêté".into()));
+        }
+        // Superseded (a later load, a later seek): no request for a row nobody
+        // waits for. The caller drops this error without a word.
+        if !wanted() {
+            return Err(EngineError::Decode("remplacé".into()));
         }
         let ready = if target.is_some() {
             let ready = inner.opener.ready(id, quality)?;

@@ -464,6 +464,12 @@ pub struct Player {
     stop_generation: AtomicU64,
     duration: AtomicU64,
     buffered: AtomicU64,
+    /// Where a load or a seek was ASKED to start, until its voice speaks
+    /// (`NO_TARGET` otherwise). The engine's clock still runs the OLD voice
+    /// while the new one opens: read raw, the bar jumped back to where the
+    /// finger left it, then forward again a second later — on the screen, the
+    /// notification and the car alike.
+    target: AtomicU64,
     playing: AtomicBool,
     rebuffers: AtomicU64,
     /// The last route the platform named (MB12's verdict reads it).
@@ -798,6 +804,7 @@ impl Player {
             stop_generation: AtomicU64::new(0),
             duration: AtomicU64::new(0),
             buffered: AtomicU64::new(0),
+            target: AtomicU64::new(NO_TARGET),
             playing: AtomicBool::new(false),
             rebuffers: AtomicU64::new(0),
             route: Mutex::new(AudioRoute::default()),
@@ -976,8 +983,13 @@ impl Player {
 
     /// The HOT read — atomics and the engine's own atomic clock, no lock.
     pub fn position(&self) -> Position {
+        let target = self.target.load(Ordering::SeqCst);
         Position {
-            position_s: self.engine.position(),
+            position_s: if target == NO_TARGET {
+                self.engine.position()
+            } else {
+                f64::from_bits(target)
+            },
             duration_s: f64::from_bits(self.duration.load(Ordering::SeqCst)),
             buffered_s: f64::from_bits(self.buffered.load(Ordering::SeqCst)),
             playing: self.playing.load(Ordering::SeqCst),
@@ -1423,6 +1435,10 @@ impl Player {
             machine.pending_load.as_deref() == Some(reference.as_str())
                 && (machine.pending_start - position).abs() < 0.001
         };
+        if !collapses {
+            self.target
+                .store(position.max(0.0).to_bits(), Ordering::SeqCst);
+        }
         if collapses {
             tracing::debug!(id = %reference, position, "load collapsed into the pending one");
         } else if same && position > 0.0 {
@@ -1848,6 +1864,7 @@ impl Player {
                 if let Some(duration) = duration_s {
                     self.duration.store(duration.to_bits(), Ordering::SeqCst);
                 }
+                self.target.store(NO_TARGET, Ordering::SeqCst);
                 self.first_audible_ns
                     .store(now.saturating_mul(1_000_000), Ordering::SeqCst);
                 self.playing.store(true, Ordering::SeqCst);
@@ -1899,11 +1916,14 @@ impl Player {
                 self.core.note_rebuffer();
             }
             EngineEvent::Seeked { position_s } => {
+                // NOT the end of the wait: the voice is built, not yet heard,
+                // and the clock still counts the old one until `Started`.
                 let mut machine = self.lock();
                 machine.state.set_position(position_s);
                 machine.bump();
             }
             EngineEvent::Error { id, message } => {
+                self.target.store(NO_TARGET, Ordering::SeqCst);
                 let cause = id
                     .as_deref()
                     .and_then(|id| self.opener.failures().take(id))
@@ -2583,6 +2603,9 @@ fn sweep_orphan_spools(dir: &std::path::Path) -> (u32, u64) {
 /// How far from the end of the row being heard the preloaded voice may still
 /// be rebuilt from a finished file (a crossfade is at most 12 s).
 const PRELOAD_REBUILD_MARGIN_S: f64 = 15.0;
+
+/// `Player::target` when no load or seek is waiting for its voice.
+const NO_TARGET: u64 = u64::MAX;
 
 fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
     match quality {

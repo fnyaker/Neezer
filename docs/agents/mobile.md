@@ -8799,4 +8799,13 @@ l'APK de cette PR.
 - **`NzToasts.show` depuis un fil Rust** (`PlayerFeed.onFault`) modifiait une `mutableStateListOf`
   en concurrence avec le fil principal (`removeAt(0)` contre `dismiss`) : toute mutation passe
   maintenant par le fil principal (en ligne quand on y est déjà, ou sur la JVM de test).
+- **La barre revenait en arrière après un déplacement.** `Player::position()` lisait l'horloge du
+  moteur, qui compte l'ANCIENNE voix tant que la nouvelle s'ouvre : lâcher le curseur à 30 s affichait
+  **0,53 s** (flux à 32 kB/s, réponse retenue) puis sautait à 30 s. `target` garde la cible demandée
+  par un chargement ou un déplacement jusqu'au `Started` (pas au `Seeked` : la voix est construite, pas
+  encore entendue) ; écran, notification et voiture lisent la même valeur
+  (`the_position_is_the_seek_target_until_the_seek_lands` : **30,00 s**).
+- **Rafale de 20 « Suivant » à 100 ms** (le scénario `burst` de la chasse) : le cœur finit sur la 20ᵉ
+  ligne, affichée ET entendue (`a_burst_of_twenty_nexts…`, 20 flux ouverts, chacun arrêté quand il est
+  remplacé). Un chargeur déjà remplacé n'ouvre plus de flux (`wanted` dans `build_at`).
 

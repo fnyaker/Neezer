@@ -291,3 +291,125 @@ fn the_old_row_is_not_heard_under_the_new_title_while_the_next_one_opens() {
     rig.agree("the held row finally opened");
     rig.player.shutdown();
 }
+
+/// **The bughunt's « burst »: 20 « Suivant » 100 ms apart, on a slow link.**
+///
+/// Run 46263095774 read `title_changed=0` on the emulator. Here the same burst
+/// over a link that sends 48 kB/s per stream: the screen and the speaker must
+/// end on the row 20 places further, and the streams opened for rows that were
+/// already passed are counted (each one is a server transcode and a slot of the
+/// User lane in front of the row the person wants).
+#[test]
+fn a_burst_of_twenty_nexts_ends_on_the_twentieth_row_heard_and_shown() {
+    let dir = TempDir::new("burst");
+    let bench = Bench::start();
+    let path = Fixture::Silence8.write(dir.path());
+    let ids: Vec<String> = (0..24).map(|n| format!("r{n}")).collect();
+    for id in &ids {
+        bench.track(id, &path);
+        bench.slow(id, 48_000);
+    }
+    let (core, player) = core_and_player(&dir, bench.base());
+    // The warmer is not what this measures.
+    core.cache()
+        .kv()
+        .set("cache.prefetch", &false)
+        .expect("the setting");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: ids.iter().map(|id| track_ref_of(id, 8)).collect(),
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let before = bench.requests();
+    for _ in 0..20 {
+        player.command(Command::Next, 1);
+        let _ = pump(&mut sink, 0.1);
+    }
+    let started = Instant::now();
+    while player.engine.current_id().as_deref() != Some("r20")
+        && started.elapsed() < Duration::from_secs(20)
+    {
+        let _ = pump(&mut sink, 0.05);
+    }
+    let waited = started.elapsed().as_secs_f64();
+    let streams = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/"))
+        .count();
+    println!(
+        "MEASURE burst: {streams} stream requests for 20 taps, r20 heard {waited:.2} s after the last tap"
+    );
+    assert_eq!(
+        player.snapshot().current.map(|now| now.key).as_deref(),
+        Some("r20"),
+        "the screen does not name the row 20 places further"
+    );
+    assert_eq!(
+        player.engine.current_id().as_deref(),
+        Some("r20"),
+        "the speaker does not play the row the screen names"
+    );
+    player.shutdown();
+}
+
+/// **The bar stays where the finger left it while the seek opens.**
+///
+/// The engine's clock runs the OLD voice until the new one speaks; read raw,
+/// `position()` answered ≈ 0.3 s right after a seek to 4 s on a link that holds
+/// the answer, so the bar jumped back and forward again. Fails on that code.
+#[test]
+fn the_position_is_the_seek_target_until_the_seek_lands() {
+    let dir = TempDir::new("seek-target");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    bench.track("a", &path);
+    // 32 kB/s: the body is still arriving, so a seek to 30 s needs the server.
+    bench.slow("a", 32_000);
+    let (core, player) = core_and_player(&dir, bench.base());
+    core.cache()
+        .kv()
+        .set("cache.prefetch", &false)
+        .expect("the setting");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.5);
+    let gate = bench.hold("a");
+    player.command(Command::Seek { s: 30.0 }, 1);
+    let mut worst = 30.0f64;
+    for _ in 0..30 {
+        let _ = pump(&mut sink, 0.02);
+        let shown = player.position().position_s;
+        if (shown - 30.0).abs() > (worst - 30.0).abs() {
+            worst = shown;
+        }
+    }
+    println!("MEASURE seek: farthest position shown while the answer is held = {worst:.2} s");
+    assert!(
+        (worst - 30.0).abs() < 0.05,
+        "the bar jumped to {worst:.2} s while the seek to 30 s was opening"
+    );
+    gate.open();
+    let started = Instant::now();
+    while player.position().position_s < 30.2 && started.elapsed() < Duration::from_secs(15) {
+        let _ = pump(&mut sink, 0.05);
+    }
+    let landed = player.position().position_s;
+    assert!(
+        landed >= 30.0 && landed < 40.0,
+        "the clock does not run from the target after the seek landed: {landed:.2} s"
+    );
+    player.shutdown();
+}
