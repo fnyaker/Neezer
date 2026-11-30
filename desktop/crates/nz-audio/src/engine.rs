@@ -509,7 +509,7 @@ impl Engine {
         let id = id.to_string();
         let loading = Arc::clone(&inner);
         inner.spawn_loader(format!("nz-load-{mark}"), move || {
-            match build_at(&loading, &id, quality, start, Lane::User, true) {
+            match guarded_build(&loading, &id, quality, start, Lane::User, true) {
                 Ok(built) => loading.install_current(mark, &id, quality, built),
                 // A load SUPERSEDED by a later one (the person tapped another
                 // track while this one was still opening) is not a failure:
@@ -561,7 +561,7 @@ impl Engine {
             {
                 return;
             }
-            match build_at(&loading, &id, quality, None, Lane::Prefetch, false) {
+            match guarded_build(&loading, &id, quality, None, Lane::Prefetch, false) {
                 Ok(built) => loading.install_next(mark, &id, quality, built),
                 // A prefetch that fails is not a verdict about the track: the
                 // app can try again when it becomes current (rule 3, *A failure
@@ -1186,7 +1186,7 @@ impl Inner {
         // A complete local file (the play cache, or a finished spool) is seeked
         // in place: no request at all.
         if local_path(self, id, quality).is_some() {
-            match build_at(self, id, quality, Some(target), Lane::User, false) {
+            match guarded_build(self, id, quality, Some(target), Lane::User, false) {
                 Ok(built) => self.land_seek(mark, id, quality, built),
                 // A seek overtaken by another one, or by a track change, is a
                 // cancellation: the person's later gesture won.
@@ -1206,7 +1206,7 @@ impl Inner {
             }
             match self.opener.ready(id, quality) {
                 Ok(ready) if ready.ready || ready.offset => {
-                    match build_at(self, id, quality, Some(target), Lane::User, false) {
+                    match guarded_build(self, id, quality, Some(target), Lane::User, false) {
                         Ok(built) => self.land_seek(mark, id, quality, built),
                         Err(e) => {
                             if !cancelled() {
@@ -1405,6 +1405,30 @@ fn local_path(inner: &Inner, id: &str, quality: Quality) -> Option<PathBuf> {
     }
     let spool = spool_path(&inner.cfg.spool_dir, id, quality);
     if usable(&spool) { Some(spool) } else { None }
+}
+
+/// [`build_at`], with a panic turned into an error.
+///
+/// The prober and the decoder's constructor run here, on a file or a body
+/// the engine does not control; a panic in either used to end the loader in
+/// silence — no install and no `Error` — so the row stayed "chargement" for
+/// ever and nothing advanced. As an error the fault policy acts on it.
+fn guarded_build(
+    inner: &Inner,
+    id: &str,
+    quality: Quality,
+    start: Option<f64>,
+    lane: Lane,
+    wait: bool,
+) -> Result<Built, EngineError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_at(inner, id, quality, start, lane, wait)
+    }))
+    .unwrap_or_else(|_| {
+        Err(EngineError::Decode(
+            "ouverture interrompue : fichier abîmé".into(),
+        ))
+    })
 }
 
 /// Open the best source for this request and prepare the decoder. `wait` makes

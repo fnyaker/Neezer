@@ -22,6 +22,7 @@ import androidx.media3.common.SimpleBasePlayer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicBoolean
+import uniffi.nz_ffi.NowPlaying
 import uniffi.nz_ffi.PlayState
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
@@ -90,6 +91,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     override fun getState(): State {
         val snap = snapshot
         ensureWindow(snap)
+        pinCurrent(snap)
         val builder =
             State.Builder()
                 .setAvailableCommands(COMMANDS)
@@ -197,6 +199,54 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
         slice = next.copy(count = rows.size)
         windowLen = len
         windowIndex = index?.let { slice.windowOf(it) }?.coerceAtLeast(0) ?: 0
+    }
+
+    /**
+     * The row Media3 shows as current is the row the SNAPSHOT names, always.
+     *
+     * The snapshot and the queue copy travel on two callbacks (`onSnapshot`,
+     * `onQueueChanged`) and the window is cut from the copy: a new queue of the
+     * same length, or a snapshot that lands before its queue, left the
+     * notification, the lock screen and the car naming the OLD queue's row at
+     * the new index — "le titre ne suit pas" — until the next queue change.
+     * The snapshot carries the current track itself, so the window's current
+     * slot is checked against it and replaced when they disagree.
+     */
+    private fun pinCurrent(snap: PlayerSnapshot) {
+        val current = snap.current ?: return
+        if (windowIndex !in items.indices) return
+        if (!PlaybackWindow.staleCurrent(keys, windowIndex, current.key)) return
+        val realIndex = slice.realOf(windowIndex)
+        items = items.toMutableList().also { it[windowIndex] = mediaItemDataOf(current, realIndex) }
+        keys = keys.toMutableList().also { it[windowIndex] = current.key }
+    }
+
+    private fun mediaItemDataOf(now: NowPlaying, realIndex: Int): MediaItemData {
+        val metadata =
+            MediaMetadata.Builder()
+                .setTitle(now.title)
+                .setArtist(now.artists)
+                .setAlbumTitle(now.album)
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .setArtworkUri(CoverArt.uri(now.cover))
+                .setExtras(
+                    Bundle().apply {
+                        putString(EXTRA_ID, now.id)
+                        putString(EXTRA_ALBUM_ID, now.albumId)
+                        putInt(EXTRA_DURATION_S, now.durationS.toInt())
+                        putBoolean(EXTRA_LIKED, now.liked)
+                    },
+                )
+                .build()
+        val item = MediaItem.Builder().setMediaId(now.key).setMediaMetadata(metadata).build()
+        return MediaItemData.Builder("$realIndex:${now.key}")
+            .setMediaItem(item)
+            .setMediaMetadata(metadata)
+            .setDurationUs(if (now.durationS <= 0.0) C.TIME_UNSET else (now.durationS * 1_000_000.0).toLong())
+            .setIsSeekable(true)
+            .setIsDynamic(false)
+            .build()
     }
 
     private fun mediaItemData(row: TrackRow, realIndex: Int): MediaItemData {

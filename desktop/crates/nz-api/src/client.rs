@@ -1658,10 +1658,17 @@ impl Api {
             .and_then(|v| v.as_str())
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                if body.trim().is_empty() {
+                let text = body.trim();
+                if text.is_empty() {
                     format!("HTTP {status}")
+                } else if text.starts_with('<') {
+                    // An HTML page (a proxy's or Flask's own 500/502 page): its
+                    // markup is not a sentence, and a screen printed
+                    // `<!doctype html>&#10;<html lang=en>…` as the cause
+                    // (bughunt-native, run 46263095774). The status says it.
+                    String::new()
                 } else {
-                    body.chars().take(200).collect()
+                    text.chars().take(200).collect()
                 }
             });
         let code = parsed

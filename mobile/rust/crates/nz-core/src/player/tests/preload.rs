@@ -27,9 +27,11 @@ const PRELOAD_CAP: u64 = 512 * 1024;
 /// read-ahead test uses the same slack and measured 193 536 B for a 64 KiB cap.
 const OVERREAD: u64 = 128 * 1024;
 
-/// Every `stream-*` spool file's size: a spool name is a hash of (track,
-/// quality), so the files are told apart by WHICH TRACK's body they are, which
-/// this test knows from the fixture sizes, not by their names.
+/// Every audio file's size — the engine's `stream-*` spools (and their
+/// `.part.<n>` scratch) and the play cache's published files, which a finished
+/// body is renamed into: a name is a hash of (track, quality), so the files are
+/// told apart by WHICH TRACK's body they are, which this test knows from the
+/// fixture sizes, not by their names.
 fn spool_sizes(dir: &Path) -> BTreeMap<String, u64> {
     let mut sizes = BTreeMap::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -37,7 +39,8 @@ fn spool_sizes(dir: &Path) -> BTreeMap<String, u64> {
     };
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("stream-") {
+        // A play-cache reservation (`<digest>.part`) is empty until renamed.
+        if name.ends_with(".part") {
             continue;
         }
         if let Ok(meta) = entry.metadata() {
@@ -70,7 +73,14 @@ fn a_preloaded_voice_reads_its_cap_over_thirty_seconds_and_then_stops() {
     bench.track("playing", &file);
     bench.track("next", &file);
 
-    let player = player_for(&dir, bench.base());
+    let (core, player) = core_and_player(&dir, bench.base());
+    // This measures the ENGINE's preload alone: the warmer (`warm.rs`), which
+    // keeps the next title whole on purpose, is the person's « Précharger »
+    // setting, turned off here.
+    core.cache()
+        .kv()
+        .set("cache.prefetch", &false)
+        .expect("the setting");
     let (_, mut sink) = player.take_sink().expect("the sink");
     player.command(
         Command::PlayQueue {
@@ -153,5 +163,165 @@ fn a_preloaded_voice_reads_its_cap_over_thirty_seconds_and_then_stops() {
         Some("playing"),
         "the queue did not stay on the row the person was hearing"
     );
+    player.shutdown();
+}
+
+/// **A track heard to its end is in the play cache, and its replay asks the
+/// network nothing** (`lib/playcache.js`'s promise, rule 3).
+///
+/// The engine spools under its own name (`stream-<hash>`) and the play cache
+/// publishes only what it reserved: the old `complete` without `reserve`
+/// answered « réservation absente » for every track, so the cache stayed EMPTY
+/// and the spool files stayed outside its cap. Fails on that code: no entry.
+#[test]
+fn a_finished_track_is_published_into_the_play_cache_and_replays_from_disk() {
+    let dir = TempDir::new("play-cache-publish");
+    let bench = Bench::start();
+    let a = Fixture::Tone440.write(dir.path());
+    let b = Fixture::Tone610.write(dir.path());
+    bench.track("a", &a);
+    bench.track("b", &b);
+    let (core, player) = core_and_player(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let published = |id: &str| {
+        core.cache()
+            .play_cache()
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .any(|(track, _)| track.as_str() == id)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !published("a") && Instant::now() < deadline {
+        let _ = pump(&mut sink, 0.05);
+    }
+    assert!(
+        published("a"),
+        "the finished body of « a » never entered the play cache"
+    );
+    let audio = dir.path().join("cache/audio");
+    let leftovers: Vec<String> = std::fs::read_dir(&audio)
+        .expect("the audio directory")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("stream-") && !name.contains(".part"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a published spool must not stay behind, outside the cap: {leftovers:?}"
+    );
+
+    // The replay: the same row again, from the top.
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3)],
+            start: 0,
+            context: None,
+        },
+        2,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 10.0, 0.2);
+    let streams: Vec<String> = bench
+        .since(before)
+        .iter()
+        .map(Recorded::line)
+        .filter(|line| line.contains("/api/stream/a"))
+        .collect();
+    println!(
+        "replay of a cached track: {} stream request(s)",
+        streams.len()
+    );
+    assert!(
+        streams.is_empty(),
+        "the replay went to the network: {streams:?}"
+    );
+    player.shutdown();
+}
+
+/// **The next `cache.prefetchCount` titles are kept whole while the current one
+/// plays** (`playcache.js#prefetchUpcoming`), and a skip does not make the
+/// warmer fetch the rows it passed.
+///
+/// Until `warm.rs` the setting was stored and never read: only the engine's
+/// 512 KiB preload of ONE row existed, so a tunnel after a few seconds of the
+/// next title stopped it. Fails on that code: neither « b » nor « c » is ever
+/// in the play cache while « a » (45 s) plays.
+#[test]
+fn the_next_titles_are_kept_whole_on_the_device_while_one_plays() {
+    let dir = TempDir::new("warm-upcoming");
+    let bench = Bench::start();
+    let a = Fixture::Noise45.write(dir.path());
+    let b = Fixture::Tone440.write(dir.path());
+    let c = Fixture::Tone610.write(dir.path());
+    bench.track("a", &a);
+    bench.track("b", &b);
+    bench.track("c", &c);
+    bench.track("d", &c);
+    let (core, player) = core_and_player(&dir, bench.base());
+    core.cache()
+        .kv()
+        .set("cache.prefetchCount", &2u32)
+        .expect("the setting");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![
+                track_ref_of("a", 45),
+                track_ref_of("b", 3),
+                track_ref_of("c", 3),
+                track_ref_of("d", 3),
+            ],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let cached = |id: &str| {
+        core.cache()
+            .play_cache()
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .any(|(track, _)| track.as_str() == id)
+    };
+    let started = Instant::now();
+    while !(cached("b") && cached("c")) && started.elapsed() < Duration::from_secs(20) {
+        let _ = pump(&mut sink, 0.1);
+    }
+    println!(
+        "MEASURE warm: b and c kept whole {:.1} s after « a » became audible",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(cached("b"), "the next title was not kept on the device");
+    assert!(
+        cached("c"),
+        "the second title (prefetchCount = 2) was not kept"
+    );
+    assert!(
+        !cached("d"),
+        "a third title was fetched although the setting says two"
+    );
+    assert_eq!(
+        player.engine.current_id().as_deref(),
+        Some("a"),
+        "the warmer took the queue away from the row being heard"
+    );
+    let streams_of_d = bench
+        .recorded()
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/d"))
+        .count();
+    assert_eq!(streams_of_d, 0, "« d » is outside the window: no request");
     player.shutdown();
 }

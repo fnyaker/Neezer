@@ -39,11 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
@@ -418,7 +420,7 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
  * back key and a drag all jumped back to the top before leaving (`transitions.md`
  * P1's own trap) — and a finger could not move it at all.
  *
- * The numbers are the plan's shared ones, no more: **28 % of the sheet height** or
+ * The numbers: **20 % of the sheet height** ([DISMISS_FRACTION]; P2 said 28 %) or
  * **125 dp/s** decides, the dismissal springs at `spring(0.8f, 400f)` (Apple's
  * Music, WWDC 2018, S4) and the snap back at `spring(1f, 400f)` — 100 % damping,
  * so it never overshoots the top edge. The settle is seeded with the release's
@@ -556,9 +558,19 @@ internal fun PlayerSheetFrame(
                     var cancelled = false
                     var travelY = 0f
                     var travelX = 0f
+                    // The finger's path in a FIXED frame. `change.position` is in
+                    // this node's local space, and the node moves 1:1 with the
+                    // finger once claimed: on a device (a frame between two moves)
+                    // the local position stays put, so a tracker fed with it read
+                    // ≈ 0 dp/s and only the 28 % distance could close the player —
+                    // the "huge swipe" of the field report. The deltas
+                    // (`positionChange`) are already screen deltas, so their sum is
+                    // the path the velocity is read on.
+                    var pathX = 0f
+                    var pathY = 0f
                     val down = awaitFirstDown(requireUnconsumed = false)
                     tracker.resetTracking()
-                    tracker.addPosition(down.uptimeMillis, down.position)
+                    tracker.addPosition(down.uptimeMillis, Offset.Zero)
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -570,19 +582,27 @@ internal fun PlayerSheetFrame(
                                 // only way to tell them apart, and S8 needs to: a cancel
                                 // must not decide.
                                 if (change.isConsumed) cancelled = true
-                                tracker.addPosition(change.uptimeMillis, change.position)
+                                val last = change.positionChangeIgnoreConsumed()
+                                pathX += last.x
+                                pathY += last.y
+                                tracker.addPosition(change.uptimeMillis, Offset(pathX, pathY))
                                 break
                             }
                             if (!change.pressed) {
                                 cancelled = true
                                 break
                             }
+                            // Before the claim, a child that took the gesture (the
+                            // cover carousel, the seek rail) consumed it: not ours.
+                            if (!claimed && change.isConsumed) break
                             val delta = change.positionChange()
+                            pathX += delta.x
+                            pathY += delta.y
                             // Fed from the first move, before the axis is decided: the
                             // tracker needs the travel before the slop, or a flick under
                             // the distance reports no velocity at all (SwipeRow measured
                             // the same with two samples).
-                            tracker.addPosition(change.uptimeMillis, change.position)
+                            tracker.addPosition(change.uptimeMillis, Offset(pathX, pathY))
                             if (!claimed) {
                                 travelY += delta.y
                                 travelX += delta.x
@@ -618,7 +638,10 @@ internal fun PlayerSheetFrame(
                         return@awaitEachGesture
                     }
                     val velocity = tracker.calculateVelocity().y.let { if (it.isNaN()) 0f else it }
-                    val dismiss = offsetY > sheetHeight * 0.28f || velocity > flingPx
+                    // Distance OR a downward flick; a clear flick back UP keeps the
+                    // sheet open even past the distance (the finger changed its mind).
+                    val dismiss = velocity > flingPx ||
+                        (offsetY > sheetHeight * DISMISS_FRACTION && velocity > -flingPx)
                     if (dismiss) {
                         settleTo(sheetHeight, velocity, DISMISS_DAMPING) { onDismiss() }
                     } else {
@@ -633,6 +656,14 @@ internal fun PlayerSheetFrame(
 
 /** The plan's sheet-dismiss speed, `AnchoredDraggableMinFlingVelocity` (S2/S4). */
 private val DISMISS_VELOCITY = 125.dp
+
+/**
+ * The distance that closes the player on a slow release. 28 % (P2) asked for a
+ * long drag on a tall phone (≈ 220 dp on 800 dp); Material's `ModalBottomSheet`
+ * hides past half of its OWN height, but a full-screen sheet is judged against
+ * the thumb's reach, and Apple Music closes a slow drag at about a fifth.
+ */
+internal const val DISMISS_FRACTION = 0.2f
 
 /**
  * The plan's two springs (S4, Apple's Music on WWDC 2018): 80 % damping on the way

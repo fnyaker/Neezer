@@ -620,3 +620,38 @@ async fn a_login_keeps_the_cookie_and_a_401_ends_the_session() {
         other => panic!("expected RemoteEnded, got {other:?}"),
     }
 }
+
+/// **An HTML error page is not a cause.** A proxy's 502 page or Flask's own
+/// 500 page used to land, markup and all, in the sentence a screen shows
+/// (bughunt-native, run 46263095774: « erreur du serveur (HTTP 500 :
+/// <!doctype html>&#10;<html lang=en>… »). The status says it; the page does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_html_error_page_is_named_by_its_status_not_its_markup() {
+    const PAGE: &str = "<!doctype html>\n<html lang=en>\n<title>500 Internal Server Error</title>\n<h1>Internal Server Error</h1>";
+    let bench = Bench::start(|path, _| match path {
+        "/api/gone" => Reply::status(404).body(PAGE),
+        "/api/broken" => Reply::status(502).body(PAGE),
+        "/api/said" => Reply::status(404).body("plain words"),
+        _ => Reply::ok("{}"),
+    });
+    let api = client(&bench, Arc::new(MemoryCache::default()));
+    let gone = api
+        .get::<Value>(Lane::User, "/gone")
+        .await
+        .expect_err("a 404 page");
+    assert_eq!(gone.cause_fr(), "HTTP 404");
+    let broken = api
+        .get::<Value>(Lane::User, "/broken")
+        .await
+        .expect_err("a 502 page");
+    assert_eq!(broken.cause_fr(), "erreur du serveur (HTTP 502)");
+    let said = api
+        .get::<Value>(Lane::User, "/said")
+        .await
+        .expect_err("a plain body");
+    assert_eq!(
+        said.cause_fr(),
+        "HTTP 404 : plain words",
+        "a plain body still says what it says"
+    );
+}

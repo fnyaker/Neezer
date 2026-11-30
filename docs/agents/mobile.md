@@ -8190,7 +8190,7 @@ le pager (L1), les gestes, la géométrie (S2), tout ce qu'un écran demande.
 ### P2 — Le lecteur : fermer au doigt (delivered 2026-11-25)
 
 **La règle.** Le lecteur plein écran se ferme au doigt : il suit le doigt **1:1**, le relâchement
-décide sur la **distance** (28 % de la hauteur) **ou** la **vitesse** (125 dp/s), et le ressort part de
+décide sur la **distance** (20 % de la hauteur depuis NC1 ; 28 % avant) **ou** la **vitesse** (125 dp/s), et le ressort part de
 là où le doigt l'a laissé — jamais de 0. Le chevron et le bouton retour prennent le même chemin.
 
 - **Un seul état, trois portes.** `NowPlayingState` reste la seule vérité : `PlayerSheetFrame`
@@ -8729,3 +8729,57 @@ pendant l'ouverture du flux ; et `PlayerBackdrop` peint d'abord la rainure du ti
 pochette, pour ne jamais garder la pochette du titre précédent derrière le nouveau. Un écouteur
 ne doit pas pousser (`set_audio`, `set_ducked`…) depuis son propre rappel : le verrou de livraison
 est tenu pendant les rappels.
+
+### NC1 — Le cache de lecture se remplit, les titres suivants sont gardés, le geste se lit sur le doigt (2026-11-30)
+
+**Symptômes** (retour de la personne : « l'app native ressemble à un brouillon ») : un balayage vers le
+bas devait être énorme pour fermer le lecteur, aucun préchargement visible, plantages et titres bloqués.
+Quatre causes, chacune tenue par un test qui échoue sur l'ancien code :
+
+1. **Le cache de lecture n'a jamais rien contenu.** Le moteur spoule sous SON nom
+   (`stream-<hash>`, `nz-audio::spool_path`) et `PlayCache::complete` ne publie que ce que
+   `reserve` a réservé (`<digest>.part`). Le mobile appelait `complete` seul : « réservation
+   absente » à chaque titre, donc **0 entrée**, et les spools restaient dans `cache/audio` hors du
+   plafond (le disque grossissait sans fin). Règle : `player::publish_spool` = réserver, renommer,
+   publier, puis `evict_to(cache.limit)` — les trois pas du `publish_spool` desktop (D3). Au
+   démarrage, AVANT que le moteur existe, `sweep_orphan_spools` reprend les `stream-*` laissés par
+   les anciennes versions (règle 7). Test :
+   `a_finished_track_is_published_into_the_play_cache_and_replays_from_disk` (rejouer = **0** requête
+   `/api/stream`).
+2. **`cache.prefetch` / `cache.prefetchCount` étaient stockés et jamais lus.** Seul existait le
+   préchargement du moteur (une ligne, 0,5 s décodée, 512 Kio de spool). `player/warm.rs` porte
+   `playcache.js#prefetchUpcoming` : 3 s après que le titre entendu a sa voix (`get(playable)`), les
+   `prefetchCount` titres suivants sont téléchargés ENTIERS, un à la fois, le plus proche d'abord ;
+   le suivant sur `Prefetch`, les autres sur `Bulk` (règle 1 : les voies de `nz-api`, rien de
+   neuf) ; chaque morceau relit la génération du plan, un saut l'abandonne et efface le fichier ;
+   `503 + Retry-After` attend ce qui est demandé (4 essais) ; 75 % du plafond par lot ; seuls `OggS`
+   et `fLaC` sont publiés. Quand le SUIVANT est publié alors que sa voix préchargée lit le réseau,
+   la voix est reconstruite depuis le fichier (jamais à moins de 15 s de la fin du titre entendu).
+   Test : `the_next_titles_are_kept_whole_on_the_device_while_one_plays` (prefetchCount = 2 : b et c
+   dans le cache, **0** requête pour d). Le banc `a_preloaded_voice_reads_its_cap…` mesure le moteur
+   SEUL : il coupe `cache.prefetch`.
+3. **Le geste de fermeture mesurait une vitesse nulle.** `PlayerSheetFrame` nourrissait le
+   `VelocityTracker` avec `change.position`, LOCALE au nœud — et ce nœud suit le doigt 1:1. Sur un
+   appareil (une frame entre deux mouvements) la position locale reste fixe : ≈ 0 dp/s, seule la
+   distance (28 %) fermait. Le test P2 injectait tout le geste dans un seul bloc (pas de mise en page
+   entre les mouvements) et ne pouvait pas le voir. Règle : la vitesse se lit sur le chemin cumulé
+   des `positionChange()` (deltas d'écran). Distance ramenée à **20 %** (`DISMISS_FRACTION`) ; un
+   coup franc vers le HAUT garde la feuille ouverte même au-delà. Tests :
+   `aFlickWithAFrameBetweenItsMovesDismisses` (une frame après chaque mouvement, 12 % à ≈1 500 dp/s),
+   `aSlowQuarterDragDismisses`.
+4. **Une panique de décodage figeait le titre.** Le prober / le décodeur symphonia tournent sur les
+   fils `nz-load-*` / `nz-decode-*` sans garde : une panique sur un fichier abîmé tuait le fil en
+   silence (ni `Started`, ni `Error`) et la ligne restait « chargement ». `guarded_build` et le corps
+   du fil de décodage la changent en erreur (`fichier abîmé`) que la politique de fautes traite.
+
+Et deux défauts d'affichage : `NzPlayer.pinCurrent` montre à Media3 (notification, écran verrouillé,
+voiture) le titre que le SNAPSHOT nomme quand la copie de la file a un temps de retard
+(`PlaybackWindow.staleCurrent`) ; une page d'erreur HTML (500/502 d'un proxy ou de Flask) n'est plus
+recopiée comme cause — l'écran disait « erreur du serveur (HTTP 500 : <!doctype html>… » (chasse native,
+run 46263095774) ; il dit « erreur du serveur (HTTP 500) » (`an_html_error_page_is_named_by_its_status…`).
+
+**Non vérifié ici** : l'APK sur émulateur (ce conteneur n'atteint pas le dépôt Google) ; la chasse
+native de master testait encore l'APK d'avant NP1 (les runs Mobile suivants étaient rouges sur un
+téléchargement Robolectric, pas sur le code), son « burst » `title_changed=0` est donc à relire sur
+l'APK de cette PR.
+

@@ -248,17 +248,27 @@ pub(crate) fn spawn(
         .name(format!("nz-decode-{generation}"))
         .stack_size(512 * 1024)
         .spawn(move || {
-            run(
-                prepared,
-                stage,
-                &mut producer,
-                &status,
-                &bus,
-                &id,
-                settings,
-                allow_speed,
-                target_rate,
-            );
+            // A decoder that PANICS on a damaged file (a codec's index out of
+            // range) used to end this thread in silence: the ring stopped, no
+            // `Ended`, no `Error`, and the row hung on "chargement" until the
+            // person skipped by hand. Caught, it is the same failure as an
+            // unreadable packet stream: the fault policy retries or skips.
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(
+                    prepared,
+                    stage,
+                    &mut producer,
+                    &status,
+                    &bus,
+                    &id,
+                    settings,
+                    allow_speed,
+                    target_rate,
+                );
+            }));
+            if ran.is_err() {
+                fail(&bus, &id, "décodage interrompu : fichier abîmé", &status);
+            }
         })
         .map_err(|e| DecodeError::Io(format!("thread de décodage : {e}")))?;
     Ok((consumer, handle))

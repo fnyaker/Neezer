@@ -72,4 +72,14 @@ object PlaybackWindow {
      */
     fun stillShows(slice: Slice, len: Int, index: Int?): Boolean =
         index != null && len > 0 && slice.contains(index) && slice.end <= len
+
+    /**
+     * Whether the window's current slot names another row than the one the
+     * snapshot says is playing: the queue copy lagging the snapshot (a new queue
+     * of the same length, a snapshot that lands first). `NzPlayer.pinCurrent`
+     * then shows the snapshot's own track, so the notification never names the
+     * old queue's row.
+     */
+    fun staleCurrent(keys: List<String>, windowIndex: Int, currentKey: String?): Boolean =
+        currentKey != null && windowIndex in keys.indices && keys[windowIndex] != currentKey
 }

@@ -68,4 +68,19 @@ class PlaybackWindowTest {
         assertFalse("one before the window", PlaybackWindow.stillShows(slice, 4_000, 498))
         assertFalse("the queue shrank", PlaybackWindow.stillShows(slice, 300, 500))
     }
+
+    /**
+     * The window's current slot is checked against the snapshot's own track:
+     * a queue copy one step behind (a new queue of the same length) names the
+     * old row at the new index, and the notification must not.
+     */
+    @Test
+    fun a_current_slot_that_names_another_row_is_stale() {
+        val keys = listOf("k0", "k1", "k2")
+        assertFalse(PlaybackWindow.staleCurrent(keys, 1, "k1"))
+        assertTrue("the old queue's row at the new index", PlaybackWindow.staleCurrent(keys, 1, "n1"))
+        assertFalse("nothing playing", PlaybackWindow.staleCurrent(keys, 1, null))
+        assertFalse("outside the window", PlaybackWindow.staleCurrent(keys, 5, "n1"))
+        assertFalse("an empty window", PlaybackWindow.staleCurrent(emptyList(), 0, "n1"))
+    }
 }

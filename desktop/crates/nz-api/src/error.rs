@@ -222,6 +222,8 @@ impl ApiError {
                     format!("erreur du serveur (HTTP {status}{detail})")
                 } else if *status == 0 {
                     message.clone()
+                } else if message.is_empty() {
+                    format!("HTTP {status}")
                 } else {
                     format!("HTTP {status} : {message}")
                 }
