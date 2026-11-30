@@ -969,3 +969,169 @@ fn a_seek_mid_track_keeps_the_same_row_and_plays_on() {
     );
     player.shutdown();
 }
+
+/// **A provider refusal stops at once, with its cause, and eats no row.**
+///
+/// v1.6.10 (reported: « je n'arrive pas à lire un son », the screen loading
+/// for ever): a `503` + `X-NS-Error` — Deezer out, off or refused, FINAL by the
+/// server's contract — was retried at 2, 5 and 10 s, then the row paused with
+/// `retrying` still set, i.e. BUFFERING for ever and no sentence. Reproduced
+/// against a real neezer server. Fails on that code: four stream requests, a
+/// generic cause, and the state never leaves BUFFERING.
+#[test]
+fn a_provider_refusal_stops_at_once_with_its_cause_and_eats_no_row() {
+    let dir = TempDir::new("provider-refusal");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.refuse("a", "deezer-unreachable");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let started = Instant::now();
+    let stopped = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.state == PlayState::Paused && snapshot.fault.is_some()
+    });
+    let took = started.elapsed().as_secs_f64();
+    let streams = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a"))
+        .count();
+    println!(
+        "MEASURE provider refusal: paused after {took:.2} s, {streams} stream request(s), cause {:?}",
+        stopped.fault
+    );
+    assert_eq!(
+        stopped.index,
+        Some(0),
+        "the next row would meet the same refusal: no skip"
+    );
+    assert_eq!(streams, 1, "a final refusal is not asked again");
+    assert!(
+        took < 3.0,
+        "the person waited {took:.1} s before being told"
+    );
+    assert_eq!(
+        stopped.fault.as_deref(),
+        Some("Deezer est injoignable depuis le serveur"),
+    );
+    // And it STAYS paused: never a spinner over a stopped row.
+    let _ = pump(&mut sink, 1.0);
+    assert_eq!(player.snapshot().state, PlayState::Paused);
+    player.shutdown();
+}
+
+/// **The retries spent, the row is PAUSED with its cause — not « chargement »
+/// for ever.** The server says "not archived yet" (`409` + `Retry-After`) for
+/// the whole budget (2, 5, 10 s): the stall must clear the retry in flight.
+/// Fails on the old code: BUFFERING after the stall.
+#[test]
+fn a_stall_after_the_retries_is_a_pause_not_an_endless_buffering() {
+    let dir = TempDir::new("stall-pause");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.refuse("a", "409");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let mut saw_buffering = false;
+    let stopped = pump_until(&mut sink, &player, 40.0, |snapshot| {
+        saw_buffering |= snapshot.state == PlayState::Buffering;
+        snapshot.fault.is_some() && snapshot.state != PlayState::Buffering
+    });
+    println!(
+        "MEASURE stall: state {:?}, cause {:?}",
+        stopped.state, stopped.fault
+    );
+    assert!(saw_buffering, "the retries in flight read as « reprise »");
+    assert_eq!(stopped.state, PlayState::Paused);
+    let _ = pump(&mut sink, 1.0);
+    assert_eq!(
+        player.snapshot().state,
+        PlayState::Paused,
+        "it stays a pause"
+    );
+    player.shutdown();
+}
+
+/// **A title restored at a position plays from there even when the server has
+/// not archived it**: the whole body is asked (which starts the server's
+/// download) and the head is decoded away up to the position.
+///
+/// The server answers a `?start=` slice of a cold title with `409` and starts
+/// NOTHING, and its `/ready` says "not ready, nobody writing". The engine used
+/// to poll `/ready` for 30 s (`seek_poll_limit`), the bar frozen, then gave up
+/// and SKIPPED the title the person had just resumed. Fails on that code: no
+/// audio inside 10 s, then the row is skipped.
+#[test]
+fn a_cold_title_restored_at_a_position_plays_from_there() {
+    let dir = TempDir::new("restore-cold");
+    let bench = Bench::start();
+    let noise = Fixture::Noise45.write(dir.path());
+    bench.track("a", &noise);
+    bench.track("b", &noise);
+    let restored_at;
+    {
+        let (core, player) = core_and_player(&dir, bench.base());
+        let (_, mut sink) = player.take_sink().expect("the sink");
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![track_ref_of("a", 45), track_ref_of("b", 45)],
+                start: 0,
+                context: None,
+            },
+            1,
+        );
+        let _ = pump_until_audio(&mut sink, &player, 10.0, 3.0);
+        player.command(Command::Pause, 2);
+        pump(&mut sink, 0.2);
+        restored_at = player.position().position_s;
+        player.shutdown();
+        // The phone kept nothing of it: the next play must ask the server.
+        let _ = core.cache().play_cache().clear();
+    }
+    bench.cold("a");
+
+    let before = bench.requests();
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    pump(&mut sink, 0.2);
+    player.command(Command::Play, 3);
+    let started = Instant::now();
+    let snapshot = pump_until_audio(&mut sink, &player, 10.0, restored_at + 0.5);
+    let took = started.elapsed().as_secs_f64();
+    let lines: Vec<String> = bench.since(before).iter().map(Recorded::line).collect();
+    println!(
+        "MEASURE cold resume: restored at {restored_at:.2} s, audible again at {:.2} s after {took:.2} s; requests {lines:?}",
+        player.position().position_s
+    );
+    assert_eq!(snapshot.index, Some(0), "the resumed title was skipped");
+    assert_eq!(player.engine.current_id().as_deref(), Some("a"));
+    assert!(
+        player.position().position_s >= restored_at,
+        "it restarted from the top instead of the position"
+    );
+    assert!(
+        took < 5.0,
+        "the person waited {took:.1} s for a title the server could send"
+    );
+    player.shutdown();
+}

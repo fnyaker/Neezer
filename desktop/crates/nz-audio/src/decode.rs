@@ -111,6 +111,9 @@ pub(crate) fn prepare(
     start_s: f64,
     target_rate: u32,
     probing: Option<Arc<std::sync::atomic::AtomicBool>>,
+    // Whether the source can be rewound (a file, a body with a length): when it
+    // cannot, a seek is done by decoding the head away instead.
+    seekable: bool,
 ) -> Result<Prepared, DecodeError> {
     let stream = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
     let probed = probe().probe(
@@ -169,29 +172,43 @@ pub(crate) fn prepare(
     if start_s > 0.001 {
         let time = Time::try_from_secs_f64(start_s)
             .ok_or_else(|| DecodeError::Decode("position de lecture invalide".into()))?;
-        let seeked = reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(track_id),
-                },
-            )
-            .map_err(|e| {
-                DecodeError::Decode(format!("déplacement impossible : {}", classify(e)))
-            })?;
-        decoder.reset();
-        // The container lands on a packet boundary at or before the target; the
-        // remaining distance is dropped sample-exactly below. `target_rate` is
-        // the DEVICE rate, but the frames are still at `source_rate` here.
-        let actual_s = reader
-            .tracks()
-            .iter()
-            .find(|track| track.id == seeked.track_id)
-            .and_then(|track| track.time_base?.calc_time(seeked.actual_ts))
-            .map(|time| time.as_secs_f64())
-            .unwrap_or(0.0);
-        skip_frames = ((start_s - actual_s).max(0.0) * f64::from(source_rate)).round() as u64;
+        match reader.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time,
+                track_id: Some(track_id),
+            },
+        ) {
+            Ok(seeked) => {
+                decoder.reset();
+                // The container lands on a packet boundary at or before the
+                // target; the remaining distance is dropped sample-exactly
+                // below. `target_rate` is the DEVICE rate, but the frames are
+                // still at `source_rate` here.
+                let actual_s = reader
+                    .tracks()
+                    .iter()
+                    .find(|track| track.id == seeked.track_id)
+                    .and_then(|track| track.time_base?.calc_time(seeked.actual_ts))
+                    .map(|time| time.as_secs_f64())
+                    .unwrap_or(0.0);
+                skip_frames =
+                    ((start_s - actual_s).max(0.0) * f64::from(source_rate)).round() as u64;
+            }
+            // A body that cannot be rewound (a GENERATED stream: no length, no
+            // byte range — a cold title the server is producing as it sends):
+            // the container cannot seek, so the frames up to the target are
+            // decoded and dropped. The reader is still at the first packet.
+            Err(_) if !seekable => {
+                skip_frames = (start_s * f64::from(source_rate)).round() as u64;
+            }
+            Err(e) => {
+                return Err(DecodeError::Decode(format!(
+                    "déplacement impossible : {}",
+                    classify(e)
+                )));
+            }
+        }
     }
     let _ = target_rate;
 
