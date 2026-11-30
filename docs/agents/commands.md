@@ -352,8 +352,15 @@ second copy of it.
     binaries, same assertions. Its Rust cache has its own key on purpose — the two jobs hold
     different artifacts (`target/engine-v3`, `-v4`), and one shared entry would be overwritten by
     whichever job finished last.
-- `mobile.yaml` — the Rust core (`mobile/rust`), the APK (UniFFI bindings, Gradle, lint, sizes) and
-  the headless emulator, in three jobs; the emulator `needs` the APK, so the workflow lasts both.
+- `mobile.yaml` — the Rust core (`mobile/rust`), then a **graph, not a line** (2026-11-30): `native`
+  builds `libnz_ffi.so` and the UniFFI Kotlin once (a cache hit skips the build) and uploads
+  `neezer-mobile-native`; `apk` (release + R8 only), `jvm` (`testDebugUnitTest`, goldens), `lint` and
+  `instrumented` (every `connectedDebugAndroidTest`, its own emulator, `ci-emulator.sh --phase
+  instrumented`) all start from it AT ONCE; `emulator` (`--phase smoke`: the release APK's walk and
+  journey) follows `apk`. Before: one 22.6 min `apk` (one Gradle invocation, 18 min) then a 17.4 min
+  `emulator`, **40 min** (run 46404401412). Every Gradle call goes through `mobile/tools/ci-gradle.sh`
+  (the `429` retry, `-Xmx6g -XX:+UseParallelGC` on CI only), and the JVM job keeps Robolectric's
+  android-all jars in `actions/cache` (`~/.m2/repository/org/robolectric`).
   **`cancel-in-progress` is for pull requests only** (`${{ github.event_name == 'pull_request' }}`),
   and that is a bug fix, not a preference: it was unconditional, so every push to `master` killed the
   run in flight — and **a cancelled run never reaches its cache's post-save step**, which is exactly

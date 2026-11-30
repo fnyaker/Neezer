@@ -3,7 +3,13 @@
 # job runs: boot the AVD headless, install the app, walk its shell, then run every
 # module's instrumented tests.
 #
-#   mobile/tools/ci-emulator.sh [--port 5580] [--apk <path>]
+#   mobile/tools/ci-emulator.sh [--port 5580] [--apk <path>] [--phase all|smoke|instrumented]
+#
+# `--phase` (or NZ_EMU_PHASE) splits the walk in two so the workflow can run
+# them on two runners AT ONCE: `smoke` is the release APK's install, shell walk
+# and release journey (it needs the `apk` job's APK); `instrumented` is every
+# module's `connectedDebugAndroidTest` (it builds its own debug APKs and needs
+# only the native library). `all`, the default, is both, one after the other.
 #
 # Why a script and not twenty lines of YAML: the same walk has to be runnable on
 # this machine (a lot checking its own screen) and on the runner, and the rules it
@@ -37,10 +43,18 @@ while [[ $# -gt 0 ]]; do
         --port=*) port="${1#*=}"; shift ;;
         --apk) apk="$2"; shift 2 ;;
         --apk=*) apk="${1#*=}"; shift ;;
+        --phase) phase="$2"; shift 2 ;;
+        --phase=*) phase="${1#*=}"; shift ;;
         -h | --help) sed -n '2,30p' "$0"; exit 0 ;;
         *) printf 'ci-emulator.sh: unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
 done
+
+case "${phase:=${NZ_EMU_PHASE:-all}}" in
+    all | smoke | instrumented) ;;
+    *) printf 'ci-emulator.sh: unknown phase: %s (all, smoke, instrumented)\n' "$phase" >&2; exit 2 ;;
+esac
+printf 'phase=%s\n' "$phase"
 
 serial="emulator-$port"
 adb_dev() { "$(nz_adb)" -s "$serial" "$@"; }
@@ -141,6 +155,8 @@ prepare_device
 
 # --- 2. the app ----------------------------------------------------------
 
+# The release APK's walk: install, shell, app links, release journey.
+if [[ "$phase" != instrumented ]]; then
 step "install"
 # The UNIVERSAL APK first: since « MQ2 — la taille » `assembleRelease` writes one
 # APK per ABI plus `app-universal-release.apk` (the one that installs on the
@@ -459,6 +475,7 @@ else
     "$here/release-journey.sh" --serial "$serial"
 fi
 check_alive "the release journey"
+fi # phase != instrumented
 
 # The instrumented step builds the DEBUG app, which links the Rust library: it
 # needs the NDK, cargo-ndk and the three Rust targets — UNLESS the workflow's
@@ -549,6 +566,7 @@ start_bench_servers() {
 # Later lots put their instrumented tests in THEIR module (`src/androidTest`),
 # never in :app (docs/agents/mobile.md, MQ1). Discovering them by directory is
 # what makes "over every module" true without naming a list here that goes stale.
+if [[ "$phase" != smoke ]]; then
 step "instrumented tests"
 mapfile -t test_modules < <(
     cd "$(nz_android_project)"
@@ -610,6 +628,8 @@ else
     # emulator adb sees, including another lot's.
     ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"
 fi
+
+fi # phase != smoke
 
 step "done"
 printf 'smoke_ok=1 doors_opened=%s boot_seconds=%s\n' "$doors" "$boot_seconds"
