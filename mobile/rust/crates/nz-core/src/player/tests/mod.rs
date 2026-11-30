@@ -918,6 +918,11 @@ pub enum Fixture {
     /// once with `ffmpeg -f lavfi -i "anoisesrc=c=pink:r=6000:a=0.5:d=45" -ac 1
     /// -c:a flac noise45.flac` (lot 6 measures a preload's bytes with it).
     Noise45,
+    /// 3 s at 440 Hz, AAC in an MP4 whose `moov` comes AFTER `mdat` (ffmpeg's
+    /// default without `+faststart`, yt-dlp's m4a fixup): 25 633 B. Made with
+    /// `ffmpeg -f lavfi -i sine=frequency=440:duration=3 -ac 2 -ar 44100 -c:a
+    /// aac -b:a 64k tone440_moovlast.m4a`.
+    ToneM4aMoovLast,
 }
 
 impl Fixture {
@@ -932,6 +937,7 @@ impl Fixture {
             Fixture::Silence40 => include_bytes!("fixtures/silence40.flac"),
             Fixture::Silence8 => include_bytes!("fixtures/silence8.flac"),
             Fixture::Noise45 => include_bytes!("fixtures/noise45.flac"),
+            Fixture::ToneM4aMoovLast => include_bytes!("fixtures/tone440_moovlast.m4a"),
         }
     }
 
@@ -946,6 +952,7 @@ impl Fixture {
             Fixture::Silence40 => 40,
             Fixture::Silence8 => 8,
             Fixture::Noise45 => 45,
+            Fixture::ToneM4aMoovLast => 3,
         }
     }
 
@@ -962,6 +969,7 @@ impl Fixture {
             Fixture::Silence40 => "silence40.flac",
             Fixture::Silence8 => "silence8.flac",
             Fixture::Noise45 => "noise45.flac",
+            Fixture::ToneM4aMoovLast => "tone440_moovlast.m4a",
         };
         let path = dir.join(name);
         std::fs::write(&path, self.bytes()).expect("the fixture is written");

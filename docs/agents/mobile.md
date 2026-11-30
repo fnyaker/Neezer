@@ -8845,3 +8845,27 @@ test qui échoue sur l'ancien code (`player/tests/rules.rs`) :
 Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pour le vrai serveur
 (Opus généré, sans longueur, `X-NS-Error`, `409`) — rejouer le scénario contre `perf_api --serve`.
 
+### NC3 — « Pour toi » joue un autre titre ; YouTube ne joue pas (2026-11-30, v1.6.11)
+
+1. **Un tap « Pour toi » jouait le premier titre de la radio, pas celui touché.** L'accueil met
+   `[titre]` en file avec un contexte `radio` (`playThenRadio`) ; étant la dernière ligne, il demande
+   aussitôt la suite (`NeedMore`), et la réponse était `auto_extend` — AJOUTER ET AVANCER, la
+   continuation de FIN de file du SPA (`autoExtend`). Le haut-parleur passait à la radio, l'écran
+   nommait encore le titre touché. Règle : pendant que la ligne joue, la suite est AJOUTÉE sans bouger
+   la tête de lecture (`extend`, `Player.svelte#ensureUpcoming`) ; `auto_extend` seulement si la file
+   est finie (`a_tapped_recommendation_plays_itself_and_its_radio_follows` : ancien code index 1,
+   « r1 » entendu).
+2. **Un m4a dont le `moov` suit les données** (ffmpeg sans `+faststart`, le correctif m4a de yt-dlp)
+   ne se sondait pas : la sonde ne lit que la tête (« isomp4: missing moov atom »). Le navigateur, lui,
+   va chercher la fin par une plage. Un corps de longueur connue dont la sonde échoue est rouvert une
+   fois avec les plages permises pendant la sonde
+   (`an_mp4_with_its_index_at_the_end_plays_from_the_network`).
+3. **Un corps illisible était retéléchargé sans fin** (16 requêtes en 8 s, l'écran « en lecture » sur
+   du silence) : la sonde le lit en entier, il est publié dans le cache, et « oublier la copie et
+   redemander » (NC1) recommençait. Une fois par ligne, puis la politique normale ; la phrase est
+   « format audio non pris en charge » (le détail de symphonia va au journal)
+   (`an_undecodable_body_stops_with_a_sentence_and_is_not_fetched_for_ever`).
+4. Les refus YouTube (`youtube-unreachable`, `-disabled`, `-denied`) sont finaux comme ceux de Deezer,
+   avec leur phrase, mais la file PASSE au titre suivant (un titre YouTube est un repli parmi des titres
+   Deezer) ; seul un refus Deezer arrête la file.
+

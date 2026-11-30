@@ -1135,3 +1135,65 @@ fn a_cold_title_restored_at_a_position_plays_from_there() {
     );
     player.shutdown();
 }
+
+/// **A « Pour toi » tap plays the title tapped, and its radio comes AFTER it.**
+///
+/// The home queues that one title with a `radio` context (`playThenRadio`).
+/// Being the last row, it asks the station for more at once — and the answer
+/// was `auto_extend`, which appends AND moves the playhead: the speaker jumped
+/// to the station's first row while the screen still named the tapped title
+/// (v1.6.11, reported: « je vois David Guetta, j'ai totalement autre chose »).
+/// Fails on that code: the engine plays « r1 ».
+#[test]
+fn a_tapped_recommendation_plays_itself_and_its_radio_follows() {
+    let dir = TempDir::new("reco-radio");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    for id in ["seed", "r1", "r2", "r3"] {
+        bench.track(id, &path);
+    }
+    bench.radio(&["r1", "r2", "r3"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("seed", 45)],
+            start: 0,
+            context: Some(nz_player::Context {
+                kind: "radio".to_owned(),
+                id: Some("seed".to_owned()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let _ = pump_until(&mut sink, &player, 15.0, |snapshot| snapshot.len == 4);
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 1.0);
+    let snapshot = player.snapshot();
+    println!(
+        "MEASURE reco tap: queue {} rows, index {:?}, heard {:?}",
+        snapshot.len,
+        snapshot.index,
+        player.engine.current_id()
+    );
+    assert_eq!(
+        snapshot.index,
+        Some(0),
+        "the playhead moved off the tapped title"
+    );
+    assert_eq!(
+        snapshot.current.map(|now| now.key).as_deref(),
+        Some("seed"),
+        "the screen names another title"
+    );
+    assert_eq!(
+        player.engine.current_id().as_deref(),
+        Some("seed"),
+        "the speaker plays another title"
+    );
+    assert_eq!(
+        snapshot.len, 4,
+        "the station's rows follow the tapped title"
+    );
+    player.shutdown();
+}

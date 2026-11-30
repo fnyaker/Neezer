@@ -718,6 +718,8 @@ struct Work {
     /// What the session heard, for the Flow's own session report.
     heard: Vec<(String, u32)>,
     last_queue_version: u64,
+    /// Rows whose unreadable play-cache copy was already forgotten once.
+    forgot: std::collections::HashSet<String>,
 }
 
 impl Player {
@@ -845,6 +847,7 @@ impl Player {
                 persist_at: 0,
                 heard: Vec::new(),
                 last_queue_version: queue_version,
+                forgot: std::collections::HashSet::new(),
             };
             std::thread::Builder::new()
                 .name("nz-player".to_owned())
@@ -1210,6 +1213,7 @@ impl Player {
             persist_at: 0,
             heard: Vec::new(),
             last_queue_version: 0,
+            forgot: std::collections::HashSet::new(),
         };
         self.report_progress(now, &mut work, true);
         self.perform(effects, now, Some(&mut work));
@@ -1724,7 +1728,20 @@ impl Player {
                 let effects = {
                     let mut machine = self.lock();
                     machine.queue_version += 1;
-                    machine.state.auto_extend(rows, now)
+                    // `NeedMore` is asked as soon as the playing row is the LAST
+                    // one — right after a « Pour toi » tap queued that one title.
+                    // While it still plays, the station's rows are APPENDED and the
+                    // playhead stays (`Player.svelte#ensureUpcoming` → `extend`);
+                    // only a queue that already ran out moves on to them
+                    // (`autoExtend`, the web's end-of-queue continuation). Answered
+                    // with `auto_extend` every time, the tap jumped to the station's
+                    // first row: the screen named David Guetta, the speaker played
+                    // something else (v1.6.11, reported).
+                    if machine.state.playing() {
+                        machine.state.extend(rows, now).1
+                    } else {
+                        machine.state.auto_extend(rows, now)
+                    }
                 };
                 self.perform(effects, now, Some(work));
             }
@@ -1961,6 +1978,8 @@ impl Player {
     /// handover, so the bar and the notification name the track being heard
     /// (`Player.svelte#adoptIncoming`).
     fn on_started(&self, id: &str, position_s: f64, now: u64, work: &mut Work) {
+        // A row that plays may have its copy forgotten again some other day.
+        work.forgot.remove(id);
         let (current, pending, next) = {
             let machine = self.lock();
             let current = machine
@@ -2094,7 +2113,14 @@ impl Player {
         // The copy is forgotten and the row is asked of the network at once;
         // a second failure finds no copy and meets the policy below. Never a
         // download: that is the person's, and it stays.
-        if !Faults::retryable(cause.as_ref()) && self.forget_cached(&id) {
+        // ONCE per row: a body that cannot be decoded is read whole by the
+        // probe and published again at its end, so "forget and ask again" with
+        // no bound re-downloaded it for ever, silently (measured: 16 requests in
+        // 8 s for a WebM title, the screen PLAYING over silence).
+        if !Faults::retryable(cause.as_ref())
+            && work.forgot.insert(id.clone())
+            && self.forget_cached(&id)
+        {
             tracing::info!(id = %id, "unreadable play-cache copy forgotten, asking the network");
             {
                 let mut machine = self.lock();
