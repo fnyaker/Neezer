@@ -234,24 +234,15 @@ class HomeModel(
                 val next = withContext(io) { service.flowFeedback(press) }
                 when (press) {
                     FlowPress.MORE -> {
-                        next?.let {
-                            player.clearUpcoming()
-                            player.playNext(it)
-                        }
+                        next?.let { player.replaceUpcoming(it) }
                         toast("Plus de titres comme celui-ci")
                     }
                     FlowPress.LESS -> {
-                        next?.let {
-                            player.clearUpcoming()
-                            player.playNext(it)
-                        }
+                        next?.let { player.replaceUpcoming(it) }
                         player.skipToNext()
                         toast("Moins de titres comme celui-ci")
                     }
-                    FlowPress.REAIM -> next?.let {
-                        player.clearUpcoming()
-                        player.playNext(it)
-                    }
+                    FlowPress.REAIM -> next?.let { player.replaceUpcoming(it) }
                 }
                 publishFlow()
             } catch (e: CancellationException) {

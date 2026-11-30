@@ -185,7 +185,9 @@ mod tests {
         let mut f = RealFft::new(n);
         let bin = 100usize;
         let hz = bin as f32 * sr / n as f32;
-        let x: Vec<f32> = (0..n).map(|i| (2.0 * PI * hz * i as f32 / sr).sin()).collect();
+        let x: Vec<f32> = (0..n)
+            .map(|i| (2.0 * PI * hz * i as f32 / sr).sin())
+            .collect();
         let mut out = vec![0f32; n / 2];
         f.magnitudes(&x, &[], &mut out);
         let mut best = 0;
@@ -204,7 +206,9 @@ mod tests {
     fn matches_a_naive_dft() {
         let n = 64;
         let mut f = RealFft::new(n);
-        let x: Vec<f32> = (0..n).map(|i| ((i * 7919) % 97) as f32 / 97.0 - 0.5).collect();
+        let x: Vec<f32> = (0..n)
+            .map(|i| ((i * 7919) % 97) as f32 / 97.0 - 0.5)
+            .collect();
         let mut out = vec![0f32; n / 2];
         let (a, b) = x.split_at(20);
         f.magnitudes(a, b, &mut out);
@@ -219,7 +223,13 @@ mod tests {
                 si += *v as f64 * w * ang.sin();
             }
             let want = (sr * sr + si * si).sqrt() / n as f64;
-            assert!((out[k] as f64 - want).abs() < 1e-4, "bin {}: {} vs {}", k, out[k], want);
+            assert!(
+                (out[k] as f64 - want).abs() < 1e-4,
+                "bin {}: {} vs {}",
+                k,
+                out[k],
+                want
+            );
         }
     }
 }

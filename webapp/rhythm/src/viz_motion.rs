@@ -283,7 +283,11 @@ impl Motion {
         // --- the grid ------------------------------------------------------------
         let locked = b(I_LOCKED);
         let p = i[I_PERIOD];
-        let period = if locked && p > 0.15 && p < 2.0 { p } else { FALLBACK_BEAT };
+        let period = if locked && p > 0.15 && p < 2.0 {
+            p
+        } else {
+            FALLBACK_BEAT
+        };
         let bpb = (if i[I_BPB] != 0.0 { i[I_BPB] } else { 4.0 }).fmax(2.0);
         {
             let o = &mut self.out;
@@ -394,9 +398,16 @@ impl Motion {
         let mid = i[I_MID_FLUX];
         let high = i[I_HIGH_FLUX];
         let nt = i[I_MELODY_FLUX];
-        let snare_hit = !hit && mid > SNARE_FLOOR && mid > self.mid_avg * SNARE_RISE && beats - o[O_STAMP + S_SNARE] > SNARE_GAP;
-        let hat_hit = high > HAT_FLOOR && high > self.high_avg * HAT_RISE && beats - o[O_STAMP + S_HAT] > HAT_GAP;
-        let note_hit = nt > NOTE_FLOOR && nt > self.note_avg * NOTE_RISE && beats - o[O_STAMP + S_NOTE] > NOTE_GAP;
+        let snare_hit = !hit
+            && mid > SNARE_FLOOR
+            && mid > self.mid_avg * SNARE_RISE
+            && beats - o[O_STAMP + S_SNARE] > SNARE_GAP;
+        let hat_hit = high > HAT_FLOOR
+            && high > self.high_avg * HAT_RISE
+            && beats - o[O_STAMP + S_HAT] > HAT_GAP;
+        let note_hit = nt > NOTE_FLOOR
+            && nt > self.note_avg * NOTE_RISE
+            && beats - o[O_STAMP + S_NOTE] > NOTE_GAP;
         o[O_SNARE_HIT] = snare_hit as u8 as f64;
         o[O_HAT_HIT] = hat_hit as u8 as f64;
         o[O_NOTE_HIT] = note_hit as u8 as f64;
@@ -411,7 +422,10 @@ impl Motion {
             o[O_STAMP + S_NOTE] = beats;
         }
         let chord = i[I_CHORD_CHANGE];
-        if chord > CHORD_ON && self.chord_was <= CHORD_ON && beats - o[O_STAMP + S_CHORD] > CHORD_GAP {
+        if chord > CHORD_ON
+            && self.chord_was <= CHORD_ON
+            && beats - o[O_STAMP + S_CHORD] > CHORD_GAP
+        {
             o[O_STAMP + S_CHORD] = beats;
         }
         self.chord_was = chord;
@@ -425,7 +439,13 @@ impl Motion {
         let k2 = self.ease_k(2.0, dt);
 
         let onset = i[I_ONSET];
-        self.attack = envelope(self.attack, clamp01(kick.fmax(onset) * 1.1), dt, period * 0.02, period * 0.25);
+        self.attack = envelope(
+            self.attack,
+            clamp01(kick.fmax(onset) * 1.1),
+            dt,
+            period * 0.02,
+            period * 0.25,
+        );
 
         // --- shape ---------------------------------------------------------------------
         let level = i[I_LEVEL];
@@ -439,14 +459,22 @@ impl Motion {
         }
         self.air = ease(self.air, clamp01(i[I_CENTROID_N]), k2);
         if on_bar {
-            self.bars_since_kick = if kick > 0.25 { 0.0 } else { self.bars_since_kick + 1.0 };
+            self.bars_since_kick = if kick > 0.25 {
+                0.0
+            } else {
+                self.bars_since_kick + 1.0
+            };
         }
         let thinning = clamp01(self.bars_since_kick / 3.0);
         let rising = clamp01((level - 0.25) * 1.6) * clamp01(self.air * 1.4);
         let build = if pat { i[I_BUILD] } else { 0.0 };
         self.tension = ease(self.tension, (thinning * rising).fmax(build), k2);
         let quiet = 1.0 - clamp01(self.drive * 1.3);
-        self.calm = ease(self.calm, quiet, self.ease_k(if quiet > self.calm { 6.0 } else { 0.4 }, dt));
+        self.calm = ease(
+            self.calm,
+            quiet,
+            self.ease_k(if quiet > self.calm { 6.0 } else { 0.4 }, dt),
+        );
 
         let mut look = [0f64; 7];
         look.copy_from_slice(&self.out[O_LOOK..O_LOOK + 7]);

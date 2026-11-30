@@ -93,7 +93,12 @@ pub struct ScopeCfg {
 
 impl Default for ScopeCfg {
     fn default() -> Self {
-        ScopeCfg { search_ms: SEARCH_MS, exact: false, fine: false, interp: false }
+        ScopeCfg {
+            search_ms: SEARCH_MS,
+            exact: false,
+            fine: false,
+            interp: false,
+        }
     }
 }
 
@@ -178,9 +183,16 @@ impl Scope {
             return;
         }
         let sr = if sr > 0.0 { sr } else { 48000.0 };
-        let win = lesser((size - 2) as f64, greater(64.0, round_half_up(sr * WINDOW_MS / 1000.0))) as usize;
+        let win = lesser(
+            (size - 2) as f64,
+            greater(64.0, round_half_up(sr * WINDOW_MS / 1000.0)),
+        ) as usize;
         let last_start = size - win - 1;
-        let search_ms = if self.cfg.search_ms > 0.0 { self.cfg.search_ms } else { SEARCH_MS };
+        let search_ms = if self.cfg.search_ms > 0.0 {
+            self.cfg.search_ms
+        } else {
+            SEARCH_MS
+        };
         let search = lesser(last_start as f64, round_half_up(sr * search_ms / 1000.0)) as usize;
         let from = 1usize.fmax(last_start.saturating_sub(search));
 
@@ -216,7 +228,11 @@ impl Scope {
                 armed = true;
             } else if armed && y >= 0.0 && prev < 0.0 {
                 hit = i as isize - 1;
-                frac = if fine && y != prev { (-prev / (y - prev)).clamp(0.0, 1.0) } else { 0.0 };
+                frac = if fine && y != prev {
+                    (-prev / (y - prev)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 armed = false;
             }
         };
@@ -237,8 +253,17 @@ impl Scope {
             gate(i, y, y1);
         }
         self.trig_env = envelope(self.trig_env, tpeak, dt, 0.08, 1.2);
-        let base = if hit >= 0 { hit as f64 + frac } else { last_start as f64 };
-        self.locked = approach(self.locked, if hit >= 0 { 1.0 } else { 0.0 }, if hit >= 0 { 0.12 } else { 0.5 }, dt);
+        let base = if hit >= 0 {
+            hit as f64 + frac
+        } else {
+            last_start as f64
+        };
+        self.locked = approach(
+            self.locked,
+            if hit >= 0 { 1.0 } else { 0.0 },
+            if hit >= 0 { 0.12 } else { 0.5 },
+            dt,
+        );
 
         // --- the two windows ------------------------------------------------------
         self.signal = true;
@@ -249,7 +274,9 @@ impl Scope {
 
         // --- the auto-range, shared between the channels ------------------------------
         self.peak_env = envelope(self.peak_env, greater(pa, pb), dt, AGC_ATTACK, AGC_RELEASE);
-        let want = (AGC_TARGET / greater(AGC_FLOOR, self.peak_env)).powf(AGC_SOFT).clamp(AGC_MIN, AGC_MAX);
+        let want = (AGC_TARGET / greater(AGC_FLOOR, self.peak_env))
+            .powf(AGC_SOFT)
+            .clamp(AGC_MIN, AGC_MAX);
         self.gain = approach(self.gain, want, 0.35, dt);
     }
 }
@@ -300,7 +327,15 @@ fn round_half_up(x: f64) -> f64 {
 /// rounding apart, which moves the trace by about 1e-10 px. The positions
 /// advance by `step` rather than being multiplied out, drifting by a few
 /// billionths of a sample across a whole lane.
-fn reduce(buf: &[f32], size: usize, base: f64, out: &mut [f32], cols: usize, win: usize, cfg: ScopeCfg) -> f64 {
+fn reduce(
+    buf: &[f32],
+    size: usize,
+    base: f64,
+    out: &mut [f32],
+    cols: usize,
+    win: usize,
+    cfg: ScopeCfg,
+) -> f64 {
     let step = win as f64 / cols as f64;
     let mut peak = 0f64;
     let last = size - 1;
@@ -318,12 +353,21 @@ fn reduce(buf: &[f32], size: usize, base: f64, out: &mut [f32], cols: usize, win
         // The whole samples inside [p0, p1]: from ceil(p0) to floor(p1).
         let i0 = if (f0 as f64) < p0 { f0 + 1 } else { f0 };
         let i1 = f1;
-        let e1 = if cfg.fine || cfg.interp { lerp_at(buf, p1, f1, size) } else { 0.0 };
+        let e1 = if cfg.fine || cfg.interp {
+            lerp_at(buf, p1, f1, size)
+        } else {
+            0.0
+        };
         let (a, b);
         if i1 < i0 {
             let mid = (p0 + p1) * 0.5;
             let v = if cfg.interp {
-                lerp_at(buf, mid, (greater(mid.floor(), 0.0) as usize).fmin(last), size)
+                lerp_at(
+                    buf,
+                    mid,
+                    (greater(mid.floor(), 0.0) as usize).fmin(last),
+                    size,
+                )
             } else {
                 buf[(round_half_up(mid) as usize).fmin(last)] as f64
             };
@@ -378,13 +422,22 @@ mod tests {
     use super::*;
 
     fn tone(size: usize, hz: f64, sr: f64, phase: f64) -> Vec<f32> {
-        (0..size).map(|i| ((2.0 * core::f64::consts::PI * hz * (i as f64 + phase) / sr).sin() * 0.6) as f32).collect()
+        (0..size)
+            .map(|i| {
+                ((2.0 * core::f64::consts::PI * hz * (i as f64 + phase) / sr).sin() * 0.6) as f32
+            })
+            .collect()
     }
 
     #[test]
     fn a_steady_tone_triggers_and_stands_still() {
         let mut s = Scope::new();
-        s.cfg = ScopeCfg { search_ms: 120.0, exact: true, fine: true, interp: false };
+        s.cfg = ScopeCfg {
+            search_ms: 120.0,
+            exact: true,
+            fine: true,
+            interp: false,
+        };
         s.set_cols(512);
         let size = 8192;
         let mut first: Option<Vec<f32>> = None;

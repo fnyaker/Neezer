@@ -258,6 +258,8 @@ class PodcastsCaptureTest {
 
         override suspend fun setOfflineOnly(onlyDownloaded: Boolean) = Unit
 
+        override suspend fun setPrefetch(on: Boolean, count: Int) = Unit
+
         override suspend fun setPlayCacheCap(bytes: Long) = Unit
 
         override suspend fun clearPlayCache() = Unit

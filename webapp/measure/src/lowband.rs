@@ -31,7 +31,11 @@ impl Lowpass {
         let cs = w0.cos();
         let a0 = 1.0 + alpha;
         Lowpass {
-            b: [(1.0 - cs) / 2.0 / a0, (1.0 - cs) / a0, (1.0 - cs) / 2.0 / a0],
+            b: [
+                (1.0 - cs) / 2.0 / a0,
+                (1.0 - cs) / a0,
+                (1.0 - cs) / 2.0 / a0,
+            ],
             a: [-2.0 * cs / a0, (1.0 - alpha) / a0],
             z: [0.0; 2],
         }
@@ -69,7 +73,11 @@ pub fn raw_u8(channels: &[&[f32]], rate: f64) -> Vec<u8> {
         let c = (k as f64 + 0.5) * step;
         let a = ((c - step / 2.0).round().max(0.0)) as usize;
         let b = ((c + step / 2.0).round() as usize).min(n);
-        if b > a { (prefix[b] - prefix[a]) / (b - a) as f64 } else { 0.0 }
+        if b > a {
+            (prefix[b] - prefix[a]) / (b - a) as f64
+        } else {
+            0.0
+        }
     };
     let mut out = Vec::with_capacity(outs);
     for k in 0..outs as i64 {
@@ -94,7 +102,9 @@ pub fn attack_rate(raw: &[u8]) -> f64 {
         for i in 0..x.len() {
             acc[i + 1] = acc[i] + x[i];
         }
-        (0..=x.len() - w).map(|i| (acc[i + w] - acc[i]) / w as f64).collect()
+        (0..=x.len() - w)
+            .map(|i| (acc[i + w] - acc[i]) / w as f64)
+            .collect()
     };
     let once = boxcar(&sq);
     let twice = boxcar(&once);
@@ -114,7 +124,10 @@ pub fn attack_rate(raw: &[u8]) -> f64 {
         if db[i] < live || (i as i64) - last < 10 {
             continue;
         }
-        let m = db[i - span..i].iter().cloned().fold(f64::INFINITY, f64::min);
+        let m = db[i - span..i]
+            .iter()
+            .cloned()
+            .fold(f64::INFINITY, f64::min);
         if db[i] - m >= ATTACK_RISE_DB {
             count += 1;
             last = i as i64;
@@ -147,7 +160,9 @@ pub fn onset_function(raw: &[u8]) -> Vec<f64> {
 pub fn smooth(xs: &[f64]) -> Vec<f64> {
     let sigma = 2.0f64;
     let r = (sigma * 2.5).ceil().max(1.0) as i64;
-    let k: Vec<f64> = (-r..=r).map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp()).collect();
+    let k: Vec<f64> = (-r..=r)
+        .map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp())
+        .collect();
     let tot: f64 = k.iter().sum();
     let k: Vec<f64> = k.iter().map(|v| v / tot).collect();
     let n = xs.len() as i64;
@@ -171,11 +186,22 @@ fn fold_windows(n: usize) -> Vec<(usize, usize)> {
     }
     let count = (n / FOLD_WINDOW).clamp(1, 12);
     (0..count)
-        .map(|i| ((i as f64 * (n - FOLD_WINDOW) as f64 / (count - 1).max(1) as f64) as usize, FOLD_WINDOW))
+        .map(|i| {
+            (
+                (i as f64 * (n - FOLD_WINDOW) as f64 / (count - 1).max(1) as f64) as usize,
+                FOLD_WINDOW,
+            )
+        })
         .collect()
 }
 
-fn phase_fold(odf: &[f64], start: usize, length: usize, period: f64, bins: usize) -> (Vec<f64>, f64) {
+fn phase_fold(
+    odf: &[f64],
+    start: usize,
+    length: usize,
+    period: f64,
+    bins: usize,
+) -> (Vec<f64>, f64) {
     let mut fold = vec![0.0; bins];
     let mut total = 0.0;
     let inv = 1.0 / period;
@@ -211,7 +237,11 @@ pub fn grid_share(odf: &[f64], period: f64) -> f64 {
         num += share.clamp(0.0, 1.0) * total;
         den += total;
     }
-    if den > 1e-9 { num / den } else { 0.0 }
+    if den > 1e-9 {
+        num / den
+    } else {
+        0.0
+    }
 }
 
 /// What the tempo gate and the pulse need, from decoded PCM at its own rate.
@@ -222,13 +252,20 @@ pub struct LowBand {
 
 pub fn analyse(channels: &[&[f32]], rate: f64) -> LowBand {
     let raw = raw_u8(channels, rate);
-    LowBand { attacks: attack_rate(&raw), odf: onset_function(&raw) }
+    LowBand {
+        attacks: attack_rate(&raw),
+        odf: onset_function(&raw),
+    }
 }
 
 impl LowBand {
     /// `pulse` for a tempo (0 for a track too short to fold: under eight seconds).
     pub fn grid(&self, bpm: f64) -> f64 {
         let sm = smooth(&self.odf);
-        if sm.len() >= 8 * ENV_HZ { grid_share(&sm, 60.0 * ENV_HZ as f64 / bpm) } else { 0.0 }
+        if sm.len() >= 8 * ENV_HZ {
+            grid_share(&sm, 60.0 * ENV_HZ as f64 / bpm)
+        } else {
+            0.0
+        }
     }
 }

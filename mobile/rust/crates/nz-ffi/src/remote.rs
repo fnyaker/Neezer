@@ -590,6 +590,9 @@ fn player_command(command: core_player::Command) -> PlayerCommand {
         core_player::Command::PlayNext { tracks } => PlayerCommand::PlayNext {
             tracks: tracks.into_iter().map(track_ref).collect(),
         },
+        core_player::Command::ReplaceUpcoming { tracks } => PlayerCommand::ReplaceUpcoming {
+            tracks: tracks.into_iter().map(track_ref).collect(),
+        },
         core_player::Command::Remove { index, key } => PlayerCommand::Remove { index, key },
         core_player::Command::Move { from, to } => PlayerCommand::Move { from, to },
         core_player::Command::ClearUpcoming => PlayerCommand::ClearUpcoming,

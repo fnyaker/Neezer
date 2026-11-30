@@ -151,7 +151,12 @@ impl TrackIndex {
         let r0 = t.len() as u32;
         fold_into(field(1), t);
         let artist = (r0, t.len() as u32);
-        self.rows.push(Row { hay, title, album, artist });
+        self.rows.push(Row {
+            hay,
+            title,
+            album,
+            artist,
+        });
     }
 
     #[inline]
@@ -163,11 +168,19 @@ impl TrackIndex {
     /// order in BOTH directions, as the JavaScript's stable sort did — and the
     /// default order reversed for dir < 0.
     fn ensure_order(&mut self, sort: u32, desc: bool) -> usize {
-        let sort = if (sort as usize) < SORTS { sort } else { SORT_DEFAULT };
+        let sort = if (sort as usize) < SORTS {
+            sort
+        } else {
+            SORT_DEFAULT
+        };
         let slot = sort as usize * 2 + desc as usize;
         if self.orders[slot].is_none() {
             let n = self.rows.len() as u32;
-            let mut o: Vec<u32> = if desc && sort == SORT_DEFAULT { (0..n).rev().collect() } else { (0..n).collect() };
+            let mut o: Vec<u32> = if desc && sort == SORT_DEFAULT {
+                (0..n).rev().collect()
+            } else {
+                (0..n).collect()
+            };
             if sort != SORT_DEFAULT {
                 let rows = &self.rows;
                 let nums = &self.nums;
@@ -194,7 +207,9 @@ impl TrackIndex {
                 // equal keys keep the list's order whatever the direction.
                 o.sort_by(|&a, &b| {
                     let c = if sort == SORT_DURATION || sort == SORT_ADDED {
-                        num(a).partial_cmp(&num(b)).unwrap_or(core::cmp::Ordering::Equal)
+                        num(a)
+                            .partial_cmp(&num(b))
+                            .unwrap_or(core::cmp::Ordering::Equal)
                     } else {
                         key(a).cmp(key(b))
                     };
@@ -295,7 +310,10 @@ mod tests {
 
     #[test]
     fn numbers_sort_as_numbers() {
-        let mut ix = index(&LIST, &[200.0, 5.0, 30.0, 1.0, 1000.0, 3.0, 30.0, 2.0, f64::NAN, 4.0]);
+        let mut ix = index(
+            &LIST,
+            &[200.0, 5.0, 30.0, 1.0, 1000.0, 3.0, 30.0, 2.0, f64::NAN, 4.0],
+        );
         assert_eq!(q(&mut ix, SORT_DURATION, false, ""), vec![4, 1, 3, 0, 2]);
         assert_eq!(q(&mut ix, SORT_ADDED, true, ""), vec![0, 4, 2, 3, 1]);
     }

@@ -281,9 +281,25 @@ pub struct Session {
     pub more: Vec<String>,
     #[serde(default)]
     pub less: Vec<String>,
+    /// What this session heard and for how long, oldest first (`flow.js#noteHeard`):
+    /// the player writes it at each change of title, every pick reads it.
+    #[serde(default)]
+    pub heard: Vec<(String, u32)>,
 }
 
 impl Session {
+    /// One title heard, keeping the SPA's window.
+    pub fn hear(&mut self, id: &str, seconds: u32) {
+        if id.is_empty() {
+            return;
+        }
+        self.heard.push((id.to_owned(), seconds));
+        let len = self.heard.len();
+        if len > HEARD_MAX {
+            self.heard.drain(..len - HEARD_MAX);
+        }
+    }
+
     /// Records one press, keeping the SPA's window.
     pub fn press(&mut self, more: bool, id: &str) {
         let list = if more { &mut self.more } else { &mut self.less };

@@ -74,6 +74,14 @@ internal object RemoteCore {
  * `nz-ffi/src/remote.rs`.
  */
 interface RemoteService {
+    /**
+     * Binds the process's service (`remoteAttach`) if it is not yet. Every read
+     * below answers `Unsupported` before that bind, which the screen used to
+     * print as « Le serveur est trop ancien pour cette fonction (remote:attach) »
+     * on an up-to-date server — and the sheet's levels stayed empty.
+     */
+    suspend fun ready() = Unit
+
     fun status(): RemoteStatus
 
     fun now(): RemoteNow
@@ -129,6 +137,10 @@ object NzRemoteService : RemoteService {
     private class Unavailable : IllegalStateException("la télécommande n'est pas reliée au noyau")
 
     private suspend fun api(): RemoteApi = RemoteCore.api() ?: throw Unavailable()
+
+    override suspend fun ready() {
+        api()
+    }
 
     override fun status(): RemoteStatus = ((NzBridge.core?.remote()) ?: throw Unavailable()).status()
 

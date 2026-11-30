@@ -48,7 +48,9 @@ impl Onsets {
         Onsets {
             fft: Fft::new(WINDOW),
             // qm-dsp's periodic Hann
-            win: (0..WINDOW).map(|i| 0.5 - 0.5 * (2.0 * PI * i as f64 / WINDOW as f64).cos()).collect(),
+            win: (0..WINDOW)
+                .map(|i| 0.5 - 0.5 * (2.0 * PI * i as f64 / WINDOW as f64).cos())
+                .collect(),
             // qm-dsp pads half a window before the first sample
             buf: vec![0.0; WINDOW / 2],
             mag1: vec![0.0; half],
@@ -82,7 +84,9 @@ impl Onsets {
                 let d = -2.0 * PI;
                 let dev = (x - d * (x / d).floor()) + PI;
                 let m1 = self.mag1[k];
-                let dist = (m1 * m1 + mag * mag - 2.0 * m1 * mag * dev.cos()).max(0.0).sqrt();
+                let dist = (m1 * m1 + mag * mag - 2.0 * m1 * mag * dev.cos())
+                    .max(0.0)
+                    .sqrt();
                 v += dist;
                 if (1..4).contains(&k) {
                     lo += dist;
@@ -136,7 +140,11 @@ fn comb() -> Vec<(usize, usize, f64)> {
     for i in 2..WV_LEN {
         for a in 1..5i64 {
             for b in (1 - a)..a {
-                v.push((i - 1, (a * i as i64 + b - 1) as usize, 1.0 / (2 * a - 1) as f64));
+                v.push((
+                    i - 1,
+                    (a * i as i64 + b - 1) as usize,
+                    1.0 / (2 * a - 1) as f64,
+                ));
             }
         }
     }
@@ -241,7 +249,11 @@ pub fn beat_period(df: &[f64]) -> Vec<i64> {
     let mut path = vec![0usize; t_len];
     let last = &delta[t_len - 1];
     let mx = last.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    path[t_len - 1] = if mx > 0.0 { last.iter().position(|v| *v == mx).unwrap_or(0) } else { 0 };
+    path[t_len - 1] = if mx > 0.0 {
+        last.iter().position(|v| *v == mx).unwrap_or(0)
+    } else {
+        0
+    };
     for t in (1..t_len - 1).rev() {
         path[t] = psi[t + 1][path[t + 1]];
     }
@@ -271,7 +283,11 @@ pub fn track_beats(df: &[f64], periods: &[i64]) -> Vec<usize> {
         let pmin = -2 * period;
         if old != Some(period) {
             old = Some(period);
-            let pmax = if period >= 0 { ((period as f64) / -2.0).trunc() as i64 } else { 0 };
+            let pmax = if period >= 0 {
+                ((period as f64) / -2.0).trunc() as i64
+            } else {
+                0
+            };
             let len = (pmax - pmin + 1).max(0) as usize;
             let mu = if period != 0 { period as f64 } else { 1.0 };
             let two = (2.0 * mu).round_ties_even();
@@ -310,10 +326,21 @@ pub fn track_beats(df: &[f64], periods: &[i64]) -> Vec<usize> {
         cum[i] = alpha * vv + (1.0 - alpha) * df[i];
         back[i] = xx;
     }
-    let last = if periods[periods.len() - 1] != 0 { periods[periods.len() - 1] } else { 1 };
+    let last = if periods[periods.len() - 1] != 0 {
+        periods[periods.len() - 1]
+    } else {
+        1
+    };
     let tail0 = (n as i64 - last).max(0) as usize;
-    let mx = cum[tail0..].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let mut start = if mx > 0.0 { cum[tail0..].iter().position(|v| *v == mx).unwrap_or(0) + tail0 } else { tail0 };
+    let mx = cum[tail0..]
+        .iter()
+        .cloned()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut start = if mx > 0.0 {
+        cum[tail0..].iter().position(|v| *v == mx).unwrap_or(0) + tail0
+    } else {
+        tail0
+    };
     start = start.min(n - 1);
     let mut beats = vec![start];
     while back[*beats.last().unwrap()] > 0 {
@@ -420,7 +447,11 @@ fn const_bpm(regions: &[(f64, f64)], sr: f64) -> Option<(f64, f64)> {
     let (mut start_i, mut end_i) = (mid, mid);
     let agrees = |i: usize, beat_len: f64| -> Option<(f64, f64)> {
         let length = regions[i + 1].0 - regions[i].0;
-        let nb = if regions[i].1 > 0.0 { (length / regions[i].1 + 0.5).trunc() } else { 0.0 };
+        let nb = if regions[i].1 > 0.0 {
+            (length / regions[i].1 + 0.5).trunc()
+        } else {
+            0.0
+        };
         if nb < MIN_REGION_BEATS {
             return None;
         }
@@ -432,7 +463,9 @@ fn const_bpm(regions: &[(f64, f64)], sr: f64) -> Option<(f64, f64)> {
         Some((lo, hi))
     };
     for i in 0..mid {
-        let Some(r) = agrees(i, beat_len) else { continue };
+        let Some(r) = agrees(i, beat_len) else {
+            continue;
+        };
         let span = regions[mid + 1].0 - regions[i].0;
         let (lo, hi) = (bl_min.max(r.0), bl_max.min(r.1));
         if (span / lo).round_ties_even() != (span / hi).round_ties_even() {
@@ -451,7 +484,9 @@ fn const_bpm(regions: &[(f64, f64)], sr: f64) -> Option<(f64, f64)> {
     }
     if regions.len() >= 3 {
         for i in (mid + 1..=regions.len() - 2).rev() {
-            let Some(r) = agrees(i, beat_len) else { continue };
+            let Some(r) = agrees(i, beat_len) else {
+                continue;
+            };
             let span = regions[i + 1].0 - regions[start_i].0;
             let (lo, hi) = (bl_min.max(r.0), bl_max.min(r.1));
             if (span / lo).round_ties_even() != (span / hi).round_ties_even() {
@@ -471,7 +506,11 @@ fn const_bpm(regions: &[(f64, f64)], sr: f64) -> Option<(f64, f64)> {
     bl_max = beat_len + err / nbeats;
     let bpm = round_bpm(60.0 * sr / bl_max, 60.0 * sr / beat_len, 60.0 * sr / bl_min);
     let total = regions[regions.len() - 1].0 - regions[0].0;
-    let covered = if total > 0.0 { (regions[end_i + 1].0 - regions[start_i].0) / total } else { 0.0 };
+    let covered = if total > 0.0 {
+        (regions[end_i + 1].0 - regions[start_i].0) / total
+    } else {
+        0.0
+    };
     Some((bpm, covered))
 }
 
@@ -483,7 +522,11 @@ fn median(v: &mut [f64]) -> f64 {
     }
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     let n = v.len();
-    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
 }
 
 fn peaks(x: &[f64], pos: &[f64]) -> Vec<f64> {
@@ -493,7 +536,14 @@ fn peaks(x: &[f64], pos: &[f64]) -> Vec<f64> {
         .map(|p| {
             let c = p.round_ties_even() as i64;
             let (a, b) = ((c - w).max(0), (n).min(c + w + 1));
-            if a < b { x[a as usize..b as usize].iter().cloned().fold(f64::NEG_INFINITY, f64::max) } else { 0.0 }
+            if a < b {
+                x[a as usize..b as usize]
+                    .iter()
+                    .cloned()
+                    .fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                0.0
+            }
         })
         .collect()
 }
@@ -508,7 +558,11 @@ fn salience(df: &[f64], ib: &[f64]) -> f64 {
     }
     let mut d: Vec<f64> = ib.windows(2).map(|w| w[1] - w[0]).collect();
     let p = median(&mut d);
-    let mut off: Vec<f64> = ib.iter().map(|b| b + p / 4.0).chain(ib.iter().map(|b| b + 3.0 * p / 4.0)).collect();
+    let mut off: Vec<f64> = ib
+        .iter()
+        .map(|b| b + p / 4.0)
+        .chain(ib.iter().map(|b| b + 3.0 * p / 4.0))
+        .collect();
     off.retain(|o| *o < df.len() as f64 - 1.0);
     median(&mut peaks(df, ib)) / (median(&mut peaks(df, &off)) + 1e-12)
 }
@@ -548,7 +602,10 @@ pub fn analyse(onsets: &Onsets) -> Option<Tempo> {
         return None;
     }
     let sr = SR;
-    let beats: Vec<f64> = ibeats.iter().map(|b| *b as f64 * STEP as f64 + STEP as f64 / 2.0).collect();
+    let beats: Vec<f64> = ibeats
+        .iter()
+        .map(|b| *b as f64 * STEP as f64 + STEP as f64 / 2.0)
+        .collect();
     let (mut bpm, covered);
     if (beats.len() as f64) < MIN_REGION_BEATS {
         bpm = 60.0 * (beats.len() - 1) as f64 * sr / (beats[beats.len() - 1] - beats[0]);
@@ -577,7 +634,9 @@ pub fn analyse(onsets: &Onsets) -> Option<Tempo> {
         let mids: Vec<f64> = ib.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
         let broad = ratio(df, &ib, &mids);
         let kick = ratio(low, &ib, &mids);
-        if (DOUBLE_RATIO..=DOUBLE_MAX).contains(&broad) && (DOUBLE_RATIO..=DOUBLE_MAX).contains(&kick) {
+        if (DOUBLE_RATIO..=DOUBLE_MAX).contains(&broad)
+            && (DOUBLE_RATIO..=DOUBLE_MAX).contains(&kick)
+        {
             bpm *= 2.0;
             doubled = true;
         }
@@ -588,6 +647,9 @@ pub fn analyse(onsets: &Onsets) -> Option<Tempo> {
         salience: r3(sal),
         doubled,
         alternation: r3(alternation),
-        beats: beats.iter().map(|b| (b / sr * 10000.0).round_ties_even() / 10000.0).collect(),
+        beats: beats
+            .iter()
+            .map(|b| (b / sr * 10000.0).round_ties_even() / 10000.0)
+            .collect(),
     })
 }

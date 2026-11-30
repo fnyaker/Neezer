@@ -8889,3 +8889,32 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
    (`an_album_that_ends_goes_on_with_the_radio_of_its_last_title`). « Lire » un artiste (`PlayEntity`)
    est sa RADIO (`actions.js#playEntity`).
 
+
+### NC4 — Le Flow, la radio, le préchargement et un faux « serveur trop ancien » (2026-11-30)
+
+1. **Le Flow oubliait sa session dès son troisième titre.** Le complément du lecteur envoyait
+   `sid`, `d` et `energy` à `null` et aucun style : un Flow « Techno · Prudent » devenait le goût
+   entier au niveau du compte. Chaque pick (départ, complément, « plus / moins comme ça ») part
+   maintenant du MÊME corps (`Core::flow_body`) : cran, niveau, styles, presses, et ce que la session
+   a entendu (`Session::heard`, écrit par le lecteur à chaque `ReportListen` d'un contexte `flow`)
+   (`a_flow_refill_carries_the_session_that_started_it` : ancien code, `sid` absent).
+2. **« Plus / moins comme ça » arrêtait le Flow.** L'accueil envoyait « Vider la file » puis « Lire
+   ensuite » ; vider coupe la continuation (`stores.js#clearUpcoming`, `autoplay = false`), donc le
+   Flow s'arrêtait après le titre choisi. Règle : une presse REMPLACE la suite
+   (`Command::ReplaceUpcoming`, `stores.js#replaceUpcoming`) et ne vide jamais
+   (`a_flow_press_replaces_the_next_title_and_the_flow_goes_on`).
+3. **La radio se complète par `POST /radio/next`**, comme `Player.svelte#nextBatch` : la graine
+   d'origine, ce que la session a écouté (≥ 30 s) et sauté, et la file exclue. Avant : le `GET` de
+   départ à nouveau, filtré par la file — la station s'épuisait et n'entendait aucun saut. La graine
+   d'une liste quelconque est son dernier titre au PREMIER épuisement, puis GARDÉE (jamais un voisin
+   de voisin), et elle porte l'artiste du titre (`seed.artist`) : un titre du catalogue pas encore en
+   bibliothèque, seul, ne rend rien au serveur
+   (`an_album_that_ends_goes_on_with_the_radio_of_its_last_title`, deux compléments, graine « b »).
+4. **« Précharger les titres suivants » n'était sur aucun écran** (le réglage existait depuis le
+   préchargeur). Il est dans la carte « Cache de lecture », avec le nombre de titres (1, 2, 3, 5, 10),
+   comme `Settings.svelte`.
+5. **« Le serveur est trop ancien pour cette fonction (remote:attach) » sur un serveur à jour.** Les
+   lectures synchrones de la télécommande partaient AVANT `remoteAttach` et répondaient
+   `Unsupported`. Le modèle lie d'abord (`RemoteService.ready`), et un `Unsupported` qui nomme un
+   service de l'app (`:attach`, `:loan`) ou un réglage (`setting:`) ne met plus le serveur en cause
+   (`errors.rs#unsupported_text`).

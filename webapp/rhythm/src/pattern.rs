@@ -274,12 +274,28 @@ impl Pattern {
         self.roll_gain = 1.0;
         self.gap_avg = 1.0;
         self.roll_run = 0.0;
-        self.out = PatternOut { since_drop: 999.0, drop_in: -1.0, ..PatternOut::default() };
+        self.out = PatternOut {
+            since_drop: 999.0,
+            drop_in: -1.0,
+            ..PatternOut::default()
+        };
     }
 
     /// The genre's arrangement reading (style.rs AnalysisProfile).
-    pub fn set_profile(&mut self, drop_lull_beats: f32, kicks: bool, build_gain: f32, build_min: f32, spacing: f32, roll_gain: f32) {
-        self.drop_lull_beats = if drop_lull_beats > 0.0 { drop_lull_beats as f64 } else { DROP_LULL_CLUB };
+    pub fn set_profile(
+        &mut self,
+        drop_lull_beats: f32,
+        kicks: bool,
+        build_gain: f32,
+        build_min: f32,
+        spacing: f32,
+        roll_gain: f32,
+    ) {
+        self.drop_lull_beats = if drop_lull_beats > 0.0 {
+            drop_lull_beats as f64
+        } else {
+            DROP_LULL_CLUB
+        };
         self.kicks = kicks;
         self.build_gain = build_gain.fmax(0.0);
         self.build_min = build_min;
@@ -321,7 +337,11 @@ impl Pattern {
         o.roll_kick = false;
         o.drop = false;
         o.snare_hit = i.snares > 0;
-        let beat = if i.period > 0.15 && i.period < 2.0 { i.period } else { 0.48 };
+        let beat = if i.period > 0.15 && i.period < 2.0 {
+            i.period
+        } else {
+            0.48
+        };
         let mut anchor = false;
 
         // --- main kick or roll note ------------------------------------------
@@ -330,13 +350,18 @@ impl Pattern {
             o.kick_strength = power;
             self.kick_env = self.kick_env.fmax(power.fmin(1.0) * i.dynamics);
             let gap = kt - self.last_kick;
-            let ph = if i.locked { i.psi_kick.map(|p| p.abs()).unwrap_or(0.5) } else { 0.0 };
+            let ph = if i.locked {
+                i.psi_kick.map(|p| p.abs()).unwrap_or(0.5)
+            } else {
+                0.0
+            };
             let grid = ON_GRID.fmax(ON_GRID_MIN / beat);
             let on_grid = !i.locked || ph <= grid;
             let tight = gap < beat * ROLL_GAP;
             if on_grid && !(tight && ph > grid * 0.5) {
                 self.roll_notes = 0.0;
-                self.main_ref += (power - self.main_ref) * if power > self.main_ref { 0.12 } else { 0.03 };
+                self.main_ref +=
+                    (power - self.main_ref) * if power > self.main_ref { 0.12 } else { 0.03 };
                 o.main_kick = o.kick_hit;
                 self.main_power = power;
                 o.big_kick = o.kick_hit && power >= self.main_ref * BIG;
@@ -411,8 +436,13 @@ impl Pattern {
         let now = (i.level * (0.55 + 0.45 * i.percussivity)) * i.dynamics.fmax(0.0);
         self.energy += (now - self.energy) * (1.0 - (-dt / 0.35).exp()) as f32;
         let up = self.energy > self.energy_ref;
-        self.energy_ref += (self.energy - self.energy_ref) * (1.0 - (-dt / if up { 3.0 } else { 25.0 }).exp()) as f32;
-        let rel = if self.energy_ref > 1e-4 { self.energy / self.energy_ref } else { 1.0 };
+        self.energy_ref += (self.energy - self.energy_ref)
+            * (1.0 - (-dt / if up { 3.0 } else { 25.0 }).exp()) as f32;
+        let rel = if self.energy_ref > 1e-4 {
+            self.energy / self.energy_ref
+        } else {
+            1.0
+        };
         o.energy = rel;
 
         let kick_out = ((self.clock - self.last_main) / beat) as f32;
@@ -451,13 +481,20 @@ impl Pattern {
             let b_old = self.mean(4, 12, |s| s.bright).unwrap_or(b_new);
             let l_new = self.mean(0, 4, |s| s.level).unwrap_or(0.0);
             let l_old = self.mean(4, 12, |s| s.level).unwrap_or(l_new);
-            let acc = if d_old > 0.3 { ((d_new / d_old) - 1.15).clamp(0.0, 1.0) } else if d_new > 1.5 { 0.6 } else { 0.0 };
+            let acc = if d_old > 0.3 {
+                ((d_new / d_old) - 1.15).clamp(0.0, 1.0)
+            } else if d_new > 1.5 {
+                0.6
+            } else {
+                0.0
+            };
             let bright = ((b_new - b_old) * 12.0).clamp(0.0, 1.0);
             let louder = ((l_new - l_old) * 4.0).clamp(0.0, 1.0);
             // A dense roll is itself a build even once it has stopped
             // accelerating: two or more hits a beat, the groove out.
             let dense = ((d_new - 1.6) / 2.0).clamp(0.0, 1.0);
-            rising = ((acc * 0.5 + bright * 0.45 + louder * 0.35 + dense * 0.45) * self.build_gain).fmin(1.0);
+            rising = ((acc * 0.5 + bright * 0.45 + louder * 0.35 + dense * 0.45) * self.build_gain)
+                .fmin(1.0);
         }
         // The groove being IN cancels a build: a full drop with a busy hat
         // pattern is not a riser.
@@ -488,11 +525,21 @@ impl Pattern {
             } else if self.build_raw > self.build_min {
                 next = SEC_BUILD;
             } else if kick_out > 4.0 * spacing.fmax(1.0).sqrt().fmax(1.0) + (spacing - 1.0) {
-                next = if self.build_raw > self.build_min * 0.72 && prev == SEC_BUILD { SEC_BUILD } else { SEC_BREAKDOWN };
+                next = if self.build_raw > self.build_min * 0.72 && prev == SEC_BUILD {
+                    SEC_BUILD
+                } else {
+                    SEC_BREAKDOWN
+                };
             }
         } else {
             // A track with no kick: its arrangement is its level.
-            next = if rel < 0.62 { SEC_BREAKDOWN } else if self.build_raw > self.build_min * 1.2 { SEC_BUILD } else { SEC_FULL };
+            next = if rel < 0.62 {
+                SEC_BREAKDOWN
+            } else if self.build_raw > self.build_min * 1.2 {
+                SEC_BUILD
+            } else {
+                SEC_FULL
+            };
         }
         if next != prev {
             if prev != SEC_PAUSE {
@@ -530,7 +577,11 @@ impl Pattern {
             // (a chorus after a fill lands on a bar's first beat), so it
             // anchors the phrase whatever the genre; only the club's long
             // lull makes it a DROP (`drop_lull_beats`).
-            if self.lull >= (beat * DROP_LULL_CLUB).fmax(1.2) && i.dyn_ahead > 0.6 && self.clock - self.return_at > beat * 8.0 && self.heard > 6.0 {
+            if self.lull >= (beat * DROP_LULL_CLUB).fmax(1.2)
+                && i.dyn_ahead > 0.6
+                && self.clock - self.return_at > beat * 8.0
+                && self.heard > 6.0
+            {
                 if self.lull >= (beat * self.drop_lull_beats).fmax(1.2) {
                     o.drop = true;
                     self.drop_at = self.clock;
@@ -548,9 +599,17 @@ impl Pattern {
                 self.lull = 0.0;
             }
         }
-        let bd_target = if self.section == SEC_BREAKDOWN { 1.0 } else { 0.0 };
+        let bd_target = if self.section == SEC_BREAKDOWN {
+            1.0
+        } else {
+            0.0
+        };
         self.breakdown += (bd_target - self.breakdown) * (1.0 - (-dt / 0.6).exp()) as f32;
-        let bl_target = if self.section == SEC_BUILD { self.build_raw.fmax(0.45).fmin(1.0) } else { 0.0 };
+        let bl_target = if self.section == SEC_BUILD {
+            self.build_raw.fmax(0.45).fmin(1.0)
+        } else {
+            0.0
+        };
         self.build += (bl_target - self.build) * (1.0 - (-dt / (beat * 0.8)).exp()) as f32;
         o.breakdown = self.breakdown;
         o.build = self.build;

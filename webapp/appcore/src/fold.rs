@@ -57,7 +57,7 @@ const LATIN: [[u8; 2]; 192] = {
     t[0x1d] = one(b'y'); // Ý
     t[0x1e] = [b't', b'h']; // Þ
     t[0x1f] = [b's', b's']; // ß
-    // The lowercase half mirrors the uppercase one.
+                            // The lowercase half mirrors the uppercase one.
     let mut k = 0;
     while k < 0x20 {
         t[0x20 + k] = t[k];
@@ -66,7 +66,7 @@ const LATIN: [[u8; 2]; 192] = {
     t[0x37] = [b'/', 0]; // ÷
     t[0x3e] = [b't', b'h']; // þ
     t[0x3f] = one(b'y'); // ÿ
-    // U+0100..U+017F: mostly pairs (capital, small) of one base letter.
+                         // U+0100..U+017F: mostly pairs (capital, small) of one base letter.
     let ext = b"aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiijjjjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs";
     let mut j = 0;
     while j < 128 {

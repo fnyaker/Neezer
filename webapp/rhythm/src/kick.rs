@@ -30,8 +30,8 @@
 //! with a crack on it, no kick near it, and nothing arriving below 160 Hz.
 
 use crate::features::Features;
-use crate::util::{butterworth_qs, Biquad, Kind};
 use crate::util::MinMax;
+use crate::util::{butterworth_qs, Biquad, Kind};
 
 /// How late the FFT witnesses agree after the true onset, seconds (for the
 /// snares they report; kicks carry their own onset).
@@ -178,9 +178,18 @@ impl KickDetector {
         let q = butterworth_qs(2);
         KickDetector {
             sr: sr as f64,
-            body: [Biquad::new(Kind::Lowpass, 320.0, q[0], sr), Biquad::new(Kind::Lowpass, 320.0, q[1], sr)],
-            low: [Biquad::new(Kind::Lowpass, 110.0, q[0], sr), Biquad::new(Kind::Lowpass, 110.0, q[1], sr)],
-            hi: [Biquad::new(Kind::Highpass, 2500.0, q[0], sr), Biquad::new(Kind::Highpass, 2500.0, q[1], sr)],
+            body: [
+                Biquad::new(Kind::Lowpass, 320.0, q[0], sr),
+                Biquad::new(Kind::Lowpass, 320.0, q[1], sr),
+            ],
+            low: [
+                Biquad::new(Kind::Lowpass, 110.0, q[0], sr),
+                Biquad::new(Kind::Lowpass, 110.0, q[1], sr),
+            ],
+            hi: [
+                Biquad::new(Kind::Highpass, 2500.0, q[0], sr),
+                Biquad::new(Kind::Highpass, 2500.0, q[1], sr),
+            ],
             n: 0,
             prev: 0.0,
             neg_armed: false,
@@ -247,7 +256,6 @@ impl KickDetector {
         self.snare_ratio = snare_ratio;
     }
 
-
     pub fn reset(&mut self) {
         let sr = self.sr as f32;
         *self = KickDetector::new(sr);
@@ -264,7 +272,12 @@ impl KickDetector {
     #[inline]
     /// Once per block: see `Biquad::flush`.
     pub fn flush(&mut self) {
-        for b in self.body.iter_mut().chain(self.low.iter_mut()).chain(self.hi.iter_mut()) {
+        for b in self
+            .body
+            .iter_mut()
+            .chain(self.low.iter_mut())
+            .chain(self.hi.iter_mut())
+        {
             b.flush();
         }
     }
@@ -280,9 +293,17 @@ impl KickDetector {
         // Envelopes: fast attack, ~12 ms release for the bottom octave, ~6 ms
         // for the crack.
         let al = l.abs();
-        self.env_low = if al > self.env_low { al } else { self.env_low * 0.9983 };
+        self.env_low = if al > self.env_low {
+            al
+        } else {
+            self.env_low * 0.9983
+        };
         let ah = h.abs();
-        self.env_hi = if ah > self.env_hi { ah } else { self.env_hi * 0.9966 };
+        self.env_hi = if ah > self.env_hi {
+            ah
+        } else {
+            self.env_hi * 0.9966
+        };
         self.tick += 1.0;
         if self.tick >= self.per_ms {
             self.tick -= self.per_ms;
@@ -295,19 +316,31 @@ impl KickDetector {
         if ab > self.cyc_peak {
             self.cyc_peak = ab;
         }
-        self.amp = if ab > self.amp { ab } else { self.amp * 0.99995 };
+        self.amp = if ab > self.amp {
+            ab
+        } else {
+            self.amp * 0.99995
+        };
         let thr = self.amp * 0.02 + 1e-5;
         if b < -thr {
             self.neg_armed = true;
         }
         if self.neg_armed && self.prev < 0.0 && b >= 0.0 {
             self.neg_armed = false;
-            let frac = if b - self.prev != 0.0 { -self.prev / (b - self.prev) } else { 0.0 };
+            let frac = if b - self.prev != 0.0 {
+                -self.prev / (b - self.prev)
+            } else {
+                0.0
+            };
             let tau = (self.n - 1) as f64 + frac as f64;
             if self.last_cross >= 0.0 {
                 let f = (self.sr / (tau - self.last_cross)) as f32;
                 if (22.0..=420.0).contains(&f) {
-                    let prev_f = if self.cyc_len > 0 { self.cycle(0).f } else { 0.0 };
+                    let prev_f = if self.cyc_len > 0 {
+                        self.cycle(0).f
+                    } else {
+                        0.0
+                    };
                     if prev_f > 0.0
                         && f >= prev_f * RESTART
                         && (SWEEP_START_MIN_HZ..=SWEEP_START_MAX_HZ).contains(&f)
@@ -316,7 +349,11 @@ impl KickDetector {
                     {
                         self.restart_at(tau / self.sr);
                     }
-                    self.cycles[self.cyc_head] = Cycle { tau, f, a: self.cyc_peak };
+                    self.cycles[self.cyc_head] = Cycle {
+                        tau,
+                        f,
+                        a: self.cyc_peak,
+                    };
                     self.cyc_head = (self.cyc_head + 1) % CYC;
                     if self.cyc_len < CYC {
                         self.cyc_len += 1;
@@ -471,7 +508,11 @@ impl KickDetector {
         let first = *self.cycle(j);
         let ratio = first.f / k.f;
         let need = if first.f > 170.0 { 3 } else { 2 };
-        if ratio < SWEEP_RATIO || first.f < SWEEP_START_MIN_HZ || first.f > SWEEP_START_MAX_HZ || j < need {
+        if ratio < SWEEP_RATIO
+            || first.f < SWEEP_START_MIN_HZ
+            || first.f > SWEEP_START_MAX_HZ
+            || j < need
+        {
             return;
         }
         for i in 0..=j {
@@ -488,7 +529,9 @@ impl KickDetector {
         // a hundred milliseconds older and says nothing about this kick.
         let period = self.sr / first.f as f64;
         let onset = match (j + 1 < self.cyc_len).then(|| *self.cycle(j + 1)) {
-            Some(pre) if first.tau - pre.tau < period * 1.6 => (pre.tau + (first.tau - pre.tau) * 0.35) / self.sr,
+            Some(pre) if first.tau - pre.tau < period * 1.6 => {
+                (pre.tau + (first.tau - pre.tau) * 0.35) / self.sr
+            }
             _ => (first.tau - period * 0.65) / self.sr,
         };
         self.used_until = k.tau;
@@ -542,7 +585,11 @@ impl KickDetector {
             }
             let onset = now - back as f64 / 1000.0;
             if onset - self.last_kick > KICK_REFRACTORY {
-                self.jump = Some(Jump { onset, decide_at: now + JUMP_WAIT, low: cur });
+                self.jump = Some(Jump {
+                    onset,
+                    decide_at: now + JUMP_WAIT,
+                    low: cur,
+                });
             }
         }
     }
@@ -550,7 +597,11 @@ impl KickDetector {
     /// Call it: a kick or not, on the evidence, against this track's kicks.
     #[allow(clippy::too_many_arguments)]
     fn judge(&mut self, onset: f64, amp: f32, f0: f32, f1: f32, path: f32, click: f32, drop: f32) {
-        let rel = if self.kick_ref > 0.0 { amp / self.kick_ref } else { 1.0 };
+        let rel = if self.kick_ref > 0.0 {
+            amp / self.kick_ref
+        } else {
+            1.0
+        };
         // The score: the pitch falling is the strongest evidence, the crack
         // the next, the level against this track's kicks the third. A sweep
         // found cycle by cycle has already proved the pitch fell.
@@ -575,7 +626,17 @@ impl KickDetector {
             0.5 * s_click + 0.5 * s_rel
         };
         let _ = drop;
-        let hit = Hit { t: onset, strength: rel.clamp(0.2, 1.5), f0, f1, path, click, drop, rel, score };
+        let hit = Hit {
+            t: onset,
+            strength: rel.clamp(0.2, 1.5),
+            f0,
+            f1,
+            path,
+            click,
+            drop,
+            rel,
+            score,
+        };
         self.candidates.push(hit);
         let floor = self.rel_floor + if path == 1.0 { 0.0 } else { 0.05 };
         if score < self.score_min || onset - self.last_kick < KICK_REFRACTORY || rel < floor {
@@ -587,7 +648,12 @@ impl KickDetector {
             // lands — is this track's kick at a new level, and it walks the
             // reference toward itself. A bass note (a 5-15 dB crack at best)
             // does not; nor does anything that came too soon after a kick.
-            if landed && click >= 20.0 && self.kick_ref > 0.0 && amp < self.kick_ref && onset - self.last_kick >= KICK_REFRACTORY {
+            if landed
+                && click >= 20.0
+                && self.kick_ref > 0.0
+                && amp < self.kick_ref
+                && onset - self.last_kick >= KICK_REFRACTORY
+            {
                 self.kick_ref += (amp - self.kick_ref) * 0.15;
             }
             return;
@@ -624,7 +690,10 @@ impl KickDetector {
         self.snare_var += (d * d - self.snare_var) * 0.03;
         let thr = self.snare_avg + self.snare_var.fmax(1e-12).sqrt() * self.snare_ratio;
         if m > thr && m > self.snare_min && !f.kick_candidate && !near_kick {
-            self.push_snare(t - DETECT_LATENCY, ((m - thr) / (thr + 1e-6)).clamp(0.2, 1.0));
+            self.push_snare(
+                t - DETECT_LATENCY,
+                ((m - thr) / (thr + 1e-6)).clamp(0.2, 1.0),
+            );
         }
     }
 
@@ -633,6 +702,10 @@ impl KickDetector {
             return;
         }
         self.last_snare = t;
-        self.snares.push(Hit { t, strength, ..Hit::default() });
+        self.snares.push(Hit {
+            t,
+            strength,
+            ..Hit::default()
+        });
     }
 }

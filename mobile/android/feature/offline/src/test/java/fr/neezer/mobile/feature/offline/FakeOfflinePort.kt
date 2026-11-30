@@ -106,6 +106,10 @@ class FakeOfflinePort : OfflinePort {
         calls += "setOfflineOnly:$onlyDownloaded"
     }
 
+    override suspend fun setPrefetch(on: Boolean, count: Int) {
+        calls += "setPrefetch:$on:$count"
+    }
+
     override suspend fun setPlayCacheCap(bytes: Long) {
         calls += "setPlayCacheCap:$bytes"
         failCap?.let { throw it }

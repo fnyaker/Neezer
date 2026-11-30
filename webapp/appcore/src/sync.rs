@@ -35,7 +35,12 @@ pub struct Ring {
 
 impl Ring {
     pub fn new(cap: usize) -> Ring {
-        Ring { buf: vec![0.0; cap.max(1)], head: 0, len: 0, cap: cap.max(1) }
+        Ring {
+            buf: vec![0.0; cap.max(1)],
+            head: 0,
+            len: 0,
+            cap: cap.max(1),
+        }
     }
     #[inline]
     pub fn len(&self) -> usize {
@@ -307,7 +312,11 @@ impl ClockEstimator {
                 sxx += dx * dx;
                 sxy += dx * (s.offset - my);
             }
-            let slope = clamp(if sxx != 0.0 { sxy / sxx } else { 0.0 }, -MAX_SKEW, MAX_SKEW);
+            let slope = clamp(
+                if sxx != 0.0 { sxy / sxx } else { 0.0 },
+                -MAX_SKEW,
+                MAX_SKEW,
+            );
             // Anchored on the MEDIAN residual, not the mean: one probe that got
             // lucky in only one direction must not drag it.
             for (k, s) in g.iter().enumerate() {
@@ -324,7 +333,12 @@ impl ClockEstimator {
             self.scratch[k] = (s.offset - at(s.at)).abs();
         }
         let spread = median_mean(&mut self.scratch[..n]);
-        Some(Estimate { offset, rtt, spread, n: n as u32 })
+        Some(Estimate {
+            offset,
+            rtt,
+            spread,
+            n: n as u32,
+        })
     }
 }
 
@@ -344,7 +358,11 @@ pub struct AnchorFit {
 impl AnchorFit {
     pub fn new(max: usize, break_s: f64) -> AnchorFit {
         let max = max.clamp(1, 1024);
-        AnchorFit { cs: Ring::new(max), break_s, scratch: vec![0.0; max] }
+        AnchorFit {
+            cs: Ring::new(max),
+            break_s,
+            scratch: vec![0.0; max],
+        }
     }
 
     pub fn reset(&mut self) {
@@ -387,9 +405,9 @@ impl AnchorFit {
 const MAP_KEEP: usize = 15;
 const MAP_READY: usize = 3;
 const MAP_OUTLIER: f64 = 0.004; // s
-// A move is believed once two readings in a row agree on it: they hold to
-// ±0.1 ms, so two within a millisecond of each other and four or more from the
-// mapping are not noise.
+                                // A move is believed once two readings in a row agree on it: they hold to
+                                // ±0.1 ms, so two within a millisecond of each other and four or more from the
+                                // mapping are not noise.
 const MAP_AGREE: f64 = 0.001; // s
 const LAG_KEEP: usize = 30;
 
@@ -411,7 +429,13 @@ pub const OFFER_MOVED: u32 = 2;
 
 impl Bridge {
     pub fn new() -> Bridge {
-        Bridge { ds: Ring::new(MAP_KEEP), lags: Ring::new(LAG_KEEP), rejected: None, need: MAP_READY, scratch: vec![0.0; LAG_KEEP] }
+        Bridge {
+            ds: Ring::new(MAP_KEEP),
+            lags: Ring::new(LAG_KEEP),
+            rejected: None,
+            need: MAP_READY,
+            scratch: vec![0.0; LAG_KEEP],
+        }
     }
 
     pub fn median(&mut self) -> f64 {

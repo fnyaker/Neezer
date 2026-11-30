@@ -123,7 +123,7 @@ pub struct BenchState {
     pub progress: Mutex<Vec<String>>,
     /// What `/flow/next` answers next, one batch per call.
     pub flow: Mutex<Vec<Vec<String>>>,
-    /// What `/radio/track/<id>` and `/radio/artist/<id>` answer.
+    /// What `/radio/track/<id>`, `/radio/artist/<id>` and `/radio/next` answer.
     pub radio: Mutex<Vec<String>>,
     /// What `/album/<id>`, `/playlist/<id>` and `/me/favorites` answer.
     pub lists: Mutex<HashMap<String, Vec<String>>>,
@@ -588,6 +588,26 @@ fn route(
         }
         ("GET", path) if path.starts_with("/api/radio/") => {
             let ids = state.radio.lock().unwrap().clone();
+            json(200, tracks_json(&ids))
+        }
+        // A refill (`/radio/next`, `/radio/genre/next`): the same station, and
+        // like the server it never hands back what the body excludes.
+        ("POST", "/api/radio/next") | ("POST", "/api/radio/genre/next") => {
+            let excluded: Vec<String> = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|body| body["exclude"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect();
+            let ids: Vec<String> = state
+                .radio
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|id| !excluded.contains(id))
+                .cloned()
+                .collect();
             json(200, tracks_json(&ids))
         }
         ("GET", path) if path.starts_with("/api/audio/edges/") => {

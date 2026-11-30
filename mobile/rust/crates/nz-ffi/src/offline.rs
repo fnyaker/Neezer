@@ -94,6 +94,12 @@ pub struct OfflineSettings {
     pub offline_only: bool,
     /// `cache.limit`: the play cache's cap, in bytes.
     pub play_cache_cap: i64,
+    /// `cache.prefetch`: « Précharger les titres suivants ».
+    #[uniffi(default = true)]
+    pub prefetch: bool,
+    /// `cache.prefetchCount`: how many titles ahead (1…10).
+    #[uniffi(default = 1)]
+    pub prefetch_count: u32,
 }
 
 /// One row of « Titres téléchargés »: the labels the set was queued with, and
@@ -184,6 +190,8 @@ impl From<core::OfflineSettingsView> for OfflineSettings {
             quality: view.quality,
             offline_only: view.offline_only,
             play_cache_cap: view.play_cache_cap,
+            prefetch: view.prefetch,
+            prefetch_count: view.prefetch_count,
         }
     }
 }
@@ -344,6 +352,13 @@ impl OfflineApi {
         self.service()?
             .set_offline_only(offline_only)
             .await
+            .map_err(NzError::from)
+    }
+
+    /// « Précharger les titres suivants » and how many titles ahead.
+    pub fn set_prefetch(&self, on: bool, count: u32) -> Result<(), NzError> {
+        self.service()?
+            .set_prefetch(on, count)
             .map_err(NzError::from)
     }
 

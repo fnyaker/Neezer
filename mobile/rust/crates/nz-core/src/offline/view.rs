@@ -137,6 +137,11 @@ pub struct OfflineSettingsView {
     pub offline_only: bool,
     /// `cache.limit`: the play cache's cap, in bytes.
     pub play_cache_cap: i64,
+    /// `cache.prefetch`: the titles coming next are fetched whole into the
+    /// play cache (`player/warm.rs`). On by default, like the SPA.
+    pub prefetch: bool,
+    /// `cache.prefetchCount`: how many of them, nearest first (1…10).
+    pub prefetch_count: u32,
 }
 
 /// The whole offline state, as one value: what was published, and the version a

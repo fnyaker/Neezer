@@ -56,6 +56,30 @@ class DownloadsModelTest {
         assertEquals("the state is read once", 1, port.calls.count { it == "state" })
     }
 
+    /**
+     * « Précharger les titres suivants » is on the play cache card, like the web:
+     * the setting (`cache.prefetch`, `cache.prefetchCount`) existed since the
+     * warmer, but no screen showed it (reported: « rien trouvé pour l'activer »).
+     */
+    @Test
+    fun the_preload_switch_and_its_count_reach_the_core_and_paint_at_once() {
+        port.stateFlow.value = offlineState()
+        val (model, _) = model()
+        model.start()
+        assertEquals("on by default, like the SPA", true, model.state.value.settings?.prefetch)
+
+        model.setPrefetch(true, 3)
+        assertEquals(3u, model.state.value.settings?.prefetchCount)
+        model.setPrefetch(false, 3)
+        assertEquals(false, model.state.value.settings?.prefetch)
+        model.setPrefetch(true, 42)
+        assertEquals("ten at most", 10u, model.state.value.settings?.prefetchCount)
+        assertEquals(
+            listOf("setPrefetch:true:3", "setPrefetch:false:3", "setPrefetch:true:10"),
+            port.calls.filter { it.startsWith("setPrefetch") },
+        )
+    }
+
     /** A queued set shows in the same frame, then the worker's row replaces it. */
     @Test
     fun queuing_a_set_answers_first_and_then_follows_the_worker() {

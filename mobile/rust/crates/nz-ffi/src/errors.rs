@@ -142,12 +142,7 @@ pub fn nz_error_text(e: &NzError) -> String {
         NzError::Certificate { changed: false, .. } => {
             "Le certificat du serveur n'est pas accepté".into()
         }
-        NzError::Unsupported { feature } => {
-            format!(
-                "Le serveur est trop ancien pour cette fonction ({})",
-                feature
-            )
-        }
+        NzError::Unsupported { feature } => unsupported_text(feature),
         NzError::Invalid { detail } => {
             if detail.is_empty() {
                 "Demande invalide".into()
@@ -159,9 +154,39 @@ pub fn nz_error_text(e: &NzError) -> String {
     }
 }
 
+/// The sentence of an `Unsupported`. Only a feature the SERVER lacks (a `404`
+/// on its route) says the server is old. The app's own services that are not
+/// bound yet (`party:attach`, `remote:attach`, `remote:loan`) and a setting
+/// this build does not know (`setting:<key>`) used to read « Le serveur est trop
+/// ancien pour cette fonction (remote:attach) » on an up-to-date server
+/// (reported).
+fn unsupported_text(feature: &str) -> String {
+    if feature.ends_with(":attach") || feature.ends_with(":loan") {
+        return "Cette fonction démarre encore sur l'appareil, réessayez dans un instant".into();
+    }
+    if let Some(key) = feature.strip_prefix("setting:") {
+        return format!("Réglage inconnu de cette version de l'app ({key})");
+    }
+    if feature.is_empty() {
+        return "Ce serveur ne propose pas cette fonction : mettez-le à jour".into();
+    }
+    format!("Ce serveur ne propose pas {feature} : mettez-le à jour")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app service that is not bound yet is never blamed on the server.
+    #[test]
+    fn an_unbound_service_is_not_an_old_server() {
+        for feature in ["remote:attach", "remote:loan", "party:attach"] {
+            let text = unsupported_text(feature);
+            assert!(!text.contains("serveur"), "{feature}: {text}");
+            assert!(!text.contains(feature), "no identifier on screen: {text}");
+        }
+        assert!(unsupported_text("les stations").contains("serveur"));
+    }
 
     /// Every variant has a sentence, and no sentence is a bare code: this is
     /// what `LoadFailed` shows (rule 3).
