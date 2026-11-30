@@ -1794,12 +1794,55 @@ impl Player {
             filler.radio(kind, id)
         };
         match answer {
-            Ok(rows) if !rows.is_empty() => {
+            Ok(mut rows) if !rows.is_empty() => {
                 let context = Context {
                     kind: "radio".to_owned(),
                     id: Some(format!("{kind}:{id}")),
                     title: None,
                 };
+                // « A radio starts with its own seed, then what sounds like it »
+                // (`actions.js#startTrackRadio`). The station's answer need not
+                // hold the seed, nor lead with it: played from its first row, a
+                // « Lancer la radio » on David Guetta started somebody else.
+                if kind == "track" {
+                    let current_is_seed = {
+                        let machine = self.lock();
+                        machine.state.current().and_then(|entry| entry.reference()) == Some(id)
+                    };
+                    let is_seed = |row: &Entry| row.reference() == Some(id) || row.key() == id;
+                    let seed_in_rows = rows.iter().find(|row| is_seed(row)).cloned();
+                    rows.retain(|row| !is_seed(row));
+                    if current_is_seed {
+                        // The seed is the title being heard: it goes on, and the
+                        // station replaces what was coming after it.
+                        let effects = {
+                            let mut machine = self.lock();
+                            machine.queue_version += 1;
+                            let mut effects = machine.state.replace_upcoming(rows, now);
+                            effects.extend(machine.state.set_context(Some(context), now));
+                            effects
+                        };
+                        self.perform(effects, now, Some(work));
+                        return;
+                    }
+                    let seed = {
+                        let machine = self.lock();
+                        machine
+                            .state
+                            .queue()
+                            .iter()
+                            .find(|entry| is_seed(entry))
+                            .map(|entry| (**entry).clone())
+                            .or(seed_in_rows)
+                    };
+                    if let Some(seed) = seed {
+                        rows.insert(0, seed);
+                    }
+                }
+                if rows.is_empty() {
+                    self.publish_fault("Rien à proposer pour cette radio".to_owned());
+                    return;
+                }
                 self.play_rows(rows, 0, Some(context), now, work);
             }
             Ok(_) => self.publish_fault("Rien à proposer pour cette radio".to_owned()),

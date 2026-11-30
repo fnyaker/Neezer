@@ -1197,3 +1197,84 @@ fn a_tapped_recommendation_plays_itself_and_its_radio_follows() {
     );
     player.shutdown();
 }
+
+/// **« Lancer la radio » starts with its own seed** (`actions.js#startTrackRadio`).
+///
+/// The station's answer need not hold the seed, nor lead with it: played from
+/// its head, a radio on the title being heard cut it and started somebody else.
+/// The title being heard goes on (no reload) and the station follows it; a
+/// seed elsewhere in the queue is played FIRST. Fails on the old code: « r1 ».
+#[test]
+fn a_track_radio_starts_with_its_own_seed() {
+    let dir = TempDir::new("track-radio-seed");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    for id in ["seed", "other", "r1", "r2"] {
+        bench.track(id, &path);
+    }
+    bench.radio(&["r1", "r2"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+
+    // 1. The seed is the title being heard.
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("seed", 45), track_ref_of("other", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 1.0);
+    let before = player.position().position_s;
+    player.command(
+        Command::StartRadio {
+            kind: "track".to_owned(),
+            id: "seed".to_owned(),
+        },
+        2,
+    );
+    let snapshot = pump_until(&mut sink, &player, 10.0, |snapshot| snapshot.len == 3);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    println!(
+        "MEASURE radio on the playing seed: queue {keys:?}, at {:.2} s (was {before:.2})",
+        player.position().position_s
+    );
+    assert_eq!(keys, vec!["seed", "r1", "r2"]);
+    assert_eq!(snapshot.index, Some(0));
+    assert_eq!(player.engine.current_id().as_deref(), Some("seed"));
+    assert!(
+        player.position().position_s >= before,
+        "the seed was restarted"
+    );
+
+    // 2. The seed is another row of the queue: it plays first.
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("other", 45), track_ref_of("seed", 45)],
+            start: 0,
+            context: None,
+        },
+        3,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 0.5);
+    player.command(
+        Command::StartRadio {
+            kind: "track".to_owned(),
+            id: "seed".to_owned(),
+        },
+        4,
+    );
+    let _ = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot
+            .current
+            .as_ref()
+            .is_some_and(|now| now.key == "seed")
+    });
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 0.5);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    println!("MEASURE radio on a queued seed: queue {keys:?}");
+    assert_eq!(keys.first().map(String::as_str), Some("seed"));
+    assert_eq!(player.engine.current_id().as_deref(), Some("seed"));
+    player.shutdown();
+}
