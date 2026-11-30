@@ -8918,3 +8918,13 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
    `Unsupported`. Le modèle lie d'abord (`RemoteService.ready`), et un `Unsupported` qui nomme un
    service de l'app (`:attach`, `:loan`) ou un réglage (`setting:`) ne met plus le serveur en cause
    (`errors.rs#unsupported_text`).
+6. **Le mode voiture porte le thème de l'app.** `CarStyle` peignait Encre et son citron en dur ; ses
+   couleurs viennent maintenant de `Sillon.theme(ui.theme, ui.accent, ui.coverAc)`, relues à chaque
+   ouverture (`CarStyle.refresh`), et les lavis blancs codés en dur sont l'encre du thème
+   (`CarStyle.ink`) — un filet blanc est invisible sur Papier.
+7. **« Radio » est un bouton du lecteur plein écran**, à côté du cœur : `StartRadio` sur le titre
+   entendu, qui CONTINUE (le chemin du cœur garde une graine qui joue déjà, `a_track_radio_starts_with_its_own_seed`).
+8. **Le mini-lecteur s'ouvre aussi d'un glissé vers le haut** : 24 dp ou 400 dp/s suffisent, les mêmes
+   seuils légers que la fermeture (`aShortPullUpOpensThePlayerAndAPullDownDoesNot`).
+9. **L'accueil demande « Quelle humeur ce soir ? »** selon l'heure (matin, après-midi, soir, nuit), et
+   dit « Bonsoir » après 18 h — web et natif, mêmes mots (`HomeGreeting.kt`, `lib/greeting.js`).

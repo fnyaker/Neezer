@@ -746,6 +746,9 @@ class CarModeService : Service(), CarHost {
             updateNotification()
             return
         }
+        // The app's theme, read again at each opening (a change made in Réglages
+        // is the car's next time): every view below takes its colours from it.
+        CarStyle.refresh()
         val root = CarOverlayRoot(this, this, carPrefs)
         overlay = root
         root.refreshStyle()

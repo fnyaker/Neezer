@@ -319,7 +319,9 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
     val weekday = remember {
         LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.FRENCH)
     }
-    val hello = if (name.isEmpty()) "Bonjour · $weekday" else "Bonjour, $name · $weekday"
+    val hour = remember { java.time.LocalTime.now().hour }
+    val greet = HomeGreeting.hello(hour)
+    val hello = if (name.isEmpty()) "$greet · $weekday" else "$greet, $name · $weekday"
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
@@ -350,7 +352,7 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
                 color = colors.onac,
             )
             Text(
-                text = "Quelle énergie ce matin ?",
+                text = HomeGreeting.question(hour),
                 style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                 color = colors.onac,
             )

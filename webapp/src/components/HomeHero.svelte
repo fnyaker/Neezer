@@ -1,6 +1,6 @@
 <script>
-  // The home's opening: the day's greeting, one question ("Quelle énergie ce
-  // matin ?"), the six Flow notches in one tap, and the person's own listening
+  // The home's opening: the day's greeting, one question ("Quelle humeur ce
+  // soir ?", by the hour), the six Flow notches in one tap, and the person's own listening
   // beside it (DESIGN §6). Full accent because it is the one decision the home
   // asks for; everything below is what that decision feeds.
   import { user, toasts } from "../lib/stores.js";
@@ -14,11 +14,13 @@
   // it enters (M7), and the Flow button's glyph is replaced in place (swap).
   import { fadeIn, swap } from "../lib/motion.js";
 
-  // The prototype's copy, kept word for word: it is the home's masthead, not a
-  // clock. The date under it is the real one.
+  // The greeting and the question follow the hour (the native home's
+  // HomeGreeting.kt says the same words): « ce matin » at midnight read wrong.
+  import { greeting, moodQuestion } from "../lib/greeting.js";
+  const hour = new Date().getHours();
   $: weekday = new Date().toLocaleDateString("fr-FR", { weekday: "long" });
   $: who = $user?.name || "";
-  $: hello = `Bonjour${who ? `, ${who}` : ""} · ${weekday}`;
+  $: hello = `${greeting(hour)}${who ? `, ${who}` : ""} · ${weekday}`;
   // The discovery level is set once in a while, not on every visit: one chip
   // that opens it (progressive disclosure, NN/g), beside the Flow it steers.
   let tuneOpen = false;
@@ -51,7 +53,7 @@
         </g>
       </svg>
       <p class="hello">{hello}</p>
-      <h1 id="hero-title">Quelle énergie ce matin&nbsp;?</h1>
+      <h1 id="hero-title">{moodQuestion(hour)}</h1>
       <EnergyPicker />
       <div class="go">
         <button class="flow" on:click={playFlow} disabled={flowLoading}>

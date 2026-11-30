@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -182,6 +183,30 @@ fun MiniPlayer(
                     .fillMaxWidth()
                     .height(NzSpacing.miniPlayer)
                     .clickable(role = Role.Button) { onClick() }
+                    // A swipe UP opens the player too (reported missing): the
+                    // same light thresholds as the close gesture — a short pull
+                    // or a quick flick, never a long drag.
+                    .pointerInput(Unit) {
+                        val openPx = MINI_OPEN_DP.dp.toPx()
+                        val flickPx = MINI_FLICK_DP_PER_S.dp.toPx()
+                        var pulled = 0f
+                        val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                pulled = 0f
+                                tracker.resetTracking()
+                            },
+                            onVerticalDrag = { change, dy ->
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                pulled += dy
+                                change.consume()
+                            },
+                            onDragEnd = {
+                                val up = -tracker.calculateVelocity().y
+                                if (-pulled >= openPx || up >= flickPx) onClick()
+                            },
+                        )
+                    }
                     .semantics {
                         contentDescription = "Ouvrir le lecteur plein écran"
                     }
@@ -239,6 +264,12 @@ fun MiniPlayer(
         }
     }
 }
+
+/** How far a pull up on the mini bar opens the player (a third of its height). */
+internal const val MINI_OPEN_DP = 24
+
+/** How fast a flick up opens it, whatever the distance. */
+internal const val MINI_FLICK_DP_PER_S = 400
 
 /** The mini bar's root, for the height comparison a test holds (X2). */
 internal const val MINI_BAR_TAG = "mini-player-bar"
