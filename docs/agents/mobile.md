@@ -8928,3 +8928,9 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
    seuils légers que la fermeture (`aShortPullUpOpensThePlayerAndAPullDownDoesNot`).
 9. **L'accueil demande « Quelle humeur ce soir ? »** selon l'heure (matin, après-midi, soir, nuit), et
    dit « Bonsoir » après 18 h — web et natif, mêmes mots (`HomeGreeting.kt`, `lib/greeting.js`).
+10. **Une fenêtre ouverte depuis une colonne qui défile passe par `NzSheetWindow`.** `NzSheet` se
+    dessine là où il est composé : depuis la racine d'un écran il couvre la page, mais depuis une ligne
+    de liste ou une colonne défilante il était dessiné DANS ce bloc (le voile sur un bloc, la page qui
+    grandit dessous) — les fenêtres d'Explorer dans Recherche, le choix du Flow sur l'accueil, « Qui
+    peut… » dans Réglages. `NzSheetWindow` (ou un `Dialog` comme la télécommande) les met au-dessus de
+    tout.

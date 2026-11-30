@@ -58,7 +58,6 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
-import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -1090,8 +1089,9 @@ private fun FlowControls(state: HomeModel.State, actions: HomeActions) {
             }
         }
     }
-    // The picker: the same body in a sheet (the SPA's FlowPicker in a dialog).
-    NzSheet(visible = state.flowPanel, onDismiss = { actions.flowPanel(false) }) {
+    // The picker: the same body in a sheet (the SPA's FlowPicker in a dialog),
+    // in a window of its own — composed here it was drawn inside the page.
+    fr.neezer.mobile.designsystem.NzSheetWindow(visible = state.flowPanel, onDismiss = { actions.flowPanel(false) }) {
         FlowPickerBody(state, actions)
     }
 }

@@ -32,7 +32,6 @@ import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
-import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import uniffi.nz_ffi.AccessData
@@ -58,7 +57,8 @@ internal fun WhoSheet(
     var chosen by remember(target) {
         mutableStateOf(target.subjects.filter { it != "*" })
     }
-    NzSheet(visible = true, onDismiss = onDismiss) {
+    // A window of its own: it is opened from inside the settings' scrolled page.
+    fr.neezer.mobile.designsystem.NzSheetWindow(visible = true, onDismiss = onDismiss) {
         Text(
             text = "Qui peut utiliser « ${target.featureLabel} » ?",
             style = Sillon.type.titleSmall,
