@@ -159,7 +159,12 @@ fn a_burst_of_next_against_a_real_server_ends_playing() {
         return;
     };
     let ids: Vec<String> = std::env::var("NZ_LIVE_TRACKS")
-        .unwrap_or_else(|_| (3_000_000..3_000_030).map(|n| n.to_string()).collect::<Vec<_>>().join(","))
+        .unwrap_or_else(|_| {
+            (3_000_000..3_000_030)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
         .split(',')
         .map(str::to_owned)
         .collect();
@@ -195,14 +200,25 @@ fn a_burst_of_next_against_a_real_server_ends_playing() {
             liked: false,
         })
         .collect();
-    player.command(nz_core::player::Command::PlayQueue { tracks, start: 0, context: None }, 1);
+    player.command(
+        nz_core::player::Command::PlayQueue {
+            tracks,
+            start: 0,
+            context: None,
+        },
+        1,
+    );
     for _ in 0..200 {
         pump(0.1);
         if player.position().position_s > 0.3 {
             break;
         }
     }
-    println!("before burst: {:?} at {:.2}", player.snapshot().state, player.position().position_s);
+    println!(
+        "before burst: {:?} at {:.2}",
+        player.snapshot().state,
+        player.position().position_s
+    );
     for n in 0..21 {
         player.command(nz_core::player::Command::Next, 2 + n);
         pump(0.1);
@@ -225,5 +241,8 @@ fn a_burst_of_next_against_a_real_server_ends_playing() {
     let later = player.position().position_s;
     player.shutdown();
     let _ = std::fs::remove_dir_all(dir);
-    assert!(later > at, "the clock does not move after the burst: {at} -> {later}");
+    assert!(
+        later > at,
+        "the clock does not move after the burst: {at} -> {later}"
+    );
 }
