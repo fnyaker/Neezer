@@ -37,9 +37,13 @@ from ..db import (
     db,
     now,
 )
+from deezerpy.errors import is_transport_failure
+
 from ..deezer.provider import DeezerError, TrackUnavailable
 from ..matching import PLAUSIBLE, _artist_names, _core_title, _fold, closeness, match_score  # noqa: F401
 from . import (
+    DEEZER_DISABLED,
+    DEEZER_UNREACHABLE,
     _CDN,
     _is_admin,
     _local_search_tracks,
@@ -165,16 +169,23 @@ def probe_track(track_id):
     if err:
         # No Deezer configured: we genuinely cannot tell. Saying "unavailable"
         # here would condemn every track on a proxy that is merely switched off.
-        return jsonify({"available": True, "reason": "unknown"})
+        # `cause` is what the stream itself refuses with (`X-NS-Error`, which an
+        # <audio> element cannot read): the web player passes the title at once
+        # with that sentence instead of reloading a stream that will 503 again.
+        return jsonify({"available": True, "reason": "unknown", "cause": DEEZER_DISABLED})
     try:
         provider.resolve(track_id)
     except TrackUnavailable:
         mark_unavailable(track)
         return jsonify({"available": False, "reason": "unavailable"})
-    except (DeezerError, Exception):
+    except (DeezerError, Exception) as exc:
         # Network, session, gateway: says nothing about the track. Treated as
-        # available so the player keeps its normal retry behaviour.
+        # available so the player keeps its normal retry behaviour — unless
+        # Deezer cannot be reached at all, which every unarchived title of the
+        # queue would meet the same way (`cause`, as above).
         logger.debug("Probe of %s was inconclusive", track_id, exc_info=True)
+        if is_transport_failure(exc):
+            return jsonify({"available": True, "reason": "unknown", "cause": DEEZER_UNREACHABLE})
         return jsonify({"available": True, "reason": "unknown"})
     clear_unavailable(track)
     return jsonify({"available": True, "reason": None})

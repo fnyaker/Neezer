@@ -1008,6 +1008,52 @@ class WebUITestCase(unittest.TestCase):
             provider.resolve = orig
         self.assertTrue(body["available"])
         self.assertIsNone(Track.get(Track.id == t.id).unavailable)
+        # A plain DeezerError is no transport failure: no provider-wide cause.
+        self.assertNotIn("cause", body)
+
+    def test_probe_names_the_cause_when_deezer_cannot_be_reached(self):
+        """Deezer not answering at all is what the stream itself refuses with
+        (`X-NS-Error: deezer-unreachable`): the probe says so, still without a
+        verdict, so the web player passes the title at once instead of reloading
+        a stream that will fail the same way."""
+        import requests
+        from neezer.db import Track
+
+        t = self._make_deezer_track(sng_id="45", title="Later", archived=False)
+        provider = self.app.deezer
+        orig = provider.resolve
+        provider.resolve = lambda *a, **k: (_ for _ in ()).throw(
+            requests.exceptions.ConnectionError("no route to host")
+        )
+        try:
+            self._login()
+            body = self.client.get("/api/track/45/probe").get_json()
+        finally:
+            provider.resolve = orig
+        self.assertTrue(body["available"])
+        self.assertEqual(body["cause"], "deezer-unreachable")
+        self.assertIsNone(Track.get(Track.id == t.id).unavailable)
+
+    def test_probe_names_the_cause_when_deezer_is_switched_off(self):
+        """The proxy switched off: an unarchived title cannot stream, an archived
+        one still plays (no cause), and neither gets a verdict."""
+        from neezer.db import Track
+
+        cold = self._make_deezer_track(sng_id="46", title="Cold", archived=False)
+        self._make_deezer_track(sng_id="47", title="Kept", archived=True)
+        saved = self.app.deezer
+        self.app.deezer = None
+        try:
+            self._login()
+            body = self.client.get("/api/track/46/probe").get_json()
+            kept = self.client.get("/api/track/47/probe").get_json()
+        finally:
+            self.app.deezer = saved
+        self.assertTrue(body["available"])
+        self.assertEqual(body["cause"], "deezer-disabled")
+        self.assertIsNone(Track.get(Track.id == cold.id).unavailable)
+        self.assertTrue(kept["available"])
+        self.assertNotIn("cause", kept)
 
     def test_track_lists_carry_the_unavailable_flag(self):
         from neezer.db import Track

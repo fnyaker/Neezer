@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from "svelte";
   import { get } from "svelte/store";
+  import { providerRefusal } from "../lib/refusal.js";
   import {
     player,
     current,
@@ -1430,6 +1431,32 @@
     else player.pause();
   }
 
+  // Deezer off or out, said by the server (the probe's `cause`, the same code
+  // the stream refuses with in `X-NS-Error`, which <audio> cannot read): no
+  // verdict about the title, but no reload either — every retry would meet the
+  // same 503. The title is passed at once (the next one may be archived), with
+  // ONE toast per run of refusals, and a queue that is all Deezer stops after
+  // PROVIDER_SKIPS_MAX titles with its cause: the native player's rule
+  // (nz-core player/fault.rs, PROVIDER_SKIPS_MAX = 10).
+  const PROVIDER_SKIPS_MAX = 10;
+  let providerSkips = 0;
+  function passRefused(sentence) {
+    cancelRecovery();
+    cancelSwitch();
+    setPlaybackStatus("error");
+    const s = get(player);
+    providerSkips++;
+    const last = s.index >= s.queue.length - 1 || s.repeat === "one";
+    if (last || providerSkips >= PROVIDER_SKIPS_MAX) {
+      providerSkips = 0;
+      toasts.push(`${sentence} : lecture arrêtée`, "error", 5000);
+      player.pause();
+      return;
+    }
+    if (providerSkips === 1) toasts.push(`${sentence} : titres non archivés passés`, "error", 4000);
+    player.next();
+  }
+
   // One probe per track, fired the first time a track misbehaves. A verdict of
   // "unavailable" ends the track there and then — no retries, no waiting — and
   // is remembered so every list shows it and the replacement flow can offer to
@@ -1445,8 +1472,13 @@
     } catch {
       return; // couldn't ask — recovery carries on as before
     }
-    if (!verdict || verdict.available) return;
     if (curId !== id) return; // we already moved on
+    const refusal = providerRefusal(verdict);
+    if (refusal) {
+      passRefused(refusal);
+      return;
+    }
+    if (!verdict || verdict.available) return;
     logInfo("audio", `probe: ${trackKey(track)} is unavailable — skipping`, null, {
       important: true,
     });
@@ -2220,6 +2252,7 @@
     // switched off or unreachable, never archived) was reloaded every 15 ms,
     // 70 requests a second, for as long as it stayed on screen.
     if (recoverAttempts && trackTime() > Math.max(lastPos, 0)) recoverAttempts = 0;
+    if (providerSkips && trackTime() > Math.max(lastPos, 0)) providerSkips = 0;
     // A live, on-the-fly transcoded stream (e.g. Opus/ogg piped from ffmpeg)
     // has no Content-Length, so audio.duration is Infinity/NaN. Fall back to
     // the duration we already know from the track metadata. A source opened at
