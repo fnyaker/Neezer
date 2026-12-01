@@ -8972,7 +8972,7 @@ maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a don
   (`TrackActions.openPicker`), à la place de la durée — le web cache aussi la durée sur téléphone.
   Fermer ce choix ferme tout : il n'y a pas de menu derrière, et le menu n'est pas peint une image
   avant (`request.picker`).
-- **Le cœur d'une ligne de la Bibliothèque** aime ou retire en un tap, optimiste
+- **Le cœur d’une ligne de la Bibliothèque et d’une playlist** aime ou retire en un tap, optimiste
   (`LibraryModel.toggleLike` : le glyphe change dans la même image, une écriture, un refus le remet et
   « Réessayer » refait la MÊME écriture). Le « Réessayer » du cœur du lecteur rappelait toujours
   « aimer », même après un « retirer » raté : corrigé.

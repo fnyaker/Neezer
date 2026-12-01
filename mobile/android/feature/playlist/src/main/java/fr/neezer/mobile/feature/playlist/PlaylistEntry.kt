@@ -146,6 +146,8 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
                 )
             },
             queueNext = TrackActions::queueNext,
+            add = { row -> TrackActions.openPicker(row, nav) },
+            like = model::toggleLike,
             query = model::onQuery,
             sort = model::chooseSort,
             direction = model::toggleDirection,

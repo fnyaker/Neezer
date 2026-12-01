@@ -184,6 +184,10 @@ data class PlaylistActions(
     val remove: (Int) -> Unit = {},
     val openRow: (TrackRow, Int) -> Unit = { _, _ -> },
     val more: (TrackRow, Int) -> Unit = { _, _ -> },
+    /** A row's « + »: the playlist picker at once. */
+    val add: ((TrackRow) -> Unit)? = null,
+    /** A row's heart: like / unlike in one tap. */
+    val like: ((TrackRow) -> Unit)? = null,
     val queueNext: (TrackRow) -> Unit = {},
     val query: (String) -> Unit = {},
     val sort: (PlaylistSort) -> Unit = {},
@@ -525,6 +529,9 @@ private fun Tracks(
                     onMore = { actions.more(row, index) },
                     onSwipeQueue = { actions.queueNext(row) },
                     modifier = motion,
+                    liked = state.likedOverride[row.key] ?: row.liked,
+                    onLike = actions.like?.let { like -> { like(row) } },
+                    onAdd = actions.add?.let { add -> { add(row) } },
                 )
             }
         }
@@ -568,6 +575,9 @@ private fun PlaylistRow(
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    liked: Boolean = false,
+    onLike: (() -> Unit)? = null,
+    onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -599,7 +609,25 @@ private fun PlaylistRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
+            // The web's row on a phone (`TrackRow.svelte`): the heart and the
+            // « + » where the duration stood.
+            if (onLike != null) {
+                NzIconButton(
+                    glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
+                    contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
+                    onClick = onLike,
+                    selected = liked,
+                )
+            }
+            if (onAdd != null) {
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    onClick = onAdd,
+                )
+            } else {
+                Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
+            }
             NzIconButton(
                 glyph = NzGlyph.MoreVertical,
                 contentDescription = "Plus d'actions pour ${row.title}",
