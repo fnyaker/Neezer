@@ -8968,3 +8968,8 @@ maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a don
   qui défilait, « Télécharger » était coupé au bord d'un téléphone de 360 dp.
 - **La barre de l'accueil** : l'indication est « Rechercher » (celle du web) et le disque est le
   bouton principal (`--btn`), pas un disque crème qui se lisait comme désactivé.
+- **Le « + » d'une ligne de la Bibliothèque** ouvre le choix de playlist en UN tap
+  (`TrackActions.openPicker`), à la place de la durée — le web cache aussi la durée sur téléphone.
+  Fermer ce choix ferme tout : il n'y a pas de menu derrière, et le menu n'est pas peint une image
+  avant (`request.picker`). Le cœur de ligne reste à faire : il demande l'état « aimé » à jour dans
+  le modèle de chaque écran.

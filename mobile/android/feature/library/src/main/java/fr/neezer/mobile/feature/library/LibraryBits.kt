@@ -644,6 +644,7 @@ internal fun LazyListScope.trackRows(
     onQueue: (TrackRow) -> Unit,
     pane: NzPaneEnter?,
     specs: NzItemSpecs,
+    onAdd: ((TrackRow) -> Unit)? = null,
 ) {
     items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
         val row = window.rowAt(index)
@@ -663,6 +664,7 @@ internal fun LazyListScope.trackRows(
                 onClick = { onPlay(row) },
                 onMore = { onMore(row) },
                 onSwipeQueue = { onQueue(row) },
+                onAdd = onAdd?.let { add -> { add(row) } },
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),
             )
         }
@@ -691,6 +693,7 @@ internal fun LibraryTrackRow(
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -739,11 +742,22 @@ internal fun LibraryTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = fr.neezer.mobile.designsystem.nzDuration(row.durationS.toInt()),
-                style = Sillon.type.mono,
-                color = colors.dim,
-            )
+            if (onAdd != null) {
+                // The web's row on a phone (`TrackRow.svelte`'s `.add`): « + » is
+                // one tap to a playlist, where the duration stood — the web hides
+                // the duration at this width too.
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    onClick = onAdd,
+                )
+            } else {
+                Text(
+                    text = fr.neezer.mobile.designsystem.nzDuration(row.durationS.toInt()),
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+            }
             NzIconButton(
                 glyph = NzGlyph.MoreVertical,
                 contentDescription = "Plus d'actions pour ${row.title}",

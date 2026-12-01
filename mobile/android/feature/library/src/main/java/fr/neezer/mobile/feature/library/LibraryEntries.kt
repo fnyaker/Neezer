@@ -105,6 +105,7 @@ fun LibraryEntry(tab: String?, nav: NzNavigator, visible: Boolean = true, modifi
             playFrom = { row -> model.playFrom(row) },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
+            add = { row -> TrackActions.openPicker(row, nav) },
             filterArtists = model::filterArtists,
             sortArtists = model::sortArtists,
             openArtist = { id -> nav.go(AppLink.Artist(id)) },

@@ -81,6 +81,8 @@ class LibraryActions(
     val playFrom: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
+    /** The « + » of a row: the playlist picker at once (`TrackRow.svelte`'s `.add`). */
+    val add: ((TrackRow) -> Unit)? = null,
     val filterArtists: (String) -> Unit = {},
     val sortArtists: (ArtistSort) -> Unit = {},
     val openArtist: (String) -> Unit = {},
@@ -570,6 +572,7 @@ private fun LazyListScope.leaf(
                     onQueue = actions.queueNext,
                     pane = pane,
                     specs = specs,
+                    onAdd = actions.add,
                 )
             }
         }
@@ -680,6 +683,7 @@ private fun LazyListScope.leaf(
                     onQueue = actions.queueNext,
                     pane = pane,
                     specs = specs,
+                    onAdd = actions.add,
                 )
             }
         }
@@ -716,6 +720,7 @@ private fun LazyListScope.leaf(
                     onQueue = actions.queueNext,
                     pane = pane,
                     specs = specs,
+                    onAdd = actions.add,
                 )
             }
         }

@@ -36,6 +36,8 @@ object TrackActions {
         val row: TrackRow,
         val nav: NzNavigator,
         val context: TrackActionsContext,
+        /** Straight to « Ajouter à une playlist » (a row's « + »), no menu first. */
+        val picker: Boolean = false,
     )
 
     private val current = mutableStateOf<Request?>(null)
@@ -67,6 +69,16 @@ object TrackActions {
     fun open(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext) {
         if (row == null) return
         current.value = Request(row, nav, context)
+    }
+
+    /**
+     * A row's « + » (`TrackRow.svelte`'s `.add`): the playlist picker at once,
+     * one tap from any list instead of « ⋯ » then « Ajouter à une playlist ».
+     * Closing it closes everything — there is no menu behind it.
+     */
+    fun openPicker(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
+        if (row == null) return
+        current.value = Request(row, nav, context, picker = true)
     }
 
     /** Closes the sheet (the veil, Escape, or an entry that did its job). */
@@ -171,6 +183,9 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             initialRow = request.row,
         )
     }
+    LaunchedEffect(model) {
+        if (request.picker) model.openPicker()
+    }
     val state by model.state.collectAsState()
 
     val subject = state.credits
@@ -182,7 +197,8 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
     }
 
     when (state.sheet) {
-        TrackActionsModel.Sheet.Menu -> TrackMenuSheet(
+        // A « + » opens the picker: the menu's first frame must not flash first.
+        TrackActionsModel.Sheet.Menu -> if (!request.picker) TrackMenuSheet(
             state = state,
             onRun = model::run,
             onToggleSub = model::toggleSub,
@@ -198,7 +214,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onCancelCreating = model::cancelCreating,
             onName = model::namePlaylist,
             onRetry = model::loadPicker,
-            onDismiss = model::backToMenu,
+            onDismiss = if (request.picker) model::close else model::backToMenu,
             modifier = modifier,
         )
         TrackActionsModel.Sheet.Replace -> ReplaceSheet(
