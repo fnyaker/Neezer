@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import fr.neezer.mobile.bridge.NzNavigator
@@ -271,14 +273,20 @@ internal fun PlayerHeader(
             // and at 200 % the label is the first thing to squeeze the chips — so
             // the line that stays is the one with information in it: what the
             // player is doing (« Chargement… », the cause of a fault).
-            if (wide) {
-                Text(
-                    text = "EN LECTURE",
-                    style = Sillon.type.labelMono,
-                    color = colors.dim,
-                    maxLines = 1,
-                )
-            }
+            // « En lecture » over the status, on a phone too: the web's header
+            // (`MobileNowPlaying.svelte`'s `.ctx`) — the row felt empty without it.
+            // Whole or not at all: at 360 dp and 130 % the chips leave room for
+            // « EN » only, and half a word reads as a bug (the first capture).
+            var labelFits by remember { mutableStateOf(true) }
+            Text(
+                text = "EN LECTURE",
+                style = Sillon.type.labelMono,
+                color = colors.dim,
+                maxLines = 1,
+                softWrap = false,
+                onTextLayout = { labelFits = !it.hasVisualOverflow },
+                modifier = Modifier.alpha(if (labelFits) 1f else 0f),
+            )
             playbackStatus(state)?.let { status ->
                 Text(
                     text = status,
@@ -332,7 +340,13 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
         Column(Modifier.weight(1f)) {
             Text(
                 text = now?.title ?: "Rien en lecture",
-                style = Sillon.type.displaySmall,
+                // The web's `.t`: 30 px, 800, -0.03em, 1.12 — the page title's 32/700
+                // read heavier and squeezed the heart and the radio.
+                style = Sillon.type.displaySmall.copy(
+                    fontSize = 30.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.W800,
+                    lineHeight = 33.6.sp,
+                ),
                 color = colors.tx,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -346,7 +360,7 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
             )
             Text(
                 text = now?.artists ?: "",
-                style = Sillon.type.body,
+                style = Sillon.type.body.copy(fontSize = 15.sp),
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -570,23 +584,24 @@ private fun Doors(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(NzMinTouchTarget)) {
-                NzIconButton(
-                    glyph = NzGlyph.Plus,
-                    contentDescription = "Ajouter à une playlist",
-                    onClick = {
-                        val now = state.current ?: return@NzIconButton
-                        fr.neezer.mobile.feature.trackactions.TrackActions.open(
-                            row = nowPlayingRow(now),
-                            nav = nav,
-                            context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(
-                                surface = "player",
-                                index = state.index,
-                                currentIndex = state.index,
-                            ),
-                        )
-                    },
-                )
+            // A pane of glass like the two word doors (the web's `.fb`): a bare
+            // glyph beside them read as a floating icon over the sleeve.
+            Door(
+                contentDescription = "Ajouter à une playlist",
+                onClick = {
+                    val now = state.current ?: return@Door
+                    fr.neezer.mobile.feature.trackactions.TrackActions.open(
+                        row = nowPlayingRow(now),
+                        nav = nav,
+                        context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(
+                            surface = "player",
+                            index = state.index,
+                            currentIndex = state.index,
+                        ),
+                    )
+                },
+            ) {
+                Icon(NzGlyph.Plus, size = 22.dp, tint = colors.tx)
             }
             if (party != null) Box(Modifier.width(NzMinTouchTarget)) { party() }
             if (remote != null) Box(Modifier.width(NzMinTouchTarget)) { remote() }
@@ -688,6 +703,9 @@ private fun Door(
             .heightIn(min = NzMinTouchTarget)
             .clip(RoundedCornerShape(NzRadius.field))
             .background(colors.s1.copy(alpha = 0.34f))
+            // The web's inset ring (`--tx` at 8 %): what makes the 44 dp door read
+            // as a control over a photograph. A border paints inside the bounds.
+            .border(1.dp, colors.tx.copy(alpha = 0.08f), RoundedCornerShape(NzRadius.field))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = contentDescription }
             .padding(horizontal = NzSpacing.s),

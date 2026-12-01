@@ -2,12 +2,14 @@ package fr.neezer.mobile.feature.nowplaying
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +35,6 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
-import fr.neezer.mobile.designsystem.QualityBadge
 import fr.neezer.mobile.designsystem.Sillon
 import uniffi.nz_ffi.Quality
 import uniffi.nz_ffi.SleepState
@@ -204,7 +205,21 @@ internal fun QualityButton(quality: Quality, model: NowPlayingModel) {
                 .clickable(role = Role.Button) { open = !open },
             contentAlignment = Alignment.Center,
         ) {
-            QualityBadge(label = qualityShort(quality))
+            // The web's header badge (`QualityMenu.svelte`'s trigger): 26 dp,
+            // a 1 dp ring of `--ac-text`, the mono word in ink and a chevron —
+            // the one control of the header that says how the music streams.
+            Row(
+                Modifier
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(1.dp, colors.acText, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(qualityShort(quality).uppercase(), style = Sillon.type.mono, color = colors.tx, maxLines = 1)
+                Icon(NzGlyph.ChevronDown, size = 12.dp, tint = colors.tx)
+            }
         }
         NzPopupList(expanded = open, onDismiss = { open = false }) {
             Text(

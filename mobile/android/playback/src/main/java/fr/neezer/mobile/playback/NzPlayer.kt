@@ -103,7 +103,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
                         Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
                     },
                 )
-                .setPlaybackState(playbackStateOf(snap.state))
+                .setPlaybackState(sessionStateOf(snap.state, hasItems = items.isNotEmpty()))
                 .setPlaybackSuppressionReason(
                     if (transientFocusLoss) {
                         Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
@@ -463,14 +463,6 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
             )
             .build()
 
-    private fun playbackStateOf(state: PlayState): Int =
-        when (state) {
-            PlayState.PLAYING -> Player.STATE_READY
-            PlayState.BUFFERING -> Player.STATE_BUFFERING
-            PlayState.PAUSED -> Player.STATE_READY
-            PlayState.ENDED -> Player.STATE_ENDED
-            PlayState.STOPPED -> Player.STATE_IDLE
-        }
 
     private fun repeatOf(repeat: Repeat): Int =
         when (repeat) {
@@ -542,4 +534,26 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
                 )
                 .build()
     }
+}
+
+/**
+ * The Media3 state the session shows for [state].
+ *
+ * **An empty playlist is IDLE, whatever the engine says.** Media3 refuses any
+ * other state with no item (`Empty playlist only allowed in STATE_IDLE or
+ * STATE_ENDED`), and it throws on the MAIN thread: right after a new queue (a
+ * « Reprendre », a station from Explorer), the snapshot already says
+ * BUFFERING while the window of rows has not been copied yet — the bughunt
+ * caught the app dying there three times in one pass (run 46550775358). The
+ * next invalidation, once the rows are in, shows the real state.
+ */
+internal fun sessionStateOf(state: PlayState, hasItems: Boolean): Int {
+    val mapped = when (state) {
+        PlayState.PLAYING -> Player.STATE_READY
+        PlayState.BUFFERING -> Player.STATE_BUFFERING
+        PlayState.PAUSED -> Player.STATE_READY
+        PlayState.ENDED -> Player.STATE_ENDED
+        PlayState.STOPPED -> Player.STATE_IDLE
+    }
+    return if (hasItems || mapped == Player.STATE_IDLE || mapped == Player.STATE_ENDED) mapped else Player.STATE_IDLE
 }

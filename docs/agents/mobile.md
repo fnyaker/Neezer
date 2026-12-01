@@ -8939,3 +8939,21 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     voit alors périmés. Formater avec `cargo fmt -p nz-core -p nz-ffi`.
 12. **Une capture ne dépend pas de l'heure.** Le héros parle selon l'heure ; les goldens de l'accueil la
     fixent (`HomeGreeting.fixedHour = 9`), sinon la CI du soir lisait « BONSOIR ».
+
+### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
+
+Comparé à `MobileNowPlaying.svelte` rendu à 412 px (Pixel 7, banc `perf_api --serve`) :
+« EN LECTURE » dans l'en-tête aussi sur téléphone (masqué s'il ne tient pas en entier : à 360 dp et
+130 % il ne restait que « EN ») ; le badge de qualité est le déclencheur du web (26 dp, filet
+`--ac-text`, mot en encre, chevron) ; le titre est le `.t` du web (30 sp, 800) et non le titre de
+page (32/700) ; le « + » est une porte de verre comme « Paroles » et « File », et les portes portent
+l'anneau du web (`--tx` à 8 %). Reste à faire : le contexte (« Flow », le style) que le snapshot ne
+transporte pas encore, et la bande de barres entre le transport et les portes.
+
+**Le crash de l'accueil / d'Explorer (bughunt, run 46550775358).** `NzPlayer.getState` montrait
+BUFFERING/READY avec une playlist VIDE juste après une nouvelle file (« Reprendre », une station) :
+la fenêtre de lignes n'était pas encore copiée. Media3 lève alors `Empty playlist only allowed in
+STATE_IDLE or STATE_ENDED` sur le fil principal, et l'app meurt (trois fois en une passe). Règle : une
+fenêtre vide est IDLE (`sessionStateOf`), l'invalidation suivante montre l'état réel
+(`SessionStateTest`, qui reproduit l'exception sans la règle). Le journal du job natif imprime
+maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a donné la cause.
