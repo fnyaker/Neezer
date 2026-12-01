@@ -26,12 +26,16 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+
+/** The selector's segment for [world], for a test that must not match another « Podcasts ». */
+fun libraryWorldTag(world: LibraryWorld): String = "library-world-${world.name.lowercase()}"
 
 /** The library's two worlds (`LibraryNav.svelte`'s `CATEGORIES`). */
 enum class LibraryWorld(val label: String, val glyph: NzGlyph) {
@@ -88,7 +92,8 @@ fun LibraryWorldSelector(
                         .height(46.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(role = Role.Tab) { onWorld(entry) }
-                        .semantics { selected = on },
+                        .semantics { selected = on }
+                        .testTag(libraryWorldTag(entry)),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

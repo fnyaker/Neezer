@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -88,7 +89,11 @@ class ShellSmokeTest {
     @Test
     fun podcastsWorldOpensTheRealScreen() {
         rule.onNode(hasText("Biblio") and hasClickAction()).performClick()
-        rule.onNode(hasText("Podcasts") and hasClickAction()).performClick()
+        // By its tag: the pager keeps every page composed (SB2), so Explorer's
+        // own « Podcasts » chip is in the tree too, off screen.
+        rule.onNodeWithTag(
+            fr.neezer.mobile.feature.library.libraryWorldTag(fr.neezer.mobile.feature.library.LibraryWorld.Podcasts),
+        ).performClick()
         rule.onNodeWithContentDescription("Podcasts Neezer").assertIsDisplayed()
     }
 
