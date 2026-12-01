@@ -35,6 +35,13 @@ use nz_audio::SourceError;
 
 /// How many titles in a row a fault may consume (the old app's own constant).
 pub const FAULT_SKIPS_MAX: u32 = 3;
+/// Rows passed in a row on a provider-WIDE refusal (Deezer out, off or
+/// refused) before the queue stops. The refusal is the server's own answer
+/// and comes in milliseconds, and the rows after it may be ARCHIVED — « tout
+/// ce qui est sur le disque marche à pleine vitesse sans Deezer » (CLAUDE.md):
+/// the web passes to the next title (`Player.svelte#failCurrentTrack`). Bounded,
+/// so a queue that is all Deezer stops in under a second with the sentence.
+pub const PROVIDER_SKIPS_MAX: u32 = 10;
 /// Seconds between the attempts at one source: "2/5/10 s on IO".
 pub const RETRY_DELAYS_S: [u64; 3] = [2, 5, 10];
 
@@ -128,7 +135,14 @@ impl Faults {
             return Action::Stall;
         }
         if Self::provider_wide(cause) {
-            return Action::Stall;
+            // The next rows may be on the server's disk: pass to them, like the
+            // web, but never more than PROVIDER_SKIPS_MAX in a row.
+            if !has_next || repeat_one || self.skips >= PROVIDER_SKIPS_MAX {
+                return Action::Stall;
+            }
+            self.skips += 1;
+            self.retries = 0;
+            return Action::Skip;
         }
         if !has_next || repeat_one || self.skips >= FAULT_SKIPS_MAX {
             return Action::Stall;
@@ -281,15 +295,22 @@ mod tests {
         assert!(!Faults::retryable(Some(&not_found())));
         assert!(!Faults::retryable(Some(&io())));
         assert!(!Faults::retryable(None));
-        // Deezer out/off/refused, said by the server itself: final, and the
-        // whole queue would meet it — a stall at once, with its sentence.
+        // Deezer out/off/refused, said by the server itself: final, never
+        // retried. The next rows may be ARCHIVED, so the list passes to them
+        // (the web's `failCurrentTrack`), PROVIDER_SKIPS_MAX in a row at most,
+        // then stops with its sentence; the last row stops at once.
         let deezer_out = SourceError::Provider {
             status: 503,
             message: "deezer-unreachable: Deezer unreachable".into(),
         };
         assert!(!Faults::retryable(Some(&deezer_out)));
+        let mut faults = Faults::new();
+        for _ in 0..PROVIDER_SKIPS_MAX {
+            assert_eq!(faults.failed(Some(&deezer_out), true, false), Action::Skip);
+        }
+        assert_eq!(faults.failed(Some(&deezer_out), true, false), Action::Stall);
         assert_eq!(
-            Faults::new().failed(Some(&deezer_out), true, false),
+            Faults::new().failed(Some(&deezer_out), false, false),
             Action::Stall
         );
         assert_eq!(

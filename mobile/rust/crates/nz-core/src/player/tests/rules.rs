@@ -1146,16 +1146,14 @@ fn a_seek_mid_track_keeps_the_same_row_and_plays_on() {
     player.shutdown();
 }
 
-/// **A provider refusal stops at once, with its cause, and eats no row.**
-///
-/// v1.6.10 (reported: « je n'arrive pas à lire un son », the screen loading
-/// for ever): a `503` + `X-NS-Error` — Deezer out, off or refused, FINAL by the
-/// server's contract — was retried at 2, 5 and 10 s, then the row paused with
-/// `retrying` still set, i.e. BUFFERING for ever and no sentence. Reproduced
-/// against a real neezer server. Fails on that code: four stream requests, a
-/// generic cause, and the state never leaves BUFFERING.
+/// **Deezer out passes to the next row, which may be on the server's disk.** A
+/// `503` + `X-NS-Error` (Deezer out, off or refused) is FINAL by the server's
+/// contract: never retried — but the next row may be archived and play at full
+/// speed without Deezer (CLAUDE.md), so the list moves on like the web's
+/// `failCurrentTrack`, the cause shown. It used to STOP the whole queue at the
+/// first title not yet archived (#480), with archived titles right behind it.
 #[test]
-fn a_provider_refusal_stops_at_once_with_its_cause_and_eats_no_row() {
+fn a_provider_refusal_passes_to_the_next_row_with_its_cause() {
     let dir = TempDir::new("provider-refusal");
     let bench = Bench::start();
     let path = Fixture::Tone440.write(dir.path());
@@ -1174,8 +1172,8 @@ fn a_provider_refusal_stops_at_once_with_its_cause_and_eats_no_row() {
         1,
     );
     let started = Instant::now();
-    let stopped = pump_until(&mut sink, &player, 10.0, |snapshot| {
-        snapshot.state == PlayState::Paused && snapshot.fault.is_some()
+    let moved = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.index == Some(1) && snapshot.state == PlayState::Playing
     });
     let took = started.elapsed().as_secs_f64();
     let streams = bench
@@ -1184,26 +1182,71 @@ fn a_provider_refusal_stops_at_once_with_its_cause_and_eats_no_row() {
         .filter(|hit| hit.path.starts_with("/api/stream/a"))
         .count();
     println!(
-        "MEASURE provider refusal: paused after {took:.2} s, {streams} stream request(s), cause {:?}",
-        stopped.fault
+        "MEASURE provider refusal: on « b » after {took:.2} s, {streams} request(s) for « a », fault {:?}",
+        moved.fault
+    );
+    assert_eq!(streams, 1, "a final refusal is not asked again");
+    assert!(took < 3.0, "the next row waited {took:.1} s");
+    assert_eq!(
+        moved.fault.as_deref(),
+        Some("Deezer est injoignable depuis le serveur"),
+        "the cause is said while the list goes on"
+    );
+    player.shutdown();
+}
+
+/// **A queue that is all Deezer, Deezer out, stops — fast, with its cause.**
+/// At most `PROVIDER_SKIPS_MAX` rows are passed in a row (one refused request
+/// each, milliseconds apart), then the queue pauses and says why: never a
+/// spinner, never a request storm.
+#[test]
+fn a_queue_all_refused_stops_with_its_cause() {
+    let dir = TempDir::new("provider-all");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    let ids: Vec<String> = (0..20).map(|n| format!("r{n}")).collect();
+    for id in &ids {
+        bench.track(id, &path);
+        bench.refuse(id, "deezer-disabled");
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: ids.iter().map(|id| track_ref_of(id, 3)).collect(),
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let stopped = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.state == PlayState::Paused && snapshot.fault.is_some()
+    });
+    let streams = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/"))
+        .count();
+    println!(
+        "MEASURE all refused: paused at {:?}, {streams} stream request(s)",
+        stopped.index
     );
     assert_eq!(
         stopped.index,
-        Some(0),
-        "the next row would meet the same refusal: no skip"
+        Some(crate::player::fault::PROVIDER_SKIPS_MAX),
+        "PROVIDER_SKIPS_MAX rows passed, then the stop"
     );
-    assert_eq!(streams, 1, "a final refusal is not asked again");
     assert!(
-        took < 3.0,
-        "the person waited {took:.1} s before being told"
+        streams <= 2 * (crate::player::fault::PROVIDER_SKIPS_MAX as usize + 1),
+        "one request per row (a preload at most beside it): {streams}"
     );
-    assert_eq!(
-        stopped.fault.as_deref(),
-        Some("Deezer est injoignable depuis le serveur"),
-    );
-    // And it STAYS paused: never a spinner over a stopped row.
     let _ = pump(&mut sink, 1.0);
-    assert_eq!(player.snapshot().state, PlayState::Paused);
+    assert_eq!(
+        player.snapshot().state,
+        PlayState::Paused,
+        "it STAYS paused"
+    );
     player.shutdown();
 }
 

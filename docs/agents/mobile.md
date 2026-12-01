@@ -8988,3 +8988,14 @@ contenu de la coquille, ils étaient sous l'`overlay` du lecteur : depuis le lec
 une playlist » sans effet). Règle : tant que `NowPlayingState.open`, `TrackActionsHost` et
 `NzToastHost` sont composés APRÈS `NowPlayingHost` ; sinon à leur place dans le contenu — une seule
 instance à la fois.
+
+### NC7 — Deezer coupé : la file passe aux titres du disque (2026-12-01)
+
+Un refus global du fournisseur (`X-NS-Error: deezer-unreachable|disabled|denied`) arrêtait TOUTE la
+file au premier titre non archivé (#480), alors que les suivants pouvaient être sur le disque du
+serveur et jouer à pleine vitesse sans Deezer (règle d'architecture). Le web passe au titre suivant
+(`Player.svelte#failCurrentTrack`). Règle : jamais réessayé (final), la file passe au suivant avec la
+cause affichée, `PROVIDER_SKIPS_MAX` = 10 de suite au plus, puis pause avec la phrase — une file tout
+Deezer s'arrête en moins d'une seconde (mesuré : 11 requêtes, index 10). C'était aussi la « rafale
+de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le lecteur s'arrêtait
+(reproduit contre `perf_api --serve`, pause à l'index 20).
