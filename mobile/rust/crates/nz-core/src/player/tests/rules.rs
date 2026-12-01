@@ -708,7 +708,19 @@ fn three_slow_streams_step_the_quality_down_to_64() {
         },
         21,
     );
-    pump_until_requests(&mut sink, &bench, before + 1, 20.0);
+    // The STREAM request of « s5 » is the event, not « any request »: leaving
+    // « s4 », which sounded, reports its listen first (`POST /api/listen`, a 0 s
+    // skip is a listen now), and that request satisfied a bare count before the
+    // stream was asked (CI: `asked: []`).
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(20)
+        && !bench
+            .since(before)
+            .iter()
+            .any(|request| request.target().starts_with("/api/stream/s5"))
+    {
+        pump(&mut sink, 0.05);
+    }
     let asked: Vec<String> = bench
         .since(before)
         .into_iter()
