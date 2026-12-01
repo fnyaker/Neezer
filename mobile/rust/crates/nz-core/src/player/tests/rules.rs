@@ -943,6 +943,9 @@ fn a_flow_press_replaces_the_next_title_and_the_flow_goes_on() {
     );
 
     // p1 becomes the last row: the Flow asks for one more, as before the press.
+    // A « Suivant » gets there without waiting on f1's own end, which a loaded
+    // runner did not reach in 25 s (run 46551010719).
+    player.command(Command::Next, 3);
     let refilled = pump_until(&mut sink, &player, 25.0, |snapshot| snapshot.len == 3);
     let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
     println!(
