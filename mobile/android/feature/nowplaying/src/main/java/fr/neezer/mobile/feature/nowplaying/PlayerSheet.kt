@@ -239,11 +239,58 @@ private fun PlayerColumn(
             // The thumb row belongs to the same centred block: the SPA's `.mid`
             // holds everything above the page's bottom edge, and a 360 dp phone
             // keeps the transport within the thumb's arc.
-            Spacer(Modifier.height(NzSpacing.xl))
+            if (visible && liveReads && !wide) {
+                StripViz(playing = state.playing)
+            } else {
+                Spacer(Modifier.height(NzSpacing.xl))
+            }
             Doors(state, nav, party, remote)
             AboutPeek()
         }
     }
+}
+
+/**
+ * The bars under the transport — `MobileNowPlaying.svelte`'s `stripViz`: a 40 dp
+ * band, drawn only when the visualiser's mode is `bars` (eco resolves it to `off`,
+ * so eco draws nothing), in ONE flat colour from the theme (`bars.js#flat`).
+ *
+ * The mode is read once per opening, off the main thread: it is one local read in
+ * `nz-viz`, and a change in Réglages is seen the next time the sheet opens. With
+ * no native core (a JVM test) or any other mode, the space stays the spacer it
+ * was, so the column is unchanged.
+ */
+@Composable
+private fun StripViz(playing: Boolean) {
+    val service = remember { fr.neezer.mobile.feature.viz.VizCore.service() }
+    var settings by remember { mutableStateOf<uniffi.nz_ffi.VizSettingsData?>(null) }
+    LaunchedEffect(service) {
+        settings = service?.let {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { it.settings() }.getOrNull()
+            }
+        }
+    }
+    val read = settings
+    if (service == null || read == null || read.mode != "bars") {
+        Spacer(Modifier.height(NzSpacing.xl))
+        return
+    }
+    Spacer(Modifier.height(NzSpacing.s))
+    fr.neezer.mobile.feature.viz.VizSurface(
+        mode = "bars",
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .padding(horizontal = NzSpacing.s),
+        service = service,
+        intensity = read.intensity.toFloat(),
+        fps = read.fps.toInt(),
+        playing = playing,
+        layout = "strip",
+        view = "strip",
+    )
+    Spacer(Modifier.height(NzSpacing.s))
 }
 
 /** The header: collapse, what is playing, the room's chips, the ⋯ menu. */
@@ -288,7 +335,31 @@ internal fun PlayerHeader(
                 onTextLayout = { labelFits = !it.hasVisualOverflow },
                 modifier = Modifier.alpha(if (labelFits) 1f else 0f),
             )
-            playbackStatus(state)?.let { status ->
+            val key = state.current?.key
+            LaunchedEffect(key, state.playing) {
+                if (key != null && state.current?.isEpisode != true) model.loadStyle(key, state.playing)
+            }
+            val status = playbackStatus(state)
+            // `.ctx-s`: the genre (or « Podcast ») when nothing more urgent is said.
+            val ctx = when {
+                status != null -> null
+                state.current?.isEpisode == true -> "Podcast"
+                state.styleKey == key -> state.style
+                else -> null
+            }
+            if (ctx != null) {
+                Text(
+                    text = ctx,
+                    style = Sillon.type.labelMono.copy(
+                        letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
+                        lineHeight = 14.sp,
+                    ),
+                    color = colors.tx,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            status?.let { status ->
                 Text(
                     text = status,
                     style = Sillon.type.mono,

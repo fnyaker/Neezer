@@ -124,6 +124,12 @@ interface NowPlayingService {
     /** `GET /api/radio/track/<id>` — « Titres similaires », one request. */
     suspend fun similarTracks(key: String): NzRowSource?
 
+    /** The header's genre as the device has it — disk only, 0 requests. */
+    suspend fun cachedStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
+
+    /** `GET /api/analysis/<id>` — the genre and tempo; an empty label while measured. */
+    suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
+
     /** The lines a lyric card can offer. */
     fun cardLines(lyrics: LyricsData): List<CardLineData>
 
@@ -173,6 +179,10 @@ class NzNowPlayingService(private val screens: Screens) : NowPlayingService {
 
     override suspend fun similarTracks(key: String): NzRowSource? =
         screens.similarTracks(key).asRowSource()
+
+    override suspend fun cachedStyle(key: String): uniffi.nz_ffi.TrackStyleData? = screens.cachedStyle(key)
+
+    override suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = screens.trackStyle(key)
 
     override fun cardLines(lyrics: LyricsData): List<CardLineData> = screens.cardLines(lyrics)
 

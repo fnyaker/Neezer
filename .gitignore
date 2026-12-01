@@ -136,3 +136,4 @@ bridge/build/generated/
 # reports and screenshots, regenerated on every run.
 /webapp/test/bughunt/out/
 /mobile/tools/bughunt/out/
+mobile/android/.kotlin/

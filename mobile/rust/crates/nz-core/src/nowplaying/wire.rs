@@ -62,6 +62,44 @@ pub(super) async fn fetch_lyrics(api: &Api, key: &str) -> Result<String, CoreErr
     fetch_text(api, &format!("/lyrics/{}", seg(key))).await
 }
 
+/// `GET /api/analysis/<id>` — the server's verdict for one title.
+pub(super) async fn fetch_analysis(api: &Api, key: &str) -> Result<String, CoreError> {
+    fetch_text(api, &format!("/analysis/{}", seg(key))).await
+}
+
+/// `neezer/webui/analysis.py#track_analysis`: `{"ready": false}`, or
+/// `{"ready": true, "style": …, "styleLabel": …, "bpm": …}`.
+#[derive(serde::Deserialize)]
+struct AnalysisBody {
+    #[serde(default)]
+    ready: bool,
+    #[serde(default)]
+    style: Option<String>,
+    #[serde(default, rename = "styleLabel")]
+    style_label: Option<String>,
+    #[serde(default)]
+    bpm: Option<f64>,
+}
+
+/// `/api/analysis/<id>`'s body: `None` while the server has no verdict.
+pub(super) fn style(body: &str) -> Result<Option<super::TrackStyle>, CoreError> {
+    let parsed: AnalysisBody = parse("/analysis", body)?;
+    if !parsed.ready {
+        return Ok(None);
+    }
+    let label = parsed
+        .style_label
+        .filter(|l| !l.trim().is_empty())
+        .or(parsed.style.filter(|l| !l.trim().is_empty()))
+        .unwrap_or_default();
+    let bpm = parsed
+        .bpm
+        .filter(|b| b.is_finite() && *b >= 20.0 && *b <= 400.0)
+        .map(|b| b.round() as u32)
+        .unwrap_or(0);
+    Ok(Some(super::TrackStyle { label, bpm }))
+}
+
 /// `GET /api/radio/track/<id>` — a radio seeded from the playing title.
 pub(super) async fn fetch_track_radio(api: &Api, key: &str) -> Result<String, CoreError> {
     fetch_text(api, &format!("/radio/track/{}", seg(key))).await

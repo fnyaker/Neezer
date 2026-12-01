@@ -9002,3 +9002,19 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
 - **Les onglets de la Bibliothèque sont les sous-onglets du web** (`LibraryNav.svelte`'s `.subtab`) :
   des mots, pas des pilules — 46 dp, 14 sp/600, `--dim` puis `--tx` une fois choisi, un trait de 2 dp
   `--ac-text` sous le choisi, un filet `--ln` sous toute la bande, 12 dp avant les outils.
+
+### NC8 — La bande du visualiseur sous les commandes (2026-12-01)
+
+- **Le lecteur plein écran dessine les barres entre le transport et la rangée du pouce**, comme
+  `MobileNowPlaying.svelte` (`stripViz = vmode === "bars"`) : une bande de 40 dp, une seule couleur
+  du thème (`bars.js#flat`), seulement quand le mode est `bars` (l'éco le résout en `off` : rien
+  n'est dessiné, l'espace reste l'ancien espaceur). Le mode est lu une fois par ouverture, hors du
+  fil principal ; sans cœur natif (tests JVM) la colonne est inchangée, donc les goldens aussi.
+- **Chaque surface s'enregistre sous sa propre clé** (`VizSurface(view = …)`) : l'ensemble des vues
+  de `nz-core` est indexé par chaîne, et le lecteur s'ouvre par-dessus l'écran Visualiseur. Avec la
+  même clé (`bars`), fermer le lecteur retirait la vue de l'écran resté dessous et coupait son
+  analyse.
+- **L'en-tête du lecteur dit le genre du titre** (`.ctx-s` du web : « Ambient · 120 BPM », « Podcast »
+  pour un épisode). `GET /api/analysis/<id>` : la copie disque d'abord (0 requête), puis UNE requête
+  seulement quand l'audio joue (la règle d'échelle des paroles). `{"ready": false}` (mesure en cours)
+  n'est pas gardé, la prochaine ouverture redemande ; un échec laisse la ligne vide, jamais une erreur.

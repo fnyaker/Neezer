@@ -29,6 +29,7 @@ use crate::core::{Core, CoreError};
 /// The kinds of answer this area keeps. Literals, so a kind can never carry a
 /// path separator into a file name.
 pub(super) const LYRICS: &str = "lyrics";
+pub(super) const STYLE: &str = "style";
 
 /// The stored body for `(kind, key)`, or `None` the first time.
 pub(super) fn read(core: &Core, kind: &str, key: &str) -> Option<String> {

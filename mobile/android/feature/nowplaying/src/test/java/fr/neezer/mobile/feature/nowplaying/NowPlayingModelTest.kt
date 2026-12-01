@@ -274,4 +274,43 @@ class NowPlayingModelTest {
         assertEquals(3998, model.state.value.upcoming)
         assertEquals(215.0, model.state.value.durationS, 0.0)
     }
+
+    /**
+     * The header's genre (`.ctx-s`): the disk copy paints first with 0 requests,
+     * the server is asked ONCE and only while the audio plays (the lyrics' ladder
+     * rule), and a title still being measured leaves the line empty.
+     */
+    @Test
+    fun the_genre_line_reads_the_copy_then_asks_once_while_playing() = runTest {
+        var asked = 0
+        val service = object : NowPlayingService by FakeService() {
+            override suspend fun cachedStyle(key: String) =
+                if (key == "a") null else uniffi.nz_ffi.TrackStyleData("Jazz", 0u)
+
+            override suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData {
+                asked += 1
+                return if (key == "a") uniffi.nz_ffi.TrackStyleData("Ambient", 120u) else uniffi.nz_ffi.TrackStyleData("", 0u)
+            }
+        }
+        val model = NowPlayingModel(
+            player = FakePlayerPort(),
+            service = service,
+            scope = this,
+            io = StandardTestDispatcher(testScheduler),
+            toast = {},
+        )
+        model.loadStyle("a", playing = false)
+        assertNull(model.state.value.style)
+        assertEquals("paused: no request", 0, asked)
+        model.loadStyle("a", playing = true)
+        assertEquals("Ambient · 120 BPM", model.state.value.style)
+        assertEquals(1, asked)
+        model.loadStyle("a", playing = true)
+        assertEquals("known: no second request", 1, asked)
+        model.loadStyle("b", playing = true)
+        assertEquals("the copy, no request", "Jazz", model.state.value.style)
+        assertEquals(1, asked)
+        assertEquals("b", model.state.value.styleKey)
+        assertNull(styleLine(uniffi.nz_ffi.TrackStyleData(" ", 90u)))
+    }
 }

@@ -112,6 +112,23 @@ impl From<LyricsData> for core::Lyrics {
     }
 }
 
+/// The genre the server serves for a title, and its tempo (0 = unmeasured).
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackStyleData {
+    /// Empty when the server has no verdict yet.
+    pub label: String,
+    pub bpm: u32,
+}
+
+impl From<core::TrackStyle> for TrackStyleData {
+    fn from(style: core::TrackStyle) -> Self {
+        TrackStyleData {
+            label: style.label,
+            bpm: style.bpm,
+        }
+    }
+}
+
 /// One line the lyric card can offer.
 #[derive(uniffi::Record, Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardLineData {
@@ -172,6 +189,21 @@ impl Screens {
             .lyrics(&key)
             .await
             .map(LyricsData::from)
+            .map_err(NzError::from)
+    }
+
+    /// The genre as this device last saw it — disk only, **0 requests**.
+    pub fn cached_style(&self, key: String) -> Option<TrackStyleData> {
+        self.core().cached_style(&key).map(TrackStyleData::from)
+    }
+
+    /// `GET /api/analysis/<id>` — the genre and tempo the player header prints;
+    /// an empty label while the server is still measuring.
+    pub async fn track_style(&self, key: String) -> Result<TrackStyleData, NzError> {
+        self.core()
+            .track_style(&key)
+            .await
+            .map(TrackStyleData::from)
             .map_err(NzError::from)
     }
 

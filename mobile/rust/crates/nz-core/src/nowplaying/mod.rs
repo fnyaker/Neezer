@@ -104,6 +104,17 @@ impl Lyrics {
     }
 }
 
+/// `/api/analysis/<id>`: the genre the server serves for a title, and its tempo —
+/// what the SPA's player header prints (`MobileNowPlaying.svelte`'s `ctx-s`,
+/// `lib/trackverdict.js#servedStyleLabel`). Empty when there is none yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackStyle {
+    /// `styleLabel`, else `style`; empty for no verdict.
+    pub label: String,
+    /// Rounded beats per minute; 0 when unmeasured.
+    pub bpm: u32,
+}
+
 /// What one tag spent, as `nz-api` counts it (SC3): requests really sent, and the
 /// response bodies' bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -147,6 +158,37 @@ impl Core {
             let lyrics = wire::lyrics(&body)?;
             keep(self, store::LYRICS, key, &body);
             Ok(lyrics)
+        }
+        .await;
+        book(self, &api, before);
+        answer
+    }
+
+    // -- the genre of a title --------------------------------------------------
+
+    /// The genre as this device last saw it — disk only, **0 requests**.
+    pub fn cached_style(&self, key: &str) -> Option<TrackStyle> {
+        wire::style(&store::read(self, store::STYLE, key)?)
+            .ok()
+            .flatten()
+    }
+
+    /// `GET /api/analysis/<id>` — ONE request on the `User` lane. A verdict is
+    /// kept for the next visit; `{"ready": false}` (the server is measuring) is
+    /// an empty style and is NOT kept, so the next opening asks again. A server
+    /// without the route is `Unsupported`, which the header shows as nothing.
+    pub async fn track_style(&self, key: &str) -> Result<TrackStyle, CoreError> {
+        let api = self.api()?.with_tag(TAG_NOWPLAYING);
+        let before = totals(&api);
+        let answer = async {
+            let body = wire::fetch_analysis(&api, key).await?;
+            match wire::style(&body)? {
+                Some(style) => {
+                    keep(self, store::STYLE, key, &body);
+                    Ok(style)
+                }
+                None => Ok(TrackStyle::default()),
+            }
         }
         .await;
         book(self, &api, before);
@@ -263,6 +305,39 @@ mod tests {
     ///
     /// The bytes are the server's own answer sizes, so the PR's figures are the
     /// ones this test holds.
+    /// **The header's genre: one request, kept; a title still being measured is
+    /// empty and NOT kept**, so the next opening asks again (the SPA polls the
+    /// pending id the same way, `lib/analysis.js`).
+    #[tokio::test]
+    async fn the_genre_costs_one_request_and_a_pending_one_is_asked_again() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let style = core.track_style("9001").await.expect("the verdict");
+        assert_eq!(server.count(), 1);
+        assert_eq!(
+            style,
+            TrackStyle {
+                label: "Ambient".into(),
+                bpm: 120
+            }
+        );
+        server.forget();
+        assert_eq!(
+            core.cached_style("9001"),
+            Some(style),
+            "kept for the next opening"
+        );
+        assert_eq!(server.count(), 0, "a warm read asks nothing");
+
+        let pending = core.track_style("9002").await.expect("not ready");
+        assert_eq!(pending, TrackStyle::default());
+        assert_eq!(
+            core.cached_style("9002"),
+            None,
+            "a pending verdict is not kept"
+        );
+    }
+
     #[tokio::test]
     async fn the_words_cost_one_request_and_a_warm_open_none() {
         let (server, _dir, core) = testing::configured().await;
