@@ -352,6 +352,19 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // « Radio », one tap from the title (reported: too hard to find in the
+        // menu). The title being heard goes on; the station follows it.
+        if (now != null && !now.isEpisode) {
+            NzIconButton(
+                glyph = NzGlyph.Radio,
+                contentDescription = "Lancer la radio de ce titre",
+                onClick = {
+                    if (model.startRadio()) {
+                        fr.neezer.mobile.designsystem.NzToasts.show(text = "Radio lancée")
+                    }
+                },
+            )
+        }
         val liked = now?.liked == true
         GlyphIconButton(
             glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,

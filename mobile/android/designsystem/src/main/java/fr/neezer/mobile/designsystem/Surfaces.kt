@@ -147,6 +147,32 @@ fun NzSheet(
 }
 
 /**
+ * An [NzSheet] in a window of its own, over the whole screen.
+ *
+ * [NzSheet] draws where it is composed: from a screen's root `Box` that is over
+ * the page, but from INSIDE a scrolled column or a list row it was drawn in
+ * that column — the veil over one block, the page growing under it (the Flow's
+ * picker on the home, « Qui peut… » in Réglages, Explorer's sheets in
+ * Recherche). A sheet opened from such a place goes through this.
+ */
+@Composable
+fun NzSheetWindow(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (!visible) return
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            NzSheet(visible = true, onDismiss = onDismiss, content = content)
+        }
+    }
+}
+
+/**
  * The sticky top bar: the ONE surface a row scrolls under, so it takes the thick
  * glass step (93 %, no blur — a static surface never blurs its own backdrop) and
  * a hairline of `--glass-border` under it.

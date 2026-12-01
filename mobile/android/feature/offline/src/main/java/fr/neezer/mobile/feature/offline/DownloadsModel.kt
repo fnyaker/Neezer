@@ -376,6 +376,31 @@ class DownloadsModel(
         }
     }
 
+    /**
+     * « Précharger les titres suivants » and how many (`Settings.svelte`'s play
+     * cache card). The setting existed since the warmer, but no screen showed it.
+     */
+    fun setPrefetch(on: Boolean, count: Int) {
+        val previous = _state.value.settings
+        val clamped = count.coerceIn(1, 10)
+        _state.update { state ->
+            state.copy(
+                settings = state.settings?.copy(prefetch = on, prefetchCount = clamped.toUInt())
+                    ?: state.settings,
+            )
+        }
+        scope.launch {
+            try {
+                withContext(io) { port.setPrefetch(on, clamped) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(settings = previous) }
+                toast("Réglage non enregistré : ${causeText(e)}", "Réessayer") { setPrefetch(on, clamped) }
+            }
+        }
+    }
+
     /** `cache.limit`: lowering it trims the play cache on the spot. */
     fun setPlayCacheCap(bytes: Long) {
         val previous = _state.value.settings
@@ -420,6 +445,9 @@ class DownloadsModel(
             "OPUS_128" to "Standard, léger",
             "OPUS_64" to "Données réduites",
         )
+
+        /** `Settings.svelte#AHEAD_STEPS`: how many titles may be preloaded. */
+        val AHEAD_STEPS = listOf(1, 2, 3, 5, 10)
 
         /** `settings.svelte`'s five caps, in bytes and as they are read. */
         val CACHE_CAPS: List<Pair<Long, String>> = listOf(

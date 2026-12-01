@@ -58,7 +58,6 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
-import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -67,8 +66,6 @@ import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.TrackRowView
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzGrooveFor
-import java.time.LocalDate
-import java.time.format.TextStyle
 import java.util.Locale
 import uniffi.nz_ffi.FlowStateData
 import uniffi.nz_ffi.HomeData
@@ -316,10 +313,10 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
     val colors = Sillon.colors
     val hero = state.data?.hero
     val name = hero?.name.orEmpty().trim()
-    val weekday = remember {
-        LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.FRENCH)
-    }
-    val hello = if (name.isEmpty()) "Bonjour · $weekday" else "Bonjour, $name · $weekday"
+    val weekday = remember { HomeGreeting.weekdayNow() }
+    val hour = remember { HomeGreeting.hourNow() }
+    val greet = HomeGreeting.hello(hour)
+    val hello = if (name.isEmpty()) "$greet · $weekday" else "$greet, $name · $weekday"
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
@@ -350,7 +347,7 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
                 color = colors.onac,
             )
             Text(
-                text = "Quelle énergie ce matin ?",
+                text = HomeGreeting.question(hour),
                 style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                 color = colors.onac,
             )
@@ -1088,8 +1085,9 @@ private fun FlowControls(state: HomeModel.State, actions: HomeActions) {
             }
         }
     }
-    // The picker: the same body in a sheet (the SPA's FlowPicker in a dialog).
-    NzSheet(visible = state.flowPanel, onDismiss = { actions.flowPanel(false) }) {
+    // The picker: the same body in a sheet (the SPA's FlowPicker in a dialog),
+    // in a window of its own — composed here it was drawn inside the page.
+    fr.neezer.mobile.designsystem.NzSheetWindow(visible = state.flowPanel, onDismiss = { actions.flowPanel(false) }) {
         FlowPickerBody(state, actions)
     }
 }

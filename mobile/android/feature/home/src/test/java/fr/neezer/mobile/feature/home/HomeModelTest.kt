@@ -140,7 +140,7 @@ class HomeModelTest {
 
         val plays = mutableListOf<Play>()
         val queued = mutableListOf<TrackRow>()
-        var cleared = 0
+        val replaced = mutableListOf<TrackRow>()
         var skips = 0
 
         override fun play(tracks: List<TrackRow>, start: Int, contextKind: String, contextId: String) {
@@ -151,8 +151,8 @@ class HomeModelTest {
             queued += row
         }
 
-        override fun clearUpcoming() {
-            cleared++
+        override fun replaceUpcoming(row: TrackRow) {
+            replaced += row
         }
 
         override fun skipToNext() {
@@ -307,8 +307,8 @@ class HomeModelTest {
 
         model.pressFlow(FlowPress.LESS)
         assertEquals(listOf(FlowPress.LESS), harness.service.feedbacks)
-        assertEquals(1, harness.player.cleared)
-        assertEquals(1, harness.player.queued.size)
+        assertEquals("one swap, never a clear that ends the Flow", 1, harness.player.replaced.size)
+        assertTrue(harness.player.queued.isEmpty())
         assertEquals("this title makes way", 1, harness.player.skips)
     }
 
@@ -318,8 +318,8 @@ class HomeModelTest {
         val model = harness.loaded()
 
         model.pressFlow(FlowPress.MORE)
-        assertEquals(1, harness.player.cleared)
-        assertEquals(1, harness.player.queued.size)
+        assertEquals(1, harness.player.replaced.size)
+        assertTrue(harness.player.queued.isEmpty())
         assertEquals(0, harness.player.skips)
     }
 

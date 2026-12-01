@@ -113,11 +113,17 @@ class CarSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         car = CarPrefs(this)
-        // The whole screen is Sillon's ink; the status and navigation bars go
-        // with it, with light icons (the default on a dark theme).
+        // The whole screen wears the app's theme; the status and navigation bars
+        // go with it, their icons dark on a light ground (Papier).
+        CarStyle.refresh()
         window.statusBarColor = CarStyle.BG
         window.navigationBarColor = CarStyle.BG
-        window.decorView.systemUiVisibility = 0
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (CarStyle.dark) {
+            0
+        } else {
+            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
         title = "Mode voiture"
 
         val scroll = ScrollView(this).apply {
@@ -673,7 +679,7 @@ class CarSettingsActivity : ComponentActivity() {
         }
         val pin = iconButton(
             44,
-            if (pinned) 0x2ED2FF3C else Color.TRANSPARENT,
+            if (pinned) CarStyle.accent(0x2E) else Color.TRANSPARENT,
             Color.TRANSPARENT,
             0f,
             "pin",
@@ -986,7 +992,7 @@ class CarSettingsActivity : ComponentActivity() {
                 d(4),
             )
             foreground = InsetDrawable(
-                ripple(20f, if (on) 0x33000000 else 0x33FFFFFF),
+                ripple(20f, if (on) 0x33000000 else CarStyle.ink(0x33)),
                 0,
                 d(4),
                 0,
@@ -1067,7 +1073,7 @@ class CarSettingsActivity : ComponentActivity() {
     private fun d(value: Int): Int = CarStyle.dp(this, value.toFloat())
     private fun d(value: Float): Int = CarStyle.dp(this, value)
 
-    private fun ripple(radiusDp: Float, color: Int = 0x33FFFFFF): RippleDrawable {
+    private fun ripple(radiusDp: Float, color: Int = CarStyle.ink(0x33)): RippleDrawable {
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = d(radiusDp).toFloat()

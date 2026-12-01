@@ -25,12 +25,10 @@
 
 use std::sync::Arc;
 
-use serde_json::json;
-
 use super::source::block_on;
 
-/// How many titles a Flow start asks for: the first, and its reserve.
-pub const FLOW_START_N: u8 = 2;
+/// What the session remembers of what it heard (`flow.js#HEARD_MAX`).
+pub const HEARD_MAX: usize = 40;
 /// How many titles a refill asks for.
 pub const FLOW_REFILL_N: u8 = 1;
 /// The "most recent" tail a Flow is told not to repeat (`flow.js#exclude`).
@@ -82,8 +80,8 @@ impl<'a> Filler<'a> {
     pub fn heard(&mut self, id: &str, seconds: u32) {
         self.heard.push((id.to_owned(), seconds));
         let len = self.heard.len();
-        if len > 40 {
-            self.heard.drain(..len - 40);
+        if len > HEARD_MAX {
+            self.heard.drain(..len - HEARD_MAX);
         }
     }
 
@@ -132,28 +130,13 @@ impl<'a> Filler<'a> {
         Ok(Fill::Rows(tracks))
     }
 
-    /// One Flow request: `n` titles with the session's own vocabulary
-    /// (`discover.py#flow_next` reads exactly these keys).
-    pub fn flow(&mut self, style: &Option<String>, n: u8) -> Result<Vec<nz_player::Entry>, String> {
-        let heard: Vec<serde_json::Value> = self
-            .heard
-            .iter()
-            .map(|(id, seconds)| json!({"id": id, "s": seconds}))
-            .collect();
-        let styles: Vec<&String> = style.iter().collect();
-        let body = json!({
-            "sid": serde_json::Value::Null,
-            "d": serde_json::Value::Null,
-            "energy": serde_json::Value::Null,
-            "styles": styles,
-            "heard": heard,
-            "more": [],
-            "less": [],
-            "exclude": self.exclude,
-            "n": n,
-        });
+    /// One Flow request. The body is the session's own
+    /// ([`crate::core::Core::flow_start_body`] / `flow_refill_body`): the
+    /// notch, the level, the styles, the presses and what was heard reach every
+    /// pick, not only the first.
+    pub fn flow(&mut self, body: &serde_json::Value) -> Result<Vec<nz_player::Entry>, String> {
         let api = Arc::clone(&self.api);
-        let answer = self.wait(api.flow_pick(&body))?;
+        let answer = self.wait(api.flow_pick(body))?;
         Ok(entries(answer.tracks))
     }
 
@@ -173,6 +156,38 @@ impl<'a> Filler<'a> {
             !self.exclude.iter().any(|seen| seen == row.key())
                 && !self.heard.iter().any(|(seen, _)| seen == row.key())
         });
+        Ok(rows)
+    }
+
+    /// More of a station already playing (`POST /radio/next`): the ORIGINAL
+    /// seed, what this session heard through and skipped, and what the queue
+    /// holds — the web's `nextBatch`.
+    pub fn radio_next(
+        &mut self,
+        seed: &nz_api::RadioSeed,
+        recent: &[String],
+        skipped: &[String],
+    ) -> Result<Vec<nz_player::Entry>, String> {
+        let api = Arc::clone(&self.api);
+        let exclude = self.exclude.clone();
+        let answer = self.wait(api.radio_next(seed, None, recent, skipped, &exclude))?;
+        let mut rows = entries(answer.tracks);
+        rows.retain(|row| !self.exclude.iter().any(|seen| seen == row.key()));
+        Ok(rows)
+    }
+
+    /// More of a genre station (`POST /radio/genre/next`), steered the same way.
+    pub fn genre_next(
+        &mut self,
+        style: &str,
+        recent: &[String],
+        skipped: &[String],
+    ) -> Result<Vec<nz_player::Entry>, String> {
+        let api = Arc::clone(&self.api);
+        let exclude = self.exclude.clone();
+        let answer = self.wait(api.genre_radio_next(style, recent, skipped, &exclude))?;
+        let mut rows = entries(answer.tracks);
+        rows.retain(|row| !self.exclude.iter().any(|seen| seen == row.key()));
         Ok(rows)
     }
 

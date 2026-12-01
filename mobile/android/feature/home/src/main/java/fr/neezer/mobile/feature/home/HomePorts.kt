@@ -111,8 +111,12 @@ interface PlayerPort {
     /** Inserts one row right after the playing title. */
     fun playNext(row: TrackRow)
 
-    /** Drops everything after the playing title. */
-    fun clearUpcoming()
+    /**
+     * Swaps what follows the playing title for [row] (`stores.js#replaceUpcoming`).
+     * Never « Vider la file » then « Lire ensuite »: clearing turns the endless
+     * continuation off, and the Flow stopped after the title a press chose.
+     */
+    fun replaceUpcoming(row: TrackRow)
 
     /** Skips to the next row (what "moins comme ça" does after re-choosing). */
     fun skipToNext()
@@ -124,7 +128,7 @@ object NoPlayer : PlayerPort {
 
     override fun playNext(row: TrackRow) = Unit
 
-    override fun clearUpcoming() = Unit
+    override fun replaceUpcoming(row: TrackRow) = Unit
 
     override fun skipToNext() = Unit
 }
@@ -146,8 +150,8 @@ class NzPlayerPort(private val player: PlayerApi) : PlayerPort {
         player.command(PlayerCommand.PlayNext(tracks = listOf(ref(row))), 0uL)
     }
 
-    override fun clearUpcoming() {
-        player.command(PlayerCommand.ClearUpcoming, 0uL)
+    override fun replaceUpcoming(row: TrackRow) {
+        player.command(PlayerCommand.ReplaceUpcoming(tracks = listOf(ref(row))), 0uL)
     }
 
     override fun skipToNext() {

@@ -103,6 +103,9 @@ interface OfflinePort {
 
     suspend fun setPlayCacheCap(bytes: Long)
 
+    /** `cache.prefetch` and `cache.prefetchCount` (« Précharger les titres suivants »). */
+    suspend fun setPrefetch(on: Boolean, count: Int)
+
     suspend fun clearPlayCache()
 
     /** The per-title list as a WINDOWED handle (rule 4: 4 000 rows are paged). */
@@ -167,6 +170,10 @@ internal class FfiOfflinePort : OfflinePort {
 
     override suspend fun setPlayCacheCap(bytes: Long) {
         api().setPlayCacheCap(bytes)
+    }
+
+    override suspend fun setPrefetch(on: Boolean, count: Int) {
+        api().setPrefetch(on, count.coerceIn(1, 10).toUInt())
     }
 
     override suspend fun clearPlayCache() {

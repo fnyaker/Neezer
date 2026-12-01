@@ -52,6 +52,12 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi")
 class HomeGoldenTest {
+    init {
+        // The goldens are a morning: the words follow the hour (HomeGreeting).
+        HomeGreeting.fixedHour = 9
+        HomeGreeting.fixedWeekday = "lundi"
+    }
+
 
     @get:Rule
     val rule = ScreenGoldenRule()

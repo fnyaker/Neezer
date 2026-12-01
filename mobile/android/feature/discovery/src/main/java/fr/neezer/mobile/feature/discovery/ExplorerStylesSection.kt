@@ -27,6 +27,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -117,11 +119,25 @@ fun ExplorerStylesSection(modifier: Modifier = Modifier) {
         modifier = modifier,
     )
 
+    // The two sheets are WINDOWS of their own (`Dialog`, like the remote's and
+    // the party's): this section is a row of Recherche's list, and a sheet
+    // composed in place was drawn INSIDE that row — the veil over one row, the
+    // list growing under it — instead of over the screen.
     if (state.picked != null) {
-        DiscoverSheet(model = model, state = state)
+        Dialog(
+            onDismissRequest = model::close,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(Modifier.fillMaxSize()) { DiscoverSheet(model = model, state = state) }
+        }
     }
     if (state.allOpen) {
-        StationsSheet(model = model, state = state)
+        Dialog(
+            onDismissRequest = model::closeStations,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(Modifier.fillMaxSize()) { StationsSheet(model = model, state = state) }
+        }
     }
 }
 

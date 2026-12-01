@@ -103,11 +103,12 @@ class CarPlaylistsView @JvmOverloads constructor(
     private var lastSuccessAt = 0L
     private var fromCache = false
 
-    private val subColor = 0xFFD5D2C8.toInt()
-    private val white10 = 0x1AFFFFFF
-    private val white12 = 0x1FFFFFFF
-    private val white22 = 0x38FFFFFF
-    private val white35 = 0x59FFFFFF
+    // The theme's ink, not white: on Papier a white hairline is invisible.
+    private val subColor = CarStyle.SUB
+    private val white10 = CarStyle.ink(0x1A)
+    private val white12 = CarStyle.ink(0x1F)
+    private val white22 = CarStyle.ink(0x38)
+    private val white35 = CarStyle.ink(0x59)
 
     init {
         orientation = LinearLayout.VERTICAL
@@ -309,7 +310,7 @@ class CarPlaylistsView @JvmOverloads constructor(
                 18f,
                 if (accent) 0f else 1f,
             )
-            foreground = ripple(18f, if (accent) 0x33000000 else 0x33FFFFFF)
+            foreground = ripple(18f, if (accent) 0x33000000 else CarStyle.ink(0x33))
             isClickable = true
             isFocusable = true
             contentDescription = "${cell.title}, ${cell.countLabel}"
@@ -365,7 +366,7 @@ class CarPlaylistsView @JvmOverloads constructor(
             contentDescription = "Épingle-en d'autres, dans les réglages"
             setOnClickListener { host.openSettings() }
         }
-        val placeholder = View(context).apply { background = dashed(0x80FFFFFF.toInt(), 12f, 1.5f) }
+        val placeholder = View(context).apply { background = dashed(CarStyle.ink(0x80), 12f, 1.5f) }
         box.addView(placeholder, LinearLayout.LayoutParams(d(52), d(52)))
 
         val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
@@ -572,7 +573,7 @@ class CarPlaylistsView @JvmOverloads constructor(
     private fun d(value: Int): Int = CarStyle.dp(context, value.toFloat())
     private fun d(value: Float): Int = CarStyle.dp(context, value)
 
-    private fun ripple(radiusDp: Float, color: Int = 0x33FFFFFF): RippleDrawable {
+    private fun ripple(radiusDp: Float, color: Int = CarStyle.ink(0x33)): RippleDrawable {
         val mask = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = d(radiusDp).toFloat()

@@ -155,6 +155,18 @@ class NowPlayingModel(
         player.command(PlayerCommand.Prev, tapNs)
     }
 
+    /**
+     * « Radio » of the title being heard: it goes ON (never restarted), and the
+     * station replaces what comes after it (`StartRadio`, whose core path keeps a
+     * seed that is already playing). `false` when there is nothing to seed on.
+     */
+    fun startRadio(tapNs: Long = System.nanoTime()): Boolean {
+        val now = _state.value.current ?: return false
+        if (now.isEpisode || now.id.isBlank()) return false
+        player.command(PlayerCommand.StartRadio(kind = "track", id = now.id), tapNs)
+        return true
+    }
+
     /** A tap on the rail: the position moves NOW, the engine chases it. */
     fun seek(seconds: Double) {
         _state.update { it.copy(position = it.position.copy(positionS = seconds.coerceAtLeast(0.0))) }

@@ -267,6 +267,11 @@ pub enum PlayerCommand {
     PlayNext {
         tracks: Vec<TrackRef>,
     },
+    /// Swaps what follows the playing row for `tracks`, the continuation kept
+    /// on (the Flow's « plus / moins comme ça »).
+    ReplaceUpcoming {
+        tracks: Vec<TrackRef>,
+    },
     Remove {
         index: u32,
         key: String,
@@ -829,6 +834,9 @@ fn core_command(cmd: PlayerCommand) -> core::Command {
         PlayerCommand::PlayNext { tracks } => core::Command::PlayNext {
             tracks: tracks.into_iter().map(core_track).collect(),
         },
+        PlayerCommand::ReplaceUpcoming { tracks } => core::Command::ReplaceUpcoming {
+            tracks: tracks.into_iter().map(core_track).collect(),
+        },
         PlayerCommand::Remove { index, key } => core::Command::Remove { index, key },
         PlayerCommand::Move { from, to } => core::Command::Move { from, to },
         PlayerCommand::ClearUpcoming => core::Command::ClearUpcoming,
@@ -1333,6 +1341,7 @@ mod tests {
             },
             PlayerCommand::AddToQueue { tracks: vec![] },
             PlayerCommand::PlayNext { tracks: vec![] },
+            PlayerCommand::ReplaceUpcoming { tracks: vec![] },
             PlayerCommand::Remove {
                 index: 1,
                 key: "k".into(),
@@ -1369,6 +1378,9 @@ mod tests {
                     tracks: tracks.into_iter().map(track_ref).collect(),
                 },
                 core::Command::PlayNext { tracks } => PlayerCommand::PlayNext {
+                    tracks: tracks.into_iter().map(track_ref).collect(),
+                },
+                core::Command::ReplaceUpcoming { tracks } => PlayerCommand::ReplaceUpcoming {
                     tracks: tracks.into_iter().map(track_ref).collect(),
                 },
                 core::Command::Remove { index, key } => PlayerCommand::Remove { index, key },

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.LocalNzCoverLoader
 import fr.neezer.mobile.designsystem.NzCoverLoader
@@ -128,6 +129,50 @@ class MiniPlayerMotionTest {
 
     private fun heightOf(tag: String): Float =
         rule.composeRule.onNodeWithTag(tag).getUnclippedBoundsInRoot().let { it.bottom.value - it.top.value }
+
+    /**
+     * A swipe UP on the bar opens the full-screen player, like a tap (reported
+     * missing). A 50 dp pull is enough (16 dp past Robolectric's 16 dp slop,
+     * so ~24 dp on a phone's 8 dp one); a pull DOWN opens nothing.
+     */
+    @Test
+    fun aShortPullUpOpensThePlayerAndAPullDownDoesNot() {
+        reset(playing())
+        var opened = 0
+        rule.setContent(fontScale = 1f) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    Column {
+                        Box(Modifier.fillMaxWidth().height(200.dp))
+                        MiniPlayer(onClick = { opened++ })
+                    }
+                }
+            }
+        }
+        val card = rule.composeRule.onNodeWithContentDescription("Ouvrir le lecteur plein écran")
+        card.performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, 10.dp.toPx()), delayMillis = 100)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, 40.dp.toPx()), delayMillis = 100)
+            up()
+        }
+        settle()
+        assertEquals("a pull down opens nothing", 0, opened)
+        card.performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, -10.dp.toPx()), delayMillis = 100)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, -40.dp.toPx()), delayMillis = 100)
+            up()
+        }
+        settle()
+        assertEquals("a 50 dp pull up opens the player", 1, opened)
+    }
+
+    /** The drag's end runs in a coroutine: let the test clock reach it. */
+    private fun settle() {
+        rule.composeRule.mainClock.advanceTimeBy(500)
+        rule.composeRule.waitForIdle()
+    }
 
     @Test
     fun theRoomIsReservedBeforeAnythingPlays() {

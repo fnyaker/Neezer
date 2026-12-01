@@ -31,6 +31,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class HomeReleasesDoorTest {
+    init {
+        HomeGreeting.fixedHour = 9
+        HomeGreeting.fixedWeekday = "lundi"
+    }
+
 
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()

@@ -112,6 +112,14 @@ class RemoteModel(
      * MEMORY only), the fresh one replacing it.
      */
     fun open() {
+        scope.launch {
+            // The bind first: a read before it answers `Unsupported`.
+            runCatching { service.ready() }
+            opened()
+        }
+    }
+
+    private fun opened() {
         subscribe()
         if (_state.value.levels.isEmpty()) {
             runCatching { service.levels() }.onSuccess { levels ->
@@ -310,12 +318,15 @@ class RemoteModel(
     fun claim(token: String) {
         val trimmed = token.trim()
         if (trimmed.isEmpty()) {
-            val grant = runCatching { service.status() }.getOrNull()?.grant?.toFi()
-            if (grant != null) {
-                _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant, claimCause = null) }
-                startLoan()
-            } else {
-                _state.update { it.copy(claim = ClaimPhase.Invalid) }
+            scope.launch {
+                runCatching { service.ready() }
+                val grant = runCatching { service.status() }.getOrNull()?.grant?.toFi()
+                if (grant != null) {
+                    _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant, claimCause = null) }
+                    startLoan()
+                } else {
+                    _state.update { it.copy(claim = ClaimPhase.Invalid) }
+                }
             }
             return
         }

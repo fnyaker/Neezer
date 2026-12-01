@@ -281,8 +281,8 @@ class CarOverlayRoot(
         val alpha = (cardOpacity * 255f / 100f).roundToInt().coerceIn(0, 255)
         return CarStyle.roundRect(
             context,
-            Color.argb(alpha, 14, 14, 12),
-            Color.argb(46, 255, 255, 255),
+            CarStyle.ground(alpha),
+            CarStyle.ink(46),
             radiusDp = 26f,
             strokeDp = 1f
         )

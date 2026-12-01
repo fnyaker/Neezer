@@ -404,13 +404,46 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                     )
                 }
             }
-            Text(
-                "Pendant la lecture, les titres à venir sont préchargés ici (audio et " +
-                    "pochette) : une coupure réseau ne l'interrompt pas. C'est un cache — les " +
-                    "plus anciens partent au-delà de la limite.",
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
+            val prefetch = state.settings?.prefetch ?: true
+            val ahead = (state.settings?.prefetchCount ?: 1u).toInt()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Précharger les titres suivants",
+                    style = Sillon.type.label,
+                    color = colors.tx,
+                    modifier = Modifier.weight(1f),
+                )
+                NzSwitch(
+                    checked = prefetch,
+                    onCheckedChange = { model.setPrefetch(it, ahead) },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Précharger les titres suivants"
+                    },
+                )
+            }
+            if (prefetch) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Titres préchargés d'avance",
+                        style = Sillon.type.label,
+                        color = colors.dim,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("$ahead", style = Sillon.type.mono, color = colors.tx)
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                ) {
+                    DownloadsModel.AHEAD_STEPS.forEach { count ->
+                        ChoiceChip(
+                            label = "$count",
+                            selected = ahead == count,
+                            onClick = { model.setPrefetch(true, count) },
+                        )
+                    }
+                }
+            }
             Box(
                 Modifier
                     .fillMaxWidth()

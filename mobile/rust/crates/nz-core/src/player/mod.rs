@@ -365,6 +365,12 @@ pub enum Command {
     PlayNext {
         tracks: Vec<TrackRef>,
     },
+    /// What comes after the playing row, swapped for these rows
+    /// (`stores.js#replaceUpcoming`): the Flow's « plus / moins comme ça ».
+    /// Unlike « Vider la file » it keeps the endless continuation on.
+    ReplaceUpcoming {
+        tracks: Vec<TrackRef>,
+    },
     Remove {
         index: u32,
         key: String,
@@ -646,6 +652,13 @@ impl Machine {
                 let entries = entries_of(tracks);
                 self.effects(nz_player::Command::play_next(entries), now)
             }
+            Command::ReplaceUpcoming { tracks } => {
+                let effects = self.state.replace_upcoming(entries_of(tracks), now);
+                if !effects.is_empty() {
+                    self.bump();
+                }
+                Action::Effects(effects)
+            }
             Command::PlayEntity { kind, id, shuffle } => {
                 return Action::PlayEntity { kind, id, shuffle };
             }
@@ -745,6 +758,8 @@ struct Work {
     persist_at: u64,
     /// What the session heard, for the Flow's own session report.
     heard: Vec<(String, u32)>,
+    /// The radio refill's session: its seed and what it heard or skipped.
+    radio: RadioSession,
     last_queue_version: u64,
     /// Rows whose unreadable play-cache copy was already forgotten once.
     forgot: std::collections::HashSet<String>,
@@ -874,6 +889,7 @@ impl Player {
                 progress_at: 0,
                 persist_at: 0,
                 heard: Vec::new(),
+                radio: RadioSession::default(),
                 last_queue_version: queue_version,
                 forgot: std::collections::HashSet::new(),
             };
@@ -1243,6 +1259,7 @@ impl Player {
             progress_at: 0,
             persist_at: 0,
             heard: Vec::new(),
+            radio: RadioSession::default(),
             last_queue_version: 0,
             forgot: std::collections::HashSet::new(),
         };
@@ -1402,8 +1419,29 @@ impl Player {
                         }),
                         shuffle,
                     };
+                    if payload
+                        .context
+                        .as_ref()
+                        .is_some_and(|context| context.kind == "flow")
+                    {
+                        self.core.note_flow_heard(&id, listened_s);
+                    }
                     if let Some(work) = work.as_deref_mut() {
+                        work.radio.note(
+                            context_key(
+                                payload
+                                    .context
+                                    .as_ref()
+                                    .map(|c| (c.kind.as_str(), c.id.as_deref())),
+                            ),
+                            &id,
+                            listened_s,
+                        );
                         work.heard.push((id, listened_s));
+                        let len = work.heard.len();
+                        if len > flow::HEARD_MAX {
+                            work.heard.drain(..len - flow::HEARD_MAX);
+                        }
                         work.reports.listen(&payload);
                     }
                 }
@@ -1727,17 +1765,39 @@ impl Player {
         let Ok(api) = self.core.api() else {
             return;
         };
-        let exclude: Vec<String> = {
+        // Each row's reference, and its artist: a catalogue title the library
+        // does not hold yet radios on its artist (`/radio/next`'s `artist`,
+        // `queryradio.js#radioContext`). Without it a search radio seeded on a
+        // new release answered nothing at its first refill, and stopped.
+        let (exclude, artists): (Vec<String>, Vec<Option<String>>) = {
             let machine = self.lock();
             machine
                 .state
                 .queue()
                 .iter()
-                .filter_map(|entry| entry.reference().map(str::to_owned))
-                .collect()
+                .filter_map(|entry| {
+                    let artist = entry
+                        .artist
+                        .as_ref()
+                        .and_then(|artist| artist.deezer_id.clone().or(artist.id.clone()));
+                    entry.reference().map(|id| (id.to_owned(), artist))
+                })
+                .unzip()
+        };
+        let artist_of = |id: &str| {
+            exclude
+                .iter()
+                .position(|seen| seen == id)
+                .and_then(|at| artists[at].clone())
         };
         let heard = work.heard.clone();
         let last = exclude.last().cloned();
+        let flow_body = if context.kind == "flow" {
+            self.core
+                .flow_refill_body(context.id.as_deref(), &exclude, flow::FLOW_REFILL_N)
+        } else {
+            serde_json::Value::Null
+        };
         let mut gone = self.opener.gone();
         let runtime = self.runtime_handle();
         let answer = {
@@ -1745,30 +1805,58 @@ impl Player {
             for (id, seconds) in &heard {
                 filler.heard(id, *seconds);
             }
-            filler.exclude(exclude);
-            // The web's `radioSeed` (`Player.svelte`): a radio refills from its
+            filler.exclude(exclude.clone());
+            // The web's `nextBatch` (`Player.svelte`): a radio refills from its
             // seed, an artist from the artist's radio, a genre station from its
-            // style, and ANY other list from the radio of its LAST title — the
-            // continuation is endless (`autoplay: true` on every new queue).
-            // Until this, an album or a playlist just stopped at its end.
-            match context.kind.as_str() {
-                "flow" => filler.flow(&None, flow::FLOW_REFILL_N),
-                "radio" => {
-                    let (kind, id) = split_context(&context);
-                    filler.radio(&kind, &id)
-                }
-                "artist" | "artist-radio" => match context.id.as_deref() {
-                    Some(id) if !id.is_empty() => {
-                        let id = id.split_once(':').map_or(id, |(_, rest)| rest);
-                        filler.radio("artist", id)
+            // style, and ANY other list from the radio of the title that was
+            // LAST when it first ran out — that seed then KEPT, so the
+            // continuation never wanders a neighbour of a neighbour at a time.
+            // Every refill is `POST /radio/next` (or `/radio/genre/next`) with
+            // what this session heard through, skipped and queued: the station
+            // follows the listener. It used to be the opening `GET` again,
+            // filtered by the queue, so a station ran dry once its first draws
+            // were all queued, and never heard a skip.
+            if context.kind == "flow" {
+                filler.flow(&flow_body)
+            } else {
+                let key = context_key(Some((context.kind.as_str(), context.id.as_deref())));
+                let session = work.radio.for_key(&key);
+                let seed = match radio_seed(&context) {
+                    Some(seed) => Some(seed),
+                    None => {
+                        if session.seed.is_none() {
+                            session.seed = last.clone().map(Seed::Track);
+                        }
+                        session.seed.clone()
                     }
-                    _ => last_title_radio(&mut filler, &last),
-                },
-                "genre-radio" => match context.id.as_deref() {
-                    Some(id) if !id.is_empty() => filler.genre(id),
-                    _ => last_title_radio(&mut filler, &last),
-                },
-                _ => last_title_radio(&mut filler, &last),
+                };
+                let recent = session.heard.clone();
+                let skipped = session.skipped.clone();
+                match seed {
+                    Some(Seed::Genre(style)) => filler.genre_next(&style, &recent, &skipped),
+                    Some(Seed::Artist(id)) => filler.radio_next(
+                        &nz_api::RadioSeed {
+                            kind: "artist".to_owned(),
+                            id,
+                            artist: None,
+                        },
+                        &recent,
+                        &skipped,
+                    ),
+                    Some(Seed::Track(id)) => {
+                        let artist = artist_of(&id);
+                        filler.radio_next(
+                            &nz_api::RadioSeed {
+                                kind: "track".to_owned(),
+                                id,
+                                artist,
+                            },
+                            &recent,
+                            &skipped,
+                        )
+                    }
+                    None => Ok(Vec::new()),
+                }
             }
         };
         match answer {
@@ -1909,15 +1997,18 @@ impl Player {
         };
         let mut gone = self.opener.gone();
         let runtime = self.runtime_handle();
+        // The home's own start (`Core::start_flow`): a new session, so the
+        // refill that follows reads the same notch, level and styles.
+        let (session, body) = self.core.flow_start_body(style.as_deref());
         let answer = {
             let mut filler = Filler::new(api, &runtime, &mut gone);
-            filler.flow(style, flow::FLOW_START_N)
+            filler.flow(&body)
         };
         match answer {
             Ok(rows) if !rows.is_empty() => {
                 let context = Context {
                     kind: "flow".to_owned(),
-                    id: style.clone(),
+                    id: Some(session.sid),
                     title: None,
                 };
                 self.play_rows(rows, 0, Some(context), now, work);
@@ -2853,12 +2944,83 @@ pub fn split_context(context: &Context) -> (String, String) {
     }
 }
 
-/// The radio of a list's LAST title: what an album, a playlist or a queue with
-/// no context continues with once it runs out (the web's `sessionFor` seed).
-fn last_title_radio(filler: &mut Filler<'_>, last: &Option<String>) -> Result<Vec<Entry>, String> {
-    match last {
-        Some(id) => filler.radio("track", id),
-        None => Ok(Vec::new()),
+/// What a refill is seeded on (`Player.svelte#radioSeed`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seed {
+    Track(String),
+    Artist(String),
+    Genre(String),
+}
+
+/// The seed a context names by itself: a radio's own, an artist's, a genre
+/// station's style. `None` for any other list: its seed is the title that was
+/// last when it first ran out, kept by [`RadioSession`].
+fn radio_seed(context: &Context) -> Option<Seed> {
+    let id = context.id.as_deref().filter(|id| !id.is_empty())?;
+    match context.kind.as_str() {
+        "radio" => {
+            let (kind, id) = split_context(context);
+            (!id.is_empty()).then(|| {
+                if kind == "artist" {
+                    Seed::Artist(id)
+                } else {
+                    Seed::Track(id)
+                }
+            })
+        }
+        "artist" | "artist-radio" => Some(Seed::Artist(
+            id.split_once(':').map_or(id, |(_, rest)| rest).to_owned(),
+        )),
+        "genre-radio" => Some(Seed::Genre(id.to_owned())),
+        _ => None,
+    }
+}
+
+/// `kind:id`, the web's `sessionFor` key: a new context is a new session.
+fn context_key(context: Option<(&str, Option<&str>)>) -> String {
+    match context {
+        Some((kind, id)) => format!("{kind}:{}", id.unwrap_or_default()),
+        None => ":".to_owned(),
+    }
+}
+
+/// Under this many seconds a title was skipped (`neezer/listening.py`, the
+/// web's `SKIP_UNDER`).
+const SKIP_UNDER_S: u32 = 30;
+
+/// What one queue's continuation said (`Player.svelte#session`): the titles
+/// heard through (20 at most) and skipped (30 at most), and the seed it keeps.
+#[derive(Debug, Default)]
+struct RadioSession {
+    key: String,
+    heard: Vec<String>,
+    skipped: Vec<String>,
+    seed: Option<Seed>,
+}
+
+impl RadioSession {
+    fn for_key(&mut self, key: &str) -> &mut Self {
+        if self.key != key {
+            *self = RadioSession {
+                key: key.to_owned(),
+                ..RadioSession::default()
+            };
+        }
+        self
+    }
+
+    fn note(&mut self, key: String, id: &str, listened_s: u32) {
+        let session = self.for_key(&key);
+        let (list, max) = if listened_s < SKIP_UNDER_S {
+            (&mut session.skipped, 30)
+        } else {
+            (&mut session.heard, 20)
+        };
+        list.push(id.to_owned());
+        let len = list.len();
+        if len > max {
+            list.drain(..len - max);
+        }
     }
 }
 

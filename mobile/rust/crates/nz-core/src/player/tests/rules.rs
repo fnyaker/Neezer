@@ -835,6 +835,131 @@ fn the_flow_asks_one_title_at_a_time_and_refills_once() {
     player.shutdown();
 }
 
+/// **A Flow's refill is chosen with the session that started it** — the
+/// notch, the level, the styles, its id and what was heard — exactly like its
+/// first pick (`flow.js#body` for every request). The refill used to send
+/// `sid`, `d` and `energy` as null and no style: from the third title on, a
+/// « Techno · Prudent » Flow played the whole taste.
+#[test]
+fn a_flow_refill_carries_the_session_that_started_it() {
+    let dir = TempDir::new("flow-session");
+    let bench = Bench::start();
+    let cos = Fixture::Tone440.write(dir.path());
+    for id in ["f1", "f2", "f3"] {
+        bench.track(id, &cos);
+    }
+    bench.flow_batch(&["f1", "f2"]);
+    bench.flow_batch(&["f3"]);
+    let (core, player) = core_and_player(&dir, bench.base());
+    core.store_energy(Some(0.7));
+    core.store_level(0.2);
+    core.store_styles(&["Techno".to_owned()]);
+    let (_, mut sink) = player.take_sink().expect("the sink");
+
+    player.command(Command::StartFlow { style: None }, 1);
+    pump_until(&mut sink, &player, 25.0, |_| bench.flow_calls() >= 3);
+    let bodies: Vec<serde_json::Value> = bench
+        .recorded()
+        .into_iter()
+        .filter(|request| request.path.starts_with("/api/flow/next"))
+        .map(|request| serde_json::from_str(&request.body).expect("a JSON body"))
+        .collect();
+    for body in &bodies {
+        println!("flow body: {body}");
+    }
+    assert!(
+        bodies.len() >= 3,
+        "a start and two refills: {}",
+        bodies.len()
+    );
+    let sid = bodies[0]["sid"]
+        .as_str()
+        .expect("the start names its session")
+        .to_owned();
+    assert_eq!(sid.len(), 16, "eight random bytes, hex");
+    for body in &bodies {
+        assert_eq!(
+            body["sid"].as_str(),
+            Some(sid.as_str()),
+            "one session: {body}"
+        );
+        assert_eq!(body["energy"].as_f64(), Some(0.7), "the notch: {body}");
+        assert_eq!(body["d"].as_f64(), Some(0.2), "the level: {body}");
+        assert_eq!(
+            body["styles"],
+            serde_json::json!(["Techno"]),
+            "the styles: {body}"
+        );
+    }
+    let last = bodies.last().expect("a refill");
+    assert!(
+        last["heard"]
+            .as_array()
+            .is_some_and(|heard| heard.iter().any(|row| row["id"] == "f1")),
+        "the refill after f1 played says it was heard: {last}"
+    );
+    assert!(
+        last["exclude"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == "f1")),
+        "what the queue holds is not offered again: {last}"
+    );
+    player.shutdown();
+}
+
+/// **« Plus / moins comme ça » swaps the next title and the Flow goes on.**
+/// The home used to send « Vider la file » then « Lire ensuite »: clearing
+/// turns the endless continuation off (`stores.js#clearUpcoming`), so the Flow
+/// stopped after the title the press chose. `ReplaceUpcoming` keeps it on.
+#[test]
+fn a_flow_press_replaces_the_next_title_and_the_flow_goes_on() {
+    let dir = TempDir::new("flow-press");
+    let bench = Bench::start();
+    let cos = Fixture::Tone440.write(dir.path());
+    for id in ["f1", "f2", "p1", "f3"] {
+        bench.track(id, &cos);
+    }
+    bench.flow_batch(&["f1", "f2"]);
+    bench.flow_batch(&["f3"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+
+    player.command(Command::StartFlow { style: None }, 1);
+    pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.state == PlayState::Playing && snapshot.len == 2
+    });
+    player.command(
+        Command::ReplaceUpcoming {
+            tracks: vec![track_ref("p1")],
+        },
+        2,
+    );
+    let swapped = pump_until(&mut sink, &player, 5.0, |snapshot| snapshot.len == 2);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    assert_eq!(
+        keys,
+        ["f1", "p1"],
+        "the next title is the press's: {swapped:?}"
+    );
+
+    // p1 becomes the last row: the Flow asks for one more, as before the press.
+    // A « Suivant » gets there without waiting on f1's own end, which a loaded
+    // runner did not reach in 25 s (run 46551010719).
+    player.command(Command::Next, 3);
+    let refilled = pump_until(&mut sink, &player, 25.0, |snapshot| snapshot.len == 3);
+    let keys: Vec<String> = player.queue_rows().into_iter().map(|row| row.key).collect();
+    println!(
+        "after the press: {keys:?}, {} flow calls",
+        bench.flow_calls()
+    );
+    assert_eq!(
+        keys,
+        ["f1", "p1", "f3"],
+        "the continuation stayed on: {refilled:?}"
+    );
+    player.shutdown();
+}
+
 /// A sleep timer of zero… a `Minutes` timer pauses the transport at its own
 /// deadline, and the label counts down (nothing is invented on screen).
 #[test]
@@ -1387,20 +1512,44 @@ fn an_album_that_ends_goes_on_with_the_radio_of_its_last_title() {
     );
     let grown = pump_until(&mut sink, &player, 10.0, |snapshot| snapshot.len == 4);
     assert_eq!(grown.index, Some(1), "the top-up never moves the playhead");
-    let asked: Vec<String> = bench
-        .recorded()
-        .iter()
-        .map(Recorded::line)
-        .filter(|line| line.contains("/api/radio/"))
-        .collect();
+    let seeds = |bench: &Bench| -> Vec<serde_json::Value> {
+        bench
+            .recorded()
+            .into_iter()
+            .filter(|request| request.line().starts_with("POST /api/radio/next"))
+            .map(|request| serde_json::from_str::<serde_json::Value>(&request.body).expect("JSON"))
+            .collect()
+    };
+    let asked = seeds(&bench);
     println!("MEASURE album continuation: {asked:?}");
-    assert!(
-        asked.iter().any(|line| line.contains("/api/radio/track/b")),
+    let first = asked.first().expect("a refill");
+    assert_eq!(
+        (first["seed"]["kind"].as_str(), first["seed"]["id"].as_str()),
+        (Some("track"), Some("b")),
         "the continuation is the radio of the LAST title: {asked:?}"
     );
     let next = pump_until(&mut sink, &player, 15.0, |snapshot| {
         snapshot.index == Some(2)
     });
     assert_eq!(next.current.map(|now| now.key).as_deref(), Some("r1"));
+
+    // The station runs out again at r2: the seed is STILL « b », never « r2 »
+    // (`Player.svelte#radioSeed` keeps it), and the body says what is queued.
+    bench.radio(&["r1", "r2", "r3"]);
+    bench.track("r3", &path);
+    pump_until(&mut sink, &player, 20.0, |_| seeds(&bench).len() >= 2);
+    let asked = seeds(&bench);
+    let again = asked.last().expect("a second refill");
+    assert_eq!(
+        (again["seed"]["kind"].as_str(), again["seed"]["id"].as_str()),
+        (Some("track"), Some("b")),
+        "{again}"
+    );
+    assert!(
+        again["exclude"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == "r2")),
+        "the queue is excluded: {again}"
+    );
     player.shutdown();
 }

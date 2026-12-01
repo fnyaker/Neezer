@@ -268,7 +268,6 @@ impl Offline {
     /// the worker's own sentence.
     pub fn state(&self) -> OfflineState {
         let snapshot = self.inner.worker.snapshot();
-        let settings = self.inner.worker.settings();
         let labels = self.labels();
         let failures = failure_index(&snapshot.failures, &labels);
         let mut sets: Vec<SetRow> = snapshot
@@ -322,11 +321,7 @@ impl Offline {
             state: snapshot.state.label().to_owned(),
             paused: self.inner.worker.paused(),
             sets,
-            settings: OfflineSettingsView {
-                quality: settings.quality.wire().unwrap_or("FLAC").to_owned(),
-                offline_only: settings.offline_only,
-                play_cache_cap: settings.play_cache_cap,
-            },
+            settings: self.settings(),
             storage: StorageView {
                 downloads_bytes: snapshot.progress.bytes.max(0) as u64,
                 cache_bytes: snapshot.play_cache_bytes.max(0) as u64,
@@ -460,7 +455,43 @@ impl Offline {
             quality: settings.quality.wire().unwrap_or("FLAC").to_owned(),
             offline_only: settings.offline_only,
             play_cache_cap: settings.play_cache_cap,
+            prefetch: self.prefetch(),
+            prefetch_count: self.prefetch_count(),
         }
+    }
+
+    /// `cache.prefetch`, as the warmer reads it.
+    fn prefetch(&self) -> bool {
+        self.inner
+            .core
+            .cache()
+            .kv()
+            .get::<bool>("cache.prefetch")
+            .unwrap_or(true)
+    }
+
+    /// `cache.prefetchCount`, as the warmer reads it.
+    fn prefetch_count(&self) -> u32 {
+        self.inner
+            .core
+            .cache()
+            .kv()
+            .get::<u32>("cache.prefetchCount")
+            .unwrap_or(1)
+            .clamp(1, crate::settings::PREFETCH_MAX)
+    }
+
+    /// « Précharger les titres suivants » and how many (`Settings.svelte`'s
+    /// play-cache card). The warmer reads both at its next plan.
+    pub fn set_prefetch(&self, on: bool, count: u32) -> Result<(), CoreError> {
+        self.inner
+            .core
+            .set_local_setting("cache.prefetch", serde_json::Value::from(on))?;
+        self.inner.core.set_local_setting(
+            "cache.prefetchCount",
+            serde_json::Value::from(count.clamp(1, crate::settings::PREFETCH_MAX)),
+        )?;
+        Ok(())
     }
 
     /// Counted bytes of this module's own memory (worker rule 4).

@@ -619,17 +619,11 @@ impl Core {
     /// own refill asks for one more at the end of each row, with the level the
     /// server now holds for this account.
     pub async fn start_flow(&self) -> Result<FlowStart, CoreError> {
-        let prefs = self.home_prefs();
-        let session = prefs::update_session(self, |session| {
-            session.sid = Session::new_sid();
-            session.more.clear();
-            session.less.clear();
-        });
+        let (session, body) = self.flow_start_body(None);
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
         let before = wire::totals(&api);
         let answer = async {
-            let body = self.flow_body(&prefs, &session, 2, &[]);
             let tracks = wire::flow_pick(&api, &body).await?;
             Ok::<_, CoreError>(FlowStart {
                 sid: session.sid.clone(),
@@ -832,6 +826,59 @@ impl Core {
         keys
     }
 
+    /// A NEW Flow session and the body of its first pick (`flow.js#startFlow`):
+    /// a fresh id, nothing heard, no press, two titles (the first and the
+    /// reserve). `style` is a start aimed at one genre (a station, the car):
+    /// it stands in for the styles the person chose on the home.
+    pub(crate) fn flow_start_body(&self, style: Option<&str>) -> (Session, serde_json::Value) {
+        let mut prefs = self.home_prefs();
+        if let Some(style) = style.filter(|style| !style.is_empty()) {
+            prefs.styles = vec![style.to_owned()];
+        }
+        let session = prefs::update_session(self, |session| {
+            *session = Session {
+                sid: Session::new_sid(),
+                ..Session::default()
+            };
+        });
+        let body = self.flow_body(&prefs, &session, 2, &[]);
+        (session, body)
+    }
+
+    /// The body of the PLAYER's refill (`flow.js#pickNext`): the session the
+    /// queue was started with — its notch, level, styles, presses and what it
+    /// heard — so the third title of a Flow is chosen like the first. Until
+    /// this the refill sent `sid`, `d` and `energy` as null and no styles: past
+    /// the two titles of the start, a « Techno · Prudent » Flow became the
+    /// whole taste at the account's level, and a « moins comme ça » was
+    /// forgotten at once.
+    ///
+    /// `sid` is the queue's context id. A Flow queue that is not this
+    /// session's (started on another device, restored from an older app) goes
+    /// on with the person's notch, level and styles, but no presses.
+    pub(crate) fn flow_refill_body(
+        &self,
+        sid: Option<&str>,
+        exclude: &[String],
+        n: u8,
+    ) -> serde_json::Value {
+        let prefs = self.home_prefs();
+        let stored = self.flow_session();
+        let session = match sid {
+            Some(sid) if !sid.is_empty() && sid == stored.sid => stored,
+            _ => Session {
+                heard: stored.heard,
+                ..Session::default()
+            },
+        };
+        self.flow_body(&prefs, &session, n, exclude)
+    }
+
+    /// The player's report of a title heard in a Flow (`flow.js#noteHeard`).
+    pub(crate) fn note_flow_heard(&self, id: &str, seconds: u32) {
+        prefs::update_session(self, |session| session.hear(id, seconds));
+    }
+
     /// The body `discover.py#flow_next` reads, built the way `flow.js#body`
     /// builds it — this is the whole point of the lot: the notch, the level and
     /// the styles the person chose really reach the pick.
@@ -850,7 +897,11 @@ impl Core {
             "d": level,
             "energy": prefs.energy,
             "styles": prefs.styles,
-            "heard": Vec::<serde_json::Value>::new(),
+            "heard": session
+                .heard
+                .iter()
+                .map(|(id, seconds)| serde_json::json!({"id": id, "s": seconds}))
+                .collect::<Vec<_>>(),
             "more": session.more,
             "less": session.less,
             "exclude": exclude,
