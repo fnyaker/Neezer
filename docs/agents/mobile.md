@@ -8949,3 +8949,11 @@ Comparé à `MobileNowPlaying.svelte` rendu à 412 px (Pixel 7, banc `perf_api -
 page (32/700) ; le « + » est une porte de verre comme « Paroles » et « File », et les portes portent
 l'anneau du web (`--tx` à 8 %). Reste à faire : le contexte (« Flow », le style) que le snapshot ne
 transporte pas encore, et la bande de barres entre le transport et les portes.
+
+**Le crash de l'accueil / d'Explorer (bughunt, run 46550775358).** `NzPlayer.getState` montrait
+BUFFERING/READY avec une playlist VIDE juste après une nouvelle file (« Reprendre », une station) :
+la fenêtre de lignes n'était pas encore copiée. Media3 lève alors `Empty playlist only allowed in
+STATE_IDLE or STATE_ENDED` sur le fil principal, et l'app meurt (trois fois en une passe). Règle : une
+fenêtre vide est IDLE (`sessionStateOf`), l'invalidation suivante montre l'état réel
+(`SessionStateTest`, qui reproduit l'exception sans la règle). Le journal du job natif imprime
+maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a donné la cause.
