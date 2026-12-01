@@ -78,6 +78,17 @@ class NowPlayingModel(
     ) {
         val current: NowPlaying? get() = snapshot?.current
         val playing: Boolean get() = snapshot?.state == PlayState.PLAYING
+
+        /**
+         * The person WANTS sound: playing, or buffering towards it. What the
+         * play/pause button shows and toggles — the web's `$playing` (the
+         * intent), and what the media session already publishes as
+         * `playWhenReady`. With [playing] alone the button read « Lecture » at
+         * every track start and every « Suivant », and a tap meant to pause sent
+         * « Play ».
+         */
+        val wantsPlay: Boolean
+            get() = snapshot?.state == PlayState.PLAYING || snapshot?.state == PlayState.BUFFERING
         val busy: Boolean
             get() = snapshot?.state == PlayState.BUFFERING ||
                 (snapshot?.state == PlayState.PLAYING && position.bufferedS <= 0.0 && position.durationS <= 0.0)
@@ -164,7 +175,7 @@ class NowPlayingModel(
     // -- the transport --------------------------------------------------------
 
     fun toggle(tapNs: Long = System.nanoTime()) {
-        val playing = _state.value.playing
+        val playing = _state.value.wantsPlay
         _state.update {
             it.copy(snapshot = it.snapshot?.copy(state = if (playing) PlayState.PAUSED else PlayState.PLAYING))
         }

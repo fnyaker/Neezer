@@ -235,8 +235,8 @@ fun MiniPlayer(
                     }
                 }
                 GlyphIconButton(
-                    glyph = if (state.playing) NzGlyph.Pause else NzGlyph.Play,
-                    contentDescription = if (state.playing) "Pause" else "Lecture",
+                    glyph = if (state.wantsPlay) NzGlyph.Pause else NzGlyph.Play,
+                    contentDescription = if (state.wantsPlay) "Pause" else "Lecture",
                     onClick = { model.toggle() },
                     enabled = now != null,
                 )

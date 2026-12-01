@@ -9064,3 +9064,21 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   `Started`) — un titre en échec ou survolé par une rafale de « Suivant » reste muet
   (`a_row_skipped_in_its_first_second_reports_a_zero_listen`, `…before_it_played_reports_no_listen`).
 - **La position d'un épisode part toutes les 15 s** (`SYNC_MIN_MS` du web), pas 30.
+
+### NC10 — Ce que le robot d'exploration a trouvé sur l'APK du 2026-12-01
+
+- **Le bouton lecture/pause suit l'intention, pas le son** (`NowPlayingModel.State.wantsPlay` :
+  PLAYING ou BUFFERING, le `$playing` du web et le `playWhenReady` déjà publié à la session). Avec
+  `playing` seul, il affichait « Lecture » à chaque début de titre et chaque « Suivant », et un tap
+  voulu comme une pause envoyait « Play » (`a_tap_while_buffering_pauses`).
+- **Pas de faux boutons** : les sources de l'import (Deezer, Spotify, YouTube, Apple Music) étaient
+  quatre puces à `onClick = {}` ; ce sont des étiquettes, comme le `ul.sources` du web, et celle du
+  lien reconnu est allumée.
+- **« Rafale Suivant » sur l'appareil** : `playing=0` après 21 « Suivant » à 100 ms (run
+  46649876519) alors que le cœur, contre le MÊME banc (`perf_api --audio-all --audio-all-seconds
+  180`, `nz-core/tests/live.rs`), rejoue en < 1 s et son horloge avance ; le défaut est donc sous
+  le cœur (session Media3 ou sortie). Le scénario imprime désormais l'état de la session après la
+  rafale (`state_after`) et s'il a tapé « Lecture » avant (`tapped_play`).
+- **Faux positifs du robot à ne pas « corriger »** : un bouton désactivé (« Importer » champ vide),
+  une option déjà choisie (« 60 », « Barres »), un titre de section (« ÉCOUTE »), un champ qui ouvre
+  le clavier.

@@ -147,3 +147,102 @@ async fn every_screen_reads_a_real_server() {
         fails.join("\n")
     );
 }
+
+/// The device hunt's « Rafale Suivant » against a REAL server: 21 « Suivant »
+/// 100 ms apart on an album of long titles, then the player must be PLAYING
+/// with its clock moving. Prints the state second by second so a stall shows
+/// where it sits.
+#[test]
+#[ignore = "needs NZ_LIVE_URL (a running server with audio)"]
+fn a_burst_of_next_against_a_real_server_ends_playing() {
+    let Ok(url) = std::env::var("NZ_LIVE_URL") else {
+        return;
+    };
+    let ids: Vec<String> = std::env::var("NZ_LIVE_TRACKS")
+        .unwrap_or_else(|_| {
+            (3_000_000..3_000_030)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    let (core, dir) = core();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        core.set_server(&url).await.expect("server");
+        core.login("bench", "Bench1").await.expect("login");
+    });
+    let player = nz_core::player::Player::open(std::sync::Arc::new(core)).expect("player");
+    let (_, mut sink) = player.take_sink().expect("sink");
+    let mut pump = |seconds: f64| {
+        let n = (seconds / 0.01) as usize;
+        for _ in 0..n {
+            let mut buffer = vec![0.0f32; 480 * 2];
+            sink.render(&mut buffer);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let tracks = ids
+        .iter()
+        .map(|id| nz_core::player::TrackRef {
+            key: id.clone(),
+            id: id.clone(),
+            title: id.clone(),
+            artists: "a".into(),
+            album: "b".into(),
+            album_id: None,
+            artist_id: None,
+            cover: None,
+            duration_s: 180,
+            episode: false,
+            liked: false,
+        })
+        .collect();
+    player.command(
+        nz_core::player::Command::PlayQueue {
+            tracks,
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    for _ in 0..200 {
+        pump(0.1);
+        if player.position().position_s > 0.3 {
+            break;
+        }
+    }
+    println!(
+        "before burst: {:?} at {:.2}",
+        player.snapshot().state,
+        player.position().position_s
+    );
+    for n in 0..21 {
+        player.command(nz_core::player::Command::Next, 2 + n);
+        pump(0.1);
+    }
+    for second in 0..15 {
+        pump(1.0);
+        let s = player.snapshot();
+        println!(
+            "+{:>2}s {:?} index {:?} pos {:.2} fault {:?} error {:?}",
+            second + 1,
+            s.state,
+            s.index,
+            player.position().position_s,
+            s.fault,
+            s.error
+        );
+    }
+    let at = player.position().position_s;
+    pump(1.5);
+    let later = player.position().position_s;
+    player.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        later > at,
+        "the clock does not move after the burst: {at} -> {later}"
+    );
+}

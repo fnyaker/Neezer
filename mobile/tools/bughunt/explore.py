@@ -1535,12 +1535,16 @@ def scenario_burst(walker: Walker) -> dict:
     changed_again = 1 if title_one and title_after and title_one != title_after else 0
     advanced = 1 if (clock_a is not None and clock_b is not None and clock_b > clock_a) else 0
     playing_end = 1 if playback_state(adb) == "PLAYING" else 0
+    # The session's own word after the burst (BUFFERING, PAUSED…): `playing=0`
+    # alone did not say WHERE the player sat (run 46649876519).
+    state_after = playback_state(adb) or "?"
     seconds = int(time.monotonic() - started)
     ok = bool(changed and changed_again and alive and not crash and advanced)
     result["verdict"] = "PASS" if ok else "FAIL"
     result["numbers"] = (f"taps=40 gap_ms=100 playing={playing} title_changed={changed} "
                          f"changed_again={changed_again} clock_delta={'yes' if advanced else 'no'} "
-                         f"playing_end={playing_end} crash={len(crash)} seconds={seconds}")
+                         f"playing_end={playing_end} state_after={state_after} "
+                         f"tapped_play={1 if play is not None else 0} crash={len(crash)} seconds={seconds}")
     result["line"] = (f"skip_burst={'ok' if ok else 'fail'} taps=40 gap_ms=100 playing={playing} "
                       f"title_changed={changed} crash={len(crash)}")
     return result
