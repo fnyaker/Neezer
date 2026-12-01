@@ -1,4 +1,5 @@
 <script>
+  import { confirmDialog } from "../lib/dialog.js";
   // The genre studio: the engine's genres, your own labels, your own model.
   //
   // The whole point of this screen is that tagging is CONFIRMING, not typing.
@@ -882,7 +883,7 @@
 
   async function importShare() {
     if (!shareFile || shareBusy || !(shareHead || shareTags)) return;
-    if (shareHead && status.model && !window.confirm("Le modèle du fichier remplacera le modèle actif. Continuer ?")) return;
+    if (shareHead && status.model && !(await confirmDialog({ title: "Remplacer le modèle actif ?", message: "Le modèle du fichier remplacera le modèle actif.", confirm: "Remplacer" }))) return;
     shareBusy = true;
     try {
       const res = await api.genreShareImport(shareFile, { head: shareHead, tags: shareTags });
@@ -909,7 +910,7 @@
     if (!head || sending) return;
     if (
       head.health?.level === "poor" &&
-      !window.confirm("Ce modèle est peu fiable : le serveur s'en servirait pour classer toute la bibliothèque. L'envoyer quand même ?")
+      !(await confirmDialog({ title: "Envoyer un modèle peu fiable ?", message: "Le serveur s'en servirait pour classer toute la bibliothèque.", confirm: "Envoyer quand même" }))
     )
       return;
     sending = true;
@@ -942,7 +943,7 @@
   }
 
   async function disableModel() {
-    if (!window.confirm("Désactiver le modèle actif ?")) return;
+    if (!(await confirmDialog({ title: "Désactiver le modèle actif ?", confirm: "Désactiver" }))) return;
     try {
       const res = await api.genreModelDelete();
       relabel = res?.relabel || null;

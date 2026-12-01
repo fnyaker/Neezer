@@ -1,4 +1,5 @@
 <script>
+  import { confirmDialog } from "../lib/dialog.js";
   import { trackRef } from "../lib/trackkey.js";
   import { onMount, onDestroy } from "svelte";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, LEVEL_INFO } from "../lib/remote/mode.js";
@@ -372,8 +373,7 @@
   }
 
   async function clearArl() {
-    if (!window.confirm("Revenir à l'ARL défini dans la configuration du serveur ?"))
-      return;
+    if (!(await confirmDialog({ title: "Revenir à l'ARL du fichier de configuration ?", confirm: "Revenir" }))) return;
     arlSaving = true;
     try {
       const r = await api.setSettings({ deezer_arl: "" });
@@ -620,7 +620,7 @@
   }
   async function wipe() {
     if (!items.length) return;
-    if (!window.confirm("Supprimer tous les titres téléchargés ?")) return;
+    if (!(await confirmDialog({ title: "Supprimer tous les titres téléchargés ?", confirm: "Tout supprimer", danger: true }))) return;
     await clearAll();
     toasts.push("Téléchargements supprimés");
   }

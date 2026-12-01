@@ -928,6 +928,21 @@ class WebUITestCase(unittest.TestCase):
         rv = self.client.post("/api/archive/backfill", json={"scope": "favorites"})
         self.assertIn(rv.status_code, (200, 503))
 
+    def test_backfill_with_deezer_off_names_the_cause_in_french(self):
+        """The proxy switched off: the shared refusal (French sentence, code and
+        X-NS-Error), so Réglages toasts the cause instead of an English body,
+        and the SPA does not retry a bare 503."""
+        saved = self.app.deezer
+        self.app.deezer = None
+        try:
+            self._login()
+            rv = self.client.post("/api/archive/backfill", json={"scope": "all"})
+        finally:
+            self.app.deezer = saved
+        self.assertEqual(rv.status_code, 503)
+        self.assertEqual(rv.headers.get("X-NS-Error"), "deezer-disabled")
+        self.assertEqual(rv.get_json()["error"], "Deezer est désactivé sur le serveur")
+
     def test_storage_reports_disk_and_caches(self):
         self._login()
         body = self.client.get("/api/storage").get_json()

@@ -15,6 +15,16 @@
 
   const ICONS = { info: "info", warn: "alert", error: "alert" };
 
+  // The person closed it: a notice may remember that (`onDismiss`), so a
+  // condition they already know about does not come back on the next poll.
+  function dismiss(n) {
+    try {
+      n.onDismiss && n.onDismiss();
+    } finally {
+      notices.dismiss(n.id);
+    }
+  }
+
   function run(n) {
     try {
       n.action && n.action();
@@ -41,7 +51,7 @@
         <button class="act" on:click={() => run(n)}>{n.actionLabel || "Ouvrir"}</button>
       {/if}
       {#if n.dismissible !== false}
-        <button class="x" on:click={() => notices.dismiss(n.id)} aria-label="Masquer">
+        <button class="x" on:click={() => dismiss(n)} aria-label="Masquer">
           <Icon name="close" size={16} />
         </button>
       {/if}

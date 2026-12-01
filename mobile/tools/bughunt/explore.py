@@ -1171,7 +1171,7 @@ class Walker:
     # the proxy's own 503 notice are states, not screens: the pass discovered
     # them at run 45929355454 (three of them, 0 element each) and paid the full
     # restore cycle — `am force-stop` + the tap path — to re-open nothing.
-    TRANSIENT = ("Chargement", "Deezer proxy disabled")
+    TRANSIENT = ("Chargement", "Deezer proxy disabled", "Deezer est désactivé")
 
     def discover(self, after: dict, path: list[tuple[int, int]]) -> None:
         name = after["name"]
