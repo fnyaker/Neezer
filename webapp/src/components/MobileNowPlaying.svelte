@@ -217,6 +217,9 @@
   // A JS-driven settle owns `dragY` frame by frame; the host's CSS transition
   // must stand down for the duration or the two fight (transitions.md P1).
   export let settling = false;
+  // The release speed (px/ms, positive down), bound to the host so the closing
+  // slide continues at the finger's speed instead of the token's.
+  export let dragV = 0;
   let dragArmed = false;
   let dragStartX = 0;
   let dragStartY = 0;
@@ -501,6 +504,7 @@
     const v = vDismiss.velocity(); // px/ms, positive down
     const go = dragY + projected(v) > h * DISMISS_FRACTION || v > DISMISS_V;
     if (go) {
+      dragV = Math.max(0, v);
       dragging = false;
       close(); // slide out from the dragged position; the component unmounts
       return true;

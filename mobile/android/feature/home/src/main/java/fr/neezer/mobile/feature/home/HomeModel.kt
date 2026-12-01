@@ -129,8 +129,19 @@ class HomeModel(
     /** Opens or closes the hero's discovery panel. */
     fun tune(open: Boolean) = _state.update { it.copy(tuneOpen = open) }
 
-    /** Opens or closes the Flow's picker. */
-    fun flowPanel(open: Boolean) = _state.update { it.copy(flowPanel = open) }
+    /** Opens or closes the Flow's picker (its genres are asked for on opening). */
+    fun flowPanel(open: Boolean) {
+        _state.update { it.copy(flowPanel = open) }
+        if (open) loadStyles()
+    }
+
+    /**
+     * The player's steering ([FlowSteer]): the device's Flow state only — no
+     * home request. The genres wait for the picker to open.
+     */
+    fun loadFlow() {
+        scope.launch { withContext(io) { publishFlow() } }
+    }
 
     /** A style chip: the Flow rests on it, or stops doing so (`StylePicker`). */
     fun pickStyle(name: String) {

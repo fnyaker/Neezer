@@ -6,6 +6,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
@@ -42,7 +44,18 @@ import uniffi.nz_ffi.Screens
  *   same screen, as in the SPA.
  */
 @Composable
-fun LibraryEntry(tab: String?, nav: NzNavigator, visible: Boolean = true, modifier: Modifier = Modifier) {
+fun LibraryEntry(
+    tab: String?,
+    nav: NzNavigator,
+    visible: Boolean = true,
+    modifier: Modifier = Modifier,
+    /**
+     * The podcasts world (`LibraryNav.svelte`: « Musique | Podcasts »), handed in
+     * by the shell — this module does not know the podcasts screen. It receives
+     * whether it is on screen, for its own `LoadWhenShown`.
+     */
+    podcasts: (@Composable (visible: Boolean) -> Unit)? = null,
+) {
     val core = NzBridge.core
     val screens: Screens? = remember(core) { core?.screens() }
     val service = remember(screens) { screens?.let(::NzLibraryService) }
@@ -71,8 +84,13 @@ fun LibraryEntry(tab: String?, nav: NzNavigator, visible: Boolean = true, modifi
         return
     }
 
+    // The world is the person's last choice on this page; a `podcasts` link
+    // (the old tab's route) lands on the podcasts world.
+    var world by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(if (tab == "podcasts" && podcasts != null) LibraryWorld.Podcasts else LibraryWorld.Music)
+    }
     val leaf = remember(tab) { LibraryLeaf.of(tab) }
-    LoadWhenShown(visible, leaf) { model.load(leaf) }
+    LoadWhenShown(visible && world == LibraryWorld.Music, leaf) { model.load(leaf) }
 
     val state by model.state.collectAsState()
     val historyState by historyModel.state.collectAsState()
@@ -91,6 +109,9 @@ fun LibraryEntry(tab: String?, nav: NzNavigator, visible: Boolean = true, modifi
 
     LibraryScreen(
         state = state,
+        world = world,
+        onWorld = { world = it },
+        podcasts = podcasts?.let { slot -> { slot(visible && world == LibraryWorld.Podcasts) } },
         actions = LibraryActions(
             selectLeaf = { next ->
                 model.selectLeaf(next)

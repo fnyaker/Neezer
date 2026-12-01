@@ -472,7 +472,22 @@ test("full motion keeps the plan's numbers and moves by transform only", () => {
 
     assert.equal(configs(motion.screen(NODE, {}))[0].duration, DUR.screen);
     assert.equal(configs(motion.screen(NODE, {}))[1].duration, DUR.screenOut);
-    assert.match(configs(motion.screen(NODE, { fromY: 90 }))[1].css(1, 0), /translateY\(calc\(0 \* 90px\)\)/);
+    // A swipe-down released at 90 px CONTINUES from the finger: the outro's first
+    // frame (u = 0) is AT 90 px, its last (u = 1) is off-screen — never back at 0.
+    const out = configs(motion.screen(NODE, { fromY: 90 }))[1];
+    assert.match(out.css(1, 0), /translateY\(calc\(90px \+ 0 \* \(100% - 90px\)\)\)/);
+    assert.match(out.css(0, 1), /translateY\(calc\(90px \+ 1 \* \(100% - 90px\)\)\)/);
+    assert.equal(out.duration, DUR.screenOut, "no speed known: the token's exit");
+    // With the release speed, the rest of the way at that speed (linear):
+    // 800 px tall, 90 px dragged, 2 px/ms → 355 ms capped to the exit token.
+    const tall = { ...NODE, offsetHeight: 800 };
+    const flung = configs(motion.screen(tall, { fromY: 90, velocity: 2 }))[1];
+    assert.equal(flung.duration, Math.min(DUR.screenOut, 355));
+    assert.equal(flung.easing(0.5), 0.5, "linear: no jolt where the finger left");
+    const fast = configs(motion.screen(tall, { fromY: 90, velocity: 20 }))[1];
+    assert.equal(fast.duration, 120, "a hard flick is still at least 120 ms");
+    // The sheet shares the rule.
+    assert.match(configs(motion.sheet(NODE, { fromY: 120 }))[1].css(1, 0), /translateY\(calc\(120px \+ 0/);
 
     // And on a phone, reduced motion is "it appears": no slide is left to play.
     const reduced = createMotion({ eco: writable(false), reduceMq: fakeMq(true) });

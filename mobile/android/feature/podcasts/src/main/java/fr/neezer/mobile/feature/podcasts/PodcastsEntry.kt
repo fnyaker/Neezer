@@ -76,14 +76,14 @@ fun PodcastsEntry(
     visible: Boolean = true,
     modifier: Modifier = Modifier,
     /** The seam a JVM test and a render use; the app passes nothing. */
-    service: PodcastService? = AppPodcasts.service(),
-    isAdmin: Boolean = AppPodcasts.isAdmin(),
+    service: PodcastService? = androidx.compose.runtime.remember { AppPodcasts.service() },
+    isAdmin: Boolean = androidx.compose.runtime.remember { AppPodcasts.isAdmin() },
 ) {
     val scope = rememberCoroutineScope()
     val model = remember(service, scope) {
         service?.let { PodcastsModel(it, scope) }
     }
-    LoadWhenShown(visible, Unit) { model?.start() }
+    LoadWhenShown(visible, model) { model?.start() }
     if (model == null) {
         CoreUnavailable(modifier = modifier)
         return

@@ -39,12 +39,14 @@
   // True while `lib/gesture.js#settle` owns `dragY` frame by frame: the host's
   // CSS snap-back must stand down for the duration (transitions.md P1).
   let settling = false;
+  let dragV = 0;
   // A fresh open starts from the top: the previous dismissal left `dragY` at
   // the finger's position, and the outro needs it until the host is gone.
   let wasOpen = false;
   $: if ($immersiveOpen) {
     if (!wasOpen) {
       dragY = 0;
+      dragV = 0;
       dragging = false;
       wasOpen = true;
     }
@@ -79,12 +81,12 @@
     class:dragging
     class:settling
     style={`transform:translateY(${dragY}px)`}
-    transition:screen={{ fromY: dragY }}
+    transition:screen={{ fromY: dragY, velocity: dragV }}
     on:introend={() => immersiveShown.set(true)}
     on:outrostart={() => immersiveShown.set(false)}
   >
     {#if mobile}
-      <MobileNowPlaying bind:dragY bind:dragging bind:settling />
+      <MobileNowPlaying bind:dragY bind:dragging bind:settling bind:dragV />
     {:else}
       <DesktopNowPlaying />
     {/if}

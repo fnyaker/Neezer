@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.PlayState
+import uniffi.nz_ffi.PositionInfo
 import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.Quality
 import uniffi.nz_ffi.Repeat
@@ -228,6 +229,34 @@ class NowPlayingModelTest {
         model.framePosition(drawn = true)
         assertEquals(1, player.positionReads)
         assertEquals(1, model.ticker.reads)
+    }
+
+    /**
+     * **The playhead moving does not move the player's state** (« animations
+     * hyper lentes », 2026-12-01): 60 frames of a playing title change the
+     * position flow 60 times and [NowPlayingModel.state] not once — the sheet
+     * and the mini bar are composed from that state, so each change re-composed
+     * all of them. Fails on the old code: 60 state changes.
+     */
+    @Test
+    fun sixty_frames_move_the_playhead_and_not_the_state() = runTest {
+        val player = FakePlayerPort()
+        val (model, _) = model(player, scope = this)
+        model.refresh()
+        model.framePosition(drawn = true)
+        val before = model.state.value
+        var positions = 0
+        repeat(60) { frame ->
+            player.position = PositionInfo(1.0 + frame / 60.0, 180.0, 180.0, true)
+            model.framePosition(drawn = true)
+            if (model.position.value.positionS == 1.0 + frame / 60.0) positions += 1
+        }
+        assertEquals("the rail saw every frame", 60, positions)
+        assertTrue("the state did not change identity", model.state.value === before)
+        // A real change of what the whole player shows still lands.
+        player.position = PositionInfo(2.0, 180.0, 180.0, false)
+        model.framePosition(drawn = true)
+        assertTrue(model.state.value !== before)
     }
 
     /** The words are asked for when the AUDIO is under way, never before it. */

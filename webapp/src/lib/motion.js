@@ -354,6 +354,45 @@ export function createMotion({ eco = null, reduceMq = null } = {}) {
       });
   }
 
+  /**
+   * The phone's vertical slide, shared by `sheet` and `screen`.
+   *
+   * IN from a dragged `fromY` (a sheet pulled open): `fromY → 0`.
+   * OUT from a dragged `fromY` (a swipe-down released): it CONTINUES from the
+   * finger, `fromY → 100%`. It used to play `0 → fromY` — the sheet jumped back
+   * to the top under the finger, then slid down only as far as the finger had
+   * gone, at the default speed (« l'anim se reset une fois le doigt lâché »).
+   * With the release `velocity` (px/ms, positive down) the rest of the way is
+   * travelled at the finger's own speed — linear, so there is no jolt where
+   * the finger left — in at least 120 ms and at most the token's exit.
+   */
+  function slideY(node, isIn, duration, fromY, velocity) {
+    const from = NUMBER(fromY, 0) > 0 ? NUMBER(fromY, 0) : 0;
+    if (!from) {
+      return {
+        duration,
+        easing: isIn ? EASE.enter : EASE.exit,
+        css: (t, u) => `transform: translateY(calc(${u} * 100%))`,
+      };
+    }
+    if (isIn) {
+      return {
+        duration,
+        easing: EASE.enter,
+        css: (t, u) => `transform: translateY(calc(${u} * ${PX(from)}))`,
+      };
+    }
+    const v = NUMBER(velocity, 0);
+    const height = node?.offsetHeight || 0;
+    const left = Math.max(0, height - from);
+    const flung = v > 0 && left > 0;
+    return {
+      duration: flung ? Math.round(Math.min(duration, Math.max(120, left / v))) : duration,
+      easing: flung ? (t) => t : EASE.exit,
+      css: (t, u) => `transform: translateY(calc(${PX(from)} + ${u} * (100% - ${PX(from)})))`,
+    };
+  }
+
   /** A bottom sheet: slides up on a phone, fades+scales on the desktop (M8:
    *  a phone sheet carries glass panes, so it never gets an opacity). */
   function sheet(node, params = {}) {
@@ -367,13 +406,7 @@ export function createMotion({ eco = null, reduceMq = null } = {}) {
         // No displacement under reduced motion, and no opacity either (M8):
         // the sheet appears, it does not slide.
         if (now === "reduced") return OFF;
-        const duration = isIn ? DUR.sheet : DUR.sheetOut;
-        const start = NUMBER(fromY, 0) > 0 ? PX(fromY) : "100%";
-        return {
-          duration,
-          easing: isIn ? EASE.enter : EASE.exit,
-          css: (t, u) => `transform: translateY(calc(${u} * ${start}))`,
-        };
+        return slideY(node, isIn, isIn ? DUR.sheet : DUR.sheetOut, fromY, params.velocity);
       }
       return run(direction, {
         enter: params.duration,
@@ -438,13 +471,7 @@ export function createMotion({ eco = null, reduceMq = null } = {}) {
         // The phone player is glass on a photograph: no opacity (M8), and
         // nothing moves at all under reduced motion.
         if (now === "reduced") return OFF;
-        const duration = isIn ? DUR.screen : DUR.screenOut;
-        const start = NUMBER(fromY, 0) > 0 ? PX(fromY) : "100%";
-        return {
-          duration,
-          easing: isIn ? EASE.enter : EASE.exit,
-          css: (t, u) => `transform: translateY(calc(${u} * ${start}))`,
-        };
+        return slideY(node, isIn, isIn ? DUR.screen : DUR.screenOut, fromY, params.velocity);
       }
       return run(direction, {
         enter: params.duration,

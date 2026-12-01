@@ -120,13 +120,15 @@ class ShellTabsTest {
     }
 
     @Test
-    fun thePagerHoldsTheFourTabRoots() {
+    fun thePagerHoldsTheThreeTabRoots() {
         shell()
-        assertEquals("le pager n'a pas les quatre racines d'onglet", 4, pager!!.pageCount)
+        // Trois racines : Podcasts est un monde de Biblio, comme sur le web.
+        assertEquals("le pager n'a pas les trois racines d'onglet", 3, pager!!.pageCount)
         assertEquals("la coquille ne s'ouvre pas sur l'accueil", 0, pager!!.currentPage)
         assertEquals("la page 0 n'est pas l'accueil", Tab.Accueil, tabOfPage(0))
-        // La barre a CINQ items : les quatre pages, puis la porte de Réglages.
-        assertEquals(5, TAB_ITEMS.size)
+        // La barre a QUATRE items : les trois pages, puis la porte de Réglages
+        // (`MobileNav.svelte` : Accueil, Explorer, Biblio, Réglages).
+        assertEquals(4, TAB_ITEMS.size)
         // (a) « page 0 = HomeEntry » : la liaison ne se compose pas sans le noyau
         // Rust (les quatre entrées dessinent alors leur phrase « le noyau n'est
         // pas disponible »), donc elle se lit dans la source — le `when` est de
@@ -323,7 +325,7 @@ class ShellTabsTest {
     }
 
     @Test
-    fun settingsIsTheFifthItemAndSelectsNoTab() {
+    fun settingsIsTheLastItemAndSelectsNoTab() {
         shell()
         rule.onNodeWithContentDescription("Réglages").performClick()
         settle()
@@ -336,7 +338,7 @@ class ShellTabsTest {
         rule.onNodeWithContentDescription("Biblio").assertIsNotSelected()
         rule.onNodeWithContentDescription("Réglages").assertIsSelected()
         rule.onNodeWithText("réglages").assertExists()
-        assertEquals(4, selectedIndexOf(lastDestination))
+        assertEquals(SETTINGS_ITEM, selectedIndexOf(lastDestination))
     }
 
     @Test
@@ -358,7 +360,7 @@ class ShellTabsTest {
     }
 
     @Test
-    fun theTabRowsAreSixtyFourDpAndSeventyTwoDpWide() {
+    fun theTabRowsAreSixtyFourDpAndNinetyDpWide() {
         rule.setContent {
             NzTheme(motion = NzMotionLevel.Full) {
                 NzTabBar(items = TAB_ITEMS, selected = 0, onPick = {})
@@ -366,8 +368,8 @@ class ShellTabsTest {
         }
         val bounds = rule.onNodeWithContentDescription("Accueil").getUnclippedBoundsInRoot()
         assertEquals("la cible tactile de la barre ne fait pas 64 dp", 64.dp, bounds.height)
-        // 360 dp / 5 items: the plan's risk 2, measured.
-        assertEquals("cinq items ne partagent pas 360 dp en 72 dp", 72.dp, bounds.width)
+        // 360 dp / 4 items (Podcasts is a world of Biblio, as on the web).
+        assertEquals("quatre items ne partagent pas 360 dp en 90 dp", 90.dp, bounds.width)
     }
 
     /**
@@ -392,8 +394,8 @@ class ShellTabsTest {
         shell(withScrolledPages = true)
 
         assertEquals(
-            "les quatre pages ne sont pas composées une fois chacune au lancement",
-            mapOf(0 to 1, 1 to 1, 2 to 1, 3 to 1),
+            "les trois pages ne sont pas composées une fois chacune au lancement",
+            mapOf(0 to 1, 1 to 1, 2 to 1),
             builds.toMap(),
         )
         assertEquals(
@@ -408,7 +410,7 @@ class ShellTabsTest {
         assertEquals("une page quittée puis... non, ici: la page 1 n'a pas chargé", mapOf(0 to 1, 1 to 1), loads.toMap())
         assertEquals(
             "changer d'onglet a reconstruit une page (builds=$builds)",
-            mapOf(0 to 1, 1 to 1, 2 to 1, 3 to 1),
+            mapOf(0 to 1, 1 to 1, 2 to 1),
             builds.toMap(),
         )
 
@@ -423,7 +425,7 @@ class ShellTabsTest {
         settle()
         rule.onNodeWithText("fiche").assertIsDisplayed()
         rule.onNodeWithTag("page0").assertIsNotDisplayed()
-        assertEquals("pousser une fiche a reconstruit une page", mapOf(0 to 1, 1 to 1, 2 to 1, 3 to 1), builds.toMap())
+        assertEquals("pousser une fiche a reconstruit une page", mapOf(0 to 1, 1 to 1, 2 to 1), builds.toMap())
 
         rule.runOnIdle { navController!!.popBackStack() }
         settle()
@@ -607,7 +609,6 @@ class ShellTabsTest {
                             composable<Routes.Home> { }
                             composable<Routes.Search> { }
                             composable<Routes.Library> { }
-                            composable<Routes.Podcasts> { }
                             composable<Routes.Settings> { Text("réglages") }
                             composable<Routes.Genres> { Text("fiche") }
                         }

@@ -417,7 +417,14 @@ pub(crate) struct HttpSource {
     final_path: PathBuf,
     /// Files left behind by a restart, removed when the source goes away.
     temps: Vec<PathBuf>,
+    /// How many times a body that stopped short was resumed at its byte
+    /// ([`MAX_RESUMES`] at most: a server that keeps cutting is a fault the
+    /// app's policy owns, not a loop here).
+    resumes: u8,
 }
+
+/// Resumes of a cut body before its read fails (rule 3: no retry storm).
+const MAX_RESUMES: u8 = 3;
 
 impl HttpSource {
     /// Start spooling `body`. `final_path` is where the file is renamed when the
@@ -487,6 +494,7 @@ impl HttpSource {
             publish,
             final_path,
             temps: Vec::new(),
+            resumes: 0,
         };
         source.spawn_downloader(body, Arc::clone(&closed), read_pos);
         Ok(source)
@@ -734,8 +742,44 @@ impl Read for HttpSource {
                 self.read_pos.store(self.pos, Ordering::Release);
                 return Ok(n);
             }
+            // **A body that stopped before the end is not the end of the song.**
+            // A connection reset mid-track, or a body that closed short of its
+            // `Content-Length`, used to reach the decoder as a clean end: the
+            // voice "ended", the mixer said `Ended`, and the queue moved on —
+            // a title skipped by itself in the middle (the bug report of
+            // 2026-12-01). A seekable body resumes at the byte it stopped at
+            // (one `Range` request, three at most); otherwise, or once those
+            // are spent, the read FAILS, so the app's fault policy retries
+            // instead of advancing.
+            let short = eof && error.is_none() && self.len.is_some_and(|len| avail_end < len);
+            let cut = (error.is_some() || short)
+                && !self.stop.load(Ordering::Acquire)
+                && !self.closed.load(Ordering::Relaxed);
+            if cut && self.restart.is_some() && self.resumes < MAX_RESUMES && self.pos == avail_end
+            {
+                self.resumes += 1;
+                tracing::debug!(
+                    id = %self.id,
+                    at = avail_end,
+                    declared = ?self.len,
+                    cause = ?error,
+                    attempt = self.resumes,
+                    "a body stopped short: resumed at its byte"
+                );
+                reader = None;
+                match self.restart_at(avail_end) {
+                    Ok(()) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
             if let Some(message) = error {
                 return Err(io::Error::other(message));
+            }
+            if short {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "flux coupé avant la fin du titre",
+                ));
             }
             if eof {
                 self.announce_if_complete();
@@ -991,9 +1035,17 @@ mod tests {
             )
             .expect("a source");
             let mut bytes = Vec::new();
-            source
-                .read_to_end(&mut bytes)
-                .expect("the body is readable");
+            let read = source.read_to_end(&mut bytes);
+            // A short body is a FAILED read, never a clean end the decoder would
+            // play as the song's last second (the self-skipping title).
+            if name == "short" {
+                assert!(
+                    read.is_err(),
+                    "a body cut at 1 000 of 4 096 bytes read as a clean end"
+                );
+            } else {
+                read.expect("an empty body that declared 0 bytes is readable");
+            }
             drop(source);
             spoolers.join_all();
             let events: Vec<EngineEvent> = events.try_iter().collect();
@@ -1017,6 +1069,89 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// **A body cut mid-track resumes at its byte** (the self-skipping title,
+    /// 2026-12-01): the first body ends at 1 000 of its declared 4 096 bytes;
+    /// the source asks the opener for `Range: bytes=1000-` ONCE and the reader
+    /// returns the whole track — no clean end at 1 000 bytes for the decoder
+    /// to play as the song's last second.
+    #[test]
+    fn a_body_cut_short_resumes_at_its_byte() {
+        struct Rest {
+            data: Vec<u8>,
+            asked: Arc<Mutex<Vec<Option<u64>>>>,
+        }
+        impl StreamOpener for Rest {
+            fn open(
+                &self,
+                _id: &str,
+                _quality: Quality,
+                _start: Option<f64>,
+                from_byte: Option<u64>,
+                _lane: Lane,
+            ) -> Result<Box<dyn ByteStream>, SourceError> {
+                self.asked.lock().unwrap().push(from_byte);
+                let from = from_byte.unwrap_or(0) as usize;
+                Ok(Box::new(DeclaredBody {
+                    data: self.data[from..].to_vec(),
+                    pos: 0,
+                    quality: None,
+                }))
+            }
+            fn ready(&self, _id: &str, _quality: Quality) -> Result<StreamReady, SourceError> {
+                Ok(StreamReady::default())
+            }
+            fn local(&self, _id: &str, _quality: Quality) -> Option<PathBuf> {
+                None
+            }
+        }
+        let track: Vec<u8> = (0..4_096u32).map(|i| (i % 251) as u8).collect();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let opener: Arc<dyn StreamOpener> = Arc::new(Rest {
+            data: track.clone(),
+            asked: Arc::clone(&asked),
+        });
+        let dir = std::env::temp_dir().join(format!("nz-audio-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the spool directory");
+        let spoolers = Spoolers::default();
+        let mut source = HttpSource::new(
+            Box::new(ShortBody {
+                data: track[..1_000].to_vec(),
+                pos: 0,
+                declared: 4_096,
+            }),
+            SourceSpec {
+                dir: &dir,
+                id: "cut",
+                quality: Quality::Opus320,
+                restart: Some((opener, Lane::User)),
+                bus: None,
+                ahead: 1024 * 1024,
+                publish: false,
+                stop: Arc::new(AtomicBool::new(false)),
+                spoolers: spoolers.clone(),
+            },
+        )
+        .expect("a source");
+        let mut bytes = Vec::new();
+        source
+            .read_to_end(&mut bytes)
+            .expect("the resumed body reads to its end");
+        drop(source);
+        spoolers.join_all();
+        let asked = asked.lock().unwrap().clone();
+        println!(
+            "MEASURE cut at 1000/4096: {} bytes read, resumes asked {asked:?}",
+            bytes.len()
+        );
+        assert_eq!(bytes, track, "the whole track, in order, across the cut");
+        assert_eq!(
+            asked,
+            vec![Some(1_000)],
+            "ONE Range request, at the byte the body stopped"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **LN5, the engine's half** (`docs/agents/lan-nodes.md`, *Shared-crate

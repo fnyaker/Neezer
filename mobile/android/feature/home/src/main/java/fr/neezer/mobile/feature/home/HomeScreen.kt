@@ -1026,7 +1026,7 @@ private fun MoodTile(
 // -- the Flow's controls ------------------------------------------------------
 
 @Composable
-private fun FlowControls(state: HomeModel.State, actions: HomeActions) {
+internal fun FlowControls(state: HomeModel.State, actions: HomeActions) {
     val flow = state.flow ?: return
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {

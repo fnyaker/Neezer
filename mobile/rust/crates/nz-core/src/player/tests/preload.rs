@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::player::Command;
+use crate::player::{Command, PlayState};
 
 /// The engine's own bound for a prefetch (`engine.rs`, read at every open).
 const PRELOAD_CAP: u64 = 512 * 1024;
@@ -378,4 +378,55 @@ fn an_unreadable_cached_copy_is_forgotten_and_the_row_plays_from_the_network() {
     println!("MEASURE corrupt copy: {streams} stream request(s) for « a »");
     assert!(streams >= 1, "the row was not asked of the network");
     player.shutdown();
+}
+
+/// **« Suivant » answers at once** (reported 2026-12-01: « le son suivant est
+/// long à charger »). Measured on a 64 KB/s link (a weak mobile signal): the
+/// tap 1 s into « a » (the engine's preload of « b » done, the whole-file warm
+/// not started) and the tap 6 s in (the warm done). Both must be audible in
+/// well under a second: the next row is already decoded, so nothing waits on
+/// the network.
+#[test]
+fn next_is_audible_at_once_on_a_slow_link() {
+    for tap_at in [1.0f64, 6.0] {
+        let dir = TempDir::new(&format!("next-latency-{tap_at}"));
+        let bench = Bench::start();
+        let a = Fixture::Noise45.write(dir.path());
+        let b = Fixture::Tone440.write(dir.path());
+        bench.track("a", &a);
+        bench.track("b", &b);
+        bench.slow("b", 64 * 1024);
+        let player = player_for(&dir, bench.base());
+        let (_, mut sink) = player.take_sink().expect("the sink");
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![track_ref_of("a", 45), track_ref_of("b", 3)],
+                start: 0,
+                context: None,
+            },
+            1,
+        );
+        let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+        let _ = pump(&mut sink, tap_at);
+        let tapped = Instant::now();
+        player.command(Command::Next, 2);
+        // « b » really sounding: the ENGINE is on « b » and its clock moved —
+        // the optimistic index alone would answer before any audio.
+        let _ = pump_until(&mut sink, &player, 15.0, |snapshot| {
+            snapshot.index == Some(1)
+                && snapshot.state == PlayState::Playing
+                && player.engine.current_id().as_deref() == Some("b")
+                && (0.02..2.0).contains(&player.position().position_s)
+        });
+        let took = tapped.elapsed().as_secs_f64();
+        println!(
+            "MEASURE next tapped {tap_at:.0} s into « a » on 64 KB/s: « b » audible after {:.0} ms",
+            took * 1000.0
+        );
+        assert!(
+            took < 0.6,
+            "« b » took {took:.2} s after the tap ({tap_at} s in)"
+        );
+        player.shutdown();
+    }
 }

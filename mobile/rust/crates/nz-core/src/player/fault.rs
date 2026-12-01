@@ -45,6 +45,18 @@ pub const PROVIDER_SKIPS_MAX: u32 = 10;
 /// Seconds between the attempts at one source: "2/5/10 s on IO".
 pub const RETRY_DELAYS_S: [u64; 3] = [2, 5, 10];
 
+/// `nz-audio`'s sentence for a voice that ran out long before its duration
+/// (`MixerNote::Cut`), and for a body short of its length.
+pub const CUT_SENTENCE: &str = "flux coupé avant la fin du titre";
+
+/// The engine's sentences for a body that stopped (`nz-audio`'s `source.rs`
+/// and `decode.rs#classify`): a link that broke, never the title's fault.
+fn is_cut(message: &str) -> bool {
+    ["lecture impossible", "flux interrompu", "flux coupé"]
+        .iter()
+        .any(|mark| message.contains(mark))
+}
+
 /// What to do about one failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -86,10 +98,22 @@ impl Faults {
                 false
             }
             Some(SourceError::Provider { status, .. }) => *status >= 500,
-            // A cause the opener never saw (the engine's own decode failure)
-            // is not a network moment.
+            // A body that STOPPED mid-track (a connection reset, a body short of
+            // its length, an Ogg stream without its last page, an end long
+            // before the title's duration) is a network moment: the title is
+            // fine, the link was not. It used to be read as the title's own
+            // failure — one more try, then a SKIP: the title that skipped by
+            // itself in the middle (reported 2026-12-01).
+            Some(SourceError::Message(message)) if is_cut(message) => true,
+            // Any other cause the opener never saw (the engine's own decode
+            // failure) is not a network moment.
             Some(SourceError::Message(_)) | None => false,
         }
+    }
+
+    /// Whether the cause is a body that stopped mid-track (see [`is_cut`]).
+    pub fn cut(cause: Option<&SourceError>) -> bool {
+        matches!(cause, Some(SourceError::Message(message)) if is_cut(message))
     }
 
     /// The cause as the French sentence the snapshot carries.

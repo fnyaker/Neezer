@@ -16,7 +16,7 @@
 //! # The episode's position
 //!
 //! `POST /api/podcast/progress {episode_id, position, duration, finished}` on
-//! **pause, every 30 s while playing, and at quit** (`podcastProgress.js`), with
+//! **pause, every 15 s while playing, and at quit** (`podcastProgress.js`), with
 //! the SPA's two thresholds: below [`MIN_SAVE_S`] (8 s) a position is a mistaken
 //! tap and is ignored; within [`DONE_TAIL_S`] (15 s) of the end the episode is
 //! `finished`, so a completed episode never offers to resume from the credits.
@@ -43,8 +43,10 @@ pub const MAX_REMEMBERED: usize = 400;
 pub const MIN_SAVE_S: f64 = 8.0;
 /// Within this many seconds of the end, an episode is finished.
 pub const DONE_TAIL_S: f64 = 15.0;
-/// How often a playing episode pushes its position (`SYNC_MIN_MS`, 30 s).
-pub const SYNC_EVERY_MS: u64 = 30_000;
+/// How often a playing episode pushes its position — the web's `SYNC_MIN_MS`
+/// (`podcastProgress.js`), 15 s. It read 30 s here while saying it was the web's
+/// value: a phone killed by Android lost up to 30 s of an episode, not 15.
+pub const SYNC_EVERY_MS: u64 = 15_000;
 
 /// One remembered position, exactly as the SPA keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

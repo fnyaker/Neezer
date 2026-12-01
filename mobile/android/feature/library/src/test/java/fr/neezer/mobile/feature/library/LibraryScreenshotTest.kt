@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.library
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzMotionLevel
+import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
@@ -83,6 +85,43 @@ class LibraryGoldenTest {
 
     @Test
     fun theSortSheetOnPapierAt360() = sortSheetShot(NzThemeKind.Papier, "papier")
+
+    /** « Musique | Podcasts » (`LibraryNav.svelte`'s `.cat-group`), the music world. */
+    @Test
+    fun theWorldSelectorOnMusicAt360() = worldShot(LibraryWorld.Music, "musique")
+
+    /** The podcasts world: same head, the selector, « Abonnements », the shows. */
+    @Test
+    fun theWorldSelectorOnPodcastsAt360() = worldShot(LibraryWorld.Podcasts, "podcasts")
+
+    private fun worldShot(world: LibraryWorld, name: String) {
+        rule.setContent(1f) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    LibraryScreen(
+                        state = favoritesState(),
+                        actions = LibraryActions(),
+                        world = world,
+                        podcasts = {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(NzSpacing.pageX),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    "Les émissions",
+                                    style = Sillon.type.body,
+                                    color = Sillon.colors.dim,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        rule.composeRule.waitForIdle()
+        rule.capture("library-bibliotheque-monde-360dp-f1.0-$name.png")
+    }
 
     private fun sortSheetShot(kind: NzThemeKind, name: String) {
         rule.setContent(1f) {

@@ -98,6 +98,10 @@ pub(crate) struct VoiceMeta {
     pub allows_fade: bool,
     /// Does the podcast speed apply? False for music, always.
     pub allows_speed: bool,
+    /// Seconds the FILE itself declares (FLAC's STREAMINFO, the container's
+    /// length), never the catalogue's: what tells a body that was cut from a
+    /// row whose catalogue duration is wrong (`mixer.rs#retire_current`).
+    pub file_s: Option<f64>,
 }
 
 /// The mixer side of a voice, plus what the event thread needs to name it.
@@ -151,6 +155,10 @@ impl VoiceConsumer {
 
     pub(crate) fn duration_s(&self) -> Option<f64> {
         self.meta.duration_s
+    }
+
+    pub(crate) fn file_s(&self) -> Option<f64> {
+        self.meta.file_s
     }
 
     pub(crate) fn loudness(&self) -> Option<f32> {

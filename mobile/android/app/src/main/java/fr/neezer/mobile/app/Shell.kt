@@ -64,11 +64,10 @@ enum class Tab(val label: String, val glyph: NzGlyph, val page: Int) {
     Accueil("Accueil", NzGlyph.Home, 0),
     Rechercher("Explorer", NzGlyph.Compass, 1),
     Bibliotheque("Biblio", NzGlyph.Library, 2),
-    Podcasts("Podcasts", NzGlyph.Mic, 3),
 }
 
 /** « Réglages » is the bar's fifth item and is NOT a page: it is a pushed route. */
-const val SETTINGS_ITEM = 4
+const val SETTINGS_ITEM = 3
 
 /**
  * The five items of the bar: the four pages, then the Réglages door. `Biblio` is
@@ -86,7 +85,6 @@ private fun Tab.routeName(): String? = when (this) {
     Tab.Accueil -> Routes.Home::class.qualifiedName
     Tab.Rechercher -> Routes.Search::class.qualifiedName
     Tab.Bibliotheque -> Routes.Library::class.qualifiedName
-    Tab.Podcasts -> Routes.Podcasts::class.qualifiedName
 }
 
 /**
@@ -172,8 +170,14 @@ fun TabPage(
     when (tabOfPage(page)) {
         Tab.Accueil -> HomeEntry(nav, visible = visible)
         Tab.Rechercher -> SearchEntry(searchQuery, nav, visible = visible)
-        Tab.Bibliotheque -> LibraryEntry(libraryTab, nav, visible = visible)
-        Tab.Podcasts -> PodcastsEntry(nav, visible = visible)
+        // Podcasts is a WORLD of Biblio, as on the web (`Library.svelte`'s
+        // « Musique | Podcasts »): four bar items, not five.
+        Tab.Bibliotheque -> LibraryEntry(
+            libraryTab,
+            nav,
+            visible = visible,
+            podcasts = { shown -> PodcastsEntry(nav, visible = shown) },
+        )
         null -> Unit
     }
 }

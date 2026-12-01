@@ -69,7 +69,7 @@ import uniffi.nz_ffi.VizFrame
 fun VizSurface(
     mode: String,
     modifier: Modifier = Modifier,
-    service: VizService? = VizCore.service(),
+    service: VizService? = remember { VizCore.service() },
     intensity: Float = 0.7f,
     scopeOrientation: String = "horizontal",
     scopeColour: String = "duo",

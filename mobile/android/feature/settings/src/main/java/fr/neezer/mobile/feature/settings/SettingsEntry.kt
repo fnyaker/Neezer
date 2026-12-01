@@ -80,10 +80,10 @@ fun SettingsEntry(
     isAdmin: Boolean? = null,
     // The seam a JVM test uses (`SettingsScreenshotTest`): the app passes
     // nothing and gets the core's own service; a fake renders the same screen.
-    service: SettingsService? = AppSettings.service(),
+    service: SettingsService? = androidx.compose.runtime.remember { AppSettings.service() },
     // The player, for the quality card (the one setting that lives in the
     // engine). The same role as [service]: a test hands a fake.
-    playback: PlaybackAudio? = AppSettings.playback(),
+    playback: PlaybackAudio? = androidx.compose.runtime.remember { AppSettings.playback() },
 ) {
     val scope = rememberCoroutineScope()
     val model = remember(service, playback) { service?.let { SettingsModel(it, scope, playback = playback) } }
@@ -519,10 +519,25 @@ private fun CoreUnavailable(modifier: Modifier = Modifier) {
 @Composable
 fun NzAppearanceTheme(content: @Composable () -> Unit) {
     val appearance by NzAppearance.current
+    // Pochette paints the SLEEVE's colour: a new title glides to its colour
+    // instead of jumping (reported 2026-12-01: « une transition visuelle entre
+    // les deux pochettes et couleurs »). Only Pochette moves with the title, so
+    // the other themes pay nothing; eco lands at once.
+    val glides = appearance.theme == fr.neezer.mobile.designsystem.NzThemeKind.Pochette &&
+        appearance.motion != fr.neezer.mobile.designsystem.NzMotionLevel.Off
+    val sleeve by androidx.compose.animation.animateColorAsState(
+        targetValue = appearance.sleeve,
+        animationSpec = if (glides) {
+            androidx.compose.animation.core.tween(fr.neezer.mobile.designsystem.NzDur.Screen)
+        } else {
+            androidx.compose.animation.core.snap()
+        },
+        label = "nz-sleeve-accent",
+    )
     NzTheme(
         kind = appearance.theme,
         accent = appearance.accent,
-        coverAccent = appearance.sleeve,
+        coverAccent = if (glides) sleeve else appearance.sleeve,
         motion = appearance.motion,
         content = content,
     )

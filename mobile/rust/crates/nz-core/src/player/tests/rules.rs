@@ -1647,3 +1647,141 @@ fn an_album_that_ends_goes_on_with_the_radio_of_its_last_title() {
     );
     player.shutdown();
 }
+
+/// **A connection that drops mid-track does not skip the title** (reported
+/// 2026-12-01: « les sons se skip tout seuls »). The first answer declares the
+/// whole FLAC and stops at 40 % of it; the engine resumes at that byte with ONE
+/// `Range` request and the title plays to its end — the next row only starts
+/// once « a » has really been heard through. Before: the cut body decoded to a
+/// clean end at ~1.2 s and the queue moved on.
+#[test]
+fn a_dropped_connection_resumes_the_title_instead_of_skipping() {
+    let dir = TempDir::new("cut-resume");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    let size = std::fs::metadata(&path).expect("the fixture").len() as usize;
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.cut("a", size * 2 / 5);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let mut heard_a = 0.0f64;
+    let moved = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        if snapshot.index == Some(0) {
+            heard_a = heard_a.max(player.position().position_s);
+        }
+        snapshot.index == Some(1) && snapshot.state == PlayState::Playing
+    });
+    let streams_a = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a") && !hit.path.contains("/ready"))
+        .count();
+    println!(
+        "MEASURE cut at 40 %: « a » heard to {heard_a:.2} s of 3, {streams_a} stream request(s), fault {:?}",
+        moved.fault
+    );
+    assert!(heard_a >= 2.5, "« a » was skipped at {heard_a:.2} s of 3");
+    assert_eq!(streams_a, 2, "the whole answer, then ONE resume");
+    assert_eq!(moved.fault, None, "a resumed cut is not a fault");
+    player.shutdown();
+}
+
+/// **A body the server ends long before the title's duration is a cut, not
+/// the song's end.** A GENERATED answer (no length to count against) stops at
+/// ~5 % of a 45 s title: the player retries « a » at its position instead of
+/// moving to « b ».
+#[test]
+fn an_end_long_before_the_duration_is_retried_not_skipped() {
+    let dir = TempDir::new("early-end");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    let size = std::fs::metadata(&path).expect("the fixture").len() as usize;
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.end_early("a", size / 20);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 45), track_ref_of("b", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    // Past the cut (~2.3 s) and the policy's first retry (2 s later): « a »
+    // must be playing again, beyond where it was cut, and never « b ».
+    let mut saw_b = false;
+    let resumed = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        saw_b |= snapshot.index == Some(1);
+        snapshot.index == Some(0)
+            && snapshot.state == PlayState::Playing
+            && player.position().position_s > 4.0
+    });
+    let streams_a = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a") && !hit.path.contains("/ready"))
+        .count();
+    println!(
+        "MEASURE early end at 5 % of 45 s: « a » again at {:.2} s, {streams_a} stream request(s), index {:?}",
+        player.position().position_s,
+        resumed.index
+    );
+    assert!(!saw_b, "the cut title was skipped to « b »");
+    assert!(streams_a >= 2, "the cut was retried ({streams_a} request)");
+    player.shutdown();
+}
+
+/// **A row skipped in its first second IS a listen of 0 s** — the person's
+/// quickest « non ». The web reports it (`Player.svelte#flushListen`) and the
+/// server keeps it in the history the radios and the Flow learn from
+/// (`_record_play`), flooring the play count itself. The native player dropped
+/// every 0 s report, so those skips taught nothing. A row that never SOUNDED
+/// still reports nothing (`a_row_skipped_before_it_played_reports_no_listen`).
+#[test]
+fn a_row_skipped_in_its_first_second_reports_a_zero_listen() {
+    let dir = TempDir::new("listen-quick-skip");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    // « a » really sounding, then « Suivant » well inside its first second.
+    let _ = pump_until(&mut sink, &player, 10.0, |_| {
+        player.engine.current_id().as_deref() == Some("a") && player.position().position_s > 0.02
+    });
+    player.command(Command::Next, 2);
+    let listens = wait_for_count(|| bench.listens().len(), 1, 5.0);
+    let first = bench.listens().first().cloned().unwrap_or_default();
+    println!("MEASURE quick skip: {listens} listen(s), first {first}");
+    assert!(
+        first.contains("\"a\""),
+        "the quick skip of « a » was not reported: {first}"
+    );
+    assert!(
+        first.contains("\"listened\":0"),
+        "it is a 0 s listen: {first}"
+    );
+    player.shutdown();
+}

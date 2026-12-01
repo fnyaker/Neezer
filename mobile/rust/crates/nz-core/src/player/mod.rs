@@ -754,6 +754,15 @@ struct Work {
     edges: HashMap<String, nz_audio::Edges>,
     edges_pending: std::collections::HashSet<String>,
     /// When the current row may be retried, in milliseconds.
+    /// The row and position of the last CUT voice (`nz-audio`'s early-drain
+    /// rule): a retry cut again at the same spot means the audio really ends
+    /// there (a catalogue duration that is wrong), and the queue goes on.
+    cut_at: Option<(String, f64)>,
+    /// The rows whose voice really STARTED (their first sample left the mixer),
+    /// newest last, a few at most: a 0 s listen is reported only for one of
+    /// them — a person's skip — never for a row that failed or that a burst of
+    /// « Suivant » flew over before it loaded.
+    sounded: std::collections::VecDeque<String>,
     retry_at: Option<u64>,
     /// The row a fault is retrying.
     retrying: Option<String>,
@@ -888,6 +897,8 @@ impl Player {
                 edges: HashMap::new(),
                 edges_pending: std::collections::HashSet::new(),
                 retry_at: None,
+                cut_at: None,
+                sounded: std::collections::VecDeque::new(),
                 retrying: None,
                 progress_at: 0,
                 persist_at: 0,
@@ -1259,6 +1270,8 @@ impl Player {
             edges: HashMap::new(),
             edges_pending: std::collections::HashSet::new(),
             retry_at: None,
+            cut_at: None,
+            sounded: std::collections::VecDeque::new(),
             retrying: None,
             progress_at: 0,
             persist_at: 0,
@@ -1406,9 +1419,20 @@ impl Player {
                     context,
                     shuffle,
                 } => {
-                    // A row skipped before it played reports 0 s: the server
-                    // would count a play for a title nobody heard.
-                    if listened_s == 0 {
+                    // A 0 s listen is a person's skip ONLY if the row sounded:
+                    // a row that failed, or that a burst of « Suivant » flew
+                    // over before it loaded, was never heard and reports
+                    // nothing. A row skipped in its first second IS reported,
+                    // as the web does (`Player.svelte#flushListen`): the server
+                    // keeps skips in the history — « what the radios and the
+                    // Flow learn to steer away from » (`_record_play`) — and
+                    // floors the play count itself. Dropping them meant the
+                    // quickest « non » taught nothing to anyone.
+                    if listened_s == 0
+                        && !work
+                            .as_deref()
+                            .is_some_and(|work| work.sounded.iter().any(|row| row == &id))
+                    {
                         continue;
                     }
                     let payload = nz_model::ListenPayload {
@@ -2186,6 +2210,12 @@ impl Player {
     fn on_started(&self, id: &str, position_s: f64, now: u64, work: &mut Work) {
         // A row that plays may have its copy forgotten again some other day.
         work.forgot.remove(id);
+        if work.sounded.back().map(String::as_str) != Some(id) {
+            work.sounded.push_back(id.to_owned());
+            if work.sounded.len() > SOUNDED_MAX {
+                work.sounded.pop_front();
+            }
+        }
         let (current, pending, next) = {
             let machine = self.lock();
             let current = machine
@@ -2323,7 +2353,12 @@ impl Player {
         // probe and published again at its end, so "forget and ask again" with
         // no bound re-downloaded it for ever, silently (measured: 16 requests in
         // 8 s for a WebM title, the screen PLAYING over silence).
-        if !Faults::retryable(cause.as_ref())
+        // A CUT is the same story: a generated body (no length to count
+        // against) that stopped early was published into the play cache as
+        // the whole title, and every retry — every later play — read the cut
+        // copy and failed at the same second (measured: two retries, both at
+        // 1.69 s of a 45 s title).
+        if (!Faults::retryable(cause.as_ref()) || Faults::cut(cause.as_ref()))
             && work.forgot.insert(id.clone())
             && self.forget_cached(&id)
         {
@@ -2337,6 +2372,31 @@ impl Player {
             work.retry_at = Some(now);
             work.retrying = Some(id);
             return;
+        }
+        // A CUT voice (it ran out long before its duration) retried at the
+        // same spot and cut there AGAIN: the audio really ends here — the
+        // catalogue's duration is what was wrong. That is the title's end, so
+        // the queue goes on as it would have, without three retries and a pause.
+        if let Some(nz_audio::SourceError::Message(message)) = cause.as_ref()
+            && message.contains(fault::CUT_SENTENCE)
+        {
+            let position = self.engine.position();
+            let again = work
+                .cut_at
+                .as_ref()
+                .is_some_and(|(row, at)| row == &id && (position - at).abs() < 2.0);
+            if again {
+                tracing::info!(id = %id, position, "cut again at the same spot: the audio ends here");
+                work.cut_at = None;
+                self.playing.store(false, Ordering::SeqCst);
+                let effects = {
+                    let mut machine = self.lock();
+                    machine.state.track_ended(now)
+                };
+                self.perform(effects, now, Some(work));
+                return;
+            }
+            work.cut_at = Some((id.clone(), position));
         }
         let resolver =
             cause.unwrap_or_else(|| nz_audio::SourceError::Message("Titre illisible".to_owned()));
@@ -2474,7 +2534,7 @@ impl Player {
         }
     }
 
-    /// An episode's position: every 30 s while it plays, on a pause, at a track
+    /// An episode's position: every 15 s while it plays, on a pause, at a track
     /// change and at quit (`savePodcastProgress`).
     fn report_progress(&self, now: u64, work: &mut Work, force: bool) {
         let entry = {
@@ -2843,6 +2903,8 @@ fn sweep_orphan_spools(dir: &std::path::Path) -> (u32, u64) {
 /// How far from the end of the row being heard the preloaded voice may still
 /// be rebuilt from a finished file (a crossfade is at most 12 s).
 const PRELOAD_REBUILD_MARGIN_S: f64 = 15.0;
+/// The rows remembered as having sounded ([`Work::sounded`]).
+const SOUNDED_MAX: usize = 8;
 
 /// `Player::target` when no load or seek is waiting for its voice.
 const NO_TARGET: u64 = u64::MAX;

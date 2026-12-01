@@ -1227,6 +1227,22 @@ Waves that can run in parallel (disjoint files):
   - symphonia 0.6: `AudioDecoderOptions` is `#[non_exhaustive]`, and the Opus decoder must be
     registered in a custom `CodecRegistry` (the default one has no Opus).
 
+### A body that stops before the end is not the end of the song (2026-12-01)
+
+Shared with the phone (`nz-core`); the bug report was « les sons se skip tout seuls ».
+
+- **A body short of its `Content-Length`, or one that errors mid-way, resumes at its byte**
+  (`HttpSource::read`: one `Range` request, `MAX_RESUMES` = 3) when the source can restart;
+  otherwise the read FAILS (`flux coupé avant la fin du titre`) instead of returning a clean
+  `Ok(0)` the decoder played as the song's last second. Measured: cut at 40 % of a 3 s FLAC →
+  heard to 3.00 s, 2 requests, no fault (`a_dropped_connection_resumes_the_title_instead_of_skipping`).
+- **A voice that drains 15 s or more before the FILE's own length is CUT, not ended**
+  (`mixer.rs#retire_current`, `MixerNote::Cut` → `EngineEvent::Error`). It does not hand the
+  output to the preloaded next voice. The reference is the file's length (`VoiceMeta::file_s`:
+  FLAC STREAMINFO, the container), never the catalogue's: a row whose catalogue says 200 s for
+  a 3 s file must still advance (`a_queue_whose_rows_lie_about_their_duration_still_advances`).
+  15 s clears the silence trim (≤ 10 s) and a few seconds of catalogue drift.
+
 ### D6 — `nz-audio` II: DSP, crossfade, trim, speed, tap (delivered 2026-11-16)
 
 - **The rule, the shape of the sound**: **a chain per voice, a chain on the sum.** During a

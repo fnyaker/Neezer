@@ -710,6 +710,18 @@ inherited flakes honest. What it found, and what it changed:
   forbids.
 
 
+### A dragged sheet's exit continues from the finger (2026-12-01)
+
+- **The outro of a phone `sheet`/`screen` released at `fromY` goes `fromY → 100%`**, never
+  `0 → fromY`. It used to be the latter: the first frame after the finger left put the sheet
+  back at the TOP, then it slid down only as far as the finger had gone, at the token's
+  speed — measured in Chromium on the swipe-down of the full-screen player: `160 → 0 → 0 → 2 …
+  → 145 px → gone`. Now `160 → 207 → 254 → … → gone`, never moving back (`lib/motion.js#slideY`,
+  `test/motion.test.mjs`).
+- **With the release velocity it travels the rest at the finger's speed**: linear, duration =
+  remaining distance ÷ speed, clamped to [120 ms, the exit token]. `MobileNowPlaying` binds
+  `dragV` to the host so the `screen` transition knows it.
+
 ## Lots
 
 Every lot: branch from `master` as a sibling of the session branch; read this file + the area notes of the

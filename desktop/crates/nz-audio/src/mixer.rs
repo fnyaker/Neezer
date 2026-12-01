@@ -219,6 +219,18 @@ struct Playing {
     speed_ok: bool,
 }
 
+/// How far before its known end a drained voice must stop to count as CUT. The
+/// silence trim never cuts more than 10 s (`trim.rs`) and a catalogue duration
+/// can be a few seconds off the audio: 15 s clears both.
+pub(crate) const CUT_MARGIN_S: f64 = 15.0;
+
+/// Whether a voice that drained at `position_s` of `duration_s` was cut short.
+pub(crate) fn cut_short(position_s: f64, duration_s: f64) -> bool {
+    duration_s >= 2.0 * CUT_MARGIN_S
+        && position_s.is_finite()
+        && position_s + CUT_MARGIN_S < duration_s
+}
+
 impl Playing {
     fn new(voice: VoiceConsumer, sample_rate: u32) -> Self {
         Self {
@@ -600,11 +612,38 @@ impl Mixer {
     /// instead of offering "Réessayer"). A failure goes silent; the app's fault
     /// policy (2/5/10 s, 4xx skips, three at most) decides, and its retry's
     /// `Started` replaces this silence.
-    fn retire_current(&mut self) {
+    fn retire_current(&mut self, drained: bool) {
         let failed = self
             .current
             .as_ref()
             .is_some_and(|current| current.voice.is_failed());
+        // **A voice whose decoder ran out long before its known duration was
+        // CUT, it did not end** (a body the server or the link closed early:
+        // a generated stream has no length to count against, so the only proof
+        // is time). Handing the next title the output here skipped the rest of
+        // this one by itself (reported 2026-12-01). It goes silent like a
+        // failure, and says so: the app's policy retries it at its position.
+        // Only a DRAINED voice is checked — a trim's cut is deliberate and
+        // never more than 10 s, inside the margin.
+        let cut = drained
+            && !failed
+            && self.current.as_ref().is_some_and(|current| {
+                let rate = f64::from(self.sample_rate.max(1));
+                // The FILE's own length: a catalogue duration can lie (a row
+                // that says 200 s for a 3 s file must still advance), a FLAC
+                // header cut mid-body still announces the whole title.
+                current
+                    .voice
+                    .file_s()
+                    .is_some_and(|duration| cut_short(current.position_s(rate), duration))
+            });
+        if cut && let Some(current) = self.current.as_ref() {
+            let generation = current.voice.generation;
+            current.voice.stop();
+            self.current = None;
+            let _ = self.notes.push(MixerNote::Cut { generation });
+            return;
+        }
         let ended = self
             .current
             .as_ref()
@@ -755,7 +794,7 @@ impl Mixer {
         if limit == 0 {
             // The trim ends here: this voice is over, the next one starts in
             // this very buffer.
-            self.retire_current();
+            self.retire_current(false);
             return 0;
         }
 
@@ -821,7 +860,7 @@ impl Mixer {
                 .is_some_and(|remaining| remaining <= 0.0)
         });
         if ring_dry || trim_reached {
-            self.retire_current();
+            self.retire_current(ring_dry);
             return rendered;
         }
         if rendered < limit {
