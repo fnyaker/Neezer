@@ -60,6 +60,10 @@ import uniffi.nz_ffi.VizFrame
  *
  * @param mode `bars` or `scope` (the settings' effective mode).
  * @param layout `full` on the visualiser screen, `strip` in the player.
+ * @param view the key this surface registers under (`nz-core`'s view set): the
+ *   player's strip and the visualiser screen can be composed at once (the sheet
+ *   opens over the route), and with the same key the first one to leave would
+ *   have switched the other's analysis off.
  */
 @Composable
 fun VizSurface(
@@ -72,6 +76,7 @@ fun VizSurface(
     fps: Int = 60,
     playing: Boolean = true,
     layout: String = "full",
+    view: String = mode,
 ) {
     val colours = Sillon.colors
     val motion = Sillon.motion
@@ -102,9 +107,9 @@ fun VizSurface(
     }
 
     // The analysis is ON only while this surface is: start and dispose, no timer.
-    DisposableEffect(service, mode) {
-        if (service != null && mode != "off") service.setVisible(mode, true)
-        onDispose { if (service != null) service.setVisible(mode, false) }
+    DisposableEffect(service, mode, view) {
+        if (service != null && mode != "off") service.setVisible(view, true)
+        onDispose { if (service != null) service.setVisible(view, false) }
     }
 
     LaunchedEffect(service, mode, fps, playing) {
