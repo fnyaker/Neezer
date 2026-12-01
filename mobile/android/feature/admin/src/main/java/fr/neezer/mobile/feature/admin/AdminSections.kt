@@ -86,7 +86,7 @@ import uniffi.nz_ffi.AdminUserRow
 fun AdminSections(
     section: String? = null,
     modifier: Modifier = Modifier,
-    service: AdminService? = AppAdmin.service(),
+    service: AdminService? = androidx.compose.runtime.remember { AppAdmin.service() },
 ) {
     val scope = rememberCoroutineScope()
     val model = remember(service) { service?.let { AdminModel(it, scope) } }

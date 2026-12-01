@@ -75,7 +75,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun VizEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
-    val service = VizCore.service()
+    // ONE service for the screen's life: `VizCore.service()` wraps the FFI in a
+    // new object per call, and a new key every recomposition rebuilt the model
+    // and restarted the draw loop (the same defect as the Podcasts page).
+    val service = androidx.compose.runtime.remember { VizCore.service() }
     val model = androidx.compose.runtime.remember(service) {
         service?.let {
             VizModel(

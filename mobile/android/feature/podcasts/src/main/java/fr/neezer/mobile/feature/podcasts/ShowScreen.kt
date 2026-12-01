@@ -86,9 +86,9 @@ fun ShowEntry(
     id: String,
     nav: NzNavigator,
     modifier: Modifier = Modifier,
-    service: PodcastService? = AppPodcasts.service(),
-    player: PodcastsPlayer = AppPodcasts.player(),
-    isAdmin: Boolean = AppPodcasts.isAdmin(),
+    service: PodcastService? = androidx.compose.runtime.remember { AppPodcasts.service() },
+    player: PodcastsPlayer = androidx.compose.runtime.remember { AppPodcasts.player() },
+    isAdmin: Boolean = androidx.compose.runtime.remember { AppPodcasts.isAdmin() },
 ) {
     val scope = rememberCoroutineScope()
     val model = remember(service, player, scope) { service?.let { ShowModel(it, player, scope) } }
