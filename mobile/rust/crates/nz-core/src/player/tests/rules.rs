@@ -1743,3 +1743,45 @@ fn an_end_long_before_the_duration_is_retried_not_skipped() {
     assert!(streams_a >= 2, "the cut was retried ({streams_a} request)");
     player.shutdown();
 }
+
+/// **A row skipped in its first second IS a listen of 0 s** — the person's
+/// quickest « non ». The web reports it (`Player.svelte#flushListen`) and the
+/// server keeps it in the history the radios and the Flow learn from
+/// (`_record_play`), flooring the play count itself. The native player dropped
+/// every 0 s report, so those skips taught nothing. A row that never SOUNDED
+/// still reports nothing (`a_row_skipped_before_it_played_reports_no_listen`).
+#[test]
+fn a_row_skipped_in_its_first_second_reports_a_zero_listen() {
+    let dir = TempDir::new("listen-quick-skip");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    // « a » really sounding, then « Suivant » well inside its first second.
+    let _ = pump_until(&mut sink, &player, 10.0, |_| {
+        player.engine.current_id().as_deref() == Some("a") && player.position().position_s > 0.02
+    });
+    player.command(Command::Next, 2);
+    let listens = wait_for_count(|| bench.listens().len(), 1, 5.0);
+    let first = bench.listens().first().cloned().unwrap_or_default();
+    println!("MEASURE quick skip: {listens} listen(s), first {first}");
+    assert!(
+        first.contains("\"a\""),
+        "the quick skip of « a » was not reported: {first}"
+    );
+    assert!(
+        first.contains("\"listened\":0"),
+        "it is a 0 s listen: {first}"
+    );
+    player.shutdown();
+}

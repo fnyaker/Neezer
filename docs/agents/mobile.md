@@ -9057,3 +9057,10 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   puis l'onglet « Abonnements » et la page des émissions sous la MÊME tête. Le monde podcasts est une
   colonne, pas un élément de la `LazyColumn` (les émissions défilent elles-mêmes). Les scripts
   d'émulateur tapent « Biblio » puis « Podcasts » : le segment porte ce mot.
+- **Un saut dans la première seconde est une écoute de 0 s** (le web l'envoie, le serveur la
+  garde dans l'historique dont la radio et le Flow apprennent, `_record_play`, et plafonne lui-même
+  le compteur d'écoutes). Le natif jetait tout rapport à 0 s : le « non » le plus rapide n'apprenait
+  rien. Il n'est rapporté que pour un titre qui a vraiment SONNÉ (`Work::sounded`, l'événement
+  `Started`) — un titre en échec ou survolé par une rafale de « Suivant » reste muet
+  (`a_row_skipped_in_its_first_second_reports_a_zero_listen`, `…before_it_played_reports_no_listen`).
+- **La position d'un épisode part toutes les 15 s** (`SYNC_MIN_MS` du web), pas 30.

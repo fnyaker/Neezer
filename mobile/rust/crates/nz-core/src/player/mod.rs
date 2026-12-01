@@ -758,6 +758,11 @@ struct Work {
     /// rule): a retry cut again at the same spot means the audio really ends
     /// there (a catalogue duration that is wrong), and the queue goes on.
     cut_at: Option<(String, f64)>,
+    /// The rows whose voice really STARTED (their first sample left the mixer),
+    /// newest last, a few at most: a 0 s listen is reported only for one of
+    /// them — a person's skip — never for a row that failed or that a burst of
+    /// « Suivant » flew over before it loaded.
+    sounded: std::collections::VecDeque<String>,
     retry_at: Option<u64>,
     /// The row a fault is retrying.
     retrying: Option<String>,
@@ -893,6 +898,7 @@ impl Player {
                 edges_pending: std::collections::HashSet::new(),
                 retry_at: None,
                 cut_at: None,
+                sounded: std::collections::VecDeque::new(),
                 retrying: None,
                 progress_at: 0,
                 persist_at: 0,
@@ -1265,6 +1271,7 @@ impl Player {
             edges_pending: std::collections::HashSet::new(),
             retry_at: None,
             cut_at: None,
+            sounded: std::collections::VecDeque::new(),
             retrying: None,
             progress_at: 0,
             persist_at: 0,
@@ -1412,9 +1419,20 @@ impl Player {
                     context,
                     shuffle,
                 } => {
-                    // A row skipped before it played reports 0 s: the server
-                    // would count a play for a title nobody heard.
-                    if listened_s == 0 {
+                    // A 0 s listen is a person's skip ONLY if the row sounded:
+                    // a row that failed, or that a burst of « Suivant » flew
+                    // over before it loaded, was never heard and reports
+                    // nothing. A row skipped in its first second IS reported,
+                    // as the web does (`Player.svelte#flushListen`): the server
+                    // keeps skips in the history — « what the radios and the
+                    // Flow learn to steer away from » (`_record_play`) — and
+                    // floors the play count itself. Dropping them meant the
+                    // quickest « non » taught nothing to anyone.
+                    if listened_s == 0
+                        && !work
+                            .as_deref()
+                            .is_some_and(|work| work.sounded.iter().any(|row| row == &id))
+                    {
                         continue;
                     }
                     let payload = nz_model::ListenPayload {
@@ -2192,6 +2210,12 @@ impl Player {
     fn on_started(&self, id: &str, position_s: f64, now: u64, work: &mut Work) {
         // A row that plays may have its copy forgotten again some other day.
         work.forgot.remove(id);
+        if work.sounded.back().map(String::as_str) != Some(id) {
+            work.sounded.push_back(id.to_owned());
+            if work.sounded.len() > SOUNDED_MAX {
+                work.sounded.pop_front();
+            }
+        }
         let (current, pending, next) = {
             let machine = self.lock();
             let current = machine
@@ -2510,7 +2534,7 @@ impl Player {
         }
     }
 
-    /// An episode's position: every 30 s while it plays, on a pause, at a track
+    /// An episode's position: every 15 s while it plays, on a pause, at a track
     /// change and at quit (`savePodcastProgress`).
     fn report_progress(&self, now: u64, work: &mut Work, force: bool) {
         let entry = {
@@ -2879,6 +2903,8 @@ fn sweep_orphan_spools(dir: &std::path::Path) -> (u32, u64) {
 /// How far from the end of the row being heard the preloaded voice may still
 /// be rebuilt from a finished file (a crossfade is at most 12 s).
 const PRELOAD_REBUILD_MARGIN_S: f64 = 15.0;
+/// The rows remembered as having sounded ([`Work::sounded`]).
+const SOUNDED_MAX: usize = 8;
 
 /// `Player::target` when no load or seek is waiting for its voice.
 const NO_TARGET: u64 = u64::MAX;

@@ -472,7 +472,7 @@ impl Core {
     }
 
     /// The player's mirror, read through MB3b's key. It is the INSTANT copy: the
-    /// player writes it on pause, on a track change and every 30 s, with or
+    /// player writes it on pause, on a track change and every 15 s, with or
     /// without a link.
     fn player_mirror(&self) -> BTreeMap<String, EpisodeProgress> {
         self.cache().kv().get(KEY_PROGRESS).unwrap_or_default()
