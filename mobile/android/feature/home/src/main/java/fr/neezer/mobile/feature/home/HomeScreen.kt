@@ -318,7 +318,7 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
     val weekday = remember {
         LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.FRENCH)
     }
-    val hour = remember { java.time.LocalTime.now().hour }
+    val hour = remember { HomeGreeting.hourNow() }
     val greet = HomeGreeting.hello(hour)
     val hello = if (name.isEmpty()) "$greet · $weekday" else "$greet, $name · $weekday"
     BoxWithConstraints(

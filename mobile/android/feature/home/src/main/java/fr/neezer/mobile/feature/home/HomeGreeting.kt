@@ -9,6 +9,16 @@ package fr.neezer.mobile.feature.home
  * the person is in. `Home.svelte`'s hero says the same words.
  */
 object HomeGreeting {
+    /**
+     * The hour a golden is drawn at: a capture must not depend on when CI runs
+     * (« BONSOIR » at 21 h broke the 9 h golden). `null` on a device: the clock.
+     */
+    @Volatile
+    var fixedHour: Int? = null
+
+    /** The hour the hero speaks for. */
+    fun hourNow(): Int = fixedHour ?: java.time.LocalTime.now().hour
+
     /** « Bonjour » until 18 h, « Bonsoir » after. */
     fun hello(hour: Int): String = if (hour in 5..17) "Bonjour" else "Bonsoir"
 

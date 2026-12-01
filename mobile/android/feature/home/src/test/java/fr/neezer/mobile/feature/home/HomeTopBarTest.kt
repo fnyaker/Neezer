@@ -44,6 +44,10 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi")
 class HomeTopBarTest {
+    init {
+        HomeGreeting.fixedHour = 9
+    }
+
 
     @get:Rule
     val rule = ScreenGoldenRule()

@@ -8934,3 +8934,8 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     grandit dessous) — les fenêtres d'Explorer dans Recherche, le choix du Flow sur l'accueil, « Qui
     peut… » dans Réglages. `NzSheetWindow` (ou un `Dialog` comme la télécommande) les met au-dessus de
     tout.
+11. **`cargo fmt --all` dans `mobile/rust` reformate aussi `webapp/{appcore,measure,rhythm,trainer}` et
+    `android/nscore`** (crates du même espace de travail) : le test d'empreinte des `.wasm` livrés les
+    voit alors périmés. Formater avec `cargo fmt -p nz-core -p nz-ffi`.
+12. **Une capture ne dépend pas de l'heure.** Le héros parle selon l'heure ; les goldens de l'accueil la
+    fixent (`HomeGreeting.fixedHour = 9`), sinon la CI du soir lisait « BONSOIR ».
