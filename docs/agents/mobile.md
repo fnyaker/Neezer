@@ -8981,3 +8981,10 @@ maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a don
 - **Les lignes d'un album et d'un artiste** portent aussi le cœur et le « + ». Leur modèle ne tient pas
   d'état « aimé » : `RowHeart` (`:feature:trackactions`) garde l'état de la ligne jusqu'à la
   prochaine lecture de la liste, écrit une fois, et un refus le remet (`RowHeartTest`).
+
+**Le menu des actions et les toasts passent AU-DESSUS du lecteur plein écran.** Composés dans le
+contenu de la coquille, ils étaient sous l'`overlay` du lecteur : depuis le lecteur, son « ⋯ », son
+« + », « Radio lancée » et tout toast d'échec étaient invisibles (bughunt du 2026-12-01 : « Ajouter à
+une playlist » sans effet). Règle : tant que `NowPlayingState.open`, `TrackActionsHost` et
+`NzToastHost` sont composés APRÈS `NowPlayingHost` ; sinon à leur place dans le contenu — une seule
+instance à la fois.
