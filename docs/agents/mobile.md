@@ -8999,3 +8999,6 @@ cause affichée, `PROVIDER_SKIPS_MAX` = 10 de suite au plus, puis pause avec la 
 Deezer s'arrête en moins d'une seconde (mesuré : 11 requêtes, index 10). C'était aussi la « rafale
 de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le lecteur s'arrêtait
 (reproduit contre `perf_api --serve`, pause à l'index 20).
+- **Les onglets de la Bibliothèque sont les sous-onglets du web** (`LibraryNav.svelte`'s `.subtab`) :
+  des mots, pas des pilules — 46 dp, 14 sp/600, `--dim` puis `--tx` une fois choisi, un trait de 2 dp
+  `--ac-text` sous le choisi, un filet `--ln` sous toute la bande, 12 dp avant les outils.

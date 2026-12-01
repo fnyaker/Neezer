@@ -41,6 +41,11 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.draw.drawBehind
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -395,20 +400,61 @@ private fun LeafBar(state: LibraryModel.State, onPick: (LibraryLeaf) -> Unit) {
         val index = leaves.indexOf(state.leaf)
         if (index >= 0) strip.animateScrollToItem(index)
     }
-    androidx.compose.foundation.lazy.LazyRow(
-        state = strip,
-        modifier = Modifier.fillMaxWidth().testTag(LIBRARY_LEAVES_TAG),
-        contentPadding = PaddingValues(horizontal = NzSpacing.pageX, vertical = NzSpacing.s),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
+    val colors = Sillon.colors
+    // The web's sub-tabs (`LibraryNav.svelte`'s `.subtab`): words, not pills —
+    // 46 dp, 14 sp/600, `--dim` turning `--tx` when chosen, a 2 dp `--ac-text`
+    // line under the chosen one, a hairline under the whole strip.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = NzSpacing.s)
+            // The web's 12 px between the strip and the tools under it.
+            .padding(bottom = 12.dp)
+            .drawBehind {
+                val y = size.height - 0.5.dp.toPx()
+                drawLine(colors.ln, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+            },
     ) {
-        items(leaves.size) { index ->
-            val leaf = leaves[index]
-            NzChip(
-                text = leaf.label,
-                selected = state.leaf == leaf,
-                onClick = { onPick(leaf) },
-            )
+        androidx.compose.foundation.lazy.LazyRow(
+            state = strip,
+            modifier = Modifier.fillMaxWidth().testTag(LIBRARY_LEAVES_TAG),
+            contentPadding = PaddingValues(horizontal = NzSpacing.pageX - 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(leaves.size) { index ->
+                val leaf = leaves[index]
+                val on = state.leaf == leaf
+                Box(
+                    modifier = Modifier
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Tab) { onPick(leaf) }
+                        .semantics { selected = on }
+                        .drawBehind {
+                            if (on) {
+                                val inset = 12.dp.toPx()
+                                val y = size.height - 1.dp.toPx()
+                                drawLine(
+                                    colors.acText,
+                                    androidx.compose.ui.geometry.Offset(inset, y),
+                                    androidx.compose.ui.geometry.Offset(size.width - inset, y),
+                                    2.dp.toPx(),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                )
+                            }
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = leaf.label,
+                        style = Sillon.type.label.copy(fontSize = 14.sp),
+                        color = if (on) colors.tx else colors.dim,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
