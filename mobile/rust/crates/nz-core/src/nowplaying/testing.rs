@@ -248,6 +248,10 @@ fn answer_for(method: &str, route: &str) -> (u16, Vec<u8>) {
         ("GET", "/api/me") => ok(ME),
         ("GET", "/api/lyrics/9001") => ok(LYRICS),
         ("GET", "/api/lyrics/9002") => ok(NO_LYRICS),
+        ("GET", "/api/analysis/9001") => ok(
+            r#"{"ready":true,"style":"ambient","styleLabel":"Ambient","bpm":119.6,"styleSource":"model"}"#,
+        ),
+        ("GET", "/api/analysis/9002") => ok(r#"{"ready":false,"pending":["9002"]}"#),
         ("GET", "/api/radio/track/9001") => ok(TRACK_RADIO),
         ("GET", "/api/radio/track/9002") => ok(r#"{"tracks":[]}"#),
         _ => (404, br#"{"error":"not found"}"#.to_vec()),

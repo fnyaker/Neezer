@@ -72,6 +72,9 @@ class NowPlayingModel(
         val audio: AudioSettings? = null,
         /** The episode's rate chip, when a show has one. */
         val speedRate: Float? = null,
+        /** The header's `.ctx-s` line (« Ambient · 120 BPM ») and the title it is for. */
+        val style: String? = null,
+        val styleKey: String? = null,
     ) {
         val current: NowPlaying? get() = snapshot?.current
         val playing: Boolean get() = snapshot?.state == PlayState.PLAYING
@@ -300,8 +303,32 @@ class NowPlayingModel(
         return state.current?.key?.takeIf { it.isNotBlank() }
     }
 
+    /**
+     * The genre the server serves for [key] — `lib/trackverdict.js`: the copy on
+     * disk first (0 requests), then ONE `GET /api/analysis/<id>` once the audio
+     * is under way ([playing], the same ladder rule as the lyrics). A failure or
+     * an old server leaves the line empty: it is a label, never an error.
+     */
+    suspend fun loadStyle(key: String, playing: Boolean) {
+        if (key.isBlank()) return
+        if (_state.value.styleKey != key) {
+            val cached = withContext(io) { runCatching { service.cachedStyle(key) }.getOrNull() }
+            _state.update { it.copy(style = styleLine(cached), styleKey = key) }
+        }
+        if (!playing || _state.value.style != null) return
+        val fresh = withContext(io) { runCatching { service.trackStyle(key) }.getOrNull() } ?: return
+        _state.update { if (it.styleKey == key) it.copy(style = styleLine(fresh)) else it }
+    }
+
     /** One save of the queue's order is the player's: nothing is written here. */
     suspend fun warmAudio() = withContext(io) { refresh() }
+}
+
+/** `{styleLabel} · {bpm} BPM`, the SPA's `.ctx-s`; `null` when there is no genre. */
+internal fun styleLine(style: uniffi.nz_ffi.TrackStyleData?): String? {
+    val label = style?.label?.trim().orEmpty()
+    if (label.isEmpty()) return null
+    return if (style!!.bpm > 0u) "$label · ${style.bpm} BPM" else label
 }
 
 /** The badge's own text: `Auto`, `FLAC`, `320`… (the SPA's `SHORT` map). */

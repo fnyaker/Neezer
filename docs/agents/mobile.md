@@ -9014,3 +9014,7 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   de `nz-core` est indexé par chaîne, et le lecteur s'ouvre par-dessus l'écran Visualiseur. Avec la
   même clé (`bars`), fermer le lecteur retirait la vue de l'écran resté dessous et coupait son
   analyse.
+- **L'en-tête du lecteur dit le genre du titre** (`.ctx-s` du web : « Ambient · 120 BPM », « Podcast »
+  pour un épisode). `GET /api/analysis/<id>` : la copie disque d'abord (0 requête), puis UNE requête
+  seulement quand l'audio joue (la règle d'échelle des paroles). `{"ready": false}` (mesure en cours)
+  n'est pas gardé, la prochaine ouverture redemande ; un échec laisse la ligne vide, jamais une erreur.

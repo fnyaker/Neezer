@@ -335,7 +335,31 @@ internal fun PlayerHeader(
                 onTextLayout = { labelFits = !it.hasVisualOverflow },
                 modifier = Modifier.alpha(if (labelFits) 1f else 0f),
             )
-            playbackStatus(state)?.let { status ->
+            val key = state.current?.key
+            LaunchedEffect(key, state.playing) {
+                if (key != null && state.current?.isEpisode != true) model.loadStyle(key, state.playing)
+            }
+            val status = playbackStatus(state)
+            // `.ctx-s`: the genre (or « Podcast ») when nothing more urgent is said.
+            val ctx = when {
+                status != null -> null
+                state.current?.isEpisode == true -> "Podcast"
+                state.styleKey == key -> state.style
+                else -> null
+            }
+            if (ctx != null) {
+                Text(
+                    text = ctx,
+                    style = Sillon.type.labelMono.copy(
+                        letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
+                        lineHeight = 14.sp,
+                    ),
+                    color = colors.tx,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            status?.let { status ->
                 Text(
                     text = status,
                     style = Sillon.type.mono,
