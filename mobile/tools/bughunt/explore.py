@@ -1336,8 +1336,29 @@ def fresh_crash(adb: Adb, mark: str) -> tuple[list[str], str]:
 
 
 def media_position(adb: Adb) -> int | None:
-    match = re.search(r"position=(-?\d+)", media_state(adb))
-    return int(match.group(1)) if match else None
+    """The session's position NOW, in ms, as Android's own UI reads it.
+
+    `dumpsys` prints the position STORED at the last state change, which does
+    not move while a title simply plays: two reads 1.5 s apart were equal and
+    the burst measured `clock_delta=no` on a player that was PLAYING (run
+    46704195373, `state_after=PLAYING`). The system UI extrapolates with
+    `updated` (elapsedRealtime of that change) and `speed`; so does this.
+    """
+    line = media_state(adb)
+    match = re.search(r"position=(-?\d+)", line)
+    if not match:
+        return None
+    position = int(match.group(1))
+    updated = re.search(r"updated=(\d+)", line)
+    speed = re.search(r"speed=(-?[\d.]+)", line)
+    if updated and speed:
+        uptime = adb.shell("cat", "/proc/uptime", timeout=10).split()
+        try:
+            now_ms = int(float(uptime[0]) * 1000)
+            position += int((now_ms - int(updated.group(1))) * float(speed.group(1)))
+        except (IndexError, ValueError):
+            pass
+    return position
 
 
 def media_title(adb: Adb) -> str:

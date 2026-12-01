@@ -343,7 +343,7 @@ private fun TileGrid(
 
 /** The discovery sheet: the breadth slider, « Découvrir », and the five answers. */
 @Composable
-private fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
+internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
     val colors = Sillon.colors
     val type = Sillon.type
     val tile = state.picked ?: return
@@ -370,7 +370,11 @@ private fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                 Text(state.aim?.name ?: "Équilibré", style = type.label)
             }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                items(state.levels, key = { it.level }) { notch ->
+                // An Int key, never the record's `UInt`: a lazy key must fit a
+                // Bundle, and a boxed `UInt` crashed the app the moment a
+                // style's panel opened (« Type of the key 1 is not supported »,
+                // the device hunt on « Découvrir Ambient », run 46704195373).
+                items(state.levels, key = { it.level.toInt() }) { notch ->
                     NzButton(
                         text = notch.name,
                         kind = if (notch.level == state.level.toUInt()) NzButtonKind.Primary else NzButtonKind.Ghost,

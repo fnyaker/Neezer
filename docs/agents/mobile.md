@@ -9082,3 +9082,12 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
 - **Faux positifs du robot à ne pas « corriger »** : un bouton désactivé (« Importer » champ vide),
   une option déjà choisie (« 60 », « Barres »), un titre de section (« ÉCOUTE »), un champ qui ouvre
   le clavier.
+- **Une clé de liste paresseuse tient dans un `Bundle`** : jamais un `UInt`/`ULong` d'UniFFI (classe
+  inline mise en boîte). `items(state.levels, key = { it.level })` faisait planter l'app à
+  l'ouverture du panneau « Découvrir <style> » d'Explorer (`Type of the key 1 is not supported`, run
+  46704195373) ; la clé est `it.level.toInt()` (`DiscoverSheetCrashTest` échoue sur l'ancien code).
+- **La chasse native a besoin de ffmpeg** (le banc transcode) : sans lui chaque flux Opus tombait en
+  500 et la rafale mesurait une pause qui n'était pas celle de l'app. Le serveur sans ffmpeg répond
+  maintenant 503 `ffmpeg-missing` avec sa cause. La position de la session se lit EXTRAPOLÉE
+  (`updated` + `speed`, comme l'interface système) : `dumpsys` imprime la position du dernier
+  changement d'état, immobile pendant une lecture.
