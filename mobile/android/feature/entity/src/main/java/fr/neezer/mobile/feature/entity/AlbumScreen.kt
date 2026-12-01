@@ -74,6 +74,8 @@ data class AlbumActions(
     val playMissing: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
+    /** A row's « + » (and its heart beside it): the playlist picker at once. */
+    val add: ((TrackRow) -> Unit)? = null,
     /** The artist's page. */
     val openArtist: (String) -> Unit = {},
 )
@@ -182,6 +184,7 @@ fun AlbumScreen(
                         playing = playingKey == row.key,
                         onClick = { actions.playFrom(row) },
                         onMore = { actions.more(row) },
+                        onAdd = actions.add?.let { add -> { add(row) } },
                         onSwipeQueue = { actions.queueNext(row) },
                         modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut).then(pad),
                     )
@@ -212,6 +215,7 @@ fun AlbumScreen(
                                 playing = playingKey == row.key,
                                 onClick = { actions.playMissing(row) },
                                 onMore = { actions.more(row) },
+                                onAdd = actions.add?.let { add -> { add(row) } },
                                 onSwipeQueue = { actions.queueNext(row) },
                                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut).then(pad),
                             )

@@ -106,6 +106,8 @@ data class ArtistActions(
     val playTrack: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
+    /** A row's « + » (and its heart beside it): the playlist picker at once. */
+    val add: ((TrackRow) -> Unit)? = null,
     val retryTracks: () -> Unit = {},
     val retryCredits: () -> Unit = {},
     /** A role chip of the Crédits tab. */
@@ -404,6 +406,7 @@ private fun LazyListScope.artistOverview(
                 playing = playingKey == row.key,
                 onClick = { actions.playTop(row) },
                 onMore = { actions.more(row) },
+                onAdd = actions.add?.let { add -> { add(row) } },
                 onSwipeQueue = { actions.queueNext(row) },
                 modifier = pad,
             )
@@ -567,6 +570,7 @@ private fun LazyListScope.artistTracks(
                 playing = playingKey == row.key,
                 onClick = { actions.playTrack(row) },
                 onMore = { actions.more(row) },
+                onAdd = actions.add?.let { add -> { add(row) } },
                 onSwipeQueue = { actions.queueNext(row) },
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut).then(notePad),
             )
@@ -635,6 +639,7 @@ private fun LazyListScope.artistCredits(
                 playing = playingKey == row.key,
                 onClick = { actions.playFromCredits(row) },
                 onMore = { actions.more(row) },
+                onAdd = actions.add?.let { add -> { add(row) } },
                 onSwipeQueue = { actions.queueNext(row) },
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut).then(notePad),
             )

@@ -8976,3 +8976,6 @@ maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a don
   (`LibraryModel.toggleLike` : le glyphe change dans la même image, une écriture, un refus le remet et
   « Réessayer » refait la MÊME écriture). Le « Réessayer » du cœur du lecteur rappelait toujours
   « aimer », même après un « retirer » raté : corrigé.
+- **Les lignes d'un album et d'un artiste** portent aussi le cœur et le « + ». Leur modèle ne tient pas
+  d'état « aimé » : `RowHeart` (`:feature:trackactions`) garde l'état de la ligne jusqu'à la
+  prochaine lecture de la liste, écrit une fois, et un refus le remet (`RowHeartTest`).

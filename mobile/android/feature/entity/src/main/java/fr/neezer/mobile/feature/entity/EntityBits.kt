@@ -319,6 +319,8 @@ internal fun EntityTrackRow(
     number: Int? = null,
     showCover: Boolean = true,
     playing: Boolean = false,
+    /** The web's row on a phone: the heart and « + » where the duration stood. */
+    onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -391,11 +393,20 @@ internal fun EntityTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = nzDuration(row.durationS.toInt()),
-                style = Sillon.type.mono,
-                color = colors.dim,
-            )
+            if (onAdd != null) {
+                fr.neezer.mobile.feature.trackactions.RowHeart(row)
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    onClick = onAdd,
+                )
+            } else {
+                Text(
+                    text = nzDuration(row.durationS.toInt()),
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+            }
             NzIconButton(
                 glyph = NzGlyph.MoreVertical,
                 contentDescription = "Plus d'actions pour ${row.title}",
