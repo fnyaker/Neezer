@@ -80,9 +80,14 @@ class ShellSmokeTest {
         rule.onNodeWithContentDescription("Bibliothèque Neezer").assertIsDisplayed()
     }
 
-    /** L'onglet Podcasts ouvre l'écran MB13, plus le placeholder MB0 (audit, bloqueur 2). */
+    /**
+     * Les podcasts ouvrent l'écran MB13 — depuis la Bibliothèque : Podcasts est
+     * un MONDE de Biblio (« Musique | Podcasts », `LibraryNav.svelte` du web),
+     * plus un cinquième item de la barre.
+     */
     @Test
-    fun podcastsTabOpensTheRealScreen() {
+    fun podcastsWorldOpensTheRealScreen() {
+        rule.onNode(hasText("Biblio") and hasClickAction()).performClick()
         rule.onNode(hasText("Podcasts") and hasClickAction()).performClick()
         rule.onNodeWithContentDescription("Podcasts Neezer").assertIsDisplayed()
     }
