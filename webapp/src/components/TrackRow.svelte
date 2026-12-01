@@ -273,7 +273,7 @@
     on:contextmenu={menu}
     on:keydown={(e) => menuKey(e, menu)}
   >
-    <button class="play" on:click={play} aria-label="Lire">
+    <button class="play" on:click={play} aria-label={isPlaying ? "Pause" : "Lire"}>
       {#if isPlaying && $playbackIdle}
         <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
       {:else if isPlaying}

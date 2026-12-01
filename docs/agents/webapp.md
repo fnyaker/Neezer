@@ -1100,3 +1100,11 @@ and classifies what each click did (`navigated`, `opened-layer`, `state-changed`
 `screens/`. It is a report, not a gate: it needs Chromium and a bench server, like the other
 `test/*/run.mjs` benches, and it is never part of `npm test`. The contract (outcomes, severity,
 deduplication, the report template) is [bughunt.md](bughunt.md).
+
+**Controls say what they do, and copy works on http.** A button that flips play/pause carries
+the name of the action it will take (`aria-label={playing ? "Pause" : "Lecture"}`), never a
+fixed « Lecture/Pause »: a fixed name hides the state from a screen reader and from every bench.
+Every copy goes through `copyText` (`lib/log.js`): on a plain-http LAN address
+`navigator.clipboard` is `undefined`, and `navigator.clipboard?.writeText(...)` silently did
+nothing (measured: `isSecureContext=false`, the fallback copied the text). A refused copy says
+« Copie impossible ». Both checked by `test/controls.test.mjs`.

@@ -1,4 +1,5 @@
 <script>
+  import { copyText } from "../lib/log.js";
   // Export a playlist / album / your favorites: as AUDIO (one ZIP, in a format
   // you pick — a USB stick, another player, a car radio), to one of your
   // accounts on another SERVICE (Spotify, YouTube Music, the server's Deezer),
@@ -105,12 +106,8 @@
   }
 
   async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(linkUrl());
-      toasts.push("Lien copié");
-    } catch {
-      toasts.push("Copie impossible");
-    }
+    if (await copyText(linkUrl())) toasts.push("Lien copié");
+    else toasts.push("Copie impossible — sélectionnez le lien", "error");
   }
 
   async function revokeLink() {
@@ -211,9 +208,8 @@
 
   function copyMissing() {
     const text = (job?.missing || []).map((m) => [m.artist, m.title].filter(Boolean).join(" - ")).join("\n");
-    navigator.clipboard?.writeText(text).then(
-      () => toasts.push("Liste copiée"),
-      () => {},
+    copyText(text).then((ok) =>
+      ok ? toasts.push("Liste copiée") : toasts.push("Copie impossible", "error"),
     );
   }
 

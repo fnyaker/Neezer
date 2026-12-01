@@ -97,7 +97,7 @@ async function clickVisible(page, name, timeout = 2500) {
 async function ensurePlaying(page) {
   let a = await readAudio(page);
   if (a.count && !a.paused) return true;
-  const pps = page.locator('button[aria-label="Lecture/Pause"]');
+  const pps = page.locator("button.pp");
   const visible = [];
   for (let i = 0; i < (await pps.count()); i++) if (await pps.nth(i).isVisible().catch(() => false)) visible.push(i);
   // The full-screen player is later in the DOM than the bar: when both are

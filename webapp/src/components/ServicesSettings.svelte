@@ -1,4 +1,5 @@
 <script>
+  import { copyText } from "../lib/log.js";
   // Réglages → Compte → Services de streaming: which of the user's accounts
   // elsewhere a playlist can be exported to, and (admin) the server's Spotify app.
   import { onMount } from "svelte";
@@ -72,9 +73,8 @@
   }
 
   function copy(text) {
-    navigator.clipboard?.writeText(text).then(
-      () => toasts.push("Copié"),
-      () => {},
+    copyText(text).then((ok) =>
+      ok ? toasts.push("Copié") : toasts.push("Copie impossible — sélectionnez l'adresse", "error"),
     );
   }
 

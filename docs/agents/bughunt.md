@@ -264,3 +264,14 @@ Eight rules came out of the first passes, each from a measured failure:
    the first run failed for the wrong reason (`title-not-found`). The queue is written through
    `sessionStorage.__inject` (a direct localStorage write is overwritten by the app's own save on
    unload) and the page reloads before the burst.
+9. **A play/pause press that reads `nothing` is a fixed accessible name, not a dead button.**
+   Run 46714728594 listed « Lecture/Pause » (Accueil), « Lire » (Artiste) and « Lire l'épisode »
+   as `bloquant`: the press DID pause, but only the SVG glyph changed, so the aria snapshot (and a
+   screen reader) saw nothing. Every toggle now names the action it will take (« Lecture » /
+   « Pause », « Lire » / « Pause » on a row, « Mettre l'épisode en pause »), checked from the
+   sources by `webapp/test/controls.test.mjs` (fails on the old code with 6 buttons).
+10. **A `freeze` is real only when the main thread worked.** « Ouvrir le lecteur plein écran »
+   read a 1 029 ms longtask on the runner; traced locally (4 vCPU, SwiftShader) the longest task
+   was 300 ms of wall time for **2 ms of CPU** (a 298 ms style update styling 1 element): the
+   main thread waited while software WebGL held every core. Check `tdur` against `dur` in a
+   Chrome trace before treating such a line as a jank to fix.

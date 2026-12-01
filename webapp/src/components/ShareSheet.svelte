@@ -6,6 +6,7 @@
   // the secondary choice. The link is a revocable capability; the public page
   // and the Opus stream live in neezer/webui/trackshare.py.
   import { trackKey, trackRef } from "../lib/trackkey.js";
+  import { copyText } from "../lib/log.js";
   import { onDestroy, tick } from "svelte";
   import { get } from "svelte/store";
   import { fadeIn, sheet, veil } from "../lib/motion.js";
@@ -223,27 +224,6 @@
       return null;
     } finally {
       linkBusy = false;
-    }
-  }
-
-  async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        const ok = document.execCommand("copy");
-        ta.remove();
-        return ok;
-      } catch {
-        return false;
-      }
     }
   }
 
