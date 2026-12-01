@@ -9051,3 +9051,9 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   l'appareil ; les genres sont demandés à l'ouverture du panneau, une fois.
 - **Banc réel** : `NZ_LIVE_URL=http://127.0.0.1:18431 cargo test -p nz-core --test live -- --ignored`
   lit chaque écran (podcasts d'abord) contre un vrai serveur (`tools/perf_api.py --serve --podcasts`).
+- **Podcasts est un monde de Biblio, pas un cinquième onglet** (`Library.svelte` / `LibraryNav.svelte`
+  du web) : la barre a quatre items (Accueil, Explorer, Biblio, Réglages, 90 dp chacun à 360 dp) et
+  la Bibliothèque porte « Musique | Podcasts » (54 dp, une pastille d'accent qui glisse, une coche),
+  puis l'onglet « Abonnements » et la page des émissions sous la MÊME tête. Le monde podcasts est une
+  colonne, pas un élément de la `LazyColumn` (les émissions défilent elles-mêmes). Les scripts
+  d'émulateur tapent « Biblio » puis « Podcasts » : le segment porte ce mot.

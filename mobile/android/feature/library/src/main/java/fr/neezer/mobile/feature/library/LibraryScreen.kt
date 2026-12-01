@@ -152,6 +152,11 @@ fun LibraryScreen(
     actions: LibraryActions,
     modifier: Modifier = Modifier,
     playingKey: String? = null,
+    /** The world chosen above the leaves (`LibraryNav.svelte`'s segmented control). */
+    world: LibraryWorld = LibraryWorld.Music,
+    onWorld: (LibraryWorld) -> Unit = {},
+    /** The podcasts world's page; `null` hides the selector (a build without it). */
+    podcasts: (@Composable () -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     val listState = rememberLazyListState()
@@ -206,6 +211,25 @@ fun LibraryScreen(
             .semantics { contentDescription = LIBRARY_MARKER },
     ) {
         val columns = if (maxWidth >= 600.dp) 4 else 2
+        if (world == LibraryWorld.Podcasts && podcasts != null) {
+            // The podcasts world: the same head and selector, then the shows'
+            // own page filling the rest — a column, not the music LazyColumn,
+            // because the shows scroll themselves (a lazy list in a lazy list
+            // is the crash `docs/agents/mobile.md` records).
+            androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(colors.bg)) {
+                LibraryHead(
+                    state,
+                    onAdd = { addMenu = true },
+                    onImport = actions.openImport,
+                    onSearch = actions.openSearch,
+                )
+                androidx.compose.foundation.layout.Spacer(Modifier.height(NzSpacing.s))
+                LibraryWorldSelector(world, onWorld)
+                PodcastsSubbar()
+                Box(Modifier.weight(1f).fillMaxWidth()) { podcasts() }
+            }
+            return@BoxWithConstraints
+        }
         Box(Modifier.fillMaxSize().background(colors.bg)) {
             LazyColumn(
                 state = listState,
@@ -219,6 +243,14 @@ fun LibraryScreen(
                         onImport = actions.openImport,
                         onSearch = actions.openSearch,
                     )
+                }
+                if (podcasts != null) {
+                    item(key = "worlds") {
+                        androidx.compose.foundation.layout.Column {
+                            androidx.compose.foundation.layout.Spacer(Modifier.height(NzSpacing.s))
+                            LibraryWorldSelector(world, onWorld)
+                        }
+                    }
                 }
                 item(key = "leaves") { LeafBar(state, actions.selectLeaf) }
                 item(key = "tools") {

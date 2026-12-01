@@ -124,9 +124,6 @@ object Routes {
     data object History
 
     @Serializable
-    data object Podcasts
-
-    @Serializable
     data class Show(val id: String)
 
     @Serializable
@@ -443,7 +440,6 @@ private fun NavGraph(
         composable<Routes.Import> { entry -> ImportEntry(entry.toRoute<Routes.Import>().url, navigator) }
         composable<Routes.Library> { TabRouteSlot() }
         composable<Routes.History> { HistoryEntry(nav = navigator) }
-        composable<Routes.Podcasts> { TabRouteSlot() }
         composable<Routes.Show> { entry -> ShowEntry(entry.toRoute<Routes.Show>().id, navigator) }
         composable<Routes.Releases> { ReleasesEntry(nav = navigator) }
         composable<Routes.ReleaseShelf> {
@@ -489,7 +485,6 @@ internal fun NavHostController.openTab(tab: Tab) {
         Tab.Accueil -> Routes.Home
         Tab.Rechercher -> Routes.Search()
         Tab.Bibliotheque -> Routes.Library()
-        Tab.Podcasts -> Routes.Podcasts
     }
     navigate(route) {
         popUpTo(graph.findStartDestination().id) { saveState = false }
