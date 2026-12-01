@@ -45,4 +45,27 @@ class LibraryRowAddTest {
 
         assertEquals(listOf(row.key), added)
     }
+
+    @Test
+    fun theHeartOfARowLikesThatRow() {
+        val liked = mutableListOf<String>()
+        val row = LibraryFixtures.row("Ouverture", 0)
+        rule.setContent {
+            NzTheme {
+                LibraryTrackRow(
+                    row = row,
+                    playing = false,
+                    onClick = {},
+                    onMore = {},
+                    onSwipeQueue = {},
+                    liked = false,
+                    onLike = { liked += row.key },
+                )
+            }
+        }
+
+        rule.onNodeWithContentDescription("Ajouter Ouverture aux favoris").performClick()
+
+        assertEquals(listOf(row.key), liked)
+    }
 }

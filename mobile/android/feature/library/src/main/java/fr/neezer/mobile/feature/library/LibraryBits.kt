@@ -645,6 +645,8 @@ internal fun LazyListScope.trackRows(
     pane: NzPaneEnter?,
     specs: NzItemSpecs,
     onAdd: ((TrackRow) -> Unit)? = null,
+    onLike: ((TrackRow) -> Unit)? = null,
+    likedOverride: Map<String, Boolean> = emptyMap(),
 ) {
     items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
         val row = window.rowAt(index)
@@ -665,6 +667,8 @@ internal fun LazyListScope.trackRows(
                 onMore = { onMore(row) },
                 onSwipeQueue = { onQueue(row) },
                 onAdd = onAdd?.let { add -> { add(row) } },
+                liked = likedOverride[row.key] ?: row.liked,
+                onLike = onLike?.let { like -> { like(row) } },
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),
             )
         }
@@ -694,6 +698,8 @@ internal fun LibraryTrackRow(
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
     onAdd: (() -> Unit)? = null,
+    liked: Boolean = false,
+    onLike: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -740,6 +746,15 @@ internal fun LibraryTrackRow(
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onLike != null) {
+                // The web's `.fav`: one tap to like or unlike, the glyph flips at once.
+                NzIconButton(
+                    glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
+                    contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
+                    onClick = onLike,
+                    selected = liked,
                 )
             }
             if (onAdd != null) {

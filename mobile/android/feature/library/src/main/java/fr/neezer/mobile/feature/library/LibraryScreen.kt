@@ -83,6 +83,8 @@ class LibraryActions(
     val more: (TrackRow) -> Unit = {},
     /** The « + » of a row: the playlist picker at once (`TrackRow.svelte`'s `.add`). */
     val add: ((TrackRow) -> Unit)? = null,
+    /** The heart of a row: like / unlike in one tap (`TrackRow.svelte`'s `.fav`). */
+    val like: ((TrackRow) -> Unit)? = null,
     val filterArtists: (String) -> Unit = {},
     val sortArtists: (ArtistSort) -> Unit = {},
     val openArtist: (String) -> Unit = {},
@@ -573,6 +575,8 @@ private fun LazyListScope.leaf(
                     pane = pane,
                     specs = specs,
                     onAdd = actions.add,
+                    onLike = actions.like,
+                    likedOverride = state.likedOverride,
                 )
             }
         }
@@ -684,6 +688,8 @@ private fun LazyListScope.leaf(
                     pane = pane,
                     specs = specs,
                     onAdd = actions.add,
+                    onLike = actions.like,
+                    likedOverride = state.likedOverride,
                 )
             }
         }
@@ -721,6 +727,8 @@ private fun LazyListScope.leaf(
                     pane = pane,
                     specs = specs,
                     onAdd = actions.add,
+                    onLike = actions.like,
+                    likedOverride = state.likedOverride,
                 )
             }
         }
