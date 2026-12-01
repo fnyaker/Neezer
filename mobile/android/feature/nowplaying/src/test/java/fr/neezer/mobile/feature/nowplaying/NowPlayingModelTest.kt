@@ -58,6 +58,22 @@ class NowPlayingModelTest {
         assertEquals(listOf(PlayerCommand.Play, PlayerCommand.Pause), player.commands)
     }
 
+    /**
+     * **While a title buffers, the button pauses** (the web's `$playing` is the
+     * intent): it read « Lecture » at every track start and every « Suivant »,
+     * and a tap meant to pause sent « Play ». Fails on the old code: `Play`.
+     */
+    @Test
+    fun a_tap_while_buffering_pauses() = runTest {
+        val player = FakePlayerPort(snapshot = FakePlayerPort.snapshot(state = PlayState.BUFFERING))
+        val (model, _) = model(player, scope = this)
+        model.refresh()
+        assertTrue("the button shows Pause while buffering", model.state.value.wantsPlay)
+        model.toggle()
+        assertEquals(listOf(PlayerCommand.Pause), player.commands)
+        assertEquals(PlayState.PAUSED, model.state.value.snapshot?.state)
+    }
+
     /** The repeat cycle is the SPA's: off → all → one → off, one command each. */
     @Test
     fun the_repeat_cycle_is_the_spas() = runTest {

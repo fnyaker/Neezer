@@ -28,6 +28,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
@@ -177,6 +180,7 @@ internal fun ImportPhases(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ImportIntro(
     state: ImportModel.State,
     onLink: (String) -> Unit,
@@ -217,9 +221,27 @@ private fun ImportIntro(
         state.detected?.let { label ->
             Text("Lien $label reconnu.", style = Sillon.type.labelSmall, color = colors.dim)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            listOf("Deezer", "Spotify", "YouTube", "Apple Music").forEach { source ->
-                NzChip(text = source, selected = false, onClick = {})
+        // The sources this reads — LABELS, as the web's `ul.sources` (`li` pills
+        // on `--bg-card`), never chips: four buttons with an empty `onClick`
+        // looked like a choice and did nothing (the device hunt measured it).
+        // The one the pasted link was recognised as is lit.
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 10.dp),
+        ) {
+            val detected = state.detected
+            listOf("Deezer", "Spotify", "YouTube et YouTube Music", "Apple Music").forEach { source ->
+                val lit = detected != null && source.startsWith(detected)
+                Text(
+                    text = source,
+                    style = Sillon.type.labelSmall,
+                    color = if (lit) colors.acText else colors.dim,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.s1)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
             }
         }
     }

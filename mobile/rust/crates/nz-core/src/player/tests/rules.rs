@@ -1785,3 +1785,55 @@ fn a_row_skipped_in_its_first_second_reports_a_zero_listen() {
     );
     player.shutdown();
 }
+
+/// **The owner's first symptom, as the device hunt measures it** (bughunt run
+/// 46649876519, release APK: `taps=40 gap_ms=100 playing=0 clock_delta=no`):
+/// 21 « Suivant » 100 ms apart on an ordinary queue of LONG titles served at a
+/// mobile rate, then the player must be PLAYING with its clock moving.
+#[test]
+fn a_burst_of_next_on_long_titles_over_a_slow_link_ends_playing() {
+    let dir = TempDir::new("burst-long");
+    let bench = Bench::start();
+    let long = Fixture::Noise45.write(dir.path());
+    let ids: Vec<String> = (0..30).map(|n| format!("t{n}")).collect();
+    for id in &ids {
+        bench.track(id, &long);
+        bench.slow(id, 256 * 1024);
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: ids.iter().map(|id| track_ref_of(id, 45)).collect(),
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 20.0, 0.3);
+    for n in 0..21 {
+        player.command(Command::Next, 2 + n);
+        pump(&mut sink, 0.1);
+    }
+    let started = Instant::now();
+    let after = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        snapshot.state == PlayState::Playing && player.position().position_s > 0.2
+    });
+    let took = started.elapsed().as_secs_f64();
+    let at = player.position().position_s;
+    pump(&mut sink, 1.5);
+    let later = player.position().position_s;
+    println!(
+        "MEASURE long burst: {:?} at index {:?} after {took:.2} s, clock {at:.2} -> {later:.2}, engine on {:?}, {} requests",
+        after.state,
+        after.index,
+        player.engine.current_id(),
+        bench.requests()
+    );
+    assert_eq!(after.index, Some(21), "21 « Suivant » land on the 22nd row");
+    assert!(
+        later > at,
+        "the clock moves after the burst: {at} -> {later}"
+    );
+    player.shutdown();
+}
