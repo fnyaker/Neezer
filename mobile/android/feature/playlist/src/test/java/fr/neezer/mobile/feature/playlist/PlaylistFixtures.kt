@@ -326,6 +326,13 @@ class FakePlaylistService(
     var job: PlaylistExportJob = PlaylistFixtures.job()
     var importStatus: PlaylistImportStatus = PlaylistFixtures.importDone()
     var searchHits: List<TrackRow> = listOf(PlaylistFixtures.track(500))
+    val likes = mutableListOf<Pair<String, Boolean>>()
+    var likeFails = false
+
+    override suspend fun setLiked(key: String, liked: Boolean) {
+        likes += key to liked
+        if (likeFails) error("hors ligne")
+    }
 
     val calls = mutableListOf<String>()
     var orderSaves = 0

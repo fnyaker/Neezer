@@ -169,6 +169,9 @@ fun PlaylistOrder.toReordered(): PlaylistReordered =
  * implementation, a one-to-one delegation to `nz-ffi/src/playlist.rs`.
  */
 interface PlaylistService {
+    /** « J'aime » / retirer, from a row's heart. */
+    suspend fun setLiked(key: String, liked: Boolean) {}
+
     /** Disk only, no request: what a warm visit paints before a socket opens. */
     suspend fun cachedPlaylist(id: String): PlaylistPage?
 
@@ -252,6 +255,10 @@ interface PlaylistService {
 
 /** The one real implementation: this lot's `nz-ffi` methods, converted. */
 class NZPlaylistService(private val screens: Screens) : PlaylistService {
+    override suspend fun setLiked(key: String, liked: Boolean) {
+        if (liked) screens.like(key) else screens.unlike(key)
+    }
+
     override suspend fun cachedPlaylist(id: String): PlaylistPage? =
         screens.cachedPlaylist(id)?.toPage()
 

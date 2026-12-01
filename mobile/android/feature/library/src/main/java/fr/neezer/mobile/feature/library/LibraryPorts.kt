@@ -117,6 +117,9 @@ interface LibraryService {
 
     suspend fun removeDislike(reference: String)
 
+    /** « J'aime » / retirer, from a row's heart (`PUT`/`DELETE /api/me/favorites`). */
+    suspend fun setLiked(key: String, liked: Boolean) {}
+
     suspend fun cachedUnavailable(): LibraryRows?
 
     suspend fun unavailable(): LibraryRows
@@ -191,6 +194,10 @@ class NzLibraryService(private val screens: Screens) : LibraryService {
     override suspend fun dislikes(): LibraryRows = HandleRows(screens.dislikes())
 
     override suspend fun removeDislike(reference: String) = screens.removeDislike(reference)
+
+    override suspend fun setLiked(key: String, liked: Boolean) {
+        if (liked) screens.like(key) else screens.unlike(key)
+    }
 
     override suspend fun cachedUnavailable(): LibraryRows? =
         screens.cachedUnavailable()?.let(::HandleRows)

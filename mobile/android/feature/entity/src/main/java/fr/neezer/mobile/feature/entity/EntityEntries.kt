@@ -75,6 +75,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             playTrack = model::playFromTracks,
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
+            add = { row -> TrackActions.openPicker(row, nav) },
             retryTracks = model::retryTracks,
             retryCredits = model::retryCredits,
             creditsRole = { role ->
@@ -129,6 +130,7 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             playMissing = model::playMissing,
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
+            add = { row -> TrackActions.openPicker(row, nav) },
             openArtist = { artistId -> nav.go(AppLink.Artist(artistId)) },
         ),
         modifier = modifier,

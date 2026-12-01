@@ -323,10 +323,10 @@ private fun ShelfRowView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
-            CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.album.ifEmpty { row.key })
+            CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.album.ifEmpty { row.key })
             Column(Modifier.weight(1f)) {
-                Text(row.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(row.artists, style = type.label, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.title, style = type.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.artists, style = type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)
             NzIconButton(

@@ -74,6 +74,8 @@ class PlaylistModel(
 ) {
     data class State(
         val id: String = "",
+        /** A heart tapped on a row, before the page is read again: key → liked. */
+        val likedOverride: Map<String, Boolean> = emptyMap(),
         /** The page as the server (or the device's copy) last answered it. */
         val page: PlaylistPage? = null,
         /** The rows the list draws — replaced by every write, never mutated. */
@@ -1064,6 +1066,27 @@ class PlaylistModel(
     }
 
     /** A suggestion under the list: that title, then its radio (`playThenRadio`). */
+    /** Whether [row] shows a filled heart: the person's last tap, else the row. */
+    fun liked(row: TrackRow): Boolean = _state.value.likedOverride[row.key] ?: row.liked
+
+    /** A row's heart: flips at once, one write, a refusal flips it back. */
+    fun toggleLike(row: TrackRow) {
+        val next = !liked(row)
+        _state.update { it.copy(likedOverride = it.likedOverride + (row.key to next)) }
+        scope.launch {
+            try {
+                withContext(io) { service.setLiked(row.key, next) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(likedOverride = it.likedOverride + (row.key to !next)) }
+                toast(
+                    if (next) "Impossible d'ajouter aux favoris : ${NzErrors.text(e)}" else "Impossible de retirer des favoris : ${NzErrors.text(e)}",
+                ) { toggleLike(row) }
+            }
+        }
+    }
+
     fun playRecommendation(row: TrackRow) {
         player.play(listOf(row), "radio", "track:${row.id}")
     }

@@ -153,6 +153,8 @@ class LibraryModel(
         val leaf: LibraryLeaf = LibraryLeaf.Favorites,
         /** The favourites: a windowed handle, and what the table's tools did. */
         val favorites: ScreenState<LibraryRows> = ScreenState.Loading,
+        /** A heart tapped on a row, before the list is read again: key → liked. */
+        val likedOverride: Map<String, Boolean> = emptyMap(),
         val favoriteFilter: String = "",
         val favoriteSort: FavoriteSort = FavoriteSort.Position,
         val favoriteDescending: Boolean = false,
@@ -872,6 +874,33 @@ class LibraryModel(
      * mutation that patches every open list), so the list is read again instead
      * of being spliced locally — one `User`-lane request per removal.
      */
+    /** Whether [row] shows a filled heart: the person's last tap, else the row. */
+    fun liked(row: TrackRow): Boolean = _state.value.likedOverride[row.key] ?: row.liked
+
+    /**
+     * A row's heart (`TrackRow.svelte`'s `.fav`): the glyph flips in the same
+     * frame, then one write. A refusal flips it back and says why, with
+     * « Réessayer » doing the SAME write.
+     */
+    fun toggleLike(row: TrackRow) {
+        val next = !liked(row)
+        _state.update { it.copy(likedOverride = it.likedOverride + (row.key to next)) }
+        scope.launch {
+            try {
+                withContext(io) { service.setLiked(row.key, next) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(likedOverride = it.likedOverride + (row.key to !next)) }
+                NzToasts.show(
+                    text = if (next) "Impossible d'ajouter aux favoris : ${NzErrors.text(e)}" else "Impossible de retirer des favoris : ${NzErrors.text(e)}",
+                    actionLabel = "Réessayer",
+                    onAction = { toggleLike(row) },
+                )
+            }
+        }
+    }
+
     fun removeDislike(row: TrackRow) {
         if (_state.value.busy != null) return
         _state.update { it.copy(busy = "dislike:${row.key}") }

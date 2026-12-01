@@ -394,7 +394,14 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                             fr.neezer.mobile.designsystem.NzToasts.show(
                                 text = NowPlayingCore.cause(it),
                                 actionLabel = "Réessayer",
-                                onAction = { scope.launch { runCatching { target.like(key) } } },
+                                // The SAME write again: a failed « retirer » retried
+                                // used to like the title back.
+                                onAction = {
+                                    scope.launch {
+                                        runCatching { if (liked) target.unlike(key) else target.like(key) }
+                                        model.refresh()
+                                    }
+                                },
                             )
                         }
                     model.refresh()

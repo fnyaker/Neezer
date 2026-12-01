@@ -319,6 +319,8 @@ internal fun EntityTrackRow(
     number: Int? = null,
     showCover: Boolean = true,
     playing: Boolean = false,
+    /** The web's row on a phone: the heart and « + » where the duration stood. */
+    onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -350,7 +352,7 @@ internal fun EntityTrackRow(
             }
             if (showCover) {
                 Box(contentAlignment = Alignment.Center) {
-                    CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+                    CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
                     if (playing) {
                         Box(
                             modifier = Modifier
@@ -376,7 +378,7 @@ internal fun EntityTrackRow(
                 // which read as a clipped row (this lot's first 200 % shot).
                 Text(
                     text = row.title,
-                    style = Sillon.type.body,
+                    style = Sillon.type.rowTitle,
                     color = if (playing) colors.acText else colors.tx,
                     maxLines = 1,
                     softWrap = false,
@@ -384,18 +386,27 @@ internal fun EntityTrackRow(
                 )
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = nzDuration(row.durationS.toInt()),
-                style = Sillon.type.mono,
-                color = colors.dim,
-            )
+            if (onAdd != null) {
+                fr.neezer.mobile.feature.trackactions.RowHeart(row)
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    onClick = onAdd,
+                )
+            } else {
+                Text(
+                    text = nzDuration(row.durationS.toInt()),
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+            }
             NzIconButton(
                 glyph = NzGlyph.MoreVertical,
                 contentDescription = "Plus d'actions pour ${row.title}",

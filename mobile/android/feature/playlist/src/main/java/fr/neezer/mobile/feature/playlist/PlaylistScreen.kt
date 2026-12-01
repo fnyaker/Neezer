@@ -184,6 +184,10 @@ data class PlaylistActions(
     val remove: (Int) -> Unit = {},
     val openRow: (TrackRow, Int) -> Unit = { _, _ -> },
     val more: (TrackRow, Int) -> Unit = { _, _ -> },
+    /** A row's « + »: the playlist picker at once. */
+    val add: ((TrackRow) -> Unit)? = null,
+    /** A row's heart: like / unlike in one tap. */
+    val like: ((TrackRow) -> Unit)? = null,
     val queueNext: (TrackRow) -> Unit = {},
     val query: (String) -> Unit = {},
     val sort: (PlaylistSort) -> Unit = {},
@@ -345,76 +349,61 @@ private fun MembersStack(state: PlaylistModel.State, actions: PlaylistActions) {
 
 @Composable
 private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
-    val colors = Sillon.colors
-    LazyRow(
+    // The web wraps the actions (`flex-wrap`): in a row that scrolled sideways
+    // « Télécharger » was cut at the screen's edge on a 360 dp phone.
+    androidx.compose.foundation.layout.FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        item {
-            NzButton(text = "Lire", onClick = actions.play, glyph = NzGlyph.Play)
-        }
-        item {
+        NzButton(text = "Lire", onClick = actions.play, glyph = NzGlyph.Play)
+        NzButton(
+            text = "Mélanger",
+            onClick = actions.shuffle,
+            glyph = NzGlyph.Shuffle,
+            kind = NzButtonKind.Secondary,
+            enabled = state.trackCount > 0,
+        )
+        // MB15's own control: its states (absent / queued / n of m / done /
+        // failed) are that lot's, the entry point is this one.
+        DownloadButton(context = "playlist:${state.id}")
+        if (state.editable) {
             NzButton(
-                text = "Mélanger",
-                onClick = actions.shuffle,
-                glyph = NzGlyph.Shuffle,
+                text = "Ajouter des titres",
+                onClick = actions.addTracks,
+                glyph = NzGlyph.Plus,
                 kind = NzButtonKind.Secondary,
-                enabled = state.trackCount > 0,
+            )
+            NzButton(
+                text = if (state.editing) "Terminé" else "Modifier",
+                onClick = actions.toggleEdit,
+                glyph = if (state.editing) NzGlyph.Check else NzGlyph.Grip,
+                kind = if (state.editing) NzButtonKind.Primary else NzButtonKind.Secondary,
+                enabled = state.manualView || state.editing,
+            )
+        } else if (actions.toggleFavorite != null) {
+            NzIconButton(
+                glyph = NzGlyph.Heart,
+                contentDescription = "Ajouter aux favoris",
+                selected = state.page?.meta?.isFavorite == true,
+                onClick = actions.toggleFavorite,
             )
         }
-        item {
-            // MB15's own control: its states (absent / queued / n of m / done /
-            // failed) are that lot's, the entry point is this one.
-            DownloadButton(context = "playlist:${state.id}")
-        }
-        if (state.editable) {
-            item {
-                NzButton(
-                    text = "Ajouter des titres",
-                    onClick = actions.addTracks,
-                    glyph = NzGlyph.Plus,
-                    kind = NzButtonKind.Secondary,
-                )
-            }
-            item {
-                NzButton(
-                    text = if (state.editing) "Terminé" else "Modifier",
-                    onClick = actions.toggleEdit,
-                    glyph = if (state.editing) NzGlyph.Check else NzGlyph.Grip,
-                    kind = if (state.editing) NzButtonKind.Primary else NzButtonKind.Secondary,
-                    enabled = state.manualView || state.editing,
-                )
-            }
-        } else if (actions.toggleFavorite != null) {
-            item {
-                NzIconButton(
-                    glyph = NzGlyph.Heart,
-                    contentDescription = "Ajouter aux favoris",
-                    selected = state.page?.meta?.isFavorite == true,
-                    onClick = actions.toggleFavorite,
-                )
-            }
-        }
         if (state.role == PlaylistRole.EDITOR || state.role == PlaylistRole.VIEWER) {
-            item {
-                NzButton(
-                    text = "Quitter",
-                    onClick = actions.leavePlaylist,
-                    glyph = NzGlyph.LogOut,
-                    kind = NzButtonKind.Ghost,
-                )
-            }
+            NzButton(
+                text = "Quitter",
+                onClick = actions.leavePlaylist,
+                glyph = NzGlyph.LogOut,
+                kind = NzButtonKind.Ghost,
+            )
         }
-        item { Spacer(Modifier.width(NzSpacing.xxs)) }
         if (state.canManage) {
-            item {
-                NzIconButton(
-                    glyph = NzGlyph.More,
-                    contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
-                    onClick = actions.openMore,
-                )
-            }
+            NzIconButton(
+                glyph = NzGlyph.More,
+                contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
+                onClick = actions.openMore,
+            )
         }
     }
 }
@@ -540,6 +529,9 @@ private fun Tracks(
                     onMore = { actions.more(row, index) },
                     onSwipeQueue = { actions.queueNext(row) },
                     modifier = motion,
+                    liked = state.likedOverride[row.key] ?: row.liked,
+                    onLike = actions.like?.let { like -> { like(row) } },
+                    onAdd = actions.add?.let { add -> { add(row) } },
                 )
             }
         }
@@ -583,6 +575,9 @@ private fun PlaylistRow(
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    liked: Boolean = false,
+    onLike: (() -> Unit)? = null,
+    onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -594,27 +589,45 @@ private fun PlaylistRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
-            CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+            CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
                 Text(
                     text = row.title,
-                    style = Sillon.type.body,
+                    style = Sillon.type.rowTitle,
                     color = colors.tx,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
+            // The web's row on a phone (`TrackRow.svelte`): the heart and the
+            // « + » where the duration stood.
+            if (onLike != null) {
+                NzIconButton(
+                    glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
+                    contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
+                    onClick = onLike,
+                    selected = liked,
+                )
+            }
+            if (onAdd != null) {
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    onClick = onAdd,
+                )
+            } else {
+                Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
+            }
             NzIconButton(
                 glyph = NzGlyph.MoreVertical,
                 contentDescription = "Plus d'actions pour ${row.title}",

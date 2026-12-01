@@ -491,5 +491,26 @@ class PlaylistModelTest {
         model.playRecommendation(suggestion)
         assertEquals(listOf(1 to "track:rec-1"), harness.player.played)
     }
-}
 
+    /** A row's heart flips at once and writes once; a refusal flips it back and offers the same write. */
+    @Test
+    fun a_row_heart_flips_at_once_and_a_refusal_flips_it_back() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        val row = PlaylistFixtures.tracks(1).first().copy(liked = false)
+
+        model.toggleLike(row)
+        assertEquals(true, model.liked(row))
+        advanceUntilIdle()
+        assertEquals(listOf(row.key to true), harness.service.likes)
+
+        harness.service.likeFails = true
+        model.toggleLike(row)
+        advanceUntilIdle()
+        assertEquals("the refusal puts the heart back", true, model.liked(row))
+        assertEquals(listOf(row.key to true, row.key to false), harness.service.likes)
+        assertEquals("« Réessayer » is offered", true, harness.retryValue != null)
+    }
+}

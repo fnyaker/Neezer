@@ -644,6 +644,9 @@ internal fun LazyListScope.trackRows(
     onQueue: (TrackRow) -> Unit,
     pane: NzPaneEnter?,
     specs: NzItemSpecs,
+    onAdd: ((TrackRow) -> Unit)? = null,
+    onLike: ((TrackRow) -> Unit)? = null,
+    likedOverride: Map<String, Boolean> = emptyMap(),
 ) {
     items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
         val row = window.rowAt(index)
@@ -663,6 +666,9 @@ internal fun LazyListScope.trackRows(
                 onClick = { onPlay(row) },
                 onMore = { onMore(row) },
                 onSwipeQueue = { onQueue(row) },
+                onAdd = onAdd?.let { add -> { add(row) } },
+                liked = likedOverride[row.key] ?: row.liked,
+                onLike = onLike?.let { like -> { like(row) } },
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),
             )
         }
@@ -691,6 +697,9 @@ internal fun LibraryTrackRow(
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    onAdd: (() -> Unit)? = null,
+    liked: Boolean = false,
+    onLike: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
@@ -703,7 +712,7 @@ internal fun LibraryTrackRow(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+                CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
                 if (playing) {
                     Box(
                         modifier = Modifier
@@ -724,7 +733,7 @@ internal fun LibraryTrackRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = row.title,
-                    style = Sillon.type.body,
+                    style = Sillon.type.rowTitle,
                     color = if (playing) colors.acText else colors.tx,
                     maxLines = 1,
                     softWrap = false,
@@ -732,18 +741,38 @@ internal fun LibraryTrackRow(
                 )
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = fr.neezer.mobile.designsystem.nzDuration(row.durationS.toInt()),
-                style = Sillon.type.mono,
-                color = colors.dim,
-            )
+            if (onLike != null) {
+                // The web's `.fav`: one tap to like or unlike, the glyph flips at once.
+                NzIconButton(
+                    glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
+                    contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
+                    onClick = onLike,
+                    selected = liked,
+                )
+            }
+            if (onAdd != null) {
+                // The web's row on a phone (`TrackRow.svelte`'s `.add`): « + » is
+                // one tap to a playlist, where the duration stood — the web hides
+                // the duration at this width too.
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter ${row.title} à une playlist",
+                    onClick = onAdd,
+                )
+            } else {
+                Text(
+                    text = fr.neezer.mobile.designsystem.nzDuration(row.durationS.toInt()),
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+            }
             NzIconButton(
                 glyph = NzGlyph.MoreVertical,
                 contentDescription = "Plus d'actions pour ${row.title}",

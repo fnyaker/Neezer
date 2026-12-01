@@ -8957,3 +8957,25 @@ STATE_IDLE or STATE_ENDED` sur le fil principal, et l'app meurt (trois fois en u
 fenêtre vide est IDLE (`sessionStateOf`), l'invalidation suivante montre l'état réel
 (`SessionStateTest`, qui reproduit l'exception sans la règle). Le journal du job natif imprime
 maintenant la pile d'un crash (`explore.py#crash_blocks`) : c'est elle qui a donné la cause.
+
+### NC6 — Les listes et l'accueil, plus près du web (2026-12-01)
+
+- **Une ligne de titre a la typographie du web** (`TrackRow.svelte`) : pochette 40 dp, titre 15 sp
+  graisse 600 (`Sillon.type.rowTitle`), artistes 13 sp (`rowSub`), 12 dp d'écart. Six écrans avaient
+  chacun sa copie de la ligne (bibliothèque, playlist, playlist partagée, recherche, fiches,
+  nouveautés) : tous lisent les deux jetons, une prochaine retouche se fait en un endroit.
+- **Les actions d'une playlist passent à la ligne** (`FlowRow`, le `flex-wrap` du web) : dans une rangée
+  qui défilait, « Télécharger » était coupé au bord d'un téléphone de 360 dp.
+- **La barre de l'accueil** : l'indication est « Rechercher » (celle du web) et le disque est le
+  bouton principal (`--btn`), pas un disque crème qui se lisait comme désactivé.
+- **Le « + » d'une ligne de la Bibliothèque** ouvre le choix de playlist en UN tap
+  (`TrackActions.openPicker`), à la place de la durée — le web cache aussi la durée sur téléphone.
+  Fermer ce choix ferme tout : il n'y a pas de menu derrière, et le menu n'est pas peint une image
+  avant (`request.picker`).
+- **Le cœur d’une ligne de la Bibliothèque et d’une playlist** aime ou retire en un tap, optimiste
+  (`LibraryModel.toggleLike` : le glyphe change dans la même image, une écriture, un refus le remet et
+  « Réessayer » refait la MÊME écriture). Le « Réessayer » du cœur du lecteur rappelait toujours
+  « aimer », même après un « retirer » raté : corrigé.
+- **Les lignes d'un album et d'un artiste** portent aussi le cœur et le « + ». Leur modèle ne tient pas
+  d'état « aimé » : `RowHeart` (`:feature:trackactions`) garde l'état de la ligne jusqu'à la
+  prochaine lecture de la liste, écrit une fois, et un refus le remet (`RowHeartTest`).

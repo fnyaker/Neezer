@@ -861,11 +861,11 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = row.title,
-                style = Sillon.type.body,
+                style = Sillon.type.rowTitle,
                 color = colors.tx,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -879,7 +879,7 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
             ) {
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

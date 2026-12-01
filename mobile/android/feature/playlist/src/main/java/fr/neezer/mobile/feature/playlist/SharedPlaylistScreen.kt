@@ -205,18 +205,18 @@ private fun SharedRowView(row: PlaylistSharedRow, onPlay: (PlaylistSharedRow) ->
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        CoverImage(url = row.row.cover, sizeDp = 44.dp, seed = row.row.id)
+        CoverImage(url = row.row.cover, sizeDp = 40.dp, seed = row.row.id)
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
             Text(
                 row.row.title,
-                style = Sillon.type.body,
+                style = Sillon.type.rowTitle,
                 color = if (row.streamable) colors.tx else colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 if (row.streamable) row.row.artists else "${row.row.artists} · pas encore archivé",
-                style = Sillon.type.bodySmall,
+                style = Sillon.type.rowSub,
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

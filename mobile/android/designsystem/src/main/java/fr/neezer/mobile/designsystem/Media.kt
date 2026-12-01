@@ -35,11 +35,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import uniffi.nz_ffi.TrackRow
 
 // -- the Sillon groove --------------------------------------------------------
@@ -348,10 +350,11 @@ fun TrackRowView(
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            // The web's row (`TrackRow.svelte`): a 40 px sleeve, 12 px apart.
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+                CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
                 if (playing) {
                     Box(
                         modifier = Modifier
@@ -367,14 +370,17 @@ fun TrackRowView(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = row.title,
-                    style = Sillon.type.body,
+                    // `.t`: 15 px, 600 — the 16 px regular body read thin and large
+                    // beside the web's list.
+                    style = Sillon.type.rowTitle,
                     color = if (playing) colors.acText else colors.tx,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    // `.a`: 13 px.
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

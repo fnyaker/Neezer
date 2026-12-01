@@ -960,6 +960,52 @@ fn a_flow_press_replaces_the_next_title_and_the_flow_goes_on() {
     player.shutdown();
 }
 
+/// **A burst of « Suivant » in a Flow ends PLAYING** — the bughunt's burst
+/// (20 taps 100 ms apart on the full-screen player, run 46550775358) left the
+/// player stopped with a frozen clock. A Flow holds one title ahead, so most
+/// taps land on the LAST row while a refill is in flight.
+#[test]
+fn a_burst_of_next_in_a_flow_ends_playing() {
+    let dir = TempDir::new("flow-burst");
+    let bench = Bench::start();
+    let cos = Fixture::Tone440.write(dir.path());
+    let ids: Vec<String> = (0..40).map(|n| format!("f{n}")).collect();
+    for id in &ids {
+        bench.track(id, &cos);
+    }
+    bench.flow_batch(&[ids[0].as_str(), ids[1].as_str()]);
+    for id in &ids[2..] {
+        bench.flow_batch(&[id.as_str()]);
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(Command::StartFlow { style: None }, 1);
+    let _ = pump_until_audio(&mut sink, &player, 15.0, 0.3);
+
+    for n in 0..20 {
+        player.command(Command::Next, 2 + n);
+        pump(&mut sink, 0.1);
+    }
+    let after = pump_until(&mut sink, &player, 20.0, |snapshot| {
+        snapshot.state == PlayState::Playing
+    });
+    let at = player.position().position_s;
+    pump(&mut sink, 1.5);
+    let later = player.position().position_s;
+    println!(
+        "MEASURE flow burst: {:?} at index {:?} of {}, clock {at:.2} -> {later:.2}, {} flow calls",
+        after.state,
+        after.index,
+        after.len,
+        bench.flow_calls()
+    );
+    assert!(
+        later > at,
+        "the clock moves after the burst: {at} -> {later}"
+    );
+    player.shutdown();
+}
+
 /// A sleep timer of zero… a `Minutes` timer pauses the transport at its own
 /// deadline, and the label counts down (nothing is invented on screen).
 #[test]

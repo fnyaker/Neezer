@@ -68,6 +68,13 @@ class LibraryModelTest {
         var unavailableCalls = 0
         var probeCalls = 0
         var removed = mutableListOf<String>()
+        val likes = mutableListOf<Pair<String, Boolean>>()
+        var likeFails = false
+
+        override suspend fun setLiked(key: String, liked: Boolean) {
+            likes += key to liked
+            if (likeFails) error("hors ligne")
+        }
         val orders = mutableListOf<List<String>>()
         /** Les noms des playlists créées, dans l'ordre. */
         val created = mutableListOf<String>()
@@ -277,6 +284,25 @@ class LibraryModelTest {
         }
 
         val state get() = model.state.value
+    }
+
+    /**
+     * A row's heart flips in the same frame and writes once; a refusal flips it
+     * back (the web's `.fav`, optimistic).
+     */
+    @Test
+    fun aRowHeartFlipsAtOnceAndARefusalFlipsItBack() {
+        val harness = Harness().loaded()
+        val row = LibraryFixtures.row("Ouverture", 0).copy(liked = true)
+
+        harness.model.toggleLike(row)
+        assertEquals(false, harness.model.liked(row))
+        assertEquals(listOf(row.key to false), harness.service.likes)
+
+        harness.service.likeFails = true
+        harness.model.toggleLike(row)
+        assertEquals("the refusal puts the heart back", false, harness.model.liked(row))
+        assertEquals(listOf(row.key to false, row.key to true), harness.service.likes)
     }
 
     // -- the data --------------------------------------------------------------
