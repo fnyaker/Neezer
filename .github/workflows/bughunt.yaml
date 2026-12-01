@@ -165,6 +165,25 @@ jobs:
         if: steps.harness.outputs.present == 'true'
         run: pip install -e .
 
+      # The bench TRANSCODES: an Opus stream, a seek and a slice are ffmpeg's.
+      # Without it every Opus request died in a 500 and the hunt measured a
+      # player paused on « erreur du serveur (HTTP 500) » (run 46695947821) —
+      # the runner's fault, not the app's. The image's own static build, as
+      # `tests.yaml` installs it.
+      - name: Install ffmpeg (the image's static build)
+        if: steps.harness.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
+          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
+          id="$(docker create "$ref")"
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
+          docker rm "$id" >/dev/null
+          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+
+
       # The APK the hunt walks is the release one a person installs: the last
       # green `mobile.yaml` of master (`workflow_dispatch.apk_run_id` forces one
       # run). Neither `mobile.yaml` nor its artifacts are modified here.
