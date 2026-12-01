@@ -90,6 +90,55 @@ async fn every_screen_reads_a_real_server() {
         core.search_podcasts("radio").await
     );
 
+    // -- home, Flow, discovery --------------------------------------------------
+    let artist = std::env::var("NZ_LIVE_ARTIST").unwrap_or_else(|_| "1000000".into());
+    let album = std::env::var("NZ_LIVE_ALBUM").unwrap_or_else(|_| "2000000".into());
+    check!(fails, "home", core.home().await);
+    check!(fails, "flow styles", core.flow_styles().await);
+    check!(fails, "start flow", core.start_flow().await);
+    check!(fails, "more suggestions", core.more_suggestions().await);
+    check!(fails, "releases", core.releases().await);
+    check!(fails, "release settings", core.release_settings().await);
+    check!(fails, "recap years", core.recap_years().await);
+    check!(fails, "recap 2026", core.recap(2026).await);
+    let moods = check!(fails, "moods", core.moods().await);
+    if let Some(mood) = moods.as_ref().and_then(|m| m.first()) {
+        check!(fails, "mood mix", core.mood_mix(&mood.id).await);
+    }
+    check!(fails, "explorer styles", core.explorer_styles().await);
+    check!(fails, "station styles", core.station_styles().await);
+    check!(fails, "recommendations", core.recommendations(0.5).await);
+
+    // -- search ----------------------------------------------------------------
+    check!(
+        fails,
+        "search library",
+        core.search("love", nz_core::search::Scope::Library, false)
+            .await
+    );
+    check!(
+        fails,
+        "search transcripts",
+        core.search("memoire", nz_core::search::Scope::Podcasts, false)
+            .await
+    );
+
+    // -- library ---------------------------------------------------------------
+    check!(fails, "library playlists", core.library_playlists().await);
+    check!(fails, "favorites", core.favorites().await);
+    check!(fails, "favorite ids", core.favorite_ids().await);
+    check!(fails, "artists", core.artists().await);
+    check!(fails, "albums", core.albums().await);
+    check!(fails, "local files", core.local().await);
+    check!(fails, "upload usage", core.upload_usage().await);
+    check!(fails, "dislikes", core.dislikes().await);
+    check!(fails, "history", core.history(None, None, None, 50).await);
+
+    // -- entities ----------------------------------------------------------------
+    check!(fails, "artist", core.artist(&artist).await);
+    check!(fails, "artist tracks", core.artist_tracks(&artist).await);
+    check!(fails, "album", core.album(&album).await);
+
     let _ = std::fs::remove_dir_all(dir);
     assert!(
         fails.is_empty(),
