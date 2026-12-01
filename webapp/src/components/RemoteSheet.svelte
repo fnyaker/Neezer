@@ -1,4 +1,5 @@
 <script>
+  import { copyText } from "../lib/log.js";
   // Remote control, the owner's side: make a link that lets someone drive THIS
   // player, hand it over (a QR code for the person across the room, the share
   // sheet for everyone else), see who is on which link, and cut any of them.
@@ -165,12 +166,8 @@
   }
 
   async function copy(l) {
-    try {
-      await navigator.clipboard.writeText(linkOf(l));
-      toasts.push("Lien copié");
-    } catch {
-      toasts.push("Copie impossible — sélectionnez le lien", "error");
-    }
+    if (await copyText(linkOf(l))) toasts.push("Lien copié");
+    else toasts.push("Copie impossible — sélectionnez le lien", "error");
   }
 
   async function share(l) {

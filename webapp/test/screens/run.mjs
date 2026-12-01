@@ -254,7 +254,7 @@ await page.locator(".m").waitFor({ state: "visible", timeout: 15000 });
 // visualiser or a queue that advances is a reference that differs between two
 // runs of the same command; a paused player at the start is the state every
 // screen share of this app begins with, and the only one that is byte-stable.
-const pause = page.locator('.m button[aria-label="Lecture/Pause"]');
+const pause = page.locator(".m button.pp");
 if ((await pause.count()) > 0) await pause.click();
 await page
   .locator('.m input[aria-label="Progression"]')

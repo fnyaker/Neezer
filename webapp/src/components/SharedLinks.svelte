@@ -1,4 +1,5 @@
 <script>
+  import { copyText } from "../lib/log.js";
   // Réglages → Compte → Liens partagés: every public link this account still
   // holds, newest first. A link is a capability (one track, no account) and it
   // is cut here; the public page lives in neezer/webui/trackshare.py.
@@ -33,12 +34,8 @@
   }
 
   async function copy(l) {
-    try {
-      await navigator.clipboard.writeText(url(l));
-      toasts.push("Lien copié");
-    } catch {
-      toasts.push("Copie impossible", "error");
-    }
+    if (await copyText(url(l))) toasts.push("Lien copié");
+    else toasts.push("Copie impossible — sélectionnez le lien", "error");
   }
 
   async function revoke(l) {

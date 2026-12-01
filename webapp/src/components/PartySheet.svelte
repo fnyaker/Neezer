@@ -1,4 +1,5 @@
 <script>
+  import { copyText } from "../lib/log.js";
   // The host's side of a listen party: start it, hand the link out (a QR code
   // for the people in the room, the share sheet for everyone else), see who is
   // listening and how well they are locked, end it.
@@ -91,12 +92,8 @@
   }
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(host.link);
-      toasts.push("Lien copié");
-    } catch {
-      toasts.push("Copie impossible — sélectionnez le lien", "error");
-    }
+    if (await copyText(host.link)) toasts.push("Lien copié");
+    else toasts.push("Copie impossible — sélectionnez le lien", "error");
   }
 
   async function share() {

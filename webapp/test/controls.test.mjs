@@ -1,0 +1,93 @@
+// Two promises every control of the web app keeps, read from the sources.
+//
+// 1. A button that flips between play and pause SAYS which one it will do.
+//    The mini player, both full-screen players, every track row and every
+//    podcast episode used to carry a fixed name (« Lecture/Pause », « Lire »)
+//    while only the SVG glyph changed: a screen reader announced the same word
+//    in both states, and the web hunt (run 46714728594) logged the press as
+//    « rien ne se passe » because nothing a machine can read changed.
+// 2. A copy button works on a plain-http server (a LAN address, the usual
+//    self-hosted case), where `navigator.clipboard` does not exist: every copy
+//    goes through `copyText` (lib/log.js), whose execCommand fallback covers
+//    it, and a refused copy says so instead of doing nothing.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SRC = fileURLToPath(new URL("../src", import.meta.url));
+
+function files(dir, re) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...files(p, re));
+    else if (re.test(name)) out.push(p);
+  }
+  return out;
+}
+
+/** Every `<button …>` opening tag of a Svelte file (attributes may hold `>`
+ *  inside `{…}`, so braces are balanced by hand). */
+export function buttonTags(code) {
+  const tags = [];
+  let at = 0;
+  while ((at = code.indexOf("<button", at)) >= 0) {
+    let depth = 0;
+    let i = at + 7;
+    for (; i < code.length; i++) {
+      const c = code[i];
+      if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && depth === 0) break;
+    }
+    tags.push(code.slice(at, i + 1));
+    at = i + 1;
+  }
+  return tags;
+}
+
+/** A tag whose click can toggle play/pause but whose name is a fixed string. */
+export function fixedToggleNames(code, toggles) {
+  return buttonTags(code).filter(
+    (tag) => toggles.some((fn) => tag.includes(fn)) && /\saria-label="[^"]*"/.test(tag)
+  );
+}
+
+const svelte = files(SRC, /\.svelte$/);
+
+test("buttonTags balances braces holding >", () => {
+  const tags = buttonTags('<button on:click={() => a > b} aria-label="x">y</button><button>z</button>');
+  assert.equal(tags.length, 2);
+  assert.match(tags[0], /aria-label="x">$/);
+});
+
+test("fixedToggleNames: a fixed name is caught, a state-following one passes", () => {
+  const toggles = ["player.toggle()"];
+  assert.equal(fixedToggleNames('<button on:click={() => player.toggle()} aria-label="Lecture/Pause">', toggles).length, 1);
+  assert.equal(fixedToggleNames('<button on:click={() => player.toggle()} aria-label={$playing ? "Pause" : "Lecture"}>', toggles).length, 0);
+});
+
+test("every play/pause toggle names the action it will take", () => {
+  const bad = [];
+  for (const file of svelte) {
+    const code = readFileSync(file, "utf8");
+    // The handlers that toggle when the row/episode is the current one.
+    const toggles = ["player.toggle()"];
+    for (const m of code.matchAll(/function (\w+)\([^)]*\)\s*\{[^}]*player\.toggle\(\)/g)) toggles.push(m[1] + "(", "={" + m[1] + "}");
+    for (const tag of fixedToggleNames(code, toggles)) bad.push(`${relative(SRC, file)}: ${tag.slice(0, 140)}`);
+  }
+  assert.deepEqual(bad, [], "a play/pause button with a fixed accessible name");
+});
+
+test("every copy goes through copyText (lib/log.js)", () => {
+  const bad = [];
+  for (const file of [...svelte, ...files(SRC, /\.m?js$/)]) {
+    const rel = relative(SRC, file);
+    if (rel === join("lib", "log.js") || rel === join("lib", "adminusers.js")) continue; // the helpers themselves
+    if (readFileSync(file, "utf8").includes("navigator.clipboard")) bad.push(rel);
+  }
+  assert.deepEqual(bad, [], "navigator.clipboard used directly (no http fallback)");
+});

@@ -960,7 +960,7 @@
             on:contextmenu={(e) => episodeMenu(e, ep)}
             on:keydown={(e) => menuKey(e, (ev) => episodeMenu(ev, ep))}
           >
-            <button class="pl" on:click={() => toggle(i, ep)} aria-label="Lire l'épisode">
+            <button class="pl" on:click={() => toggle(i, ep)} aria-label={active && $playing ? "Mettre l'épisode en pause" : "Lire l'épisode"}>
               <Icon name={active && $playing ? "pause" : "play"} size={18} />
             </button>
             <div class="body">

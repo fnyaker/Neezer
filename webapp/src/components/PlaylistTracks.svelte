@@ -129,7 +129,7 @@
           </button>
         </span>
       {:else}
-        <button class="play" on:click={() => playAt(i)} aria-label="Lire">
+        <button class="play" on:click={() => playAt(i)} aria-label={isCurrent && $playing ? "Pause" : "Lire"}>
           {#if isCurrent && $playing && $playbackIdle}
             <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>
           {:else if isCurrent && $playing}

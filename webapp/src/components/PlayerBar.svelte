@@ -148,7 +148,7 @@
         <button class="sm shuf" class:on={$player.shuffle} on:click={() => player.toggleShuffle()} aria-label="Aléatoire"><Icon name="shuffle" size={18} /></button>
       {/if}
       <button class="prev" on:click={() => player.prev()} aria-label="Précédent"><Icon name="prev" size={22} /></button>
-      <button class="pp" class:busy={$playbackBusy} data-motion={$playbackBusy ? "status" : undefined} on:click={() => player.toggle()} aria-label="Lecture/Pause">
+      <button class="pp" class:busy={$playbackBusy} data-motion={$playbackBusy ? "status" : undefined} on:click={() => player.toggle()} aria-label={$player.playing ? "Pause" : "Lecture"}>
         <!-- P13: the glyph swaps (opacity + scale 0.85 → 1) on the state the
              press already flipped; the press repaints in the same frame (M2). -->
         {#key $player.playing}
