@@ -126,6 +126,15 @@ t1_done=0
 # shellcheck disable=SC2329  # invoked through `trap cleanup EXIT`
 cleanup() {
     local code=$?
+    # The bench server's own refusals, kept with the report: a player that stops
+    # on « erreur du serveur (HTTP 500) » names its cause only on the device, and
+    # the route the server refused is only in this log (run 46686562664).
+    if [[ -n "$bench_state" && -n "${out:-}" && -f "$bench_state/last.log" ]]; then
+        grep -E '" [45][0-9][0-9] |Traceback|Error|Exception' "$bench_state/last.log" \
+            | tail -n 400 >"$out/bench-errors.log" 2>/dev/null || true
+        printf 'bench_errors=%s\n' "$(grep -cE '" 5[0-9][0-9] ' "$out/bench-errors.log" 2>/dev/null || echo 0)"
+        grep -E '" 5[0-9][0-9] |Traceback' "$out/bench-errors.log" 2>/dev/null | head -n 20 || true
+    fi
     if [[ -n "$bench_state" ]]; then
         NEEZER_PERF_STATE="$bench_state" "$here/../perf-server.sh" stop >/dev/null 2>&1 || true
         [[ -z "$bench_dir" ]] || rm -rf "$bench_dir"

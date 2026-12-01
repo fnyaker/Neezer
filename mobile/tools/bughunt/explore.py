@@ -1336,8 +1336,29 @@ def fresh_crash(adb: Adb, mark: str) -> tuple[list[str], str]:
 
 
 def media_position(adb: Adb) -> int | None:
-    match = re.search(r"position=(-?\d+)", media_state(adb))
-    return int(match.group(1)) if match else None
+    """The session's position NOW, in ms, as Android's own UI reads it.
+
+    `dumpsys` prints the position STORED at the last state change, which does
+    not move while a title simply plays: two reads 1.5 s apart were equal and
+    the burst measured `clock_delta=no` on a player that was PLAYING (run
+    46704195373, `state_after=PLAYING`). The system UI extrapolates with
+    `updated` (elapsedRealtime of that change) and `speed`; so does this.
+    """
+    line = media_state(adb)
+    match = re.search(r"position=(-?\d+)", line)
+    if not match:
+        return None
+    position = int(match.group(1))
+    updated = re.search(r"updated=(\d+)", line)
+    speed = re.search(r"speed=(-?[\d.]+)", line)
+    if updated and speed:
+        uptime = adb.shell("cat", "/proc/uptime", timeout=10).split()
+        try:
+            now_ms = int(float(uptime[0]) * 1000)
+            position += int((now_ms - int(updated.group(1))) * float(speed.group(1)))
+        except (IndexError, ValueError):
+            pass
+    return position
 
 
 def media_title(adb: Adb) -> str:
@@ -1498,6 +1519,14 @@ def scenario_burst(walker: Walker) -> dict:
         return result
     play = next((w for w in dump.app_wraps if w.word == "Lecture" and w.n.visible), None)
     if play is not None:
+        # The player opened on « Lecture » although the session said PLAYING a
+        # moment ago (run 46665440826: `tapped_play=1 state_after=PAUSED`): keep
+        # what the screen said then — its header carries the cause when the
+        # player stopped by itself — and the session's own word.
+        before_words = [w.word for w in dump.app_wraps if w.word and w.n.visible][:14]
+        result["before_play"] = (f"session={playback_state(adb) or '?'} "
+                                 f"screen={' | '.join(before_words)}")
+        adb.screencap(walker.screen_dir() / "burst-0-opened-on-lecture.png")
         adb.tap(*walker.tap_point(play))
         dump = walker.dump()
     prev_node = next((w for w in dump.app_wraps if w.word == "Précédent" and w.n.visible), None)
@@ -1538,13 +1567,17 @@ def scenario_burst(walker: Walker) -> dict:
     # The session's own word after the burst (BUFFERING, PAUSED…): `playing=0`
     # alone did not say WHERE the player sat (run 46649876519).
     state_after = playback_state(adb) or "?"
+    adb.screencap(walker.screen_dir() / "burst-1-after.png")
+    after_words = [w.word for w in walker.dump().app_wraps if w.word and w.n.visible][:14]
     seconds = int(time.monotonic() - started)
     ok = bool(changed and changed_again and alive and not crash and advanced)
     result["verdict"] = "PASS" if ok else "FAIL"
     result["numbers"] = (f"taps=40 gap_ms=100 playing={playing} title_changed={changed} "
                          f"changed_again={changed_again} clock_delta={'yes' if advanced else 'no'} "
                          f"playing_end={playing_end} state_after={state_after} "
-                         f"tapped_play={1 if play is not None else 0} crash={len(crash)} seconds={seconds}")
+                         f"tapped_play={1 if play is not None else 0} crash={len(crash)} seconds={seconds} "
+                         f"before_play=[{result.get('before_play', '')}] "
+                         f"screen_after=[{' | '.join(after_words)}]")
     result["line"] = (f"skip_burst={'ok' if ok else 'fail'} taps=40 gap_ms=100 playing={playing} "
                       f"title_changed={changed} crash={len(crash)}")
     return result

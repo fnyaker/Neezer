@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import os.path
+import shutil
 import re
 import sys
 import threading
@@ -5999,6 +6000,39 @@ def stream_ready(deezer_id):
     )
 
 
+def _ffmpeg_missing() -> bool:
+    """True when no ``ffmpeg`` is on PATH: an Opus transcode or a slice cannot run."""
+    return shutil.which("ffmpeg") is None
+
+
+_NO_FFMPEG_LOGGED = False
+
+
+def _no_ffmpeg():
+    """A transcode needed and no ffmpeg: a CAUSE, never a traceback.
+
+    Spawning a missing binary raised ``FileNotFoundError`` inside the response:
+    a bare 500 with a stack trace, retried three times by every client, the
+    player then paused on « erreur du serveur (HTTP 500) » with nothing to say
+    why (measured by the device hunt, run 46695947821). The archive itself is
+    untouched; a cached Opus copy is still served without ffmpeg.
+    """
+    global _NO_FFMPEG_LOGGED
+    if not _NO_FFMPEG_LOGGED:
+        _NO_FFMPEG_LOGGED = True
+        logger.error("ffmpeg is not on PATH: Opus transcodes and seeks cannot be served")
+    return (
+        jsonify(
+            {
+                "error": "ffmpeg est introuvable sur le serveur : "
+                "le transcodage Opus est impossible",
+                "code": "ffmpeg-missing",
+            }
+        ),
+        503,
+    )
+
+
 @webapi.route("/stream/<deezer_id>")
 @login_required
 @_count_stream_response
@@ -6146,6 +6180,8 @@ def stream(deezer_id):
             # Opus: the same live download, transcoded as it arrives (it
             # used to wait for the whole FLAC). A complete transcode lands
             # in the cache like any other, so the next play is seekable.
+            if _ffmpeg_missing():
+                return _no_ffmpeg()
             key = _transcode_key(track, bitrate)
             return _mark_generated(
                 current_app.response_class(
@@ -6157,6 +6193,8 @@ def stream(deezer_id):
             )
 
     if start is not None:
+        if _ffmpeg_missing():
+            return _no_ffmpeg()
         return _slice_response(
             track.path, _clamped_offset(start, track.duration), bitrate
         )
@@ -6166,6 +6204,8 @@ def stream(deezer_id):
         key = _transcode_key(track, bitrate)
         if cache.has(key):
             return send_file(cache.get(key), mimetype="audio/ogg", conditional=True)
+        if _ffmpeg_missing():
+            return _no_ffmpeg()
         return _mark_generated(
             current_app.response_class(
                 cache.set_generated(key, lambda: _opus_generator(track.path, bitrate)),

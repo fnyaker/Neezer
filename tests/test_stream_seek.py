@@ -291,6 +291,25 @@ class GeneratedStreamTestCase(_SeekCase):
 
 
 class TranscodeCacheIntegrityTestCase(_SeekCase):
+    def test_no_ffmpeg_is_a_named_503_never_a_traceback(self):
+        """A server without ffmpeg answers an Opus stream or a seek with its
+        CAUSE (503, ``ffmpeg-missing``), not a ``FileNotFoundError`` and a bare
+        500 that every client retried and then paused on — the device hunt's
+        « erreur du serveur (HTTP 500) » (run 46695947821)."""
+        from neezer import webui
+
+        with mock.patch.object(webui.shutil, "which", return_value=None):
+            for query in ("?q=OPUS_128", "?q=OPUS_64&start=2"):
+                rv = self._get(query)
+                self.assertEqual(rv.status_code, 503, query)
+                body = rv.get_json()
+                self.assertEqual(body["code"], "ffmpeg-missing", query)
+                self.assertIn("ffmpeg", body["error"])
+            # The lossless archive needs no ffmpeg: still served.
+            rv = self._get("?q=FLAC")
+            self.assertEqual(rv.status_code, 200)
+            rv.close()
+
     def test_a_transcode_ffmpeg_could_not_finish_is_not_cached(self):
         with open(self.track.path, "wb") as fh:
             fh.write(b"not audio at all" * 1000)

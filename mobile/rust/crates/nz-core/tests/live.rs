@@ -246,3 +246,97 @@ fn a_burst_of_next_against_a_real_server_ends_playing() {
         "the clock does not move after the burst: {at} -> {later}"
     );
 }
+
+/// The device hunt's Flow (« Lancer le Flow ») against a REAL server: start it,
+/// listen 20 s, print every state, fault and error — the hunt measured the
+/// player paused on « erreur du serveur (HTTP 500) » 5 s after the start.
+#[test]
+#[ignore = "needs NZ_LIVE_URL (a running server with audio)"]
+fn a_flow_against_a_real_server_keeps_playing() {
+    let Ok(url) = std::env::var("NZ_LIVE_URL") else {
+        return;
+    };
+    let (core, dir) = core();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        core.set_server(&url).await.expect("server");
+        core.login("bench", "Bench1").await.expect("login");
+    });
+    let player_core = std::sync::Arc::new(core);
+    let player =
+        nz_core::player::Player::open(std::sync::Arc::clone(&player_core)).expect("player");
+    let (_, mut sink) = player.take_sink().expect("sink");
+    let mut pump = |seconds: f64| {
+        let n = (seconds / 0.01) as usize;
+        for _ in 0..n {
+            let mut buffer = vec![0.0f32; 480 * 2];
+            sink.render(&mut buffer);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // The phone's own path (`HomeModel.launchFlow`): the home's start route,
+    // then the rows played as a queue whose context is the Flow's session.
+    let start = runtime
+        .block_on(player_core.start_flow())
+        .expect("the Flow's first titles");
+    println!(
+        "start: sid {} with {} titles",
+        start.sid,
+        start.tracks.len()
+    );
+    let tracks = start
+        .tracks
+        .iter()
+        .map(|card| nz_core::player::TrackRef {
+            key: card.key.clone(),
+            id: card.id.clone(),
+            title: card.title.clone(),
+            artists: card.artists.clone(),
+            album: card.album.clone(),
+            album_id: card.album_id.clone(),
+            artist_id: None,
+            cover: card.cover.clone(),
+            duration_s: card.duration_s,
+            episode: false,
+            liked: false,
+        })
+        .collect();
+    player.command(
+        nz_core::player::Command::PlayQueue {
+            tracks,
+            start: 0,
+            context: Some(nz_core::player::Context {
+                kind: "flow".into(),
+                id: Some(start.sid.clone()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let mut faulted = None;
+    for second in 0..25 {
+        // « Suivant » at 3 s: the last row of the Flow starts, so the player asks
+        // the server for the next one (the top-up the hunt's burst triggers).
+        if second == 3 {
+            player.command(nz_core::player::Command::Next, 2);
+        }
+        pump(1.0);
+        let s = player.snapshot();
+        println!(
+            "+{:>2}s {:?} index {:?}/{} pos {:.2} fault {:?} error {:?}",
+            second + 1,
+            s.state,
+            s.index,
+            s.len,
+            player.position().position_s,
+            s.fault,
+            s.error
+        );
+        if faulted.is_none() {
+            faulted = s.fault.clone().or(s.error.clone());
+        }
+    }
+    player.shutdown();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(faulted.is_none(), "the Flow faulted: {faulted:?}");
+}
