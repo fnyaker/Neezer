@@ -283,8 +283,10 @@ private fun HomeTopBar(actions: HomeActions) {
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim)
+            // The web's hint (`TopBar.svelte`): one word, which a 360 dp phone
+            // never cuts — the long list of kinds is the search screen's own.
             Text(
-                text = "Titres, artistes, albums, podcasts…",
+                text = "Rechercher",
                 style = Sillon.type.body,
                 color = colors.dim,
                 maxLines = 1,
@@ -295,13 +297,15 @@ private fun HomeTopBar(actions: HomeActions) {
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(colors.tx)
+                // The web's `btn-primary` (`--btn`): the accent on Encre, the ink
+                // on Papier — never a cream disc the eye reads as disabled.
+                .background(colors.btn)
                 .clickable(role = Role.Button) { actions.launchFlow() }
                 .semantics { contentDescription = "Lancer le Flow" }
                 .testTag(HOME_TOPBAR_FLOW_TAG),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(glyph = NzGlyph.Play, size = 18.dp, tint = colors.bg)
+            Icon(glyph = NzGlyph.Play, size = 18.dp, tint = colors.onbtn)
         }
     }
 }

@@ -350,7 +350,7 @@ internal fun EntityTrackRow(
             }
             if (showCover) {
                 Box(contentAlignment = Alignment.Center) {
-                    CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+                    CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
                     if (playing) {
                         Box(
                             modifier = Modifier
@@ -376,7 +376,7 @@ internal fun EntityTrackRow(
                 // which read as a clipped row (this lot's first 200 % shot).
                 Text(
                     text = row.title,
-                    style = Sillon.type.body,
+                    style = Sillon.type.rowTitle,
                     color = if (playing) colors.acText else colors.tx,
                     maxLines = 1,
                     softWrap = false,
@@ -384,7 +384,7 @@ internal fun EntityTrackRow(
                 )
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     softWrap = false,

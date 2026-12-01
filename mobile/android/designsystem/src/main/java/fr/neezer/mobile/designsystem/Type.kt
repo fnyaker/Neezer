@@ -110,6 +110,20 @@ data class NzTypography(
         fontSize = 14.sp,
         lineHeight = 19.6.sp,
     ),
+    /** A track row's title — `TrackRow.svelte`'s `.t`, 15 px, 600. */
+    val rowTitle: TextStyle = TextStyle(
+        fontFamily = Instrument,
+        fontWeight = FontWeight.W600,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+    ),
+    /** A track row's artists — `.a`, 13 px. */
+    val rowSub: TextStyle = TextStyle(
+        fontFamily = Instrument,
+        fontWeight = FontWeight.W400,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
+    ),
     /** A button's or a chip's label — 13.5 px, 600, tight. */
     val label: TextStyle = TextStyle(
         fontFamily = Instrument,

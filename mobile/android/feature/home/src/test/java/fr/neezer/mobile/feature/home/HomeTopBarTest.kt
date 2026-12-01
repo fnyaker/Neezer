@@ -76,7 +76,7 @@ class HomeTopBarTest {
 
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG).assertExists()
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_FLOW_TAG).assertExists()
-        rule.composeRule.onNodeWithText("Titres, artistes, albums, podcasts…").assertExists()
+        rule.composeRule.onNodeWithText("Rechercher").assertExists()
 
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_SEARCH_TAG).performClick()
         rule.composeRule.onNodeWithTag(HOME_TOPBAR_FLOW_TAG).performClick()

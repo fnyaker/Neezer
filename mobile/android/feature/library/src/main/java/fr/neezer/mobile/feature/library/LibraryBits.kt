@@ -703,7 +703,7 @@ internal fun LibraryTrackRow(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                CoverImage(url = row.cover, sizeDp = 44.dp, seed = row.id)
+                CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
                 if (playing) {
                     Box(
                         modifier = Modifier
@@ -724,7 +724,7 @@ internal fun LibraryTrackRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = row.title,
-                    style = Sillon.type.body,
+                    style = Sillon.type.rowTitle,
                     color = if (playing) colors.acText else colors.tx,
                     maxLines = 1,
                     softWrap = false,
@@ -732,7 +732,7 @@ internal fun LibraryTrackRow(
                 )
                 Text(
                     text = row.artists,
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.rowSub,
                     color = colors.dim,
                     maxLines = 1,
                     softWrap = false,
