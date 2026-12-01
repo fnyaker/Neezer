@@ -300,6 +300,26 @@ class HomeModelTest {
         assertFalse("the button is usable again", model.state.value.starting)
     }
 
+    /**
+     * The player's steering ([FlowSteer]) reads the device's Flow state and asks
+     * the server NOTHING until the person opens the picker; then the genres are
+     * one request, and only once.
+     */
+    @Test
+    fun thePlayersSteeringCostsNoRequestUntilThePickerOpens() {
+        val harness = Harness()
+        val model = harness.model
+        model.loadFlow()
+        assertEquals("no home copy read", 0, harness.service.cachedCalls)
+        assertEquals("no home request", 0, harness.service.freshCalls)
+        assertEquals("no genre request yet", 0, harness.service.styleCalls)
+        assertTrue("the Flow's state is there", model.state.value.flow != null)
+        model.flowPanel(true)
+        model.flowPanel(false)
+        model.flowPanel(true)
+        assertEquals("the genres: one request", 1, harness.service.styleCalls)
+    }
+
     @Test
     fun lessLikeThisReplacesTheUpcomingThenSkips() {
         val harness = Harness()

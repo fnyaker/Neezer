@@ -134,10 +134,31 @@ class NowPlayingModel(
         }
     }
 
+    private val _position = MutableStateFlow(_state.value.position)
+
+    /**
+     * The playhead, ON ITS OWN: read only by what draws it (the rail, the mini
+     * bar's line, the words). It used to live in [state] alone, written every
+     * frame — and the player and the mini bar are composed from [state], so the
+     * whole sheet (cover pager, header, buttons: unstable FFI records, nothing
+     * could be skipped) re-composed 60 times a second while it was open. That is
+     * what made its gestures and transitions slow (reported 2026-12-01).
+     */
+    val position: StateFlow<PositionInfo> = _position.asStateFlow()
+
     /** One visible frame's hot read (the bar calls this, the ticker counts it). */
     fun framePosition(drawn: Boolean) {
         val position = ticker.frame(drawn) ?: return
-        _state.update { it.copy(position = position) }
+        _position.value = position
+        // [state] moves only when what the WHOLE player shows moves: the length
+        // becoming known, the buffer emptying or filling (`busy`), play↔pause.
+        val held = _state.value.position
+        if (held.durationS != position.durationS ||
+            (held.bufferedS <= 0.0) != (position.bufferedS <= 0.0) ||
+            held.playing != position.playing
+        ) {
+            _state.update { it.copy(position = position) }
+        }
     }
 
     // -- the transport --------------------------------------------------------
@@ -172,6 +193,7 @@ class NowPlayingModel(
 
     /** A tap on the rail: the position moves NOW, the engine chases it. */
     fun seek(seconds: Double) {
+        _position.value = _position.value.copy(positionS = seconds.coerceAtLeast(0.0))
         _state.update { it.copy(position = it.position.copy(positionS = seconds.coerceAtLeast(0.0))) }
         player.command(PlayerCommand.Seek(seconds.coerceAtLeast(0.0)))
     }

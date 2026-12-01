@@ -160,11 +160,6 @@ fun MiniPlayer(
     }
 
     val colors = Sillon.colors
-    val progress = if (state.durationS > 0.0) {
-        (state.position.positionS / state.durationS).coerceIn(0.0, 1.0).toFloat()
-    } else {
-        0f
-    }
     // A swipe UP opens the player too (reported missing): the same light
     // thresholds as the close gesture — a short pull or a quick flick.
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -249,12 +244,10 @@ fun MiniPlayer(
             // The card's own 2 dp line along its bottom edge: played on the
             // accent, the rest on the hairline — the SPA's `.mini-progress`. It
             // is INSIDE the clipped card, so the line follows the corner.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth(progress)
-                    .height(2.dp)
-                    .background(colors.acMark),
+            MiniProgress(
+                model = model,
+                durationS = state.durationS,
+                modifier = Modifier.align(Alignment.BottomStart),
             )
         }
     }
@@ -325,6 +318,27 @@ internal fun GlyphIconButton(
 }
 
 /**
+ * The mini bar's 2 dp line, on the playhead's OWN flow: the bar around it does
+ * not re-compose when the position moves (it did, at 60 Hz, whenever the full
+ * player above it was open).
+ */
+@Composable
+private fun MiniProgress(model: NowPlayingModel, durationS: Double, modifier: Modifier = Modifier) {
+    val position by model.position.collectAsState()
+    val progress = if (durationS > 0.0) {
+        (position.positionS / durationS).coerceIn(0.0, 1.0).toFloat()
+    } else {
+        0f
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth(progress)
+            .height(2.dp)
+            .background(Sillon.colors.acMark),
+    )
+}
+
+/**
  * The full-screen player's host, mounted ONCE by the shell.
  *
  * It owns three things and no rule:
@@ -368,8 +382,11 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
     }
     // The active line follows the position the player hands us — the same value
     // the bar draws, so the words and the rail never disagree.
-    LaunchedEffect(state.position.positionS, lyrics) {
-        lyrics?.onPosition(state.position.positionS)
+    // Collected, not read in composition: following the words costs no
+    // re-composition of the host.
+    LaunchedEffect(model, lyrics) {
+        if (lyrics == null) return@LaunchedEffect
+        model.position.collect { lyrics.onPosition(it.positionS) }
     }
 
     val pane = NowPlayingState.pane

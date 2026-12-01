@@ -236,6 +236,12 @@ private fun PlayerColumn(
             Spacer(Modifier.height(NzSpacing.xs))
             SeekRail(state, model)
             Transport(state, model)
+            // `flow-steer`: while the Flow plays, its steering sits under the
+            // transport, as on the web (genres, less/more like this, energy).
+            if (state.snapshot?.contextKind == "flow" && liveReads) {
+                Spacer(Modifier.height(NzSpacing.xs))
+                fr.neezer.mobile.feature.home.FlowSteer(Modifier.fillMaxWidth())
+            }
             // The thumb row belongs to the same centred block: the SPA's `.mid`
             // holds everything above the page's bottom edge, and a 360 dp phone
             // keeps the transport within the thumb's arc.
@@ -490,14 +496,16 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
 private fun SeekRail(state: NowPlayingModel.State, model: NowPlayingModel) {
     val colors = Sillon.colors
     var scrubbing by remember { mutableStateOf<Float?>(null) }
+    // The playhead's own flow: only THIS rail re-composes per frame.
+    val position by model.position.collectAsState()
     val duration = state.durationS
     val played = if (duration > 0.0) {
-        ((scrubbing?.toDouble() ?: state.position.positionS).coerceIn(0.0, duration)) / duration
+        ((scrubbing?.toDouble() ?: position.positionS).coerceIn(0.0, duration)) / duration
     } else {
         0.0
     }
     val buffered = if (duration > 0.0) {
-        (state.position.bufferedS / duration).coerceIn(played, 1.0)
+        (position.bufferedS / duration).coerceIn(played, 1.0)
     } else {
         played
     }

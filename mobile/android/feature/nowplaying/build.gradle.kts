@@ -80,6 +80,7 @@ dependencies {
     implementation(project(":feature:party"))
     implementation(project(":feature:viz"))
     implementation(project(":feature:worlds"))
+    implementation(project(":feature:home"))
     implementation(libs.androidx.core.ktx)
     // `androidx.activity.compose` — P2's `BackHandler`: the system back over the
     // player closes the sheet by the SAME path as the chevron and the drag, so it

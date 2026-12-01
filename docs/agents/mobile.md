@@ -9018,3 +9018,36 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   pour un épisode). `GET /api/analysis/<id>` : la copie disque d'abord (0 requête), puis UNE requête
   seulement quand l'audio joue (la règle d'échelle des paroles). `{"ready": false}` (mesure en cours)
   n'est pas gardé, la prochaine ouverture redemande ; un échec laisse la ligne vide, jamais une erreur.
+
+### NC9 — Podcasts qui ne chargent pas, titres qui se sautent, lecteur lent (2026-12-01)
+
+- **Un service d'entrée d'écran est `remember`é, jamais recréé à chaque recomposition.**
+  `AppPodcasts.service()` en argument par défaut rendait un NOUVEL objet à chaque recomposition ;
+  `remember(service)` reconstruisait alors un modèle bloqué sur `loading = true` que
+  `LoadWhenShown(visible, Unit)` ne relançait jamais : squelette sans fin dès que le pager
+  basculait `visible`. Même défaut dans Réglages, Admin, la page d'une émission et le
+  Visualiseur (modèle refait, boucle de dessin relancée à chaque recomposition).
+  `PodcastsEntryLoadTest` échoue sur l'ancien code.
+- **Une coupure en cours de titre est un moment du réseau, pas le verdict du titre.**
+  `Faults::retryable` traite « lecture impossible », « flux interrompu », « flux coupé » comme
+  réessayables (2/5/10 s à la position, puis pause avec sa cause — jamais un saut). Avant :
+  un essai, puis SKIP. Une copie du cache de lecture coupée est oubliée une fois : un corps
+  GÉNÉRÉ (sans longueur) coupé était publié comme le titre entier, et chaque lecture échouait à
+  la même seconde. Une coupure reçue deux fois au même endroit (± 2 s) est la vraie fin : la
+  file continue.
+- **« Suivant » : 21 ms** jusqu'au son de « b » sur un lien à 64 Ko/s, que le préchargement
+  entier soit fini ou non (`next_is_audible_at_once_on_a_slow_link`) — le titre suivant est
+  déjà décodé ; une lenteur restante vient du serveur (titre pas encore archivé).
+- **La tête de lecture a son propre flux** (`NowPlayingModel.position`). Écrite à chaque image
+  dans `state`, elle recomposait tout le lecteur et le mini-lecteur 60 fois par seconde (enregistrements
+  FFI instables : rien n'était sauté). Seuls le rail, la ligne du mini-lecteur et les paroles la
+  lisent ; `state` ne change plus que si la durée, la mise en tampon ou lecture/pause changent
+  (`sixty_frames_move_the_playhead_and_not_the_state`).
+- **Entre deux titres, le fond flou se fond** (600 ms, la courbe du web, l'ancien reste peint
+  dessous ; alpha dans le calque graphique, aucune recomposition) et, en Pochette, l'accent glisse
+  vers la couleur du nouveau titre (320 ms). Rien en éco.
+- **Le Flow se pilote depuis le lecteur** (`FlowSteer`, le `flow-steer` du web) : genres et
+  diversité, « Moins comme ça », « Plus comme ça », énergie. Il ne lit que l'état du Flow sur
+  l'appareil ; les genres sont demandés à l'ouverture du panneau, une fois.
+- **Banc réel** : `NZ_LIVE_URL=http://127.0.0.1:18431 cargo test -p nz-core --test live -- --ignored`
+  lit chaque écran (podcasts d'abord) contre un vrai serveur (`tools/perf_api.py --serve --podcasts`).

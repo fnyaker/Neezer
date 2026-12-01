@@ -1,5 +1,13 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -71,23 +79,39 @@ internal fun PlayerBackdrop(cover: String?, seed: String?) {
             if (source != null) value = withContext(Dispatchers.Default) { nzBlurBitmap(source) } to true
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        field?.let { (bitmap, sleeve) ->
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                colorFilter = ColorFilter.colorMatrix(
-                    ColorMatrix().apply { setToSaturation(BACKDROP_SATURATION) },
-                ),
-                modifier = Modifier
-                    .fillMaxSize()
-                    // What a bench waits on: "the field is painted", an event,
-                    // never a sleep (rule: tests wait on events, not clocks) —
-                    // and WHICH field: the groove paints first, the sleeve after.
-                    .testTag(if (sleeve) PLAYER_BACKDROP_COVER_TAG else PLAYER_BACKDROP_TAG),
-            )
+    // **The new field fades in OVER the previous one** (`lib/backdrop.js`, the
+    // `.bg` layers' 600 ms `bg-in`): the old sleeve stays painted underneath, so
+    // a title change is a dissolve between two covers — never a cut, and never
+    // the bare page showing through a fade. The alpha is read in the graphics
+    // layer: the fade re-composes nothing. Eco and reduced motion: no fade.
+    val motion = Sillon.motion
+    var base by remember { mutableStateOf<Pair<ImageBitmap, Boolean>?>(null) }
+    var top by remember { mutableStateOf<Pair<ImageBitmap, Boolean>?>(null) }
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(field) {
+        val next = field ?: return@LaunchedEffect
+        if (base == null || !motion.moves) {
+            base = next
+            top = null
+            fade.snapTo(1f)
+            return@LaunchedEffect
         }
+        // A field that lands while a fade runs: what was fading in is the base.
+        top?.let { base = it }
+        top = next
+        fade.snapTo(0f)
+        try {
+            fade.animateTo(1f, tween(BACKDROP_FADE_MS, easing = FastOutSlowInEasing))
+        } finally {
+            if (top === next) {
+                base = next
+                top = null
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        base?.let { layer -> BackdropField(layer, Modifier) }
+        top?.let { layer -> BackdropField(layer, Modifier.graphicsLayer { alpha = fade.value }) }
         Box(
             Modifier
                 .fillMaxSize()
@@ -101,6 +125,29 @@ internal fun PlayerBackdrop(cover: String?, seed: String?) {
         )
     }
 }
+
+/** One blurred field — the sleeve or the title's groove. */
+@Composable
+private fun BackdropField(layer: Pair<ImageBitmap, Boolean>, modifier: Modifier) {
+    val (bitmap, sleeve) = layer
+    Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        colorFilter = ColorFilter.colorMatrix(
+            ColorMatrix().apply { setToSaturation(BACKDROP_SATURATION) },
+        ),
+        modifier = modifier
+            .fillMaxSize()
+            // What a bench waits on: "the field is painted", an event, never a
+            // sleep (rule: tests wait on events, not clocks) — and WHICH field:
+            // the groove paints first, the sleeve after.
+            .testTag(if (sleeve) PLAYER_BACKDROP_COVER_TAG else PLAYER_BACKDROP_TAG),
+    )
+}
+
+/** The web's `bg-in` (`MobileNowPlaying.svelte`): 600 ms, standard curve. */
+private const val BACKDROP_FADE_MS = 600
 
 /** 96 × 96 = 9 216 px : le flou coûte < 2 ms, décodé une fois par titre. */
 private const val BACKDROP_PX = 96
