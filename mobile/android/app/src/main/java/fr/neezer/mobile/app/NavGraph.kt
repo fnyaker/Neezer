@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.rememberPagerState
@@ -288,7 +289,11 @@ fun NzApp(graph: AppGraph) {
                     libraryTab = libraryTab,
                 )
                 NavGraph(graph, nav, startRoute)
-                TrackActionsHost()
+                // While the full-screen player is open, the menu and the toasts
+                // are drawn ABOVE it (the overlay below): composed here they sat
+                // UNDER the player, and its « ⋯ », its « + », « Radio lancée » and
+                // every failure toast were invisible (bughunt, 2026-12-01).
+                if (!NowPlayingState.open) TrackActionsHost()
                 // M2 : la SEULE surface où un toast est dessiné. Il y avait
                 // quarante appels à `NzToasts.show` sur master (réglages, file,
                 // album, party…) et aucune coquille ne montait `NzToastHost` :
@@ -296,9 +301,20 @@ fun NzApp(graph: AppGraph) {
                 // dessinait. Un toast est la moitié d'une règle 3 (un échec dit
                 // pourquoi) : la session expirée est la première à en dépendre
                 // vraiment.
-                NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m)
+                if (!NowPlayingState.open) {
+                    NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m)
+                }
             },
-            overlay = { NowPlayingHost(nav = graph) },
+            overlay = {
+                NowPlayingHost(nav = graph)
+                if (NowPlayingState.open) {
+                    TrackActionsHost()
+                    NzToastHost(
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                        bottomPadding = NzSpacing.m,
+                    )
+                }
+            },
         )
     }
 }

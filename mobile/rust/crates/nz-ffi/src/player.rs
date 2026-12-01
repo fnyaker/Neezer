@@ -167,6 +167,9 @@ pub struct PlayerSnapshot {
     pub fault: Option<String>,
     /// Bumps on every change, so the UI can coalesce two states.
     pub version: u64,
+    /// The queue's context kind (`flow`, `radio`, `album`…), `None` without one.
+    #[uniffi(default = None)]
+    pub context_kind: Option<String>,
 }
 
 /// The HOT read: atomics only, called by the progress bar each visible frame.
@@ -392,6 +395,7 @@ impl PlayerApi {
                 error: self.inner.as_ref().err().cloned(),
                 fault: None,
                 version: 0,
+                context_kind: None,
             },
         }
     }
@@ -920,6 +924,7 @@ fn snapshot_of(snapshot: core::Snapshot) -> PlayerSnapshot {
         }),
         error: snapshot.error,
         fault: snapshot.fault,
+        context_kind: snapshot.context_kind,
         version: snapshot.version,
     }
 }

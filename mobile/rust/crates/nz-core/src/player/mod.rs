@@ -315,6 +315,9 @@ pub struct Snapshot {
     pub error: Option<String>,
     pub fault: Option<String>,
     pub version: u64,
+    /// The queue's context kind (`flow`, `radio`, `album`…): the full-screen
+    /// player's header says « Flow » for a Flow, like the web's `.ctx-k`.
+    pub context_kind: Option<String>,
 }
 
 /// The HOT read: atomics only.
@@ -1029,6 +1032,7 @@ impl Player {
             error: machine.error.clone(),
             fault: machine.fault.clone(),
             version: machine.version,
+            context_kind: machine.state.context().map(|context| context.kind.clone()),
         }
     }
 
