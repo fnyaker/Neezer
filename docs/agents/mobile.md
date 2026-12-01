@@ -8939,3 +8939,13 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     voit alors périmés. Formater avec `cargo fmt -p nz-core -p nz-ffi`.
 12. **Une capture ne dépend pas de l'heure.** Le héros parle selon l'heure ; les goldens de l'accueil la
     fixent (`HomeGreeting.fixedHour = 9`), sinon la CI du soir lisait « BONSOIR ».
+
+### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
+
+Comparé à `MobileNowPlaying.svelte` rendu à 412 px (Pixel 7, banc `perf_api --serve`) :
+« EN LECTURE » dans l'en-tête aussi sur téléphone (masqué s'il ne tient pas en entier : à 360 dp et
+130 % il ne restait que « EN ») ; le badge de qualité est le déclencheur du web (26 dp, filet
+`--ac-text`, mot en encre, chevron) ; le titre est le `.t` du web (30 sp, 800) et non le titre de
+page (32/700) ; le « + » est une porte de verre comme « Paroles » et « File », et les portes portent
+l'anneau du web (`--tx` à 8 %). Reste à faire : le contexte (« Flow », le style) que le snapshot ne
+transporte pas encore, et la bande de barres entre le transport et les portes.
