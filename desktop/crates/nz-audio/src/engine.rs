@@ -1664,6 +1664,7 @@ fn finish(
         loudness: meta.loudness,
         allows_fade: !meta.podcast,
         allows_speed: meta.podcast,
+        file_s: duration_s,
     });
     let status = consumer.status();
     // The engine owns the decode thread: it stops and joins it when it closes,

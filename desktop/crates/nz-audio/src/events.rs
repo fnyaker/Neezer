@@ -31,7 +31,14 @@ pub(crate) enum MixerNote {
     Ended { generation: u64 },
     /// The callback found the current voice empty while it was still playing.
     Underrun,
+    /// Voice `generation` ran out long before its known duration: a cut body,
+    /// reported as an error so the app retries it rather than moving on.
+    Cut { generation: u64 },
 }
+
+/// The sentence of a cut voice (nz-core's fault policy reads it as a link that
+/// broke, never as the title's own failure).
+pub const CUT_SENTENCE: &str = "flux coupé avant la fin du titre";
 
 /// Something the app has to know about, in the order it happened.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +189,14 @@ impl EventBus {
                                     bus.emit(EngineEvent::Ended {
                                         id: v.id,
                                         generation,
+                                    });
+                                }
+                            }
+                            MixerNote::Cut { generation } => {
+                                if let Some(v) = info.get(generation) {
+                                    bus.emit(EngineEvent::Error {
+                                        id: Some(v.id),
+                                        message: CUT_SENTENCE.to_owned(),
                                     });
                                 }
                             }

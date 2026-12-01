@@ -754,6 +754,10 @@ struct Work {
     edges: HashMap<String, nz_audio::Edges>,
     edges_pending: std::collections::HashSet<String>,
     /// When the current row may be retried, in milliseconds.
+    /// The row and position of the last CUT voice (`nz-audio`'s early-drain
+    /// rule): a retry cut again at the same spot means the audio really ends
+    /// there (a catalogue duration that is wrong), and the queue goes on.
+    cut_at: Option<(String, f64)>,
     retry_at: Option<u64>,
     /// The row a fault is retrying.
     retrying: Option<String>,
@@ -888,6 +892,7 @@ impl Player {
                 edges: HashMap::new(),
                 edges_pending: std::collections::HashSet::new(),
                 retry_at: None,
+                cut_at: None,
                 retrying: None,
                 progress_at: 0,
                 persist_at: 0,
@@ -1259,6 +1264,7 @@ impl Player {
             edges: HashMap::new(),
             edges_pending: std::collections::HashSet::new(),
             retry_at: None,
+            cut_at: None,
             retrying: None,
             progress_at: 0,
             persist_at: 0,
@@ -2323,7 +2329,12 @@ impl Player {
         // probe and published again at its end, so "forget and ask again" with
         // no bound re-downloaded it for ever, silently (measured: 16 requests in
         // 8 s for a WebM title, the screen PLAYING over silence).
-        if !Faults::retryable(cause.as_ref())
+        // A CUT is the same story: a generated body (no length to count
+        // against) that stopped early was published into the play cache as
+        // the whole title, and every retry — every later play — read the cut
+        // copy and failed at the same second (measured: two retries, both at
+        // 1.69 s of a 45 s title).
+        if (!Faults::retryable(cause.as_ref()) || Faults::cut(cause.as_ref()))
             && work.forgot.insert(id.clone())
             && self.forget_cached(&id)
         {
@@ -2337,6 +2348,31 @@ impl Player {
             work.retry_at = Some(now);
             work.retrying = Some(id);
             return;
+        }
+        // A CUT voice (it ran out long before its duration) retried at the
+        // same spot and cut there AGAIN: the audio really ends here — the
+        // catalogue's duration is what was wrong. That is the title's end, so
+        // the queue goes on as it would have, without three retries and a pause.
+        if let Some(nz_audio::SourceError::Message(message)) = cause.as_ref()
+            && message.contains(fault::CUT_SENTENCE)
+        {
+            let position = self.engine.position();
+            let again = work
+                .cut_at
+                .as_ref()
+                .is_some_and(|(row, at)| row == &id && (position - at).abs() < 2.0);
+            if again {
+                tracing::info!(id = %id, position, "cut again at the same spot: the audio ends here");
+                work.cut_at = None;
+                self.playing.store(false, Ordering::SeqCst);
+                let effects = {
+                    let mut machine = self.lock();
+                    machine.state.track_ended(now)
+                };
+                self.perform(effects, now, Some(work));
+                return;
+            }
+            work.cut_at = Some((id.clone(), position));
         }
         let resolver =
             cause.unwrap_or_else(|| nz_audio::SourceError::Message("Titre illisible".to_owned()));

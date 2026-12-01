@@ -109,6 +109,8 @@ impl Recorded {
 /// What a served track is: its bytes, the bounds the server would measure, and
 /// whether the body trickles (a slow link, for the ladder).
 pub struct Served {
+    /// The track's id, for the one-shot cut answers.
+    pub id: String,
     pub bytes: Vec<u8>,
     pub edges: Option<(f64, f64, f64)>,
     /// Bytes per second the body is written at; 0 = as fast as the socket takes.
@@ -142,6 +144,13 @@ pub struct BenchState {
     /// `409` (and starts nothing), and the whole title is a GENERATED body —
     /// no length, no byte range — the way `_mark_generated` sends it.
     pub cold: Mutex<std::collections::HashSet<String>>,
+    /// Tracks whose NEXT whole-file answer stops after this many bytes while
+    /// declaring the whole length: a connection that dropped mid-track. Used
+    /// once, then the track is served whole again.
+    pub cuts: Mutex<HashMap<String, usize>>,
+    /// Tracks whose NEXT whole-file answer is a GENERATED body (no length)
+    /// that simply ends after this many bytes: a server that stopped early.
+    pub early: Mutex<HashMap<String, usize>>,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -218,6 +227,7 @@ impl Bench {
         self.state.tracks.lock().unwrap().insert(
             id.to_owned(),
             Served {
+                id: id.to_owned(),
                 bytes,
                 edges: None,
                 throttle: 0,
@@ -266,6 +276,20 @@ impl Bench {
             .unwrap()
             .insert(id.to_owned(), Arc::clone(&gate));
         gate
+    }
+
+    /// `id`'s next whole-file answer declares its length and stops at `bytes`.
+    pub fn cut(&self, id: &str, bytes: usize) {
+        self.state.cuts.lock().unwrap().insert(id.to_owned(), bytes);
+    }
+
+    /// `id`'s next whole-file answer is generated (no length) and ends at `bytes`.
+    pub fn end_early(&self, id: &str, bytes: usize) {
+        self.state
+            .early
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), bytes);
     }
 
     /// A slow body: the ladder's measurement reads what the socket delivers.
@@ -413,6 +437,7 @@ fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> 
             extra,
             bytes,
             throttle,
+            send,
         } => {
             let head = format!(
                 "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
@@ -420,6 +445,13 @@ fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> 
             );
             stream.write_all(head.as_bytes())?;
             stream.flush()?;
+            if let Some(send) = send {
+                // A dropped connection: part of the body, then the socket goes.
+                stream.write_all(&bytes[..send.min(bytes.len())])?;
+                stream.flush()?;
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return Ok(());
+            }
             if throttle == 0 {
                 return stream.write_all(&bytes).and_then(|()| stream.flush());
             }
@@ -449,6 +481,9 @@ enum Answer {
         extra: String,
         bytes: Vec<u8>,
         throttle: u64,
+        /// Bytes really sent before the connection closes (`None` = all): the
+        /// head still declares the whole length.
+        send: Option<usize>,
     },
 }
 
@@ -677,6 +712,7 @@ fn route(
             let served = {
                 let tracks = state.tracks.lock().unwrap();
                 tracks.get(id).map(|track| Served {
+                    id: track.id.clone(),
                     bytes: track.bytes.clone(),
                     edges: track.edges,
                     throttle: track.throttle,
@@ -753,12 +789,20 @@ fn stream_body(
             slice,
         );
     }
-    let _ = state;
+    let id = served.id.as_str();
+    if let Some(n) = state.early.lock().unwrap().remove(id) {
+        return Answer::Generated(
+            "Content-Type: audio/flac\r\nAccept-Ranges: none".to_owned(),
+            bytes[..n.min(bytes.len())].to_vec(),
+        );
+    }
+    let send = state.cuts.lock().unwrap().remove(id);
     Answer::Body {
         status: 200,
         extra: "Content-Type: audio/flac\r\nAccept-Ranges: bytes".to_owned(),
         bytes,
         throttle: served.throttle,
+        send,
     }
 }
 
