@@ -63,4 +63,37 @@ class PlayerHeaderOverflowTest {
         rule.onNodeWithText("service indisponible sur le serveur").assertExists()
         assertFalse("le statut déborde", layout?.hasVisualOverflow == true)
     }
+
+    /** The web's `.ctx-k`: « Flow » while the Flow plays. */
+    @Test
+    fun theHeaderSaysFlowForAFlow() {
+        header(contextKind = "flow")
+        rule.onNodeWithText("FLOW").assertExists()
+    }
+
+    /** Any other queue: « En lecture ». */
+    @Test
+    fun theHeaderSaysEnLectureOtherwise() {
+        header(contextKind = "album")
+        rule.onNodeWithText("EN LECTURE").assertExists()
+    }
+
+    private fun header(contextKind: String) {
+        val model = NowPlayingModel(
+            player = FakePlayerPort(
+                snapshot = FakePlayerPort.snapshot(state = PlayState.PAUSED).copy(contextKind = contextKind),
+            ),
+            service = FakeService(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+        )
+        model.refresh()
+        val state = model.state.value
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                PlayerHeader(state = state, model = model, nav = navigator, onClose = {}, wide = true)
+            }
+        }
+        rule.waitForIdle()
+    }
 }

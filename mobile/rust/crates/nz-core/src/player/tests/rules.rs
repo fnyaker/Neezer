@@ -876,6 +876,11 @@ fn a_flow_refill_carries_the_session_that_started_it() {
         .as_str()
         .expect("the start names its session")
         .to_owned();
+    assert_eq!(
+        player.snapshot().context_kind.as_deref(),
+        Some("flow"),
+        "the header says « Flow » (the snapshot carries the context kind)"
+    );
     assert_eq!(sid.len(), 16, "eight random bytes, hex");
     for body in &bodies {
         assert_eq!(

@@ -8947,8 +8947,10 @@ Comparé à `MobileNowPlaying.svelte` rendu à 412 px (Pixel 7, banc `perf_api -
 130 % il ne restait que « EN ») ; le badge de qualité est le déclencheur du web (26 dp, filet
 `--ac-text`, mot en encre, chevron) ; le titre est le `.t` du web (30 sp, 800) et non le titre de
 page (32/700) ; le « + » est une porte de verre comme « Paroles » et « File », et les portes portent
-l'anneau du web (`--tx` à 8 %). Reste à faire : le contexte (« Flow », le style) que le snapshot ne
-transporte pas encore, et la bande de barres entre le transport et les portes.
+l'anneau du web (`--tx` à 8 %). L'en-tête dit « FLOW » pendant un Flow : l'instantané transporte le type de contexte
+(`Snapshot.context_kind`, `PlayerSnapshot.contextKind` avec une valeur par défaut UniFFI pour que
+les constructeurs Kotlin existants restent valides). Reste à faire : le style (« Ambient ») et la
+bande de barres entre le transport et les portes.
 
 **Le crash de l'accueil / d'Explorer (bughunt, run 46550775358).** `NzPlayer.getState` montrait
 BUFFERING/READY avec une playlist VIDE juste après une nouvelle file (« Reprendre », une station) :

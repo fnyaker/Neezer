@@ -416,6 +416,7 @@ impl FfiPlayer {
                 error: None,
                 fault: None,
                 version: 0,
+                context_kind: None,
             }),
             queue_version: AtomicU64::new(0),
             seeded: AtomicU64::new(0),

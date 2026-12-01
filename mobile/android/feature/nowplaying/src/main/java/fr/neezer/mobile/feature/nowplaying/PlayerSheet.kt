@@ -279,7 +279,8 @@ internal fun PlayerHeader(
             // « EN » only, and half a word reads as a bug (the first capture).
             var labelFits by remember { mutableStateOf(true) }
             Text(
-                text = "EN LECTURE",
+                // `.ctx-k`: « Flow » while the Flow plays, else « En lecture ».
+                text = if (state.snapshot?.contextKind == "flow") "FLOW" else "EN LECTURE",
                 style = Sillon.type.labelMono,
                 color = colors.dim,
                 maxLines = 1,
