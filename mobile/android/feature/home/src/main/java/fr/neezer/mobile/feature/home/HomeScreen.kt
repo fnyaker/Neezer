@@ -66,8 +66,6 @@ import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.TrackRowView
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzGrooveFor
-import java.time.LocalDate
-import java.time.format.TextStyle
 import java.util.Locale
 import uniffi.nz_ffi.FlowStateData
 import uniffi.nz_ffi.HomeData
@@ -315,9 +313,7 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
     val colors = Sillon.colors
     val hero = state.data?.hero
     val name = hero?.name.orEmpty().trim()
-    val weekday = remember {
-        LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.FRENCH)
-    }
+    val weekday = remember { HomeGreeting.weekdayNow() }
     val hour = remember { HomeGreeting.hourNow() }
     val greet = HomeGreeting.hello(hour)
     val hello = if (name.isEmpty()) "$greet · $weekday" else "$greet, $name · $weekday"

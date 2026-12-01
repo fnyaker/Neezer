@@ -132,7 +132,8 @@ class MiniPlayerMotionTest {
 
     /**
      * A swipe UP on the bar opens the full-screen player, like a tap (reported
-     * missing). A 30 dp pull is enough; a pull DOWN opens nothing.
+     * missing). A 50 dp pull is enough (16 dp past Robolectric's 16 dp slop,
+     * so ~24 dp on a phone's 8 dp one); a pull DOWN opens nothing.
      */
     @Test
     fun aShortPullUpOpensThePlayerAndAPullDownDoesNot() {
@@ -152,17 +153,25 @@ class MiniPlayerMotionTest {
         card.performTouchInput {
             down(center)
             moveBy(androidx.compose.ui.geometry.Offset(0f, 10.dp.toPx()), delayMillis = 100)
-            moveBy(androidx.compose.ui.geometry.Offset(0f, 20.dp.toPx()), delayMillis = 100)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, 40.dp.toPx()), delayMillis = 100)
             up()
         }
+        settle()
         assertEquals("a pull down opens nothing", 0, opened)
         card.performTouchInput {
             down(center)
             moveBy(androidx.compose.ui.geometry.Offset(0f, -10.dp.toPx()), delayMillis = 100)
-            moveBy(androidx.compose.ui.geometry.Offset(0f, -20.dp.toPx()), delayMillis = 100)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, -40.dp.toPx()), delayMillis = 100)
             up()
         }
-        assertEquals("a 30 dp pull up opens the player", 1, opened)
+        settle()
+        assertEquals("a 50 dp pull up opens the player", 1, opened)
+    }
+
+    /** The drag's end runs in a coroutine: let the test clock reach it. */
+    private fun settle() {
+        rule.composeRule.mainClock.advanceTimeBy(500)
+        rule.composeRule.waitForIdle()
     }
 
     @Test

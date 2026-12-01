@@ -8924,7 +8924,7 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
    (`CarStyle.ink`) — un filet blanc est invisible sur Papier.
 7. **« Radio » est un bouton du lecteur plein écran**, à côté du cœur : `StartRadio` sur le titre
    entendu, qui CONTINUE (le chemin du cœur garde une graine qui joue déjà, `a_track_radio_starts_with_its_own_seed`).
-8. **Le mini-lecteur s'ouvre aussi d'un glissé vers le haut** : 24 dp ou 400 dp/s suffisent, les mêmes
+8. **Le mini-lecteur s'ouvre aussi d'un glissé vers le haut** : 16 dp (après la zone morte) ou 400 dp/s suffisent, les mêmes
    seuils légers que la fermeture (`aShortPullUpOpensThePlayerAndAPullDownDoesNot`).
 9. **L'accueil demande « Quelle humeur ce soir ? »** selon l'heure (matin, après-midi, soir, nuit), et
    dit « Bonsoir » après 18 h — web et natif, mêmes mots (`HomeGreeting.kt`, `lib/greeting.js`).

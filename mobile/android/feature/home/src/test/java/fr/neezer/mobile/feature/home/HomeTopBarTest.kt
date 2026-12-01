@@ -46,6 +46,7 @@ import org.robolectric.annotation.GraphicsMode
 class HomeTopBarTest {
     init {
         HomeGreeting.fixedHour = 9
+        HomeGreeting.fixedWeekday = "lundi"
     }
 
 

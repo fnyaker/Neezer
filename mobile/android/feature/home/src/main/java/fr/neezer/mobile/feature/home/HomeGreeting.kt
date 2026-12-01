@@ -16,6 +16,14 @@ object HomeGreeting {
     @Volatile
     var fixedHour: Int? = null
 
+    /** The weekday a golden is drawn on, for the same reason. `null`: the clock. */
+    @Volatile
+    var fixedWeekday: String? = null
+
+    /** « lundi »… — the device's day, or the one a golden fixes. */
+    fun weekdayNow(): String = fixedWeekday
+        ?: java.time.LocalDate.now().dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.FRENCH)
+
     /** The hour the hero speaks for. */
     fun hourNow(): Int = fixedHour ?: java.time.LocalTime.now().hour
 

@@ -55,6 +55,7 @@ class HomeGoldenTest {
     init {
         // The goldens are a morning: the words follow the hour (HomeGreeting).
         HomeGreeting.fixedHour = 9
+        HomeGreeting.fixedWeekday = "lundi"
     }
 
 

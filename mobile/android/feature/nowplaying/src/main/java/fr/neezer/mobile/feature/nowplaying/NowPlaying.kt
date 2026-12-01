@@ -9,7 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -165,6 +165,13 @@ fun MiniPlayer(
     } else {
         0f
     }
+    // A swipe UP opens the player too (reported missing): the same light
+    // thresholds as the close gesture — a short pull or a quick flick.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val openPx = with(density) { MINI_OPEN_DP.dp.toPx() }
+    val flickPx = with(density) { MINI_FLICK_DP_PER_S.dp.toPx() }
+    var pulled by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val pullState = androidx.compose.foundation.gestures.rememberDraggableState { delta -> pulled += delta }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -186,27 +193,15 @@ fun MiniPlayer(
                     // A swipe UP opens the player too (reported missing): the
                     // same light thresholds as the close gesture — a short pull
                     // or a quick flick, never a long drag.
-                    .pointerInput(Unit) {
-                        val openPx = MINI_OPEN_DP.dp.toPx()
-                        val flickPx = MINI_FLICK_DP_PER_S.dp.toPx()
-                        var pulled = 0f
-                        val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                pulled = 0f
-                                tracker.resetTracking()
-                            },
-                            onVerticalDrag = { change, dy ->
-                                tracker.addPosition(change.uptimeMillis, change.position)
-                                pulled += dy
-                                change.consume()
-                            },
-                            onDragEnd = {
-                                val up = -tracker.calculateVelocity().y
-                                if (-pulled >= openPx || up >= flickPx) onClick()
-                            },
-                        )
-                    }
+                    .draggable(
+                        orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+                        state = pullState,
+                        onDragStarted = { pulled = 0f },
+                        onDragStopped = { velocity ->
+                            if (-pulled >= openPx || -velocity >= flickPx) onClick()
+                            pulled = 0f
+                        },
+                    )
                     .semantics {
                         contentDescription = "Ouvrir le lecteur plein écran"
                     }
@@ -265,8 +260,8 @@ fun MiniPlayer(
     }
 }
 
-/** How far a pull up on the mini bar opens the player (a third of its height). */
-internal const val MINI_OPEN_DP = 24
+/** How far a pull up on the mini bar opens the player, counted after the touch slop (~8 dp). */
+internal const val MINI_OPEN_DP = 16
 
 /** How fast a flick up opens it, whatever the distance. */
 internal const val MINI_FLICK_DP_PER_S = 400

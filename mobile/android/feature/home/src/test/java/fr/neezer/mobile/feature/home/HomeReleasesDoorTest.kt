@@ -33,6 +33,7 @@ import org.robolectric.annotation.Config
 class HomeReleasesDoorTest {
     init {
         HomeGreeting.fixedHour = 9
+        HomeGreeting.fixedWeekday = "lundi"
     }
 
 
