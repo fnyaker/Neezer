@@ -1122,3 +1122,10 @@ create → playlist opened, delete → `#/library`. `test/controls.test.mjs` for
 `info`, and a dismissal is remembered per account (`onDismiss`, `scopedKey`) until Deezer has been seen
 working again: the floating strip used to come back on every load, poll and 503, over the
 Bibliothèque's « + » at 412 px.
+
+- **A heart's writes go through `lib/writelane.js`.** `toggleFavorite`/`toggleDislike` chain
+  per key: a tap overtaken while it waited sends nothing, a superseded refusal neither rolls
+  back nor toasts, only the latest tap toasts. Same rule as the native core's write lanes.
+  Why: two parallel requests could land in either order on a mobile link. Measured
+  (`test/writelane.test.mjs`): on/off/on as three events = 2 requests in order; taps in one
+  instant = 1.
