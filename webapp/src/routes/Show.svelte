@@ -1,4 +1,5 @@
 <script>
+  import { confirmDialog } from "../lib/dialog.js";
   import { trackKey } from "../lib/trackkey.js";
   import { push } from "svelte-spa-router";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
@@ -648,7 +649,7 @@
   }
 
   async function unsubscribe() {
-    if (!window.confirm("Se désabonner de ce podcast ?")) return;
+    if (!(await confirmDialog({ title: "Se désabonner de ce podcast ?", confirm: "Se désabonner", danger: true }))) return;
     try {
       await api.unsubscribePodcast(id);
       toasts.push("Désabonné");

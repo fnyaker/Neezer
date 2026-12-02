@@ -1,4 +1,5 @@
 <script>
+  import { promptDialog } from "../lib/dialog.js";
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { onDestroy, onMount, tick } from "svelte";
   import { push, replace } from "svelte-spa-router";
@@ -215,7 +216,7 @@
   }
 
   async function newPlaylistIn(group) {
-    const title = (window.prompt("Nom de la playlist ?") || "").trim();
+    const title = (await promptDialog({ title: "Nouvelle playlist", label: "Nom de la playlist", placeholder: "Nom de la playlist", confirm: "Créer", maxlength: 100 })) || "";
     if (!title) return;
     try {
       const r = await api.createPlaylist(title, [], group.id);
@@ -525,7 +526,7 @@
   }
 
   async function newPlaylist() {
-    const title = (window.prompt("Nom de la playlist ?") || "").trim();
+    const title = (await promptDialog({ title: "Nouvelle playlist", label: "Nom de la playlist", placeholder: "Nom de la playlist", confirm: "Créer", maxlength: 100 })) || "";
     if (!title) return;
     try {
       const r = await api.createPlaylist(title, []);

@@ -1,4 +1,5 @@
 <script context="module">
+  import { confirmDialog } from "../lib/dialog.js";
   // The bottom of a playlist asks the server for suggestions, which are the
   // library's own answer (no provider, see neezer/webui/playlistrecs.py).
   // Keeping them in module memory means coming back to a playlist paints its
@@ -725,7 +726,7 @@
 
   async function deletePlaylist() {
     if (!data?.playlist) return;
-    if (!window.confirm(`Supprimer la playlist « ${data.playlist.title} » ?`)) return;
+    if (!(await confirmDialog({ title: `Supprimer la playlist « ${data.playlist.title} » ?`, confirm: "Supprimer", danger: true }))) return;
     const plId = id;
     try {
       await api.deletePlaylist(plId);
@@ -748,7 +749,7 @@
 
   async function leavePlaylist() {
     if (!data?.playlist) return;
-    if (!window.confirm(`Quitter la playlist « ${data.playlist.title} » ?`)) return;
+    if (!(await confirmDialog({ title: `Quitter la playlist « ${data.playlist.title} » ?`, confirm: "Quitter", danger: true }))) return;
     const plId = id;
     try {
       await api.leavePlaylist(plId);

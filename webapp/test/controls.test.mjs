@@ -91,3 +91,16 @@ test("every copy goes through copyText (lib/log.js)", () => {
   }
   assert.deepEqual(bad, [], "navigator.clipboard used directly (no http fallback)");
 });
+
+// 3. No native confirm/prompt/alert: the Android app's WebView sets no
+//    WebChromeClient, so they return false/null at once with no dialog —
+//    « Nouvelle playlist », « Supprimer la playlist », « Se désabonner » did
+//    nothing there. lib/dialog.js (Dialog.svelte) asks inside the app.
+test("no native confirm, prompt or alert", () => {
+  const bad = [];
+  for (const file of [...svelte, ...files(SRC, /\.m?js$/)]) {
+    const code = readFileSync(file, "utf8").replace(/^\s*\/\/.*$/gm, "");
+    if (/\bwindow\.(confirm|prompt|alert)\s*\(/.test(code)) bad.push(relative(SRC, file));
+  }
+  assert.deepEqual(bad, [], "a native dialog (silent in the Android WebView)");
+});

@@ -33,6 +33,15 @@ timer, and a pause is effective in under 500 ms in every state, measured by
 `docs/repro/e2e_transport_repro.py`. A visible `playbackStatus` says “reprise”, “changement de
 qualité” or “buffering”, so silence never looks like playing.
 
+**Deezer off or out passes an unarchived title at once, and a queue of them stops.** `<audio>` cannot
+read the stream's `X-NS-Error`, so the probe (`/api/track/<id>/probe`) carries it as `cause`
+(`deezer-disabled`, `deezer-unreachable`), still `available: true` — never a verdict. On a cause,
+`Player.svelte#passRefused` skips without a reload, one toast per run, and stops after
+`PROVIDER_SKIPS_MAX` = 10 titles with « Deezer est désactivé sur le serveur : lecture arrêtée » (the
+native rule, nz-core `player/fault.rs`). Measured on `perf_api --serve` (Deezer off, the 4 000-title
+playlist, nothing archived): stop in **1.15 s, 20 stream requests, 10 probes, 2 toasts**; the old
+code had not stopped after 60 s (54 stream requests, a toast every ~5 s).
+
 **A prefetch of the next track steps aside; it never trickles.** The next track's preload
 (`lib/playcache.js#prefetchTrack`, through `lib/offline.js#fetchYielding`) must never take the link
 from the track being played. While a watched element wants it (`lib/netyield.js#playerWantsLink` —

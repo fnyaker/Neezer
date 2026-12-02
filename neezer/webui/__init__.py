@@ -725,7 +725,7 @@ def _deezer_disabled():
         resp.status_code = 403
         resp.headers[NO_RETRY_HEADER] = DEEZER_DENIED
         return resp
-    resp = jsonify({"error": "Deezer proxy disabled", "code": DEEZER_DISABLED})
+    resp = jsonify({"error": "Deezer est désactivé sur le serveur", "code": DEEZER_DISABLED})
     resp.status_code = 503
     resp.headers[NO_RETRY_HEADER] = DEEZER_DISABLED
     return resp

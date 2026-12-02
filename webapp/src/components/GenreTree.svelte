@@ -1,4 +1,5 @@
 <script>
+  import { confirmDialog, promptDialog } from "../lib/dialog.js";
   // The genre hierarchy: who is under whom. A genre may sit under several
   // parents, each link with a weight (1 = a sub-genre outright, less = related),
   // so a genre with two parents shows under both. The list is windowed
@@ -196,7 +197,7 @@
 
   async function rename(row) {
     const tag = byName.get(row.name);
-    const name = window.prompt("Nouveau nom", row.name);
+    const name = await promptDialog({ title: "Renommer le genre", label: "Nouveau nom", value: row.name, confirm: "Renommer" });
     if (!tag?.id || !name || name.trim() === row.name) return;
     await run(async () => {
       await api.genreTagEdit(tag.id, { name: name.trim() });
@@ -209,7 +210,7 @@
     if (!tag?.id) return;
     const n = row.count;
     const msg = `Supprimer « ${row.name} » ? Ses étiquettes sur les titres disparaissent${n ? `, ses ${n} sous-genres remontent d'un cran` : ""}.`;
-    if (!window.confirm(msg)) return;
+    if (!(await confirmDialog({ title: `Supprimer « ${row.name} » ?`, message: msg, confirm: "Supprimer", danger: true }))) return;
     await run(async () => {
       await api.genreTagDelete(tag.id);
       return api.genreTree();
@@ -233,8 +234,8 @@
     run(() => api.genreTreeUndo(), "dernière modification annulée");
   }
 
-  function reset() {
-    if (!window.confirm("Rétablir l'arbre par défaut ? Vos rangements sont perdus ; les genres et les étiquettes restent.")) return;
+  async function reset() {
+    if (!(await confirmDialog({ title: "Rétablir l'arbre par défaut ?", message: "Vos rangements sont perdus ; les genres et les étiquettes restent.", confirm: "Rétablir", danger: true }))) return;
     run(() => api.genreTreeReset(), "arbre par défaut rétabli");
   }
 

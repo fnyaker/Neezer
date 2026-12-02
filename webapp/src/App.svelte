@@ -37,6 +37,7 @@
   import GlobalBackdrop from "./components/GlobalBackdrop.svelte";
   import { watchEco } from "./lib/globalbackdrop.js";
   import Toasts from "./components/Toasts.svelte";
+  import Dialog from "./components/Dialog.svelte";
   import Notices from "./components/Notices.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
   import PlaylistPicker from "./components/PlaylistPicker.svelte";
@@ -623,6 +624,7 @@
 {/if}
 
 <Toasts />
+<Dialog />
 <ContextMenu />
 <PlaylistPicker />
 <ShareSheet />

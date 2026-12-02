@@ -1108,3 +1108,17 @@ Every copy goes through `copyText` (`lib/log.js`): on a plain-http LAN address
 `navigator.clipboard` is `undefined`, and `navigator.clipboard?.writeText(...)` silently did
 nothing (measured: `isSecureContext=false`, the fallback copied the text). A refused copy says
 « Copie impossible ». Both checked by `test/controls.test.mjs`.
+
+**No native `confirm`/`prompt`/`alert`: `lib/dialog.js`.** The Android app's WebView sets no
+`WebChromeClient`, and without one `confirm()` returns `false` and `prompt()` `null` at once, with no
+dialog (AOSP `WebChromeClient` docs): « Nouvelle playlist », « Supprimer la playlist », « Se
+désabonner »… did nothing there, and on a desktop they were grey system boxes. `confirmDialog` /
+`promptDialog` (one `Dialog.svelte` in App) queue their requests, `role="alertdialog"`, Tab stays in,
+Échap or the veil cancels, focus goes back to the opener; a `danger` confirm focuses « Annuler »
+(WAI-ARIA APG: the least destructive action). Measured in Chromium 412 and 1400: 0 native dialogs,
+create → playlist opened, delete → `#/library`. `test/controls.test.mjs` forbids the native ones.
+
+**A switched-off proxy is said once.** `deezerhealth.js` pushes « Le proxy Deezer est désactivé » as
+`info`, and a dismissal is remembered per account (`onDismiss`, `scopedKey`) until Deezer has been seen
+working again: the floating strip used to come back on every load, poll and 503, over the
+Bibliothèque's « + » at 412 px.

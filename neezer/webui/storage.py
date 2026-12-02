@@ -32,7 +32,7 @@ from flask import current_app, jsonify, request
 
 from ..db import Track
 from ..deezer import backfill
-from . import admin_required, login_required, webapi
+from . import _deezer_disabled, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,10 @@ def archive_backfill():
 
     provider = getattr(current_app, "deezer", None)
     if provider is None:
-        return jsonify({"error": "Deezer proxy disabled"}), 503
+        # The shared refusal: French sentence, `deezer-disabled` code and the
+        # X-NS-Error header, so the SPA shows the cause instead of retrying a
+        # bare 503 and toasting an English body.
+        return _deezer_disabled()
 
     if backfill.is_sweeping():
         # The nightly sync is already sweeping. Say so now instead of starting a

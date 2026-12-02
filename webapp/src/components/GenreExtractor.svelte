@@ -1,4 +1,5 @@
 <script>
+  import { confirmDialog } from "../lib/dialog.js";
   // The frozen ONNX model that turns a track into its fingerprint. An admin,
   // one-off act: import the .onnx you obtained yourself (it has its own licence,
   // so the server never fetches it), then run the built-in check that proves it
@@ -48,7 +49,7 @@
   }
 
   async function remove() {
-    if (!window.confirm("Supprimer l'extracteur importé ?")) return;
+    if (!(await confirmDialog({ title: "Supprimer l'extracteur importé ?", confirm: "Supprimer", danger: true }))) return;
     removing = true;
     stop();
     result = null;
