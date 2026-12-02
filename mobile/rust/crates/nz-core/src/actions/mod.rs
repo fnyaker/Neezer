@@ -42,6 +42,7 @@
 //! a pure function), 1 for a favourite, 1 for the picker's list, 1 to add, 1 to
 //! look for a replacement.
 
+mod lanes;
 mod menu;
 mod store;
 mod wire;
@@ -52,6 +53,9 @@ mod testing;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nz_api::Api;
+
+use lanes::Flag;
+pub(crate) use lanes::WriteLanes;
 
 pub use menu::{
     DL_QUALITIES, LastPlaylist, MenuAction, MenuContext, MenuEntry, MenuItem, MenuPerson, Surface,
@@ -294,6 +298,7 @@ impl Core {
     /// request**, and flip back if the server refuses.
     pub async fn set_track_favorite(&self, key: &str, on: bool) -> Result<(), CoreError> {
         self.patch_and_write(
+            Flag::Favorite,
             key,
             |row| row.liked = on,
             |row| row.liked = !on,
@@ -306,6 +311,7 @@ impl Core {
     /// Optimistic, with the same rollback.
     pub async fn set_track_dislike(&self, key: &str, on: bool) -> Result<(), CoreError> {
         self.patch_and_write(
+            Flag::Dislike,
             key,
             |row| row.disliked = on,
             |row| row.disliked = !on,
@@ -570,6 +576,7 @@ impl Core {
     /// the reason when it is refused.
     async fn patch_and_write<P, R, F, Fut>(
         &self,
+        flag: Flag,
         key: &str,
         patch: P,
         rollback: R,
@@ -581,14 +588,26 @@ impl Core {
         F: FnOnce(Api) -> Fut,
         Fut: std::future::Future<Output = Result<(), CoreError>>,
     {
+        // The number is taken before anything awaits: the lane's order is the
+        // order of the taps (`lanes.rs`).
+        let ticket = self.write_lanes().ticket(flag, key);
         let patched = self.lists().update_rows(key, patch);
         if patched > 0 {
             self.announce(vec![key.to_owned()]);
         }
+        let gate = ticket.gate();
+        let _turn = gate.lock().await;
+        if !ticket.is_latest() {
+            // A newer tap on this heart is queued behind: it carries what the
+            // person wants, so this one is not sent at all.
+            return Ok(());
+        }
         match self.spend(write).await {
             Ok(()) => Ok(()),
             Err(cause) => {
-                if patched > 0 {
+                // Only the latest tap owns the row: an older refusal must not
+                // undo what a newer tap drew.
+                if patched > 0 && ticket.is_latest() {
                     self.lists().update_rows(key, rollback);
                     self.announce(vec![key.to_owned()]);
                 }
@@ -751,6 +770,37 @@ mod tests {
             .expect_err("the server refused");
         assert!(matches!(cause, CoreError::Server { status: 500, .. }));
         assert!(!list.window(0, 2)[1].liked, "rolled back");
+    }
+
+    /// Three taps in a row on one heart (on, off, on): the writes go one at a
+    /// time, the middle one — overtaken while it waited — is never sent, and the
+    /// server ends where the screen ends. Before the lanes, three requests left
+    /// at once and could land in any order on a mobile link.
+    #[tokio::test]
+    async fn rapid_taps_on_one_heart_reach_the_server_in_order_and_coalesce() {
+        let (server, _dir, core) = testing::configured().await;
+        let registry = core.lists();
+        let list = registry.open(rows());
+
+        let (first, second, third) = tokio::join!(
+            core.set_track_favorite("test:1", true),
+            core.set_track_favorite("test:1", false),
+            core.set_track_favorite("test:1", true),
+        );
+        first.expect("the first tap went through");
+        second.expect("the overtaken tap answers without a request");
+        third.expect("the last tap went through");
+
+        let bodies: Vec<String> = server
+            .hits()
+            .into_iter()
+            .filter(|hit| hit.route() == "/api/favorite")
+            .map(|hit| hit.body)
+            .collect();
+        assert_eq!(bodies.len(), 2, "the middle tap is coalesced: {bodies:?}");
+        assert!(bodies[1].contains(r#""on":true"#), "{bodies:?}");
+        assert!(list.window(0, 2)[1].liked, "the row shows the last tap");
+        assert_eq!(core.write_lanes().len(), 0, "no lane left behind");
     }
 
     /// The heart and the thumb are two flags: disliking a starred title leaves the

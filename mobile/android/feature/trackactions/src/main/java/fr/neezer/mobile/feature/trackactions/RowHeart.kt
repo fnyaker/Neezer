@@ -35,6 +35,8 @@ fun RowHeart(
         liked = next
         scope.launch {
             runCatching { write(row.key, next) }.onFailure { error ->
+                // A newer tap owns the heart: an older refusal leaves it alone.
+                if (liked != next) return@onFailure
                 liked = !next
                 NzToasts.show(
                     text = if (next) "Impossible d'ajouter aux favoris : ${NzErrors.text(error)}" else "Impossible de retirer des favoris : ${NzErrors.text(error)}",
