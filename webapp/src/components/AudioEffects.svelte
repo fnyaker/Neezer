@@ -703,7 +703,7 @@
       class="toggle pan-toggle"
       role="switch"
       aria-checked={pan.mono}
-      aria-describedby="pan-hint"
+      aria-describedby={panDisabled ? "pan-hint" : undefined}
       disabled={panDisabled}
       on:click={onPanMono}
     >
@@ -726,7 +726,7 @@
         on:input={onPanBalance}
         aria-label="Balance gauche-droite"
         aria-valuetext={panText}
-        aria-describedby="pan-hint"
+        aria-describedby={panDisabled ? "pan-hint" : undefined}
       />
       <span class="s-label pan-right">Droite</span>
     </div>
@@ -745,13 +745,11 @@
       </button>
     </div>
 
-    <p id="pan-hint" class="muted pan-hint">
-      {#if panDisabled}
-        Disponible en lecture traitée.
-      {:else}
-        Appliqué immédiatement.
-      {/if}
-    </p>
+    <!-- Only the reason a control is off; « Appliqué immédiatement » was a help
+         line (CLAUDE.md rule 5). -->
+    {#if panDisabled}
+      <p id="pan-hint" class="muted pan-hint">Disponible en lecture traitée.</p>
+    {/if}
   </div>
 </section>
 {/if}
@@ -1464,6 +1462,9 @@
     justify-content: space-between;
     gap: 16px;
     width: 100%;
+    /* A finger's height (Material 48 dp): a one-line row was 38 px. */
+    min-height: 48px;
+    box-sizing: border-box;
     text-align: left;
     padding: 0 0 12px;
   }

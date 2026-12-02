@@ -950,7 +950,12 @@
     // 2) The playback cache (prefetched next track) — check before the network
     //    so a drop right at the track change doesn't stall playback. The cached
     //    bitrate must match the asked quality while online (else stream fresh).
-    if (isCached(key)) {
+    //    Not on the app's own player while online: a blob plays in a PAGE
+    //    <audio>, which the screen going off kills — a skip to a prefetched
+    //    title left the app's player (test/native/run.mjs « skip … on one
+    //    player »). The app fetches the server's URL itself; offline, the blob
+    //    is still the only way to play, so it is kept there.
+    if (isCached(key) && !(audio && isNativeEl(audio) && get(online))) {
       try {
         const u = await getCachedAudioURL(key, q);
         if (u) return { url: u, blob: true };
@@ -3558,7 +3563,9 @@
         // could not arrive, and it costs a fraction of it. Sequential, never
         // parallel: one link, one read at a time, and the whole file is worth
         // more once the head is in hand.
-        await prefetchHead(upcoming[0], get(quality), stillUpcoming).catch(() => {});
+        // Never on the app's own player: a head is a blob, which it does not play.
+        if (!(audio && isNativeEl(audio)))
+          await prefetchHead(upcoming[0], get(quality), stillUpcoming).catch(() => {});
         if (!stillNext(nextId) || !get(online) || !get(prefetchEnabled)) return;
         // The whole configured run, nearest first — prefetchUpcoming walks it
         // one track at a time and gives up as soon as the queue moves on.

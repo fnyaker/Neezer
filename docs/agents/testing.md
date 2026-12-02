@@ -254,3 +254,9 @@ server and Chromium and are run on the area a change touches (the `webapp` secti
 [commands.md](commands.md)). The one exception is the bughunt walker, which has its own nightly
 `bughunt` workflow — it is a report to read, not a gate: it never runs on a pull request. And `tests`/`network`/`security` ship no artifact of their own, so they
 are the supply side of the rule, not a place to look for a released file.
+
+- **A bench that reads "the playing element" during a crossfade follows the one furthest along.** Two elements play
+  through a fade; `test/repeat/run.mjs` took the first in creation order and read every other repeat-all pass of a
+  one-title queue as a jump back from 2 s. It now takes the max `currentTime` and expects a pass every `end − fade`
+  seconds when repeat-all fades a title into itself (36/37 → 37/37, the product was right).
+

@@ -94,7 +94,12 @@ async function scenario(name, { queue = ["s1"], index = 0, repeat = "one", setti
   while (Date.now() - t0 < watch * 1000) {
     await page.waitForTimeout(100);
     const s = await page.evaluate(() => {
-      const el = window.__els.find((e) => e.src && !e.paused && !e.ended);
+      // During a crossfade two elements play: follow the one furthest along
+      // (the outgoing pass, still fading) until it ends. Taking the first in
+      // creation order jumped to the incoming copy at 0 s on every other pass
+      // and read a fade as a jump back from the middle.
+      const live = window.__els.filter((e) => e.src && !e.paused && !e.ended);
+      const el = live.reduce((a, e) => (a && a.currentTime >= e.currentTime ? a : e), null);
       return { t: el ? el.currentTime : null, title: document.querySelector("footer.player .info .t")?.textContent };
     });
     if (process.env.TRACE) console.log((Date.now() - t0) / 1000, s.t);
@@ -108,9 +113,13 @@ async function scenario(name, { queue = ["s1"], index = 0, repeat = "one", setti
     if (s.t != null) last = s.t;
   }
   const loopsBack = repeat === "one" || queue.length === 1;
-  const want = loopsBack ? Math.floor(watch / end) - 1 : 0;
+  // Repeat-all crossfades a queue of one into itself: a pass starts every
+  // `end - fade` seconds (repeat-one restarts in place, no overlap).
+  const overlap = settings["fade.enabled"] && repeat === "all" ? settings["fade.seconds"] : 0;
+  const period = end - overlap;
+  const want = loopsBack ? Math.floor(watch / period) - 1 : 0;
   const detail = `${loops} pass(es) in ${watch} s of a ${end} s track, ${(idle / 10).toFixed(1)} s standing still, ${streams} stream request(s)`;
-  check(loops >= want && loops <= Math.ceil(watch / end), `${name}: comes round again at its end`, detail);
+  check(loops >= want && loops <= Math.ceil(watch / period), `${name}: comes round again at its end`, detail);
   check(early.length === 0, `${name}: never jumps back from the middle`, early.join(", ") || "none");
   // The first second is the load; anything past it is a gap between passes.
   check(idle <= 12, `${name}: no dead air between passes`, `${(idle / 10).toFixed(1)} s`);

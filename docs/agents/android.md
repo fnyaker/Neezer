@@ -107,7 +107,10 @@ a state that has seen the last command that could change it (a tick in flight mu
 URLs only, fetched by `ServerDataSource` through `Net` (Range, cookie, pin); one audio focus request for every player (a
 crossfade plays two); players belong to the document that made them (a new token releases the old document's,
 `pagehide` and the WebView's death release them). A `blob:` source (an IndexedDB download, until N4) plays on a real
-`<audio>` inside the element.
+`<audio>` inside the element — so `Player.svelte#resolveSource` never hands the app's player the page's prefetch-cache
+blob while online (nor a head, which it never prefetches there): a skip to a prefetched title played in a page
+`<audio>` the screen going off kills (`test/native/run.mjs` « skip … on one player », 67/70 → 70/70). Offline the
+cached blob is still played, it is then the only copy.
 
 **Effects and animations on the native player** (`NativeAnalysis.kt`, lot N5, bridge version 6). Each player's PCM
 goes through `NsProcessor`, a Media3 `BaseAudioProcessor` in its `DefaultAudioSink` (16-bit, before Sonic): the Rust
