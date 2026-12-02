@@ -104,3 +104,33 @@ test("no native confirm, prompt or alert", () => {
   }
   assert.deepEqual(bad, [], "a native dialog (silent in the Android WebView)");
 });
+
+// 4. A heart is a toggle: it carries aria-pressed (WAI-ARIA APG button pattern),
+//    so a screen reader says whether the title is liked, and the bughunt sees
+//    the click change something.
+test("every heart/thumb toggle exposes aria-pressed", () => {
+  const bad = [];
+  const handlers = ["toggleFavorite(", "={toggleFav}", "toggleDislike("];
+  for (const file of svelte) {
+    for (const tag of buttonTags(readFileSync(file, "utf8"))) {
+      if (handlers.some((h) => tag.includes(h)) && !/aria-pressed=/.test(tag)) bad.push(`${relative(SRC, file)}: ${tag.slice(0, 140)}`);
+    }
+  }
+  assert.deepEqual(bad, [], "a heart without aria-pressed");
+});
+
+// 5. A selection drawn by a class (sel/on/active…) is also exposed to assistive
+//    tech: aria-pressed / aria-checked, a selection role, or a menu trigger's
+//    aria-expanded, or a name that follows the state. 48 buttons drew their
+//    state for the eye only (the quality, the visualizer, shuffle, repeat…).
+test("every selected-looking button exposes its state", () => {
+  const bad = [];
+  for (const file of svelte) {
+    for (const tag of buttonTags(readFileSync(file, "utf8"))) {
+      if (!/class:(sel|selected|active|on|current|picked|chosen)=\{/.test(tag)) continue;
+      if (/aria-(pressed|checked|selected|current|expanded)=|role="(tab|radio|option|menuitemradio|switch)"|aria-label=\{/.test(tag)) continue;
+      bad.push(`${relative(SRC, file)}: ${tag.slice(0, 140)}`);
+    }
+  }
+  assert.deepEqual(bad, [], "a selection shown only by a class");
+});

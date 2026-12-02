@@ -345,7 +345,7 @@
           <Icon name="plus" size={17} />
         </button>
       {/if}
-      <button class="fav" class:on={fav} on:click|stopPropagation={() => toggleFavorite(track)} aria-label="Favori">
+      <button class="fav" class:on={fav} on:click|stopPropagation={() => toggleFavorite(track)} aria-label="Favori" aria-pressed={fav}>
         <Icon name={fav ? "heartFilled" : "heart"} size={17} />
       </button>
     </span>

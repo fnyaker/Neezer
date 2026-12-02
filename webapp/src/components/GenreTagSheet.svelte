@@ -205,7 +205,7 @@
             {#each shown as r, i (r.tag.id)}
               <button
                 class="chip"
-                class:on={String(currentTagId) === String(r.tag.id)}
+                class:on={String(currentTagId) === String(r.tag.id)} aria-pressed={String(currentTagId) === String(r.tag.id)}
                 class:top={i === 0 && (scored || query)}
                 class:busy={busy === r.tag.id}
                 disabled={!!busy}

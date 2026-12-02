@@ -418,7 +418,7 @@
           </button>
         {/if}
         {#if CAN_KEEP}
-          <button class="fav" class:on={fav} on:click={() => toggleFavorite($current)} aria-label="Favori" title="Favori">
+          <button class="fav" class:on={fav} on:click={() => toggleFavorite($current)} aria-label="Favori" aria-pressed={fav} title="Favori">
             <Icon name={fav ? "heartFilled" : "heart"} size={24} />
           </button>
         {/if}
@@ -448,11 +448,11 @@
       </div>
 
       <div class="controls">
-        <button class="sm" class:on={$player.shuffle} class:gone={!CAN_BROWSE} disabled={!CAN_BROWSE} on:click={() => player.toggleShuffle()} aria-label="Aléatoire"><Icon name="shuffle" size={22} /></button>
+        <button class="sm" class:on={$player.shuffle} aria-pressed={$player.shuffle} class:gone={!CAN_BROWSE} disabled={!CAN_BROWSE} on:click={() => player.toggleShuffle()} aria-label="Aléatoire"><Icon name="shuffle" size={22} /></button>
         <button on:click={() => player.prev()} aria-label="Précédent"><Icon name="prev" size={30} /></button>
         <button class="pp" class:busy={$playbackBusy} data-motion={$playbackBusy ? "status" : undefined} on:click={() => player.toggle()} aria-label={$playing ? "Pause" : "Lecture"}><Icon name={$playing ? "pause" : "play"} size={28} /></button>
         <button on:click={() => player.skipNext()} aria-label="Suivant"><Icon name="next" size={30} /></button>
-        <button class="sm" class:on={$player.repeat !== "off"} class:gone={!CAN_BROWSE} disabled={!CAN_BROWSE} on:click={() => player.cycleRepeat()} aria-label="Répéter"><Icon name={repeatIcon} size={22} /></button>
+        <button class="sm" class:on={$player.repeat !== "off"} aria-pressed={$player.repeat !== "off"} class:gone={!CAN_BROWSE} disabled={!CAN_BROWSE} on:click={() => player.cycleRepeat()} aria-label="Répéter"><Icon name={repeatIcon} size={22} /></button>
       </div>
 
       {#if CAN_KEEP && $flowLive}<div class="flow-steer"><FlowControls /></div>{/if}
@@ -507,12 +507,12 @@
     <aside class="side">
       {#if hasSecondTab}
         <div class="tabs">
-          <button class:active={tab === "queue"} aria-controls="np-side-body" on:click={() => (tab = "queue")}>File d'attente</button>
+          <button class:active={tab === "queue"} aria-pressed={tab === "queue"} aria-controls="np-side-body" on:click={() => (tab = "queue")}>File d'attente</button>
           {#if CAN_BROWSE && !roomy && !podcast}
-            <button class:active={tab === "lyrics"} aria-controls="np-side-body" on:click={() => (tab = "lyrics")}>Paroles</button>
+            <button class:active={tab === "lyrics"} aria-pressed={tab === "lyrics"} aria-controls="np-side-body" on:click={() => (tab = "lyrics")}>Paroles</button>
           {/if}
           {#if aboutAvailable && !wide}
-            <button class:active={tab === "more"} aria-controls="np-side-body" on:click={() => (tab = "more")}>À propos</button>
+            <button class:active={tab === "more"} aria-pressed={tab === "more"} aria-controls="np-side-body" on:click={() => (tab = "more")}>À propos</button>
           {/if}
         </div>
       {:else}

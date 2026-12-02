@@ -2854,7 +2854,24 @@ def artist_radio(artist_id):
         return jsonify({"tracks": []})
     seeds, own = radio.artist_seeds(request.webuser, ar.id)
     if not seeds:
-        return jsonify({"tracks": []})
+        # None of the artist's titles is on disk yet (Deezer rows not archived),
+        # so there is no sound to draw neighbours from: the station is the
+        # artist's own playable titles, the ones its page shows and « Lire »
+        # plays. An empty answer here was a « Radio » button that did nothing
+        # on a page full of titles.
+        own_q = (
+            _visible_tracks(
+                Track.select(Track, Album, Artist)
+                .join(Album)
+                .switch(Track)
+                .join(Artist)
+                .where((Track.artist == ar) & Track.unavailable.is_null(True))
+            )
+            .where(_not_from_podcasts())
+            .order_by(Track.play_count.desc(), Track.id)
+            .limit(_RADIO_SIZE)
+        )
+        return jsonify({"tracks": _db_tracks(own_q)})
     ids = seeds[:1] + radio.build(
         request.webuser, seeds, _RADIO_SIZE - 1, exclude=seeds[:1], seed_artist=ar.id, own=own,
         block_seeds=False,

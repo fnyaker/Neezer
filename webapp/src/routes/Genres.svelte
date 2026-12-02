@@ -1083,7 +1083,7 @@
   {:else}
     <nav class="tabs">
       {#each TABS as t}
-        <button class="tab" class:sel={tab === t.id} on:click={() => (tab = t.id)}>
+        <button class="tab" class:sel={tab === t.id} aria-pressed={tab === t.id} on:click={() => (tab = t.id)}>
           {t.label}
           {#if t.id === "tag" && labelled}<span class="pill">{labelled}</span>{/if}
         </button>
@@ -1379,7 +1379,7 @@
           <div in:fadeIn>
           <div class="modes">
             {#each MODES as m}
-              <button class="mode" class:sel={mode === m.id} on:click={() => (mode = m.id)}>
+              <button class="mode" class:sel={mode === m.id} aria-pressed={mode === m.id} on:click={() => (mode = m.id)}>
                 <strong>{m.label}</strong>
               </button>
             {/each}

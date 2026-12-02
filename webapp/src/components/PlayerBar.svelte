@@ -130,7 +130,7 @@
     </button>
 
     {#if $current && canKeep}
-      <button class="fav desk" class:on={fav} on:click={() => toggleFavorite($current)} aria-label="Favori" title="Favori">
+      <button class="fav desk" class:on={fav} on:click={() => toggleFavorite($current)} aria-label="Favori" aria-pressed={fav} title="Favori">
         {#key fav}
           <span class="glyph" in:swap={{ y: 0, scale: 0.85 }}><Icon name={fav ? "heartFilled" : "heart"} size={18} /></span>
         {/key}
@@ -145,7 +145,7 @@
   <div class="controls">
     <div class="transport">
       {#if canQueue}
-        <button class="sm shuf" class:on={$player.shuffle} on:click={() => player.toggleShuffle()} aria-label="Aléatoire"><Icon name="shuffle" size={18} /></button>
+        <button class="sm shuf" class:on={$player.shuffle} aria-pressed={$player.shuffle} on:click={() => player.toggleShuffle()} aria-label="Aléatoire"><Icon name="shuffle" size={18} /></button>
       {/if}
       <button class="prev" on:click={() => player.prev()} aria-label="Précédent"><Icon name="prev" size={22} /></button>
       <button class="pp" class:busy={$playbackBusy} data-motion={$playbackBusy ? "status" : undefined} on:click={() => player.toggle()} aria-label={$player.playing ? "Pause" : "Lecture"}>
@@ -157,7 +157,7 @@
       </button>
       <button class="next" on:click={() => player.skipNext()} aria-label="Suivant"><Icon name="next" size={22} /></button>
       {#if canQueue}
-        <button class="sm rep" class:on={$player.repeat !== "off"} on:click={() => player.cycleRepeat()} aria-label="Répéter">
+        <button class="sm rep" class:on={$player.repeat !== "off"} aria-pressed={$player.repeat !== "off"} on:click={() => player.cycleRepeat()} aria-label="Répéter">
           <Icon name={repeatIconName} size={18} />
         </button>
       {/if}
@@ -195,7 +195,7 @@
       <RemoteButton size={17} />
     {/if}
     {#if canQueue}
-      <button class="sm" class:on={$nowPlayingOpen} on:click={() => nowPlayingOpen.update((v) => !v)} title="File d'attente" aria-label="File d'attente">
+      <button class="sm" class:on={$nowPlayingOpen} aria-pressed={$nowPlayingOpen} on:click={() => nowPlayingOpen.update((v) => !v)} title="File d'attente" aria-label="File d'attente">
         <Icon name="queue" size={18} />
       </button>
     {/if}

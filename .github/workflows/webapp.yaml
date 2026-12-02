@@ -131,3 +131,9 @@ jobs:
 
       - name: Import, phone (every action and chip on a 412 px screen)
         run: node test/import/run.mjs --phone
+
+      # The sleep timer on the audio elements the browser really plays. Its
+      # « À la fin du titre » check was red on master and no job ran it: the
+      # transport effect restarted the finished track and the next one played.
+      - name: Player (sleep timer, podcast speed)
+        run: node test/player/run.mjs

@@ -2156,6 +2156,16 @@
   // is paused while the store may still read playing=true for a tick, and an
   // unconditional play() gets cut off again → a rapid play/pause loop. Guarding
   // on audio.paused makes each direction idempotent and breaks the oscillation.
+  // A track that has just ENDED is paused with the store still "playing": the
+  // end handler (onEnded) owns what comes next — the next track, a repeat, or
+  // the sleep timer's stop. Restarting it here, in the microtask between the
+  // element's `pause` and `ended` events, replayed the finished track and its
+  // late `play` event put the store back to playing AFTER the sleep timer had
+  // stopped it (test/player/run.mjs, « À la fin du titre »). Once onEnded has
+  // run for this track (a press on play at the end of the queue), a restart is
+  // the person's and goes through.
+  let endSeenFor = null;
+  const endPending = () => !!audio && audio.ended && endSeenFor !== curId;
   $: if (audio && curId)
     guard("transport", () => {
       if (!$player.playing) {
@@ -2175,7 +2185,7 @@
         stuckSince = 0; // a deliberate pause is never a wedge
         stuckNudges = 0;
         setPlaybackStatus("idle"); // paused = not trying to play = no indicator
-      } else if (!switching && !recovering && !chasing && audio.paused) {
+      } else if (!switching && !recovering && !chasing && audio.paused && !endPending()) {
         // Playback starts: restore eager buffering if the paused-restore load
         // deferred it (play() fetches regardless, but rebuffers stay eager too).
         // Mid-transition states own their own play(), so don't double-drive here.
@@ -3246,6 +3256,7 @@
     // advance it a second time.
     if (xfade && xfade.phase === "fading" && e && e.target === xfade.old) return;
     if (e && e.target !== audio) return; // ignore the idle/preloading element
+    endSeenFor = curId;
     // The head is not the track: its end is the hand-over's backstop, never the
     // end of the track — six seconds in, it must not advance the queue.
     if (curIsHead) {

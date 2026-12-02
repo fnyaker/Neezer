@@ -120,7 +120,7 @@ check((await live()).rate === 1.5, "and survives a reload", `${(await live()).ra
 
 // -- sleep timer ---------------------------------------------------------------
 await page.locator("footer.player .sl .trigger").click();
-await page.locator(".sl").getByRole("menuitem", { name: "5 minutes", exact: true }).click();
+await page.locator(".sl").getByRole("menuitemradio", { name: "5 minutes", exact: true }).click();
 await flush();
 check((await page.locator("footer.player .sl .badge").textContent()).trim() === "5 min", "the button counts down", await page.locator("footer.player .sl .badge").textContent());
 const full = (await live()).volume;
@@ -154,7 +154,7 @@ await page.waitForTimeout(600);
 await play();
 await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused), null, { timeout: 15000 });
 await page.locator("footer.player .sl .trigger").click();
-await page.locator('.sl [role="menuitem"]', { hasText: "À la fin du titre" }).click();
+await page.locator('.sl [role="menuitemradio"]', { hasText: "À la fin du titre" }).click();
 check((await page.locator("footer.player .sl .badge").textContent()).trim() === "fin du titre", "the button says what it is waiting for");
 check(!(await live()).paused, "it plays on until the track ends");
 // The audio runs in real time whatever the page's clock says: wait for it to end.

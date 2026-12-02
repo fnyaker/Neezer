@@ -799,7 +799,7 @@
     </div>
     <div class="seg">
       {#each NORM_LEVELS as n}
-        <button class="seg-btn" class:sel={$normalization === n.id} on:click={() => useNormalization(n.id)}>
+        <button class="seg-btn" class:sel={$normalization === n.id} aria-pressed={$normalization === n.id} on:click={() => useNormalization(n.id)}>
           {n.label}
         </button>
       {/each}

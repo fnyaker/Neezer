@@ -288,7 +288,7 @@
         {:else}
           <div class="fmts">
             {#each formats as f (f.id)}
-              <button class="fmt" class:sel={fmt === f.id} on:click={() => (fmt = f.id)}>
+              <button class="fmt" class:sel={fmt === f.id} aria-pressed={fmt === f.id} on:click={() => (fmt = f.id)}>
                 <span class="fname">{f.label}</span>
                 <span class="fext muted">.{f.ext}</span>
                 {#if fmt === f.id}<span class="tick"><Icon name="check" size={15} /></span>{/if}
@@ -299,7 +299,7 @@
       {:else if mode === "list"}
         <div class="fmts">
           {#each listFormats as f (f.id)}
-            <button class="fmt" class:sel={listFmt === f.id} on:click={() => (listFmt = f.id)}>
+            <button class="fmt" class:sel={listFmt === f.id} aria-pressed={listFmt === f.id} on:click={() => (listFmt = f.id)}>
               <span class="fname">{f.label}</span>
               <span class="fext muted">.{f.ext}</span>
               {#if listFmt === f.id}<span class="tick"><Icon name="check" size={15} /></span>{/if}
