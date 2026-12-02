@@ -164,6 +164,9 @@ pub struct Core {
     /// never an underrun): published by the player and drawn by `Assistance`, so
     /// the report a person shares carries a counted number instead of "none".
     player_rebuffers: AtomicU64,
+    /// One write lane per heart/thumb, so two taps reach the server in order
+    /// and only the last is sent (`actions/lanes.rs`).
+    write_lanes: crate::actions::WriteLanes,
 }
 
 impl std::fmt::Debug for Core {
@@ -207,6 +210,7 @@ impl Core {
             lists: Registry::new(),
             queue_bytes: AtomicU64::new(0),
             player_rebuffers: AtomicU64::new(0),
+            write_lanes: Default::default(),
         };
 
         // The server the person configured survives a restart (rule 7): the
@@ -282,6 +286,10 @@ impl Core {
     }
 
     /// The open lists, so a lot can patch every visible row in one frame.
+    pub(crate) fn write_lanes(&self) -> &crate::actions::WriteLanes {
+        &self.write_lanes
+    }
+
     pub fn lists(&self) -> &Registry {
         &self.lists
     }

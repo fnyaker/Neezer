@@ -891,6 +891,9 @@ class LibraryModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // A newer tap on this heart owns it: only the latest refusal
+                // puts it back (the core's write lane sends that tap last).
+                if (_state.value.likedOverride[row.key] != next) return@launch
                 _state.update { it.copy(likedOverride = it.likedOverride + (row.key to !next)) }
                 NzToasts.show(
                     text = if (next) "Impossible d'ajouter aux favoris : ${NzErrors.text(e)}" else "Impossible de retirer des favoris : ${NzErrors.text(e)}",

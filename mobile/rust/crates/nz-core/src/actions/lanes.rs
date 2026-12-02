@@ -1,0 +1,95 @@
+//! One write lane per (flag, title): the taps on one heart reach the server in
+//! the order they were made, and only the LAST one is sent.
+//!
+//! Two taps in a row on a heart launched two requests at once; on a mobile link
+//! they can land in either order (two sockets, a retry), and the server ended
+//! on the first tap while the screen showed the second. The lane serializes the
+//! writes of one key and coalesces what is queued: a tap that a newer tap has
+//! overtaken while it waited is not sent at all (latest wins — what a person
+//! means by tapping twice), and a refusal only rolls the row back when no newer
+//! tap has moved it since (the newer one owns the row).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// Which flag a lane carries: the heart and the thumb are independent writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Flag {
+    Favorite,
+    Dislike,
+}
+
+#[derive(Default)]
+struct Lane {
+    /// Held across the request: one write of this key on the wire at a time.
+    gate: Arc<tokio::sync::Mutex<()>>,
+    /// The number of the latest tap.
+    latest: u64,
+    /// Taps not yet finished; the lane is dropped at zero (the map stays small).
+    pending: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct WriteLanes {
+    lanes: Mutex<HashMap<(Flag, String), Lane>>,
+}
+
+/// A tap's place in its lane.
+pub(crate) struct Ticket<'a> {
+    lanes: &'a WriteLanes,
+    id: (Flag, String),
+    number: u64,
+    gate: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl WriteLanes {
+    /// Takes a number for a new tap (synchronously, so the order is the order of
+    /// the calls, not of the scheduler).
+    pub(crate) fn ticket(&self, flag: Flag, key: &str) -> Ticket<'_> {
+        let id = (flag, key.to_owned());
+        let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let lane = lanes.entry(id.clone()).or_default();
+        lane.latest += 1;
+        lane.pending += 1;
+        Ticket {
+            lanes: self,
+            number: lane.latest,
+            gate: lane.gate.clone(),
+            id,
+        }
+    }
+
+    fn latest(&self, id: &(Flag, String)) -> u64 {
+        let lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        lanes.get(id).map_or(0, |lane| lane.latest)
+    }
+
+    /// Taps of this key still running (tests).
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.lanes.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+impl Ticket<'_> {
+    pub(crate) fn gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.gate.clone()
+    }
+
+    /// Whether no tap came after this one.
+    pub(crate) fn is_latest(&self) -> bool {
+        self.lanes.latest(&self.id) == self.number
+    }
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        let mut lanes = self.lanes.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lane) = lanes.get_mut(&self.id) {
+            lane.pending = lane.pending.saturating_sub(1);
+            if lane.pending == 0 {
+                lanes.remove(&self.id);
+            }
+        }
+    }
+}

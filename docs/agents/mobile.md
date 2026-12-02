@@ -3026,6 +3026,13 @@ import's phases — plus the FFI that carries them and the account step's import
   painted with « Hors ligne · version mémorisée »; with nothing, `LoadFailed`'s cause and
   « Réessayer ». A `404` on `/onboarding` is a server older than the feature (rule 7) and
   crosses as `Unsupported`.
+- **Taps on one heart reach the server in order, and only the last is sent.** Each like or
+  dislike takes a number in its (flag, key) lane (`nz-core/src/actions/lanes.rs`) before it
+  awaits; the write holds the lane's gate, and a tap overtaken while it waited sends nothing.
+  A refusal rolls the row back only when no newer tap moved it, in the core AND in the Kotlin
+  models (`LibraryModel`, `PlaylistModel`, `RowHeart`). Why: two parallel requests could land
+  in either order on a mobile link, leaving the server liked under an empty heart. Measured
+  (`rapid_taps_on_one_heart_…`): on/off/on = 3 requests in any order before, 2 in order now.
 - **A like is optimistic and carries its neighbours.** The heart and the count change in
   the same frame; ONE request (`POST /onboarding/artists/like`) already carries
   `related`, so a like costs one and no follow-up. The insertion policy is the page's own

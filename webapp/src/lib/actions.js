@@ -28,6 +28,7 @@ import { cacheAge } from "./apicache.js";
 import { online } from "./net.js";
 import { containerIds, idsOf, orderContainer, orderFolders } from "./playlistfolders.js";
 import { createTrackMenus } from "./trackmenu.js";
+import { laneWrite } from "./writelane.js";
 
 // The contextual menus' spec lives in lib/trackmenu.js (one place, every
 // surface); these two re-exports keep the existing importers — routes that
@@ -663,10 +664,12 @@ export async function toggleFavorite(track) {
   else favorites.remove(id);
   updateFavTracksCache(track, on);
   try {
-    await api.favorite(trackRef(track), on);
-    toasts.push(on ? "Ajouté aux favoris" : "Retiré des favoris");
-  } catch {
-    // rollback
+    // One lane per heart: two taps reach the server in order, the last wins.
+    const done = await laneWrite(`fav:${id}`, () => api.favorite(trackRef(track), on));
+    if (done.latest) toasts.push(on ? "Ajouté aux favoris" : "Retiré des favoris");
+  } catch (err) {
+    // A newer tap owns the heart: an older refusal leaves it alone.
+    if (err?.superseded) return;
     if (on) favorites.remove(id);
     else favorites.add(id);
     updateFavTracksCache(track, !on);
@@ -693,6 +696,7 @@ export async function toggleDislike(track, { quiet = false } = {}) {
   if (on) disliked.add(id);
   else disliked.remove(id);
   let skipped = false;
+  let r = null;
   if (on) {
     const s = get(player);
     const cur = s.index >= 0 ? s.queue[s.index] : null;
@@ -702,8 +706,10 @@ export async function toggleDislike(track, { quiet = false } = {}) {
     }
   }
   try {
-    const r = await api.dislike(trackRef(track), on);
-    if (quiet) return;
+    const done = await laneWrite(`dislike:${id}`, async () => {
+      r = await api.dislike(trackRef(track), on);
+    });
+    if (quiet || !done.latest) return;
     if (on && r && r.artist_hint) {
       const h = r.artist_hint;
       toasts.push(`${h.count} titres de ${h.name} que vous n'aimez pas`, "info", 8000, {
@@ -724,7 +730,8 @@ export async function toggleDislike(track, { quiet = false } = {}) {
     } else {
       toasts.push("Ce titre peut de nouveau être proposé");
     }
-  } catch {
+  } catch (err) {
+    if (err?.superseded) return;
     if (on) disliked.remove(id);
     else disliked.add(id);
     toasts.push("Échec, réessayez", "error");
