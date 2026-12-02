@@ -1129,3 +1129,11 @@ Bibliothèque's « + » at 412 px.
   Why: two parallel requests could land in either order on a mobile link. Measured
   (`test/writelane.test.mjs`): on/off/on as three events = 2 requests in order; taps in one
   instant = 1.
+
+- **A heart is a toggle with `aria-pressed`** (TrackRow, players, Album, Playlist, Artist « Suivre »): a fixed
+  name plus its state (WAI-ARIA APG button pattern), so a screen reader says whether it is liked and the bughunt
+  sees the click. `test/controls.test.mjs` fails a heart handler on a `<button>` without it.
+- **A radio button plays or says why** (`startTrackRadio`, `startArtistRadio` in `lib/actions.js`): an empty
+  answer toasts « Rien à proposer pour cette radio » (the native copy), a failure names its `failureCause`.
+  The artist page's own `startRadio` swallowed both and did nothing (bughunt, 2026-12).
+

@@ -408,3 +408,11 @@ or a player faster than Svelte's compiled DOM calls — measured frameworks land
 and it would put a few hundred kilobytes of wasm in front of the first paint that the code-splitting
 work above took out. Rust goes where it wins: arithmetic over many values, state that must not
 allocate, work that must be identical everywhere.
+
+- **The transport effect never restarts an ENDED element.** Between the element's `pause` and `ended` events a
+  microtask runs the transport effect with the store still "playing" and the element paused; it used to `play()`
+  the finished track, whose late `play` event (`onElPlay` → `player.play()`) undid the sleep timer's
+  `advancePaused` — « À la fin du titre » then played the next title. `endPending()` holds the restart until
+  `onEnded` has run for that track (`endSeenFor`); after it, a press on play at the queue's end restarts as
+  before. Measured: `test/player/run.mjs` 23/24 → 24/24 (red on master, now in `webapp.yaml` phone-benches).
+

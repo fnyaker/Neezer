@@ -87,11 +87,11 @@
         </button>
       {/if}
       {#each SLEEP_CHOICES as m}
-        <button role="menuitem" class:sel={$sleepTimer?.kind === "minutes" && $sleepTimer.minutes === m} on:click={() => pick(m)}>
+        <button role="menuitemradio" aria-checked={$sleepTimer?.kind === "minutes" && $sleepTimer.minutes === m} class:sel={$sleepTimer?.kind === "minutes" && $sleepTimer.minutes === m} on:click={() => pick(m)}>
           <span>{name(m)}</span>
         </button>
       {/each}
-      <button role="menuitem" class:sel={$sleepTimer?.kind === "track"} on:click={atEnd}>
+      <button role="menuitemradio" aria-checked={$sleepTimer?.kind === "track"} class:sel={$sleepTimer?.kind === "track"} on:click={atEnd}>
         <span>À la fin du titre</span>
       </button>
     </div>

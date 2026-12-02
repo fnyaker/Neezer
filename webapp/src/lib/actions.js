@@ -5,7 +5,7 @@ import { migrateKey, trackKey, trackRef } from "./trackkey.js";
 import { get, writable } from "svelte/store";
 
 import { CAN_KEEP } from "./remote/mode.js";
-import { api } from "./api.js";
+import { api, failureCause } from "./api.js";
 import { onOwnerChange } from "./account.js";
 import {
   favorites,
@@ -807,10 +807,34 @@ export async function startTrackRadio(track) {
       const rest = r.tracks.filter((t) => trackRef(t) !== key);
       player.playQueue([track, ...rest], 0, { kind: "radio", id: key });
       toasts.push("Radio lancée");
+    } else {
+      // An empty answer is not a silent click (rule 2): say there was nothing.
+      toasts.push("Rien à proposer pour cette radio", "info");
     }
-  } catch {
-    toasts.push("Impossible de lancer la radio", "error");
+  } catch (err) {
+    toasts.push(radioFailure(err), "error");
   }
+}
+
+// The artist page's « Radio »: the same contract as a title's radio — it plays,
+// or it says why not. It used to swallow both an empty answer and a failure.
+export async function startArtistRadio(id) {
+  try {
+    const r = await api.artistRadio(id);
+    if (r.tracks && r.tracks.length) {
+      player.playQueue(r.tracks, 0, { kind: "artist-radio", id });
+      toasts.push("Radio lancée");
+    } else {
+      toasts.push("Rien à proposer pour cette radio", "info");
+    }
+  } catch (err) {
+    toasts.push(radioFailure(err), "error");
+  }
+}
+
+function radioFailure(err) {
+  const cause = failureCause(err);
+  return cause ? `Impossible de lancer la radio : ${cause}` : "Impossible de lancer la radio";
 }
 
 // Optimistic: the toast and the "last playlist" shortcut update INSTANTLY —

@@ -209,18 +209,18 @@
     <div class="grp">
       {#each SCREEN_MODES as m}
         <button
-          class:sel={$vizScreenMode === m.id}
+          class:sel={$vizScreenMode === m.id} aria-pressed={$vizScreenMode === m.id}
           on:click={() => vizScreenMode.set(m.id)}
           title={m.hint}>{m.label}</button
         >
       {/each}
     </div>
     <div class="grp">
-      <button class:sel={$vizScreenQuality === "auto"} on:click={() => vizScreenQuality.set("auto")}
+      <button class:sel={$vizScreenQuality === "auto"} aria-pressed={$vizScreenQuality === "auto"} on:click={() => vizScreenQuality.set("auto")}
         >Auto</button
       >
       {#each TIERS as t}
-        <button class:sel={$vizScreenQuality === t} on:click={() => vizScreenQuality.set(t)}
+        <button class:sel={$vizScreenQuality === t} aria-pressed={$vizScreenQuality === t} on:click={() => vizScreenQuality.set(t)}
           >{t}</button
         >
       {/each}

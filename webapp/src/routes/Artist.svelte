@@ -3,7 +3,7 @@
   import { api } from "../lib/api.js";
   import { REMOTE, CAN_KEEP, CAN_ADMIN, CAN_BROWSE } from "../lib/remote/mode.js";
   import { player, isAdmin, openGenreBulk } from "../lib/stores.js";
-  import { toggleEntityFavorite, entityMeta } from "../lib/actions.js";
+  import { toggleEntityFavorite, entityMeta, startArtistRadio } from "../lib/actions.js";
   import Avatar from "../components/Avatar.svelte";
   import Card from "../components/Card.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -121,14 +121,7 @@
     if (data?.top?.length) player.playQueue(data.top, 0, { kind: "artist", id });
   }
 
-  async function startRadio() {
-    try {
-      const r = await api.artistRadio(id);
-      player.playQueue(r.tracks, 0, { kind: "artist-radio", id });
-    } catch {
-      /* ignore */
-    }
-  }
+  const startRadio = () => startArtistRadio(id);
 
   async function toggleFav() {
     const next = !fav;
@@ -187,6 +180,7 @@
               class:on={fav}
               on:click={toggleFav}
               aria-label="Suivre"
+              aria-pressed={fav}
               title={fav ? "Ne plus suivre" : "Suivre"}><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
           {/if}
           {#if $isAdmin && CAN_KEEP}

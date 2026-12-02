@@ -202,10 +202,10 @@
     </div>
 
     <div class="where" role="group" aria-label="Où analyser">
-      <button class:on={!onClient} disabled={cj.running} on:click={() => setWhere("server")}>
+      <button class:on={!onClient} aria-pressed={!onClient} disabled={cj.running} on:click={() => setWhere("server")}>
         <Icon name="server" size={15} />Serveur
       </button>
-      <button class:on={onClient} disabled={cj.running} on:click={() => setWhere("client")}>
+      <button class:on={onClient} aria-pressed={onClient} disabled={cj.running} on:click={() => setWhere("client")}>
         <Icon name="monitor" size={15} />Cet ordinateur
       </button>
     </div>

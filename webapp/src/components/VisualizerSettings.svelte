@@ -246,7 +246,7 @@
     </div>
     <div class="modes" class:overridden={$ecoMode}>
       {#each MODES as m}
-        <button class="mode" class:sel={$vizMode === m.id} on:click={() => vizMode.set(m.id)}>
+        <button class="mode" class:sel={$vizMode === m.id} aria-pressed={$vizMode === m.id} on:click={() => vizMode.set(m.id)}>
           <span class="mode-t">{m.label}</span>
           <span class="mode-h">{m.hint}</span>
           {#if m.rhythm}<span class="tag">analyse rythmique</span>{/if}
@@ -296,7 +296,7 @@
         {#each SCOPE_AXES as o}
           <button
             class="seg-btn"
-            class:sel={$vizScopeOrientation === o.v}
+            class:sel={$vizScopeOrientation === o.v} aria-pressed={$vizScopeOrientation === o.v}
             on:click={() => vizScopeOrientation.set(o.v)}>{o.label}</button
           >
         {/each}
@@ -305,7 +305,7 @@
         {#each SCOPE_TINTS as c}
           <button
             class="seg-btn"
-            class:sel={$vizScopeColour === c.v}
+            class:sel={$vizScopeColour === c.v} aria-pressed={$vizScopeColour === c.v}
             on:click={() => vizScopeColour.set(c.v)}>{c.label}</button
           >
         {/each}
@@ -319,7 +319,7 @@
     </div>
     <div class="seg">
       {#each PALETTES as p}
-        <button class="seg-btn" class:sel={$vizPalette === p.id} on:click={() => vizPalette.set(p.id)}
+        <button class="seg-btn" class:sel={$vizPalette === p.id} aria-pressed={$vizPalette === p.id} on:click={() => vizPalette.set(p.id)}
           >{p.label}</button
         >
       {/each}
@@ -355,7 +355,7 @@
       {#each FLASH_CHOICES as f}
         <button
           class="seg-btn"
-          class:sel={$vizFlash === f.v}
+          class:sel={$vizFlash === f.v} aria-pressed={$vizFlash === f.v}
           class:hot={f.v === "unleashed"}
           on:click={() => pickFlash(f.v)}
           >{#if f.v === "unleashed"}<Icon name="zap" size={13} />{/if}{f.label}</button
@@ -391,10 +391,10 @@
       <span class="block-hint muted">Cale l'image sur le son.</span>
     </div>
     <div class="seg">
-      <button class="seg-btn" class:sel={autoLead} disabled={!$vizBeatDetect} on:click={() => vizLookaheadMode.set("auto")}>
+      <button class="seg-btn" class:sel={autoLead} aria-pressed={autoLead} disabled={!$vizBeatDetect} on:click={() => vizLookaheadMode.set("auto")}>
         Automatique
       </button>
-      <button class="seg-btn" class:sel={!autoLead} disabled={!$vizBeatDetect} on:click={() => vizLookaheadMode.set("manual")}>
+      <button class="seg-btn" class:sel={!autoLead} aria-pressed={!autoLead} disabled={!$vizBeatDetect} on:click={() => vizLookaheadMode.set("manual")}>
         Manuelle
       </button>
     </div>
@@ -508,11 +508,11 @@
   <div class="block">
     <div class="block-head"><span class="block-title">Niveau de détail</span></div>
     <div class="seg">
-      <button class="seg-btn" class:sel={$vizQuality === "auto"} on:click={() => vizQuality.set("auto")}
+      <button class="seg-btn" class:sel={$vizQuality === "auto"} aria-pressed={$vizQuality === "auto"} on:click={() => vizQuality.set("auto")}
         >Auto</button
       >
       {#each TIERS as t}
-        <button class="seg-btn cap" class:sel={$vizQuality === t} on:click={() => vizQuality.set(t)}
+        <button class="seg-btn cap" class:sel={$vizQuality === t} aria-pressed={$vizQuality === t} on:click={() => vizQuality.set(t)}
           >{t}</button
         >
       {/each}
@@ -525,7 +525,7 @@
     </div>
     <div class="seg">
       {#each FPS_CHOICES as f}
-        <button class="seg-btn" class:sel={$vizFps === f.v} on:click={() => vizFps.set(f.v)}           >{f.label}</button
+        <button class="seg-btn" class:sel={$vizFps === f.v} aria-pressed={$vizFps === f.v} on:click={() => vizFps.set(f.v)}           >{f.label}</button
         >
       {/each}
     </div>
@@ -551,7 +551,7 @@
     </div>
     <div class="seg">
       {#each MODES.filter((m) => m.id !== "off") as m}
-        <button class="seg-btn" class:sel={$vizScreenMode === m.id} on:click={() => vizScreenMode.set(m.id)}
+        <button class="seg-btn" class:sel={$vizScreenMode === m.id} aria-pressed={$vizScreenMode === m.id} on:click={() => vizScreenMode.set(m.id)}
           >{m.label}</button
         >
       {/each}
@@ -559,11 +559,11 @@
     <div class="seg mt">
       <button
         class="seg-btn"
-        class:sel={$vizScreenQuality === "auto"}
+        class:sel={$vizScreenQuality === "auto"} aria-pressed={$vizScreenQuality === "auto"}
         on:click={() => vizScreenQuality.set("auto")}>Auto</button
       >
       {#each TIERS as t}
-        <button class="seg-btn cap" class:sel={$vizScreenQuality === t} on:click={() => vizScreenQuality.set(t)}
+        <button class="seg-btn cap" class:sel={$vizScreenQuality === t} aria-pressed={$vizScreenQuality === t} on:click={() => vizScreenQuality.set(t)}
           >{t}</button
         >
       {/each}

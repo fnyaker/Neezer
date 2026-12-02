@@ -35,7 +35,7 @@
   <div class="ticks">
     {#each STEPS as s, i}
       <button
-        class:on={step === s}
+        class:on={step === s} aria-pressed={step === s}
         on:click={() => setDiscovery(i === 0 ? 0 : s.from + 0.125)}
         type="button">{s.name}</button
       >

@@ -51,14 +51,14 @@
         </button>
         <span class="a"><ArtistLine track={$current} navigate={go} /></span>
       </div>
-      <button class="fav" class:on={fav} on:click={() => toggleFavorite($current)} aria-label="Favori">
+      <button class="fav" class:on={fav} on:click={() => toggleFavorite($current)} aria-label="Favori" aria-pressed={fav}>
         <Icon name={fav ? "heartFilled" : "heart"} size={20} />
       </button>
     </div>
 
     <div class="tabs">
-      <button class:active={tab === "queue"} on:click={() => (tab = "queue")}>File d'attente</button>
-      <button class:active={tab === "lyrics"} on:click={() => (tab = "lyrics")}>Paroles</button>
+      <button class:active={tab === "queue"} aria-pressed={tab === "queue"} on:click={() => (tab = "queue")}>File d'attente</button>
+      <button class:active={tab === "lyrics"} aria-pressed={tab === "lyrics"} on:click={() => (tab = "lyrics")}>Paroles</button>
     </div>
 
     <div class="body">

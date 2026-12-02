@@ -752,6 +752,11 @@ app looked untouched — and the cleanup decides what to drop from exactly this 
   the last 5 with a 0.75 fade (sim: `track_neighbor`, same album 0.8, same style 0.3), no artist within 3 positions.
   Membership and order are separate on purpose: an MMR choosing members pulls in an unrelated cluster for being
   different.
+- **An artist radio with nothing archived plays the artist's own titles** (`webui.artist_radio`). The seeds
+  need audio on disk (`radio.artist_seeds`: `last_modification > 0`); a library artist known only from Deezer
+  rows had none, so `/api/radio/artist` answered `[]` on a page whose « Titres populaires » « Lire » plays.
+  The fallback is those same rows (visible, available, most played first, `_RADIO_SIZE`); `/radio/next`
+  extends it as usual. Test: `test_an_artist_with_nothing_archived_plays_its_own_titles` (fails on the old route).
 - **The radio is anchored** (`radio.build`, `POST /api/radio/next`): every refill scores from the ORIGINAL seed
   (weight 1) plus the session — positives at most 0.6 in all, fading 0.8 a step, skips -0.5 each (Pereira et al.
   2019) — so it never drifts track by track. Pool: the seed's neighbours, two hops through its top 8 (x0.6, never

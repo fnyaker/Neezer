@@ -135,7 +135,7 @@
       {/if}
       {#if CAN_KEEP}
         <button class="btn btn-ghost" on:click={() => openExport("album", id, data.album.title)} aria-label="Exporter" title="Exporter : vers Spotify, YouTube Music…, en ZIP ou en liste"><Icon name="archive" size={16} /> Exporter</button>
-        <button class="btn btn-icon" class:on={fav} on:click={toggleFav} aria-label="Favori"><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
+        <button class="btn btn-icon" class:on={fav} on:click={toggleFav} aria-label="Favori" aria-pressed={fav}><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
       {/if}
       {#if $isAdmin && CAN_KEEP}
         <button

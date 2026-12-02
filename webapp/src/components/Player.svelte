@@ -950,7 +950,12 @@
     // 2) The playback cache (prefetched next track) — check before the network
     //    so a drop right at the track change doesn't stall playback. The cached
     //    bitrate must match the asked quality while online (else stream fresh).
-    if (isCached(key)) {
+    //    Not on the app's own player while online: a blob plays in a PAGE
+    //    <audio>, which the screen going off kills — a skip to a prefetched
+    //    title left the app's player (test/native/run.mjs « skip … on one
+    //    player »). The app fetches the server's URL itself; offline, the blob
+    //    is still the only way to play, so it is kept there.
+    if (isCached(key) && !(audio && isNativeEl(audio) && get(online))) {
       try {
         const u = await getCachedAudioURL(key, q);
         if (u) return { url: u, blob: true };
@@ -2156,6 +2161,16 @@
   // is paused while the store may still read playing=true for a tick, and an
   // unconditional play() gets cut off again → a rapid play/pause loop. Guarding
   // on audio.paused makes each direction idempotent and breaks the oscillation.
+  // A track that has just ENDED is paused with the store still "playing": the
+  // end handler (onEnded) owns what comes next — the next track, a repeat, or
+  // the sleep timer's stop. Restarting it here, in the microtask between the
+  // element's `pause` and `ended` events, replayed the finished track and its
+  // late `play` event put the store back to playing AFTER the sleep timer had
+  // stopped it (test/player/run.mjs, « À la fin du titre »). Once onEnded has
+  // run for this track (a press on play at the end of the queue), a restart is
+  // the person's and goes through.
+  let endSeenFor = null;
+  const endPending = () => !!audio && audio.ended && endSeenFor !== curId;
   $: if (audio && curId)
     guard("transport", () => {
       if (!$player.playing) {
@@ -2175,7 +2190,7 @@
         stuckSince = 0; // a deliberate pause is never a wedge
         stuckNudges = 0;
         setPlaybackStatus("idle"); // paused = not trying to play = no indicator
-      } else if (!switching && !recovering && !chasing && audio.paused) {
+      } else if (!switching && !recovering && !chasing && audio.paused && !endPending()) {
         // Playback starts: restore eager buffering if the paused-restore load
         // deferred it (play() fetches regardless, but rebuffers stay eager too).
         // Mid-transition states own their own play(), so don't double-drive here.
@@ -3246,6 +3261,7 @@
     // advance it a second time.
     if (xfade && xfade.phase === "fading" && e && e.target === xfade.old) return;
     if (e && e.target !== audio) return; // ignore the idle/preloading element
+    endSeenFor = curId;
     // The head is not the track: its end is the hand-over's backstop, never the
     // end of the track — six seconds in, it must not advance the queue.
     if (curIsHead) {
@@ -3547,7 +3563,9 @@
         // could not arrive, and it costs a fraction of it. Sequential, never
         // parallel: one link, one read at a time, and the whole file is worth
         // more once the head is in hand.
-        await prefetchHead(upcoming[0], get(quality), stillUpcoming).catch(() => {});
+        // Never on the app's own player: a head is a blob, which it does not play.
+        if (!(audio && isNativeEl(audio)))
+          await prefetchHead(upcoming[0], get(quality), stillUpcoming).catch(() => {});
         if (!stillNext(nextId) || !get(online) || !get(prefetchEnabled)) return;
         // The whole configured run, nearest first — prefetchUpcoming walks it
         // one track at a time and gives up as soon as the queue moves on.

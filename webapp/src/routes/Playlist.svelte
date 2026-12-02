@@ -973,7 +973,7 @@
           class="btn"
           class:btn-primary={editing}
           class:btn-ghost={!editing}
-          class:on={editing}
+          class:on={editing} aria-pressed={editing}
           disabled={!manualView || !ready}
           title={!manualView ? "Repassez en « Ordre d'origine » pour réorganiser" : ""}
           on:click={toggleEditing}>
@@ -986,7 +986,7 @@
           {editing ? "Terminé" : "Modifier"}
         </button>
       {:else if CAN_KEEP}
-        <button class="btn btn-icon" class:on={fav} on:click={toggleFav} aria-label="Favori"><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
+        <button class="btn btn-icon" class:on={fav} on:click={toggleFav} aria-label="Favori" aria-pressed={fav}><Icon name={fav ? "heartFilled" : "heart"} size={20} /></button>
       {/if}
       {#if stale}
         <button

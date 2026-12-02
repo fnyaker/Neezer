@@ -302,6 +302,19 @@ class RouteTest(Base):
             self.titles(f"/api/radio/track/{me.id}"), ["Same artist", "Same genre"]
         )
 
+    def test_an_artist_with_nothing_archived_plays_its_own_titles(self):
+        # Rows known from Deezer, none archived: no sound to draw neighbours
+        # from, so the station is the artist's own titles — the page shows them
+        # and « Lire » plays them; an empty radio was a button doing nothing.
+        self.track("Top", artist="5", album="50", plays=9, archived=False)
+        self.track("Second", artist="5", album="50", plays=2, archived=False)
+        gone = self.track("Gone", artist="5", album="50", plays=99, archived=False)
+        Track.update(unavailable=now()).where(Track.id == gone.id).execute()
+        self.track("Elsewhere", artist="6", album="60", archived=False)
+        self._login()
+        artist_id = Track.get_by_id(gone.id).artist_id
+        self.assertEqual(self.titles(f"/api/radio/artist/{artist_id}"), ["Top", "Second"])
+
     def test_unknown_and_hostile_ids_give_an_empty_queue(self):
         self._login()
         for raw in ("123456789", "..x", "not-a-uuid", "0" * 70):

@@ -764,7 +764,7 @@
   <h2>Qualité de téléchargement par défaut</h2>
   <div class="quality">
     {#each QUALITIES as q}
-      <button class="q" class:sel={$downloadQuality === q.id} on:click={() => downloadQuality.set(q.id)}>
+      <button class="q" class:sel={$downloadQuality === q.id} aria-pressed={$downloadQuality === q.id} on:click={() => downloadQuality.set(q.id)}>
         <span class="qn">{q.label}</span>
         <span class="qh muted">{q.hint}</span>
         {#if $downloadQuality === q.id}<span class="tick"><Icon name="check" size={16} /></span>{/if}
@@ -832,7 +832,7 @@
 
   <div class="limits">
     {#each CACHE_LIMITS as l}
-      <button class="lim" class:sel={$playCacheLimit === l.v} on:click={() => setCacheLimit(l.v)}>{l.label}</button>
+      <button class="lim" class:sel={$playCacheLimit === l.v} aria-pressed={$playCacheLimit === l.v} on:click={() => setCacheLimit(l.v)}>{l.label}</button>
     {/each}
   </div>
 </section>

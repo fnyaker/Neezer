@@ -225,7 +225,7 @@
               <Icon name="volume" size={18} />
               <input type="range" min="0" max="1" step="0.01" value={$view ? $view.volume : 1} on:input={onVolume} aria-label="Volume" />
             </label>
-            <button class="ghost" class:on={showLatency} on:click={() => (showLatency = !showLatency)}>
+            <button class="ghost" class:on={showLatency} aria-pressed={showLatency} on:click={() => (showLatency = !showLatency)}>
               <Icon name="timer" size={16} /> Décalage{latencyDraft ? ` ${latencyDraft > 0 ? "+" : ""}${latencyDraft} ms` : ""}
             </button>
           </div>
