@@ -9067,6 +9067,12 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
 16. **Attendre un modèle qui lit sur un vrai thread d'E/S, c'est attendre en temps réel.** 50 × 100 ms
     d'horloge virtuelle ne suffisaient pas sous une suite chargée (`deezerArlAt360`, deux échecs) :
     `awaitText` finit par un `waitUntil` borné à 10 s.
+17. **Une cible de 48 dp ne tient pas dans une ligne de 24 dp.** Le « ⋯ » d'un épisode prenait la
+    hauteur de la ligne de titre (`Modifier.layout`) en croyant garder 48 dp au doigt : un tap 20 dp
+    sous le glyphe n'ouvrait rien, et TalkBack voyait 23 dp (ATF `TouchTargetSizeCheck`). Une cible
+    plus haute que sa ligne se pose PAR-DESSUS la rangée (`Box` + `align(TopEnd)`, 12 dp de marge en
+    haut), la ligne ne garde que la place du glyphe ; le prouver par un tap depuis la racine
+    (`EpisodeMenuTest.theMenuTakesATapOutsideItsLine`), pas par les bornes non rognées.
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

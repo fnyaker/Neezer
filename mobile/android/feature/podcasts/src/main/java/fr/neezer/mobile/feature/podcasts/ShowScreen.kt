@@ -18,9 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +55,8 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSkeletonKind
@@ -152,6 +152,7 @@ fun ShowEntry(
             removeMarker = model::removeMarker,
             openEpisode = { episodeId -> model.openSheet(episodeId) },
             consumeMessage = model::consumeMessage,
+            askUnsubscribe = if (isAdmin) model::askUnsubscribe else null,
             openMenu = { card -> openEpisodeMenu(card, nav, player, model) },
             export = export?.let { host ->
                 { state.show?.let { show -> host.open(ExportTarget.podcast(show.id, show.title)) } }
@@ -197,6 +198,17 @@ fun ShowEntry(
     }
     export?.Sheet()
     transcripts?.Sheet()
+    UnsubscribeSheet(
+        visible = state.confirmUnsubscribe,
+        busy = state.unsubscribing,
+        onConfirm = {
+            model.unsubscribe {
+                NzToasts.show("Désabonné")
+                nav.back()
+            }
+        },
+        onDismiss = model::cancelUnsubscribe,
+    )
 }
 
 /**
@@ -251,6 +263,8 @@ data class ShowActions(
     val removeMarker: (uniffi.nz_ffi.EpisodeMarkerData) -> Unit,
     val openEpisode: (String) -> Unit,
     val consumeMessage: () -> Unit,
+    /** « Se désabonner » (`Show.svelte:729`), the admin's: opens the confirmation. */
+    val askUnsubscribe: (() -> Unit)? = null,
     /** `episodeMenu`: the row's « ⋯ » (`Show.svelte:570`). */
     val openMenu: (uniffi.nz_ffi.EpisodeData) -> Unit = {},
     /** « Exporter »: the show's episodes in one ZIP (`Show.svelte`'s `openExport("podcast")`). */
@@ -433,6 +447,9 @@ private fun ShowBody(
                             kind = NzButtonKind.Secondary,
                             enabled = state.loaded > 0,
                         )
+                    }
+                    actions.askUnsubscribe?.let { ask ->
+                        NzIconButton(glyph = NzGlyph.Trash, contentDescription = "Se désabonner", onClick = ask)
                     }
                 }
             }
@@ -1015,29 +1032,26 @@ private fun TranscriptHitRow(hit: TranscriptHitData, onPick: () -> Unit) {
 /** The languages the transcription picker offers (`transcript.js#LANGUAGES`). */
 internal val TRANSCRIBE_LANGUAGES = listOf("auto", "fr", "en", "es", "de", "it", "pt")
 
-/** A confirmation for the admin's « Se désabonner ». */
+/**
+ * The admin's « Se désabonner » confirmation (`confirmDialog({ danger: true })`):
+ * the question and the two buttons, as the SPA — the app's sheet, not a
+ * Material dialog.
+ */
 @Composable
-internal fun UnsubscribeDialog(title: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    val colors = Sillon.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Se désabonner de ce podcast ?", style = Sillon.type.titleSmall) },
-        text = {
-            Text(
-                "« $title » quittera la liste des abonnements.",
-                style = Sillon.type.body,
-                color = colors.dim,
+internal fun UnsubscribeSheet(visible: Boolean, busy: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    NzSheet(visible = visible, onDismiss = onDismiss) {
+        Text("Se désabonner de ce podcast ?", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
+        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Secondary, enabled = !busy)
+            NzButton(
+                text = if (busy) "Désabonnement…" else "Se désabonner",
+                onClick = onConfirm,
+                glyph = NzGlyph.Trash,
+                kind = NzButtonKind.Danger,
+                enabled = !busy,
             )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Se désabonner", color = colors.btn)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler", color = colors.dim) }
-        },
-    )
+        }
+    }
 }
 
 /** The player's state, refreshed while [active] — the sheet is the only caller. */

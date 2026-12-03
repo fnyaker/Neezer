@@ -8,7 +8,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -66,5 +72,25 @@ class EpisodeMenuTest {
         buttons.assertCountEquals(3)
         buttons[1].performClick()
         assertEquals(listOf("ep1"), opened)
+    }
+
+    /**
+     * The « ⋯ » takes a line's height in the layout but its touch target is the
+     * full 48 dp: a finger landing 20 dp below the glyph — under the title line,
+     * over the description — still opens the menu (Compose does not clip a hit
+     * test to a parent with no pointer input of its own).
+     */
+    @Test
+    fun theMenuTakesATapOutsideItsLine() {
+        host()
+        val node = rule.onAllNodesWithContentDescription("Options de l'épisode")[0]
+        val bounds = node.getUnclippedBoundsInRoot()
+        assertEquals("the target is 48 dp tall", 48f, (bounds.bottom - bounds.top).value, 0.5f)
+        val density = rule.density.density
+        val x = ((bounds.left + bounds.right).value / 2f) * density
+        val y = ((bounds.top + bounds.bottom).value / 2f + 20f) * density
+        rule.onRoot().performTouchInput { click(Offset(x, y)) }
+        rule.waitForIdle()
+        assertEquals(listOf("ep0"), opened)
     }
 }

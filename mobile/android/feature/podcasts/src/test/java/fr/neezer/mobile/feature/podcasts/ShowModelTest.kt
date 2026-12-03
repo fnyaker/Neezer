@@ -328,6 +328,50 @@ class ShowModelTest {
         assertNotNull("the cause is named", model.state.value.transcribeFailure)
         assertFalse("an older server hides the card (rule 7)", model.state.value.transcribeSupported)
     }
+    /**
+     * « Se désabonner » (`Show.svelte#unsubscribe`): asked, confirmed, ONE
+     * `DELETE` however many taps, then the page is left; a failure leaves the
+     * page, closes the confirmation and says the cause.
+     */
+    @Test
+    fun `unsubscribing is one request then the page is left`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 3, next = null))
+        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        model.load("show-1")
+        runCurrent()
+
+        model.askUnsubscribe()
+        assertTrue(model.state.value.confirmUnsubscribe)
+        var left = 0
+        model.unsubscribe { left++ }
+        model.unsubscribe { left++ }
+        runCurrent()
+
+        assertEquals("one DELETE for two taps", 1, service.count("unsubscribe:show-1"))
+        assertEquals(1, left)
+        assertFalse(model.state.value.confirmUnsubscribe)
+        assertFalse(model.state.value.unsubscribing)
+    }
+
+    @Test
+    fun `a failed unsubscribe stays on the page and says why`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 3, next = null))
+        service.failUnsubscribe = IllegalStateException("Serveur injoignable")
+        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        model.load("show-1")
+        runCurrent()
+
+        model.askUnsubscribe()
+        var left = 0
+        model.unsubscribe { left++ }
+        runCurrent()
+
+        assertEquals(0, left)
+        assertFalse(model.state.value.confirmUnsubscribe)
+        assertTrue(model.state.value.message.orEmpty().isNotEmpty())
+    }
 }
 
 /** A service whose `showMore` fails on purpose, with everything else real. */

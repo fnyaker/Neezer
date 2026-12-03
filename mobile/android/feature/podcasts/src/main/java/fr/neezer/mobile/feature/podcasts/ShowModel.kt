@@ -98,6 +98,10 @@ class ShowModel(
         /** The sheet opens on « Transcription » (a passage), not on its chapters. */
         val sheetTranscript: Boolean = false,
         val message: String? = null,
+        /** « Se désabonner » asked: the confirmation is open. */
+        val confirmUnsubscribe: Boolean = false,
+        /** The `DELETE` is in flight: the confirmation's button says so. */
+        val unsubscribing: Boolean = false,
         val version: Long = 0,
     ) {
         /** The SPA's `readyCount`: transcripts of the loaded page that are ready. */
@@ -940,6 +944,48 @@ class ShowModel(
             if (episodes.isEmpty()) return@launch
             player.play(episodes.map { it.row }, index, state.id)
             if (seconds > 0) player.seek(seconds)
+        }
+    }
+
+    // -- « Se désabonner » (`Show.svelte#unsubscribe`, admin) ---------------
+
+    fun askUnsubscribe() {
+        _state.update { it.copy(confirmUnsubscribe = true, version = it.version + 1) }
+    }
+
+    fun cancelUnsubscribe() {
+        if (_state.value.unsubscribing) return
+        _state.update { it.copy(confirmUnsubscribe = false, version = it.version + 1) }
+    }
+
+    /**
+     * ONE `DELETE /api/podcast/<id>`; the archive stays on the server. Done: the
+     * page is left ([onDone], the SPA's `push("/library/podcasts")`) — the core
+     * already re-read the list the Podcasts page paints. Failed: the
+     * confirmation closes and the cause is toasted.
+     */
+    fun unsubscribe(onDone: () -> Unit) {
+        val state = _state.value
+        if (state.unsubscribing || state.id.isEmpty()) return
+        _state.update { it.copy(unsubscribing = true, message = null, version = it.version + 1) }
+        scope.launch {
+            try {
+                service.unsubscribe(state.id)
+                _state.update {
+                    it.copy(unsubscribing = false, confirmUnsubscribe = false, version = it.version + 1)
+                }
+                onDone()
+            } catch (error: Throwable) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                _state.update {
+                    it.copy(
+                        unsubscribing = false,
+                        confirmUnsubscribe = false,
+                        message = NzErrors.text(error),
+                        version = it.version + 1,
+                    )
+                }
+            }
         }
     }
 
