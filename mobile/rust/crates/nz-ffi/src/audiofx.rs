@@ -102,6 +102,11 @@ pub struct FxPreset {
     pub builtin: bool,
     /// The heights of the curve at a glance (the chip's sparkline, 0..1).
     pub spark: Vec<f32>,
+    /// « Mettre à jour » would change it: one of mine whose curve or bass lift
+    /// differs from the live chain (`eqpresets.js#presetNeedsUpdate`). The
+    /// switch and the normalization are not compared, as on the web: the button
+    /// does not write them.
+    pub modified: bool,
 }
 
 /// A verdict still on record, for the card's "Réessayer" block.
@@ -206,7 +211,7 @@ impl From<audiofx::Warning> for FxWarning {
 }
 
 impl FxPreset {
-    fn of(preset: &Preset) -> FxPreset {
+    fn of(preset: &Preset, chain: audiofx::Chain<'_>) -> FxPreset {
         // The chip's sparkline: the same 10..90 % mapping the SPA's `sparkHeight`
         // gives, so two curves named alike are told apart before applying them.
         let spark = preset
@@ -224,6 +229,7 @@ impl FxPreset {
             name: preset.name.clone(),
             builtin: audiofx::is_builtin(preset),
             spark,
+            modified: audiofx::preset_needs_update(preset, chain),
         }
     }
 }
@@ -264,7 +270,11 @@ fn state_record(state: audiofx::FxState) -> FxState {
         path_text,
         why_text,
         retry_at_ms: plan.retry_at,
-        presets: state.presets.iter().map(FxPreset::of).collect(),
+        presets: state
+            .presets
+            .iter()
+            .map(|preset| FxPreset::of(preset, settings.chain()))
+            .collect(),
         active_preset: state.active_preset,
         verdicts: state
             .verdicts
@@ -400,12 +410,18 @@ impl PlayerApi {
     /// "Enregistrer comme…": the whole chain under a name (≤ 40 characters).
     /// Re-saving an existing name keeps that row's id.
     pub fn fx_save_preset(&self, name: String) -> Option<FxPreset> {
-        self.fx()?.save_preset(&name).as_ref().map(FxPreset::of)
+        let fx = self.fx()?;
+        let saved = fx.save_preset(&name)?;
+        let settings = fx.settings();
+        Some(FxPreset::of(&saved, settings.chain()))
     }
 
     /// "Mettre à jour": the curve and the lift into the person's own preset.
     pub fn fx_update_preset(&self, id: String) -> Option<FxPreset> {
-        self.fx()?.update_preset(&id).as_ref().map(FxPreset::of)
+        let fx = self.fx()?;
+        let updated = fx.update_preset(&id)?;
+        let settings = fx.settings();
+        Some(FxPreset::of(&updated, settings.chain()))
     }
 
     pub fn fx_delete_preset(&self, id: String) -> bool {
@@ -683,10 +699,18 @@ mod tests {
         assert!(player.fx_update_preset("bass".to_owned()).is_none());
         assert!(!player.fx_delete_preset("bass".to_owned()));
         assert!(player.fx_update_preset(saved.id.clone()).is_some());
+        // « modifié » is the web's `presetNeedsUpdate`: the curve or the bass
+        // lift moved, never the normalization (the button does not write it).
+        let mine = |state: &FxState| state.presets.iter().find(|p| p.id == saved.id).unwrap().modified;
+        assert!(!mine(&player.fx_state()), "just saved: nothing to update");
+        assert!(!mine(&player.fx_set_normalization("high".to_owned())));
         // Applying it after a change restores it.
-        player.fx_set_band(1, -6.0);
+        let moved = player.fx_set_band(1, -6.0);
+        assert!(mine(&moved), "the curve moved: « Mettre à jour » has work");
+        assert!(moved.presets.iter().filter(|p| p.builtin).all(|p| !p.modified));
         let state = player.fx_apply_preset(saved.id.clone()).expect("applied");
         assert_eq!(state.bands[1], 6.0);
+        assert!(!mine(&state));
         assert!(player.fx_delete_preset(saved.id.clone()));
         assert_eq!(player.fx_state().presets.len(), 5);
         core.shutdown();

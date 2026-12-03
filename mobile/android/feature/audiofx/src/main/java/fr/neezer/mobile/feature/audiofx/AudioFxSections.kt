@@ -33,6 +33,10 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -349,21 +353,28 @@ private fun PresetsBlock(model: AudioFxModel, state: FxState) {
             NzButton(FxCopy.CANCEL, { model.cancelNaming() }, kind = NzButtonKind.Ghost)
         }
     } else {
-        val label = when {
-            selection == null -> ""
-            selection.builtin -> "« ${selection.name} » · intégré"
-            else -> "« ${selection.name} » · à jour."
-        }
-        if (label.isNotEmpty()) {
-            // Above the buttons, on its own line: beside them it was squeezed
-            // into a two-character column (the first capture).
-            Text(
-                text = label,
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        // `.pstate`: what the curve is, in the web's words — a built-in, one of
+        // mine (« modifié » in bold once the curve or the level moved), or
+        // nothing named at all. Above the buttons, on its own line: beside them
+        // it was squeezed into a two-character column (the first capture).
+        Text(
+            text = buildAnnotatedString {
+                when {
+                    selection == null -> append(FxCopy.CUSTOM_SETTING)
+                    selection.builtin -> append("« ${selection.name} » · intégré")
+                    selection.modified -> {
+                        append("« ${selection.name} » · ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Sillon.colors.tx)) {
+                            append(FxCopy.MODIFIED)
+                        }
+                    }
+                    else -> append("« ${selection.name} »")
+                }
+            },
+            style = Sillon.type.bodySmall,
+            color = Sillon.colors.dim,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -372,7 +383,15 @@ private fun PresetsBlock(model: AudioFxModel, state: FxState) {
             if (selection?.builtin == true || selection == null) {
                 NzButton(FxCopy.SAVE_AS, { model.openNaming() }, kind = NzButtonKind.Secondary)
             } else {
-                NzButton(FxCopy.UPDATE, { model.updateSelected() }, kind = NzButtonKind.Secondary)
+                // Disabled until there is something to write (the SPA's
+                // `disabled={!dirty}`): pressing it on an unchanged preset did a
+                // write that changed nothing and said nothing.
+                NzButton(
+                    FxCopy.UPDATE,
+                    { model.updateSelected() },
+                    kind = NzButtonKind.Secondary,
+                    enabled = selection.modified,
+                )
                 NzButton(FxCopy.DELETE, { model.deleteSelected() }, kind = NzButtonKind.Ghost)
             }
         }

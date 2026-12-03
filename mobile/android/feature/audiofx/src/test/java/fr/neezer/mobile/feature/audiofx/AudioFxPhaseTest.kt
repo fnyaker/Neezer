@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.NzDur
@@ -71,6 +73,50 @@ class AudioFxPhaseTest {
         assertEquals(NzDur.Fast, (full.move as TweenSpec<*>).durationMillis)
         assertNull(full.exit)
         assertEquals(0, (inPlaceSpecs(NzMotion(NzMotionLevel.Off)).fade as TweenSpec<*>).durationMillis)
+    }
+
+    /**
+     * `.pstate` and « Mettre à jour » (`AudioEffects.svelte`): one of mine reads
+     * « « Voiture » », becomes « · modifié » once the curve moved, and only
+     * then can be updated; with no preset matched the line says « Réglage
+     * personnalisé ». Before, the line said « · à jour. » whatever the curve,
+     * and the button wrote an unchanged preset.
+     */
+    @Test
+    fun thePresetLineSaysWhenMineWasModified() {
+        fun mine(modified: Boolean, active: String? = "p-car") = FxFixtures.state(activePreset = active).let { state ->
+            state.copy(presets = state.presets.map { if (it.id == "p-car") it.copy(modified = modified) else it })
+        }
+        val backend = FakeAudioFx(state = mine(modified = false))
+        val model = AudioFxModel(backend)
+        model.start()
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) { AudioFxPanel(model) }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("« Voiture »").assertExists()
+        rule.onNodeWithText(FxCopy.UPDATE).assertIsNotEnabled()
+
+        backend.state = mine(modified = true)
+        model.setBand(0, 3f)
+        rule.waitForIdle()
+        rule.onNodeWithText("« Voiture » · modifié").assertExists()
+        rule.onNodeWithText(FxCopy.UPDATE).assertIsEnabled()
+    }
+
+    @Test
+    fun noPresetMatchedIsACustomSetting() {
+        val model = AudioFxModel(FakeAudioFx(state = FxFixtures.state(activePreset = null)))
+        model.start()
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) { AudioFxPanel(model) }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText(FxCopy.CUSTOM_SETTING).assertExists()
     }
 
     /**

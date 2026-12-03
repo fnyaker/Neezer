@@ -642,6 +642,12 @@ Maven repo that an init script OUTSIDE the repo adds first (`beforeSettings { it
 `gradle --offline -I <init> -PskipRust :feature:<m>:recordRoborazziDebug --tests '*GoldenTest*'` records and
 `-Proborazzi.test.verify=true :feature:<m>:testDebugUnitTest` verifies, ~1 min per module warm. A screen
 change is LOOKED at that way before it is pushed (lot D1, 2026-12-03: Apparence, Import, Explorer).
+A new FFI field compiles here too: `-PskipRust` reads the Kotlin left in
+`bridge/build/generated/uniffi`, and that file is regenerated WITHOUT the NDK from the host library —
+`cd mobile/rust && cargo build --offline --locked -p nz-ffi && cargo run --offline --quiet --locked -p
+nz-bindgen -- generate --library target/debug/libnz_ffi.so --language kotlin --no-format --config
+uniffi.toml --out-dir ../android/bridge/build/generated/uniffi` (build-android.sh's own two steps, ~30 s
+warm). Without it a record field added in Rust is « unresolved » in every Kotlin module.
 
 **The bench answers a gain, so the normalisation can be measured.** `Bench::gains(id, Some(lufs))`
 serves what `/api/gains` would answer for that id (`None` = measured as absent, answered `null`); it

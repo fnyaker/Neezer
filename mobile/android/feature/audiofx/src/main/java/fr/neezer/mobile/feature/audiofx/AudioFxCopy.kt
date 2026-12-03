@@ -25,6 +25,8 @@ internal object FxCopy {
     const val VOLUME = "Volume"
     const val VOLUME_OUTPUT = "Volume de sortie"
     const val MUTE = "Muet"
+    const val CUSTOM_SETTING = "Réglage personnalisé"
+    const val MODIFIED = "modifié"
 
     const val NORMALIZATION = "Normalisation du volume"
     val NORM_LEVELS = listOf(
