@@ -373,8 +373,11 @@ fun PlaylistExportSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
 }
 
 /** The tab labels, in the SPA's order; « Lien » only for a [ExportUi.linkable] target. */
-fun exportTabs(export: ExportUi): List<String> =
-    if (export.linkable) listOf("Service", "Audio", "Liste", "Lien") else listOf("Service", "Audio", "Liste")
+fun exportTabs(export: ExportUi): List<String> = when {
+    !export.target.listable -> emptyList()
+    export.linkable -> listOf("Service", "Audio", "Liste", "Lien")
+    else -> listOf("Service", "Audio", "Liste")
+}
 
 /**
  * The export panel (`ExportSheet.svelte`): the audio ZIP, another service, a LIST
@@ -396,13 +399,19 @@ fun ExportSheet(export: ExportUi, actions: ExportActions, archive: ArchiveJob? =
             NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = actions.close)
         }
         Text(
-            "« ${export.title} »",
+            // The SPA's « Cet album — « Titre » »: what is exported, then its name.
+            if (export.title.isBlank()) export.target.subject else "${export.target.subject} — « ${export.title} »",
             style = Sillon.type.bodySmall,
             color = colors.dim,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         val tabs = exportTabs(export)
+        if (tabs.isEmpty()) {
+            // A podcast: the ZIP alone, no strip of one tab (the SPA's `!listable`).
+            AudioTab(export, actions, archive)
+            return@NzSheet
+        }
         val index = when (export.tab) {
             ExportTab.Service -> 0
             ExportTab.Audio -> 1

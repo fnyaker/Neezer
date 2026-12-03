@@ -13,11 +13,14 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -200,5 +203,38 @@ class ShowScreenPaneTest {
         rule.onAllNodesWithText("Épisode 0").assertCountEquals(1)
         rule.onAllNodesWithText("Aucun épisode").assertCountEquals(0)
         assertEquals("the header did not move", before.top.value, header().top.value, 0f)
+    }
+
+    /**
+     * `Show.svelte`'s « Exporter » beside « Tout télécharger »: one tap opens the
+     * sheet, and the three buttons wrap at 360 dp instead of running off the
+     * edge (all three stay inside the screen). Failed before: no « Exporter ».
+     */
+    @Test
+    fun exportIsOneTapAndTheRowWrapsAt360() {
+        var opened = 0
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    ShowScreen(
+                        state = state,
+                        actions = actions().copy(export = { opened += 1 }),
+                        isAdmin = false,
+                        currentKey = null,
+                        playing = false,
+                        positionS = 0.0,
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        val screen = rule.onRoot().getUnclippedBoundsInRoot()
+        listOf("Lire", "Tout télécharger", "Exporter").forEach { label ->
+            val node = rule.onNode(androidx.compose.ui.test.hasText(label) and androidx.compose.ui.test.hasClickAction())
+            val bounds = node.getUnclippedBoundsInRoot()
+            assertTrue("$label ends at ${bounds.right}, the screen at ${screen.right}", bounds.right <= screen.right)
+        }
+        rule.onNode(androidx.compose.ui.test.hasText("Exporter") and androidx.compose.ui.test.hasClickAction()).performClick()
+        assertEquals(1, opened)
     }
 }

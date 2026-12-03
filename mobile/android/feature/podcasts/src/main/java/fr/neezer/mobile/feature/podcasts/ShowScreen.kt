@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.feature.playlist.ExportTarget
+import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import fr.neezer.mobile.feature.trackactions.TrackActionsContext
 import fr.neezer.mobile.designsystem.CoverImage
@@ -109,6 +111,7 @@ fun ShowEntry(
     }
     val sheetOpen = state.sheet != null
     val snapshot by rememberPlayerState(player, sheetOpen)
+    val export = rememberStandaloneExport()
     val position by rememberPosition(
         player = player,
         active = sheetOpen && snapshot?.current?.key == state.sheet,
@@ -149,6 +152,9 @@ fun ShowEntry(
             openEpisode = { episodeId -> model.openSheet(episodeId) },
             consumeMessage = model::consumeMessage,
             openMenu = { card -> openEpisodeMenu(card, nav, player, model) },
+            export = export?.let { host ->
+                { state.show?.let { show -> host.open(ExportTarget.podcast(show.id, show.title)) } }
+            },
         ),
         isAdmin = isAdmin,
         currentKey = snapshot?.current?.key,
@@ -185,6 +191,7 @@ fun ShowEntry(
             onDismiss = model::closeSheet,
         )
     }
+    export?.Sheet()
 }
 
 /**
@@ -241,6 +248,8 @@ data class ShowActions(
     val consumeMessage: () -> Unit,
     /** `episodeMenu`: the row's « ⋯ » (`Show.svelte:570`). */
     val openMenu: (uniffi.nz_ffi.EpisodeData) -> Unit = {},
+    /** « Exporter »: the show's episodes in one ZIP (`Show.svelte`'s `openExport("podcast")`). */
+    val export: (() -> Unit)? = null,
 )
 
 /** The show page itself: a pure function of the model's state. */
@@ -399,9 +408,12 @@ private fun ShowBody(
                         color = colors.dim,
                     )
                 }
-                Row(
+                // Wraps: « Lire », « Tout télécharger » and « Exporter » are 360 dp
+                // and more side by side.
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = NzSpacing.xs),
                 ) {
                     NzButton(
@@ -413,6 +425,15 @@ private fun ShowBody(
                     // MB15's button, never a hand-made one: it already knows its
                     // five states, its failures and its cause.
                     DownloadButton(context = "show:${show.id}", label = "Tout télécharger")
+                    actions.export?.let { open ->
+                        NzButton(
+                            text = "Exporter",
+                            onClick = open,
+                            glyph = NzGlyph.Archive,
+                            kind = NzButtonKind.Secondary,
+                            enabled = state.loaded > 0,
+                        )
+                    }
                 }
             }
         }

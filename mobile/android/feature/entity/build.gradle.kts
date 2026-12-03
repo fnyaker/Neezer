@@ -72,6 +72,7 @@ dependencies {
     // the menu or the download queue.
     implementation(project(":feature:trackactions"))
     implementation(project(":feature:genres"))
+    implementation(project(":feature:playlist"))
     implementation(project(":feature:offline"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

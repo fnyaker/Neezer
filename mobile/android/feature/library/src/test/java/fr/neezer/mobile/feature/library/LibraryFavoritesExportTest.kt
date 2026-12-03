@@ -112,7 +112,7 @@ class LibraryFavoritesExportTest {
         rule.waitForIdle()
 
         // The sheet, on the favourites.
-        rule.onNodeWithText("« Favoris »").assertIsDisplayed()
+        rule.onNodeWithText("Vos favoris — « Favoris »").assertIsDisplayed()
         listOf("Service", "Audio", "Liste").forEach { tab ->
             rule.onNodeWithText(tab).assertIsDisplayed()
         }

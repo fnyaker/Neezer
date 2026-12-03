@@ -38,9 +38,30 @@ data class ExportTarget(
     val title: String,
     val link: Boolean = false,
 ) {
+    /**
+     * Whether the « Service » and « Liste » tabs exist: the server's
+     * `/api/services/…` routes take a playlist, an album or the favourites, never
+     * a podcast, whose sheet is the ZIP alone (the SPA's `listable`).
+     */
+    val listable: Boolean get() = kind != "podcast"
+
+    /** « Cet album », « Vos favoris »… — the sheet's subject (the SPA's `label`). */
+    val subject: String get() = when (kind) {
+        "album" -> "Cet album"
+        "favorites" -> "Vos favoris"
+        "podcast" -> "Ce podcast"
+        else -> "Cette playlist"
+    }
+
     companion object {
         /** The Library's « Favoris » (`Library.svelte`: `openExport("favorites", "me", "Favoris")`). */
         val Favorites = ExportTarget(kind = "favorites", id = "me", title = "Favoris")
+
+        /** `Album.svelte`: `openExport("album", id, data.album.title)`. */
+        fun album(id: String, title: String) = ExportTarget(kind = "album", id = id, title = title)
+
+        /** `Show.svelte`: `openExport("podcast", id, data.title)` — the ZIP alone. */
+        fun podcast(id: String, title: String) = ExportTarget(kind = "podcast", id = id, title = title)
     }
 }
 
@@ -142,7 +163,8 @@ class ExportController(
     fun open(target: ExportTarget, name: String = target.title) {
         write { ExportUi(target = target, tab = ExportTab.Audio, name = name, link = null) }
         loadFormats()
-        loadServices()
+        // A podcast has no service route: no request for a tab it never shows.
+        if (target.listable) loadServices()
         if (target.link) loadLink()
     }
 

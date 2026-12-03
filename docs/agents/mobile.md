@@ -9271,3 +9271,15 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   !r.disagree && !r.same`) ; l'aperçu est une `LazyColumn` (un artiste va jusqu'au plafond du serveur) ;
   une case vide se dessine dans l'encre atténuée, 1,5 dp (le liseré disparaissait sur le fond de la
   feuille, golden `genres-lot-apercu`).
+- **« Exporter » existe partout où le web le montre : album et émission comme favoris et playlist.**
+  `rememberStandaloneExport()` (feature:playlist) = le flux d'export de la playlist sur une autre
+  cible : `open` en haut de la page, `Sheet()` composée APRÈS la page (une feuille composée avant
+  était dessinée dessous) ; le sélecteur ZIP est enregistré hors de la feuille. Un podcast n'a que
+  le ZIP (`listable`, les routes `/api/services/…` ne prennent pas `podcast`) : pas de bande
+  d'onglets, et `services` n'est pas lu (une requête de moins, test `StandaloneExportTest`). La
+  ligne sous « Exporter » dit ce qui part, comme le web : « Cet album — « Discovery » ».
+- **Un golden ne voit pas un texte gris qui change.** `changeThreshold = 0.001` (1 296 px à
+  720×1 800) : passer de « « Favoris » » à « Vos favoris — « Favoris » » dans l'encre atténuée ne
+  différait que de **587 px**, et la vérification passait (`changed:false`). Un texte qui change se
+  tient par une assertion sur le texte (`onNodeWithText`), le golden ne tient que la mise en page ;
+  après un changement de copie, réenregistrer les goldens qui la montrent et les regarder.

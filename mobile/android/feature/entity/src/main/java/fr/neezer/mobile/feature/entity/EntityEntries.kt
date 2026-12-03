@@ -15,6 +15,8 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.feature.genres.GenreBulkHost
+import fr.neezer.mobile.feature.playlist.ExportTarget
+import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
@@ -136,6 +138,7 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     val state by model.state.collectAsState()
     val admin = remember { isAdmin() }
     var tagging by remember(id) { mutableStateOf(false) }
+    val export = rememberStandaloneExport()
 
     AlbumScreen(
         state = state,
@@ -151,6 +154,9 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             add = { row -> TrackActions.openPicker(row, nav) },
             openArtist = { artistId -> nav.go(AppLink.Artist(artistId)) },
             tagGenre = if (admin) ({ tagging = true }) else null,
+            export = export?.let { host ->
+                { state.data?.let { album -> host.open(ExportTarget.album(album.id, album.title)) } }
+            },
         ),
         modifier = modifier,
     )
@@ -167,6 +173,7 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             onDismiss = { tagging = false },
         )
     }
+    export?.Sheet()
 }
 
 /**
