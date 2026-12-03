@@ -168,7 +168,7 @@ fun PlaylistOrder.toReordered(): PlaylistReordered =
  * `PlaylistModelTest` runs on the JVM with a fake. [NZPlaylistService] is the one
  * implementation, a one-to-one delegation to `nz-ffi/src/playlist.rs`.
  */
-interface PlaylistService {
+interface PlaylistService : ExportService {
     /** « J'aime » / retirer, from a row's heart. */
     suspend fun setLiked(key: String, liked: Boolean) {}
 
@@ -216,25 +216,8 @@ interface PlaylistService {
 
     suspend fun removeMember(id: String, userId: String): PlaylistMembersWrite
 
-    suspend fun shareLink(id: String): PlaylistShareLink?
-
-    suspend fun createShare(id: String): PlaylistShareLink
-
-    suspend fun revokeShare(id: String)
-
-    suspend fun exportFormats(): PlaylistExportFormats
-
-    suspend fun services(): PlaylistServices
-
-    suspend fun export(service: String, kind: String, id: String, name: String, isPublic: Boolean): String
-
-    suspend fun exportJob(job: String): PlaylistExportJob
-
-    /** The list file (CSV/XSPF/text) as text, for the share sheet. */
-    suspend fun exportListFile(kind: String, id: String, fmt: String): String
-
-    /** The audio ZIP, written to [path] on the Bulk lane; answers the bytes. */
-    suspend fun exportArchive(kind: String, id: String, fmt: String, path: String): ULong
+    // The export sheet's calls (formats, services, job, list file, ZIP, public
+    // link) are [ExportService]'s: the favourites export through the same port.
 
     suspend fun importStart(url: String): String
 

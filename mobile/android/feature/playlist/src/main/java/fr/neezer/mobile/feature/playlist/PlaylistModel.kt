@@ -19,17 +19,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistConflict
-import uniffi.nz_ffi.PlaylistExportFormat
-import uniffi.nz_ffi.PlaylistExportJob
 import uniffi.nz_ffi.PlaylistMember
 import uniffi.nz_ffi.PlaylistMembersWrite
 import uniffi.nz_ffi.PlaylistRole
-import uniffi.nz_ffi.PlaylistService as PlaylistServiceRow
-import uniffi.nz_ffi.PlaylistShareLink
 import uniffi.nz_ffi.TrackRow
-
-/** The export sheet's four tabs (`ExportSheet.svelte`'s `mode`). */
-enum class ExportTab { Service, Audio, List, Link }
 
 /** Where the recommendations stand on screen. */
 sealed interface RecsUi {
@@ -164,30 +157,6 @@ class PlaylistModel(
         val existing: Set<String> = emptySet(),
     )
 
-    /** What the export sheet holds (`ExportSheet.svelte`). */
-    data class ExportUi(
-        val tab: ExportTab = ExportTab.Audio,
-        val formats: List<PlaylistExportFormat> = emptyList(),
-        val defaultFormat: String? = null,
-        val fmt: String? = null,
-        val formatsLoading: Boolean = true,
-        val formatsFailure: String? = null,
-        val services: List<PlaylistServiceRow>? = null,
-        val servicesFailure: String? = null,
-        val listFormats: List<PlaylistExportFormat> = DEFAULT_LIST_FORMATS,
-        val listFmt: String = "csv",
-        val service: String? = null,
-        val name: String = "",
-        val isPublic: Boolean = false,
-        val job: PlaylistExportJob? = null,
-        val sending: Boolean = false,
-        val missingShown: Boolean = false,
-        val link: PlaylistShareLink? = null,
-        val linkLoading: Boolean = false,
-        val linkBusy: Boolean = false,
-        val linkFailure: String? = null,
-    )
-
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -197,7 +166,6 @@ class PlaylistModel(
     private var loadJob: Job? = null
     private var orderJob: Job? = null
     private var recsJob: Job? = null
-    private var pollJob: Job? = null
     private var addJob: Job? = null
 
     init {
@@ -719,266 +687,67 @@ class PlaylistModel(
     }
 
     // -- the export sheet -------------------------------------------------------
+    //
+    // `ExportFlow.kt`'s one flow, the target being this playlist: the Library's
+    // favourites drive the same code with `favorites:me` and no « Lien » tab.
+
+    private val exporter = ExportController(
+        service = service,
+        sharer = sharer,
+        scope = scope,
+        io = io,
+        toast = { text, retry -> toast(text, retry) },
+        read = { _state.value.export },
+        write = { change -> _state.update { it.copy(export = change(it.export)) } },
+    )
 
     fun openExport() {
         val state = _state.value
         val page = state.page ?: return
-        val canLink = state.canManage
-        _state.update {
-            it.copy(
-                export = ExportUi(
-                    tab = ExportTab.Audio,
-                    name = page.meta.title,
-                    link = null,
-                ),
-            )
-        }
-        loadFormats()
-        loadServices()
-        if (canLink) loadLink()
+        exporter.open(
+            ExportTarget(kind = "playlist", id = state.id, title = state.displayTitle, link = state.canManage),
+            name = page.meta.title,
+        )
     }
 
-    fun closeExport() {
-        pollJob?.cancel()
-        pollJob = null
-        _state.update { it.copy(export = null) }
-    }
+    fun closeExport() = exporter.close()
 
-    fun chooseTab(tab: ExportTab) = _state.update { it.copy(export = it.export?.copy(tab = tab)) }
+    fun chooseTab(tab: ExportTab) = exporter.chooseTab(tab)
 
-    fun chooseFormat(fmt: String) = _state.update { it.copy(export = it.export?.copy(fmt = fmt)) }
+    fun chooseFormat(fmt: String) = exporter.chooseFormat(fmt)
 
-    fun chooseListFormat(fmt: String) = _state.update {
-        it.copy(export = it.export?.copy(listFmt = fmt))
-    }
+    fun chooseListFormat(fmt: String) = exporter.chooseListFormat(fmt)
 
-    fun chooseService(id: String) = _state.update {
-        it.copy(export = it.export?.copy(service = id))
-    }
+    fun chooseService(id: String) = exporter.chooseService(id)
 
-    fun onExportName(text: String) = _state.update {
-        it.copy(export = it.export?.copy(name = text))
-    }
+    fun onExportName(text: String) = exporter.onName(text)
 
-    fun toggleExportPublic() = _state.update {
-        val export = it.export ?: return@update it
-        it.copy(export = export.copy(isPublic = !export.isPublic))
-    }
-
-    private fun loadFormats() {
-        scope.launch {
-            try {
-                val answer = withContext(io) { service.exportFormats() }
-                _state.update {
-                    val export = it.export ?: return@update it
-                    val chosen = export.fmt?.takeIf { fmt -> answer.formats.any { it.id == fmt } }
-                        ?: answer.default.ifEmpty { answer.formats.firstOrNull()?.id }
-                    it.copy(
-                        export = export.copy(
-                            formats = answer.formats,
-                            defaultFormat = answer.default,
-                            fmt = chosen,
-                            formatsLoading = false,
-                            formatsFailure = null,
-                        ),
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        export = it.export?.copy(
-                            formatsLoading = false,
-                            formatsFailure = NzErrors.text(e),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    private fun loadServices() {
-        scope.launch {
-            try {
-                val answer = withContext(io) { service.services() }
-                _state.update {
-                    val export = it.export ?: return@update it
-                    val usable = answer.services.filter { row -> row.linked }
-                    it.copy(
-                        export = export.copy(
-                            services = answer.services,
-                            listFormats = if (answer.formats.isEmpty()) DEFAULT_LIST_FORMATS else answer.formats,
-                            service = export.service?.takeIf { id -> usable.any { it.id == id } }
-                                ?: usable.firstOrNull()?.id,
-                            servicesFailure = null,
-                        ),
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(export = it.export?.copy(servicesFailure = NzErrors.text(e)))
-                }
-            }
-        }
-    }
+    fun toggleExportPublic() = exporter.togglePublic()
 
     /** « Exporter vers … » — one `POST`, then the job is followed every 800 ms. */
-    fun sendExport() {
-        val state = _state.value
-        val export = state.export ?: return
-        val serviceId = export.service ?: return
-        if (export.sending || export.job?.running == true) return
-        _state.update {
-            it.copy(export = it.export?.copy(sending = true, job = null, missingShown = false))
-        }
-        scope.launch {
-            try {
-                val job = withContext(io) {
-                    service.export(serviceId, "playlist", state.id, export.name.trim(), export.isPublic)
-                }
-                _state.update {
-                    it.copy(export = it.export?.copy(sending = false, job = pendingJob(serviceId)))
-                }
-                followExport(job)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(export = it.export?.copy(sending = false)) }
-                toast("L'export n'a pas pu démarrer : ${NzErrors.text(e)}") { sendExport() }
-                // A `409` means the other service must be linked again.
-                loadServices()
-            }
-        }
-    }
+    fun sendExport() = exporter.send()
 
-    private fun followExport(job: String) {
-        pollJob?.cancel()
-        pollJob = scope.launch {
-            while (true) {
-                val answer = runCatching { withContext(io) { service.exportJob(job) } }.getOrNull()
-                if (answer != null) {
-                    _state.update { it.copy(export = it.export?.copy(job = answer)) }
-                    if (!answer.running) {
-                        if (answer.relink) loadServices()
-                        return@launch
-                    }
-                }
-                // One poll every 800 ms (the SPA's beat); a missed poll is not the
-                // export's failure — the next one catches up.
-                delay(POLL_MS)
-            }
-        }
-    }
+    fun resetExportJob() = exporter.resetJob()
 
-    fun resetExportJob() {
-        pollJob?.cancel()
-        _state.update { it.copy(export = it.export?.copy(job = null, missingShown = false)) }
-    }
-
-    fun toggleMissing() = _state.update {
-        val export = it.export ?: return@update it
-        it.copy(export = export.copy(missingShown = !export.missingShown))
-    }
+    fun toggleMissing() = exporter.toggleMissing()
 
     /** « Télécharger la liste »: the CSV/XSPF text goes to the share sheet. */
-    fun downloadList() {
-        val state = _state.value
-        val export = state.export ?: return
-        scope.launch {
-            try {
-                val text = withContext(io) {
-                    service.exportListFile("playlist", state.id, export.listFmt)
-                }
-                sharer.share(text, "${state.displayTitle}.${export.listFmt}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("La liste n'a pas pu être exportée : ${NzErrors.text(e)}") { downloadList() }
-            }
-        }
-    }
+    fun downloadList() = exporter.downloadList()
 
-    fun copyMissing() {
-        val job = _state.value.export?.job ?: return
-        val text = job.missing.joinToString("\n") { missing ->
-            listOf(missing.artist, missing.title).filter { it.isNotEmpty() }.joinToString(" - ")
-        }
-        sharer.copy(text, "Liste copiée")
-    }
+    fun copyMissing() = exporter.copyMissing()
 
-    private fun loadLink() {
-        scope.launch {
-            _state.update { it.copy(export = it.export?.copy(linkLoading = true)) }
-            val link = runCatching { withContext(io) { service.shareLink(_state.value.id) } }
-            _state.update {
-                it.copy(
-                    export = it.export?.copy(
-                        link = link.getOrNull(),
-                        linkLoading = false,
-                        linkFailure = link.exceptionOrNull()?.let(NzErrors::text),
-                    ),
-                )
-            }
-        }
-    }
-
-    fun createLink() {
-        val state = _state.value
-        if (state.export?.linkBusy == true) return
-        _state.update { it.copy(export = it.export?.copy(linkBusy = true, linkFailure = null)) }
-        scope.launch {
-            try {
-                val link = withContext(io) { service.createShare(state.id) }
-                _state.update { it.copy(export = it.export?.copy(link = link, linkBusy = false)) }
-                toast("Lien public créé", null)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        export = it.export?.copy(
-                            linkBusy = false,
-                            linkFailure = "Lien public indisponible : ${NzErrors.text(e)}",
-                        ),
-                    )
-                }
-            }
-        }
-    }
+    fun createLink() = exporter.createLink()
 
     /** The share sheet takes the whole URL, origin included. */
-    fun shareLink() {
-        val state = _state.value
-        val link = state.export?.link ?: return
-        val origin = runCatching {
-            fr.neezer.mobile.bridge.NzBridge.core?.server()?.origin
-        }.getOrNull()
-        val url = if (origin.isNullOrEmpty()) link.url else origin + link.url
-        sharer.share(url, state.displayTitle)
-    }
+    fun shareLink() = exporter.shareLink()
 
     fun revokeLink(confirmed: Boolean = false) {
         if (!confirmed) {
             _state.update { it.copy(confirm = Confirm.RevokeLink) }
             return
         }
-        val state = _state.value
-        _state.update { it.copy(confirm = null, export = it.export?.copy(linkBusy = true)) }
-        scope.launch {
-            try {
-                withContext(io) { service.revokeShare(state.id) }
-                _state.update { it.copy(export = it.export?.copy(link = null, linkBusy = false)) }
-                toast("Lien révoqué", null)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(export = it.export?.copy(linkBusy = false)) }
-                toast("Le lien n'a pas été révoqué : ${NzErrors.text(e)}") { revokeLink(true) }
-            }
-        }
+        _state.update { it.copy(confirm = null) }
+        exporter.revokeLink()
     }
 
     // -- the add-tracks sheet ---------------------------------------------------
@@ -1231,26 +1000,10 @@ class PlaylistModel(
         }
     }
 
-    /** The job the sheet shows before its first poll lands (stage « match »). */
-    private fun pendingJob(serviceId: String): PlaylistExportJob = PlaylistExportJob(
-        service = serviceId,
-        stage = "match",
-        running = true,
-        total = 0u,
-        done = 0u,
-        matched = 0u,
-        missingCount = 0u,
-        missing = emptyList(),
-        url = null,
-        error = null,
-        relink = false,
-        percent = 0u,
-    )
-
     /** The screen is going away: the order in the drag is sent, the polls stop. */
     fun leaveScreen() {
         flushOrder()
-        pollJob?.cancel()
+        exporter.stop()
         loadJob?.cancel()
         recsJob?.cancel()
         addJob?.cancel()
@@ -1261,7 +1014,7 @@ class PlaylistModel(
         const val ORDER_DEBOUNCE_MS = 400L
 
         /** The export job's poll period (`ExportSheet.svelte`: 800 ms). */
-        const val POLL_MS = 800L
+        const val POLL_MS = ExportController.POLL_MS
 
         /** `Playlist.svelte#loadRecommendations`'s limit. */
         const val RECOMMENDATIONS = 12
@@ -1271,13 +1024,6 @@ class PlaylistModel(
 
         /** The add-tracks box's own beat (the same 250 ms a search waits). */
         const val ADD_DEBOUNCE_MS = 250L
-
-        /** The list formats the sheet offers when the server names none. */
-        val DEFAULT_LIST_FORMATS = listOf(
-            PlaylistExportFormat("csv", "CSV (TuneMyMusic, Soundiiz…)", "csv"),
-            PlaylistExportFormat("xspf", "XSPF (VLC, lecteurs)", "xspf"),
-            PlaylistExportFormat("txt", "Texte « Artiste - Titre »", "txt"),
-        )
     }
 }
 

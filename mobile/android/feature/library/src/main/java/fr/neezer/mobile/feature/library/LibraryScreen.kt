@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +67,10 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
+import fr.neezer.mobile.feature.offline.DownloadButton
+import fr.neezer.mobile.feature.playlist.ExportActions
+import fr.neezer.mobile.feature.playlist.ExportSheet
+import fr.neezer.mobile.feature.playlist.ExportUi
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.TrackRow
@@ -83,6 +88,8 @@ class LibraryActions(
     val reverseFavorites: () -> Unit = {},
     val playLeaf: (LibraryLeaf) -> Unit = {},
     val shuffleFavorites: () -> Unit = {},
+    /** « Exporter » of the favourites: the export sheet on `favorites:me` (`Library.svelte`). */
+    val openExport: () -> Unit = {},
     val playFrom: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
@@ -157,6 +164,9 @@ fun LibraryScreen(
     onWorld: (LibraryWorld) -> Unit = {},
     /** The podcasts world's page; `null` hides the selector (a build without it). */
     podcasts: (@Composable () -> Unit)? = null,
+    /** The favourites' export sheet, open (`ExportFlow.kt`'s state) or `null`. */
+    export: ExportUi? = null,
+    exportActions: ExportActions = ExportActions(),
 ) {
     val colors = Sillon.colors
     val listState = rememberLazyListState()
@@ -305,6 +315,9 @@ fun LibraryScreen(
                     onDismiss = { sortSheet = false },
                 )
             }
+            if (export != null) {
+                ExportSheet(export = export, actions = exportActions)
+            }
         }
     }
 }
@@ -315,6 +328,12 @@ fun LibraryScreen(
  * A test tag is invisible to TalkBack (unlike a content description).
  */
 const val LIBRARY_LIST_TAG = "library-list"
+
+/** The favourites' action row (« Tout lire » … « Télécharger la liste »), for D2b's geometry. */
+const val FAVORITES_ACTIONS_TAG = "favorites-actions"
+
+/** The favourites' offline set (`nz-core/src/offline/sets.rs` resolves it). */
+const val FAVORITES_DOWNLOAD_CONTEXT = "favorites:me"
 
 /** The head's column, for S2's page-margin assertion (the title sits centred in
  * a 48 dp icon row, so its own top is not the page's margin). */
@@ -508,7 +527,16 @@ private fun LeafTools(
         if (state.stale) LibraryStaleNote()
         when (state.leaf) {
             LibraryLeaf.Favorites -> if (state.favoriteRows != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                // `Library.svelte`'s `.bar-actions` plus its download: the web wraps
+                // them, and so does this row — four labelled pills do not fit 320 dp
+                // on one line, and a row that scrolled sideways cut the last one at
+                // the screen's edge (the playlist's own `ActionLine` measured it).
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().testTag(FAVORITES_ACTIONS_TAG),
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     NzButton(
                         text = "Tout lire",
                         onClick = { actions.playLeaf(LibraryLeaf.Favorites) },
@@ -520,6 +548,17 @@ private fun LeafTools(
                         glyph = NzGlyph.Shuffle,
                         kind = NzButtonKind.Ghost,
                     )
+                    NzButton(
+                        text = "Exporter",
+                        onClick = actions.openExport,
+                        glyph = NzGlyph.Upload,
+                        kind = NzButtonKind.Ghost,
+                    )
+                    // MB15's own control on the favourites' set: queued at once
+                    // (optimistic), « 12 / 200 » while it runs, « Téléchargé »,
+                    // « Réessayer » with the cause — on the offline worker, never
+                    // in front of what plays (rule 1).
+                    DownloadButton(context = FAVORITES_DOWNLOAD_CONTEXT, label = "Télécharger la liste")
                 }
                 NzSearchField(
                     value = state.favoriteFilter,

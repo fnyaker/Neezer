@@ -126,6 +126,35 @@ class LibraryGoldenTest {
     @Test
     fun theWorldSelectorOnPodcastsAt360() = worldShot(LibraryWorld.Podcasts, "podcasts")
 
+    /**
+     * Lot D2b: the favourites' export sheet as a person gets it after « Exporter »
+     * — « Exporter », « « Favoris » », Service / Audio / Liste and NO « Lien », the
+     * server's formats — at 360 dp and 1.3, the worst width and the biggest type.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun theFavouritesExportSheetAt360At130Percent() {
+        val model = fr.neezer.mobile.feature.playlist.ExportModel(
+            service = FakeExportService(),
+            sharer = FakeSharer(),
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+            io = kotlinx.coroutines.Dispatchers.Unconfined,
+            toast = { _, _ -> },
+        )
+        model.open(fr.neezer.mobile.feature.playlist.ExportTarget.Favorites)
+        val export = model.state.value
+        render(favoritesState(), 1.3f) {
+            LibraryScreen(
+                state = favoritesState(),
+                actions = LibraryActions(add = {}, like = {}),
+                export = export,
+                exportActions = model.flow.actions(),
+            )
+        }
+        rule.composeRule.waitForIdle()
+        rule.capture("library-favoris-export-360dp-f1.3.png")
+    }
+
     private fun worldShot(world: LibraryWorld, name: String) {
         rule.setContent(1f) {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
