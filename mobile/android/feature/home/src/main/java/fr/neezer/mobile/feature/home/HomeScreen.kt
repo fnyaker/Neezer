@@ -552,7 +552,11 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
                     )
                 }
             }
-            val hint = state.data?.discovery?.hint.orEmpty()
+            // The step the LIVE level sits on (`discovery_step`: the last one at
+            // or under it), not the hint the home was read with: the chips move
+            // with a tap and with Réglages, and the line under them follows.
+            val hint = state.discoverySteps.lastOrNull { state.level >= it.value - 1e-6 }?.hint
+                ?: state.data?.discovery?.hint.orEmpty()
             if (hint.isNotEmpty()) {
                 Text(hint, style = Sillon.type.bodySmall, color = colors.dim)
             }

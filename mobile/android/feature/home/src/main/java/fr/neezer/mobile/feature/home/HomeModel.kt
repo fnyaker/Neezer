@@ -126,8 +126,8 @@ class HomeModel(
      */
     fun refreshRecent() {
         scope.launch {
-            val recent = try {
-                withContext(io) { service.recentAlbums() }
+            val (recent, resume) = try {
+                withContext(io) { service.recentAlbums() to service.resume() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -135,9 +135,25 @@ class HomeModel(
             }
             _state.update { state ->
                 val ready = state.screen as? ScreenState.Ready ?: return@update state
-                if (ready.data.recent == recent) state else state.copy(screen = ready.copy(data = ready.data.copy(recent = recent)))
+                // « Reprendre » too: the card is the saved queue's title and
+                // playhead NOW, as the web's `ResumeCard` reads `$current`
+                // (reported 2026-12-03: it stayed on the launch's title).
+                val card = (resume as? Resume.Known)?.card
+                val next = ready.data.copy(
+                    recent = recent,
+                    resume = if (resume is Resume.Known) card else ready.data.resume,
+                )
+                if (next == ready.data) state else state.copy(screen = ready.copy(data = next))
             }
         }
+    }
+
+    /**
+     * Réglages moved the discovery level: the chips, the line under them and
+     * the Flow's picker read the device's state again (no request).
+     */
+    fun refreshDiscovery() {
+        scope.launch { withContext(io) { publishFlow() } }
     }
 
     /** « Réessayer », from the failure block. */
@@ -203,6 +219,9 @@ class HomeModel(
     fun nudge(direction: Int) {
         val next = service.nudgeEnergy(direction) ?: return
         _state.update { it.copy(flow = it.flow?.copy(energy = next, energyName = energyName(it, next))) }
+        // The device's own name for the notch: the player's steering has no
+        // hero ladder to name it from, and its label went blank on every tap.
+        publishFlow()
         reaimIfLive()
     }
 
@@ -366,6 +385,19 @@ class HomeModel(
 
     /** Re-reads the Flow's steering (no request: the device and the saved queue). */
     private fun publishFlow(styles: List<String>? = null) {
+        readFlow(styles)
+        // The home card and the player's steering are two models of one Flow:
+        // the other one re-reads (« le label d'énergie ne se met pas à jour »).
+        flowChanges.value = FlowChange(flowChanges.value.version + 1, this)
+    }
+
+    /** Another model changed the Flow: re-read the device's state, without telling anyone. */
+    fun syncFlow(change: FlowChange) {
+        if (change.origin === this || change.version == 0L) return
+        readFlow(null)
+    }
+
+    private fun readFlow(styles: List<String>?) {
         val flow = runCatching { service.flowState() }.getOrNull() ?: _state.value.flow
         _state.update { state ->
             state.copy(
@@ -395,14 +427,25 @@ class HomeModel(
     /** The notch's French name, from the hero's own ladder (never a number). */
     private fun energyName(state: State, notch: Double?): String {
         val steps = state.data?.hero?.energySteps.orEmpty()
-        if (steps.isEmpty()) return if (notch == null) "Libre" else ""
+        // No ladder (the player's steering reads no home): keep the name drawn
+        // until the device's state names the new notch, never a blank label.
+        if (steps.isEmpty()) return if (notch == null) "Libre" else state.flow?.energyName.orEmpty()
         return steps.minByOrNull { step ->
             val value = step.value ?: return@minByOrNull if (notch == null) 0.0 else Double.MAX_VALUE
             if (notch == null) Double.MAX_VALUE else kotlin.math.abs(value - notch)
         }?.name ?: "Libre"
     }
 
+    /** One change of the Flow's state, and the model that made it. */
+    class FlowChange(val version: Long, val origin: HomeModel?)
+
     companion object {
+        /**
+         * The process's Flow changes: every screen holding a [HomeModel] (the
+         * home card, the player's steering) re-reads on it ([syncFlow]).
+         */
+        val flowChanges = MutableStateFlow(FlowChange(0, null))
+
         /** `flow.js#STYLES_MAX`: six genres is what two short rows hold. */
         const val STYLES_MAX = 6
 

@@ -255,6 +255,13 @@ scroll-behavior: auto }` already lives there.
   `transform` and caps the duration; otherwise `el.animate(keyframes, { fill: "none", ...opts })`. It cancels
   any previous animation it started on the same element (a `WeakMap`), which is the interruption rule.
 
+**« Animations de l'interface » off without eco (2026-12-03).** `stores.js#motionOff` (`ui.motionOff`)
+sets `html[data-still="1"]` (`globalbackdrop.js#watchStill`) and makes `createMotion({ eco, still })`
+answer `"off"`. The token-zero block and the central guard list `data-still` next to `data-eco`; the glass
+rules stay on `data-eco` alone, so the glass, the cover backdrop and the visualiser keep their look while
+nothing moves. The native twin is `NzMotion(level = Off, eco = false)`. Tests: `motion.test.mjs` (the
+still CSS keeps the glass), `globalbackdrop.test.mjs` (the attribute never touches eco).
+
 ## Le téléphone — the native half (lot X0)
 
 The native app (`mobile/android`) carries the same table, not a second taste: `designsystem/Motion.kt` is a

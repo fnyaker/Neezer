@@ -266,7 +266,17 @@ impl Core {
     /// The menu of `row`, exactly `lib/trackmenu.js#buildTrackMenu` (or the
     /// episode builder). **Pure and free**: no request, no lock, no disk.
     pub fn track_menu(&self, row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
-        menu::build(row, ctx)
+        // « Retirer des favoris » or « Ajouter » follows the hearts' truth, not
+        // the flag the row had when its list was read: a title liked from the
+        // player offered « Ajouter aux favoris » in the list behind it.
+        match self.track_liked(&[row.key.as_str()]) {
+            Some(liked) if liked != row.liked => {
+                let mut row = row.clone();
+                row.liked = liked;
+                menu::build(&row, ctx)
+            }
+            _ => menu::build(row, ctx),
+        }
     }
 
     /// The last playlist a title was added to, for the one-tap shortcut.
@@ -313,14 +323,28 @@ impl Core {
     /// `POST /api/favorite` — star or unstar one title. **The rows flip before the
     /// request**, and flip back if the server refuses.
     pub async fn set_track_favorite(&self, key: &str, on: bool) -> Result<(), CoreError> {
-        self.patch_and_write(
-            Flag::Favorite,
-            key,
-            |row| row.liked = on,
-            |row| row.liked = !on,
-            |api| async move { wire::favorite(&api, reference_of(key), on).await },
-        )
-        .await
+        // The process's starred set flips with the rows, and is ANNOUNCED even
+        // when no open list holds the title: the player's heart, a row of a
+        // list read before, the menu — every heart reads the set, and the
+        // title playing is in no `ListHandle` (it stayed « non aimé »).
+        let was = self.track_liked(&[key]);
+        self.mark_liked(key, on);
+        self.announce(vec![key.to_owned()]);
+        let result = self
+            .patch_and_write(
+                Flag::Favorite,
+                key,
+                |row| row.liked = on,
+                |row| row.liked = !on,
+                |api| async move { wire::favorite(&api, reference_of(key), on).await },
+            )
+            .await;
+        // A refusal puts the set back — unless a newer tap already moved it.
+        if result.is_err() && self.track_liked(&[key]) == Some(on) {
+            self.mark_liked(key, was.unwrap_or(!on));
+            self.announce(vec![key.to_owned()]);
+        }
+        result
     }
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
@@ -1007,6 +1031,102 @@ mod tests {
         assert!(bodies[1].contains(r#""on":true"#), "{bodies:?}");
         assert!(list.window(0, 2)[1].liked, "the row shows the last tap");
         assert_eq!(core.write_lanes().len(), 0, "no lane left behind");
+    }
+
+    /// The heart of the title PLAYING is in no open list: the process's starred
+    /// set flips anyway, and the change is announced, so the player and every
+    /// row drawn before re-read it (the player's heart used to stay « non aimé »).
+    #[tokio::test]
+    async fn a_like_outside_every_open_list_still_flips_the_set_and_is_announced() {
+        let (_server, _dir, core) = testing::configured().await;
+        let listening = std::sync::Arc::new(CountingSink::default());
+        subscribe(listening.clone());
+        assert!(!core.is_track_liked(&["test:42"]));
+
+        core.set_track_favorite("test:42", true)
+            .await
+            .expect("a star the server accepted");
+        assert!(core.is_track_liked(&["test:42"]));
+        // The prefix-less form and the old Deezer number name the same title.
+        assert!(core.is_track_liked(&["42"]));
+        assert!(listening.keys().contains(&"test:42".to_owned()));
+
+        core.set_track_favorite("test:42", false)
+            .await
+            .expect("unstarred");
+        assert!(!core.is_track_liked(&["test:42"]));
+    }
+
+    /// One tap on a device with no copy of the ids does not make the set
+    /// "known": every other row keeps its own flag (`None` here).
+    #[tokio::test]
+    async fn one_tap_without_a_copy_leaves_every_other_heart_to_its_row() {
+        let (_server, _dir, core) = testing::configured().await;
+        assert_eq!(core.track_liked(&["test:1"]), None);
+        core.set_track_favorite("test:1", true)
+            .await
+            .expect("starred");
+        assert_eq!(core.track_liked(&["test:1"]), Some(true));
+        assert_eq!(core.track_liked(&["test:2"]), None, "still unknown");
+    }
+
+    /// The menu of a row read BEFORE its title was liked elsewhere offers
+    /// « Retirer des favoris », not « Ajouter ».
+    #[tokio::test]
+    async fn the_menu_follows_a_heart_flipped_elsewhere() {
+        let (_server, _dir, core) = testing::configured().await;
+        let row = Row::test_row(1, "Ouverture");
+        assert!(!row.liked);
+        core.set_track_favorite(&row.key, true)
+            .await
+            .expect("starred");
+        let entries = core.track_menu(&row, &MenuContext::own_list());
+        let heart = entries
+            .iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Item(item) if matches!(item.action, MenuAction::Favorite { .. }) => {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .expect("the heart entry");
+        assert!(
+            matches!(heart.action, MenuAction::Favorite { on: false }),
+            "{heart:?}"
+        );
+        assert_eq!(heart.icon, "heartFilled");
+    }
+
+    /// A refusal puts the SET back as well as the rows.
+    #[tokio::test]
+    async fn a_refused_like_puts_the_set_back() {
+        let (server, _dir, core) = testing::configured().await;
+        server.break_route("/api/favorite", 500);
+        core.set_track_favorite("test:7", true)
+            .await
+            .expect_err("the server refused");
+        assert!(!core.is_track_liked(&["test:7"]), "rolled back");
+    }
+
+    /// `/me/favorite-ids` seeds the set; a logout forgets it (the next account's
+    /// hearts are not this one's).
+    #[tokio::test]
+    async fn the_favorite_ids_seed_the_set_and_a_logout_forgets_it() {
+        let (_server, _dir, core) = testing::configured().await;
+        // What `favorite_ids()` does with the answer (its parse is
+        // `library`'s own test): the set is REPLACED by the server's word.
+        core.seed_liked(&["test:9".to_owned()]);
+        core.seed_liked(&["test:3".to_owned()]);
+        assert!(!core.is_track_liked(&["test:9"]), "replaced, not merged");
+        assert_eq!(
+            core.track_liked(&["test:5"]),
+            Some(false),
+            "the set is known"
+        );
+        assert!(core.is_track_liked(&["test:3"]));
+        assert!(!core.is_track_liked(&["test:4"]));
+        let _ = core.logout().await;
+        assert!(!core.is_track_liked(&["test:3"]));
     }
 
     /// The heart and the thumb are two flags: disliking a starred title leaves the

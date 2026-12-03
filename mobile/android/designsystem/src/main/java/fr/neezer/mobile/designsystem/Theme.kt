@@ -147,7 +147,11 @@ private val NzShapes = Shapes(
  * @param coverAccent Pochette's `--cover-ac`: the playing sleeve's dominant
  *   colour, already lifted by the caller or lifted here ([nzReadableInk]).
  * @param motion `null` reads the device (Android's animator duration scale, the
- *   platform's own reduced-motion setting); [NzMotionLevel.Off] is eco mode.
+ *   platform's own reduced-motion setting); [NzMotionLevel.Off] stops every
+ *   transition.
+ * @param eco eco's look (opaque surfaces, no sleeve backdrop); `null` means
+ *   « eco when the motion is off », which is what every caller but Réglages'
+ *   « Animations de l'interface » switch wants.
  *
  * Everything Material draws underneath is re-skinned here (rule 5): a screen
  * never sees a default Material colour or typeface.
@@ -158,6 +162,7 @@ fun NzTheme(
     accent: Color? = null,
     coverAccent: Color? = null,
     motion: NzMotionLevel? = null,
+    eco: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = remember(kind, accent, coverAccent) { Sillon.theme(kind, accent, coverAccent) }
@@ -171,7 +176,8 @@ fun NzTheme(
         }.getOrDefault(1f)
     }
     val level = motion ?: NzMotionLevel.fromSystem(systemScale)
-    val tokens = remember(level) { NzMotion(level) }
+    val looksEco = eco ?: (level == NzMotionLevel.Off)
+    val tokens = remember(level, looksEco) { NzMotion(level, looksEco) }
     val scheme = remember(colors) { nzColorScheme(colors) }
     val type = remember { nzTypography(NzTypographyTable) }
     CompositionLocalProvider(

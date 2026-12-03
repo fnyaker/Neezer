@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -7,7 +8,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.MenuAction
@@ -46,6 +49,13 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
 )
 
 class TrackActionsModelTest {
+
+    // The hearts' truth is process-wide: every test starts from no tap.
+    @Before
+    fun clearHearts() = NzLikes.forget()
+
+    @After
+    fun clearHeartsAfter() = NzLikes.forget()
 
     // -- fakes -----------------------------------------------------------------
 
@@ -384,6 +394,23 @@ class TrackActionsModelTest {
         assertEquals(1, harness.closed)
     }
 
+    /// A title liked from the player, then its ⋯ opened in the list behind it
+    /// (whose row still says « pas aimé »): the menu says « aimé », and a like
+    /// from the menu lights every other heart of the title in the same frame
+    /// (reported 2026-12-03: « le bouton like ne se met pas bien à jour »).
+    @Test
+    fun the_menu_follows_a_heart_flipped_elsewhere_and_flips_the_others() {
+        NzLikes.touch(TrackActionsFixtures.KEY, true)
+        val harness = Harness()
+        harness.model.open(TrackActionsFixtures.row(liked = false))
+        assertTrue("the hearts' truth, not the row's stale flag", harness.model.state.value.liked)
+
+        NzLikes.forget()
+        harness.model.open(TrackActionsFixtures.row(liked = false))
+        harness.model.setFavorite(true)
+        assertTrue("the list's heart follows the menu", NzLikes.liked(TrackActionsFixtures.KEY, false))
+    }
+
     /// A refused like rolls back and offers ONE « Réessayer », which runs the very
     /// same call again (one click = one request).
     @Test
@@ -393,6 +420,7 @@ class TrackActionsModelTest {
         val harness = Harness(service = service)
         harness.model.setFavorite(true)
         assertFalse("rolled back", harness.model.state.value.liked)
+        assertFalse("every heart rolled back", NzLikes.liked(TrackActionsFixtures.KEY, false))
         val toast = harness.toasts.last()
         assertEquals("Réessayer", toast.action)
         assertTrue(toast.text.contains("Échec de la mise à jour du favori"))

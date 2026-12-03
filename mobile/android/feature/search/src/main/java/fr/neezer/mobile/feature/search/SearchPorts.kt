@@ -121,7 +121,7 @@ interface SearchService {
 /** The one real implementation: this lot's `nz-ffi` methods, converted. */
 class NzSearchService(private val screens: Screens) : SearchService {
     override suspend fun subscribePodcast(deezerId: String): String =
-        screens.subscribePodcast("https://www.deezer.com/show/$deezerId").id
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Podcasts) { screens.subscribePodcast("https://www.deezer.com/show/$deezerId").id }
 
     override suspend fun cachedSearch(
         term: String,

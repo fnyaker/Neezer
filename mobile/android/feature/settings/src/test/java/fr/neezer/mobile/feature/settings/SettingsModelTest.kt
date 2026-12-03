@@ -267,6 +267,27 @@ class SettingsModelTest {
     }
 
     /**
+     * « Animations de l'interface » off stops the transitions and keeps eco's
+     * look off: the glass, the sleeve's backdrop and the visualiser stay
+     * (reported 2026-12-03: « une option anim off sans le mode éco »).
+     */
+    @Test
+    fun animations_off_stops_the_motion_and_keeps_the_glass() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.start()
+        model.setAnimations(false)
+        assertEquals(true, model.state.settings?.motionOff)
+        assertEquals(false, model.state.settings?.eco)
+        val appearance = NzAppearance.current.value
+        assertEquals(fr.neezer.mobile.designsystem.NzMotionLevel.Off, appearance.motion)
+        assertEquals("eco's look stays off", false, appearance.eco)
+        assertEquals(listOf("ui.motionOff" to "true"), service.writes)
+        model.setAnimations(true)
+        assertNull("back to the device's own level", NzAppearance.current.value.motion)
+    }
+
+    /**
      * The quality card writes the PLAYER (`player.audio`) — the same call the
      * player's own badge makes — and no `player.quality` at all.
      *

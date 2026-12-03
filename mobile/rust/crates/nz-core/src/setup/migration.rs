@@ -213,6 +213,7 @@ pub const KNOWN_SETTINGS: &[&str] = &[
     "ui.theme",
     "ui.accent",
     "ui.coverAc",
+    "ui.motionOff",
     // animations and the visualiser
     "viz.eco",
     "viz.mode",

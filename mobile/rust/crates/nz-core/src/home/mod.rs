@@ -758,6 +758,14 @@ impl Core {
         }
     }
 
+    /// « Reprendre » as the saved queue says it NOW: the title and where its
+    /// playhead was last saved. Disk only — the home asks it again each time it
+    /// is shown, so the card follows what was heard since the home was read
+    /// (reported 2026-12-03: the card stayed on the title of the app's launch).
+    pub fn home_resume(&self) -> Option<ResumeCard> {
+        self.queue_view().0
+    }
+
     /// What the saved queue says: the resume card, the row after the playing
     /// one, and whether the queue is this device's Flow. Disk only.
     fn queue_view(&self) -> (Option<ResumeCard>, Option<FlowNext>, bool) {

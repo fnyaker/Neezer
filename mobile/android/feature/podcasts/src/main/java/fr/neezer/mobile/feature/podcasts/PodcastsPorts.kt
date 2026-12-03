@@ -139,9 +139,10 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
 
     override suspend fun search(query: String): List<ShowData> = screens.searchPodcasts(query)
 
-    override suspend fun subscribe(url: String): ShowData = screens.subscribePodcast(url)
+    override suspend fun subscribe(url: String): ShowData =
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Podcasts) { screens.subscribePodcast(url) }
 
-    override suspend fun unsubscribe(id: String) = screens.unsubscribePodcast(id)
+    override suspend fun unsubscribe(id: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Podcasts) { screens.unsubscribePodcast(id) }
 
     override suspend fun cachedShow(id: String): ShowPageData? = screens.cachedPodcastShow(id)
 

@@ -256,6 +256,21 @@ impl From<core::DiscoveryState> for DiscoveryStateData {
     }
 }
 
+impl From<core::ResumeCard> for ResumeCardData {
+    fn from(resume: core::ResumeCard) -> Self {
+        ResumeCardData {
+            key: resume.key,
+            id: resume.id,
+            title: resume.title,
+            artists: resume.artists,
+            album: resume.album,
+            cover: resume.cover,
+            duration_s: resume.duration_s,
+            position_s: resume.position_s,
+        }
+    }
+}
+
 /// Everything the home draws, in one answer.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct HomeData {
@@ -279,16 +294,7 @@ impl From<core::HomeData> for HomeData {
     fn from(data: core::HomeData) -> Self {
         HomeData {
             hero: data.hero.into(),
-            resume: data.resume.map(|resume| ResumeCardData {
-                key: resume.key,
-                id: resume.id,
-                title: resume.title,
-                artists: resume.artists,
-                album: resume.album,
-                cover: resume.cover,
-                duration_s: resume.duration_s,
-                position_s: resume.position_s,
-            }),
+            resume: data.resume.map(ResumeCardData::from),
             releases: data.releases.map(|card| ReleasesCardData {
                 count: card.count,
                 unseen: card.unseen,
@@ -463,6 +469,11 @@ impl Screens {
             .into_iter()
             .map(RecentAlbumData::from)
             .collect()
+    }
+
+    /// « Reprendre » as the saved queue says it now: no request.
+    pub fn home_resume(&self) -> Option<ResumeCardData> {
+        self.core().home_resume().map(ResumeCardData::from)
     }
 
     /// Remembers the styles the Flow rests on — the device's own, no request.

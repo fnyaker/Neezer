@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.trackactions
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
@@ -213,7 +214,8 @@ class TrackActionsModel(
      * downloaded title, a queue index) is this row's and not the default one's.
      */
     fun open(row: TrackRow) {
-        _state.value = State(row = row, liked = row.liked, disliked = row.disliked)
+        // The hearts' truth, not the flag the row had when its list was read.
+        _state.value = State(row = row, liked = NzLikes.liked(row.key, row.liked), disliked = row.disliked)
         val merged = mergedContext()
         val entries = runCatching { service.menu(row, merged) }.getOrDefault(emptyList())
         _state.update { it.copy(entries = entries) }
@@ -415,6 +417,8 @@ class TrackActionsModel(
     fun setFavorite(on: Boolean) {
         val row = _state.value.row
         _state.update { it.copy(liked = on) }
+        // Every heart of this title follows in the same frame (`stores.js#favorites`).
+        NzLikes.touch(row.key, on)
         scope.launch {
             try {
                 withContext(io) { if (on) service.like(row.key) else service.unlike(row.key) }
@@ -424,6 +428,7 @@ class TrackActionsModel(
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(liked = !on) }
+                if (NzLikes.liked(row.key, on) == on) NzLikes.touch(row.key, !on)
                 toast(
                     "Échec de la mise à jour du favori : ${causeText(e)}",
                     "Réessayer",

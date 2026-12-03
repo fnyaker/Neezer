@@ -20,6 +20,7 @@ mod audio;
 mod preload;
 mod rules;
 mod sync;
+mod viz;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};

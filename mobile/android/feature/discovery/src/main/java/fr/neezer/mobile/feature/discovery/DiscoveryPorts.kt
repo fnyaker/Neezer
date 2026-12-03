@@ -291,7 +291,7 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
         release.title,
         release.artist.ifEmpty { null },
         release.artistId,
-    )
+    ).also { fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Albums) }
 
     override fun releaseShelf(kind: String): ShelfPage? =
         screens.releaseShelf(kind)?.let { page ->

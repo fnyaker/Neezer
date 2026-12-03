@@ -89,18 +89,18 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
         playlistId: String,
         title: String,
         keys: List<String>,
-    ): Int = screens.addToPlaylist(playlistId, title, keys).toInt()
+    ): Int = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.addToPlaylist(playlistId, title, keys).toInt() }
 
     override suspend fun createPlaylist(title: String, keys: List<String>): PlaylistChoice =
-        screens.createPlaylistFrom(title, keys)
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.createPlaylistFrom(title, keys) }
 
     override suspend fun like(key: String) = screens.like(key)
 
     override suspend fun unlike(key: String) = screens.unlike(key)
 
-    override suspend fun dislike(key: String) = screens.dislike(key)
+    override suspend fun dislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.dislike(key) }
 
-    override suspend fun undislike(key: String) = screens.undislike(key)
+    override suspend fun undislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.undislike(key) }
 
     override suspend fun replaceCandidates(
         key: String,
@@ -113,7 +113,8 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
 
     override suspend fun replaceStatus(job: String): MutationReport = screens.replaceStatus(job)
 
-    override suspend fun deleteTracks(keys: List<String>): MutationReport = screens.deleteTracks(keys)
+    override suspend fun deleteTracks(keys: List<String>): MutationReport =
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Favorites, fr.neezer.mobile.bridge.NzShelf.Playlists, fr.neezer.mobile.bridge.NzShelf.Albums) { screens.deleteTracks(keys) }
 
     override suspend fun deleteStatus(job: String): MutationReport = screens.deleteStatus(job)
 

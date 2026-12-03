@@ -31,6 +31,7 @@ pub const KNOWN: &[&str] = &[
     "ui.accent",
     "ui.coverAc",
     "viz.eco",
+    "ui.motionOff",
     "viz.mode",
     "viz.palette",
     "viz.intensity",
@@ -89,6 +90,10 @@ pub struct LocalSettings {
     pub cover_accent: Option<String>,
     /// `viz.eco` — the eco switch: no animation at all, anywhere.
     pub eco: bool,
+    /// `ui.motionOff` — the interface's transitions off, WITHOUT eco: the
+    /// glass, the sleeve's backdrop and the visualiser stay (reported
+    /// 2026-12-03: « une option anim off sans le mode éco »).
+    pub motion_off: bool,
     /// `viz.mode` — `bars` or `scope`.
     pub viz_mode: String,
     /// `viz.palette` — `cover`, `duo`, `mono`, …
@@ -128,6 +133,7 @@ impl Default for LocalSettings {
             accent: None,
             cover_accent: None,
             eco: false,
+            motion_off: false,
             viz_mode: "bars".to_owned(),
             viz_palette: "cover".to_owned(),
             viz_intensity: 0.7,
@@ -162,6 +168,9 @@ impl LocalSettings {
                 .get::<String>("ui.coverAc")
                 .and_then(|hex| normalize_accent(&hex)),
             eco: kv.get::<bool>("viz.eco").unwrap_or(defaults.eco),
+            motion_off: kv
+                .get::<bool>("ui.motionOff")
+                .unwrap_or(defaults.motion_off),
             viz_mode: kv
                 .get::<String>("viz.mode")
                 .filter(|mode| VIZ_MODES.contains(&mode.as_str()))
@@ -258,10 +267,12 @@ fn check(key: &str, value: &Value) -> Result<Value, CoreError> {
                 .ok_or_else(|| invalid("couleur invalide : six chiffres hexadécimaux"))?;
             Ok(Value::String(hex))
         }
-        "viz.eco" | "viz.beat" | "offline.onlyDownloaded" | "cache.prefetch" => value
-            .as_bool()
-            .map(Value::Bool)
-            .ok_or_else(|| invalid("un booléen était attendu")),
+        "viz.eco" | "ui.motionOff" | "viz.beat" | "offline.onlyDownloaded" | "cache.prefetch" => {
+            value
+                .as_bool()
+                .map(Value::Bool)
+                .ok_or_else(|| invalid("un booléen était attendu"))
+        }
         "viz.mode" => {
             let mode = value
                 .as_str()

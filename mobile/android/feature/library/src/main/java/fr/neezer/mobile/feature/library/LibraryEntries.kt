@@ -109,6 +109,12 @@ fun LibraryEntry(
     }
     val leaf = remember(tab) { LibraryLeaf.of(tab) }
     LoadWhenShown(visible && world == LibraryWorld.Music, leaf) { model.load(leaf) }
+    // Back on the library: the leaf on screen is re-read if another screen
+    // changed its shelf meanwhile (a playlist renamed, an album hearted).
+    val shelfStamp = fr.neezer.mobile.bridge.rememberShelfStamp(visible && world == LibraryWorld.Music)
+    androidx.compose.runtime.LaunchedEffect(visible, world, shelfStamp) {
+        if (visible && world == LibraryWorld.Music) model.refreshStale()
+    }
 
     val state by model.state.collectAsState()
     // « Téléchargés » follows the downloads (`Library.svelte` re-reads on

@@ -44,11 +44,13 @@ object SettingsFixtures {
         offlineOnly: Boolean = true,
         vizIntensity: Double = 0.7,
         vizFps: Int = 60,
+        motionOff: Boolean = false,
     ) = SettingsData(
         theme = theme,
         accent = accent,
         coverAccent = null,
         eco = eco,
+        motionOff = motionOff,
         vizMode = vizMode,
         vizPalette = "cover",
         vizIntensity = vizIntensity,

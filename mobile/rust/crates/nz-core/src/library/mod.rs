@@ -869,7 +869,9 @@ impl Core {
             let body = wire::fetch_favorite_ids(&api).await?;
             let parsed: FavoriteIds = wire::parse("/me/favorite-ids", &body)?;
             keep(self, store::FAVORITE_IDS, "", &body);
-            Ok::<_, CoreError>(wire::favorite_ids_from(&parsed))
+            let ids = wire::favorite_ids_from(&parsed);
+            self.seed_liked(&ids.tracks);
+            Ok::<_, CoreError>(ids)
         }
         .await;
         note_traffic(self, &api, before);

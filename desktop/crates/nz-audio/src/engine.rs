@@ -819,10 +819,20 @@ impl Engine {
     /// dropped (the mixer notices at the next buffer). `None` only when every
     /// slot is taken or the engine is going away.
     pub fn subscribe_tap(&self) -> Option<TapSubscription> {
+        self.subscribe_tap_frames(TAP_FRAMES)
+    }
+
+    /// [`Engine::subscribe_tap`] with a ring of `frames` instead of
+    /// [`TAP_FRAMES`]: the push is one output buffer at a time, so a device
+    /// whose callback hands over half a second at once (Android's power-saving
+    /// AAudio stream) needs a ring larger than that buffer or it loses most of
+    /// every callback. Clamped to [`TAP_FRAMES`]..10 s.
+    pub fn subscribe_tap_frames(&self, frames: usize) -> Option<TapSubscription> {
         if self.inner.shut.load(Ordering::SeqCst) {
             return None;
         }
-        let (slot, subscription) = TapSlot::pair(TAP_FRAMES);
+        let frames = frames.clamp(TAP_FRAMES, 480_000);
+        let (slot, subscription) = TapSlot::pair(frames);
         // `send` retries for a bounded time and drops the command if the mixer
         // stopped draining (the engine is going away): the subscription then
         // simply receives nothing, and its `dropped()` stays 0.

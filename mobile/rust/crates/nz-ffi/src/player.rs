@@ -1041,7 +1041,7 @@ impl PlayerApi {
     /// is `nz-core`'s own seam, and MB12's subscription is behind it
     /// (`impl TapSource for TapSubscription`).
     pub fn subscribe_tap(&self) -> Option<Box<dyn nz_core::viz::tap::TapSource>> {
-        let tap = self.player()?.subscribe_tap()?;
+        let tap = self.player()?.subscribe_viz_tap()?;
         Some(Box::new(tap))
     }
 }

@@ -155,7 +155,7 @@ class NzArtistService(private val screens: Screens) : ArtistService {
         title: String,
         artist: String?,
         artistId: String?,
-    ) = screens.setEntityFavorite(kind, id, on, title, artist, artistId)
+    ) = screens.setEntityFavorite(kind, id, on, title, artist, artistId).also { fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(kind) }
 }
 
 class NzAlbumService(private val screens: Screens) : AlbumService {
@@ -172,7 +172,7 @@ class NzAlbumService(private val screens: Screens) : AlbumService {
         title: String,
         artist: String?,
         artistId: String?,
-    ) = screens.setEntityFavorite(kind, id, on, title, artist, artistId)
+    ) = screens.setEntityFavorite(kind, id, on, title, artist, artistId).also { fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(kind) }
 
     private fun view(page: AlbumData) = AlbumView(
         id = page.id,

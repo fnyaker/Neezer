@@ -77,7 +77,10 @@ const RULES = rules(APP_CSS);
 function tokens(selector, media = null) {
   const merged = new Map();
   for (const rule of RULES) {
-    if (rule.selector !== selector) continue;
+    // A selector LIST counts for each of its members (`html[data-eco="1"],
+    // html[data-still="1"]` declares the eco tokens AND the still ones).
+    const members = rule.selector.split(",").map((part) => part.trim());
+    if (rule.selector !== selector && !members.includes(selector)) continue;
     if ((rule.media || null) !== media) continue;
     for (const [name, value] of rule.declarations) merged.set(name, value);
   }
@@ -332,6 +335,40 @@ test("screenKey collapses the four in-screen routes on every route the shell dec
 });
 
 // -- 4. the levels -----------------------------------------------------------
+
+// « Animations de l'interface » off (`ui.motionOff`): the same "off" level as
+// eco, and the CSS guard stops the transitions WITHOUT touching the glass —
+// `data-still` is in both motion rules and in neither glass rule.
+test("animations off is the off level, and its CSS keeps the glass", () => {
+  const still = writable(false);
+  const motion = createMotion({ eco: writable(false), still, reduceMq: fakeMq(false) });
+  assert.equal(motion.level(), "full");
+  still.set(true);
+  assert.equal(motion.level(), "off");
+  still.set(false);
+  assert.equal(motion.level(), "full", "and back, live");
+
+  const rule = (selector) => {
+    const at = APP_CSS.indexOf(selector);
+    assert.ok(at >= 0, `missing rule ${selector}`);
+    return APP_CSS.slice(at, APP_CSS.indexOf("}", at));
+  };
+  const stillTokens = tokens('html[data-still="1"]');
+  for (const token of ["--dur-instant", "--dur-base", "--dur-screen"]) {
+    assert.equal(ms(stillTokens.get(token)), 0, `still: ${token} is 0ms`);
+  }
+  assert.ok(
+    APP_CSS.includes('html[data-still="1"] :not([data-motion="status"])::after {'),
+    "the central guard covers it",
+  );
+  const glass = rule('html[data-eco="1"] {\n  --glass-bg');
+  assert.ok(!glass.includes("data-still"), "the glass ladder is eco's alone");
+  const glassAt = APP_CSS.indexOf('html[data-eco="1"] {\n  --glass-bg');
+  assert.ok(
+    !APP_CSS.slice(Math.max(0, glassAt - 40), glassAt).includes("data-still"),
+    "no data-still selector shares the glass rule",
+  );
+});
 
 test("createMotion: eco wins over reduced, and the OS setting is LIVE", () => {
   const eco = writable(false);

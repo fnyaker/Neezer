@@ -1029,10 +1029,36 @@ impl Player {
 
     /// The whole picture, cheap to copy.
     pub fn snapshot(&self) -> Snapshot {
+        let (mut snapshot, keys) = self.snapshot_locked();
+        // The heart, read AFTER the machine's lock is released: the starred set
+        // is a hash lookup (the device's copy is read from disk once), and no
+        // command waits on it.
+        if let Some(now) = snapshot.current.as_mut() {
+            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            now.liked = self.core.is_track_liked(&keys);
+        }
+        snapshot
+    }
+
+    fn snapshot_locked(&self) -> (Snapshot, Vec<String>) {
         let machine = self.lock();
         let quality = self.quality_locked(&machine);
         let now = self.now_ms();
-        Snapshot {
+        let keys = machine
+            .state
+            .current()
+            .map(|entry| {
+                [
+                    Some(entry.key().to_owned()),
+                    entry.reference().map(str::to_owned),
+                    entry.deezer_id.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            })
+            .unwrap_or_default();
+        let snapshot = Snapshot {
             state: machine.play_state(),
             current: machine
                 .state
@@ -1050,7 +1076,8 @@ impl Player {
             fault: machine.fault.clone(),
             version: machine.version,
             context_kind: machine.state.context().map(|context| context.kind.clone()),
-        }
+        };
+        (snapshot, keys)
     }
 
     /// The HOT read — atomics and the engine's own atomic clock, no lock.
@@ -1161,6 +1188,19 @@ impl Player {
     /// post-DSP and pre-pan (`nz_audio::tap`).
     pub fn subscribe_tap(&self) -> Option<nz_audio::TapSubscription> {
         self.engine.subscribe_tap()
+    }
+
+    /// The visualiser's subscription: a ring that holds a whole device buffer
+    /// ([`VIZ_TAP_FRAMES`]) and the output's latency, so the analysis can be
+    /// paced on what is HEARD rather than on when the device pulled it
+    /// (`viz::pace`). Reported 2026-12-03: « les barres tournent à 1 fps » —
+    /// the phone's power-saving stream pulls half a second per callback.
+    pub fn subscribe_viz_tap(&self) -> Option<VizTap> {
+        let sub = self.engine.subscribe_tap_frames(VIZ_TAP_FRAMES)?;
+        Some(VizTap {
+            sub,
+            engine: self.engine.clone(),
+        })
     }
 
     /// The equalizer card's meter, on while that card is on screen. Off, the
@@ -3143,5 +3183,39 @@ pub fn core_cause(error: &CoreError) -> String {
         CoreError::Unsupported { feature } => {
             format!("Fonction absente de ce serveur : {feature}")
         }
+    }
+}
+
+/// 1.5 s at 48 kHz: larger than the largest callback the phone's output asks
+/// for (`OutputPrefs::buffer_ms_max` = 1 s), so a burst lands whole. 576 kB,
+/// held only while a visualiser is on screen.
+pub const VIZ_TAP_FRAMES: usize = 72_000;
+
+/// [`Player::subscribe_viz_tap`]'s reader: the tap, and the output latency the
+/// pacer aims at. Drop unsubscribes (the tap's own rule).
+pub struct VizTap {
+    sub: nz_audio::TapSubscription,
+    engine: nz_audio::Engine,
+}
+
+impl crate::viz::tap::TapSource for VizTap {
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        self.sub.read(out)
+    }
+
+    fn frames_available(&self) -> usize {
+        self.sub.frames_available()
+    }
+
+    fn dropped(&self) -> u64 {
+        self.sub.dropped()
+    }
+
+    fn clear(&mut self) {
+        self.sub.clear()
+    }
+
+    fn latency_frames(&self) -> u64 {
+        self.engine.output_info().latency_frames
     }
 }

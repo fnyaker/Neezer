@@ -45,6 +45,7 @@
 //! first analysis frame lands, so a screen has no empty state to draw.
 
 pub mod frame;
+pub mod pace;
 pub mod palette;
 pub mod settings;
 pub mod tap;
@@ -58,7 +59,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nz_viz::VizState;
 use nz_viz::palette::{self as viz_palette, Palette};
@@ -88,6 +89,10 @@ const HIDDEN_POLL: Duration = Duration::from_millis(50);
 /// How long it sleeps when the tap answered nothing (a paused player): the
 /// analysis is not behind, there is simply no audio to read.
 const STARVED_POLL: Duration = Duration::from_millis(5);
+/// The pacer's ceiling: 3 s, past the largest burst and latency a phone has.
+const PACE_CAP_FRAMES: usize = 144_000;
+/// The wait between two analyses: one block of audio (10 ms).
+const PACE_POLL: Duration = Duration::from_millis(10);
 /// The views that may ask for the analysis. `eq` is MB12's meter: the same
 /// analysis feeds it, so it is a view here rather than a second thread.
 pub const VIEWS: &[&str] = &["bars", "scope", "eq"];
@@ -485,6 +490,10 @@ fn run(shared: Arc<Shared>) {
     let mut seen_artwork: Option<u64> = None;
     let mut source: Option<Box<dyn TapSource>> = None;
     let mut buffer = vec![0.0f32; BLOCK_FRAMES * 2];
+    // What the tap delivered, handed to the analysis at the speaker's pace
+    // (`pace`): a phone's output delivers half a second per callback.
+    let mut pacer = pace::Pacer::new(f64::from(SAMPLE_RATE), PACE_CAP_FRAMES);
+    let mut due: Vec<f32> = Vec::with_capacity(BLOCK_FRAMES * 8);
 
     loop {
         shared.wakes.fetch_add(1, Ordering::Release);
@@ -501,6 +510,7 @@ fn run(shared: Arc<Shared>) {
                 drop(tap);
                 shared.dropped.fetch_add(lost, Ordering::AcqRel);
             }
+            pacer.reset();
             wait(&shared, HIDDEN_POLL);
             continue;
         }
@@ -543,12 +553,27 @@ fn run(shared: Arc<Shared>) {
             continue;
         };
 
-        let got = tap.read(&mut buffer);
+        // Everything the tap holds goes to the backlog; the analysis gets what
+        // the speaker has played since the last pass.
+        // Bounded by what was waiting when the pass began, so a source that
+        // never runs dry (the synthetic one) cannot hold the thread here.
+        let now = Instant::now();
+        let mut waiting = tap.frames_available().min(PACE_CAP_FRAMES);
+        while waiting > 0 {
+            let got = tap.read(&mut buffer);
+            if got == 0 {
+                break;
+            }
+            pacer.feed(&buffer[..got * 2], now);
+            waiting = waiting.saturating_sub(got);
+        }
+        let target = usize::try_from(tap.latency_frames()).unwrap_or(usize::MAX);
+        let got = pacer.take(now, target, &mut due);
         if got == 0 {
             wait(&shared, STARVED_POLL);
             continue;
         }
-        state.push_frames(&buffer[..got * 2]);
+        state.push_frames(&due);
         let Some(palette) = palette.as_mut() else {
             continue;
         };
@@ -563,6 +588,9 @@ fn run(shared: Arc<Shared>) {
         *shared.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(frame));
         shared.ticks.fetch_add(1, Ordering::AcqRel);
         shared.frames.fetch_add(1, Ordering::AcqRel);
+        // One analysis per block's worth of wall time: the backlog is paced,
+        // so reading again at once would find nothing due.
+        wait(&shared, PACE_POLL);
     }
 
     // The thread owns the subscription: dropping it here is the unsubscribe.

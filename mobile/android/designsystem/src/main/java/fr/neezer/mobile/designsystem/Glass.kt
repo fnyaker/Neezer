@@ -82,7 +82,7 @@ fun Modifier.nzGlass(
     shadow: Boolean = true,
 ): Modifier {
     val colors = Sillon.colors
-    val eco = Sillon.motion.level == NzMotionLevel.Off
+    val eco = Sillon.motion.eco
     val fill = when {
         eco -> colors.s1
         tier == NzGlassTier.Card -> colors.glassBg

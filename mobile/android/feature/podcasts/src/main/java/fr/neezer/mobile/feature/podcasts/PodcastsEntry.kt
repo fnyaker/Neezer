@@ -84,6 +84,9 @@ fun PodcastsEntry(
         service?.let { PodcastsModel(it, scope) }
     }
     LoadWhenShown(visible, model) { model?.start() }
+    // Back on the tab: re-read the shows if one was followed or left elsewhere.
+    val shelfStamp = fr.neezer.mobile.bridge.rememberShelfStamp(visible)
+    LaunchedEffect(visible, shelfStamp, model) { if (visible) model?.refreshStale() }
     if (model == null) {
         CoreUnavailable(modifier = modifier)
         return

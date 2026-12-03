@@ -9,7 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { writable } from "svelte/store";
 
-const { backdropCover, coverOf, applyEco, watchEco, BACKDROP_SIZE } = await import(
+const { backdropCover, coverOf, applyEco, watchEco, applyStill, watchStill, BACKDROP_SIZE } = await import(
   "../src/lib/globalbackdrop.js"
 );
 const { coverKey } = await import("../src/lib/format.js");
@@ -64,6 +64,21 @@ test("eco is exactly the presence of data-eco=1, and it is removed after", () =>
   assert.equal(root.dataset.eco, "1");
   assert.equal(applyEco(false, root), false);
   assert.equal("eco" in root.dataset, false, "the attribute must be GONE, not 0 or false");
+});
+
+test("animations off is its own attribute and never touches eco", () => {
+  const root = { dataset: {} };
+  const still = writable(false);
+  const off = watchStill(still, root);
+  assert.equal("still" in root.dataset, false);
+  still.set(true);
+  assert.equal(root.dataset.still, "1");
+  assert.equal("eco" in root.dataset, false, "the glass and the backdrop stay");
+  still.set(false);
+  assert.equal("still" in root.dataset, false);
+  off();
+  assert.equal(applyStill(true, root), true);
+  assert.equal(applyStill(false, root), false);
 });
 
 test("a store drives the contract and unsubscribing stops it", () => {

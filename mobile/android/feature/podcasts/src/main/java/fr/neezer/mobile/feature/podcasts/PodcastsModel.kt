@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.podcasts
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import kotlinx.coroutines.CoroutineScope
@@ -69,9 +71,13 @@ class PodcastsModel(
     private var loadJob: Job? = null
     private var searchJob: Job? = null
 
+    /** The Podcasts shelf as it was when the shows were last read; null before. */
+    @Volatile private var seen: Long? = null
+
     /** The first load: the copy first, then the server. */
     fun start() {
         if (loadJob?.isActive == true) return
+        seen = NzLibrary.version(NzShelf.Podcasts)
         loadJob = scope.launch {
             _state.update { it.copy(loading = true, failure = null) }
             screenFlow(
@@ -100,6 +106,17 @@ class PodcastsModel(
                 }
             }
         }
+    }
+
+    /**
+     * Back on the tab: the shows are read again if a show was followed or left
+     * elsewhere meanwhile (its page, the search). The grid stays on screen while
+     * it reads; a failure keeps it (a step behind is better than empty).
+     */
+    fun refreshStale() {
+        val before = seen ?: return
+        if (before == NzLibrary.version(NzShelf.Podcasts) || loadJob?.isActive == true) return
+        loadJob = scope.launch { reloadAfterSubscribe() }
     }
 
     /** « Réessayer »: one click, one attempt (nothing retries by itself). */
@@ -195,6 +212,8 @@ class PodcastsModel(
     }
 
     private suspend fun reloadAfterSubscribe() {
+        // This read covers every change made so far, this tab's own included.
+        seen = NzLibrary.version(NzShelf.Podcasts)
         runCatching { service.shows() }.onSuccess { shows ->
             _state.update { it.copy(shows = shows, stale = false) }
         }

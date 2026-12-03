@@ -915,12 +915,15 @@ class PlaylistModel(
 
     /** A suggestion under the list: that title, then its radio (`playThenRadio`). */
     /** Whether [row] shows a filled heart: the person's last tap, else the row. */
-    fun liked(row: TrackRow): Boolean = _state.value.likedOverride[row.key] ?: row.liked
+    fun liked(row: TrackRow): Boolean =
+        fr.neezer.mobile.bridge.NzLikes.liked(row.key, _state.value.likedOverride[row.key] ?: row.liked)
 
     /** A row's heart: flips at once, one write, a refusal flips it back. */
     fun toggleLike(row: TrackRow) {
         val next = !liked(row)
         _state.update { it.copy(likedOverride = it.likedOverride + (row.key to next)) }
+        // Every heart of this title (the player, the other lists) follows now.
+        fr.neezer.mobile.bridge.NzLikes.touch(row.key, next)
         scope.launch {
             try {
                 withContext(io) { service.setLiked(row.key, next) }
@@ -929,8 +932,9 @@ class PlaylistModel(
             } catch (e: Exception) {
                 // A newer tap on this heart owns it: only the latest refusal
                 // puts it back (the core's write lane sends that tap last).
-                if (_state.value.likedOverride[row.key] != next) return@launch
+                if (liked(row) != next) return@launch
                 _state.update { it.copy(likedOverride = it.likedOverride + (row.key to !next)) }
+                fr.neezer.mobile.bridge.NzLikes.touch(row.key, !next)
                 toast(
                     if (next) "Impossible d'ajouter aux favoris : ${NzErrors.text(e)}" else "Impossible de retirer des favoris : ${NzErrors.text(e)}",
                 ) { toggleLike(row) }

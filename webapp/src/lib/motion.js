@@ -46,7 +46,7 @@
 // solver — the numbers and the sources are in docs/agents/transitions.md.
 
 import { writable, get } from "svelte/store";
-import { ecoMode } from "./stores.js";
+import { ecoMode, motionOff } from "./stores.js";
 import { isMobile } from "./viewport.js";
 
 // -- the table ---------------------------------------------------------------
@@ -176,12 +176,13 @@ function styleOf(node) {
  *   `reduceMq` a MediaQueryList-like object (`{ matches, addEventListener }`).
  *   Either may be omitted: `node --test` passes a `writable` and a fake.
  */
-export function createMotion({ eco = null, reduceMq = null } = {}) {
+export function createMotion({ eco = null, still = null, reduceMq = null } = {}) {
   const motionLevel = writable("full");
   let ecoOn = false;
+  let stillOn = false;
   let reduced = false;
 
-  const compute = () => (ecoOn ? "off" : reduced ? "reduced" : "full");
+  const compute = () => (ecoOn || stillOn ? "off" : reduced ? "reduced" : "full");
   const publish = () => motionLevel.set(compute());
 
   // The person's own switch. `subscribe` hands its current value over at once,
@@ -189,6 +190,14 @@ export function createMotion({ eco = null, reduceMq = null } = {}) {
   if (eco && typeof eco.subscribe === "function") {
     eco.subscribe((value) => {
       ecoOn = value === true || value === "1" || value === 1;
+      publish();
+    });
+  }
+  // « Animations de l'interface » off: the same "off" level, eco's look kept
+  // (the glass and the backdrop read `data-eco`, never this level).
+  if (still && typeof still.subscribe === "function") {
+    still.subscribe((value) => {
+      stillOn = value === true || value === "1" || value === 1;
       publish();
     });
   }
@@ -639,7 +648,7 @@ function systemReduce() {
   }
 }
 
-const app = createMotion({ eco: ecoMode, reduceMq: systemReduce() });
+const app = createMotion({ eco: ecoMode, still: motionOff, reduceMq: systemReduce() });
 
 /** "off" | "reduced" | "full", as a readable store. */
 export const motionLevel = app.motionLevel;

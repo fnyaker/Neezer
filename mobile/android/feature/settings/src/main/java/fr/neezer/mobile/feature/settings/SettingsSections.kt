@@ -475,6 +475,14 @@ internal fun VizSection(
             )
         }
     }
+    SettingsCard(title = "Interface") {
+        NzSwitch(
+            checked = !settings.motionOff && !settings.eco,
+            onCheckedChange = model::setAnimations,
+            label = "Animations de l'interface",
+            enabled = !settings.eco,
+        )
+    }
     SettingsCard(
         title = "Mode éco",
     ) {

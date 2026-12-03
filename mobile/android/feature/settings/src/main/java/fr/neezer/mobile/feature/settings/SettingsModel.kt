@@ -838,7 +838,11 @@ class SettingsModel(
             val saved = withContext(io) {
                 runCatching { prefs?.setLevel(pending) ?: error("Le lecteur n'a pas démarré.") }
             }
-            saved.onSuccess { kept -> if (state.discoveryPending == pending) state = state.copy(discoveryLevel = kept) }
+            saved.onSuccess { kept ->
+                if (state.discoveryPending == pending) state = state.copy(discoveryLevel = kept)
+                // Accueil's ladder and the player's Flow picker read it again.
+                fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Discovery)
+            }
             saved.onFailure { toast(NzErrors.text(it)) }
             if (state.discoveryPending == pending) state = state.copy(discoveryPending = null)
         }
@@ -864,6 +868,9 @@ class SettingsModel(
 
     /** `viz.eco` — the eco switch: no animation anywhere. */
     fun setEco(on: Boolean) = localWrite("viz.eco", on.toString())
+
+    /** `ui.motionOff` — the interface's transitions off, the glass and the visualiser kept. */
+    fun setAnimations(on: Boolean) = localWrite("ui.motionOff", (!on).toString())
 
     fun setVizMode(mode: String) = localWrite("viz.mode", "\"$mode\"")
 
@@ -1022,6 +1029,7 @@ fun SettingsData.with(key: String, json: String): SettingsData? {
         "ui.theme" -> if (text() in listOf("encre", "papier", "pochette")) copy(theme = text()) else null
         "ui.accent" -> if (json == "null") copy(accent = null) else copy(accent = text())
         "viz.eco" -> bool()?.let { copy(eco = it) }
+        "ui.motionOff" -> bool()?.let { copy(motionOff = it) }
         "viz.mode" -> copy(vizMode = text())
         "viz.palette" -> copy(vizPalette = text())
         "viz.intensity" -> number()?.let { copy(vizIntensity = it) }

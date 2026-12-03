@@ -118,6 +118,7 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
             target.artist,
             target.artistId,
         )
+        fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(target.kind)
     }
 }
 

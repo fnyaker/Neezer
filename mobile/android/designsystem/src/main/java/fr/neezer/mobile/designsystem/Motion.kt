@@ -103,7 +103,17 @@ data class NzItemSpecs(
  * object, so eco and reduced motion are one switch, not fifteen.
  */
 @Immutable
-class NzMotion(val level: NzMotionLevel = NzMotionLevel.Full) {
+class NzMotion(
+    val level: NzMotionLevel = NzMotionLevel.Full,
+    /**
+     * Eco's LOOK, apart from its motion: opaque surfaces instead of glass, no
+     * sleeve backdrop, no visualiser (`html[data-eco="1"]`). Réglages ›
+     * Animations › « Animations de l'interface » turns the motion [NzMotionLevel.Off]
+     * and leaves this false: the transitions stop, the glass and the picture
+     * stay (reported 2026-12-03: « une option anim off sans le mode éco »).
+     */
+    val eco: Boolean = level == NzMotionLevel.Off,
+) {
     /** A duration as the level allows it. */
     fun dur(ms: Int): Int = when (level) {
         NzMotionLevel.Full -> ms

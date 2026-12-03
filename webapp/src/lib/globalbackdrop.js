@@ -61,6 +61,24 @@ export function applyEco(on, root) {
   return !!on;
 }
 
+/**
+ * Put (or remove) « Animations de l'interface » off on the document element:
+ * `data-still="1"` stops the transitions exactly as eco does (app.css) and
+ * leaves the glass and the backdrop alone, which read `data-eco` only.
+ */
+export function applyStill(on, root) {
+  const el = root || (typeof document !== "undefined" ? document.documentElement : null);
+  if (!el || !el.dataset) return false;
+  if (on) el.dataset.still = "1";
+  else delete el.dataset.still;
+  return !!on;
+}
+
+/** Subscribe a store to the still contract; returns the unsubscribe function. */
+export function watchStill(store, root) {
+  return store.subscribe((on) => applyStill(on, root));
+}
+
 /** Subscribe a store to the eco contract; returns the unsubscribe function. */
 export function watchEco(store, root) {
   return store.subscribe((on) => applyEco(on, root));

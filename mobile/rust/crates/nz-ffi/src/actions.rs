@@ -542,6 +542,13 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// The process's starred set on `key` — `None` while it is not known (no
+    /// copy of `/me/favorite-ids` on the device yet). A hash lookup: every heart
+    /// calls it when it draws, and after each `on_rows_changed`.
+    pub fn track_liked(&self, key: String) -> Option<bool> {
+        self.core().track_liked(&[key.as_str()])
+    }
+
     /// `POST /api/favorite {on: false}`.
     pub async fn unlike(&self, key: String) -> Result<(), NzError> {
         self.core()
