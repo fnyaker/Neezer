@@ -1,5 +1,5 @@
 //! Resolving a download context — `playlist:42`, `album:7`, `show:3`,
-//! `track:3135556` — into the titles it holds (lot MB15).
+//! `track:3135556`, `favorites:me` — into the titles it holds (lot MB15).
 //!
 //! The SPA's download button sits on a page that ALREADY has the track list in
 //! memory (`lib/offline.js#downloadTrack` is handed `track` objects). The phone's
@@ -31,6 +31,9 @@ pub const EPISODE_PAGE: u32 = 100;
 /// beyond any real feed, and a feed that answers a cursor forever must not turn
 /// one tap into an endless loop (rule 3: nothing fans out unbounded).
 pub const EPISODE_PAGES_MAX: u32 = 200;
+
+/// The set's name in Réglages → Téléchargements, the tab's own title.
+pub const FAVORITES_TITLE: &str = "Favoris";
 
 /// One title a set wants, with what a row draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +120,7 @@ pub fn split_context(context: &str) -> Option<(&str, &str)> {
 /// Whether the core knows how to download this kind. Anything else is a bug in
 /// the caller, and `NzError::Unsupported` says so instead of fetching nothing.
 pub fn known_kind(kind: &str) -> bool {
-    matches!(kind, "playlist" | "album" | "show" | "track")
+    matches!(kind, "playlist" | "album" | "show" | "track" | "favorites")
 }
 
 /// Resolve `kind:id` into the titles it holds.
@@ -147,6 +150,21 @@ pub async fn resolve(
                 ..Resolved::default()
             };
             for track in &page.tracks {
+                resolved.push(track);
+            }
+            Ok(resolved)
+        }
+        // The favourites (« Télécharger la liste » on the SPA's Favoris tab):
+        // `GET /api/me/favorites` is ONE request for the whole list, 8 000 stars
+        // included. The id is the owner and is always `me` — the server answers
+        // for the signed-in account only.
+        "favorites" => {
+            let list = api.my_favorites().await.map_err(CoreError::from)?;
+            let mut resolved = Resolved {
+                title: FAVORITES_TITLE.to_owned(),
+                ..Resolved::default()
+            };
+            for track in &list.tracks {
                 resolved.push(track);
             }
             Ok(resolved)

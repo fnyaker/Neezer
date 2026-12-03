@@ -192,7 +192,9 @@ fn serve(
         );
         return;
     }
-    if path.starts_with("/api/playlist/") {
+    // The favourites answer the same rows as the playlist (`{"tracks": [...]}`;
+    // the page's extra `playlist` key is ignored by `TrackList`).
+    if path.starts_with("/api/playlist/") || path == "/api/me/favorites" {
         let _ = stream.write_all(
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{playlist}",
@@ -391,6 +393,52 @@ async fn a_playlist_download_queues_every_title_and_publishes_them() {
         labels.get("playlist:42").map(|set| set.title.clone()),
         Some("Nuit".to_owned())
     );
+    offline.shutdown();
+}
+
+/// **« Télécharger la liste » on the favourites** (lot D2b, the SPA's Favoris
+/// tab): `favorites:me` resolves through `GET /api/me/favorites` — ONE read for
+/// the whole list — and queues every title under the tab's own name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_favourites_download_is_one_read_and_every_title() {
+    let scratch = Scratch::new("favorites");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["201", "202", "203"], 4 * 1024),
+        playlist_json("ignored", "ignored", &["201", "202", "203"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let api = core.api().expect("a client");
+    api.clear_stats();
+    let offline = Offline::start(Arc::clone(&core));
+
+    let row = offline
+        .add_set("favorites", "me", "OPUS_320", "", "")
+        .await
+        .expect("the favourites are a known set");
+    assert_eq!(row.context, "favorites:me");
+    assert_eq!(row.total, 3, "every starred title is wanted");
+    assert_eq!(row.title, sets::FAVORITES_TITLE);
+
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            offline
+                .state()
+                .sets
+                .first()
+                .is_some_and(|set| set.done == 3 && set.settled())
+        })
+        .await,
+        "the three titles are published: {:?}",
+        offline.state().sets
+    );
+    let read = api
+        .stats()
+        .iter()
+        .find(|row| row.tag == TAG_OFFLINE)
+        .map(|row| row.requests)
+        .unwrap_or(0);
+    assert_eq!(read, 1, "the whole list costs ONE read");
     offline.shutdown();
 }
 
