@@ -208,6 +208,7 @@ pub(super) fn rows_of(tracks: &[Track]) -> Vec<Row> {
 /// else the provider id — the same string the server resolves a write by.
 pub(super) fn row_of(track: &Track, position: u32) -> Row {
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key: row_key(track),
         id: reference_of(track),
         title: track.title.clone(),
@@ -669,6 +670,7 @@ impl From<&Row> for StoredRow {
 impl From<StoredRow> for Row {
     fn from(row: StoredRow) -> Row {
         Row {
+            artist_refs: Vec::new(),
             key: row.key,
             id: row.id,
             title: row.title,

@@ -2931,6 +2931,7 @@ fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
 /// Turns a queued `Entry` into the row a `ListHandle` draws.
 fn row_of(entry: &Entry, position: usize) -> crate::lists::Row {
     crate::lists::Row {
+        artist_refs: Vec::new(),
         key: entry.key().to_owned(),
         id: entry.reference().unwrap_or_default().to_owned(),
         title: entry.title.clone(),

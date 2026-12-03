@@ -39,6 +39,39 @@ class ShowModelTest {
         assertEquals("then the page (and its markers)", 1, service.count("show:"))
     }
 
+    /**
+     * A passage tapped in Rechercher opens its episode's panel on the transcript,
+     * even when the episode is far below the drawn window (a disk read, no
+     * request); one the device does not hold says so instead of an empty panel.
+     */
+    @Test
+    fun `a requested episode opens its panel on the transcript`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = "offset:50"))
+        service.cardsByIndex = (0 until 50).associateWith { index -> episode("ep-%05d".format(index)) }.toMutableMap()
+        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        model.load("show-1")
+        runCurrent()
+        service.calls.clear()
+
+        model.openRequested("ep-00042")
+        runCurrent()
+        val state = model.state.value
+        assertEquals("ep-00042", state.sheet)
+        assertEquals("ep-00042", state.sheetCard?.id)
+        assertTrue(state.sheetTranscript)
+        assertEquals("no request for the card", 0, service.count("show:"))
+
+        model.closeSheet()
+        assertNull(model.state.value.sheetCard)
+        assertFalse(model.state.value.sheetTranscript)
+
+        model.openRequested("ep-absent")
+        runCurrent()
+        assertNull(model.state.value.sheet)
+        assertEquals("Épisode absent des épisodes chargés", model.state.value.message)
+    }
+
     @Test
     fun `a window asks for its cards and never for the network`() = runTest {
         val service = FakePodcastService()

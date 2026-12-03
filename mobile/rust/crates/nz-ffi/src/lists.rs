@@ -7,6 +7,7 @@
 //! `nz_core::lists`, where a like/dislike (MB10) or a finished download (MB15)
 //! patches every open list in the same frame.
 
+use crate::actions::MenuPerson;
 use std::sync::Arc;
 
 use nz_core::core::Core;
@@ -40,6 +41,10 @@ pub struct TrackRow {
     pub source: String,
     /// Position in the underlying list, so a drag can name a target index.
     pub position: u32,
+    /// Each credited artist with the id its page opens, main first (the menu's
+    /// « Aller à l'artiste »). Empty when the payload names no artist page.
+    #[uniffi(default)]
+    pub artist_refs: Vec<MenuPerson>,
 }
 
 impl From<Row> for TrackRow {
@@ -60,6 +65,14 @@ impl From<Row> for TrackRow {
             downloaded: row.downloaded,
             source: row.source,
             position: row.position,
+            artist_refs: row
+                .artist_refs
+                .into_iter()
+                .map(|credit| MenuPerson {
+                    id: credit.id,
+                    name: credit.name,
+                })
+                .collect(),
         }
     }
 }
@@ -67,6 +80,14 @@ impl From<Row> for TrackRow {
 impl From<TrackRow> for Row {
     fn from(row: TrackRow) -> Self {
         Row {
+            artist_refs: row
+                .artist_refs
+                .into_iter()
+                .map(|credit| nz_core::lists::ArtistRef {
+                    id: credit.id,
+                    name: credit.name,
+                })
+                .collect(),
             key: row.key,
             id: row.id,
             title: row.title,

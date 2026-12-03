@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -98,6 +99,12 @@ fun ShowEntry(
         return
     }
     val state by model.state.collectAsState()
+    // A passage tapped in Rechercher: once the show's episodes are on screen, its
+    // panel opens on « Transcription » (`takePanelRequest`).
+    val ready = state.loaded > 0
+    LaunchedEffect(model, id, ready) {
+        if (ready) EpisodePanelRequests.take(id)?.let { model.openRequested(it.episodeId) }
+    }
     val sheetOpen = state.sheet != null
     val snapshot by rememberPlayerState(player, sheetOpen)
     val position by rememberPosition(
@@ -150,9 +157,10 @@ fun ShowEntry(
     // The sheet: the episode the person opened, its chapters and its transcript.
     val sheet = state.sheet
     if (sheet != null) {
-        val card = state.cards.values.firstOrNull { it.id == sheet }
+        val card = state.cards.values.firstOrNull { it.id == sheet } ?: state.sheetCard
         EpisodePanelSheet(
             episode = card,
+            transcriptFirst = state.sheetTranscript,
             service = service,
             chapters = state.chapters[sheet],
             chaptersBusy = state.chapterBusy.contains(sheet),

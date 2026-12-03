@@ -165,6 +165,11 @@ fn transcript_line(hit: &TranscriptHit, index: usize, query: &str) -> Transcript
         episode_id,
         title,
         channel: hit.channel_title.clone().unwrap_or_default(),
+        channel_id: hit
+            .channel_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
         start_s: hit.start.max(0.0) as u32,
         text: highlight_parts(&hit.text, query),
         cover: episode.and_then(|episode| episode.cover.clone()),
@@ -291,6 +296,7 @@ pub(super) fn row(track: &Track, position: u32) -> Row {
         _ => "deezer",
     };
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key: row_id.clone().unwrap_or_else(|| deezer.clone()),
         id: row_id.unwrap_or(deezer),
         title: track.title.clone(),

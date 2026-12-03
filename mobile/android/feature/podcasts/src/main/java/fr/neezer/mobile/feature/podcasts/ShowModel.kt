@@ -90,6 +90,13 @@ class ShowModel(
         val markers: Map<String, List<EpisodeMarkerData>> = emptyMap(),
         /** The sheet's episode id, when the chapter sheet is open. */
         val sheet: String? = null,
+        /**
+         * The sheet's episode when it is outside the drawn window (a passage
+         * opened from Rechercher), so the panel never says « pas chargé ».
+         */
+        val sheetCard: EpisodeData? = null,
+        /** The sheet opens on « Transcription » (a passage), not on its chapters. */
+        val sheetTranscript: Boolean = false,
         val message: String? = null,
         val version: Long = 0,
     ) {
@@ -787,7 +794,38 @@ class ShowModel(
     }
 
     fun closeSheet() {
-        _state.update { it.copy(sheet = null, version = it.version + 1) }
+        _state.update { it.copy(sheet = null, sheetCard = null, sheetTranscript = false, version = it.version + 1) }
+    }
+
+    /**
+     * `requestEpisodePanel(id, "transcript")` from Rechercher: the episode's
+     * panel, on its transcript. Its card is read from the episodes the device
+     * holds for this show (a disk read, no request); one it does not hold says
+     * so instead of opening an empty panel.
+     */
+    fun openRequested(episodeId: String) {
+        scope.launch {
+            val state = _state.value
+            val card = state.cards.values.firstOrNull { it.id == episodeId }
+                ?: runCatching { service.episodeCards(state.id, 0, state.loaded) }
+                    .getOrNull()
+                    ?.firstOrNull { it.id == episodeId }
+            if (card == null) {
+                _state.update {
+                    it.copy(message = "Épisode absent des épisodes chargés", version = it.version + 1)
+                }
+                return@launch
+            }
+            loadChapters(episodeId)
+            _state.update {
+                it.copy(
+                    sheet = episodeId,
+                    sheetCard = card,
+                    sheetTranscript = true,
+                    version = it.version + 1,
+                )
+            }
+        }
     }
 
     // -- markers -------------------------------------------------------------

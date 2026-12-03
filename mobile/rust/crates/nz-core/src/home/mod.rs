@@ -338,6 +338,7 @@ impl TrackCard {
     /// The queue's own row: what a tap hands the player.
     pub fn to_row(&self, position: u32) -> Row {
         Row {
+            artist_refs: Vec::new(),
             key: self.key.clone(),
             id: self.id.clone(),
             title: self.title.clone(),

@@ -81,6 +81,8 @@ import uniffi.nz_ffi.TranscriptSegmentData
 @Composable
 fun EpisodePanelSheet(
     episode: EpisodeData?,
+    /** Opens on « Transcription » (a passage from Rechercher) when it has one. */
+    transcriptFirst: Boolean = false,
     service: PodcastService?,
     chapters: ChaptersData?,
     chaptersBusy: Boolean,
@@ -120,6 +122,7 @@ fun EpisodePanelSheet(
 
         EpisodePanelBody(
             episode = episode,
+            transcriptFirst = transcriptFirst,
             model = model,
             chapters = chapters,
             chaptersBusy = chaptersBusy,
@@ -145,6 +148,7 @@ fun EpisodePanelSheet(
 @Composable
 private fun EpisodePanelBody(
     episode: EpisodeData,
+    transcriptFirst: Boolean,
     model: TranscriptModel?,
     chapters: ChaptersData?,
     chaptersBusy: Boolean,
@@ -169,7 +173,9 @@ private fun EpisodePanelBody(
     val canTranscript = admin || episode.transcript != null
     val hasChapters = episode.chapterCount > 0u || (chapters?.chapters?.isNotEmpty() == true)
     var segment = androidx.compose.runtime.remember(episode.id) {
-        androidx.compose.runtime.mutableIntStateOf(if (hasChapters || !canTranscript) 0 else 1)
+        androidx.compose.runtime.mutableIntStateOf(
+            if (canTranscript && (transcriptFirst || !hasChapters)) 1 else 0,
+        )
     }
     LaunchedEffect(episode.id, chapters?.chapters?.size) { onLoadChapters() }
 

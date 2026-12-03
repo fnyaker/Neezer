@@ -198,6 +198,7 @@ fn track_key(track: &Track) -> (String, String) {
 pub(super) fn track_row(track: &Track, position: u32, liked: bool) -> Row {
     let (key, id) = track_key(track);
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key,
         id,
         title: track.title.clone(),

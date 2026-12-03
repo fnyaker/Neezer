@@ -479,9 +479,23 @@ fn track_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
     // One entry per credited artist. A single credit stays a plain item (the
     // common case should not grow a submenu for nothing); a feat. track opens a
     // submenu so the guest is reachable too.
+    // The surface's own credits win; else the row's (`Row::artist_refs`, what
+    // every library, search, album and playlist row now carries).
+    let from_row: Vec<MenuPerson> = if ctx.artists.is_empty() {
+        row.artist_refs
+            .iter()
+            .map(|credit| MenuPerson {
+                id: credit.id.clone(),
+                name: credit.name.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let people: Vec<&MenuPerson> = ctx
         .artists
         .iter()
+        .chain(from_row.iter())
         .filter(|person| !person.id.is_empty())
         .collect();
     match people.len() {
@@ -890,6 +904,40 @@ mod tests {
             MenuAction::GoToArtist {
                 id: "a-2".to_owned()
             }
+        );
+    }
+
+    /// The row's own credits (`Row::artist_refs`) open the artist when the
+    /// surface passed none: every library, search, album and playlist row now
+    /// names its artists' pages. Before, no surface passed `ctx.artists`, so
+    /// « Aller à l'artiste » was on no list at all.
+    #[test]
+    fn the_rows_own_credits_name_the_artist_page() {
+        let mut solo = row(1, "Titre");
+        solo.artist_refs = vec![crate::lists::ArtistRef {
+            id: "27".to_owned(),
+            name: "Daft Punk".to_owned(),
+        }];
+        let built = build(&solo, &MenuContext::own_list());
+        assert_eq!(
+            action_of(&built, "Aller à l'artiste"),
+            Some(&MenuAction::GoToArtist {
+                id: "27".to_owned()
+            })
+        );
+
+        // The surface's own list wins over the row's.
+        let mut ctx = MenuContext::own_list();
+        ctx.artists = vec![MenuPerson {
+            id: "a-1".to_owned(),
+            name: "Ascenseur".to_owned(),
+        }];
+        let built = build(&solo, &ctx);
+        assert_eq!(
+            action_of(&built, "Aller à l'artiste"),
+            Some(&MenuAction::GoToArtist {
+                id: "a-1".to_owned()
+            })
         );
     }
 

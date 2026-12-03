@@ -861,6 +861,7 @@ impl Screens {
             .into_iter()
             .enumerate()
             .map(|(index, row)| nz_core::lists::Row {
+                artist_refs: Vec::new(),
                 key: row.key.clone(),
                 id: row.name.clone(),
                 title: row.name.clone(),

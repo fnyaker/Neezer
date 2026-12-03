@@ -1203,6 +1203,7 @@ fn row_of(entry: &Entry, position: u32) -> Row {
         .collect::<Vec<_>>()
         .join(", ");
     Row {
+        artist_refs: Vec::new(),
         key: entry.key().to_owned(),
         id: entry.reference().unwrap_or(entry.key()).to_owned(),
         title: entry.title.clone(),

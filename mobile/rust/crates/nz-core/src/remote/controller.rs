@@ -312,6 +312,7 @@ fn row_of(entry: &nz_player::Entry) -> Row {
         }
     };
     Row {
+        artist_refs: Vec::new(),
         key: entry.key().to_owned(),
         id: entry.reference().unwrap_or_default().to_owned(),
         title: entry.title.clone(),

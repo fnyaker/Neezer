@@ -9223,3 +9223,14 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   (`is_downloaded`, 0 requête), donc une ligne dessinée avant la fin du téléchargement lit quand même
   « Retirer le téléchargement ». Un titre part en set `track:<id>` sur la voie `Bulk`, comme le
   `DownloadButton` d'un album (rule 1).
+- **Ce qu'une ligne ne nomme pas, le menu ne l'offre pas, donc la ligne doit le nommer.** « Aller à
+  l'artiste » n'était sur aucune liste : `TrackRow` ne portait que les noms joints, et aucun écran ne
+  passait `MenuContext.artists`. `Row::artist_refs` (`lists::artist_refs`, `format.js#credits` :
+  crédits principaux d'abord, sans page ni doublon écartés, repli sur `artist`) est rempli par chaque
+  constructeur qui lit un `Track` (bibliothèque, recherche, album/artiste, playlist, lecteur), et
+  le menu s'en sert quand l'écran n'a rien passé. 0 requête de plus à l'ouverture.
+- **Un passage de transcription mène à son moment.** Rechercher lit l'épisode à `start_s` (l'id
+  d'un épisode EST son id de flux), puis ouvre l'émission avec `EpisodePanelRequests` : la page de
+  l'émission, une fois ses épisodes posés, ouvre le panneau sur « Transcription », même pour un
+  épisode loin sous la fenêtre (lecture disque, 0 requête). Le toast « arrive avec le lot MB13 »
+  est retiré.

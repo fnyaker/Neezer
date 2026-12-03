@@ -140,6 +140,9 @@ pub struct TranscriptHit {
     pub title: String,
     /// The show, when the answer named one.
     pub channel: String,
+    /// The show's id: the passage plays under it and opens its page.
+    #[uniffi(default = "")]
+    pub channel_id: String,
     pub start_s: u32,
     pub text: Vec<TranscriptPart>,
     pub cover: Option<String>,
@@ -282,6 +285,7 @@ fn results(core: &Arc<core_type::Core>, data: core::SearchData) -> SearchResults
                 episode_id: line.episode_id,
                 title: line.title,
                 channel: line.channel,
+                channel_id: line.channel_id,
                 start_s: line.start_s,
                 text: line
                     .text

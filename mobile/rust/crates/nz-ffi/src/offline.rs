@@ -441,6 +441,7 @@ impl OfflineApi {
             .into_iter()
             .enumerate()
             .map(|(position, row)| nz_core::lists::Row {
+                artist_refs: Vec::new(),
                 key: row.key.clone(),
                 id: row.key,
                 title: row.title,

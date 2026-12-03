@@ -55,6 +55,55 @@ pub struct Row {
     pub played_at: u64,
     /// When it was added, in milliseconds, for `SortKey::Added`.
     pub added_at: u64,
+    /// Each credited artist with the id its page opens, main first: what the
+    /// menu's « Aller à l'artiste » needs (`trackmenu.js` reads `artists[]`).
+    /// Empty for a row whose payload names no artist page.
+    pub artist_refs: Vec<ArtistRef>,
+}
+
+/// One credited artist: the id the artist route accepts, and the name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistRef {
+    pub id: String,
+    pub name: String,
+}
+
+/// `format.js#credits`: the track's `artists[]`, main credits first, else its
+/// one `artist`; a credit without a page (a YouTube label) is left out.
+pub fn artist_refs(track: &nz_model::Track) -> Vec<ArtistRef> {
+    let mut refs: Vec<(bool, ArtistRef)> = track
+        .artists
+        .iter()
+        .filter(|credit| !credit.name.is_empty() && !credit.deezer_id.as_str().is_empty())
+        .map(|credit| {
+            (
+                !credit.role.eq_ignore_ascii_case("main"),
+                ArtistRef {
+                    id: credit.deezer_id.as_str().to_owned(),
+                    name: credit.name.clone(),
+                },
+            )
+        })
+        .collect();
+    if refs.is_empty()
+        && !track.artist.deezer_id.as_str().is_empty()
+        && !track.artist.name.is_empty()
+    {
+        refs.push((
+            false,
+            ArtistRef {
+                id: track.artist.deezer_id.as_str().to_owned(),
+                name: track.artist.name.clone(),
+            },
+        ));
+    }
+    // Stable: the server's order within each group.
+    refs.sort_by_key(|(featured, _)| *featured);
+    let mut seen = std::collections::HashSet::new();
+    refs.into_iter()
+        .map(|(_, credit)| credit)
+        .filter(|credit| seen.insert(credit.id.clone()))
+        .collect()
 }
 
 impl Row {
@@ -79,6 +128,7 @@ impl Row {
     /// A row a test or a bench builds without the server: the shape only.
     pub fn test_row(number: usize, title: &str) -> Row {
         Row {
+            artist_refs: Vec::new(),
             key: format!("test:{number}"),
             id: number.to_string(),
             title: title.to_owned(),
@@ -110,6 +160,13 @@ impl Row {
             + self.album_id.as_ref().map_or(0, String::capacity)
             + self.cover.as_ref().map_or(0, String::capacity)
             + self.source.capacity()
+            + self
+                .artist_refs
+                .iter()
+                .map(|credit| {
+                    std::mem::size_of::<ArtistRef>() + credit.id.capacity() + credit.name.capacity()
+                })
+                .sum::<usize>()
     }
 }
 
@@ -444,6 +501,44 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    /// `format.js#credits`: main credits first, then the guests in the server's
+    /// order; a credit with no page (a YouTube label) or twice is left out, and
+    /// a payload with no `artists[]` falls back to its one `artist`.
+    #[test]
+    fn the_credits_are_main_first_and_each_names_a_page() {
+        let track: nz_model::Track = serde_json::from_value(serde_json::json!({
+            "deezer_id": "1",
+            "title": "Titre",
+            "artist": {"deezer_id": "27", "name": "Daft Punk"},
+            "artists": [
+                {"deezer_id": "99", "name": "Pharrell", "role": "Featured"},
+                {"deezer_id": "27", "name": "Daft Punk", "role": "Main"},
+                {"deezer_id": "", "name": "Label YouTube", "role": "Main"},
+                {"deezer_id": "27", "name": "Daft Punk", "role": "Featured"},
+            ],
+        }))
+        .unwrap();
+        let refs = super::artist_refs(&track);
+        let ids: Vec<&str> = refs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["27", "99"]);
+
+        let lone: nz_model::Track = serde_json::from_value(serde_json::json!({
+            "deezer_id": "2",
+            "title": "Seul",
+            "artist": {"deezer_id": "5", "name": "Air"},
+        }))
+        .unwrap();
+        assert_eq!(super::artist_refs(&lone)[0].name, "Air");
+
+        let youtube: nz_model::Track = serde_json::from_value(serde_json::json!({
+            "deezer_id": "3",
+            "title": "Reprise",
+            "artist": {"deezer_id": "", "name": "Chaîne"},
+        }))
+        .unwrap();
+        assert!(super::artist_refs(&youtube).is_empty());
+    }
+
     use super::*;
     use std::sync::Arc;
 
@@ -489,12 +584,14 @@ mod tests {
     fn a_search_without_accents_finds_them_and_ligatures_are_spelled_out() {
         let mut rows = rows(0);
         rows.push(Row {
+            artist_refs: Vec::new(),
             title: "Beyoncé".to_owned(),
             artists: "Beyoncé Jay-Z".to_owned(),
             album: "Lemonade".to_owned(),
             ..Row::test_row(0, "Beyoncé")
         });
         rows.push(Row {
+            artist_refs: Vec::new(),
             title: "Été".to_owned(),
             artists: "Œil".to_owned(),
             album: "Album".to_owned(),
@@ -522,6 +619,7 @@ mod tests {
             ("abc", 4),
         ] {
             rows.push(Row {
+                artist_refs: Vec::new(),
                 title: title.to_owned(),
                 artists: String::new(),
                 album: String::new(),

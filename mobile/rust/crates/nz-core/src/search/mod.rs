@@ -155,6 +155,10 @@ pub struct TranscriptLine {
     pub title: String,
     /// The show, when the answer named one (`showChannel`).
     pub channel: String,
+    /// The show's id (`hit.channel_id`): what the passage plays under and the
+    /// page it opens. Empty in an answer stored before it was kept.
+    #[serde(default)]
+    pub channel_id: String,
     pub start_s: u32,
     pub text: Vec<Highlight>,
     pub cover: Option<String>,

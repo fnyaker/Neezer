@@ -486,6 +486,7 @@ impl HostPlayer for FfiPlayer {
             .queue_rows()
             .into_iter()
             .map(|track| nz_core::lists::Row {
+                artist_refs: Vec::new(),
                 key: track.key,
                 id: track.id,
                 title: track.title,
@@ -521,6 +522,7 @@ impl HostPlayer for FfiPlayer {
 /// A track as the list row the wire publishes.
 fn row_of(track: FfiNowPlaying, index: u32) -> nz_core::lists::Row {
     nz_core::lists::Row {
+        artist_refs: Vec::new(),
         key: track.key,
         id: track.id,
         title: track.title,

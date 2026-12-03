@@ -197,6 +197,14 @@ interface SearchPlayer {
      * player resolves the list and keeps the context.
      */
     fun playEntity(kind: String, id: String)
+
+    /**
+     * `Search.svelte#pickPassage`: the passage's episode at [seconds], under its
+     * show's `podcast` context. The episode already playing only moves its
+     * playhead; any other replaces the queue, then jumps (the worker runs the
+     * two commands in order).
+     */
+    fun playEpisodeAt(hit: TranscriptHit, seconds: Double)
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -204,6 +212,8 @@ object NoSearchPlayer : SearchPlayer {
     override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String) = Unit
 
     override fun playEntity(kind: String, id: String) = Unit
+
+    override fun playEpisodeAt(hit: TranscriptHit, seconds: Double) = Unit
 }
 
 /** The real port: `PlayerCommand.PlayQueue`, on the player's own worker. */
@@ -222,6 +232,37 @@ class NzSearchPlayer(private val player: PlayerApi) : SearchPlayer {
 
     override fun playEntity(kind: String, id: String) {
         player.command(PlayerCommand.PlayEntity(kind = kind, id = id, shuffle = false), 0uL)
+    }
+
+    override fun playEpisodeAt(hit: TranscriptHit, seconds: Double) {
+        val at = seconds.coerceAtLeast(0.0)
+        val playing = runCatching { player.snapshot().current?.id }.getOrNull()
+        if (playing != hit.episodeId) {
+            // `hitEpisode`: an episode's id is its stream id, and its show is its
+            // album — what a show page's own row hands the queue.
+            val episode = TrackRef(
+                key = hit.episodeId,
+                id = hit.episodeId,
+                title = hit.title,
+                artists = hit.channel,
+                album = hit.channel,
+                albumId = hit.channelId.ifBlank { null },
+                artistId = null,
+                cover = hit.cover,
+                durationS = 0u,
+                episode = true,
+                liked = false,
+            )
+            player.command(
+                PlayerCommand.PlayQueue(
+                    tracks = listOf(episode),
+                    start = 0u,
+                    context = PlayContext(kind = "podcast", id = hit.channelId),
+                ),
+                System.nanoTime().toULong(),
+            )
+        }
+        player.command(PlayerCommand.Seek(s = at), 0uL)
     }
 
     /** A screen row, as the queue's own reference (what a playlist row hands it). */

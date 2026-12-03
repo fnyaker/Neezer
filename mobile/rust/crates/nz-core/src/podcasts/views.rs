@@ -302,6 +302,7 @@ impl EpisodeCard {
     /// the show as its album and the `podcast` source chip.
     pub fn to_row(&self, position: u32) -> Row {
         Row {
+            artist_refs: Vec::new(),
             key: self.id.clone(),
             id: self.deezer_id.clone(),
             title: self.title.clone(),
