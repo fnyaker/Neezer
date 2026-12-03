@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -147,5 +148,32 @@ class GlassTest {
         val cardUnder = px[180, 340].luma()
         val floatUnder = px[540, 340].luma()
         assertTrue("le palier flottant porte plus loin ($floatUnder < $cardUnder)", floatUnder < cardUnder - 0.01f)
+    }
+
+    /**
+     * The shadow is analytic: building it for a phone-wide card at xxhdpi
+     * (412 × 120 dp, 2.625 px/dp) is a handful of gradient stops and one path
+     * operation, no bitmap. Measured, never asserted on time (a loaded machine
+     * would turn it red without a defect).
+     */
+    @Test
+    fun aPhoneWideCardShadowCostsNoBitmap() {
+        val density = androidx.compose.ui.unit.Density(2.625f)
+        val size = androidx.compose.ui.geometry.Size(412f * 2.625f, 120f * 2.625f)
+        val outline = RoundedCornerShape(NzRadius.card)
+            .createOutline(size, androidx.compose.ui.unit.LayoutDirection.Ltr, density)
+        val ink = Color(0x57000000)
+        val layers = nzGlassShadow(outline, size, density, ink, heavy = false)
+        val started = System.nanoTime()
+        repeat(200) { nzGlassShadow(outline, size, density, ink, heavy = false) }
+        val ms = (System.nanoTime() - started) / 200.0 / 1_000_000.0
+        println("glass shadow 412x120dp@2.625: ${layers.size} layers, ${"%.3f".format(ms)} ms")
+        assertTrue("deux couches : le contact et l'ambiance", layers.size == 2)
+        layers.forEach { layer ->
+            layer.strips.forEach { strip ->
+                val inside = strip.left >= 0f && strip.right <= size.width && strip.top >= 0f && strip.bottom <= size.height
+                assertTrue("aucune bande sous le verre ($strip)", !inside)
+            }
+        }
     }
 }

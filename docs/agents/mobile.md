@@ -8003,12 +8003,19 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   `.card` / `.glass-N`, pas une bibliothèque : remplissage du palier (64 / 78 / 93 %), **liseré**
   1 dp en haut (`--glass-beam-x` : max à 12 %, rien à 62 %, reprise à 86 %), **rebord** 1 dp en bas
   (`--glass-rim-x`), filet 1 dp `glassBorder`, et l'ombre deux couches du web (contact 0 1 1 +
-  ambiante 0 10 26 ; flottant 0 1 2 + 0 18 44) par `DropShadowPainter` **dessinée forme découpée**
-  (`ClipOp.Difference`), comme un `box-shadow` CSS. Mesuré (`GlassTest`) : sans la découpe, le
-  centre d'une carte sur un gris 110/255 tombe à **43/255 au lieu de 63** — l'ombre sous un verre à
-  64 % noircit le verre. Pas de lentille (réfraction), comme le web : elle rééchantillonne le fond à
-  chaque image. Pas de dépendance (Haze, Kyant0/AndroidLiquidGlass étudiés : RenderEffect API 31+,
-  AGSL 33+, minSdk 26 ici). **Éco** : `s1` opaque, `ln`, ni liseré, ni rebord, ni ombre
+  ambiante 0 10 26 ; flottant 0 1 2 + 0 18 44) **dessinée hors de la forme seulement**, comme un
+  `box-shadow` CSS : sous un verre à 64 %, une ombre noircit le verre (mesuré, `GlassTest` : centre
+  d'une carte à **43/255 au lieu de 63** quand l'ombre passe dessous). **L'ombre est analytique** :
+  un rectangle flouté par une gaussienne est séparable (`Px(x)·Py(y)`, deux marches `erf`), donc deux
+  dégradés linéaires multipliés (`ComposeShader`), peints sur les bandes autour de la surface et les
+  copeaux de ses coins arrondis — ni flou, ni bitmap, ni clip (E. Wallace, « Fast Rounded Rectangle
+  Shadows » ; le flou analytique de rectangle arrondi de Skia). **0,185 ms** par carte pleine
+  largeur (JVM). Le premier essai, `DropShadowPainter` de Compose, floute par `BlurMaskFilter` à
+  chaque dessin : à 26–44 dp, le GPU logiciel de l'émulateur a cessé de répondre sur le premier
+  écran de cartes (**trois jobs émulateur perdus**, adb « device not found ») ; un bitmap flouté sur
+  le CPU coûtait encore **7–12 ms** par taille. Pas de lentille (réfraction), comme le web. Pas de
+  dépendance (Haze, Kyant0/AndroidLiquidGlass : RenderEffect API 31+, AGSL 33+, minSdk 26). **Éco** :
+  `s1` opaque, `ln`, ni liseré, ni rebord, ni ombre
   (`html[data-eco]`). Poser `nzGlass` AVANT le `clip` du nœud, sinon le clip mange l'ombre.
   Paliers : `Card` (NzCard, cartes de recherche), `Float` (mini-carte), `Sheet` (NzSheet, épais 93 %
   car Compose ne floute pas ce qui est derrière), `Thick`.
