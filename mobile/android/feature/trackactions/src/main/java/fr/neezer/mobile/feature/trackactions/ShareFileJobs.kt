@@ -38,6 +38,9 @@ interface ShareFileSystem {
 
     /** Hands [path] to the system's share sheet; `false` when nothing could take it. */
     fun send(path: String, mime: String, title: String): Boolean
+
+    /** The one file the clip preview plays (`cache/preview/clip.mp3`, overwritten). */
+    fun previewFile(): String
 }
 
 /**
@@ -62,8 +65,11 @@ class ShareFileJobs(
     private val _state = MutableStateFlow<Running?>(null)
     val state: StateFlow<Running?> = _state.asStateFlow()
 
-    /** Fetches the file, then copies it into [destination] (a SAF document). */
-    fun save(port: SharePort, key: String, fmt: String?, fileName: String, destination: String) {
+    /** The preview's file: app-private, overwritten by the next preview. */
+    fun previewFile(): String = fs.previewFile()
+
+    /** [fetch]es the file, then copies it into [destination] (a SAF document). */
+    fun save(key: String, fileName: String, destination: String, fetch: suspend (String) -> Long) {
         if (_state.value != null) return
         _state.value = Running(key, send = false, fileName = fileName)
         toast("Téléchargement lancé")
@@ -72,7 +78,7 @@ class ShareFileJobs(
             try {
                 val path = withContext(io) { fs.scratch() }.also { scratch = it }
                 withContext(io) {
-                    port.downloadFile(key, fmt, path)
+                    fetch(path)
                     fs.copy(path, destination)
                 }
                 toast("« $fileName » enregistré")
@@ -94,14 +100,14 @@ class ShareFileJobs(
         }
     }
 
-    /** Fetches the file under its own name, then hands it to the system's sheet. */
-    fun send(port: SharePort, key: String, fmt: String?, fileName: String, title: String) {
+    /** [fetch]es the file under its own name, then hands it to the system's sheet. */
+    fun send(key: String, fileName: String, title: String, fetch: suspend (String) -> Long) {
         if (_state.value != null) return
         _state.value = Running(key, send = true, fileName = fileName)
         scope.launch {
             try {
                 val path = withContext(io) { fs.outbox(fileName) }
-                withContext(io) { port.downloadFile(key, fmt, path) }
+                withContext(io) { fetch(path) }
                 if (!fs.send(path, shareMime(fileName), title)) {
                     toast("Aucune application ne peut recevoir ce fichier.")
                 }
@@ -155,6 +161,12 @@ class AndroidShareFileSystem(context: Context) : ShareFileSystem {
         File(path).delete()
     }
 
+    override fun previewFile(): String {
+        val dir = File(app.cacheDir, "preview")
+        dir.mkdirs()
+        return File(dir, "clip.mp3").path
+    }
+
     override fun send(path: String, mime: String, title: String): Boolean {
         val uri = runCatching {
             FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", File(path))
@@ -180,5 +192,68 @@ object ShareFiles {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             fs = AndroidShareFileSystem(context),
         ).also { shared = it }
+    }
+}
+
+/**
+ * The clip preview's own player: a local file (the clip the server cut), never
+ * the app's queue. `MediaPlayer` because the file is on disk and short — no
+ * session, no notification, no focus fight with the app's engine (which the
+ * sheet pauses before it plays).
+ */
+interface ClipPreview {
+    /** Plays [path] from [fromSeconds]; `false` when it could not start. */
+    fun play(path: String, fromSeconds: Double): Boolean
+
+    fun pause()
+
+    /** Seconds into the file while it plays; `null` once it stopped or ended. */
+    fun position(): Double?
+
+    fun release()
+}
+
+object NoClipPreview : ClipPreview {
+    override fun play(path: String, fromSeconds: Double): Boolean = false
+    override fun pause() = Unit
+    override fun position(): Double? = null
+    override fun release() = Unit
+}
+
+class AndroidClipPreview : ClipPreview {
+    private var player: android.media.MediaPlayer? = null
+
+    override fun play(path: String, fromSeconds: Double): Boolean = runCatching {
+        release()
+        val media = android.media.MediaPlayer()
+        media.setAudioAttributes(
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build(),
+        )
+        media.setDataSource(path)
+        media.prepare()
+        if (fromSeconds > 0) media.seekTo((fromSeconds * 1000).toInt())
+        media.start()
+        player = media
+        true
+    }.getOrElse {
+        release()
+        false
+    }
+
+    override fun pause() {
+        runCatching { player?.pause() }
+    }
+
+    override fun position(): Double? = runCatching {
+        val media = player ?: return null
+        if (!media.isPlaying) null else media.currentPosition / 1000.0
+    }.getOrNull()
+
+    override fun release() {
+        runCatching { player?.release() }
+        player = null
     }
 }

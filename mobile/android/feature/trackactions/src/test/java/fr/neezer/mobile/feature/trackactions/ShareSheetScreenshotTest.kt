@@ -26,13 +26,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.nz_ffi.ShareWaveformData
 import uniffi.nz_ffi.TrackShareData
 
 /**
  * The share sheet at a phone's 360 dp, VERIFIED: the « Lien » tab with a live
  * link (the box, « Expire… · Dernière écoute… », « Révoquer ce lien »), the
- * same tab before any link, the confirmation, and « Fichier complet » with its
- * three formats. The tabs and the footer must fit 360 dp on one line each.
+ * same tab before any link, the confirmation, « Extrait » (the timeline around
+ * the playhead, the tools, the bounds) and « Fichier complet » with its three
+ * formats. The tabs, the clip's tools and the footer fit 360 dp on one line each.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -42,8 +44,25 @@ class ShareSheetScreenshotTest {
     @get:Rule
     val rule = ScreenGoldenRule(accessibilitySuppressions = AtfSuppressions.sheetVeil)
 
-    private fun model(live: TrackShareData?, source: String = "deezer"): ShareSheetModel {
-        val port = ShareSheetModelTest.FakePort().apply { this.live = live }
+    private fun model(live: TrackShareData?, source: String = "deezer", playhead: Double? = null): ShareSheetModel {
+        val port = ShareSheetModelTest.FakePort().apply {
+            this.live = live
+            // A song's shape: quiet intro, verses, a loud chorus, an outro.
+            wave = ShareWaveformData(
+                peaks = List(480) { i ->
+                    val x = i / 480.0
+                    val body = when {
+                        x < 0.08 -> 0.25
+                        x < 0.35 -> 0.55
+                        x < 0.55 -> 0.9
+                        x < 0.8 -> 0.6
+                        else -> 0.35
+                    }
+                    (body * (0.7 + 0.3 * kotlin.math.abs(kotlin.math.sin(i * 0.9)))).toFloat()
+                },
+                duration = 181.0,
+            )
+        }
         return ShareSheetModel(
             row = TrackActionsFixtures.row(title = "Sinnerman", source = source),
             port = port,
@@ -60,6 +79,7 @@ class ShareSheetScreenshotTest {
             io = Dispatchers.Unconfined,
             toast = {},
             causeText = { "" },
+            playhead = { playhead },
         )
     }
 
@@ -77,6 +97,10 @@ class ShareSheetScreenshotTest {
                             setFormat = model::setFormat,
                             askRevoke = model::askRevoke,
                             cancelRevoke = model::cancelRevoke,
+                            setClipFormat = model::setClipFormat,
+                            setSelection = model::setSelection,
+                            setCursor = model::setCursor,
+                            edgeToCursor = model::edgeToCursor,
                         ),
                     )
                 }
@@ -139,9 +163,35 @@ class ShareSheetScreenshotTest {
     }
 
     @Test
+    fun theClipTabAt360() {
+        val model = model(live, playhead = 75.0)
+        render(model)
+        rule.composeRule.onNodeWithText("Extrait").performClick()
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("Extrait").assertIsSelected()
+        // The three tabs hold one line inside the sheet.
+        val link = rule.composeRule.onNodeWithText("Lien").getUnclippedBoundsInRoot()
+        val full = rule.composeRule.onNodeWithText("Fichier complet").getUnclippedBoundsInRoot()
+        assertEquals("one tab line", link.top.value, full.top.value, 1f)
+        assertTrue("tabs inside 360 dp", full.right.value <= 360f)
+        rule.composeRule.onNodeWithText("DÉBUT").assertExists()
+        rule.composeRule.onNodeWithText("0:30").assertExists() // « Durée »
+        rule.composeRule.onNodeWithText("Ajuster").assertExists()
+        rule.composeRule.onNodeWithText("MP3 320").assertIsSelected()
+        // The tools hold one row inside the card.
+        val fit = rule.composeRule.onNodeWithText("Ajuster").getUnclippedBoundsInRoot()
+        assertTrue("« Ajuster » inside 360 dp", fit.right.value <= 360f)
+        rule.composeRule.onNodeWithText("Télécharger").assertExists()
+        assertEquals(60.0, model.state.value.clip.selection.start, 1e-9)
+        rule.capture("partage-extrait-360dp-f1.0.png")
+    }
+
+    @Test
     fun anEpisodeHasNoLinkTab() {
         render(model(null, source = "podcast"))
         rule.composeRule.onNodeWithText("Lien").assertDoesNotExist()
+        rule.composeRule.onNodeWithText("Extrait").assertIsSelected()
+        rule.composeRule.onNodeWithText("Fichier complet").performClick()
         rule.composeRule.onNodeWithText("Épisode complet · 3:01").assertExists()
         rule.composeRule.onNodeWithText("MP3 d'origine").assertExists()
         rule.composeRule.onNodeWithText("MP3 320").assertDoesNotExist()

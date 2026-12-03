@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzToasts
+import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRow
 
@@ -337,8 +339,17 @@ private fun TrackShareHost(
             sharer = sharer,
             copy = { text -> copyToClipboard(context, text) },
             scope = scope,
+            preview = AndroidClipPreview(),
+            playhead = {
+                val player = TrackActionsPlayerHolder.api()
+                val now = player?.snapshot()?.current
+                if (now != null && (now.id == row.id || now.key == row.id)) player.position().positionS else null
+            },
+            pauseMain = { TrackActionsPlayerHolder.api()?.command(PlayerCommand.Pause, 0uL) },
         )
     }
+    // The preview's player never outlives the sheet (a back gesture, a rotation).
+    DisposableEffect(model) { onDispose { model.close() } }
     val state by model.state.collectAsState()
     val job by files.state.collectAsState()
     val currentModel by rememberUpdatedState(model)
@@ -370,6 +381,11 @@ private fun TrackShareHost(
             },
             send = model::send,
             dismiss = close,
+            setClipFormat = model::setClipFormat,
+            setSelection = model::setSelection,
+            setCursor = model::setCursor,
+            edgeToCursor = model::edgeToCursor,
+            togglePreview = model::togglePreview,
         ),
         modifier = modifier,
     )

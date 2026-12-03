@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -59,11 +60,16 @@ class ShareSheetActions(
     val download: () -> Unit = {},
     val send: () -> Unit = {},
     val dismiss: () -> Unit = {},
+    val setClipFormat: (ShareSheetModel.Format) -> Unit = {},
+    val setSelection: (ClipSelection) -> Unit = {},
+    val setCursor: (Double) -> Unit = {},
+    val edgeToCursor: (Boolean) -> Unit = {},
+    val togglePreview: () -> Unit = {},
 )
 
 /**
- * `ShareSheet.svelte`, drawn: the title, the tabs (« Lien », « Fichier
- * complet »), the pane, and the footer's two buttons. [preparing] is the
+ * `ShareSheet.svelte`, drawn: the title, the tabs (« Lien », « Extrait »,
+ * « Fichier complet »), the pane, and the footer's two buttons. [preparing] is the
  * process's file job for this title (the footer's « Préparation… »).
  */
 @Composable
@@ -113,11 +119,17 @@ fun ShareSheet(
                 NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = actions.dismiss)
             }
 
-            ShareModes(podcast = state.podcast, mode = state.mode, onSelect = actions.setMode)
-
-            when (state.mode) {
-                ShareSheetModel.Mode.Link -> LinkPane(state, actions)
-                ShareSheetModel.Mode.Full -> FullPane(model, state, actions)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Three tabs with their glyphs need ~370 dp: a phone shows the words.
+                val wide = maxWidth >= 400.dp
+                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+                    ShareModes(podcast = state.podcast, mode = state.mode, glyphs = wide, onSelect = actions.setMode)
+                    when (state.mode) {
+                        ShareSheetModel.Mode.Link -> LinkPane(state, actions)
+                        ShareSheetModel.Mode.Clip -> ClipPane(model, state.clip, actions, wide)
+                        ShareSheetModel.Mode.Full -> FullPane(model, state, actions)
+                    }
+                }
             }
 
             Row(
@@ -148,7 +160,7 @@ fun ShareSheet(
                             )
                         }
                     }
-                    ShareSheetModel.Mode.Full -> {
+                    ShareSheetModel.Mode.Clip, ShareSheetModel.Mode.Full -> {
                         NzButton(
                             text = "Télécharger",
                             onClick = actions.download,
@@ -168,11 +180,12 @@ fun ShareSheet(
     }
 }
 
-/** The web's `.modes`: content-sized pills with a glyph, in one well. */
+/** The web's `.modes`: content-sized pills (with a glyph where they fit), in one well. */
 @Composable
 private fun ShareModes(
     podcast: Boolean,
     mode: ShareSheetModel.Mode,
+    glyphs: Boolean,
     onSelect: (ShareSheetModel.Mode) -> Unit,
 ) {
     val colors = Sillon.colors
@@ -182,15 +195,22 @@ private fun ShareModes(
             .padding(NzSpacing.xxs),
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
     ) {
-        if (!podcast) ModeTab("Lien", NzGlyph.Link, mode == ShareSheetModel.Mode.Link) { onSelect(ShareSheetModel.Mode.Link) }
-        ModeTab("Fichier complet", NzGlyph.Music, mode == ShareSheetModel.Mode.Full) {
+        if (!podcast) {
+            ModeTab("Lien", NzGlyph.Link.takeIf { glyphs }, mode == ShareSheetModel.Mode.Link) {
+                onSelect(ShareSheetModel.Mode.Link)
+            }
+        }
+        ModeTab("Extrait", NzGlyph.Scissors.takeIf { glyphs }, mode == ShareSheetModel.Mode.Clip) {
+            onSelect(ShareSheetModel.Mode.Clip)
+        }
+        ModeTab("Fichier complet", NzGlyph.Music.takeIf { glyphs }, mode == ShareSheetModel.Mode.Full) {
             onSelect(ShareSheetModel.Mode.Full)
         }
     }
 }
 
 @Composable
-private fun ModeTab(label: String, glyph: NzGlyph, on: Boolean, onClick: () -> Unit) {
+private fun ModeTab(label: String, glyph: NzGlyph?, on: Boolean, onClick: () -> Unit) {
     val colors = Sillon.colors
     val ink = if (on) colors.onac else colors.dim
     Row(
@@ -203,7 +223,7 @@ private fun ModeTab(label: String, glyph: NzGlyph, on: Boolean, onClick: () -> U
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Icon(glyph = glyph, size = 15.dp, tint = ink)
+        if (glyph != null) Icon(glyph = glyph, size = 15.dp, tint = ink)
         Text(label, style = Sillon.type.label, color = ink, maxLines = 1)
     }
 }

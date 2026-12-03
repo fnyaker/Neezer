@@ -695,6 +695,51 @@ impl Screens {
             .await
             .map_err(NzError::from)
     }
+
+    /// « Extrait »'s timeline: the peaks (0..1) and the duration, one GET.
+    pub async fn share_waveform(&self, key: String) -> Result<ShareWaveformData, NzError> {
+        self.core()
+            .share_waveform(&key)
+            .await
+            .map(|wave| ShareWaveformData {
+                peaks: wave.peaks,
+                duration: wave.duration,
+            })
+            .map_err(NzError::from)
+    }
+
+    /// « Extrait »: the clip `start..end` (seconds) in `fmt`, written to
+    /// `destination`; `preview` takes the `User` lane, a save or a send `Bulk`.
+    pub async fn download_share_clip(
+        &self,
+        key: String,
+        start: f64,
+        end: f64,
+        fmt: String,
+        destination: String,
+        preview: bool,
+    ) -> Result<u64, NzError> {
+        self.core()
+            .download_share_clip(
+                &key,
+                start,
+                end,
+                &fmt,
+                std::path::PathBuf::from(destination),
+                preview,
+            )
+            .await
+            .map_err(NzError::from)
+    }
+}
+
+/// « Extrait »'s timeline (`GET /api/share/waveform/<id>`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct ShareWaveformData {
+    /// One peak (0..1) per bucket, evenly spread over `duration`.
+    pub peaks: Vec<f32>,
+    /// Seconds; `0` when the server did not say.
+    pub duration: f64,
 }
 
 /// The share sheet's live link (`ShareSheet.svelte`'s « Lien » tab).

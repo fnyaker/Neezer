@@ -9,6 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.NzException
+import uniffi.nz_ffi.ShareWaveformData
 import uniffi.nz_ffi.TrackShareData
 
 /**
@@ -53,6 +54,32 @@ class ShareSheetModelTest {
             return 42
         }
 
+        var wave = ShareWaveformData(peaks = listOf(0f, 0.5f, 1f, 0.25f), duration = 181.5)
+        var failWave: Exception? = null
+        var failClip: Exception? = null
+        val clips = mutableListOf<String>()
+
+        override suspend fun waveform(key: String): ShareWaveformData {
+            calls += "WAVE $key"
+            failWave?.let { throw it }
+            return wave
+        }
+
+        override suspend fun downloadClip(
+            key: String,
+            start: Double,
+            end: Double,
+            fmt: String,
+            path: String,
+            preview: Boolean,
+        ): Long {
+            val line = "CLIP $key ${"%.1f".format(java.util.Locale.ROOT, start)}-${"%.1f".format(java.util.Locale.ROOT, end)} $fmt ${if (preview) "user" else "bulk"} $path"
+            calls += line
+            clips += line
+            failClip?.let { throw it }
+            return 7
+        }
+
         companion object {
             fun sample(token: String) = TrackShareData(
                 id = "share-$token",
@@ -81,6 +108,26 @@ class ShareSheetModelTest {
             log += "send $path $mime"
             return sendable
         }
+        override fun previewFile(): String = "/cache/preview/clip.mp3"
+    }
+
+    /** The preview's player, scripted: positions it reports, then the end. */
+    open class FakePreview : ClipPreview {
+        val log = mutableListOf<String>()
+        var starts = true
+        val positions = ArrayDeque<Double>()
+        var released = 0
+        override fun play(path: String, fromSeconds: Double): Boolean {
+            log += "play $path from ${"%.1f".format(java.util.Locale.ROOT, fromSeconds)}"
+            return starts
+        }
+        override fun pause() {
+            log += "pause"
+        }
+        override open fun position(): Double? = positions.removeFirstOrNull()
+        override fun release() {
+            released++
+        }
     }
 
     private class Harness(
@@ -88,7 +135,12 @@ class ShareSheetModelTest {
         val fs: FakeFs = FakeFs(),
         source: String = "deezer",
         val copies: Boolean = true,
+        val preview: FakePreview = FakePreview(),
+        playhead: Double? = null,
+        duration: UInt = 181u,
+        tickMs: Long = 0,
     ) {
+        var paused = 0
         val toasts = mutableListOf<String>()
         val copied = mutableListOf<String>()
         val sharer = RecordingSharer()
@@ -100,7 +152,7 @@ class ShareSheetModelTest {
             causeText = { it.message ?: it::class.java.simpleName },
         )
         val model = ShareSheetModel(
-            row = TrackActionsFixtures.row(title = "Sinnerman", source = source),
+            row = TrackActionsFixtures.row(title = "Sinnerman", source = source).copy(durationS = duration),
             port = port,
             files = files,
             sharer = sharer,
@@ -109,6 +161,10 @@ class ShareSheetModelTest {
             io = Dispatchers.Unconfined,
             toast = { toasts += it },
             causeText = { it.message ?: it::class.java.simpleName },
+            preview = preview,
+            playhead = { playhead },
+            pauseMain = { paused++ },
+            previewTickMs = tickMs,
         )
     }
 
@@ -189,14 +245,146 @@ class ShareSheetModelTest {
     }
 
     @Test
-    fun anEpisodeOpensOnTheFileWithoutAReadAndOffersNoMp3Transcode() {
+    fun anEpisodeOpensOnTheClipWithOneTimelineReadAndOffersNoMp3Transcode() {
         val harness = Harness(source = "podcast")
-        assertEquals(ShareSheetModel.Mode.Full, harness.model.state.value.mode)
-        assertEquals(emptyList<String>(), harness.port.calls)
+        assertEquals(ShareSheetModel.Mode.Clip, harness.model.state.value.mode)
+        assertEquals("no link read, one timeline", listOf("WAVE ${TrackActionsFixtures.ID}"), harness.port.calls)
         assertEquals(listOf("MP3 d'origine", "AAC"), harness.model.formats.map { it.label })
         harness.model.setMode(ShareSheetModel.Mode.Link)
-        assertEquals(ShareSheetModel.Mode.Full, harness.model.state.value.mode)
+        assertEquals(ShareSheetModel.Mode.Clip, harness.model.state.value.mode)
+        harness.model.setMode(ShareSheetModel.Mode.Full)
         assertEquals("Ascenseur - Sinnerman.mp3", harness.model.fileName())
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        assertEquals("the timeline is read once", 1, harness.port.calls.count { it.startsWith("WAVE") })
+    }
+
+    @Test
+    fun theClipTabReadsItsTimelineOnceAndAdoptsTheServersDuration() {
+        val harness = Harness()
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.setMode(ShareSheetModel.Mode.Full)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        assertEquals(1, harness.port.calls.count { it.startsWith("WAVE") })
+        val clip = harness.model.state.value.clip
+        assertEquals(listOf(0f, 0.5f, 1f, 0.25f), clip.peaks)
+        assertEquals(181.5, clip.selection.duration, 1e-9)
+        assertEquals("the first 30 s", 0.0, clip.selection.start, 1e-9)
+        assertEquals(30.0, clip.selection.end, 1e-9)
+        assertFalse(clip.waveLoading)
+
+        val failed = Harness(port = FakePort().apply { failWave = NzException.Server(503u, "") })
+        failed.model.setMode(ShareSheetModel.Mode.Clip)
+        assertTrue("« Forme d'onde indisponible. »", failed.model.state.value.clip.waveError)
+    }
+
+    @Test
+    fun theDefaultClipSitsAroundThePlayheadWhenThisTitlePlays() {
+        val harness = Harness(playhead = 100.0)
+        val clip = harness.model.state.value.clip
+        assertEquals(85.0, clip.selection.start, 1e-9)
+        assertEquals(115.0, clip.selection.end, 1e-9)
+        assertEquals("« Début » / « Fin » snap to it", 100.0, clip.cursor!!, 1e-9)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.edgeToCursor(start = false)
+        assertEquals(100.0, harness.model.state.value.clip.selection.end, 1e-9)
+    }
+
+    @Test
+    fun aClipIsSavedAndSentUnderItsRangeOnTheBulkLane() {
+        val harness = Harness()
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.setSelection(harness.model.state.value.clip.selection.withEnd(95.0).withStart(62.0))
+        harness.model.setClipFormat(harness.model.clipFormats[2])
+        assertEquals("Ascenseur - Sinnerman (1m02s-1m35s).flac", harness.model.fileName())
+        harness.model.save("content://docs/9")
+        assertEquals(
+            "CLIP ${TrackActionsFixtures.ID} 62.0-95.0 flac bulk /files/shares/scratch-1",
+            harness.port.calls.last(),
+        )
+        harness.model.send()
+        assertEquals(
+            "CLIP ${TrackActionsFixtures.ID} 62.0-95.0 flac bulk /cache/shared/titles/Ascenseur - Sinnerman (1m02s-1m35s).flac",
+            harness.port.calls.last(),
+        )
+        assertTrue(harness.fs.log.contains("send /cache/shared/titles/Ascenseur - Sinnerman (1m02s-1m35s).flac audio/flac"))
+    }
+
+    @Test
+    fun thePreviewPausesTheAppCutsTheClipOnceAndFollowsItsPlayhead() {
+        val preview = FakePreview().apply { positions.addAll(listOf(1.0, 2.5)) }
+        val harness = Harness(preview = preview)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.togglePreview()
+        assertEquals("the app's player paused first", 1, harness.paused)
+        assertEquals(
+            listOf("CLIP ${TrackActionsFixtures.ID} 0.0-30.0 mp3 user /cache/preview/clip.mp3"),
+            harness.port.clips,
+        )
+        assertTrue(preview.log.contains("play /cache/preview/clip.mp3 from 0.0"))
+        // It played to its end: the playhead rests on the clip's end.
+        val clip = harness.model.state.value.clip
+        assertFalse(clip.previewing)
+        assertEquals(30.0, clip.cursor!!, 1e-9)
+
+        // The same range again: no second cut. From a playhead inside the clip.
+        harness.model.setCursor(10.0)
+        harness.model.togglePreview()
+        assertEquals("the preview file is reused", 1, harness.port.clips.size)
+        assertTrue(preview.log.contains("play /cache/preview/clip.mp3 from 10.0"))
+
+        // A new range: a new cut.
+        harness.model.setSelection(clip.selection.withEnd(40.0))
+        harness.model.togglePreview()
+        assertEquals(2, harness.port.clips.size)
+        harness.model.close()
+        assertEquals(1, preview.released)
+    }
+
+    @Test
+    fun aPreviewThatCannotStartOrBeCutSaysSo() {
+        val silent = Harness(preview = FakePreview().apply { starts = false })
+        silent.model.setMode(ShareSheetModel.Mode.Clip)
+        silent.model.togglePreview()
+        assertEquals("La pré-écoute n'a pas pu démarrer.", silent.toasts.last())
+        assertFalse(silent.model.state.value.clip.previewLoading)
+
+        val refused = Harness()
+        refused.port.failClip = NzException.Server(409u, "not archived")
+        refused.model.setMode(ShareSheetModel.Mode.Clip)
+        refused.model.togglePreview()
+        assertEquals(
+            "Pré-écoute impossible : Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.",
+            refused.toasts.last(),
+        )
+        // The failed cut is not remembered: the next press asks again.
+        refused.port.failClip = null
+        refused.model.togglePreview()
+        assertEquals(2, refused.port.clips.size)
+    }
+
+    @Test
+    fun movingTheRangeStopsAPlayingPreview() {
+        // A preview that never ends; the next position read is a minute away.
+        val live = object : FakePreview() {
+            override fun position(): Double? = 1.0
+        }
+        val harness = Harness(preview = live, tickMs = 60_000)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.togglePreview()
+        assertTrue(harness.model.state.value.clip.previewing)
+        // A view change (zoom) leaves it playing; a range change stops it.
+        harness.model.setSelection(harness.model.state.value.clip.selection.zoomedIn())
+        assertTrue(harness.model.state.value.clip.previewing)
+        assertFalse(live.log.contains("pause"))
+        harness.model.setSelection(harness.model.state.value.clip.selection.withEnd(20.0))
+        assertFalse(harness.model.state.value.clip.previewing)
+        assertTrue(live.log.contains("pause"))
+        // A press while it plays stops it too.
+        harness.model.togglePreview()
+        assertTrue(harness.model.state.value.clip.previewing)
+        harness.model.togglePreview()
+        assertFalse(harness.model.state.value.clip.previewing)
+        harness.model.close()
     }
 
     @Test
@@ -278,9 +466,9 @@ class ShareSheetModelTest {
                 kotlinx.coroutines.awaitCancellation()
             }
         }
-        jobs.send(stuck, "1", null, "a.flac", "t")
-        jobs.send(stuck, "1", null, "a.flac", "t")
-        jobs.save(stuck, "1", null, "a.flac", "content://x")
+        jobs.send("1", "a.flac", "t") { stuck.downloadFile("1", null, it) }
+        jobs.send("1", "a.flac", "t") { stuck.downloadFile("1", null, it) }
+        jobs.save("1", "a.flac", "content://x") { stuck.downloadFile("1", null, it) }
         assertEquals(listOf("FILE"), port.calls)
         val running: StateFlow<ShareFileJobs.Running?> = jobs.state
         assertEquals(ShareFileJobs.Running("1", send = true, fileName = "a.flac"), running.value)

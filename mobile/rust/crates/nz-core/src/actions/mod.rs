@@ -232,6 +232,16 @@ pub fn reference_of(key: &str) -> &str {
 /// `_FORMATS`); anything else is refused before a request leaves.
 const SHARE_FORMATS: [&str; 3] = ["mp3", "m4a", "flac"];
 
+/// The longest clip the server cuts (`neezer/webui/share.py`'s `CLIP_MAX_SECONDS`).
+pub const CLIP_MAX_SECONDS: f64 = 600.0;
+
+/// « Extrait »'s timeline: one peak (0..1) per bucket, and the file's duration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShareWaveform {
+    pub peaks: Vec<f32>,
+    pub duration: f64,
+}
+
 /// The running counters of one tag, so a call can book what it spent.
 #[derive(Debug, Clone, Copy, Default)]
 struct Totals {
@@ -618,6 +628,86 @@ impl Core {
                     |_done, _total| {},
                     &cancel,
                 )
+                .await?;
+            Ok(report.bytes)
+        })
+        .await
+    }
+
+    /// « Extrait »'s timeline (`ShareSheet.svelte#loadWave`): `GET
+    /// /api/share/waveform/<id>` — the peaks (0..1) and the duration. Asked
+    /// only when the person opens the tab (it costs the server a decode).
+    pub async fn share_waveform(&self, key: &str) -> Result<ShareWaveform, CoreError> {
+        let reference = reference_of(key).to_owned();
+        let answer = self
+            .spend(|api| async move { Ok(api.waveform(&reference).await?) })
+            .await?;
+        let peaks = answer
+            .get("peaks")
+            .and_then(|peaks| peaks.as_array())
+            .map(|peaks| {
+                peaks
+                    .iter()
+                    .map(|peak| peak.as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let duration = answer
+            .get("duration")
+            .and_then(|duration| duration.as_f64())
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+            .unwrap_or(0.0);
+        Ok(ShareWaveform { peaks, duration })
+    }
+
+    /// « Extrait » (`ShareSheet.svelte#shareClipUrl`): `GET
+    /// /api/share/clip/<id>?start=&end=&fmt=` into `destination`. Saved or sent,
+    /// it rides the `Bulk` lane (rule 1); a PREVIEW is what the person just
+    /// pressed, so it takes the `User` lane. The range is checked here as the
+    /// server checks it (`0 ≤ start < end`, at most [`CLIP_MAX_SECONDS`]): a
+    /// refused range sends nothing.
+    pub async fn download_share_clip(
+        &self,
+        key: &str,
+        start: f64,
+        end: f64,
+        fmt: &str,
+        destination: std::path::PathBuf,
+        preview: bool,
+    ) -> Result<u64, CoreError> {
+        let fmt = fmt.trim();
+        if !SHARE_FORMATS.contains(&fmt) {
+            return Err(CoreError::Invalid {
+                detail: format!("format inconnu : {fmt}"),
+            });
+        }
+        if !(start.is_finite() && end.is_finite())
+            || start < 0.0
+            || end <= start
+            || end - start > CLIP_MAX_SECONDS
+        {
+            return Err(CoreError::Invalid {
+                detail: "extrait hors limites".to_owned(),
+            });
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| CoreError::Internal {
+                detail: format!("{} : {error}", parent.display()),
+            })?;
+        }
+        let path = format!(
+            "/share/clip/{}?start={start:.3}&end={end:.3}&fmt={fmt}",
+            wire::seg(reference_of(key))
+        );
+        let lane = if preview {
+            nz_api::Lane::User
+        } else {
+            nz_api::Lane::Bulk
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        self.spend(|api| async move {
+            let report = api
+                .download_to(lane, &path, &destination, |_done, _total| {}, &cancel)
                 .await?;
             Ok(report.bytes)
         })
@@ -1273,6 +1363,53 @@ mod tests {
                 .is_err()
         );
         assert_eq!(server.count(), 0, "an unknown format sends nothing");
+    }
+
+    /// « Extrait »: the timeline in ONE request, and a clip is one `GET` of
+    /// the clip route with its range; a range the server would refuse sends
+    /// nothing.
+    #[tokio::test]
+    async fn a_clip_reads_its_timeline_once_and_checks_its_range_before_asking() {
+        let (server, dir, core) = testing::configured().await;
+        let wave = core.share_waveform("deezer:9001").await.expect("the peaks");
+        assert_eq!(server.routes(), ["GET /api/share/waveform/9001"]);
+        assert_eq!(wave.peaks, vec![0.0, 0.5, 1.0, 1.0]);
+        assert_eq!(wave.duration, 181.5);
+
+        server.forget();
+        let clip = dir.path().join("extrait.mp3");
+        core.download_share_clip("deezer:9001", 12.5, 42.0, "mp3", clip.clone(), true)
+            .await
+            .expect("the clip");
+        assert_eq!(server.routes(), ["GET /api/share/clip/9001"]);
+        assert_eq!(
+            std::fs::read(&clip).unwrap(),
+            b"/api/share/clip/9001?start=12.500&end=42.000&fmt=mp3"
+        );
+
+        server.forget();
+        for (start, end, fmt) in [
+            (30.0, 30.0, "mp3"),
+            (-1.0, 10.0, "mp3"),
+            (0.0, 601.0, "mp3"),
+            (0.0, f64::NAN, "mp3"),
+            (0.0, 10.0, "wav"),
+        ] {
+            assert!(
+                core.download_share_clip(
+                    "deezer:9001",
+                    start,
+                    end,
+                    fmt,
+                    dir.path().join("x"),
+                    false
+                )
+                .await
+                .is_err(),
+                "{start}..{end} {fmt}"
+            );
+        }
+        assert_eq!(server.count(), 0, "a refused range sends nothing");
     }
 
     /// « Liens partagés »: ONE request lists every live link, each made whole

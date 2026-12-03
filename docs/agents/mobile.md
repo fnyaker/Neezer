@@ -9181,6 +9181,25 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     disent les mots du web par statut (404, 409 « pas encore archivé », 429, 5xx). Pas de « Quiconque a
     le lien peut l'écouter. » : ligne d'aide (règle 5). `NzChip` dit maintenant `selected` aux
     lecteurs d'écran (`ShareSheetModelTest`, `ShareSheetScreenshotTest`, `partage-*-360dp-f1.0.png`).
+29. **« Extrait » : l'éditeur d'extrait du web, porté** (`ShareSheet.svelte`). La géométrie est
+    `ClipSelection` (fractions de la largeur, donc testée en JVM) : 1 s minimum, 10 min maximum
+    (`CLIP_MAX_SECONDS` du serveur) PLAFONNÉ du côté qui ne bouge pas, zoom jusqu'à 3 s visibles qui
+    garde sous les doigts le temps pincé, « Ajuster » = l'extrait sur ~70 % de la frise. Défaut : 30 s
+    autour de la tête de lecture si ce titre joue, sinon les 30 premières. La frise coûte UNE requête
+    (`/share/waveform`), seulement à l'ouverture de l'onglet ; un épisode s'ouvre dessus (défaut du
+    web). Au doigt : saisie d'un bord à 24 dp (les 12 px du web sont ceux d'une souris), glisser
+    dedans déplace, ailleurs dessine, un toucher place la tête, deux doigts zooment ; la bande
+    d'ensemble déplace la fenêtre. **Pré-écoute** : le web lit l'original par plages HTTP ; le natif
+    n'a pas de flux authentifié pour un lecteur à part, donc il demande l'extrait DÉCOUPÉ par le
+    serveur en MP3 (voie `User` : c'est l'appui de la personne), le garde (`cache/preview/clip.mp3`,
+    réutilisé tant que la plage ne bouge pas) et le lit dans un `MediaPlayer` à lui après avoir mis en
+    pause le lecteur de l'app (jamais deux sons). Déplacer la plage arrête la pré-écoute (le fichier
+    dirait faux) ; zoomer non. « Télécharger » / « Partager » passent par `ShareFiles` sur la voie
+    `Bulk`, nom `artiste - titre (1m02s-1m35s).ext` comme le serveur. Pas de frise sur « Fichier
+    complet » : ce serait le fichier entier sur un lien mobile. À 360 dp les trois onglets ne tiennent que
+    sans glyphes (≈ 370 dp avec) : glyphes à partir de 400 dp ; « Ajuster à la sélection » devient
+    « Ajuster » au même seuil. Chiffres en `tnum` du corps, pas en mono (le `.bv` du web)
+    (`ClipSelectionTest` 9, `ShareSheetModelTest` 17, `partage-extrait-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 
