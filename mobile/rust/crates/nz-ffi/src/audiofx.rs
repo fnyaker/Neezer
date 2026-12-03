@@ -701,13 +701,26 @@ mod tests {
         assert!(player.fx_update_preset(saved.id.clone()).is_some());
         // « modifié » is the web's `presetNeedsUpdate`: the curve or the bass
         // lift moved, never the normalization (the button does not write it).
-        let mine = |state: &FxState| state.presets.iter().find(|p| p.id == saved.id).unwrap().modified;
+        let mine = |state: &FxState| {
+            state
+                .presets
+                .iter()
+                .find(|p| p.id == saved.id)
+                .unwrap()
+                .modified
+        };
         assert!(!mine(&player.fx_state()), "just saved: nothing to update");
         assert!(!mine(&player.fx_set_normalization("high".to_owned())));
         // Applying it after a change restores it.
         let moved = player.fx_set_band(1, -6.0);
         assert!(mine(&moved), "the curve moved: « Mettre à jour » has work");
-        assert!(moved.presets.iter().filter(|p| p.builtin).all(|p| !p.modified));
+        assert!(
+            moved
+                .presets
+                .iter()
+                .filter(|p| p.builtin)
+                .all(|p| !p.modified)
+        );
         let state = player.fx_apply_preset(saved.id.clone()).expect("applied");
         assert_eq!(state.bands[1], 6.0);
         assert!(!mine(&state));
