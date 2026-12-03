@@ -164,8 +164,6 @@ private fun ExchangeCard(host: LanModel, settings: LanSettingsFfi, snapshot: Lan
     ) {
         SwitchLine(
             label = "Échanger avec mes appareils à proximité",
-            hint = "Recherche et annonce sur ce Wi-Fi, tant que l'application est ouverte, qu'elle joue " +
-                "ou qu'un téléchargement tourne.",
             checked = settings.enabled,
             onChange = host::setEnabled,
             tag = "lan-enabled",
@@ -174,7 +172,6 @@ private fun ExchangeCard(host: LanModel, settings: LanSettingsFfi, snapshot: Lan
         LocalNetworkPermissionLine(enabled = true)
         SwitchLine(
             label = "Partager mes sons",
-            hint = "Vos autres appareils peuvent prendre les titres que ce téléphone a déjà téléchargés.",
             checked = settings.serve,
             onChange = host::setServe,
             tag = "lan-serve",
@@ -284,7 +281,6 @@ private fun PeerRow(peer: LanPeerFfi) {
 private fun MyDevicesCard(host: LanModel, devices: ScreenState<List<LanDeviceFfi>>) {
     LanCard(
         title = "Mes appareils",
-        subtitle = "Les appareils inscrits sur votre compte. « Révoquer » les coupe du LAN au prochain contact.",
     ) {
         // The three phases replace in place (M7): the list fades in over 140 ms
         // with 4 dp of rise, and a failure arrives the same way — no pop, no exit.
@@ -381,7 +377,6 @@ private fun FriendsCard(host: LanModel, state: LanModel.State) {
     var name by remember { mutableStateOf("") }
     LanCard(
         title = "Amis de confiance",
-        subtitle = "Un ami ne voit que ce que vous partagez avec lui. Ajoutez-le par le nom exact de son compte.",
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             LanTextField(
@@ -534,7 +529,6 @@ private fun AdvancedCard(
 ) {
     LanCard(
         title = "Avancé",
-        subtitle = "Le port UDP de l'échange, et l'état de la clé qui vous identifie sur le réseau local.",
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             LanTextField(
@@ -567,7 +561,6 @@ private fun AdvancedCard(
 @Composable
 private fun SwitchLine(
     label: String,
-    hint: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     tag: String,
@@ -577,10 +570,7 @@ private fun SwitchLine(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(text = label, style = Sillon.type.body, color = Sillon.colors.tx)
-            Text(text = hint, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        }
+        Text(text = label, style = Sillon.type.body, color = Sillon.colors.tx, modifier = Modifier.weight(1f))
         NzSwitch(
             checked = checked,
             onCheckedChange = onChange,
@@ -640,11 +630,15 @@ fun isGranted(context: android.content.Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-private fun LanCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+private fun LanCard(title: String, subtitle: String = "", content: @Composable () -> Unit) {
     NzCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text(text = title, style = Sillon.type.label, color = Sillon.colors.tx)
-            Text(text = subtitle, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+            // A STATE line only (« Actif », the server's refusal) — never an
+            // explanation of the card (rule 5).
+            if (subtitle.isNotBlank()) {
+                Text(text = subtitle, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+            }
             content()
         }
     }

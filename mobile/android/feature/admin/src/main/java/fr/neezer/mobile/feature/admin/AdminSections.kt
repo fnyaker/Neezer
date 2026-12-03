@@ -756,7 +756,6 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
     val section = state.archive
     AdminCard(
         title = "Archive du serveur",
-        subtitle = "Un titre archivé est à vous : il reste lisible même si Deezer le retire de son catalogue, ou si Deezer est injoignable. L'archivage est automatique ; ce bouton rattrape ce qui manquerait encore. Rien n'est jamais supprimé de l'archive.",
     ) {
         section.data?.let { status ->
             if (status.running) {
@@ -798,7 +797,6 @@ private fun MigrateCard(model: AdminModel, state: AdminModel.State) {
     val section = state.migrate
     AdminCard(
         title = "Mise à niveau des fichiers",
-        subtitle = "Réécrit les titres archivés avant le détachement de Deezer : plus de volume Deezer dans les étiquettes, la date de sortie la plus ancienne, les faits dans le fichier compagnon. Sans risque : relancer ne change plus rien.",
     ) {
         section.data?.let { migrate -> MigrateBody(model, migrate) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("migrate") }) }
@@ -837,7 +835,6 @@ private fun EnrichCard(model: AdminModel, state: AdminModel.State) {
     val section = state.enrich
     AdminCard(
         title = "Faits complétés par MusicBrainz",
-        subtitle = "Date de première sortie, compositeur, parolier et producteur.",
     ) {
         section.data?.let { enrich -> EnrichBody(model, enrich) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("enrich") }) }
@@ -897,7 +894,6 @@ private fun CreditsCard(model: AdminModel, state: AdminModel.State) {
     val section = state.credits
     AdminCard(
         title = "Crédits des titres",
-        subtitle = "Compositeur, auteur et producteur, pour le lecteur plein écran.",
     ) {
         section.data?.let { credits -> CreditsBody(model, credits) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("credits") }) }
@@ -946,7 +942,6 @@ private fun RulesCard(model: AdminModel, state: AdminModel.State) {
     val section = state.rules
     AdminCard(
         title = "Règles d'archivage",
-        subtitle = "Ce qui déclenche un archivage. La lecture n'est pas dans la liste : un titre lu est toujours archivé, c'est ainsi que fonctionne le transcodage.",
     ) {
         section.data?.let { rules -> RulesBody(model, rules) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("rules") }) }
@@ -988,13 +983,11 @@ private fun RulesBody(model: AdminModel, rules: AdminRules) {
     AdminSubtitle("Chapitres des épisodes")
     AdminSwitchRow(
         title = "Lire les chapitres à l'archivage",
-        hint = "Depuis le fichier de l'épisode, sans requête à personne.",
         checked = rules.rules.chapters,
         onChange = { on -> model.saveRule("chapters", if (on) "true" else "false") },
     )
     AdminSwitchRow(
         title = "Suivre aussi le lien de chapitres du fichier",
-        hint = "Une requête tierce par épisode ; désactivé par défaut.",
         checked = rules.rules.chapterUrls,
         onChange = { on -> model.saveRule("chapter_urls", if (on) "true" else "false") },
     )
@@ -1006,7 +999,6 @@ private fun CleanupCard(model: AdminModel, state: AdminModel.State) {
     val rules = state.rules.data
     AdminCard(
         title = "Nettoyage automatique",
-        subtitle = "La SEULE fonction qui supprime de l'audio archivé. Elle ne touche que des titres re-téléchargeables depuis Deezer — un fichier que vous avez importé vous-même n'est jamais concerné. Le titre reste dans vos playlists et se réarchive à la prochaine lecture ; seuls les octets partent.",
     ) {
         if (rules != null) {
             AdminSwitchRow(
@@ -1052,7 +1044,6 @@ private fun CleanupPolicy(model: AdminModel, rules: AdminRules) {
     )
     AdminSwitchRow(
         title = "Les épisodes de podcast",
-        hint = "Un podcast disparu de Deezer reste protégé quoi qu'il arrive.",
         checked = rules.rules.cleanKeepPodcast,
         onChange = { on -> model.saveRule("clean_keep_podcast", if (on) "true" else "false") },
     )
@@ -1110,7 +1101,6 @@ private fun StorageCard(model: AdminModel, state: AdminModel.State) {
     val section = state.storage
     AdminCard(
         title = "Stockage serveur",
-        subtitle = "Le cache (transcodages Opus, pochettes proxifiées) se reconstruit tout seul : le vider ne coûte que du CPU. L'archive, elle, n'est pas un cache — aucun bouton ici ne peut y toucher.",
     ) {
         section.data?.let { store ->
             AdminGauge(
@@ -1153,7 +1143,6 @@ private fun AnalysisCard(model: AdminModel, state: AdminModel.State) {
     val analysis = state.analysis
     AdminCard(
         title = "Analyse de la bibliothèque",
-        subtitle = "Tempo, style et empreinte de chaque titre, mesurés par le serveur. L'analyse s'efface devant vous : elle se met en pause dès qu'on écoute de la musique, et reprend après.",
     ) {
         plan.data?.let { view -> PlanBody(model, view) }
         plan.failure?.let { AdminCardFailure(it, { model.retryCard("plan") }) }
@@ -1264,7 +1253,6 @@ private fun SimilarCard(model: AdminModel, state: AdminModel.State) {
     val section = state.similar
     AdminCard(
         title = "Voisins sonores",
-        subtitle = "Ce qui fait marcher la radio, le flow et les « sons proches » : les 50 titres qui sonnent le plus comme chacun. Un titre mesuré les reçoit tout seul ; ce bouton rattrape une bibliothèque mesurée avant.",
     ) {
         section.data?.let { similar -> SimilarBody(model, similar) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("similar") }) }
@@ -1298,7 +1286,6 @@ private fun AutomatchCard(model: AdminModel, state: AdminModel.State) {
     val section = state.automatch
     AdminCard(
         title = "Remplacement automatique",
-        subtitle = "L'extrait du titre perdu, servi par sa source, est comparé à l'audio des candidats. À 99 % ou plus, c'est le même enregistrement : il est remplacé partout, sans rien demander.",
     ) {
         section.data?.let { status -> AutomatchBody(model, status) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("automatch") }) }
@@ -1478,7 +1465,6 @@ private fun DeezerCard(model: AdminModel, state: AdminModel.State) {
     val section = state.server
     AdminCard(
         title = "Compte Deezer (ARL)",
-        subtitle = "Tout le catalogue passe par ce seul identifiant de session. Il expire régulièrement : collez-en un nouveau ici et il remplacera aussitôt celui défini dans la configuration du serveur, sans redémarrage.",
     ) {
         section.data?.let { card ->
             AdminPill(
@@ -1515,7 +1501,6 @@ private fun QuotaSection(model: AdminModel, state: AdminModel.State) {
     val section = state.server
     AdminCard(
         title = "Quota d'upload (utilisateurs non-admin)",
-        subtitle = "Limite l'espace total que chaque utilisateur non-administrateur peut occuper avec ses fichiers importés. Les administrateurs ne sont pas limités. Mettez 0 pour désactiver la limite.",
     ) {
         AdminField(
             label = "Go par utilisateur",
