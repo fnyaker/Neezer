@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.ImportOffer
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.SearchFallback
+import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchScope
 
 /** The tabs of the library scope (`Search.svelte`'s `all | tracks | artists | albums | playlists`). */
@@ -90,6 +91,10 @@ class SearchModel(
         val importOffer: ImportOffer? = null,
         /** « Lancer la radio » is in flight (the button says so, a second press is ignored). */
         val radioBusy: Boolean = false,
+        /** The catalogue show being subscribed (its provider id): its « + » spins. */
+        val subscribing: String? = null,
+        /** The show a subscribe answered: the entry opens it once, then clears it. */
+        val openShow: String? = null,
     ) {
         /** The term the answer is about, trimmed ("" when nothing was searched). */
         val term: String get() = query.trim()
@@ -338,6 +343,40 @@ class SearchModel(
                 _state.update { it.copy(radioBusy = false) }
             }
         }
+    }
+
+    /**
+     * A show card or the best result's « + » (`PodcastCard.svelte#add`): a show
+     * the library holds opens; a catalogue one is subscribed first
+     * (`actions.js#subscribeToPodcast`), then the show the server answered
+     * opens. Its page did not exist before, so opening the provider's id ended
+     * on « Podcast introuvable ».
+     */
+    fun openShow(show: SearchEntity) {
+        val held = show.id.isNotBlank() && show.id != show.deezerId
+        if (held || show.deezerId.isBlank()) {
+            _state.update { it.copy(openShow = show.id) }
+            return
+        }
+        if (_state.value.subscribing != null) return
+        _state.update { it.copy(subscribing = show.deezerId) }
+        scope.launch {
+            try {
+                val id = withContext(io) { service.subscribePodcast(show.deezerId) }
+                toast("Podcast ajouté")
+                _state.update { it.copy(subscribing = null, openShow = id.ifBlank { null }) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(subscribing = null) }
+                toast("Échec de l'ajout du podcast : ${NzErrors.text(e)}")
+            }
+        }
+    }
+
+    /** The entry opened [State.openShow]. */
+    fun consumeOpenShow() {
+        _state.update { it.copy(openShow = null) }
     }
 
     // -- internals -------------------------------------------------------------

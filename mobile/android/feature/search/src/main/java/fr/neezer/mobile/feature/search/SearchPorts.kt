@@ -108,6 +108,9 @@ interface SearchService {
     /** The playlist link in [text], if the box holds one (an import, not a query). */
     fun importOffer(text: String): ImportOffer?
 
+    /** `POST /api/podcasts` for a catalogue show; answers the show's own id. */
+    suspend fun subscribePodcast(deezerId: String): String
+
     /** The shortest term the core will search (two characters). */
     val minTerm: Int
 
@@ -117,6 +120,9 @@ interface SearchService {
 
 /** The one real implementation: this lot's `nz-ffi` methods, converted. */
 class NzSearchService(private val screens: Screens) : SearchService {
+    override suspend fun subscribePodcast(deezerId: String): String =
+        screens.subscribePodcast("https://www.deezer.com/show/$deezerId").id
+
     override suspend fun cachedSearch(
         term: String,
         scope: SearchScope,

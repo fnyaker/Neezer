@@ -9234,3 +9234,8 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   l'émission, une fois ses épisodes posés, ouvre le panneau sur « Transcription », même pour un
   épisode loin sous la fenêtre (lecture disque, 0 requête). Le toast « arrive avec le lot MB13 »
   est retiré.
+- **Une émission du catalogue n'a pas de page avant l'abonnement.** Rechercher ouvrait
+  `AppLink.Podcast(<id Deezer>)`, que `/api/podcast/<id>` refuse (404) pour une émission que le serveur
+  n'a pas. Une carte d'émission (et le « + » du meilleur résultat) abonne d'abord quand `id ==
+  deezer_id` (l'émission n'est pas tenue), puis ouvre l'id que le serveur répond
+  (`PodcastCard.svelte#add`) ; une émission tenue s'ouvre sans écriture.

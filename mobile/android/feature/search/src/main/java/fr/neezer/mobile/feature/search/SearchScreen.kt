@@ -131,6 +131,8 @@ data class SearchActions(
     val more: (TrackRow) -> Unit = { _ -> },
     /** An entity card: its page (`AppLink.Artist`/`Album`/`Playlist`/`Podcast`). */
     val openEntity: (EntityKind, String) -> Unit = { _, _ -> },
+    /** A show: open it, or subscribe first when the library does not hold it. */
+    val openShow: (SearchEntity) -> Unit = { _ -> },
     /** The best result's own control: play the artist, subscribe to the show. */
     val playTop: (TopResult) -> Unit = { _ -> },
     /** The transcript hit: the episode at that moment (MB13's panel). */
@@ -470,7 +472,9 @@ private fun Block(
         }
         SearchBlock.Tabs -> TabsRow(state, actions)
         SearchBlock.PodcastTabs -> PodcastTabsRow(state, actions)
-        SearchBlock.TopCard -> answer?.top?.let { TopCard(it, actions) }
+        SearchBlock.TopCard -> answer?.top?.let {
+            TopCard(it, actions, busy = state.subscribing != null && state.subscribing == it.row.deezerId)
+        }
         is SearchBlock.Section -> SectionHeading(block, answer, actions)
         is SearchBlock.Shelf -> ShelfView(block, answer, actions)
         is SearchBlock.Track -> TrackBlock(window?.rowAt(block.index), state, actions)
@@ -902,11 +906,14 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
 }
 
 @Composable
-private fun TopCard(top: TopResult, actions: SearchActions) {
+private fun TopCard(top: TopResult, actions: SearchActions, busy: Boolean = false) {
     val colors = Sillon.colors
     val row = top.row
     val round = top.kind == EntityKind.ARTIST
-    NzCard(onClick = { actions.openEntity(row.kind, row.id) }, modifier = Modifier.fillMaxWidth()) {
+    NzCard(
+        onClick = { if (row.kind == EntityKind.SHOW) actions.openShow(row) else actions.openEntity(row.kind, row.id) },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -931,9 +938,10 @@ private fun TopCard(top: TopResult, actions: SearchActions) {
                 )
             }
             NzIconButton(
-                glyph = if (round) NzGlyph.Play else NzGlyph.Plus,
+                // `.add.spin`: the « + » turns while the subscribe is in flight.
+                glyph = if (round) NzGlyph.Play else if (busy) NzGlyph.Refresh else NzGlyph.Plus,
                 contentDescription = if (round) "Lire" else "S'abonner",
-                onClick = { actions.playTop(top) },
+                onClick = { if (!busy) actions.playTop(top) },
                 selected = true,
             )
         }
@@ -989,7 +997,9 @@ private fun EntityCard(
         modifier = modifier
             .nzGlass(RoundedCornerShape(NzRadius.card), NzGlassTier.Card)
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button) { actions.openEntity(row.kind, row.id) }
+            .clickable(role = Role.Button) {
+                if (row.kind == EntityKind.SHOW) actions.openShow(row) else actions.openEntity(row.kind, row.id)
+            }
             .padding(NzSpacing.s),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {

@@ -120,6 +120,16 @@ class FakeSearchService(
 
     override fun isAdmin(): Boolean = admin
 
+    /** The provider ids subscribed, in order; a non-null failure is thrown instead. */
+    val subscribed = mutableListOf<String>()
+    var subscribeFailure: Exception? = null
+
+    override suspend fun subscribePodcast(deezerId: String): String {
+        subscribeFailure?.let { throw it }
+        subscribed += deezerId
+        return "uuid-$deezerId"
+    }
+
     override fun importOffer(text: String): ImportOffer? =
         offer?.takeIf { text.contains(it.url) }
 

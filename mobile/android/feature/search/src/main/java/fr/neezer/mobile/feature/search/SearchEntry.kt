@@ -64,6 +64,12 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
     LaunchedEffect(visible) { if (!visible) model.leave() }
 
     val state by model.state.collectAsState()
+    LaunchedEffect(state.openShow) {
+        state.openShow?.let { id ->
+            model.consumeOpenShow()
+            nav.go(AppLink.Podcast(id))
+        }
+    }
     SearchScreen(
         state = state,
         actions = SearchActions(
@@ -82,11 +88,12 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             playTrack = { row -> player.play(listOf(row), "radio", "track:${row.id}") },
             more = { row -> TrackActions.open(row, nav) },
             openEntity = { kind, id -> nav.go(linkOf(kind, id)) },
+            openShow = model::openShow,
             playTop = { top ->
                 if (top.kind == EntityKind.ARTIST) {
                     player.playEntity("artist", top.row.id)
                 } else {
-                    nav.go(AppLink.Podcast(top.row.deezerId))
+                    model.openShow(top.row)
                 }
             },
             // `pickPassage`: the episode plays at that moment, and its show opens
