@@ -66,10 +66,12 @@ LOT = (
     "20261124",
     "20261125",
     "20261203",
+    "20261204",
 )
 
 EXPECTED_SHAPE = {
-    "artist_link": ("fans",),
+    "artist_link": ("fans", "source"),
+    "artist_match": ("kind", "name_key", "value", "fans", "checked"),
     "playlist": (
         "version",
         "members_version",
@@ -1128,6 +1130,35 @@ class UpgradeFrom20261125TestCase(_ExternalDatabaseTestCase):
         self.assertEqual(ArtistLink.select().count(), 3)
 
 
+class UpgradeFrom20261203TestCase(_ExternalDatabaseTestCase):
+    """A 20261203 server has Deezer's own close artists only: the open
+    services' column and lookup table arrive empty, every link stays Deezer's."""
+
+    def test_an_upgraded_server_gains_the_open_sources_and_keeps_its_links(self):
+        from neezer.db import ArtistLink, ArtistMatch
+
+        ArtistLink.create(provider="deezer", artist_ref="1", other_ref="2", other_name="B",
+                          score=1.0, pos=0, fans=12)
+        _drop_table("artist_match")
+        _drop_column("artist_link", "source")
+        _rewind("20261203")
+        release_database()
+        init_database(URI)
+
+        self.assertEqual(Meta["schema_version"].value, SCHEMA_VERSION)
+        self.assertEqual(dbmod._missing_columns(), [])
+        _assert_shape(self)
+        row = ArtistLink.get(ArtistLink.other_ref == "2")
+        self.assertEqual((row.fans, row.source), (12, None))
+        self.assertEqual(ArtistMatch.select().count(), 0)
+        ArtistMatch.create(kind="deezer", name_key="b", value="2", fans=12)
+        ArtistLink.update(source="listenbrainz").execute()
+        for _ in range(2):
+            _replay("20261204")
+        self.assertEqual(ArtistMatch.select().count(), 1)
+        self.assertEqual(ArtistLink.get(ArtistLink.other_ref == "2").source, "listenbrainz")
+
+
 class RepairPathTestCase(_ExternalDatabaseTestCase):
     """A database marked current but missing a table or a column is repaired at
     boot: this is the shape check that reads information_schema, and the replays
@@ -1150,12 +1181,16 @@ class RepairPathTestCase(_ExternalDatabaseTestCase):
         _drop_column("user", "name_key")
         _drop_column("user", "lan_serial")
         _drop_column("artist_link", "fans")
+        _drop_column("artist_link", "source")
+        _drop_table("artist_match")
 
         release_database()
         init_database(URI)
 
         self.assertEqual(dbmod._missing_columns(), [])
         self.assertIn("fans", _columns("artist_link"))
+        self.assertIn("source", _columns("artist_link"))
+        self.assertIn("artist_match", _tables())
         self.assertEqual(Invite.select().count(), 0)
         self.assertEqual(PodcastTranscriptLease.select().count(), 0)
         self.assertEqual(LanDeviceKey.select().count(), 0)

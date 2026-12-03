@@ -38,7 +38,7 @@ from .media_types import transcode_mimetype
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "20261203"
+SCHEMA_VERSION = "20261204"
 
 
 def now():
@@ -1867,10 +1867,29 @@ class ArtistLink(_Model):
     fetched = DateTimeField(default=now)
     #: How many fans the provider counts for ``other`` (None: not told).
     fans = IntegerField(null=True)
+    #: Who listed it: None for the provider itself, else the open service the
+    #: name came from, found again on the provider (``neezer/openartists.py``).
+    source = CharField(16, null=True)
 
     class Meta:
         table_name = "artist_link"
         primary_key = CompositeKey("provider", "artist_ref", "other_ref")
+
+
+class ArtistMatch(_Model):
+    """A name or an id looked up on a service (``neezer/openartists.py``):
+    ``kind`` "mbid" (MusicBrainz id of an artist name) or "deezer" (the Deezer
+    artist of a name), ``value`` None when nothing matched. Trusted 30 days."""
+
+    kind = CharField(16)
+    name_key = CharField(191)
+    value = CharField(128, null=True)
+    fans = IntegerField(null=True)
+    checked = DateTimeField(default=now)
+
+    class Meta:
+        table_name = "artist_match"
+        primary_key = CompositeKey("kind", "name_key")
 
 
 class ArtistTop(_Model):
@@ -2302,6 +2321,7 @@ def _migration_order():
         ArtistRelease,
         ArtistLink,
         ArtistTop,
+        ArtistMatch,
         UserTaste,  # after User
         ArtistMute,  # after User
         ListenEvent,  # after User and Track
