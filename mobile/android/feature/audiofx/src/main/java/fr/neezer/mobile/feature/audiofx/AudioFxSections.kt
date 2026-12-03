@@ -33,7 +33,9 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
@@ -42,6 +44,7 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzFader
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -206,6 +209,7 @@ private fun PanCard(model: AudioFxModel, state: FxState) {
             onChange = { fraction -> model.setBalance(fraction * 2f - 1f) },
             label = "Balance gauche-droite",
             valueText = "",
+            valueWidth = 0.dp,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -240,6 +244,26 @@ private fun PanCard(model: AudioFxModel, state: FxState) {
 @Composable
 private fun AudioCard(model: AudioFxModel, state: FxState) {
     FxCard(FxCopy.AUDIO_TITLE) {
+        Text(FxCopy.VOLUME, style = Sillon.type.label, color = Sillon.colors.tx)
+        Spacer(Modifier.height(NzSpacing.xs))
+        val shown = if (model.muted) 0f else model.level
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NzIconButton(
+                glyph = if (shown <= 0f) NzGlyph.Mute else NzGlyph.Volume,
+                contentDescription = FxCopy.MUTE,
+                onClick = model::toggleMute,
+                selected = model.muted,
+            )
+            Box(Modifier.weight(1f)) {
+                FxSlider(
+                    value = shown,
+                    onChange = model::setVolume,
+                    label = FxCopy.VOLUME_OUTPUT,
+                    valueText = FxFormat.percent(shown),
+                )
+            }
+        }
+        Spacer(Modifier.height(NzSpacing.m))
         Text(FxCopy.NORMALIZATION, style = Sillon.type.label, color = Sillon.colors.tx)
         Spacer(Modifier.height(NzSpacing.xs))
         FxChoiceRow(
@@ -465,6 +489,7 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
             onChange = { fraction -> model.setCrossfade(state.crossfadeEnabled, fraction * 12f) },
             label = FxCopy.CROSSFADE_DURATION,
             valueText = FxFormat.fade(state.crossfadeS),
+            valueWidth = 104.dp,
             enabled = state.crossfadeEnabled,
         )
         Spacer(Modifier.height(NzSpacing.m))
@@ -479,6 +504,7 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
             onChange = { fraction -> model.setSkipFade(state.crossfadeOnSkip, fraction * 5f) },
             label = FxCopy.SKIP_DURATION,
             valueText = FxFormat.skipFade(state.crossfadeSkipS),
+            valueWidth = 104.dp,
             enabled = state.crossfadeEnabled && state.crossfadeOnSkip,
         )
         Spacer(Modifier.height(NzSpacing.m))
@@ -596,6 +622,13 @@ private fun FxSlider(
     label: String,
     valueText: String,
     enabled: Boolean = true,
+    /**
+     * The readout's column. `.val` is 46 px, right-aligned, for « 57 % »; the
+     * fades' words (« enchaîné direct ») need their own, fixed so the rail does
+     * not change length under the thumb as the text changes. `0.dp`: no column
+     * (the balance has its labels under the rail).
+     */
+    valueWidth: Dp = 52.dp,
 ) {
     val colors = Sillon.colors
     val current = rememberUpdatedState(value)
@@ -674,15 +707,18 @@ private fun FxSlider(
                 )
             }
         }
-        Text(
-            text = valueText,
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(104.dp),
-        )
+        if (valueWidth > 0.dp) {
+            Text(
+                text = valueText,
+                style = Sillon.type.label,
+                color = if (enabled) colors.tx else colors.dim,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.width(valueWidth),
+            )
+        }
     }
 }
 

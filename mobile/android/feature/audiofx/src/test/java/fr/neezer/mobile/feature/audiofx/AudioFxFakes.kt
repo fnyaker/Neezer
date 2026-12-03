@@ -144,6 +144,8 @@ internal class FakeAudioFx(
         failure?.let { throw it }
         writes += "volume=$volume"
         this.level = volume
+        // The engine's rule (`nz-player/src/state.rs#set_volume`): a level unmutes.
+        muted = false
     }
 
     override fun toggleMute() {
