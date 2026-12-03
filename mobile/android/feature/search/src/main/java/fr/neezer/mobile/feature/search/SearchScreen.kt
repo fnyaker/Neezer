@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
@@ -583,6 +584,10 @@ private fun answer_offers_radio(state: SearchModel.State): Boolean =
         state.answer.term == state.term &&
         !state.loading
 
+/** The field's text: the body face at 15 px (`.bar input`). */
+private val SEARCH_TEXT: androidx.compose.ui.text.TextStyle
+    @Composable get() = Sillon.type.body.copy(fontSize = 15.sp, lineHeight = 20.sp)
+
 @Composable
 private fun SearchField(
     value: String,
@@ -604,7 +609,7 @@ private fun SearchField(
         value = value,
         onValueChange = onValue,
         singleLine = true,
-        textStyle = Sillon.type.body.copy(color = colors.tx),
+        textStyle = SEARCH_TEXT.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit() }),
@@ -619,16 +624,16 @@ private fun SearchField(
                     .clip(shape)
                     .background(colors.s1)
                     .border(1.dp, colors.ln, shape)
-                    .padding(horizontal = NzSpacing.m),
+                    // `.bar input`: no magnifier, 18 px inside, 15 px text.
+                    .padding(start = 18.dp, end = if (value.isEmpty()) 18.dp else NzSpacing.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
-                Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim)
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
-                            style = Sillon.type.body,
+                            style = SEARCH_TEXT,
                             color = colors.dim,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
