@@ -327,6 +327,7 @@ private fun SourceRow(
 
 // -- Mes comptes ---------------------------------------------------------------
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
     val section = state.accounts
@@ -344,7 +345,12 @@ private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
                 val accounts = data.accounts
                 if (accounts.isNotEmpty()) {
                     Text("Plateforme par défaut", style = Sillon.type.label, color = colors.tx)
-                    Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                    // The web's `.seg` wraps: three accounts and « Aucune » are
+                    // wider than a 360 dp card.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
                         accounts.forEach { account ->
                             NzChip(
                                 text = account.name,

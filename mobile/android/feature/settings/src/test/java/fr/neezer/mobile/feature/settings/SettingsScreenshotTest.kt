@@ -227,6 +227,35 @@ class SettingsGoldenTest {
         assertTrue(service.calls.count { it == "accounts" } > before)
     }
 
+    /**
+     * « Plateforme par défaut » wraps as the web's `.seg` does: three accounts and
+     * « Aucune » are wider than a 360 dp card at 130 %. In a `Row` the last chip
+     * was squeezed to what was left of the line.
+     */
+    @Test
+    fun theDefaultPlatformChipsWrapAt360() {
+        val service = FakeSettingsService().apply {
+            accounts = SettingsFixtures.accounts(
+                listOf(
+                    SettingsFixtures.account(),
+                    SettingsFixtures.account(id = "acc-2", provider = "spotify", name = "Spotify", isDefault = false),
+                    SettingsFixtures.account(id = "acc-3", provider = "youtube", name = "YouTube Music", isDefault = false),
+                ),
+            )
+        }
+        render(section = "sources", fontScale = 1.3f, service = service)
+        awaitText("Plateforme par défaut")
+        val c = rule.composeRule
+        val none = c.onNodeWithText("Aucune").performScrollTo().fetchSemanticsNode()
+        val first = c.onAllNodesWithText("Deezer")[0].fetchSemanticsNode()
+        val density = none.layoutInfo.density.density
+        val width = none.boundsInRoot.width / density
+        // « Aucune » at 130 % is ~64 dp of text in a chip: whole, on its own line.
+        assertTrue("« Aucune » tient en entier ($width dp)", width >= 64f)
+        assertTrue("« Aucune » passe à la ligne", none.boundsInRoot.top > first.boundsInRoot.bottom)
+        rule.capture("settings-plateforme-defaut-360dp-f1.3.png")
+    }
+
     /** The administrator's ARL card: « Connecté — Léa », the Deezer login, then the pasted ARL. */
     @Test
     fun deezerArlAt360() {

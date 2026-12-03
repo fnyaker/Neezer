@@ -532,6 +532,9 @@ private fun AdvancedCard(
     LanCard(
         title = "Avancé",
     ) {
+        // The field always holds a number (0 at least), so its placeholder never
+        // shows: the label stands above it, as the key lifetime's does.
+        Text("Port UDP", style = Sillon.type.label, color = Sillon.colors.tx)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             LanTextField(
                 value = state.portDraft,
