@@ -1,6 +1,21 @@
 package fr.neezer.mobile.feature.settings
 
 import android.content.Intent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.NzCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -124,14 +139,17 @@ internal fun PlaybackSection(model: SettingsModel, state: SettingsModel.State) {
     }
 }
 
-/** « Apparence » : the three themes, the person's accent, Pochette's sleeve. */
+/**
+ * « Apparence » : the three themes and the person's colour, in ONE card as
+ * `AppearanceSettings.svelte` draws them: the theme cards (stacked on a phone,
+ * the card being under 463 dp), a rule, then « Couleur personnalisée ». No help
+ * line under either: what a theme does is shown by its own preview (rule 5).
+ */
 @Composable
 internal fun AppearanceSection(model: SettingsModel, state: SettingsModel.State) {
     val settings = state.settings ?: return
-    SettingsCard(
-        title = "Ambiance",
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+    NzCard(Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             THEME_CHOICES.forEach { (id, label) ->
                 ThemeCard(
                     id = id,
@@ -140,172 +158,268 @@ internal fun AppearanceSection(model: SettingsModel, state: SettingsModel.State)
                     onClick = { model.setTheme(id) },
                 )
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Sillon.colors.ln))
+            AccentPicker(model, settings)
         }
     }
-    AccentCard(model, settings)
 }
 
 /**
- * One theme, drawn as itself: its ground, its card and its accent, with a check
- * when it is the one in force (`AppearanceSettings.svelte`'s swatch).
+ * One theme, drawn as itself (`.tcard`): its ground with a sheet of two lines and
+ * its accent dot, 112 dp high on a phone, the name under it and the « Choisi »
+ * chip in the theme's button pair. The border is `--btn`, never the accent: on
+ * Papier a lemon ring on a near-white card would vanish.
  */
 @Composable
 private fun ThemeCard(id: String, label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = Sillon.colors
     val preview = Sillon.theme(themeKindOf(id))
-    val shape = RoundedCornerShape(NzRadius.field)
-    Row(
+    val shape = RoundedCornerShape(18.dp)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = NzMinTouchTarget + 20.dp)
-            .background(if (selected) colors.s2 else colors.s1, shape)
-            .border(if (selected) 2.dp else 1.dp, if (selected) colors.btn else colors.ln, shape)
+            .clip(shape)
+            .background(colors.s2)
+            .border(2.dp, if (selected) colors.btn else colors.ln, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(NzSpacing.s)
-            .semantics { contentDescription = "$label${if (selected) ", choisi" else ""}" },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            .padding(12.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                this.selected = selected
+            },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
-                .background(preview.bg, RoundedCornerShape(NzRadius.field))
-                .border(1.dp, preview.ln, RoundedCornerShape(NzRadius.field)),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .height(112.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(preview.bg)
+                .padding(12.dp),
         ) {
-            Box(
-                Modifier
-                    .width(34.dp)
-                    .height(20.dp)
-                    .background(preview.s1, RoundedCornerShape(4.dp)),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(preview.s1)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             ) {
                 Box(
                     Modifier
-                        .padding(start = 5.dp, top = 7.dp)
-                        .width(16.dp)
-                        .height(3.dp)
-                        .background(preview.tx.copy(alpha = 0.7f), RoundedCornerShape(2.dp)),
+                        .fillMaxWidth(0.62f)
+                        .height(8.dp)
+                        .background(preview.tx.copy(alpha = 0.72f), RoundedCornerShape(4.dp)),
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.42f)
+                        .height(6.dp)
+                        .background(preview.tx.copy(alpha = 0.36f), RoundedCornerShape(4.dp)),
                 )
             }
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(6.dp)
-                    .size(10.dp)
+                    .padding(10.dp)
+                    .size(20.dp)
                     .background(preview.ac, CircleShape),
             )
         }
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = Sillon.type.label, color = colors.tx)
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(label, style = Sillon.type.titleSmall.copy(fontWeight = FontWeight.W700), color = colors.tx)
             if (selected) {
-                Spacer(Modifier.width(NzSpacing.s))
-                Icon(NzGlyph.Check, size = 13.dp, tint = colors.acText)
-                Text("Choisi", style = Sillon.type.labelMono, color = colors.acText)
+                Row(
+                    modifier = Modifier
+                        .height(22.dp)
+                        .background(colors.btn, RoundedCornerShape(NzRadius.pill))
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(NzGlyph.Check, size = 12.dp, tint = colors.onbtn)
+                    Text("CHOISI", style = Sillon.type.labelMono, color = colors.onbtn)
+                }
             }
         }
     }
 }
 
-/** `AppearanceSettings.svelte`'s custom colour: the field, the correction, the preview. */
+/**
+ * `AppearanceSettings.svelte`'s `.custom`: the title and its badge (Thème /
+ * Active / Mémorisée), the swatch, the hex field (the theme's own accent until a
+ * colour is chosen), « Réinitialiser », the error only when the code is wrong,
+ * then the pair as it will be painted.
+ */
 @Composable
-private fun AccentCard(model: SettingsModel, settings: uniffi.nz_ffi.SettingsData) {
+private fun AccentPicker(model: SettingsModel, settings: uniffi.nz_ffi.SettingsData) {
     val colors = Sillon.colors
     val theme = themeKindOf(settings.theme)
     val stored = settings.accent
     // On Pochette the colour is dormant, so the preview shows the theme it WILL
     // apply to rather than pretending it is on (the SPA does the same).
     val previewKind = if (theme == NzThemeKind.Pochette) NzThemeKind.Encre else theme
-    val pair = nzAccent(colourOf(stored ?: themeAccentOf(previewKind)) ?: colors.ac, previewKind)
-    var hex by remember(stored) { mutableStateOf(stored?.removePrefix("#") ?: "") }
+    val seed = stored ?: themeAccentOf(previewKind)
+    val pair = nzAccent(colourOf(seed) ?: colors.ac, previewKind)
+    var hex by remember(stored, theme) { mutableStateOf(seed.removePrefix("#").uppercase()) }
+    var bad by remember(stored, theme) { mutableStateOf(false) }
     val active = stored != null && theme != NzThemeKind.Pochette
 
-    SettingsCard(
-        title = "Couleur personnalisée",
-    ) {
+    fun commit() {
+        val cleaned = hex.removePrefix("#").trim().uppercase()
+        if (cleaned.isEmpty()) {
+            hex = seed.removePrefix("#").uppercase()
+            bad = false
+        } else if (HEX6.matches(cleaned)) {
+            hex = cleaned
+            bad = false
+            model.setAccent("#$cleaned")
+        } else {
+            bad = true
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            Text(
+                "Couleur personnalisée",
+                style = Sillon.type.body.copy(fontWeight = FontWeight.W600),
+                color = colors.tx,
+                modifier = Modifier.semantics { heading() },
+            )
+            val badge = if (stored == null) "THÈME" else if (active) "ACTIVE" else "MÉMORISÉE"
+            Text(
+                text = badge,
+                style = Sillon.type.labelMono,
+                color = if (active) pair.on else colors.dim,
+                modifier = Modifier
+                    .background(if (active) pair.surface else colors.s2, RoundedCornerShape(NzRadius.pill))
+                    .border(1.dp, if (active) Color.Transparent else colors.ln, RoundedCornerShape(NzRadius.pill))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // The swatch: the colour in force, drawn as the web's colour well.
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .border(1.dp, colors.ln, RoundedCornerShape(14.dp))
+                    .background(colors.s2, RoundedCornerShape(14.dp))
+                    .padding(4.dp)
+                    .background(pair.surface, RoundedCornerShape(10.dp))
+                    .clearAndSetSemantics {},
+            )
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(NzMinTouchTarget)
-                    .background(colors.s2, RoundedCornerShape(NzRadius.field))
-                    .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.field))
-                    .padding(horizontal = NzSpacing.m),
+                    .height(46.dp)
+                    .background(colors.s1, RoundedCornerShape(NzRadius.pill))
+                    .border(
+                        if (bad) 2.dp else 1.dp,
+                        if (bad) colors.tx else colors.ln,
+                        RoundedCornerShape(NzRadius.pill),
+                    )
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("#", style = Sillon.type.labelMono, color = colors.dim)
-                Spacer(Modifier.width(NzSpacing.xs))
+                Text("#", style = Sillon.type.mono.copy(fontSize = 15.sp), color = colors.dim)
                 BasicTextField(
                     value = hex,
                     onValueChange = { typed ->
-                        val cleaned = typed.removePrefix("#").uppercase().take(6)
+                        val cleaned = typed.removePrefix("#").uppercase().take(7)
                         hex = cleaned
+                        bad = false
                         // Only a COMPLETE colour applies; anything shorter is not a
                         // colour yet, not an error to shout about while typing.
-                        if (cleaned.length == 6) model.setAccent("#$cleaned")
+                        if (HEX6.matches(cleaned)) model.setAccent("#$cleaned")
                     },
                     singleLine = true,
-                    textStyle = Sillon.type.body.copy(color = colors.tx),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { commit() }),
+                    textStyle = Sillon.type.mono.copy(fontSize = 15.sp, color = colors.tx, letterSpacing = 0.05.em),
                     cursorBrush = SolidColor(colors.acText),
                     modifier = Modifier
                         .weight(1f)
+                        .onFocusChanged { if (!it.isFocused && hex != seed.removePrefix("#").uppercase()) commit() }
                         .semantics { contentDescription = "Code hexadécimal de la couleur, sans le dièse" },
                 )
             }
-            NzButton(
-                text = "Réinitialiser",
-                onClick = {
-                    hex = ""
-                    model.setAccent(null)
-                },
-                kind = NzButtonKind.Secondary,
-                glyph = NzGlyph.Refresh,
-                enabled = stored != null,
-            )
         }
-        val correction = when {
-            pair.adjusted && previewKind == NzThemeKind.Papier ->
-                "Trop claire pour Papier : les textes et icônes d'accent prennent une variante assombrie (4,5:1). Le bouton garde votre couleur, son libellé reste noir ou blanc."
-            pair.adjusted ->
-                "Trop sombre pour Encre : les textes et icônes d'accent prennent une variante éclaircie (4,5:1). Le bouton garde votre couleur, son libellé reste noir ou blanc."
-            stored == null -> "Aucune couleur personnalisée : le thème garde son accent."
-            active -> "Contraste vérifié : le texte tient 4,5:1 sur cette couleur."
-            else -> "Mémorisée pour Encre et Papier ; Pochette garde la couleur de la pochette."
-        }
-        Text(text = correction, style = Sillon.type.bodySmall, color = colors.dim)
-        // The pair as it will be painted: surface, its own text, and the ink the
-        // heart and the marks use. A real rendering is what makes the correction
-        // visible (`AppearanceSettings`'s `.preview`).
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = NzMinTouchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-        ) {
-            // The button as it will be painted. WITHOUT a custom colour that is
-            // the theme's own pair — on Papier a lemon « Lire » would be the
-            // highlighter MB1 forbids (`--btn` is ink there); WITH one it is the
-            // accent itself, which is exactly what the SPA paints.
-            val buttonSurface = if (stored != null && theme != NzThemeKind.Pochette) pair.surface else colors.btn
-            val buttonInk = if (stored != null && theme != NzThemeKind.Pochette) pair.on else colors.onbtn
-            Row(
-                modifier = Modifier
-                    .height(NzMinTouchTarget)
-                    .background(buttonSurface, RoundedCornerShape(NzRadius.pill))
-                    .padding(horizontal = NzSpacing.l),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Lire", style = Sillon.type.label, color = buttonInk)
+        NzButton(
+            text = "Réinitialiser",
+            onClick = {
+                hex = themeAccentOf(previewKind).removePrefix("#")
+                bad = false
+                model.setAccent(null)
+            },
+            kind = NzButtonKind.Secondary,
+            glyph = NzGlyph.Refresh,
+            enabled = stored != null,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (bad) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Icon(NzGlyph.Alert, size = 15.dp, tint = colors.tx)
+                Text(
+                    "Couleur invalide : six chiffres hexadécimaux, par exemple D2FF3C.",
+                    style = Sillon.type.bodySmall.copy(fontWeight = FontWeight.W600),
+                    color = colors.tx,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
-            // The ink variant, on the CARD (where a heart and the marks are
-            // drawn): a lemon heart on the lemon pill would be invisible, which
-            // this lot's first capture showed.
-            Icon(NzGlyph.HeartFilled, size = 20.dp, tint = pair.ink)
-            Text(text = "#${colourHex(pair.surface)}", style = Sillon.type.labelMono, color = colors.dim)
+        }
+        if (theme == NzThemeKind.Pochette) {
+            Text("APERÇU SUR ENCRE", style = Sillon.type.labelMono, color = colors.dim)
+        }
+        // The pair as it will be painted (`.preview`): the button, the heart in
+        // the ink variant, the dot, the code. Decorative: the field says it.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.s2, RoundedCornerShape(16.dp))
+                .border(1.dp, colors.ln, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .clearAndSetSemantics {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .height(38.dp)
+                    .background(pair.surface, RoundedCornerShape(NzRadius.pill))
+                    .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.pill))
+                    .padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Lire", style = Sillon.type.label.copy(fontWeight = FontWeight.W700), color = pair.on)
+            }
+            Icon(NzGlyph.HeartFilled, size = 19.dp, tint = pair.ink)
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .border(1.dp, colors.ln, CircleShape)
+                    .background(pair.surface, CircleShape),
+            )
+            Spacer(Modifier.weight(1f))
+            Text(text = "#${colourHex(pair.surface)}", style = Sillon.type.mono, color = colors.dim)
         }
     }
 }
+
+/** A complete colour code, six hexadecimal digits (`normalizeAccent`). */
+private val HEX6 = Regex("^[0-9A-Fa-f]{6}$")
 
 /** `lib/theme.js#themeAccentOf`: the accent a theme paints before a choice. */
 private fun themeAccentOf(kind: NzThemeKind): String = when (kind) {

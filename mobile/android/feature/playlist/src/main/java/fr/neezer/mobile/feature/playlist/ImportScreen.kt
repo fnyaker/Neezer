@@ -3,7 +3,10 @@ package fr.neezer.mobile.feature.playlist
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +28,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +49,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
@@ -193,27 +200,28 @@ private fun ImportIntro(
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Text("Importer une playlist", style = Sillon.type.displaySmall, color = colors.tx)
-        Text(
-            "Colle le lien d'une playlist qu'on t'a partagée : Deezer, Spotify, YouTube ou Apple Music. " +
-                "Chaque titre est retrouvé (ta bibliothèque d'abord), tu l'écoutes tout de suite, et tu la gardes seulement si tu veux.",
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
-        ImportField(
-            value = state.link,
-            onValueChange = onLink,
-            placeholder = "https://open.spotify.com/playlist/…",
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        // The web's `.bar`: the field and « Importer » on ONE row, no help
+        // paragraph above them (a screen is clear without one: rule 5). The
+        // field's own × clears it, as the search field does.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ImportField(
+                value = state.link,
+                onValueChange = onLink,
+                onClear = onClear,
+                onGo = onSubmit,
+                placeholder = "https://open.spotify.com/playlist/…",
+                modifier = Modifier.weight(1f),
+            )
             NzButton(
                 text = if (state.starting) "…" else "Importer",
                 onClick = onSubmit,
                 glyph = NzGlyph.Link,
                 enabled = state.link.isNotBlank() && !state.starting,
             )
-            if (state.link.isNotEmpty()) {
-                NzButton(text = "Effacer", onClick = onClear, kind = NzButtonKind.Ghost)
-            }
         }
         if (state.failure != null) {
             Text(state.failure, style = Sillon.type.bodySmall, color = colors.hrt)
@@ -326,7 +334,14 @@ private fun ImportBody(
                     }
                 }
                 if (state.keeping) {
-                    ImportField(value = state.title, onValueChange = onTitle, placeholder = "Nom de la playlist")
+                    ImportField(
+                        value = state.title,
+                        onValueChange = onTitle,
+                        placeholder = "Nom de la playlist",
+                        modifier = Modifier.fillMaxWidth(),
+                        onGo = onSave,
+                        keyboardType = KeyboardType.Text,
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                         NzButton(text = "Enregistrer", onClick = onSave, enabled = state.title.isNotBlank())
                         NzButton(text = "Annuler", onClick = onCancelKeep, kind = NzButtonKind.Ghost)
@@ -480,17 +495,37 @@ private fun ImportField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    modifier: Modifier = Modifier,
+    onClear: (() -> Unit)? = null,
+    onGo: (() -> Unit)? = null,
+    keyboardType: KeyboardType = KeyboardType.Uri,
 ) {
     androidx.compose.material3.OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        placeholder = { Text(placeholder, style = Sillon.type.bodySmall) },
+        placeholder = {
+            Text(placeholder, style = Sillon.type.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
         singleLine = true,
         keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Uri,
+            keyboardType = keyboardType,
             imeAction = ImeAction.Go,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { if (value.isNotBlank()) onGo?.invoke() }),
+        trailingIcon = if (value.isEmpty() || onClear == null) null else {
+            {
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = NzMinTouchTarget, minHeight = NzMinTouchTarget)
+                        .semantics { contentDescription = "Effacer le lien" }
+                        .clickable(role = Role.Button, onClick = onClear),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(glyph = NzGlyph.Close, size = 18.dp, tint = Sillon.colors.dim)
+                }
+            }
+        },
+        modifier = modifier,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(fr.neezer.mobile.designsystem.NzRadius.chip),
     )
 }

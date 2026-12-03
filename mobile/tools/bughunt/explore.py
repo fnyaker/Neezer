@@ -1042,6 +1042,15 @@ class Walker:
                      "ni visible ni atteint par 3 glissements", 0, None, None, "node")
             return
         before_dump, wrap = resolved
+        # A DISABLED control is not clickable by design (docs/agents/bughunt.md,
+        # *Severity*): counted `unreachable`, severity null, never tapped. Run
+        # 47025321692 listed « Importer » on an empty import form as `bloquant`
+        # `nothing`: its clickable node said `enabled="false"`.
+        if not wrap.enabled:
+            row = self.row(screen, signature, wrap.word, "unreachable",
+                           "désactivé (enabled=false) : pas un clic", 0, None, None, wrap.label)
+            row["severity"] = None
+            return
         before = before_dump.view()
         before_windows = self.adb.windows()
         before["windows"] = before_windows

@@ -623,6 +623,15 @@ is [testing.md](testing.md#ci-tests-what-ships).
 - **Kotlin, device**: instrumented tests and Macrobenchmark on the emulator (below). Compose UI
   tests use `createAndroidComposeRule` with semantics, never screen coordinates.
 
+**The JVM goldens run in a cloud container without the NDK.** `-PskipRust` skips the Rust build and
+`--offline` uses the Gradle cache; the one dependency the proxy refuses (`org.rustls:rustls-platform-verifier`,
+served from github.com) is copied from `~/.gradle/caches/modules-2/files-2.1/org.rustls/` into a file
+Maven repo that an init script OUTSIDE the repo adds first (`beforeSettings { it.dependencyResolutionManagement
+.repositories.maven { url = uri("file:///…/m2"); content { includeGroup("org.rustls") } } }`), then
+`gradle --offline -I <init> -PskipRust :feature:<m>:recordRoborazziDebug --tests '*GoldenTest*'` records and
+`-Proborazzi.test.verify=true :feature:<m>:testDebugUnitTest` verifies, ~1 min per module warm. A screen
+change is LOOKED at that way before it is pushed (lot D1, 2026-12-03: Apparence, Import, Explorer).
+
 **The bench answers a gain, so the normalisation can be measured.** `Bench::gains(id, Some(lufs))`
 serves what `/api/gains` would answer for that id (`None` = measured as absent, answered `null`); it
 used to answer `null` for every id, so no phone test could express a KNOWN loudness and the setting's

@@ -9,6 +9,7 @@ import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.testkit.ScreenGoldenRule
+import androidx.compose.ui.test.onNodeWithText
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -49,6 +50,29 @@ class PlaylistGoldenTest {
     }
 
     /** Twenty rows, editable, with the owner's name in the band. */
+    /**
+     * The import's first screen as `Import.svelte`'s `.intro`: the title, the
+     * field and « Importer » on ONE row, the four sources. No paragraph telling
+     * what the screen does (rule 5): it said « Colle le lien d'une playlist
+     * qu'on t'a partagée… » over four lines at 360 dp.
+     */
+    @Test
+    fun importAt360() {
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    ImportPhases(state = ImportModel.State(), modifier = Modifier.fillMaxSize())
+                }
+            }
+        }
+        rule.composeRule.onNodeWithText("Colle le lien", substring = true).assertDoesNotExist()
+        val field = rule.composeRule.onNodeWithText("https://open.spotify.com/playlist/…").fetchSemanticsNode().boundsInRoot
+        val button = rule.composeRule.onNodeWithText("Importer").fetchSemanticsNode().boundsInRoot
+        // The field and the button share a line, as on the web.
+        org.junit.Assert.assertTrue("same row: $field / $button", button.top < field.bottom && field.top < button.bottom)
+        rule.capture("playlist-import-360dp-f1.0.png")
+    }
+
     private fun twentyRows(): PlaylistModel.State {
         val page = PlaylistFixtures.page(
             rows = FakeRows(PlaylistFixtures.tracks(20)),

@@ -160,6 +160,31 @@ class DiscoveryGoldenTest {
         rule.composeRule.onNodeWithText("Partager").assertExists()
     }
 
+    /**
+     * Explorer's styles as the web draws them (`ExplorerStyles.svelte#.head`):
+     * the section title and the bordered « Toutes les stations » on one wrapping
+     * row, no lead line under the title (rule 5), then the grid.
+     */
+    @Test
+    fun explorerAt360() {
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    ExplorerPreview(
+                        state = ExplorerModel.State(screen = ScreenState.Ready(DiscoveryFixtures.explorerStyles())),
+                        onOpen = {},
+                        onStation = {},
+                        onAllStations = {},
+                        onRetry = {},
+                    )
+                }
+            }
+        }
+        rule.composeRule.onNodeWithText("Vos styles les plus écoutés").assertDoesNotExist()
+        rule.composeRule.onNodeWithText("Toutes les stations").assertExists()
+        rule.capture("discovery-explorer-360dp-f1.0.png")
+    }
+
     /** X3: the style tiles' skeleton gives way to the grid, in one swap. */
     @Test
     fun theExplorerPhaseReplacesInTheSameFrameAtEco() {

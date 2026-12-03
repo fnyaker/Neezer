@@ -708,13 +708,9 @@ private fun Landing(state: SearchModel.State, actions: SearchActions) {
                     )
                 }
             }
-        } else {
-            Text(
-                text = "Cherche un titre, un artiste, un album ou un podcast.",
-                style = Sillon.type.body,
-                color = colors.dim,
-            )
         }
+        // No help sentence when there is nothing recent: the field says what it
+        // does (rule 5), and the web's empty page has none either.
     }
 }
 

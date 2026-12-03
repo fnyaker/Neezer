@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -156,6 +157,15 @@ internal fun DrawScope.nzPaintGroove(a: Color, b: Color) {
         drawCircle(color = b, radius = radius + step * 0.9f, center = Offset(cx, cy), style = Stroke(step * 0.15f))
         radius += step
     }
+}
+
+/**
+ * The groove painted behind any surface (`grooveBackground(seed)` as a CSS
+ * background): a style tile's art, the same rings a cover-less sleeve shows.
+ */
+fun Modifier.nzGroove(seed: String?): Modifier {
+    val (a, b) = nzGrooveFor(seed)
+    return drawBehind { nzPaintGroove(a, b) }
 }
 
 /**

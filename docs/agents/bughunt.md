@@ -275,3 +275,7 @@ Eight rules came out of the first passes, each from a measured failure:
    was 300 ms of wall time for **2 ms of CPU** (a 298 ms style update styling 1 element): the
    main thread waited while software WebGL held every core. Check `tdur` against `dur` in a
    Chrome trace before treating such a line as a jank to fix.
+11. **A disabled control is never tapped by the native walker either.** Run 47025321692 listed
+   « Importer » (empty import form) as a `bloquant` `nothing`: its clickable node carried
+   `enabled="false"`, the walker tapped it anyway. `explore.py#handle` now writes it `unreachable`
+   with severity null, as the contract says and the web walker already did.
