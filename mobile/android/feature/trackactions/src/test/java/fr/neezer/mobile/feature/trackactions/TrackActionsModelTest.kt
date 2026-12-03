@@ -320,6 +320,7 @@ class TrackActionsModelTest {
         val context: TrackActionsContext = TrackActionsContext(),
         val creditsDoor: Boolean = true,
         val closeHost: () -> Unit = {},
+        val genreDoor: Boolean = false,
     ) {
         val toasts = ToastLog()
         var closed = 0
@@ -343,6 +344,7 @@ class TrackActionsModelTest {
             },
             downloads = downloads,
             markPosition = context.markPosition,
+            genreDoor = genreDoor,
         )
 
         init {
@@ -811,5 +813,27 @@ class TrackActionsModelTest {
     fun no_writer_means_no_mark_entry() {
         val harness = Harness(context = TrackActionsContext(episode = true, episodePlaying = true))
         assertEquals(false, harness.model.mergedContext().markers)
+    }
+
+    // -- « Étiqueter le genre… » ------------------------------------------------
+
+    /// With the shell's door, the entry hands THIS row to the genre sheet and the
+    /// menu steps aside; dismissing the sheet closes the host once.
+    @Test
+    fun tagging_the_genre_opens_the_door_with_the_row() {
+        val harness = Harness(context = TrackActionsContext(genreTag = true), genreDoor = true)
+        assertTrue(harness.model.mergedContext().genreTag)
+        harness.model.run(MenuAction.TagGenre)
+        assertEquals(TrackActionsFixtures.row().id, harness.model.state.value.genre?.id)
+        assertEquals(0, harness.closed)
+        harness.model.dismissGenre()
+        assertEquals(1, harness.closed)
+    }
+
+    /// No door, no entry: the builder is told the genre sheet is not there.
+    @Test
+    fun no_genre_door_means_no_entry() {
+        val harness = Harness(context = TrackActionsContext(genreTag = true))
+        assertEquals(false, harness.model.mergedContext().genreTag)
     }
 }

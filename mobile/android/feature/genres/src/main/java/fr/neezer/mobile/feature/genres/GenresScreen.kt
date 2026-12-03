@@ -1157,13 +1157,28 @@ private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
 
 // --- the tag sheet of one track --------------------------------------------------
 
+/**
+ * `GenreTagSheet.svelte`: the cover, « Donner un genre » and the title in
+ * quotes, then the vocabulary in THIS track's order (the core's `rankTags`), a
+ * search, and « Retirer le genre » when one is worn. Shared by the studio and
+ * by the track menu's « Étiqueter le genre… » ([GenreTagHost]).
+ */
 @Composable
-private fun GenreTagSheetPage(
+internal fun GenreTagSheetPage(
     model: GenresModel,
     state: GenresModel.State,
     sheet: GenresModel.Sheet.Tag,
 ) {
-    fr.neezer.mobile.designsystem.NzSheet(visible = true, onDismiss = { model.closeSheet() }) {
+    val colors = Sillon.colors
+    fr.neezer.mobile.designsystem.NzSheet(
+        visible = true,
+        onDismiss = { model.closeSheet() },
+        // The track menu's sleeve: the list behind ghosted through the chips
+        // (« Chanson française 42 % » under the search, on the 360 dp golden).
+        backdrop = {
+            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.reference)
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1171,28 +1186,61 @@ private fun GenreTagSheetPage(
                 .padding(NzSpacing.l),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(GenresCopy.SHEET_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-            Text(sheet.title, style = Sillon.type.body, color = Sillon.colors.dim, maxLines = 1)
-            GenreSearchField(
-                query = state.sheetQuery,
-                onQuery = { model.setSheetQuery(it) },
-                hint = GenresCopy.SEARCH_HINT,
-            )
-            state.sheetRanked.take(40).forEach { tag ->
-                val selected = state.sheetTagId == tag.id
-                NzChip(
-                    text = if (selected) "✓ ${tag.name}" else tag.name,
-                    onClick = { model.sheetLabel(if (selected) null else tag.id) },
-                    selected = selected,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            ) {
+                fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 48.dp, seed = sheet.reference)
+                Column(Modifier.weight(1f)) {
+                    Text(GenresCopy.SHEET_TITLE, style = Sillon.type.titleSmall, color = colors.tx)
+                    Text(
+                        "« ${sheet.title} »",
+                        style = Sillon.type.bodySmall,
+                        color = colors.dim,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                fr.neezer.mobile.designsystem.NzIconButton(
+                    glyph = NzGlyph.Close,
+                    contentDescription = "Fermer",
+                    onClick = { model.closeSheet() },
                 )
             }
-            if (state.sheetTagId != null) {
-                NzButton(
-                    text = GenresCopy.SHEET_REMOVE,
-                    onClick = { model.sheetLabel(null) },
-                    kind = NzButtonKind.Ghost,
-                    glyph = NzGlyph.Trash,
-                )
+            when {
+                state.sheetReference == null ->
+                    Text(GenresCopy.SHEET_LOADING, style = Sillon.type.bodySmall, color = colors.dim)
+                state.sheetRanked.isEmpty() && state.sheetQuery.isBlank() ->
+                    Text(GenresCopy.SHEET_EMPTY, style = Sillon.type.bodySmall, color = colors.dim)
+                else -> {
+                    GenreSearchField(
+                        query = state.sheetQuery,
+                        onQuery = { model.setSheetQuery(it) },
+                        hint = GenresCopy.SHEET_SEARCH,
+                    )
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        state.sheetRanked.take(40).forEach { tag ->
+                            val selected = state.sheetTagId == tag.id
+                            NzChip(
+                                text = tag.name,
+                                onClick = { model.sheetLabel(if (selected) null else tag.id) },
+                                selected = selected,
+                                glyph = if (selected) NzGlyph.Check else null,
+                            )
+                        }
+                    }
+                    if (state.sheetTagId != null) {
+                        NzButton(
+                            text = GenresCopy.SHEET_REMOVE,
+                            onClick = { model.sheetLabel(null) },
+                            kind = NzButtonKind.Ghost,
+                            glyph = NzGlyph.Trash,
+                        )
+                    }
+                }
             }
         }
     }

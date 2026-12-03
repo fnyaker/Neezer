@@ -51,6 +51,8 @@ import fr.neezer.mobile.feature.discovery.ReleasesEntry
 import fr.neezer.mobile.feature.entity.AlbumEntry
 import fr.neezer.mobile.feature.entity.ArtistEntry
 import fr.neezer.mobile.feature.entity.CreditsEntry
+import fr.neezer.mobile.feature.entity.TrackCreditsHost
+import fr.neezer.mobile.feature.genres.GenreTagHost
 import fr.neezer.mobile.feature.genres.GenresEntry
 import fr.neezer.mobile.feature.lan.LanEntry
 import fr.neezer.mobile.feature.lan.PeerSetsEntry
@@ -70,6 +72,7 @@ import fr.neezer.mobile.feature.remote.RemoteHostNotice
 import fr.neezer.mobile.feature.settings.SettingsEntry
 import fr.neezer.mobile.feature.setup.LoginEntry
 import fr.neezer.mobile.feature.setup.SetupEntry
+import fr.neezer.mobile.feature.trackactions.TrackActions
 import fr.neezer.mobile.feature.trackactions.TrackActionsHost
 import fr.neezer.mobile.feature.viz.VizEntry
 import kotlinx.serialization.Serializable
@@ -173,6 +176,16 @@ fun NzApp(graph: AppGraph) {
     // La destination de départ est figée à la première composition : elle est
     // décidée avant, à partir de l'appareil seul (aucune requête).
     val startRoute = remember(graph) { graph.startRoute() }
+
+    // The track menu's two doors to sheets of modules it cannot depend on
+    // (`:feature:entity` and `:feature:genres` both depend on it): installed
+    // once, here, before any menu can open. Without them « Voir les crédits »
+    // and « Étiqueter le genre… » were hidden on every device (bughunt,
+    // 2026-12-03: no shell ever set them).
+    remember(graph) {
+        TrackActions.creditsSheet = { track, dismiss -> TrackCreditsHost(track = track, onDismiss = dismiss, nav = graph) }
+        TrackActions.genreSheet = { track, dismiss -> GenreTagHost(track = track, onDismiss = dismiss) }
+    }
 
     val backStackEntry by nav.currentBackStackEntryAsState()
     val destination = backStackEntry?.destination

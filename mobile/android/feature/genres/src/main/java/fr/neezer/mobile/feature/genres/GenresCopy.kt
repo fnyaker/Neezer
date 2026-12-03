@@ -36,7 +36,7 @@ internal object GenresCopy {
     const val PREVIEW = "Écouter un extrait"
     const val PREVIEW_STOP = "Arrêter l'extrait"
 
-    fun labelled(title: String, tag: String) = "« $title » : $tag"
+    fun labelled(title: String, tag: String) = "« $title » étiqueté $tag"
     fun undone(title: String) = "Annulé : « $title »"
     fun countLabel(count: Int, one: String, many: String) =
         "$count ${if (count > 1) many else one}"
@@ -141,7 +141,11 @@ internal object GenresCopy {
     fun relabelDone(scanned: Int, changed: Int) = "$scanned titres vus, $changed verdicts changés"
 
     // -- la feuille d'étiquette d'un titre ----------------------------------
-    const val SHEET_TITLE = "Étiqueter le genre"
+    const val SHEET_TITLE = "Donner un genre"
+    const val SHEET_LOADING = "Chargement des genres…"
+    const val SHEET_EMPTY = "Aucun genre dans le vocabulaire."
+    const val SHEET_REMOVED = "Étiquette retirée"
+    const val SHEET_SEARCH = "Chercher un genre…"
     const val SHEET_NONE = "Aucun genre"
     const val SHEET_REMOVE = "Retirer le genre"
     const val SHEET_WEARS = "porte"

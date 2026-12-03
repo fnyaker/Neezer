@@ -9252,3 +9252,12 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   commande tant qu'une autre est en route, donc un glissé perdait la valeur où le doigt s'arrêtait.
   La valeur demandée pendant l'envoi attend et part à la fin (3 demandes → 2 envois, test
   `a_volume_drag_sends_one_at_a_time_and_ends_on_the_last`) ; la barre suit le doigt tout de suite.
+- **Une porte que personne n'installe est une fonction absente.** `TrackActions.creditsSheet` (MB7)
+  et `TrackActions.genreSheet` (MB18) attendaient « la coquille » depuis leurs lots, et aucune
+  coquille ne les posait : « Voir les crédits » et « Étiqueter le genre… » manquaient au menu sur
+  tous les appareils, sans un test rouge (chaque module se testait avec sa porte simulée). `NzApp`
+  les pose une fois, avant tout menu ; une porte nouvelle se pose au même endroit dans le même lot.
+- **La feuille de genre ouverte depuis un titre ferme sur l'écriture et ne relit rien derrière.**
+  `GenreTagHost` = le modèle du studio avec `onSheetDone` : 1 lecture pour ouvrir
+  (`/genre/track/<id>`, le vocabulaire vient avec), 1 écriture pour étiqueter, la feuille se ferme
+  comme `GenreTagSheet.svelte` ; dans le studio la même feuille relit le studio, qui est à l'écran.

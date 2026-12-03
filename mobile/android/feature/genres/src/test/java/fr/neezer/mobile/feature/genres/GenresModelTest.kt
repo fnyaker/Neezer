@@ -368,4 +368,34 @@ class GenresModelTest {
             model.state.sheetRanked.firstOrNull { it.id.toLong() == id }?.name
         })
     }
+
+    /**
+     * From the track menu (`GenreTagHost`): one read to open, ONE write to
+     * label, the toast `GenreTagSheet.svelte` says, and the sheet closes — the
+     * studio behind it is not re-read (it is not on screen).
+     */
+    @Test
+    fun theMenusSheetLabelsOnceAndCloses() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        val toasts = mutableListOf<String>()
+        var done = 0
+        val model = GenresModel(
+            service = service,
+            scope = this,
+            io = UnconfinedTestDispatcher(testScheduler),
+            toast = { toasts += it },
+            onSheetDone = { done++ },
+        )
+        model.openSheet("1001", "Premier titre")
+        advanceUntilIdle()
+        val other = model.state.sheetRanked.first { it.id.toLong() != model.state.sheetTagId }
+        model.sheetLabel(other.id.toLong())
+        advanceUntilIdle()
+        assertEquals(listOf("GET /genre/track/1001", "POST /genre/label"), service.calls)
+        assertEquals("« Premier titre » étiqueté ${other.name}", toasts.last())
+        assertEquals(1, done)
+        assertEquals(null, model.state.sheet)
+    }
 }
+

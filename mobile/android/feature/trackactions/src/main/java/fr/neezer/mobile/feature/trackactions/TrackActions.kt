@@ -54,6 +54,13 @@ object TrackActions {
      */
     var creditsSheet: (@Composable (TrackRow, () -> Unit) -> Unit)? = null
 
+    /**
+     * The genre sheet's door (MB18's `GenreTagHost`, « Étiqueter le genre… »),
+     * installed by the shell for the same reason as [creditsSheet]: until it is,
+     * the entry is not offered.
+     */
+    var genreSheet: (@Composable (TrackRow, () -> Unit) -> Unit)? = null
+
     /** What the host is drawing now, or `null`. Read by [TrackActionsHost]. */
     fun currentRequest(): Request? = current.value
 
@@ -153,6 +160,8 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
     val downloads = remember(core) { core?.let(::NzTrackDownloads) ?: NoTrackDownloads }
     val creditsSheet = TrackActions.creditsSheet
     val credits = remember(creditsSheet) { creditsSheet != null }
+    val genreSheet = TrackActions.genreSheet
+    val genreDoor = remember(genreSheet) { genreSheet != null }
 
     if (service == null) {
         // A process whose core could not be built: no sheet rather than one that
@@ -186,7 +195,8 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 // Device-local, so every account may download (`trackmenu.js`);
                 // the core leaves it off a remote control.
                 offline = request.context.offline || downloads !== NoTrackDownloads,
-                genreTag = request.context.genreTag,
+                // The core still asks for an administrator (one library, one model).
+                genreTag = request.context.genreTag || genreDoor,
                 // Offered only with somewhere to put the mark.
                 markers = request.context.markPosition != null,
             ),
@@ -196,6 +206,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             downloads = downloads,
             initialRow = request.row,
             markPosition = request.context.markPosition,
+            genreDoor = genreDoor,
         )
     }
     LaunchedEffect(model) {
@@ -208,6 +219,12 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
         // MB7's own sheet, over the screen the menu came from: one component for
         // the full-screen player's « À propos » and for this menu.
         creditsSheet.invoke(subject) { model.dismissCredits() }
+        return
+    }
+
+    val genreSubject = state.genre
+    if (genreSheet != null && genreSubject != null) {
+        genreSheet.invoke(genreSubject) { model.dismissGenre() }
         return
     }
 

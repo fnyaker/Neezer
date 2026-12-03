@@ -75,6 +75,8 @@ class TrackActionsModel(
     initialRow: TrackRow? = null,
     /** « Marquer cette position »: the surface's own writer (the show page's). */
     private val markPosition: (() -> Unit)? = null,
+    /** Whether the shell installed the genre sheet's door (MB18's component). */
+    private val genreDoor: Boolean = false,
 ) {
     /** Which sheet the one host is drawing. */
     enum class Sheet { Menu, Picker, Replace }
@@ -156,6 +158,8 @@ class TrackActionsModel(
         val replace: Replace? = null,
         /** The credits sheet's subject, when the shell installed its door. */
         val credits: TrackRow? = null,
+        /** The genre sheet's subject (« Étiqueter le genre… »), when its door exists. */
+        val genre: TrackRow? = null,
         /** The host draws nothing once this is true. */
         val closed: Boolean = false,
         /** The open accordion's label, if any (`openSub` in the SPA). */
@@ -237,7 +241,7 @@ class TrackActionsModel(
             channelId = context.channelId,
             credits = context.credits && hasCreditsDoor,
             offline = context.offline,
-            genreTag = context.genreTag,
+            genreTag = context.genreTag && genreDoor,
             markers = context.markers,
         )
     }
@@ -331,7 +335,11 @@ class TrackActionsModel(
                 }
                 close()
             }
-            is MenuAction.TagGenre -> {
+            is MenuAction.TagGenre -> if (genreDoor) {
+                // MB18's sheet over this screen; the menu steps aside until it
+                // is dismissed, as the credits sheet does.
+                _state.update { it.copy(genre = row) }
+            } else {
                 // Gated off until its lot lands (MB15, MB13, MB18): a button
                 // that does nothing is a bug, so saying so is the honest path.
                 toast("Cette action arrivera dans une prochaine version", null, null)
@@ -708,6 +716,11 @@ class TrackActionsModel(
     }
 
     /** The credits sheet was dismissed: back to the screen the menu came from. */
+    fun dismissGenre() {
+        _state.update { it.copy(genre = null, closed = true) }
+        closeHost()
+    }
+
     fun dismissCredits() {
         _state.update { it.copy(credits = null, closed = true) }
         closeHost()

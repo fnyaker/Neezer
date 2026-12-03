@@ -60,6 +60,12 @@ class GenresModel(
     private val causeText: (Throwable) -> String = { NzErrors.text(it) },
     /** Un travail du serveur se sonde toutes les 400 ms, et seulement tant qu'il travaille. */
     private val pollMs: Long = 400,
+    /**
+     * The tag sheet opened from elsewhere (the track menu's « Étiqueter le
+     * genre… », [GenreTagHost]): a label closes it, as `GenreTagSheet.svelte`
+     * does, and nothing of the studio is re-read behind it.
+     */
+    private val onSheetDone: (() -> Unit)? = null,
 ) {
     /** Un écran, ses quatre états (règle 3). */
     data class Section<T>(
@@ -86,7 +92,7 @@ class GenresModel(
     /** La feuille ouverte par-dessus l'écran. */
     sealed interface Sheet {
         /** L'étiquette d'UN titre (le menu d'un titre, MB10). */
-        data class Tag(val reference: String, val title: String) : Sheet
+        data class Tag(val reference: String, val title: String, val cover: String? = null) : Sheet
 
         /** L'aperçu d'un lot (album, playlist, artiste). */
         data class Bulk(val tag: String, val scopeLabel: String) : Sheet
@@ -713,8 +719,8 @@ class GenresModel(
 
     // --- the tag sheet of one track -----------------------------------------
 
-    fun openSheet(reference: String, title: String) {
-        state = state.copy(sheet = Sheet.Tag(reference, title))
+    fun openSheet(reference: String, title: String, cover: String? = null) {
+        state = state.copy(sheet = Sheet.Tag(reference, title, cover))
         scope.launch {
             try {
                 val sheet = withContext(io) { service.trackSheet(reference) }
@@ -761,9 +767,9 @@ class GenresModel(
                 )
                 val name = tagId?.let { id -> state.sheetRanked.firstOrNull { it.id == id }?.name }
                 toast(
-                    if (name != null) GenresCopy.labelled(title, name) else GenresCopy.SHEET_REMOVE,
+                    if (name != null) GenresCopy.labelled(title, name) else GenresCopy.SHEET_REMOVED,
                 )
-                loadStudio()
+                if (onSheetDone != null) closeSheet() else loadStudio()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -782,6 +788,7 @@ class GenresModel(
             sheetTitle = "",
             sheetTagId = null,
         )
+        onSheetDone?.invoke()
     }
 
     // --- the bulk sheet ------------------------------------------------------
