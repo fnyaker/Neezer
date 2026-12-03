@@ -9585,3 +9585,12 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   de `s1` avec un liseré `ln` dans la cible de 48 (cœur, étiquette, ⋯ et tri des pages, en-tête de la
   Bibliothèque). Choisi, l'anneau prend l'encre du glyphe (`.btn-icon.on`, `.rev`). Une encre passée
   par l'appelant l'emporte maintenant sur l'accent : le cœur d'un album aimé était jaune, pas `--hrt`.
+- **L'accueil au pas du web (D7).** « Tes artistes » est une grille de 3 sur un téléphone (12 au plus,
+  l'avatar remplit sa cellule, le nom sur une ligne) avec « Tout afficher » vers Bibliothèque →
+  Artistes ; un rail cachait la plupart derrière un bord coupé et luttait avec le glissement entre
+  onglets. L'en-tête « Nouveautés » suit `.section-head` : titre puis compte (qui passe dessous à
+  360 dp), ▶ cerclé, « Tout afficher » en `--dim`. Le bloc d'accueil prend ses mesures de
+  `HomeHero.svelte` : coins 24, marge 24 × 20, titre 34 sp d'interligne 1, salut mono 12/500/0.08em,
+  « Lancer le Flow » 48 dp à 15/700, anneaux r 170…50 centrés à (largeur − 90 dp, 110 dp). Les
+  sections sont à 28 dp (`.home` sous 640 px), la barre reste à 32 dp du bloc. Deux « Tout afficher »
+  sur la page : celui des nouveautés porte `HOME_RELEASES_ALL_TAG` pour son test.

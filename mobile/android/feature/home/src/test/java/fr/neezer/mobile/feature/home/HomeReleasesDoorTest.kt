@@ -7,7 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -59,7 +59,8 @@ class HomeReleasesDoorTest {
             }
         }
 
-        rule.onNode(hasText("Tout afficher") and hasClickAction())
+        // « Tes artistes » has its own « Tout afficher »: the shelf's is tagged.
+        rule.onNode(hasTestTag(HOME_RELEASES_ALL_TAG) and hasClickAction())
             .performScrollTo()
             .performClick()
 

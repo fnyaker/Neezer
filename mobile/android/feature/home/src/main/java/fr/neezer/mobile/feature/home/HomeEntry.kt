@@ -113,6 +113,7 @@ fun HomeEntry(
                 playAllNew = model::playAllNew,
                 openReleases = { nav.go(AppLink.Releases) },
                 openArtist = { id -> nav.go(AppLink.Artist(id)) },
+                openArtists = { nav.openLibrary("artists") },
                 playReco = model::playReco,
                 queueReco = model::queueNext,
                 more = { row -> TrackActions.open(row, nav) },

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -39,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -104,6 +106,8 @@ data class HomeActions(
     val openReleases: () -> Unit = {},
     /** An artist portrait. */
     val openArtist: (String) -> Unit = {},
+    /** « Tout afficher » de « Tes artistes » (`#/library/artists`). */
+    val openArtists: () -> Unit = {},
     /** A « Pour toi » row: play it, or queue it next (the swipe's gesture). */
     val playReco: (TrackRow) -> Unit = {},
     val queueReco: (TrackRow) -> Unit = {},
@@ -167,13 +171,16 @@ fun HomeScreen(
                 top = NzSpacing.pageY,
                 bottom = NzSpacing.pageBottom,
             ),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.xxl),
+        // `.home`'s gap: 28 px between sections on a phone (34 wider).
+        verticalArrangement = Arrangement.spacedBy(HOME_SECTION_GAP),
     ) {
         // The SPA's `TopBar.svelte` above `HomeHero`: the search door and the
         // one button that starts the Flow, in EVERY state — the bar belongs to
         // the frame, not to the answer (`routes/Home.svelte` keeps it while the
         // sections below change phase). It opens Explorer; it never types here.
-        HomeTopBar(actions)
+        // The bar is the shell's (`TopBar.svelte`), 32 dp above the hero; the
+        // sections below keep `.home`'s 28.
+        Box(Modifier.padding(bottom = 32.dp - HOME_SECTION_GAP)) { HomeTopBar(actions) }
 
         // The hero is drawn in EVERY state, like `Home.svelte` (HomeHero sits
         // above the sections, never inside them): the day's one decision is the
@@ -188,8 +195,8 @@ fun HomeScreen(
         // once, B enters with a 140 ms fade + 4 dp, `sizeTransform = null`).
         NzSwap(targetState = homePhaseKey(state), label = "accueil") { phase ->
             // `AnimatedContent` stacks its children; a Column keeps the page's
-            // 32 dp section rhythm exactly as the outer one did.
-            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xxl)) {
+            // section rhythm exactly as the outer one did.
+            Column(verticalArrangement = Arrangement.spacedBy(HOME_SECTION_GAP)) {
                 when (phase) {
                     HOME_PHASE_FAILED -> {
                         val screen = state.screen
@@ -338,34 +345,50 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
         Modifier
             .fillMaxWidth()
             .testTag(HOME_HERO_TAG)
-            .clip(RoundedCornerShape(NzRadius.card))
+            // `HomeHero.svelte .hero`: 24 px corners, not the card's 20.
+            .clip(RoundedCornerShape(24.dp))
             .background(colors.ac),
     ) {
         val wide = maxWidth >= 600.dp
         Canvas(Modifier.matchParentSize()) {
-            // The sleeve's grooves, in the hero's own ink (DESIGN §6's rings).
-            val center = Offset(size.width * 1.15f, size.height * 0.05f)
-            for (radius in listOf(0.30f, 0.46f, 0.62f, 0.78f, 0.94f)) {
+            // `.rings`: a 360 px square at `right: -90px; top: -70px`, five
+            // grooves of r 170…50, 2 px, at 22 % of the hero's ink.
+            val center = Offset(size.width - 90.dp.toPx(), 110.dp.toPx())
+            for (radius in listOf(170, 140, 110, 80, 50)) {
                 drawCircle(
                     color = colors.onac.copy(alpha = 0.22f),
-                    radius = size.minDimension * radius,
+                    radius = radius.dp.toPx(),
                     center = center,
                     style = Stroke(width = 2.dp.toPx()),
                 )
             }
         }
         Column(
-            Modifier.padding(if (wide) NzSpacing.xxl else NzSpacing.l),
-            verticalArrangement = Arrangement.spacedBy(if (wide) NzSpacing.l else NzSpacing.m),
+            // 32 px on a wide screen, 24 × 20 on a phone; 20 / 16 between lines.
+            Modifier.padding(
+                horizontal = if (wide) 32.dp else 20.dp,
+                vertical = if (wide) 32.dp else 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (wide) 20.dp else 16.dp),
         ) {
             Text(
                 text = hello.uppercase(Locale.FRENCH),
-                style = Sillon.type.mono,
+                // `.hello`: mono 12 px, 500, 0.08em.
+                style = Sillon.type.mono.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.W500,
+                    letterSpacing = 0.08.em,
+                ),
                 color = colors.onac,
             )
             Text(
                 text = HomeGreeting.question(hour),
-                style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
+                // `h1`: 44 px, 34 on a phone, line-height 1.
+                style = Sillon.type.display.copy(
+                    fontSize = if (wide) 44.sp else 34.sp,
+                    lineHeight = if (wide) 44.sp else 34.sp,
+                ),
                 color = colors.onac,
             )
             EnergyNotches(hero?.energySteps.orEmpty(), state.notch, actions.notch, wide)
@@ -460,7 +483,8 @@ private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(NzRadius.pill))
             .background(colors.onac)
             .clickable(enabled = !starting, role = Role.Button, onClick = onClick)
-            .padding(horizontal = NzSpacing.xl, vertical = NzSpacing.m)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = NzSpacing.xl)
             .semantics { contentDescription = if (starting) "Le Flow démarre" else "Lancer le Flow" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -472,7 +496,11 @@ private fun HeroFlowButton(starting: Boolean, onClick: () -> Unit) {
         )
         Text(
             text = if (starting) "Démarrage…" else "Lancer le Flow",
-            style = Sillon.type.label,
+            // `.flow`: 15 px, 700, in a 48 px pill.
+            style = Sillon.type.label.copy(
+                fontSize = 15.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+            ),
             color = colors.ac,
         )
     }
@@ -680,25 +708,28 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
 private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: HomeActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        // The header, then « Tout afficher » on its OWN row rather than stacked
-        // under the play button in one column (`routes/Home.svelte:252` puts the
-        // link below the action): a column of the two measures as wide as the
-        // LABEL, and at 200 % that squeezed the title « Nouveautés » down to
-        // « Nouveau-/tés » with « 3 titres » one character per line (measured on
-        // the 200 % render of MB5). Both sit at the same right edge either way;
-        // only the title's width changes, and this keeps the width it had before
-        // the door existed.
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // `Home.svelte`'s `.section-head`: the title with its count (which
+        // wraps under it on a phone), then the actions — the outlined ▶ (`.btn-
+        // ghost`, label hidden under 640 px) and « Tout afficher » in `--dim`.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Nouveautés",
+                    style = Sillon.type.title,
+                    color = colors.tx,
+                    modifier = Modifier.semantics { heading() },
+                )
                 Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                 ) {
-                    Text("Nouveautés", style = Sillon.type.title, color = colors.tx)
                     Text(
                         if (releases.count > 1u) "${releases.count} titres" else "${releases.count} titre",
-                        style = Sillon.type.mono,
+                        style = Sillon.type.mono.copy(fontSize = 12.sp),
                         color = colors.dim,
                     )
                     if (releases.unseen > 0u) {
@@ -706,7 +737,8 @@ private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: Hom
                             Modifier
                                 .size(20.dp)
                                 .clip(CircleShape)
-                                .background(colors.ac),
+                                .background(colors.ac)
+                                .semantics { contentDescription = "${releases.unseen} nouvelles sorties" },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -717,19 +749,15 @@ private fun ReleasesShelf(releases: uniffi.nz_ffi.ReleasesCardData, actions: Hom
                         }
                     }
                 }
-                NzIconButton(
-                    glyph = NzGlyph.Play,
-                    contentDescription = "Tout lire",
-                    onClick = { actions.playAllNew() },
-                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                NzButton(
-                    text = "Tout afficher",
-                    onClick = { actions.openReleases() },
-                    kind = NzButtonKind.Ghost,
-                )
-            }
+            NzIconButton(
+                glyph = NzGlyph.Play,
+                contentDescription = "Tout lire",
+                onClick = { actions.playAllNew() },
+                size = 16.dp,
+                outlined = true,
+            )
+            SeeAll(tag = HOME_RELEASES_ALL_TAG) { actions.openReleases() }
         }
         BoxWithConstraints {
             val columns = when {
@@ -801,33 +829,83 @@ private fun ReleaseTile(
 private fun ArtistsRow(data: HomeData, actions: HomeActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Text("Tes artistes", style = Sillon.type.title, color = colors.tx)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-        ) {
-            for (artist in data.artists) {
-                Column(
-                    Modifier
-                        .width(96.dp)
-                        .clip(RoundedCornerShape(NzRadius.card))
-                        .clickable(role = Role.Button) { actions.openArtist(artist.id) }
-                        .padding(NzSpacing.xs),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                ) {
-                    Avatar(name = artist.name, sizeDp = 76.dp, url = artist.picture)
-                    Text(
-                        artist.name,
-                        style = Sillon.type.labelSmall,
-                        color = colors.tx,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        HomeSectionHead(title = "Tes artistes", onSeeAll = actions.openArtists)
+        // `Home.svelte` on a phone: a 3-up grid, not a rail — nine at a glance
+        // on the page margin, and no sideways scroller against the tab swipe.
+        // The avatar fills its cell (`aspect-ratio: 1`), the name on one line.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val gap = NzSpacing.s
+            val cell = (maxWidth - gap * 2) / 3
+            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                data.artists.take(ARTISTS_SHOWN).chunked(3).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        for (artist in line) {
+                            Column(
+                                Modifier
+                                    .width(cell)
+                                    .clip(RoundedCornerShape(NzRadius.card))
+                                    .clickable(role = Role.Button) { actions.openArtist(artist.id) }
+                                    .padding(start = 2.dp, end = 2.dp, top = NzSpacing.xs, bottom = NzSpacing.s),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                            ) {
+                                Avatar(name = artist.name, sizeDp = cell - 4.dp, url = artist.picture)
+                                Text(
+                                    artist.name,
+                                    style = Sillon.type.label.copy(fontSize = 13.sp),
+                                    color = colors.tx,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+/** « Tout afficher » of the « Nouveautés » shelf (the page has two). */
+const val HOME_RELEASES_ALL_TAG = "home-releases-all"
+
+/** `Home.svelte .home { gap }` under 640 px. */
+private val HOME_SECTION_GAP = 28.dp
+
+/** `Home.svelte`'s `ARTISTS_SHOWN`: four rows of three. */
+private const val ARTISTS_SHOWN = 12
+
+/**
+ * `app.css .section-head`: the section's title, then « Tout afficher » in
+ * `--dim` (`.see-all`, 600) on the right, its target 48 dp tall.
+ */
+@Composable
+private fun HomeSectionHead(title: String, onSeeAll: () -> Unit) {
+    val colors = Sillon.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            title,
+            style = Sillon.type.title,
+            color = colors.tx,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        SeeAll(onClick = onSeeAll)
+    }
+}
+
+@Composable
+private fun SeeAll(tag: String? = null, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .sizeIn(minHeight = NzMinTouchTarget)
+            .clip(RoundedCornerShape(NzRadius.chip))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = NzSpacing.xs),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("Tout afficher", style = Sillon.type.label, color = Sillon.colors.dim)
     }
 }
 
