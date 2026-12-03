@@ -90,6 +90,13 @@ data class PlaylistSheetActions(
     val saveRename: () -> Unit = {},
     /** « Donner un genre » — an administrator's only, on a list with titles. */
     val tagGenre: (() -> Unit)? = null,
+    /** « Déplacer vers un dossier… » — only for a list of the person's library (`myEntry`). */
+    val moveToFolder: (() -> Unit)? = null,
+    /** « Retirer du dossier » — only while it is in one. */
+    val removeFromFolder: (() -> Unit)? = null,
+    /** « Épingler pour la voiture » / « Retirer de la voiture » (`carPin`). */
+    val toggleCar: (() -> Unit)? = null,
+    val carPinned: Boolean = false,
 )
 
 /** The ⋯ menu: the acts a playlist is for, never a bare delete icon. */
@@ -97,9 +104,28 @@ data class PlaylistSheetActions(
 fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
     NzSheet(visible = state.more, onDismiss = actions.close) {
         Text("Playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        MoreEntry("Exporter", NzGlyph.Upload) {
+        MoreEntry("Exporter", NzGlyph.Archive) {
             actions.close()
             actions.openExport()
+        }
+        actions.moveToFolder?.let { move ->
+            MoreEntry("Déplacer vers un dossier…", NzGlyph.FolderMove) {
+                actions.close()
+                move()
+            }
+        }
+        actions.removeFromFolder?.let { remove ->
+            MoreEntry("Retirer du dossier", NzGlyph.FolderMinus) {
+                actions.close()
+                remove()
+            }
+        }
+        actions.toggleCar?.let { toggle ->
+            val label = if (actions.carPinned) "Retirer de la voiture" else "Épingler pour la voiture"
+            MoreEntry(label, NzGlyph.Pin) {
+                actions.close()
+                toggle()
+            }
         }
         actions.tagGenre?.let { tag ->
             if ((state.rows?.len() ?: 0) > 0) {
@@ -292,7 +318,7 @@ private fun MemberRow(
  * into `:designsystem` (that module is MB1's, one writer per file).
  */
 @Composable
-private fun PlaylistField(
+internal fun PlaylistField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,

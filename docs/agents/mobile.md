@@ -9295,3 +9295,14 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   choisie ni gardée (repli sur l'émission entière, sinon sur la première saison prête, comme le web).
   Un format inconnu ou une saison vide ne partent pas (test Rust
   `a_transcripts_export_without_a_known_format_or_a_season_sends_nothing`).
+- **Menu ⋯ d'une playlist : dossier et voiture** (`Playlist.svelte#playlistMenu`,
+  `MoveToFolderSheet.svelte`) : l'arbre des dossiers vient du cache du cœur
+  (`cachedLibraryPlaylists`, **0** requête à l'ouverture) et n'est lu (**1** fois) que si ce cache
+  est vide. « Déplacer vers un dossier… » n'apparaît que pour une liste de SA bibliothèque
+  (`myEntry`), « Retirer du dossier » que si elle est dans un dossier ; un déplacement fait **1**
+  `movePlaylistTo` (le dossier actuel ferme sans requête, un 2ᵉ tap pendant l'envoi est ignoré) et le
+  cœur réécrit son cache, donc la Bibliothèque montre la liste à sa nouvelle place sans recharger.
+  « Nouveau dossier… » crée puis déplace (2 requêtes). « Épingler pour la voiture » passe par
+  `CarPrefs` (la porte unique du plafond de 24) et devient « Retirer de la voiture » une fois
+  épinglée — l'écran voiture natif bascule déjà ainsi. Le glyphe d'« Exporter » est `Archive`, celui
+  du web (`PlaylistFolderModelTest`, `PlaylistFolderSheetTest`, 13 tests).

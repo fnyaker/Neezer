@@ -78,6 +78,14 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     val state by model.state.collectAsState()
     val admin = remember { runCatching { NzBridge.core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
     var tagging by remember { mutableStateOf(false) }
+    // The library's folders and this device's car pins (`Playlist.svelte#playlistMenu`).
+    val folders = remember(screens, scope, context) {
+        screens?.let {
+            PlaylistFolderModel(NzPlaylistFolderService(it), AndroidCarPins(context), scope, NzToasts::show)
+        }
+    }
+    LaunchedEffect(folders, id) { folders?.start(id) }
+    val folderState = folders?.state?.collectAsState()?.value
     // « Télécharger le ZIP »: the picker, then the process's one exporter — it
     // keeps running when this screen goes away.
     val archive = rememberArchiveDownload(service) { model.state.value.export }
@@ -134,6 +142,14 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         renameDescription = model::onDescription,
         saveRename = model::saveMeta,
         tagGenre = if (admin) ({ tagging = true }) else null,
+        moveToFolder = if (folderState?.entry != null) ({ folders.openMove() }) else null,
+        removeFromFolder = if (folderState?.current != null) ({ folders.removeFromFolder() }) else null,
+        toggleCar = if (folders != null && state.page != null) {
+            { folders.toggleCar(state.displayTitle, state.page?.meta?.nbTracks?.toInt() ?: 0) }
+        } else {
+            null
+        },
+        carPinned = folderState?.pinned == true,
     )
 
     PlaylistScreen(
@@ -187,6 +203,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         PlaylistExportSheet(state, sheetActions, archive.job)
     }
     PlaylistConfirmSheet(state, sheetActions)
+    if (folders != null && folderState?.moving == true) {
+        PlaylistMoveSheet(folderState, state.displayTitle, folders)
+    }
     val rows = state.rows
     if (tagging && rows != null) {
         // The list's titles (`data.tracks`): the server has no playlist key.

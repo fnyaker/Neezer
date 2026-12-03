@@ -68,6 +68,9 @@ dependencies {
     implementation(project(":feature:offline"))
     implementation(project(":feature:trackactions"))
     implementation(project(":feature:genres"))
+    // « Épingler pour la voiture »: this device's car pins (`CarPrefs`), the
+    // native side of the SPA's `carPin`.
+    implementation(project(":car"))
 
     // --- JVM tests -----------------------------------------------------------
     // `PlaylistModelTest` is plain Kotlin over the screen's ports (a fake 4 000-row
