@@ -171,17 +171,7 @@ fun TabPage(
     libraryTab: String? = null,
 ) {
     when (tabOfPage(page)) {
-        Tab.Accueil -> {
-            // « Écoutés récemment » follows what plays: the home re-reads its
-            // row when another title STARTS (key and playing together), never on
-            // the snapshot's other changes (volume, position, the queue).
-            val heard by androidx.compose.runtime.remember {
-                fr.neezer.mobile.feature.nowplaying.PlayerFeed.snapshot
-                    .map { snapshot -> snapshot?.current?.key to (snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING) }
-                    .distinctUntilChanged()
-            }.collectAsState(initial = null)
-            HomeEntry(nav, visible = visible, heard = heard)
-        }
+        Tab.Accueil -> HomeEntry(nav, visible = visible, heard = rememberHeard())
         Tab.Rechercher -> SearchEntry(searchQuery, nav, visible = visible)
         // Podcasts is a WORLD of Biblio, as on the web (`Library.svelte`'s
         // « Musique | Podcasts »): four bar items, not five.
@@ -399,4 +389,19 @@ fun DetailBackRow(onBack: () -> Unit) {
             onClick = onBack,
         )
     }
+}
+
+/**
+ * « Écoutés récemment » follows what plays: the home re-reads its row when
+ * another title STARTS (key and playing together), never on the snapshot's
+ * other changes (volume, position, the queue).
+ */
+@Composable
+private fun rememberHeard(): Pair<String?, Boolean>? {
+    val heard by androidx.compose.runtime.remember {
+        fr.neezer.mobile.feature.nowplaying.PlayerFeed.snapshot
+            .map { snapshot -> snapshot?.current?.key to (snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = null)
+    return heard
 }
