@@ -73,6 +73,8 @@ class TrackActionsModel(
      * sheet's very first frame is the menu — not a title with no entries.
      */
     initialRow: TrackRow? = null,
+    /** « Marquer cette position »: the surface's own writer (the show page's). */
+    private val markPosition: (() -> Unit)? = null,
 ) {
     /** Which sheet the one host is drawing. */
     enum class Sheet { Menu, Picker, Replace }
@@ -318,8 +320,18 @@ class TrackActionsModel(
             }
             is MenuAction.Download -> download(action.quality)
             is MenuAction.Undownload -> undownload()
-            is MenuAction.MarkPosition, is MenuAction.TagGenre,
-            -> {
+            is MenuAction.MarkPosition -> {
+                val mark = markPosition
+                if (mark != null) {
+                    // The show page's `addMarkerAt`: it says « Marqueur ajouté à
+                    // 12:34 » itself, or why the server refused it.
+                    mark()
+                } else {
+                    toast("Cette action arrivera dans une prochaine version", null, null)
+                }
+                close()
+            }
+            is MenuAction.TagGenre -> {
                 // Gated off until its lot lands (MB15, MB13, MB18): a button
                 // that does nothing is a bug, so saying so is the honest path.
                 toast("Cette action arrivera dans une prochaine version", null, null)

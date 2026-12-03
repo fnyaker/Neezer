@@ -42,7 +42,7 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
     channelId = context.channelId,
     offline = context.offline,
     genreTag = context.genreTag,
-    markers = context.markers,
+    markers = context.markPosition != null,
 )
 
 class TrackActionsModelTest {
@@ -342,6 +342,7 @@ class TrackActionsModelTest {
                 closeHost()
             },
             downloads = downloads,
+            markPosition = context.markPosition,
         )
 
         init {
@@ -785,5 +786,30 @@ class TrackActionsModelTest {
         val built = harness.model.mergedContext()
         assertEquals("queue", built.surface)
         assertEquals(4, built.index?.toInt())
+    }
+
+    // -- « Marquer cette position » ---------------------------------------------
+
+    /// The show page hands its writer: the entry marks once, says nothing of its
+    /// own (the page says « Marqueur ajouté à 12:34 ») and closes the menu.
+    @Test
+    fun marking_the_position_runs_the_surfaces_writer_once() {
+        var marks = 0
+        val harness = Harness(
+            context = TrackActionsContext(episode = true, episodePlaying = true, markPosition = { marks++ }),
+        )
+        assertTrue(harness.model.mergedContext().markers)
+        harness.model.run(MenuAction.MarkPosition)
+        assertEquals(1, marks)
+        assertTrue(harness.toasts.entries.isEmpty())
+        assertEquals(1, harness.closed)
+    }
+
+    /// Without a writer the builder is told there is none, so the entry is not
+    /// offered at all.
+    @Test
+    fun no_writer_means_no_mark_entry() {
+        val harness = Harness(context = TrackActionsContext(episode = true, episodePlaying = true))
+        assertEquals(false, harness.model.mergedContext().markers)
     }
 }

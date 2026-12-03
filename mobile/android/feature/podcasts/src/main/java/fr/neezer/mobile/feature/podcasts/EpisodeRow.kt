@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,6 +64,8 @@ fun EpisodeRow(
     onSeek: (Double) -> Unit,
     onRemoveMarker: (EpisodeMarkerData) -> Unit,
     modifier: Modifier = Modifier,
+    /** `.emenu`: the app's one title menu, in its episode form. */
+    onMore: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     var expanded by remember(episode.id) { mutableStateOf(false) }
@@ -121,6 +124,26 @@ fun EpisodeRow(
                         maxLines = 1,
                         modifier = Modifier.padding(start = NzSpacing.s),
                     )
+                    // `.side-r`: the date, then « ⋯ » (`moreVertical`, 17 px). The
+                    // touch target stays 48 dp but takes a line's height in the
+                    // layout: a full 48 dp row pushed the description 14 dp down
+                    // (measured on the 360 dp capture).
+                    if (onMore != null) {
+                        NzIconButton(
+                            glyph = NzGlyph.MoreVertical,
+                            contentDescription = "Options de l'épisode",
+                            onClick = onMore,
+                            size = 17.dp,
+                            tint = colors.dim,
+                            modifier = Modifier.layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                val height = EMENU_LINE.roundToPx()
+                                layout(placeable.width, height) {
+                                    placeable.place(0, (height - placeable.height) / 2)
+                                }
+                            },
+                        )
+                    }
                 }
                 if (episode.description.isNotBlank()) {
                     Text(
@@ -304,3 +327,6 @@ private fun MarkerChip(
         )
     }
 }
+
+/** The title line's height: what the « ⋯ » takes in the layout. */
+private val EMENU_LINE = 24.dp

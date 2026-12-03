@@ -123,6 +123,12 @@ data class TrackActionsContext(
     val offline: Boolean = false,
     val genreTag: Boolean = false,
     val markers: Boolean = false,
+    /**
+     * « Marquer cette position »: what the surface does with the playhead. The
+     * entry exists only when a surface hands this (the show page, while its
+     * episode plays) — never a button that marks nothing.
+     */
+    val markPosition: (() -> Unit)? = null,
 )
 
 /**
@@ -181,13 +187,15 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 // the core leaves it off a remote control.
                 offline = request.context.offline || downloads !== NoTrackDownloads,
                 genreTag = request.context.genreTag,
-                markers = request.context.markers,
+                // Offered only with somewhere to put the mark.
+                markers = request.context.markPosition != null,
             ),
             scope = scope,
             creditsDoor = credits,
             closeHost = TrackActions::close,
             downloads = downloads,
             initialRow = request.row,
+            markPosition = request.context.markPosition,
         )
     }
     LaunchedEffect(model) {

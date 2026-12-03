@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.feature.trackactions.TrackActions
+import fr.neezer.mobile.feature.trackactions.TrackActionsContext
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -146,6 +148,7 @@ fun ShowEntry(
             removeMarker = model::removeMarker,
             openEpisode = { episodeId -> model.openSheet(episodeId) },
             consumeMessage = model::consumeMessage,
+            openMenu = { card -> openEpisodeMenu(card, nav, player, model) },
         ),
         isAdmin = isAdmin,
         currentKey = snapshot?.current?.key,
@@ -184,6 +187,29 @@ fun ShowEntry(
     }
 }
 
+/**
+ * `episodeMenu` (`trackmenu.js#episodeMenu`): the app's one title menu with the
+ * episode's facts. « Marquer cette position » is offered only while THIS episode
+ * plays, and marks where the playhead is at the tap, not where it was drawn.
+ */
+internal fun openEpisodeMenu(card: uniffi.nz_ffi.EpisodeData, nav: NzNavigator, player: PodcastsPlayer, model: ShowModel) {
+    val playingThis = player.snapshot()?.current?.key == card.id
+    TrackActions.open(
+        card.row,
+        nav,
+        TrackActionsContext(
+            episode = true,
+            episodePlaying = playingThis,
+            channelId = card.channelId.ifBlank { null },
+            markPosition = if (playingThis) {
+                { model.addMarker(card.id, player.position()?.positionS ?: 0.0) }
+            } else {
+                null
+            },
+        ),
+    )
+}
+
 private fun currentKeyIs(snapshot: PlayerSnapshot?, episodeId: String): Boolean =
     snapshot?.current?.key == episodeId
 
@@ -213,6 +239,8 @@ data class ShowActions(
     val removeMarker: (uniffi.nz_ffi.EpisodeMarkerData) -> Unit,
     val openEpisode: (String) -> Unit,
     val consumeMessage: () -> Unit,
+    /** `episodeMenu`: the row's « ⋯ » (`Show.svelte:570`). */
+    val openMenu: (uniffi.nz_ffi.EpisodeData) -> Unit = {},
 )
 
 /** The show page itself: a pure function of the model's state. */
@@ -468,6 +496,7 @@ private fun ShowBody(
                             onSeek = { seconds -> actions.playAt(card.id, seconds) },
                             onRemoveMarker = actions.removeMarker,
                             modifier = motion.padding(horizontal = NzSpacing.pageX),
+                            onMore = { actions.openMenu(card) },
                         )
                     }
                 }

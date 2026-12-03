@@ -9239,3 +9239,11 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   n'a pas. Une carte d'émission (et le « + » du meilleur résultat) abonne d'abord quand `id ==
   deezer_id` (l'émission n'est pas tenue), puis ouvre l'id que le serveur répond
   (`PodcastCard.svelte#add`) ; une émission tenue s'ouvre sans écriture.
+- **Une entrée de menu n'existe que si quelqu'un sait la faire.** « Marquer cette position » est
+  offerte quand la surface passe son écrivain (`TrackActionsContext.markPosition`, que la page d'une
+  émission donne tant que CET épisode joue), et le marqueur prend la tête de lecture au moment du
+  toucher (`player.position()`), pas celle du dernier dessin. Sans écrivain, le constructeur Rust
+  reçoit `markers = false` : pas d'entrée qui ne marque rien.
+- **Une cible tactile de 48 dp n'a pas à prendre 48 dp de mise en page.** Le « ⋯ » d'un épisode, posé
+  dans la ligne du titre, poussait la description de 14 dp (capture à 360 dp) ; il garde sa cible et ne
+  déclare que la hauteur d'une ligne (`Modifier.layout`, 24 dp).
