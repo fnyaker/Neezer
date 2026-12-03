@@ -763,8 +763,17 @@ app looked untouched — and the cleanup decides what to drop from exactly this 
   overriding a skip), then same artist / style. A softmax at T 0.04 on the similarity before the draw. The player
   sends what is queued, heard and skipped (`Player.svelte#nextBatch`, also the end-of-queue autoplay).
 - **The Flow** keeps the distance model and the slider (`tests/test_discover.py` pins the mean distance MONOTONE in
-  the level); known titles come from the top 600 by activation (heard in the last 3 h: x0.25), the genre pool is
-  sampled from random keyset starts. It is chosen ONE TITLE AT A TIME (`discover.flow_next`, `POST /api/flow/next`):
+  the level); known titles come from the top 600 by activation, the genre pool is sampled from random keyset starts.
+  **It must DISCOVER, not loop** (`tests/test_flow_discovery.py`: a 10-hour session, 150 picks, of a person who loops
+  32 titles; measures printed with `NS_FLOW_DAY=1`). The known share is `0.7·(1-level)^1.5` (70 % at 0, 38 % at the
+  default, 9 % at 0.75, none at 1; it was a line from 80 % to 20 %). A known title weighs `sqrt(affinity)` (raw
+  affinity made the loops outweigh the rest twentyfold) × `(1+plays/10)^-(0.5+1.5·level)` (mere-exposure satiation,
+  Ex2Vec 2023: stronger the more discovery is asked) × a two-speed fatigue `1-0.6e^(-h/8)-0.3e^(-h/48)` (a tenth
+  just heard, 0.8 a day later; it was x0.25 for 3 h then nothing). Nothing heard in the last 12 h is picked
+  (`REPEAT_HOURS`, from the person's log: the players send only the last 40 heard, so in a long session a title came
+  back after ~3 h), unless fewer than 12 candidates would be left. Measured before → after at the default level:
+  loops 61 → 6 % of picks, repeats in 10 h 63 → 0, new artists 38 → 62 %; at "Aventure" (0.8) known 34 → 7 %, new
+  artists 66 → 93 %. It is chosen ONE TITLE AT A TIME (`discover.flow_next`, `POST /api/flow/next`):
   the pool is built once per session (`sid`, kept 15 min), then each pick weighs the session (heard through +0.4,
   skipped under 30 s −0.35, "plus comme ça" +1, "moins comme ça" −0.75, older events fading ×0.85/×0.9) as
   `exp(1.5·affinity)` over the stored neighbours (Rocchio: the negative weaker than the positive). Skips IN A ROW

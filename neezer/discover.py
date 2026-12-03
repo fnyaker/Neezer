@@ -42,7 +42,8 @@ the library's unplayed titles, no genre    0.75
 from them: a candidate weighs ``exp(-((distance - d) / 0.18)²)`` times how much
 the taste backs it, times a seeded jitter (``seed``: "Rafraîchir" changes the
 draw, the hour does not). The Flow keeps a share of KNOWN titles that falls
-from 80 % at 0 to 20 % at 1. Never more than two titles of one artist in a
+from 70 % at 0 to none at 1 (``known_share``), and a known title weighs less
+the more often and the more recently it was heard (``satiation``, ``fatigue``). Never more than two titles of one artist in a
 list, nothing twice (``matching.match_key``), nothing played in the last 20
 minutes, no artist the person muted.
 
@@ -71,8 +72,12 @@ DEFAULT_LEVEL = 0.35
 STEPS = (("Proche", 0.0), ("Voisin", 0.25), ("Exploration", 0.5), ("Aventure", 0.75))
 #: How wide a band around the level a candidate is still considered.
 BAND = 0.18
-#: Known share of the Flow at level 0 and at level 1.
-KNOWN_AT_0, KNOWN_AT_1 = 0.8, 0.2
+#: Known share of the Flow: ``KNOWN_AT_0`` at level 0, falling as
+#: ``(1 - level) ** KNOWN_CURVE`` to nothing at 1 (70 % at 0, 45 % at 0.25,
+#: 38 % at the default, 25 % at 0.5, 9 % at 0.75, 0 at 1). It used to fall in a
+#: straight line from 80 % to 20 %: "Aventure" still drew a known title one
+#: pick in three, and the default more than one in two (tests/test_flow_discovery.py).
+KNOWN_AT_0, KNOWN_CURVE = 0.7, 1.5
 #: Titles of one artist per list.
 PER_ARTIST = 2
 #: A play this long ago weighs a third of today's.
@@ -89,9 +94,23 @@ GENRE_RUN = 400
 #: Below this many events of their own, a person's profile is completed by
 #: the shared play counters (a server upgraded from before the log).
 LEGACY_UNTIL = 200
-#: A known title heard less long ago than this weighs ``FATIGUE`` as much.
-FATIGUE_HOURS = 3
-FATIGUE = 0.25
+#: A known title heard ``h`` hours ago weighs ``1 - a·exp(-h/τ) - b·exp(-h/τ')``
+#: as much: a tenth just after, a third 3 h later, 0.8 a day later, 0.93 after
+#: three days. One fast and one slow recovery, because the boredom of a title
+#: heard this morning and the satiation of a title heard all week are two
+#: things (Kapoor et al., "Just in time recommendations: modeling the dynamics
+#: of boredom", WSDM 2015; Benson, Kumar & Tomkins, "Modeling user consumption
+#: sequences", WWW 2016). It used to be a quarter for 3 h, then nothing: in a
+#: ten-hour Flow a title heard at noon came back at full weight at 3 pm.
+FATIGUE_FAST = (0.6, 8.0)
+FATIGUE_SLOW = (0.3, 48.0)
+#: A title heard this many times weighs ``1/sqrt(2)`` as much, and so on: the
+#: liking for a title rises with the first hearings and then falls with
+#: overexposure (the mere-exposure inverted U: Sguerra, Tran, Hennequin et al.,
+#: "Ex2Vec", 2023, and "Discovery dynamics", 2022). The titles a person loops
+#: no longer take every known pick (``satiation``: stronger with the level).
+SATIATION_PLAYS = 10.0
+SATIATION_SLOPE = 1.5
 #: Known titles: the best by affinity drawn from this many.
 KNOWN_POOL = 600
 #: The Flow's draw inside the band: low enough that the band decides, high
@@ -598,7 +617,7 @@ def parent_styles(user, n=STYLES_TOP, taste=None):
 
 class Cand:
     __slots__ = ("key", "track", "provider", "ref", "artist", "artist_ref", "dist",
-                 "rel", "why", "info", "mult", "energy")
+                 "rel", "why", "info", "mult", "energy", "plays")
 
     def __init__(self, key, dist, rel, why, track=None, provider=None, ref=None,
                  artist=None, artist_ref=None, info=None):
@@ -614,6 +633,7 @@ class Cand:
         self.info = info
         self.mult = 1.0  # what the person's dislikes leave of its score
         self.energy = None  # 0 calm .. 1 intense, when the Flow told it
+        self.plays = 0  # a known title: how often the person heard it
 
 
 def _recent_cutoff():
@@ -665,15 +685,16 @@ def track_candidates(user, taste, rng, with_catalog=True):
         )
 
     hist = taste.history
-    fatigue_since = now() - datetime.timedelta(hours=FATIGUE_HOURS)
+    today = now()
 
     def liked(tid, w):
-        """A known title's weight: its affinity, less what the person skips,
-        a quarter while it was heard in the last few hours."""
-        w *= 1.0 - 0.8 * hist.skip_ratio(tid)
+        """A known title's weight: the square root of its affinity (the
+        loops no longer outweigh the rest twentyfold), less what the person
+        skips, less how often it was heard, less how recently."""
+        w = math.sqrt(max(0.0, w)) * (1.0 - 0.8 * hist.skip_ratio(tid))
         last = hist.last.get(tid)
-        if last is not None and last >= fatigue_since:
-            w *= FATIGUE
+        if last is not None:
+            w *= fatigue((today - last).total_seconds() / 3600.0)
         return w
 
     # Known: the titles the taste rests on.
@@ -686,8 +707,10 @@ def track_candidates(user, taste, rng, with_catalog=True):
             for tid, aid in fresh(Track.select(Track.id, Track.artist).where(
                 Track.id.in_(wanted[i : i + 500])
             )).tuples():
-                _offer(pool, Cand(tid, 0.0, liked(tid, taste.tracks.get(tid, 0.0)), "Vous l'aimez",
-                                  track=tid, artist=aid))
+                c = Cand(tid, 0.0, liked(tid, taste.tracks.get(tid, 0.0)), "Vous l'aimez",
+                         track=tid, artist=aid)
+                c.plays = hist.plays.get(tid, 0)
+                _offer(pool, c)
         top = top[:300]
 
     # Neighbours by sound of the seeds.
@@ -960,7 +983,7 @@ def pick(pool, level, n, rng, known_share=0.0, exclude=()):
         taken_artists[_artist_key(c)] = taken_artists.get(_artist_key(c), 0) + 1
     want_known = n - len(chosen_other) if len(chosen_other) < n - n_known else n_known
     kn = mix.assemble(
-        [item(c, 0.05 + c.rel) for c in known], want_known, rng,
+        [item(c, known_score(c, level)) for c in known], want_known, rng,
         temperature=0.8, cap=PER_ARTIST + 1, gap=2,
     )
     chosen_known = [it.payload for it in kn]
@@ -996,7 +1019,29 @@ def _title_key(c):
 
 
 def known_share(level) -> float:
-    return KNOWN_AT_0 + (KNOWN_AT_1 - KNOWN_AT_0) * level
+    return KNOWN_AT_0 * max(0.0, 1.0 - level) ** KNOWN_CURVE
+
+
+def fatigue(hours) -> float:
+    """What is left of a known title's weight ``hours`` after it was heard."""
+    h = max(0.0, hours)
+    (a, ta), (b, tb) = FATIGUE_FAST, FATIGUE_SLOW
+    return max(0.05, 1.0 - a * math.exp(-h / ta) - b * math.exp(-h / tb))
+
+
+def satiation(plays, level) -> float:
+    """What is left of a known title's weight after ``plays`` hearings, at
+    the discovery level ``level``: ``(1 + plays/10) ** -(0.5 + 1.5·level)``.
+    Asking for discovery is asking to be spared the loops: at 0 a title heard
+    40 times weighs 0.45 of a new favourite, at the default 0.19, at
+    "Aventure" 0.07 — the titles heard a few times, half-forgotten, take their
+    place among the known picks."""
+    return (1.0 + max(0, plays) / SATIATION_PLAYS) ** -(0.5 + SATIATION_SLOPE * level)
+
+
+def known_score(c, level) -> float:
+    """A known candidate's draw weight in the known share."""
+    return (0.05 + c.rel) * satiation(c.plays, level)
 
 
 def flow(user, level, n=40, seed=None, exclude=(), skipped=(), styles=()):
@@ -1105,6 +1150,13 @@ AIMED_BAND_WIDEN = 2.0
 #: instead of circling the same corner. One title heard through ends it.
 STREAK_WIDEN = 0.5
 STREAK_MAX = 3.0
+
+#: A title heard (the person's log) less long ago is not the Flow's next, as
+#: long as this many candidates are left without it: a working day of Flow
+#: plays nothing twice (measured: 63 repeats in 10 h at the default level
+#: before, 0 since; tests/test_flow_discovery.py).
+REPEAT_HOURS = 12
+REPEAT_KEEP = 12
 
 _sessions = {}
 _sessions_lock = threading.Lock()
@@ -1244,6 +1296,16 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
             pool[nid] = Cand(nid, dist, max(0.6, got.rel if got else 0.0),
                              "Comme ce que vous avez aimé", track=nid, artist=aid)
     cands = {k: c for k, c in pool.items() if k not in exclude and c.track not in exclude}
+    # Nothing heard in the last REPEAT_HOURS, from the person's own log: the
+    # players send only the last SESSION_HEARD titles, so in a long session a
+    # title heard three hours ago came back. A library too small for the rule
+    # keeps what it has.
+    since = now() - datetime.timedelta(hours=REPEAT_HOURS)
+    last = taste.history.last
+    fresh = {k: c for k, c in cands.items()
+             if c.track is None or last.get(c.track) is None or last[c.track] < since}
+    if len(fresh) >= REPEAT_KEEP:
+        cands = fresh
     disliked = taste.dislikes
     if disliked:
         apply_dislikes(cands, disliked)
@@ -1294,7 +1356,7 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
 
     def base(c):
         if c.dist == 0.0:
-            return 0.05 + c.rel
+            return known_score(c, level)
         x = (c.dist - level) / (BAND * widen)
         return math.exp(-x * x) * (0.35 + 0.65 * c.rel)
 
