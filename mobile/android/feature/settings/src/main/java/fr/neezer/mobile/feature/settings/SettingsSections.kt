@@ -32,9 +32,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,11 +41,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import fr.neezer.mobile.designsystem.CoverImage
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,6 +66,8 @@ import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
+import fr.neezer.mobile.designsystem.NzRowSource
+import fr.neezer.mobile.designsystem.asRowSource
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -77,9 +80,7 @@ import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.Sillon
-import fr.neezer.mobile.designsystem.TrackRowView
 import fr.neezer.mobile.designsystem.nzAccent
-import fr.neezer.mobile.designsystem.rememberListWindow
 import fr.neezer.mobile.feature.audiofx.AudioFxSections
 import kotlinx.coroutines.launch
 
@@ -588,9 +589,8 @@ internal fun DiscoverySection(model: SettingsModel, state: SettingsModel.State) 
 /**
  * `DislikedTracks.svelte`: the rows, each with « Retirer » (optimistic).
  *
- * The list goes through a `ListHandle` + `rememberListWindow` (rule 4): a person
- * with thousands of them scrolls 64-row pages, and the card's own 380 dp window
- * is what keeps it a card on a page that already scrolls.
+ * A person with thousands of them reads 30 rows, then 30 more on demand
+ * ([DislikesList]).
  */
 @Composable
 private fun DislikesCard(model: SettingsModel, state: SettingsModel.State) {
@@ -611,46 +611,86 @@ private fun DislikesCard(model: SettingsModel, state: SettingsModel.State) {
                 else -> {
                     if (section.stale) StaleNote()
                     val handle = section.data ?: return@NzSwap
-                    val window = rememberListWindow(handle)
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(listState, window) {
-                        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
-                            .collect { (first, scrolling) ->
-                                window.onVisible(first, first + VISIBLE_ROWS, scrolling)
-                            }
-                    }
-                    if (window.len == 0) {
-                        EmptyState(
-                            title = "Aucun pour l'instant",
-                            glyph = NzGlyph.ThumbsDown,
-                        )
-                    } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxWidth().height(DISLIKES_HEIGHT),
-                        ) {
-                            items(window.len, key = { index -> window.rowAt(index)?.key ?: "ligne-$index" }) { index ->
-                                val row = window.rowAt(index)
-                                if (row == null) {
-                                    SkeletonRow()
-                                } else if (row.key in model.hiddenDislikes) {
-                                    // Removed optimistically: the row is gone in the
-                                    // same frame, and comes back if the server refuses.
-                                } else {
-                                    TrackRowView(
-                                        row = row,
-                                        playing = false,
-                                        onClick = {},
-                                        onMore = { model.undislike(row) },
-                                        onSwipeQueue = {},
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    DislikesList(
+                        source = remember(handle) { handle.asRowSource() },
+                        hidden = model.hiddenDislikes,
+                        onRemove = model::undislike,
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * `DislikedTracks.svelte`: 30 rows, then « Afficher N de plus » — rows in the
+ * page, not a list scrolling inside a 380 dp box inside a page that scrolls.
+ *
+ * Every row shown is composed (a `Column`, not a lazy list), so the rows read
+ * are exactly the rows shown: one `window()` of 30 at open and one per « de
+ * plus » (rule 4; `DislikesListTest` counts them). Not a `ListWindow`: its
+ * eviction follows a lazy viewport, and here past four pages it would drop rows
+ * still on the page and leave skeletons nobody asks to reload.
+ */
+@Composable
+internal fun DislikesList(source: NzRowSource, hidden: Collection<String>, onRemove: (uniffi.nz_ffi.TrackRow) -> Unit) {
+    val total = remember(source) { source.len() }
+    var shown by rememberSaveable { mutableIntStateOf(DISLIKES_PAGE) }
+    val visible = minOf(shown, total)
+    // A cache, not state: the handle's `window` is an in-memory slice, so the
+    // rows are read in the frame that shows them — no skeleton flash.
+    val rows = remember(source) { ArrayList<uniffi.nz_ffi.TrackRow>() }
+    if (rows.size < visible) rows += source.window(rows.size, visible - rows.size)
+    if (total == 0) {
+        EmptyState(
+            title = "Aucun pour l'instant",
+            glyph = NzGlyph.ThumbsDown,
+        )
+        return
+    }
+    Column {
+        for (row in rows.take(visible)) {
+            // Removed optimistically: the row is gone in the same frame, and
+            // comes back if the server refuses.
+            if (row.key in hidden) continue
+            key(row.key) { DislikeRow(row, onRemove = { onRemove(row) }) }
+        }
+        if (total > shown) {
+            val more = minOf(DISLIKES_PAGE, total - shown)
+            NzButton(
+                text = "Afficher $more de plus",
+                onClick = { shown += DISLIKES_PAGE },
+                kind = NzButtonKind.Ghost,
+                modifier = Modifier.padding(top = NzSpacing.xs),
+            )
+        }
+    }
+}
+
+/**
+ * One row of « Titres que vous n'aimez pas »: the sleeve, the names, and
+ * « Retirer » spelled out. The ⋯ button used to remove the dislike at once —
+ * a glyph that everywhere else opens a menu, taken back with no word.
+ */
+@Composable
+private fun DislikeRow(row: uniffi.nz_ffi.TrackRow, onRemove: () -> Unit) {
+    val colors = Sillon.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = NzSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(row.title, style = Sillon.type.rowTitle, color = colors.tx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(row.artists, style = Sillon.type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        NzButton(
+            text = "Retirer",
+            onClick = onRemove,
+            kind = NzButtonKind.Ghost,
+            modifier = Modifier.semantics { contentDescription = "Retirer ${row.title} de « Je n'aime pas »" },
+        )
     }
 }
 
@@ -666,19 +706,6 @@ internal fun <T> settingsPhase(section: SettingsModel.Section<T>): String = when
     section.failure != null && section.data == null -> SETTINGS_PHASE_FAILED
     section.data == null -> SETTINGS_PHASE_LOADING
     else -> SETTINGS_PHASE_CONTENT
-}
-
-/** An unloaded row: the design system's skeleton, never a blank line. */
-@Composable
-private fun SkeletonRow() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .padding(vertical = NzSpacing.xs),
-    ) {
-        fr.neezer.mobile.designsystem.Skeleton(modifier = Modifier.fillMaxWidth().height(40.dp))
-    }
 }
 
 /** « Assistance » : the two versions, the report, the share. */
@@ -870,8 +897,5 @@ internal fun NzLevelSlider(
 /** The level slider's thumb, and the dot its track ends in. */
 private val THUMB = 22.dp
 
-/** The rows a dislike card draws at once; the window fetches 64-row pages. */
-internal const val VISIBLE_ROWS = 8
-
-/** The card's own scroll window: a list inside a page that already scrolls. */
-internal val DISLIKES_HEIGHT = 380.dp
+/** `DislikedTracks.svelte#PAGE`: the rows shown at once, and each « de plus ». */
+private const val DISLIKES_PAGE = 30
