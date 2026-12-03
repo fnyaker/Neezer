@@ -367,19 +367,66 @@ class ReleasesTestCase(_Library):
 
     def test_each_artist_is_asked_once_per_period(self):
         stats = self.run_job()
-        # one favourite: its similar artists, the tops of its 3 links, then
-        # the releases of the favourite and its 2 closest, then the tracklist
-        # of each of the two releases found (the fake knows neither: NotFound,
-        # kept as an empty list and never asked again).
+        # one favourite: its similar artists, the tops of its 3 links, the
+        # similar artists of its 2 least known links (a second hop, empty
+        # here), then the releases of the favourite and its 2 closest, then
+        # the tracklist of each of the two releases found (the fake knows
+        # neither: NotFound, kept as an empty list and never asked again).
         self.assertEqual(dict(self.fake.calls),
-                         {"similar_artists": 1, "artist_top": 3, "artist_releases": 3, "get_album": 2})
-        self.assertEqual(stats["asked"], 9)
+                         {"similar_artists": 3, "artist_top": 3, "artist_releases": 3, "get_album": 2})
+        self.assertEqual(stats["asked"], 11)
         self.fake.calls.clear()
         self.run_job()
         self.assertEqual(sum(self.fake.calls.values()), 0)  # nothing is due yet
         ArtistWatch.update(checked=dbmod.now() - datetime.timedelta(hours=7)).execute()
         self.run_job()
         self.assertEqual(dict(self.fake.calls), {"artist_releases": 3})
+
+    def test_the_least_known_artists_and_their_neighbours_are_read_too(self):
+        # 20 close artists, the most famous first (the provider's order); the
+        # job reads the tops of the first 5, of the 5 least known further
+        # down, the similar artists of the 2 least known overall, and the tops
+        # of the 3 least known of THOSE.
+        self.fake.related = {"100": [
+            {"ref": str(800 + i), "name": f"R{i}", "fans": 2_000_000 // (i + 1)} for i in range(20)
+        ]}
+        self.fake.related["819"] = [  # the least known: 100 000 fans
+            {"ref": str(900 + i), "name": f"H{i}", "fans": 50_000 - 2_000 * i} for i in range(10)
+        ] + [{"ref": "100", "name": "Fav", "fans": 9_000_000}]
+        self.fake.tops = {
+            str(r): [{"ref": f"t{r}", "title": f"hit {r}", "artists": [{"name": str(r)}], "duration": 200}]
+            for r in list(range(800, 820)) + list(range(900, 910))
+        }
+        self.fake.releases = {}
+        log = []
+        for method in ("artist_top", "similar_artists"):
+            real = getattr(self.fake, method)
+
+            def spy(ref, limit=20, _real=real, _m=method):
+                log.append((_m, ref))
+                return _real(ref)
+
+            setattr(self.fake, method, spy)
+        self.run_job()
+        tops = [c for c in log if c[0] == "artist_top"]
+        asked = {c[1] for c in tops}
+        self.assertEqual(asked & {str(800 + i) for i in range(5)}, {str(800 + i) for i in range(5)})
+        self.assertEqual(asked & {str(800 + i) for i in range(5, 20)}, {str(800 + i) for i in range(15, 20)})
+        self.assertEqual(asked & {str(900 + i) for i in range(10)}, {"909", "908", "907"})
+        self.assertNotIn("100", asked)  # the favourite itself is no discovery
+        hops = [c[1] for c in log if c[0] == "similar_artists"]
+        self.assertEqual(hops, ["100", "819", "818"])
+        row = ArtistLink.get((ArtistLink.artist_ref == "100") & (ArtistLink.other_ref == "819"))
+        self.assertEqual(row.fans, 100_000)
+        self.assertEqual(ArtistLink.select().where(ArtistLink.artist_ref == "819").count(), 11)
+        # a week later: the favourite's list again; the hop read this week is
+        # not (819's list is fresh; 818 answered an empty list, which leaves no
+        # row to date, so it is asked again — once a week, with its source)
+        self.fake.calls.clear()
+        ArtistWatch.update(linked=dbmod.now() - datetime.timedelta(days=8)).execute()
+        self.run_job()
+        self.assertEqual(self.fake.calls.get("similar_artists"), 2)
+        self.assertEqual(self.fake.calls.get("artist_top", 0), 0)  # all read this week
 
     def test_the_releases_titles_are_listed_from_the_database(self):
         self.fake.albums = {"1001": {"title": "Fav new", "tracks": ["t1", "t2"]}}
@@ -476,6 +523,28 @@ class UpgradeTestCase(unittest.TestCase):
         conn.close()
         # nobody moved the slider: the default level
         self.assertEqual(discover.level_of(u), discover.DEFAULT_LEVEL)
+
+    def test_a_20261125_server_gains_the_fan_count_and_keeps_its_links(self):
+        ArtistLink.create(provider="deezer", artist_ref="1", other_ref="2", other_name="B",
+                          score=1.0, pos=0, fans=5)
+        release_database()
+        conn = sqlite3.connect(self.path)
+        conn.execute("ALTER TABLE artist_link DROP COLUMN fans")
+        conn.execute("UPDATE meta SET value = '20261125' WHERE key = 'schema_version'")
+        conn.commit()
+        conn.close()
+        init_database(self.uri)
+        self.assertEqual(Meta["schema_version"].value, dbmod.SCHEMA_VERSION)
+        row = ArtistLink.get(ArtistLink.other_ref == "2")
+        self.assertEqual((row.other_name, row.fans), ("B", None))
+        # replayed (a database that skipped it) it changes nothing
+        import importlib
+
+        ArtistLink.update(fans=7).execute()
+        release_database()
+        importlib.import_module("neezer.schema.migration.sqlite.20261203").apply({"database": self.path})
+        init_database(self.uri)
+        self.assertEqual(ArtistLink.get(ArtistLink.other_ref == "2").fans, 7)
 
     def test_the_tables_are_in_the_copy_between_engines(self):
         order = {m._meta.table_name for m in dbmod._migration_order()}

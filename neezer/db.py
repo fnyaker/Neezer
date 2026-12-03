@@ -38,7 +38,7 @@ from .media_types import transcode_mimetype
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "20261125"
+SCHEMA_VERSION = "20261203"
 
 
 def now():
@@ -1865,6 +1865,8 @@ class ArtistLink(_Model):
     score = FloatField()
     pos = IntegerField()
     fetched = DateTimeField(default=now)
+    #: How many fans the provider counts for ``other`` (None: not told).
+    fans = IntegerField(null=True)
 
     class Meta:
         table_name = "artist_link"

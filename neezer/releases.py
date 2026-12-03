@@ -9,9 +9,10 @@ Every few hours (``every``, 6 by default) a background thread asks each
 provider that can answer (capability ``related``) what the artists people have
 starred put out lately, and keeps it in ``artist_release``. Once a week per
 favourite it also reads the artists the provider lists as close
-(``artist_link``) and the most played titles of the nearest of them
-(``artist_top``): the material discovery offers of an artist the library holds
-nothing of. The ``close`` nearest artists of each favourite (2 by default, 60 in
+(``artist_link``, with each one's fan count) and the most played titles of the
+nearest of them, of the least known of them and of the least known artists
+close to those (``artist_top``): the material discovery offers of an artist the
+library holds nothing of. The ``close`` nearest artists of each favourite (2 by default, 60 in
 all) are watched for releases too, so the "Nouveautés" shelf carries a few
 artists very close to the favourites.
 
@@ -68,6 +69,17 @@ LINK_EVERY = datetime.timedelta(days=7)
 LINKS_KEPT = 20
 TOPS_OF = 5
 TOP_TITLES = 5
+#: Deeper, for the Flow's "Aventure": the titles of the ``DEEP_TOPS`` least
+#: known artists further down each list (by the provider's fan count), the
+#: similar artists of its ``HOPS`` least known ones (a second hop) and the
+#: titles of the ``HOP_TOPS`` least known of those. The provider orders its
+#: list by popularity as much as by closeness, so the first five of every list
+#: are the names everybody already knows (popularity bias: Kowald, Schedl &
+#: Lex, ECIR 2020; Celma, "Music Recommendation and Discovery in the Long
+#: Tail", 2010). About 19 calls per artist and per week instead of 6.
+DEEP_TOPS = 5
+HOPS = 2
+HOP_TOPS = 3
 #: Releases older than this are dropped from the table.
 KEEP_DAYS = 365
 #: The thread wakes this often to look for due work; the first look waits.
@@ -383,6 +395,7 @@ def _store_links(provider_id, ref, others):
                 "score": round(1.0 - 0.6 * pos / max(1, max(n, LINKS_KEPT) - 1), 4),
                 "pos": pos,
                 "fetched": now(),
+                "fans": _fans(o),
             }
         )
     from .db import db
@@ -393,6 +406,64 @@ def _store_links(provider_id, ref, others):
         ).execute()
         if rows:
             ArtistLink.insert_many(rows).on_conflict_ignore().execute()
+
+
+def _fans(artist):
+    """The provider's fan count of an artist, None when it did not say."""
+    try:
+        n = int(artist.get("fans"))
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _least_known(others, n):
+    """The ``n`` artists of ``others`` with the fewest fans (those the
+    provider gave no count for come last, in its order)."""
+    rows = [o for o in others if str(o.get("ref") or "")]
+    told = sorted((o for o in rows if _fans(o) is not None), key=_fans)
+    return (told + [o for o in rows if _fans(o) is None])[:n]
+
+
+def _tops_of(provider, other, force, stats):
+    """The most played titles of ``other``, unless read this week."""
+    pid = provider.id
+    oref = str(other.get("ref") or "")
+    if not oref:
+        return
+    fresh = ArtistTop.select().where(
+        (ArtistTop.provider == pid) & (ArtistTop.artist_ref == oref)
+        & (ArtistTop.fetched > now() - LINK_EVERY)
+    ).exists()
+    if fresh and not force:
+        return
+    _pause(stats)
+    hits = _ask(provider, "artist_top", oref, stats)
+    if hits is not None:
+        _store_tops(pid, oref, other.get("name"), hits)
+
+
+def _hop(provider, other, skip, force, stats):
+    """The similar artists of a close artist (stored like any list, under its
+    ref) and the titles of the least known of them."""
+    pid = provider.id
+    oref = str(other.get("ref") or "")
+    if not oref:
+        return
+    fresh = ArtistLink.select().where(
+        (ArtistLink.provider == pid) & (ArtistLink.artist_ref == oref)
+        & (ArtistLink.fetched > now() - LINK_EVERY)
+    ).exists()
+    if fresh and not force:
+        return
+    _pause(stats)
+    further = _ask(provider, "similar_artists", oref, stats)
+    if further is None:
+        return
+    _store_links(pid, oref, further)
+    new = [o for o in further[:LINKS_KEPT] if str(o.get("ref") or "") not in skip]
+    for o in _least_known(new, HOP_TOPS):
+        _tops_of(provider, o, force, stats)
 
 
 def _store_tops(provider_id, ref, name, hits):
@@ -568,20 +639,14 @@ def run_once(app, force=False, stats=None) -> dict:
                 others = _ask(provider, "similar_artists", ref, stats)
                 if others is not None:
                     _store_links(pid, ref, others)
-                    for o in others[:TOPS_OF]:
-                        oref = str(o.get("ref") or "")
-                        if not oref:
-                            continue
-                        fresh = ArtistTop.select().where(
-                            (ArtistTop.provider == pid) & (ArtistTop.artist_ref == oref)
-                            & (ArtistTop.fetched > now() - LINK_EVERY)
-                        ).exists()
-                        if fresh and not force:
-                            continue
-                        _pause(stats)
-                        hits = _ask(provider, "artist_top", oref, stats)
-                        if hits is not None:
-                            _store_tops(pid, oref, o.get("name"), hits)
+                    near = others[:TOPS_OF]
+                    deep = _least_known(others[TOPS_OF:LINKS_KEPT], DEEP_TOPS)
+                    for o in near + deep:
+                        _tops_of(provider, o, force, stats)
+                    # a second hop from the least known of the list
+                    skip = {ref} | {str(o.get("ref") or "") for o in others}
+                    for o in _least_known(others[:LINKS_KEPT], HOPS):
+                        _hop(provider, o, skip, force, stats)
                 _watch(pid, ref, name, linked=now())
                 _pause(stats)
             # 2. who is watched: the favourites and their nearest

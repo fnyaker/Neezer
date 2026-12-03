@@ -65,9 +65,11 @@ LOT = (
     "20261121",
     "20261124",
     "20261125",
+    "20261203",
 )
 
 EXPECTED_SHAPE = {
+    "artist_link": ("fans",),
     "playlist": (
         "version",
         "members_version",
@@ -1098,6 +1100,34 @@ class UpgradeFrom20261124TestCase(_ExternalDatabaseTestCase):
         self.assertEqual(User.select().count(), 2)
 
 
+class UpgradeFrom20261125TestCase(_ExternalDatabaseTestCase):
+    """A 20261125 server has every close artist without its fan count. The
+    column arrives empty (the next weekly read fills it) and every link stays."""
+
+    def test_an_upgraded_server_gains_the_fan_count_and_keeps_its_links(self):
+        from neezer.db import ArtistLink
+
+        for pos in range(3):
+            ArtistLink.create(provider="deezer", artist_ref="1", other_ref=str(10 + pos),
+                              other_name=f"N{pos}", score=1.0 - 0.1 * pos, pos=pos,
+                              fans=1000 * (pos + 1))
+        _drop_column("artist_link", "fans")
+        _rewind("20261125")
+        release_database()
+        init_database(URI)
+
+        self.assertEqual(Meta["schema_version"].value, SCHEMA_VERSION)
+        self.assertEqual(dbmod._missing_columns(), [])
+        _assert_shape(self)
+        rows = sorted((r.other_ref, r.other_name, r.pos, r.fans) for r in ArtistLink.select())
+        self.assertEqual(rows, [("10", "N0", 0, None), ("11", "N1", 1, None), ("12", "N2", 2, None)])
+        ArtistLink.update(fans=42).where(ArtistLink.other_ref == "10").execute()
+        for _ in range(2):
+            _replay("20261203")
+        self.assertEqual(ArtistLink.get(ArtistLink.other_ref == "10").fans, 42)
+        self.assertEqual(ArtistLink.select().count(), 3)
+
+
 class RepairPathTestCase(_ExternalDatabaseTestCase):
     """A database marked current but missing a table or a column is repaired at
     boot: this is the shape check that reads information_schema, and the replays
@@ -1119,11 +1149,13 @@ class RepairPathTestCase(_ExternalDatabaseTestCase):
         _drop_column("podcast_transcript", "worker_name")
         _drop_column("user", "name_key")
         _drop_column("user", "lan_serial")
+        _drop_column("artist_link", "fans")
 
         release_database()
         init_database(URI)
 
         self.assertEqual(dbmod._missing_columns(), [])
+        self.assertIn("fans", _columns("artist_link"))
         self.assertEqual(Invite.select().count(), 0)
         self.assertEqual(PodcastTranscriptLease.select().count(), 0)
         self.assertEqual(LanDeviceKey.select().count(), 0)

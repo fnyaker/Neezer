@@ -621,6 +621,7 @@ CREATE TABLE IF NOT EXISTS artist_link (
     score FLOAT NOT NULL,
     pos INTEGER NOT NULL,
     fetched DATETIME NOT NULL,
+    fans INTEGER,
     PRIMARY KEY (provider, artist_ref, other_ref),
     INDEX index_artist_link_other (provider, other_ref)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;

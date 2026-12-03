@@ -773,7 +773,17 @@ app looked untouched — and the cleanup decides what to drop from exactly this 
   (`REPEAT_HOURS`, from the person's log: the players send only the last 40 heard, so in a long session a title came
   back after ~3 h), unless fewer than 12 candidates would be left. Measured before → after at the default level:
   loops 61 → 6 % of picks, repeats in 10 h 63 → 0, new artists 38 → 62 %; at "Aventure" (0.8) known 34 → 7 %, new
-  artists 66 → 93 %. It is chosen ONE TITLE AT A TIME (`discover.flow_next`, `POST /api/flow/next`):
+  artists 66 → 93 %.
+  **"Aventure" means LITTLE-KNOWN artists**, and the provider's related list is ordered by popularity as much as by
+  closeness (Kowald, Schedl & Lex, popularity bias, ECIR 2020), so its first five are the names everybody knows.
+  `releases.py` therefore also reads, once a week per source artist, the tops of the 5 LEAST known further down each
+  list (by `artist_link.fans`, Deezer's `nb_fan`, schema `20261203`), the related lists of the 2 least known (a second
+  hop) and the tops of the 3 least known of those: ~19 calls per artist per week instead of 6, spread, reniced,
+  `quiet_wait`. `discover.link_distance` puts a close artist at `0.28 + 0.22·pos/19 + 0.2·obscurity` (second hop
+  `0.50 + 0.15·pos/19 + 0.2·obscurity`), obscurity 0 at a million fans, 0.5 at ten thousand, 1 at a hundred; its
+  catalogue titles +0.10. `_links` is read once per profile (`Taste.links_memo`: `/api/recommend` reads it for titles,
+  albums and artists). Measured at 0.8: picks by an artist under 10 000 fans 0 % → 92 % (62 % with the new data and the
+  old distances), 0 % at the default level. It is chosen ONE TITLE AT A TIME (`discover.flow_next`, `POST /api/flow/next`):
   the pool is built once per session (`sid`, kept 15 min), then each pick weighs the session (heard through +0.4,
   skipped under 30 s −0.35, "plus comme ça" +1, "moins comme ça" −0.75, older events fading ×0.85/×0.9) as
   `exp(1.5·affinity)` over the stored neighbours (Rocchio: the negative weaker than the positive). Skips IN A ROW
