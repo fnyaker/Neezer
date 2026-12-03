@@ -9117,6 +9117,15 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     Transcription (`openRequested(id, transcript = false)`). Un chapitre touché pendant que CET
     épisode joue fait `seek` — jamais `play`, qui relançait la file au début de l'épisode
     (`PlayerEpisodePanelTest`). Squelette pendant le chargement, la cause si l'émission ne se lit pas.
+23. **Le chapitre de l'épisode se lit EN ENTIER** (`ctxLine` du web : « Chapitre N · titre »,
+    « Prochain chapitre · … », « N chapitres », « À propos »). À 360 dp, à côté de « 1× », de la lune,
+    du badge et du « ⋯ », le centre de l'en-tête garde ~60 dp : une ligne donnait « Chapitr… », deux
+    « Chapitre 2 · Le … » (le web tronque aussi). Sur téléphone la ligne est donc une rangée à elle
+    sous l'en-tête (48 dp, ouvre « À propos ») ; sur fenêtre large elle reste au centre. Elle suit la
+    tête de lecture par un `derivedStateOf` : l'en-tête se recompose au changement de CHAPITRE, pas à
+    chaque image. Chapitres : la copie disque puis UNE requête par épisode ; un échec garde la copie.
+    Les repères (`ChapterTicks.svelte`) : 2 × 6 dp, cerclés du fond, seulement à ≥ 7 dp par repère.
+    Pas de porte « Paroles » pour un épisode ; « 1× » est la pilule du web (34 dp, `s2`, filet).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 
