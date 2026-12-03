@@ -775,6 +775,120 @@ class SettingsModelTest {
         assertEquals(listOf("saveDeezerArl", "deezerStatus"), service.calls.filter { it == "saveDeezerArl" || it == "deezerStatus" })
         assertEquals(listOf("Compte Deezer connecté"), toasts)
     }
+
+    /**
+     * « Relier YouTube Music »: an empty paste says so with 0 requests; a refusal
+     * stays under the field with the server's reason and the form open; a link is
+     * ONE call that brings both cards' lists back, then closes the form.
+     */
+    @Test
+    fun youtubeHeadersAreOneCallAndARefusalStaysUnderTheField() = runTest {
+        val service = FakeSettingsService()
+        service.services = service.services.copy(
+            services = service.services.services.map { if (it.id == "youtube") it.copy(linked = false, account = null) else it },
+        )
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.linkService("youtube")
+        assertTrue(model.state.youtubeOpen)
+        model.connectYoutube("   ")
+        assertEquals("Collez les en-têtes de la requête.", model.state.youtubeError)
+        assertEquals(0, service.calls.count { it == "connectYoutube" })
+
+        service.failures["connectYoutube"] = IllegalArgumentException("Ces en-têtes ne donnent pas accès à YouTube Music.")
+        model.connectYoutube("cookie: x")
+        assertTrue(model.state.youtubeOpen)
+        assertTrue(model.state.youtubeError!!.contains("Ces en-têtes ne donnent pas accès"))
+
+        service.failures.clear()
+        model.connectYoutube("cookie: SAPISID=x\nx-goog-authuser: 0")
+        assertEquals(2, service.calls.count { it == "connectYoutube" })
+        assertEquals(false, model.state.youtubeOpen)
+        assertEquals(null, model.state.youtubeError)
+        assertTrue(model.state.services.data!!.services.first { it.id == "youtube" }.linked)
+        assertTrue(model.state.accounts.data!!.accounts.any { it.provider == "youtube" })
+        assertEquals(listOf("YouTube Music relié"), toasts)
+    }
+
+    /**
+     * « Choisir ce qui est importé »: the listing is read while the server
+     * lists again, every 1.5 s and 20 times at most, never after the sheet
+     * closed; a tick is ONE write that shows at once; « Tout cocher » sends
+     * only the filtered items that change, in one request; a refusal puts the
+     * box back and says why. Measured: 21 reads for a listing that never ends
+     * (1 + 20), 0 after close.
+     */
+    @Test
+    fun thePickerPollsBoundedTicksOptimisticallyAndPutsARefusalBack() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        val account = SettingsFixtures.account()
+        model.openPicker(account)
+        val picker = model.state.picker!!
+        assertEquals(listOf("artists", "albums"), picker.state.kinds)
+
+        service.refreshingReads = 100
+        picker.start()
+        assertEquals(1, service.calls.count { it == "accountItems:artists" })
+        advanceTimeBy(AccountPickerModel.POLL_MS * 30)
+        assertEquals(1 + AccountPickerModel.MAX_POLLS, service.calls.count { it == "accountItems:artists" })
+        assertEquals("2 / 3", "${picker.state.onCount} / ${picker.state.all.size}")
+
+        // A tick: on at once, one write naming that item.
+        val justice = picker.state.all.first { it.reference == "75" }
+        service.writeGate = CompletableDeferred()
+        picker.toggle(justice)
+        assertTrue(picker.state.all.first { it.reference == "75" }.on)
+        assertTrue("75" in picker.state.pending)
+        picker.toggle(picker.state.all.first { it.reference == "75" })
+        assertEquals("a tap during the write is not a second write", 1, service.calls.count { it == "setAccountItems" })
+        service.writeGate!!.complete(Unit)
+        assertTrue(picker.state.pending.isEmpty())
+        assertTrue("an import started: it is in the library", picker.state.all.first { it.reference == "75" }.inLibrary)
+
+        // « Filtrer » folds accents; « Tout décocher » sends the shown ones only.
+        picker.filter("emilie")
+        assertEquals(listOf("80"), picker.state.shown.map { it.reference })
+        picker.setAll(false)
+        assertEquals("items:artists:false" to "80", service.writes.last())
+        picker.filter("")
+
+        // A refusal: the box comes back, with the cause.
+        service.failures["setAccountItems"] = IllegalStateException("Ce compte ne répond plus.")
+        picker.toggle(picker.state.all.first { it.reference == "27" })
+        val daft = picker.state.all.first { it.reference == "27" }
+        assertTrue(daft.on && daft.inLibrary)
+        assertTrue(toasts.last().contains("Ce compte ne répond plus."))
+
+        // Another tab reads its own kind once; closing stops every read.
+        picker.pick("albums")
+        assertEquals(1, service.calls.count { it == "accountItems:albums" })
+        model.closePicker()
+        assertNull(model.state.picker)
+        val reads = service.calls.count { it.startsWith("accountItems") }
+        advanceTimeBy(AccountPickerModel.POLL_MS * 5)
+        assertEquals(reads, service.calls.count { it.startsWith("accountItems") })
+    }
+
+    /** A broken account opens no sheet; a failed read says why and « Réessayer » asks for a fresh listing. */
+    @Test
+    fun aFailedListingSaysWhyAndRetriesFresh() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.openPicker(SettingsFixtures.account(status = "broken"))
+        assertNull(model.state.picker)
+        model.openPicker(SettingsFixtures.account())
+        val picker = model.state.picker!!
+        service.failures["accountItems:artists"] = IllegalStateException("Deezer n'a pas répondu.")
+        picker.start()
+        assertTrue(picker.state.listing.error!!.contains("Deezer n'a pas répondu."))
+        service.failures.clear()
+        picker.retry()
+        assertEquals(1, service.calls.count { it == "accountItems:artists:fresh" })
+        assertNull(picker.state.listing.error)
+        assertEquals(3, picker.state.all.size)
+    }
 }
 
 /** A releases status as `neezer/releases.py#status` answers it. */

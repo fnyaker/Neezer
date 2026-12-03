@@ -52,6 +52,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
@@ -366,8 +367,10 @@ private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
         }
         }
     }
+    state.picker?.let { picker -> AccountPickerSheet(picker, onDismiss = model::closePicker) }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, account: AccountData) {
     val colors = Sillon.colors
@@ -431,13 +434,23 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        ) {
             NzButton(
                 text = if (account.runningPhase != null) "Import en cours…" else "Importer maintenant",
                 onClick = { model.importNow(account) },
                 glyph = NzGlyph.Download,
                 kind = NzButtonKind.Secondary,
                 enabled = !state.busy && account.runningPhase == null && account.status !in setOf("auth", "broken"),
+            )
+            NzButton(
+                text = "Choisir les artistes…",
+                onClick = { model.openPicker(account) },
+                glyph = NzGlyph.Users,
+                kind = NzButtonKind.Secondary,
+                enabled = account.status !in setOf("auth", "broken"),
             )
             if (!account.server) {
                 NzButton(
@@ -935,12 +948,15 @@ private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
                                 enabled = !state.busy,
                             )
                             service.ready -> NzButton(
-                                text = "Relier",
+                                text = if (service.id == "youtube" && state.youtubeOpen) "Fermer" else "Relier",
                                 onClick = { model.linkService(service.id) },
                                 kind = NzButtonKind.Secondary,
                                 enabled = !state.busy,
                             )
                         }
+                    }
+                    if (service.id == "youtube" && !service.linked) {
+                        NzAppear(visible = state.youtubeOpen) { YoutubeConnectForm(model, state) }
                     }
                 }
                 // The operator's own Spotify app: only an administrator sets it.
@@ -1052,6 +1068,72 @@ private fun SpotifyWarning(text: String) {
 
 /** The web's `.warn` amber (`#f0b44c`): a caution, not the accent nor a failure. */
 private val WARN = androidx.compose.ui.graphics.Color(0xFFF0B44C)
+
+/**
+ * « Relier YouTube Music » (`YoutubeConnect.svelte`): YouTube Music has no
+ * consent page an app can open, so the session is the request headers of a
+ * browser signed in to it, copied on a computer and pasted here. The three
+ * steps ARE the form (without them nobody finds what to paste), numbered like
+ * the web's `<ol>`; the server's refusal stays under the field.
+ */
+@Composable
+private fun YoutubeConnectForm(model: SettingsModel, state: SettingsModel.State) {
+    val colors = Sillon.colors
+    var headers by remember { mutableStateOf("") }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 26.dp, bottom = NzSpacing.s),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        YOUTUBE_STEPS.forEachIndexed { index, step ->
+            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                Text("${index + 1}.", style = Sillon.type.bodySmall, color = colors.dim, modifier = Modifier.width(18.dp))
+                Text(step, style = Sillon.type.bodySmall, color = colors.tx)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 112.dp)
+                .background(colors.s2, RoundedCornerShape(NzRadius.field))
+                .border(1.dp, if (state.youtubeError != null) nzDangerInk() else colors.ln, RoundedCornerShape(NzRadius.field))
+                .padding(NzSpacing.m),
+        ) {
+            if (headers.isEmpty()) {
+                Text(
+                    "accept: */*\nauthorization: SAPISIDHASH …\ncookie: …\nx-goog-authuser: 0",
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+            }
+            BasicTextField(
+                value = headers,
+                onValueChange = { headers = it },
+                textStyle = Sillon.type.mono.copy(color = colors.tx),
+                cursorBrush = SolidColor(colors.acText),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 88.dp)
+                    .semantics { contentDescription = "En-têtes de la requête YouTube Music" },
+            )
+        }
+        state.youtubeError?.let { Text(it, style = Sillon.type.bodySmall, color = nzDangerInk()) }
+        NzButton(
+            text = if (state.youtubeBusy) "Vérification…" else "Relier YouTube Music",
+            onClick = { model.connectYoutube(headers) },
+            enabled = headers.isNotBlank() && !state.youtubeBusy,
+            glyph = NzGlyph.Youtube,
+        )
+    }
+}
+
+/** `YoutubeConnect.svelte`'s three steps, in its words. */
+private val YOUTUBE_STEPS = listOf(
+    "Sur un ordinateur, ouvrez music.youtube.com connecté à votre compte.",
+    "Outils de développement (F12) → onglet Réseau, puis cliquez sur « Bibliothèque ».",
+    "Choisissez une requête browse (méthode POST) → En-têtes de la requête → copiez-les tous.",
+)
 
 /** A Spotify client id is 32 hexadecimal characters (`services.py#spotify_app`). */
 private const val SPOTIFY_CLIENT_ID_LENGTH = 32

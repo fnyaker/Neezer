@@ -105,6 +105,14 @@ class SettingsModel(
         val serverFailure: String? = null,
         val deezer: DeezerStatusData? = null,
         val deezerChecking: Boolean = false,
+        /** « Relier YouTube Music » is open under the YouTube row. */
+        val youtubeOpen: Boolean = false,
+        /** The headers are being checked by the server (« Vérification… »). */
+        val youtubeBusy: Boolean = false,
+        /** Why the server refused the headers, said under the field. */
+        val youtubeError: String? = null,
+        /** « Choisir ce qui est importé » is open on this account. */
+        val picker: AccountPickerModel? = null,
         val dislikes: Section<ListHandle> = Section(),
         val versions: Versions? = null,
         /** The text *Partager le diagnostic* hands to the platform's share sheet. */
@@ -392,6 +400,27 @@ class SettingsModel(
         state = state.copy(accounts = Section(service.setAccountAuto(account.id, listOf(kind), next)))
     }
 
+    /** « Choisir les artistes… »: the sheet over this account's listing. */
+    fun openPicker(account: AccountData) {
+        if (account.status in setOf("auth", "broken")) return
+        state = state.copy(picker = AccountPickerModel(account, service, scope, io, toast))
+    }
+
+    /**
+     * The sheet closed: the accounts are read again (`MyAccounts.svelte`'s
+     * `onclose → load()`), a tick may have started an import.
+     */
+    fun closePicker() {
+        val picker = state.picker ?: return
+        picker.close()
+        state = state.copy(picker = null)
+        scope.launch {
+            val fresh = withContext(io) { runCatching { service.accounts() } }
+            fresh.getOrNull()?.let { state = state.copy(accounts = Section(it)) }
+            pollImports()
+        }
+    }
+
     fun unlinkAccount(account: AccountData) = serverWrite {
         state = state.copy(accounts = Section(service.unlinkAccount(account.id)))
     }
@@ -565,7 +594,7 @@ class SettingsModel(
                 consentPending = id
                 emitServiceLink(ServiceLink(url))
             }
-            "youtube" -> toast("YouTube Music se relie depuis la page Services du site : la session se colle en en-têtes de navigateur.")
+            "youtube" -> toggleYoutube()
             else -> toast("Ce service n'a pas de connexion depuis l'application.")
         }
     }
@@ -576,6 +605,45 @@ class SettingsModel(
     private fun emitServiceLink(link: ServiceLink) {
         pendingLink.clear()
         pendingLink.add(link)
+    }
+
+    /** « Relier » / « Fermer » on the YouTube row (`ServicesSettings.svelte#openYt`). */
+    fun toggleYoutube() {
+        state = state.copy(youtubeOpen = !state.youtubeOpen, youtubeError = null)
+    }
+
+    /**
+     * « Relier YouTube Music » (`YoutubeConnect.svelte#submit`): the pasted
+     * headers, checked by the server; both cards' lists come back (the server
+     * also creates the « Mes comptes » entry). A refusal stays under the field
+     * with the server's own reason; one submission at a time.
+     */
+    fun connectYoutube(headers: String) {
+        if (state.youtubeBusy) return
+        if (headers.isBlank()) {
+            state = state.copy(youtubeError = "Collez les en-têtes de la requête.")
+            return
+        }
+        state = state.copy(youtubeBusy = true, youtubeError = null)
+        scope.launch {
+            try {
+                val linked = withContext(io) { service.connectYoutube(headers) }
+                state = state.copy(
+                    services = Section(linked.services),
+                    accounts = Section(linked.accounts),
+                    youtubeOpen = false,
+                    youtubeBusy = false,
+                )
+                toast("YouTube Music relié")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = state.copy(
+                    youtubeBusy = false,
+                    youtubeError = NzErrors.text(e).ifBlank { "Impossible de relier ce compte." },
+                )
+            }
+        }
     }
 
     /** The service whose consent page the browser holds, until the app is back. */

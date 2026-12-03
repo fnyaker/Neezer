@@ -186,6 +186,47 @@ class SettingsGoldenTest {
         assertTrue("setSpotifyApp" in service.calls)
     }
 
+    /** « Relier » on YouTube Music opens the web's three steps and the headers field. */
+    @Test
+    fun youtubeConnectAt360() {
+        val service = FakeSettingsService().apply {
+            services = services.copy(
+                services = services.services.map { if (it.id == "youtube") it.copy(linked = false, account = null) else it },
+            )
+        }
+        render(section = "account", service = service)
+        awaitText("YouTube Music")
+        val c = rule.composeRule
+        c.onAllNodesWithText("Relier")[0].performClick()
+        awaitText("Relier YouTube Music")
+        c.onNodeWithText("Fermer").assertExists()
+        c.onNodeWithText("Relier YouTube Music").performScrollTo()
+        c.waitForIdle()
+        rule.capture("settings-youtube-relier-360dp-f1.0.png")
+    }
+
+    /** « Choisir les artistes… » opens the account's listing: tabs, « Filtrer », the count, the boxes. */
+    @Test
+    fun accountPickerAt360() {
+        val service = FakeSettingsService()
+        render(section = "sources", service = service)
+        awaitText("Choisir les artistes…")
+        val c = rule.composeRule
+        c.onNodeWithText("Choisir les artistes…").performScrollTo().performClick()
+        awaitText("Choisir ce qui est importé")
+        awaitText("Émilie Simon")
+        c.onNodeWithText("2 / 3").assertExists()
+        c.onNodeWithText("Dans votre bibliothèque", useUnmergedTree = true).assertExists()
+        rule.captureScreen("settings-choisir-import-360dp-f1.0.png")
+        // Closed again: one window left (the end-of-test accessibility check reads
+        // ONE root), and the accounts are read back after the sheet.
+        val before = service.calls.count { it == "accounts" }
+        c.onNodeWithContentDescription("Fermer").performClick()
+        awaitText("Choisir les artistes…")
+        c.onNodeWithText("Choisir ce qui est importé").assertDoesNotExist()
+        assertTrue(service.calls.count { it == "accounts" } > before)
+    }
+
     /** The administrator's ARL card: « Connecté — Léa », the Deezer login, then the pasted ARL. */
     @Test
     fun deezerArlAt360() {

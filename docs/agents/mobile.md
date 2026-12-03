@@ -9305,6 +9305,29 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   (`aResumeReadsTheServicesOnceAndOnlyAfterAConsentPage`).
 - **Un libellé coupé à 360 dp est un défaut, même copié du web.** « Se connecter avec mon compte
   Deezer » perdait sa fin dans la carte (golden) : « Se connecter avec Deezer ».
+- **« Relier YouTube Music » : une requête, et les deux listes relues.** Le serveur vérifie les
+  en-têtes collés, les chiffre ET crée l'entrée « Mes comptes » : `connect_youtube` relit
+  `/api/services` puis `/api/me/accounts` (3 requêtes, les en-têtes dans la première seulement, rien
+  d'eux dans la copie de l'appareil, test `youtube_headers_are_posted_once_and_both_lists_read_back`).
+  Un collage vide coûte 0 requête. Le refus du serveur reste sous le champ, formulaire ouvert, dans
+  l'encre d'erreur (`nzDangerInk`, pas `hrt` qui est le cœur). Les trois étapes du web SONT le
+  formulaire ; la note de chiffrement du web n'est pas reprise (règle 5). Numéros d'étape dans une
+  colonne de 18 dp : sans elle, « 1. » et « 2. » décalaient le texte de 5 px.
+- **« Choisir ce qui est importé » vit avec sa feuille.** Le serveur répond sa dernière liste tout
+  de suite et liste à nouveau derrière (`refreshing`) : la feuille relit toutes les 1,5 s, 20 fois au
+  plus, comme `AccountPicker.svelte`. Mesuré : 21 lectures pour une liste qui ne finit jamais, et 0
+  après la fermeture. Fermer la feuille ANNULE ses lectures (`AccountPickerModel.close`, appelé par
+  `closePicker` et par la sortie de composition) : sans cela, 4 lectures continuaient après la
+  fermeture (attrapé par `thePickerPollsBoundedTicksOptimisticallyAndPutsARefusalBack`). Une coche
+  est optimiste et UNE requête, même pour « Tout cocher » ; un toucher pendant l'écriture n'en fait
+  pas une seconde, et un refus remet la case avec la cause. « Filtrer » ignore accents et casse. La
+  liste n'est jamais gardée sur l'appareil (elle est au compte). Les lignes d'aide du pied (« Décoché :
+  plus suivi… ») ne sont pas reprises (règle 5).
+- **Une feuille dans sa propre fenêtre se capture à l'écran, et se referme avant la fin du test.**
+  `NzSheetWindow` est un `Dialog` : `capture()` (la racine de la composition) en trouve deux, et le
+  contrôle d'accessibilité de fin de test aussi. `ScreenGoldenRule.captureScreen` prend toutes les
+  fenêtres ; le test referme ensuite la feuille (« Fermer »), ce qui vérifie aussi la relecture des
+  comptes après elle.
 - **Un titre qui porte déjà le genre est coché et immobile, et n'est pas renvoyé** (`picked[key] =
   !r.disagree && !r.same`) ; l'aperçu est une `LazyColumn` (un artiste va jusqu'au plafond du serveur) ;
   une case vide se dessine dans l'encre atténuée, 1,5 dp (le liseré disparaissait sur le fond de la

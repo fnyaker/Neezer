@@ -139,6 +139,17 @@ class ScreenGoldenRule(
         composeRule.onRoot().captureRoboImage(java.io.File(outputDirectoryPath, name))
     }
 
+    /**
+     * Capture the whole SCREEN as [name]: every window, a dialog's included. A
+     * sheet opened from a scrolled page lives in a window of its own
+     * (`NzSheetWindow`), and [capture] — the composition's root — would find two
+     * roots and draw neither the page nor the sheet over it.
+     */
+    fun captureScreen(name: String) {
+        composeRule.waitForIdle()
+        com.github.takahirom.roborazzi.captureScreenRoboImage(java.io.File(outputDirectoryPath, name).path)
+    }
+
     private companion object {
         fun goldenRoot(): String =
             System.getProperty("nz.goldens")

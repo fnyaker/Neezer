@@ -60,6 +60,12 @@ interface SettingsService {
     suspend fun setDefaultAccount(id: String?): AccountsData
     suspend fun importAccount(id: String, kinds: List<String>): AccountsData
 
+    /** « Choisir ce qui est importé »: one kind of an account's listing. */
+    suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData
+
+    /** Tick or untick items in one request; `true` when an import started now. */
+    suspend fun setAccountItems(id: String, kind: String, refs: List<String>, on: Boolean): Boolean
+
     // -- who may use what ---------------------------------------------------
     fun cachedAccess(): AccessData?
     suspend fun access(): AccessData
@@ -74,6 +80,7 @@ interface SettingsService {
     suspend fun disconnectService(id: String): ServicesData
     suspend fun setSpotifyApp(clientId: String): ServicesData
     suspend fun spotifyAuthorize(): String
+    suspend fun connectYoutube(headers: String): uniffi.nz_ffi.YoutubeLinked
 
     // -- the server's own settings (admin only) -----------------------------
     fun cachedServerSettings(): ServerSettingsData?
@@ -124,6 +131,12 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
     override suspend fun importAccount(id: String, kinds: List<String>): AccountsData =
         api.importAccount(id, kinds)
 
+    override suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData =
+        api.accountItems(id, kind, fresh)
+
+    override suspend fun setAccountItems(id: String, kind: String, refs: List<String>, on: Boolean): Boolean =
+        api.setAccountItems(id, kind, refs, on)
+
     override fun cachedAccess(): AccessData? = api.cachedAccess()
 
     override suspend fun access(): AccessData = api.access()
@@ -151,6 +164,8 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
     override suspend fun setSpotifyApp(clientId: String): ServicesData = api.setSpotifyApp(clientId)
 
     override suspend fun spotifyAuthorize(): String = api.spotifyAuthorize()
+
+    override suspend fun connectYoutube(headers: String): uniffi.nz_ffi.YoutubeLinked = api.connectYoutube(headers)
 
     override fun cachedServerSettings(): ServerSettingsData? = api.cachedServerSettings()
 

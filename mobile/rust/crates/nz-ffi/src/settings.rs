@@ -240,6 +240,8 @@ pub struct AccountData {
     pub lossless: Option<bool>,
     /// The KIND of a failure only, when the account is broken.
     pub error: Option<String>,
+    /// What « Choisir les artistes… » lists one by one, in the server's order.
+    pub pickable: Vec<String>,
 }
 
 /// `kind` → count, for an import's report.
@@ -291,6 +293,53 @@ impl From<core_settings::AccountView> for AccountData {
             last_kept,
             lossless: account.lossless,
             error: account.error,
+            pickable: account.pickable,
+        }
+    }
+}
+
+/// One item of an account's listing (« Choisir ce qui est importé »).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct AccountItemData {
+    /// The provider's own id: what a tick sends back.
+    pub reference: String,
+    pub title: String,
+    /// An album's artists, a playlist's « 12 titres ».
+    pub detail: Option<String>,
+    pub cover: Option<String>,
+    /// Ticked: imported.
+    pub on: bool,
+    /// Already starred here.
+    pub in_library: bool,
+}
+
+/// An account's listing of one kind.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct AccountItemsData {
+    pub items: Vec<AccountItemData>,
+    /// A listing runs on the server: read again in 1.5 s.
+    pub refreshing: bool,
+    /// The last listing failed and an older one is shown: its cause.
+    pub notice: Option<String>,
+}
+
+impl From<core_settings::AccountItemsView> for AccountItemsData {
+    fn from(view: core_settings::AccountItemsView) -> Self {
+        AccountItemsData {
+            items: view
+                .items
+                .into_iter()
+                .map(|item| AccountItemData {
+                    reference: item.reference,
+                    title: item.title,
+                    detail: item.detail,
+                    cover: item.cover,
+                    on: item.on,
+                    in_library: item.in_library,
+                })
+                .collect(),
+            refreshing: view.refreshing,
+            notice: view.notice,
         }
     }
 }
@@ -575,6 +624,13 @@ impl From<core_settings::ServerSettingsView> for ServerSettingsData {
     }
 }
 
+/// What « Relier YouTube Music » changed: both cards' lists, read back.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct YoutubeLinked {
+    pub services: ServicesData,
+    pub accounts: AccountsData,
+}
+
 /// `/api/deezer/status` — the provider's own verdict, with its reason.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct DeezerStatusData {
@@ -800,6 +856,37 @@ impl SettingsApi {
         Ok(AccountsData::from(core_settings::accounts_view(&accounts)))
     }
 
+    /// `GET /api/me/accounts/<id>/library/<kind>` — what that account lists
+    /// (`fresh`: « Réessayer » asks for a new listing).
+    pub async fn account_items(
+        &self,
+        id: String,
+        kind: String,
+        fresh: bool,
+    ) -> Result<AccountItemsData, NzError> {
+        let items = self
+            .core
+            .account_items(&id, &kind, fresh)
+            .await
+            .map_err(NzError::from)?;
+        Ok(AccountItemsData::from(items))
+    }
+
+    /// `PUT /api/me/accounts/<id>/library/<kind>` — tick or untick these
+    /// items in one request; `true` when a ticked item's import started now.
+    pub async fn set_account_items(
+        &self,
+        id: String,
+        kind: String,
+        refs: Vec<String>,
+        on: bool,
+    ) -> Result<bool, NzError> {
+        self.core
+            .set_account_items(&id, &kind, refs, on)
+            .await
+            .map_err(NzError::from)
+    }
+
     // --- who may use what -------------------------------------------------
 
     pub fn cached_access(&self) -> Option<AccessData> {
@@ -882,6 +969,21 @@ impl SettingsApi {
             .await
             .map_err(NzError::from)?;
         Ok(ServicesData::from(core_settings::services_view(&services)))
+    }
+
+    /// `POST /api/services/youtube/connect` — « Relier YouTube Music » with the
+    /// pasted request headers; answers the services AND the accounts, both read
+    /// back (the server also creates the « Mes comptes » entry).
+    pub async fn connect_youtube(&self, headers: String) -> Result<YoutubeLinked, NzError> {
+        let (services, accounts) = self
+            .core
+            .connect_youtube(&headers)
+            .await
+            .map_err(NzError::from)?;
+        Ok(YoutubeLinked {
+            services: ServicesData::from(core_settings::services_view(&services)),
+            accounts: AccountsData::from(core_settings::accounts_view(&accounts)),
+        })
     }
 
     /// `PUT /api/services/spotify/app` — the operator's own Spotify app.
@@ -1076,6 +1178,7 @@ mod tests {
             last: None,
             lossless: Some(true),
             error: None,
+            pickable: vec!["artists".into()],
         });
         assert_eq!(data.running_phase, None);
         assert_eq!(data.running_done, 0);

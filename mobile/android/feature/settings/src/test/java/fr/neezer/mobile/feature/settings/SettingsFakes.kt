@@ -136,7 +136,11 @@ object SettingsFixtures {
         lastKept = emptyList(),
         lossless = true,
         error = null,
+        pickable = listOf("artists", "albums"),
     )
+
+    fun item(ref: String, title: String, on: Boolean = true, inLibrary: Boolean = false, detail: String? = null) =
+        uniffi.nz_ffi.AccountItemData(reference = ref, title = title, detail = detail, cover = null, on = on, inLibrary = inLibrary)
 
     fun accounts(accounts: List<AccountData> = listOf(account())) = AccountsData(
         accounts = accounts,
@@ -325,6 +329,32 @@ class FakeSettingsService(
         return accounts
     }
 
+    /** `kind` → what the account lists; `refreshingReads` reads answer « refreshing ». */
+    var listings: MutableMap<String, List<uniffi.nz_ffi.AccountItemData>> = mutableMapOf(
+        "artists" to listOf(
+            SettingsFixtures.item("27", "Daft Punk", inLibrary = true),
+            SettingsFixtures.item("75", "Justice", on = false),
+            SettingsFixtures.item("80", "Émilie Simon"),
+        ),
+        "albums" to listOf(SettingsFixtures.item("301", "Discovery", detail = "Daft Punk")),
+    )
+    var refreshingReads = 0
+    var importedOnTick = true
+
+    override suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData {
+        record(if (fresh) "accountItems:$kind:fresh" else "accountItems:$kind")
+        val refreshing = refreshingReads > 0
+        if (refreshing) refreshingReads--
+        return uniffi.nz_ffi.AccountItemsData(items = listings[kind].orEmpty(), refreshing = refreshing, notice = null)
+    }
+
+    override suspend fun setAccountItems(id: String, kind: String, refs: List<String>, on: Boolean): Boolean {
+        record("setAccountItems")
+        writes += "items:$kind:$on" to refs.joinToString(",")
+        writeGate?.await()
+        return on && importedOnTick
+    }
+
     override fun cachedAccess(): AccessData? = accessCache
 
     override suspend fun access(): AccessData {
@@ -378,6 +408,16 @@ class FakeSettingsService(
     override suspend fun spotifyAuthorize(): String {
         record("spotifyAuthorize")
         return "https://accounts.spotify.com/authorize?x=1"
+    }
+
+    override suspend fun connectYoutube(headers: String): uniffi.nz_ffi.YoutubeLinked {
+        record("connectYoutube")
+        writes += "youtube" to headers
+        services = services.copy(
+            services = services.services.map { if (it.id == "youtube") it.copy(linked = true, account = "nadia") else it },
+        )
+        accounts = accounts.copy(accounts = accounts.accounts + SettingsFixtures.account(id = "yt-1", provider = "youtube", name = "YouTube", isDefault = false))
+        return uniffi.nz_ffi.YoutubeLinked(services, accounts)
     }
 
     override fun cachedServerSettings(): ServerSettingsData? = serverCache
