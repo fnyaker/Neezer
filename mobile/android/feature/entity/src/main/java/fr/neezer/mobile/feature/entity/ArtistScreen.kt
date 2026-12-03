@@ -42,6 +42,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
+import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.TrackRow
 
@@ -91,6 +92,10 @@ private fun artistPhase(state: ArtistModel.State): ArtistPhase {
 
 /** Everything the artist page can do, so the screen stays a pure function. */
 data class ArtistActions(
+    /** A release's long press: `Card.svelte#menu`, the cards' ONE menu. */
+    val albumMenu: ((AlbumCardData) -> Unit)? = null,
+    /** A similar artist's long press: the same menu. */
+    val artistMenu: ((uniffi.nz_ffi.ArtistTileData) -> Unit)? = null,
     val retry: () -> Unit = {},
     /** « Donner un genre à l'artiste » — an administrator's only (`$isAdmin`). */
     val tagGenre: (() -> Unit)? = null,
@@ -398,6 +403,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -430,6 +436,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -450,6 +457,7 @@ private fun LazyListScope.artistOverview(
                         columns = columns,
                         tileSize = tileSize,
                         onOpen = { card -> actions.openAlbum(card.id) },
+                        onMenu = actions.albumMenu,
                         modifier = pad,
                     )
                 }
@@ -470,6 +478,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -482,6 +491,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -489,7 +499,7 @@ private fun LazyListScope.artistOverview(
     if (data.related.isNotEmpty()) {
         item(key = "related-title") { SectionTitle("Artistes similaires", pad) }
         item(key = "related") {
-            ArtistShelf(cards = data.related, onOpen = actions.openArtist, modifier = pad)
+            ArtistShelf(cards = data.related, onOpen = actions.openArtist, modifier = pad, onMenu = actions.artistMenu)
         }
     }
     data.bio?.let { bio ->

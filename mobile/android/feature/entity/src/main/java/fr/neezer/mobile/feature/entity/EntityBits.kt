@@ -48,6 +48,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.TrackRow
 
@@ -152,20 +153,35 @@ internal fun AlbumTile(
     size: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .width(size)
             .clip(RoundedCornerShape(NzRadius.cover))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = if (onMenu != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(bottom = NzSpacing.xs)
             .semantics {
                 contentDescription = "${card.title}, ${albumSubtitle(card)}"
             },
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        CoverImage(url = card.cover, sizeDp = size, seed = card.id)
+        Box {
+            CoverImage(url = card.cover, sizeDp = size, seed = card.id)
+            EntityPlayButton(
+                kind = "album",
+                id = card.id,
+                title = card.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = size,
+            )
+        }
         Text(
             text = card.title,
             style = Sillon.type.label,
@@ -196,6 +212,7 @@ internal fun AlbumGrid(
     tileSize: Dp,
     onOpen: (AlbumCardData) -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: ((AlbumCardData) -> Unit)? = null,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -204,7 +221,7 @@ internal fun AlbumGrid(
         cards.chunked(columns.coerceAtLeast(1)).forEach { line ->
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
                 line.forEach { card ->
-                    AlbumTile(card = card, size = tileSize, onClick = { onOpen(card) })
+                    AlbumTile(card = card, size = tileSize, onClick = { onOpen(card) }, onMenu = onMenu?.let { m -> { m(card) } })
                 }
                 // Keep the last line's tiles their own size instead of stretching.
                 repeat(columns - line.size) {
@@ -221,6 +238,7 @@ internal fun ArtistShelf(
     cards: List<uniffi.nz_ffi.ArtistTileData>,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: ((uniffi.nz_ffi.ArtistTileData) -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -233,13 +251,26 @@ internal fun ArtistShelf(
                 modifier = Modifier
                     .width(96.dp)
                     .clip(RoundedCornerShape(NzRadius.card))
-                    .clickable(role = Role.Button) { onOpen(card.id) }
+                    .combinedClickable(
+                        role = Role.Button,
+                        onLongClick = onMenu?.let { m -> { m(card) } },
+                        onLongClickLabel = if (onMenu != null) "Actions" else null,
+                    ) { onOpen(card.id) }
                     .padding(NzSpacing.xs)
                     .semantics { contentDescription = card.name },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
-                Avatar(name = card.name, sizeDp = 88.dp, url = card.picture)
+                Box {
+                    Avatar(name = card.name, sizeDp = 88.dp, url = card.picture)
+                    EntityPlayButton(
+                        kind = "artist",
+                        id = card.id,
+                        title = card.name,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        sleeve = 88.dp,
+                    )
+                }
                 Text(
                     text = card.name,
                     style = Sillon.type.labelSmall,

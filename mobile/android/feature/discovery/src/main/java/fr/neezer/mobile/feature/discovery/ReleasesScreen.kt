@@ -2,6 +2,8 @@ package fr.neezer.mobile.feature.discovery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.CoverImage
@@ -46,6 +49,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.ReleaseGroupData
 import uniffi.nz_ffi.ReleaseRowData
 import uniffi.nz_ffi.ReleaseShelfData
@@ -60,6 +64,10 @@ data class ReleasesActions(
     val toggleAll: () -> Unit = {},
     val openShelf: (String) -> Unit = {},
     val retry: () -> Unit = {},
+    /** An « Autres sorties » card: the album's page (`Card.svelte#open`). */
+    val openRelease: (ReleaseRowData) -> Unit = {},
+    /** Its long press: the cards' ONE menu (`Card.svelte#menu`). */
+    val releaseMenu: (ReleaseRowData) -> Unit = {},
 )
 
 /**
@@ -202,8 +210,17 @@ fun ReleasesScreen(
                                 modifier = Modifier.semantics { heading() },
                             )
                         }
-                        items(state.others, key = { "other-${it.key}" }) { release ->
-                            OtherReleaseCard(release)
+                        // `Releases.svelte .grid`: Card tiles, two across a phone.
+                        items(state.others.chunked(2), key = { "other-${it.first().key}" }) { pair ->
+                            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                                val gap = NzSpacing.m
+                                val width = (maxWidth - gap) / 2
+                                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                                    pair.forEach { release ->
+                                        OtherReleaseCard(release, width, actions)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -401,24 +418,54 @@ private fun ReleaseGroupCard(
     }
 }
 
-/** "Autres sorties": a release the server has not read yet, as one card. */
+/**
+ * "Autres sorties": a release the server has not read yet, as `Card.svelte`
+ * draws it — the sleeve with its round « Lire », the title, the subtitle, and
+ * « Nouveau » worn by the card (`.cell.new::after`). A tap opens the album, a
+ * long press is the cards' menu.
+ */
 @Composable
-private fun OtherReleaseCard(release: ReleaseRowData) {
+private fun OtherReleaseCard(release: ReleaseRowData, width: Dp, actions: ReleasesActions) {
     val colors = Sillon.colors
     val type = Sillon.type
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = NzSpacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-        verticalAlignment = Alignment.CenterVertically,
+    val image = width - NzSpacing.xs * 2
+    Column(
+        modifier = Modifier
+            .width(width)
+            .clip(RoundedCornerShape(NzRadius.card))
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = { actions.releaseMenu(release) },
+                onLongClickLabel = "Actions",
+            ) { actions.openRelease(release) }
+            .padding(NzSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        CoverImage(url = release.cover, sizeDp = 56.dp, seed = release.key)
-        Column(Modifier.weight(1f)) {
-            Text(release.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(release.subtitle, style = type.label, color = colors.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Box {
+            CoverImage(url = release.cover, sizeDp = image, seed = release.key)
+            if (release.new) {
+                Text(
+                    "Nouveau",
+                    style = type.labelSmall,
+                    color = colors.onac,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(NzSpacing.s)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.ac)
+                        .padding(horizontal = NzSpacing.s, vertical = 2.dp),
+                )
+            }
+            EntityPlayButton(
+                kind = "album",
+                id = release.key,
+                title = release.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = image,
+            )
         }
-        if (release.new) {
-            Text("Nouveau", style = type.label, color = colors.acText)
-        }
+        Text(release.title, style = type.body, color = colors.tx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(release.subtitle, style = type.bodySmall, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

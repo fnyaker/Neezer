@@ -14,6 +14,8 @@ import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.feature.trackactions.EntityActions
+import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.EntityKind
@@ -89,6 +91,19 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             more = { row -> TrackActions.open(row, nav) },
             openEntity = { kind, id -> nav.go(linkOf(kind, id)) },
             openShow = model::openShow,
+            entityMenu = { row ->
+                EntityActions.open(
+                    EntityTarget(
+                        kind = kindName(row.kind),
+                        id = row.id,
+                        title = row.title,
+                        cover = row.cover,
+                        deezerId = row.deezerId.ifEmpty { null },
+                        artist = row.subtitle.ifEmpty { null }.takeIf { row.kind == EntityKind.ALBUM },
+                    ),
+                    nav,
+                )
+            },
             playTop = { top ->
                 if (top.kind == EntityKind.ARTIST) {
                     player.playEntity("artist", top.row.id)

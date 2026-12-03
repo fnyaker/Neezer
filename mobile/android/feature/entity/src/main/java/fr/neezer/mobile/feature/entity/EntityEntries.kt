@@ -89,6 +89,29 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             playCredits = model::playCredits,
             playFromCredits = model::playFromCredits,
             openAlbum = { albumId -> nav.go(AppLink.Album(albumId)) },
+            artistMenu = { card ->
+                fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                    fr.neezer.mobile.feature.trackactions.EntityTarget(
+                        kind = "artist",
+                        id = card.id,
+                        title = card.name,
+                        cover = card.picture,
+                    ),
+                    nav,
+                )
+            },
+            albumMenu = { card ->
+                fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                    fr.neezer.mobile.feature.trackactions.EntityTarget(
+                        kind = "album",
+                        id = card.id,
+                        title = card.title,
+                        cover = card.cover,
+                        deezerId = card.deezerId.ifEmpty { null },
+                    ),
+                    nav,
+                )
+            },
             openArtist = { artistId -> nav.go(AppLink.Artist(artistId)) },
             openPerson = { name -> nav.go(AppLink.Credits(name)) },
             tagGenre = if (admin) ({ tagging = true }) else null,

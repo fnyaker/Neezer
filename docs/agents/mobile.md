@@ -9321,3 +9321,19 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   éditeur ou un lecteur n'avait ni Exporter ni Collaborateurs. Il est maintenant pour tous, comme
   sur le web (`PlaylistProbeTest` 8, `PlaylistLiveGoldenTest` 2, test Rust
   `the_version_probe_is_one_read_and_sees_a_bump`).
+- **Cartes d'entité** (`Card.svelte`, `trackmenu.js#buildEntityMenu`) : chaque carte album, artiste
+  ou playlist (recherche, bibliothèque, discographie et artistes similaires d'une page artiste,
+  « Autres sorties » des Nouveautés) porte le rond « Lire » en bas à droite de sa pochette,
+  TOUJOURS visible : le web le montre au survol, et sous `hover: none` il est simplement là. Le
+  doigt a toujours 44 dp, mais le disque suit la pochette : **28 %** (le rapport du web, 44 px sur
+  une carte d'environ 160 px), borné à 32–44 dp. Un disque de 44 dp sur les pochettes de 82 dp de la
+  grille à 3 colonnes (360 dp, texte à 130 %) en couvrait la moitié (capture regardée). Un appui
+  long ouvre LE menu des cartes (`EntityActions`, dessiné une fois par la coquille à côté de
+  `TrackActionsHost`, au-dessus du lecteur quand il est ouvert) : Lire, Ouvrir, Télécharger (album,
+  playlist), Ajouter aux favoris (seulement avec un `deezer_id`), Suivre (artiste). Une entrée fait
+  **1** appel et répond par un toast dans les mots du web. Les cartes de playlist de la bibliothèque
+  gardent leur propre menu (dossiers) sur l'appui long. Les « Autres sorties » n'étaient pas
+  touchables du tout en natif. Ce sont maintenant des cartes en grille à 2 colonnes, avec la
+  pastille « Nouveau » posée sur la pochette (`.cell.new::after`). Dans une `LazyColumn`, un test ne
+  peut pas faire défiler jusqu'à une carte hors écran : elle n'est pas composée. Il vérifie donc
+  celles du premier écran (`EntityActionsTest` 5, `SearchCardsTest` 2).

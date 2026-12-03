@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.sp
@@ -394,12 +395,24 @@ internal fun PlaylistCardTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMore,
+                onLongClickLabel = if (onMore != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(NzSpacing.xs),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
         Box {
             CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+            EntityPlayButton(
+                kind = "playlist",
+                id = card.id,
+                title = card.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = 148.dp,
+            )
             if (onMore != null) {
                 Box(modifier = Modifier.align(Alignment.TopEnd)) {
                     NzIconButton(
@@ -433,21 +446,36 @@ internal fun ArtistTile(
     artist: LibraryArtist,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = if (onMenu != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(NzSpacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        fr.neezer.mobile.designsystem.Avatar(
-            name = artist.name,
-            sizeDp = 96.dp,
-            url = artist.picture,
-        )
+        Box {
+            fr.neezer.mobile.designsystem.Avatar(
+                name = artist.name,
+                sizeDp = 96.dp,
+                url = artist.picture,
+            )
+            EntityPlayButton(
+                kind = "artist",
+                id = artist.id,
+                title = artist.name,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = 96.dp,
+            )
+        }
         Text(
             text = artist.name,
             style = Sillon.type.body,
@@ -471,16 +499,31 @@ internal fun AlbumTile(
     card: uniffi.nz_ffi.LibraryAlbum,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = if (onMenu != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(NzSpacing.xs),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+        Box {
+            CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+            EntityPlayButton(
+                kind = "album",
+                id = card.id,
+                title = card.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = 148.dp,
+            )
+        }
         Text(
             text = card.title,
             style = Sillon.type.body,

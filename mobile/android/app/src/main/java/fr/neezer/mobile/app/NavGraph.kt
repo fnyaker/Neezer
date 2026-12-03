@@ -74,6 +74,7 @@ import fr.neezer.mobile.feature.settings.SettingsEntry
 import fr.neezer.mobile.feature.setup.LoginEntry
 import fr.neezer.mobile.feature.setup.SetupEntry
 import fr.neezer.mobile.feature.trackactions.TrackActions
+import fr.neezer.mobile.feature.trackactions.EntityActionsHost
 import fr.neezer.mobile.feature.trackactions.TrackActionsHost
 import fr.neezer.mobile.feature.viz.VizEntry
 import kotlinx.serialization.Serializable
@@ -316,6 +317,7 @@ fun NzApp(graph: AppGraph) {
                 // UNDER the player, and its « ⋯ », its « + », « Radio lancée » and
                 // every failure toast were invisible (bughunt, 2026-12-01).
                 if (!NowPlayingState.open) TrackActionsHost()
+                if (!NowPlayingState.open) EntityActionsHost()
                 // M2 : la SEULE surface où un toast est dessiné. Il y avait
                 // quarante appels à `NzToasts.show` sur master (réglages, file,
                 // album, party…) et aucune coquille ne montait `NzToastHost` :
@@ -331,6 +333,7 @@ fun NzApp(graph: AppGraph) {
                 NowPlayingHost(nav = graph)
                 if (NowPlayingState.open) {
                     TrackActionsHost()
+                    EntityActionsHost()
                     NzToastHost(
                         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                         bottomPadding = NzSpacing.m,

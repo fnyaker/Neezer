@@ -56,6 +56,21 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             },
             playGroupAt = model::playGroupAt,
             retry = model::retry,
+            openRelease = { release -> nav.go(AppLink.Album(release.key)) },
+            releaseMenu = { release ->
+                fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                    fr.neezer.mobile.feature.trackactions.EntityTarget(
+                        kind = "album",
+                        id = release.key,
+                        title = release.title,
+                        cover = release.cover,
+                        deezerId = release.key,
+                        artist = release.artist.ifEmpty { null },
+                        artistId = release.artistId,
+                    ),
+                    nav,
+                )
+            },
         ),
         modifier = modifier,
     )

@@ -170,6 +170,11 @@ class NzTrackDownloads(private val core: NzCore) : TrackDownloads {
         api().addSet("track", row.id, quality, row.title, row.artists)
     }
 
+    /** A card's « Télécharger »: the album's or the playlist's whole set (its page carries the labels). */
+    suspend fun downloadSet(kind: String, id: String, title: String) {
+        api().addSet(kind, id, "", title, "")
+    }
+
     override suspend fun remove(id: String) {
         val api = api()
         // A title queued from this menu is its own `track:` set: taken back so the

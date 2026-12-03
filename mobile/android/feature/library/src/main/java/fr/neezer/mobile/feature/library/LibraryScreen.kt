@@ -82,6 +82,8 @@ import uniffi.nz_ffi.TrackRow
  * no-ops.
  */
 class LibraryActions(
+    /** A card's long press: `Card.svelte#menu`, the cards' ONE menu. */
+    val entityMenu: (fr.neezer.mobile.feature.trackactions.EntityTarget) -> Unit = {},
     val selectLeaf: (LibraryLeaf) -> Unit = {},
     val retry: () -> Unit = {},
     val filterFavorites: (String) -> Unit = {},
@@ -720,6 +722,16 @@ private fun LazyListScope.leaf(
                     ArtistTile(
                         artist = artist,
                         onClick = { actions.openArtist(artist.id) },
+                        onMenu = {
+                            actions.entityMenu(
+                                fr.neezer.mobile.feature.trackactions.EntityTarget(
+                                    kind = "artist",
+                                    id = artist.id,
+                                    title = artist.name,
+                                    cover = artist.picture,
+                                ),
+                            )
+                        },
                     )
                 }
             }
@@ -750,7 +762,21 @@ private fun LazyListScope.leaf(
                     )
                 }
                 else -> gridItems(key = "albums", rows = albums, columns = columns, pane = pane) { album ->
-                    AlbumTile(card = album, onClick = { actions.openAlbum(album.id) })
+                    AlbumTile(
+                        card = album,
+                        onClick = { actions.openAlbum(album.id) },
+                        onMenu = {
+                            actions.entityMenu(
+                                fr.neezer.mobile.feature.trackactions.EntityTarget(
+                                    kind = "album",
+                                    id = album.id,
+                                    title = album.title,
+                                    cover = album.cover,
+                                    artist = album.artist.ifEmpty { null },
+                                ),
+                            )
+                        },
+                    )
                 }
             }
         }

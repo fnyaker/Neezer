@@ -163,6 +163,7 @@ fun LibraryEntry(
             sortArtists = model::sortArtists,
             openArtist = { id -> nav.go(AppLink.Artist(id)) },
             openAlbum = { id -> nav.go(AppLink.Album(id)) },
+            entityMenu = { target -> fr.neezer.mobile.feature.trackactions.EntityActions.open(target, nav) },
             filterPlaylists = model::filterPlaylists,
             toggleSection = model::toggleSection,
             openFolderSheet = { id, title -> model.openFolderSheet(id, title) },

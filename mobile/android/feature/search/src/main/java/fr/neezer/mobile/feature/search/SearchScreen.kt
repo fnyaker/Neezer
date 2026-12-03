@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +79,7 @@ import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.discovery.ExplorerStylesSection
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.EntityKind
 import uniffi.nz_ffi.ImportOffer
 import uniffi.nz_ffi.SearchEntity
@@ -133,6 +135,8 @@ data class SearchActions(
     val openEntity: (EntityKind, String) -> Unit = { _, _ -> },
     /** A show: open it, or subscribe first when the library does not hold it. */
     val openShow: (SearchEntity) -> Unit = { _ -> },
+    /** A card's long press: `Card.svelte#menu` (the cards' ONE menu). */
+    val entityMenu: (SearchEntity) -> Unit = { _ -> },
     /** The best result's own control: play the artist, subscribe to the show. */
     val playTop: (TopResult) -> Unit = { _ -> },
     /** The transcript hit: the episode at that moment (MB13's panel). */
@@ -993,20 +997,37 @@ private fun EntityCard(
     imageDp: Dp,
 ) {
     val colors = Sillon.colors
+    val show = row.kind == EntityKind.SHOW
     Column(
         modifier = modifier
             .nzGlass(RoundedCornerShape(NzRadius.card), NzGlassTier.Card)
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button) {
-                if (row.kind == EntityKind.SHOW) actions.openShow(row) else actions.openEntity(row.kind, row.id)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = if (show) null else ({ actions.entityMenu(row) }),
+                onLongClickLabel = if (show) null else "Actions",
+            ) {
+                if (show) actions.openShow(row) else actions.openEntity(row.kind, row.id)
             }
             .padding(NzSpacing.s),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        if (row.kind == EntityKind.ARTIST) {
-            Avatar(name = row.title, sizeDp = imageDp, url = row.cover)
-        } else {
-            CoverImage(url = row.cover, sizeDp = imageDp, seed = row.id)
+        Box {
+            if (row.kind == EntityKind.ARTIST) {
+                Avatar(name = row.title, sizeDp = imageDp, url = row.cover)
+            } else {
+                CoverImage(url = row.cover, sizeDp = imageDp, seed = row.id)
+            }
+            // `Card.svelte .play`: a finger has no hover, so it is simply there.
+            if (!show) {
+                EntityPlayButton(
+                    kind = kindName(row.kind),
+                    id = row.id,
+                    title = row.title,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                    sleeve = imageDp,
+                )
+            }
         }
         Text(
             text = row.title,
@@ -1155,4 +1176,12 @@ private fun StaleNote() {
         color = Sillon.colors.dim,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/** The kind's name as `playEntity` and the card menu take it. */
+internal fun kindName(kind: EntityKind): String = when (kind) {
+    EntityKind.ARTIST -> "artist"
+    EntityKind.ALBUM -> "album"
+    EntityKind.PLAYLIST -> "playlist"
+    EntityKind.SHOW -> "show"
 }
