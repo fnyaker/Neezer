@@ -255,21 +255,24 @@ private fun ArtistBand(
             .fillMaxWidth()
             .background(colors.s2)
             .testTag(ARTIST_BAND_TAG)
-            .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
+            // `.banner` under 640 px: 16 px top and bottom, 14 px between disc and words.
+            .padding(horizontal = NzSpacing.pageX, vertical = if (wide) NzSpacing.l else 16.dp),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            horizontalArrangement = Arrangement.spacedBy(if (wide) NzSpacing.l else 14.dp),
         ) {
             Avatar(
                 name = data.name,
                 sizeDp = if (wide) 140.dp else 104.dp,
                 url = data.picture,
             )
+            // `Artist.svelte` under 640 px: the facts, the name AND the actions
+            // share the column beside the 104 px disc (6 px apart).
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 FactsLine(artistFacts(state, data))
                 Text(
@@ -277,28 +280,28 @@ private fun ArtistBand(
                     style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                     color = colors.tx,
                 )
+                ActionRow(modifier = Modifier.padding(top = 2.dp)) {
+                    NzButton(
+                        text = "Lire",
+                        onClick = actions.playTopAll,
+                        glyph = NzGlyph.Play,
+                        enabled = data.top.isNotEmpty(),
+                    )
+                    NzButton(
+                        text = "Radio",
+                        onClick = actions.radio,
+                        glyph = NzGlyph.Radio,
+                        kind = NzButtonKind.Secondary,
+                        enabled = !state.radioBusy,
+                    )
+                    HeartButton(
+                        favorite = state.isFavorite,
+                        followed = true,
+                        onClick = actions.favorite,
+                    )
+                    actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
+                }
             }
-        }
-        ActionRow {
-            NzButton(
-                text = "Lire",
-                onClick = actions.playTopAll,
-                glyph = NzGlyph.Play,
-                enabled = data.top.isNotEmpty(),
-            )
-            NzButton(
-                text = "Radio",
-                onClick = actions.radio,
-                glyph = NzGlyph.Radio,
-                kind = NzButtonKind.Secondary,
-                enabled = !state.radioBusy,
-            )
-            HeartButton(
-                favorite = state.isFavorite,
-                followed = true,
-                onClick = actions.favorite,
-            )
-            actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))

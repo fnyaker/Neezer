@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
@@ -116,9 +118,11 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 /** A mono facts line: « Album · 1998 · 12 titres · 43:12 ». */
 @Composable
 internal fun FactsLine(text: String, modifier: Modifier = Modifier) {
+    // `.kind` (Album, Artist, Playlist): mono 12, 0.04em, dim, line-height 1.5
+    // on a phone — written as it is, not in capitals.
     Text(
-        text = text.uppercase(),
-        style = Sillon.type.labelMono,
+        text = text,
+        style = Sillon.type.mono.copy(fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.04.em),
         color = Sillon.colors.dim,
         modifier = modifier,
     )

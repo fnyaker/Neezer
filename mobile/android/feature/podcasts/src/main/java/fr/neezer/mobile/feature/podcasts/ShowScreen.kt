@@ -39,6 +39,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.feature.playlist.ExportTarget
@@ -385,32 +388,36 @@ private fun ShowBody(
                 ),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id)
-                    Column(
-                        modifier = Modifier
-                            .padding(start = NzSpacing.l)
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
-                    ) {
-                        Text(
-                            text = if (show.local) "Podcast · Local" else "Podcast",
-                            style = Sillon.type.labelMono,
-                            color = colors.dim,
-                        )
-                        Text(
-                            text = show.title,
-                            style = Sillon.type.title,
-                            color = colors.tx,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = PodcastsCopy.episodeCount(state.loaded),
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                        )
-                    }
+                // `GradientHeader` under 640 px: the 150 px sleeve ABOVE the
+                // words (a column, 16 px apart), then the kicker in capitals, the
+                // title and the count.
+                CoverImage(url = show.cover, sizeDp = 150.dp, seed = show.id)
+                Column(
+                    modifier = Modifier.padding(top = NzSpacing.s),
+                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                ) {
+                    Text(
+                        text = if (show.local) "PODCAST · LOCAL" else "PODCAST",
+                        style = Sillon.type.labelSmall.copy(
+                            fontSize = 12.8.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+                            letterSpacing = 0.06.em,
+                        ),
+                        color = colors.tx,
+                    )
+                    Text(
+                        text = show.title,
+                        style = Sillon.type.displaySmall.copy(fontSize = 26.sp, lineHeight = 28.sp),
+                        color = colors.tx,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        text = PodcastsCopy.episodeCount(state.loaded),
+                        style = Sillon.type.bodySmall,
+                        color = colors.dim,
+                    )
                 }
                 if (show.description.isNotBlank()) {
                     ExpandableText(show.description)

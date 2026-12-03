@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
@@ -114,9 +115,10 @@ fun EpisodeRow(
                     verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // `.etitle`: the body size, 700; `.when`: 0.8 rem, dim.
                         Text(
                             text = episode.title,
-                            style = Sillon.type.label,
+                            style = Sillon.type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.W700, lineHeight = 21.sp),
                             color = if (isCurrent) colors.acText else colors.tx,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -124,7 +126,7 @@ fun EpisodeRow(
                         )
                         Text(
                             text = episode.publishedLabel,
-                            style = Sillon.type.bodySmall,
+                            style = Sillon.type.bodySmall.copy(fontSize = 12.8.sp, lineHeight = 16.sp),
                             color = colors.dim,
                             maxLines = 1,
                             modifier = Modifier.padding(start = NzSpacing.s),
@@ -152,9 +154,10 @@ fun EpisodeRow(
                         verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
                     ) {
+                        // `.foot`: 0.82 rem.
                         Text(
                             text = PodcastsCopy.episodeLine(episode),
-                            style = Sillon.type.bodySmall,
+                            style = Sillon.type.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp),
                             color = if (episode.position?.finished == true) colors.btn else colors.dim,
                         )
                         if (episode.archived) {

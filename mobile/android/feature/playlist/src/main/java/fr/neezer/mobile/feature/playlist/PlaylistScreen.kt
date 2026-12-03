@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,8 +53,8 @@ import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
-import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzSelect
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
@@ -409,7 +408,7 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
             NzButton(
                 text = if (state.editing) "Terminé" else "Modifier",
                 onClick = actions.toggleEdit,
-                glyph = if (state.editing) NzGlyph.Check else NzGlyph.Grip,
+                glyph = if (state.editing) NzGlyph.Check else NzGlyph.Edit,
                 kind = if (state.editing) NzButtonKind.Primary else NzButtonKind.Secondary,
                 enabled = state.manualView || state.editing,
             )
@@ -799,18 +798,15 @@ private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            LazyRow(
+            // `.selwrap .sortsel` under 640 px: one select that takes the line,
+            // then the button that reverses the order.
+            NzSelect(
+                options = PlaylistSort.entries.map { it to it.label },
+                selected = state.sort,
+                onSelect = { actions.sort(it) },
+                label = "Trier par",
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                items(PlaylistSort.entries.toList()) { sort ->
-                    NzChip(
-                        text = sort.label,
-                        selected = state.sort == sort,
-                        onClick = { actions.sort(sort) },
-                    )
-                }
-            }
+            )
             NzIconButton(
                 glyph = NzGlyph.Sort,
                 contentDescription = if (state.descending) "Ordre croissant" else "Ordre décroissant",

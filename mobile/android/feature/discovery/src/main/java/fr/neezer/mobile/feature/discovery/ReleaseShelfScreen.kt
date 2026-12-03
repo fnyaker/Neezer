@@ -38,8 +38,8 @@ import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
-import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzSelect
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -240,21 +240,24 @@ private fun Toolbar(state: ReleaseShelfModel.State, actions: ShelfActions) {
         SearchField(query = state.query, onQuery = actions.search)
         // `FlowRow`: the SPA's toolbar wraps, and six pills at the 200 % scale
         // are wider than a phone — a LazyRow would hide the sort behind a swipe.
-        androidx.compose.foundation.layout.FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        // `ReleaseShelf.svelte`'s toolbar: the sort select, then the button that
+        // reverses the order (`.btn-icon.rev`).
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            ReleaseShelfModel.SORTS.forEach { (key, label) ->
-                NzChip(
-                    text = label,
-                    selected = state.sort == key,
-                    onClick = { actions.sort(key) },
-                )
-            }
-            NzChip(
-                text = "Inverser l'ordre",
+            NzSelect(
+                options = ReleaseShelfModel.SORTS,
+                selected = state.sort,
+                onSelect = { actions.sort(it) },
+                label = "Trier par",
+                modifier = Modifier.weight(1f),
+            )
+            NzIconButton(
                 glyph = NzGlyph.Sort,
+                contentDescription = "Inverser l'ordre",
                 selected = state.descending,
+                outlined = true,
                 onClick = actions.reverse,
             )
         }

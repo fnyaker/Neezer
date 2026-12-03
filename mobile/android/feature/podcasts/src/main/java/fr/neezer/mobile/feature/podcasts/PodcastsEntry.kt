@@ -1,7 +1,6 @@
 package fr.neezer.mobile.feature.podcasts
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +35,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
@@ -337,6 +337,7 @@ private fun ShowGrid(
 }
 
 /** One card: the sleeve, the name, the count, and « Abonné » or « S'abonner ». */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ShowCard(
     show: ShowData,
@@ -350,36 +351,54 @@ private fun ShowCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = if (onSubscribe != null) onSubscribe else onOpen,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            CoverImage(
-                url = show.cover,
-                sizeDp = 120.dp,
-                seed = show.id.ifEmpty { show.deezerId ?: show.title },
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // `Podcasts.svelte`'s `.card`: the sleeve fills the card's width.
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                CoverImage(
+                    url = show.cover,
+                    sizeDp = maxWidth,
+                    seed = show.id.ifEmpty { show.deezerId ?: show.title },
+                )
+            }
             Text(
                 text = show.title,
-                style = Sillon.type.label,
+                style = Sillon.type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.W700),
                 color = colors.tx,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 10.dp),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            // `.sub` wraps (no nowrap on the web): « 2 000 épisodes » stays whole
+            // and the badge goes to the next line when the card is narrow.
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = PodcastsCopy.episodeCount(show.episodeCount.toInt()),
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.bodySmall.copy(fontSize = 13.5.sp),
                     color = colors.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (show.autoArchive) {
-                    // « auto », as the SPA's own badge says (`Podcasts.svelte`).
-                    Icon(glyph = NzGlyph.Archive, size = 12.dp, tint = colors.btn)
-                    Text(text = "auto", style = Sillon.type.labelMono, color = colors.btn)
+                    // `.auto`: a pill of the accent at 16 %, 0.72 rem bold.
+                    Row(
+                        modifier = Modifier
+                            .background(colors.ac.copy(alpha = 0.16f), RoundedCornerShape(NzRadius.pill))
+                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(glyph = NzGlyph.Archive, size = 12.dp, tint = colors.acText)
+                        Text(
+                            text = "auto",
+                            style = Sillon.type.labelSmall.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+                            ),
+                            color = colors.acText,
+                        )
+                    }
                 }
             }
             if (onSubscribe != null) {
@@ -421,7 +440,7 @@ private fun PodcastSearchField(
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
-    val shape = RoundedCornerShape(NzRadius.chip)
+    val shape = RoundedCornerShape(10.dp)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -440,15 +459,14 @@ private fun PodcastSearchField(
             .semantics { contentDescription = "Chercher un podcast" },
         decorationBox = { inner ->
             Row(
+                // `.search input`: radius 10, the card fill, no hairline, no magnifier.
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.s1, shape)
-                    .border(1.dp, colors.ln, shape)
-                    .padding(horizontal = NzSpacing.m),
+                    .background(colors.s2, shape)
+                    .padding(start = 14.dp, end = if (value.isEmpty()) 14.dp else NzSpacing.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
-                Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim)
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) {
                         Text(

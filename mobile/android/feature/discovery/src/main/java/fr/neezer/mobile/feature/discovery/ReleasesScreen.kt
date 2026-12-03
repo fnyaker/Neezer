@@ -34,6 +34,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -273,27 +279,37 @@ private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit) {
     val colors = Sillon.colors
     val type = Sillon.type
     val count = "${discTracks(shelf.trackCount.toInt())} · ${discReleases(shelf.releaseCount.toInt())}"
+    // `ReleaseCard.svelte` under 640 px: a 64 px mosaic beside a 22/700 title,
+    // rows of 48 px split by hairlines, and « Tout voir » as a dim cue under a
+    // hairline — the card itself is the target, the cue is not a second control.
     NzCard(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
-                Mosaic(covers = shelf.mosaic, seed = shelf.key, size = 84.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs)) {
+        Column {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Mosaic(covers = shelf.mosaic, seed = shelf.key, size = 64.dp, radius = 12.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         shelf.title,
-                        style = type.title,
+                        style = type.title.copy(fontWeight = FontWeight.W700, letterSpacing = (-0.02).em),
                         modifier = Modifier.semantics { heading() },
                     )
                     Text(count, style = type.mono, color = colors.dim)
                 }
             }
-            shelf.preview.forEach { row -> PreviewRow(row) }
+            Column(Modifier.padding(top = 10.dp)) {
+                shelf.preview.forEachIndexed { i, row -> PreviewRow(row, first = i == 0) }
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .topHairline(colors.ln)
+                    .heightIn(min = 36.dp)
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Tout voir", style = type.label, color = colors.acText)
-                Icon(NzGlyph.ChevronRight, size = 15.dp, tint = colors.acText)
+                Text("Tout voir", style = type.label.copy(fontSize = 12.5.sp), color = colors.dim)
+                Icon(NzGlyph.ChevronRight, size = 15.dp, tint = colors.dim)
             }
         }
     }
@@ -301,22 +317,43 @@ private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit) {
 
 /** One preview row: a 40 px sleeve, the two lines, the duration. Not a tracklist. */
 @Composable
-private fun PreviewRow(row: TrackRow) {
+private fun PreviewRow(row: TrackRow, first: Boolean) {
     val colors = Sillon.colors
     val type = Sillon.type
+    // `.rc-row`: 48 px, a 40 px sleeve (radius 8), 14/600 over 12.5 dim, a hairline
+    // above every row but the first.
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (first) Modifier else Modifier.topHairline(colors.ln))
+            .heightIn(min = 48.dp)
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CoverImage(url = row.cover, sizeDp = 32.dp, seed = row.album.ifEmpty { row.key })
-        Column(Modifier.weight(1f)) {
-            Text(row.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(row.artists, style = type.label, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.album.ifEmpty { row.key }, shape = RoundedCornerShape(8.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                row.title,
+                style = type.rowTitle.copy(fontSize = 14.sp, lineHeight = 18.sp, letterSpacing = (-0.005).em),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                row.artists,
+                style = type.rowSub.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+                color = colors.dim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)
+        Text(nzDuration(row.durationS.toInt()), style = type.mono.copy(fontSize = 12.sp, lineHeight = 14.sp), color = colors.dim)
     }
 }
+
+/** The web's `border-top: 1px solid var(--ln)`. */
+private fun Modifier.topHairline(color: androidx.compose.ui.graphics.Color): Modifier =
+    drawBehind { drawRect(color, size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx())) }
 
 /** "Toutes les sorties 120" and its Afficher / Replier. */
 @Composable
@@ -486,21 +523,45 @@ private fun OtherReleaseCard(release: ReleaseRowData, width: Dp, actions: Releas
  * `ReleaseCard.svelte#rc-mosaic`, grooves alone reading as "no artwork".
  */
 @Composable
-internal fun Mosaic(covers: List<String>, seed: String, size: androidx.compose.ui.unit.Dp) {
+internal fun Mosaic(
+    covers: List<String>,
+    seed: String,
+    size: androidx.compose.ui.unit.Dp,
+    radius: androidx.compose.ui.unit.Dp = 14.dp,
+) {
     val shown = covers.take(4).ifEmpty { listOf("") }
     val perRow = if (shown.size == 1) 1 else 2
+    val half = (size - 2.dp) / 2
     Column(
-        modifier = Modifier.size(size).clip(RoundedCornerShape(14.dp)),
+        modifier = Modifier.size(size).clip(RoundedCornerShape(radius)).background(Sillon.colors.s2),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         shown.chunked(perRow).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                row.forEach { cover ->
+            if (perRow == 2 && row.size == 1) {
+                // `.three .cell:last-child { grid-column: 1 / -1 }`: the third
+                // sleeve spans the bottom row, cropped to its band.
+                Box(
+                    Modifier.size(width = size, height = half).clipToBounds(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     CoverImage(
-                        url = cover.ifEmpty { null },
-                        sizeDp = (size - 2.dp) / perRow,
-                        seed = cover.ifEmpty { seed },
+                        url = row[0].ifEmpty { null },
+                        sizeDp = size,
+                        seed = row[0].ifEmpty { seed },
+                        shape = androidx.compose.ui.graphics.RectangleShape,
+                        modifier = Modifier.wrapContentHeight(unbounded = true),
                     )
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    row.forEach { cover ->
+                        CoverImage(
+                            url = cover.ifEmpty { null },
+                            sizeDp = if (perRow == 1) size else half,
+                            seed = cover.ifEmpty { seed },
+                            shape = androidx.compose.ui.graphics.RectangleShape,
+                        )
+                    }
                 }
             }
         }
