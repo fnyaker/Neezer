@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AccessData
@@ -20,6 +21,9 @@ import uniffi.nz_ffi.AccountData
 import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.DeezerStatusData
 import uniffi.nz_ffi.ListHandle
+import uniffi.nz_ffi.ReleaseSettingsChange
+import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.SharedLinkData
 import uniffi.nz_ffi.ServerSettingsData
 import uniffi.nz_ffi.ServicesData
 import uniffi.nz_ffi.SettingsData
@@ -67,6 +71,12 @@ class SettingsModel(
      * JVM tests; `null` when the core did not start, and the screen says so.
      */
     private val playback: PlaybackAudio? = AppSettings.playback(),
+    /** The discovery level's store, shared with Accueil; `null` without a core. */
+    private val discovery: DiscoveryPrefs? = AppSettings.discovery(),
+    /** The administrator's releases check; `null` without a core. */
+    private val releasesAdmin: ReleasesAdmin? = AppSettings.releases(),
+    /** « Liens partagés »; `null` without a core. */
+    private val sharedLinks: SharedLinks? = AppSettings.sharedLinks(),
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -95,6 +105,14 @@ class SettingsModel(
         val serverFailure: String? = null,
         val deezer: DeezerStatusData? = null,
         val deezerChecking: Boolean = false,
+        /** « Relier YouTube Music » is open under the YouTube row. */
+        val youtubeOpen: Boolean = false,
+        /** The headers are being checked by the server (« Vérification… »). */
+        val youtubeBusy: Boolean = false,
+        /** Why the server refused the headers, said under the field. */
+        val youtubeError: String? = null,
+        /** « Choisir ce qui est importé » is open on this account. */
+        val picker: AccountPickerModel? = null,
         val dislikes: Section<ListHandle> = Section(),
         val versions: Versions? = null,
         /** The text *Partager le diagnostic* hands to the platform's share sheet. */
@@ -105,6 +123,17 @@ class SettingsModel(
         val discoveryPending: Double? = null,
         /** One write is in flight; a second tap on the same control is ignored. */
         val busy: Boolean = false,
+        /**
+         * « Nouveautés » and « Sources de découverte » (`Settings.svelte`'s `rel`):
+         * `null` hides both cards, as the web does when the read failed.
+         */
+        val releases: ReleaseSettingsData? = null,
+        /** A releases setting is being written: its controls wait (`relSaving`). */
+        val releasesSaving: Boolean = false,
+        /** « Liens partagés » (`SharedLinks.svelte`): the list, or why it is not here. */
+        val links: Section<List<SharedLinkData>> = Section(),
+        /** The link « Révoquer » is cutting (`busy`): its buttons wait. */
+        val revoking: String? = null,
         /**
          * `/api/me`'s `user.admin`, read from the SESSION — no request.
          *
@@ -135,6 +164,8 @@ class SettingsModel(
 
     private var job: Job? = null
     private var discoveryJob: Job? = null
+    private var releasesPoll: Job? = null
+    private var linksJob: Job? = null
 
     /** The device's own settings, before any section asks for anything. */
     fun start() {
@@ -150,7 +181,10 @@ class SettingsModel(
                     val restored = runCatching {
                         fr.neezer.mobile.feature.admin.AppAdmin.service()?.restoreSession()
                     }.getOrNull() == true
-                    if (restored) state = state.copy(sessionAdmin = true)
+                    if (restored) {
+                        state = state.copy(sessionAdmin = true)
+                        if (state.section == "discovery" && state.releases == null) loadReleases()
+                    }
                 }
             }
         }
@@ -164,6 +198,7 @@ class SettingsModel(
     fun open(section: String?) {
         if (state.section == section) return
         job?.cancel()
+        releasesPoll?.cancel()
         state = state.copy(section = section, versions = service.versions())
         if (section == null) return
         when (section) {
@@ -171,11 +206,13 @@ class SettingsModel(
             "sources" -> loadSources()
             "account" -> {
                 loadServices()
+                loadSharedLinks()
                 state = state.copy(versions = service.versions())
             }
             "discovery" -> {
                 loadDislikes()
                 state = state.copy(discoveryLevel = readDiscoveryLevel())
+                loadReleases()
             }
             "help" -> {
                 // A fresh look at the counters: the state survives a trip back to
@@ -283,10 +320,21 @@ class SettingsModel(
     fun sortFallbacksByQuality() {
         val data = state.sources.data ?: return
         val main = data.sources.firstOrNull { it.place == "main" }
-        val fallbacks = data.sources.filter { it.place == "fallback" }
-            .sortedWith(compareByDescending<SourceData> { it.qualityLabel == "FLAC" }.thenByDescending { it.qualityLabel })
         val off = data.sources.filter { it.place == "off" }
-        saveSourceOrder((listOfNotNull(main) + fallbacks + off).map { it.id })
+        saveSourceOrder((listOfNotNull(main) + fallbacksByQuality(data) + off).map { it.id })
+    }
+
+    /**
+     * `SourceOrder.svelte#lead`: [id] becomes the main source, and the old main
+     * becomes the first fallback — it still has its catalogue.
+     */
+    fun leadSource(id: String) {
+        val data = state.sources.data ?: return
+        val main = data.sources.firstOrNull { it.place == "main" } ?: return
+        if (main.id == id || state.busy) return
+        val fallbacks = data.sources.filter { it.place == "fallback" }.sortedBy { it.rank ?: 0 }
+        val off = data.sources.filter { it.place == "off" }
+        saveSourceOrder(listOf(id, main.id) + fallbacks.map { it.id }.filter { it != id } + off.map { it.id })
     }
 
     // --- my accounts -------------------------------------------------------
@@ -352,6 +400,27 @@ class SettingsModel(
         state = state.copy(accounts = Section(service.setAccountAuto(account.id, listOf(kind), next)))
     }
 
+    /** « Choisir les artistes… »: the sheet over this account's listing. */
+    fun openPicker(account: AccountData) {
+        if (account.status in setOf("auth", "broken")) return
+        state = state.copy(picker = AccountPickerModel(account, service, scope, io, toast))
+    }
+
+    /**
+     * The sheet closed: the accounts are read again (`MyAccounts.svelte`'s
+     * `onclose → load()`), a tick may have started an import.
+     */
+    fun closePicker() {
+        val picker = state.picker ?: return
+        picker.close()
+        state = state.copy(picker = null)
+        scope.launch {
+            val fresh = withContext(io) { runCatching { service.accounts() } }
+            fresh.getOrNull()?.let { state = state.copy(accounts = Section(it)) }
+            pollImports()
+        }
+    }
+
     fun unlinkAccount(account: AccountData) = serverWrite {
         state = state.copy(accounts = Section(service.unlinkAccount(account.id)))
     }
@@ -362,8 +431,16 @@ class SettingsModel(
             toast("Collez d'abord un ARL")
             return@serverWrite
         }
-        state = state.copy(accounts = Section(service.linkDeezer(arl.trim(), mode)))
-        toast("Compte Deezer relié")
+        val accounts = service.linkDeezer(arl.trim(), mode)
+        state = state.copy(accounts = Section(accounts))
+        val deezer = accounts.accounts.firstOrNull { it.provider == "deezer" }
+        toast(
+            if (deezer?.isDefault == true) {
+                "Compte Deezer relié : import de vos artistes et titres aimés"
+            } else {
+                "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut"
+            },
+        )
     }
 
     // --- who may use what --------------------------------------------------
@@ -386,19 +463,44 @@ class SettingsModel(
         )
     }
 
-    fun createGroup(name: String) = serverWrite {
+    /** `AccessSettings.svelte#addGroup`; [onCreated] opens the new group on its members. */
+    fun createGroup(name: String, onCreated: (String) -> Unit = {}) = serverWrite {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@serverWrite
-        service.createGroup(trimmed)
+        val id = service.createGroup(trimmed)
         state = state.copy(access = Section(service.access()))
+        onCreated(id)
     }
 
-    fun setGroupMembers(id: String, members: List<String>) = serverWrite {
-        val updated = service.setGroupMembers(id, members)
-        val before = state.access.data ?: return@serverWrite
-        state = state.copy(
-            access = Section(before.copy(groups = before.groups.map { if (it.id == id) it.copy(members = updated) else it })),
-        )
+    /**
+     * `AccessSettings.svelte#toggleMember`: [person] in or out of the group. The
+     * chip turns in the same frame (rule 4); the server's list replaces it, and a
+     * refusal puts the old members back with its cause.
+     */
+    fun toggleGroupMember(groupId: String, person: uniffi.nz_ffi.PersonData) {
+        val before = state.access.data ?: return
+        val group = before.groups.firstOrNull { it.id == groupId } ?: return
+        if (state.busy) return
+        val next = if (group.members.any { it.id == person.id }) {
+            group.members.filter { it.id != person.id }
+        } else {
+            group.members + person
+        }
+        fun withMembers(members: List<uniffi.nz_ffi.PersonData>) {
+            val data = state.access.data ?: return
+            state = state.copy(
+                access = state.access.copy(data = data.copy(groups = data.groups.map { if (it.id == groupId) it.copy(members = members) else it })),
+            )
+        }
+        withMembers(next)
+        serverWrite {
+            try {
+                withMembers(service.setGroupMembers(groupId, next.map { it.id }))
+            } catch (e: Exception) {
+                withMembers(group.members)
+                throw e
+            }
+        }
     }
 
     fun deleteGroup(id: String) = serverWrite {
@@ -414,6 +516,51 @@ class SettingsModel(
                 cached = { withContext(io) { service.cachedServices() } },
                 fresh = { withContext(io) { service.services() } },
             ).collect { screen -> state = state.copy(services = screen.asSection()) }
+        }
+    }
+
+    // --- Liens partagés ------------------------------------------------------
+
+    /** Without a core there is no list to load: the card is not drawn. */
+    val canListSharedLinks: Boolean get() = sharedLinks != null
+
+    /** `SharedLinks.svelte#load`: one request, the list or its cause (rule 3). */
+    fun loadSharedLinks() {
+        val port = sharedLinks ?: return
+        linksJob?.cancel()
+        state = state.copy(links = state.links.copy(loading = true, failure = null))
+        linksJob = scope.launch {
+            state = try {
+                state.copy(links = Section(data = withContext(io) { port.list() }))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.copy(links = Section(data = state.links.data, stale = state.links.data != null, failure = NzErrors.text(e)))
+            }
+        }
+    }
+
+    /**
+     * « Révoquer », after its confirmation: the row goes once the SERVER has
+     * cut the link — a public page that still answers must not look revoked.
+     */
+    fun revokeSharedLink(id: String) {
+        val port = sharedLinks ?: return
+        if (state.revoking != null) return
+        state = state.copy(revoking = id)
+        scope.launch {
+            try {
+                withContext(io) { port.revoke(id) }
+                val left = state.links.data.orEmpty().filterNot { it.id == id }
+                state = state.copy(links = state.links.copy(data = left))
+                toast("Lien révoqué")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Révocation impossible : ${NzErrors.text(e)}")
+            } finally {
+                state = state.copy(revoking = null)
+            }
         }
     }
 
@@ -444,10 +591,10 @@ class SettingsModel(
         when (id) {
             "spotify" -> scope.launch {
                 val url = spotifyAuthorize() ?: return@launch
-                val answer = ServiceLink(url)
-                emitServiceLink(answer)
+                consentPending = id
+                emitServiceLink(ServiceLink(url))
             }
-            "youtube" -> toast("YouTube Music se relie depuis la page Services du site : la session se colle en en-têtes de navigateur.")
+            "youtube" -> toggleYoutube()
             else -> toast("Ce service n'a pas de connexion depuis l'application.")
         }
     }
@@ -458,6 +605,64 @@ class SettingsModel(
     private fun emitServiceLink(link: ServiceLink) {
         pendingLink.clear()
         pendingLink.add(link)
+    }
+
+    /** « Relier » / « Fermer » on the YouTube row (`ServicesSettings.svelte#openYt`). */
+    fun toggleYoutube() {
+        state = state.copy(youtubeOpen = !state.youtubeOpen, youtubeError = null)
+    }
+
+    /**
+     * « Relier YouTube Music » (`YoutubeConnect.svelte#submit`): the pasted
+     * headers, checked by the server; both cards' lists come back (the server
+     * also creates the « Mes comptes » entry). A refusal stays under the field
+     * with the server's own reason; one submission at a time.
+     */
+    fun connectYoutube(headers: String) {
+        if (state.youtubeBusy) return
+        if (headers.isBlank()) {
+            state = state.copy(youtubeError = "Collez les en-têtes de la requête.")
+            return
+        }
+        state = state.copy(youtubeBusy = true, youtubeError = null)
+        scope.launch {
+            try {
+                val linked = withContext(io) { service.connectYoutube(headers) }
+                state = state.copy(
+                    services = Section(linked.services),
+                    accounts = Section(linked.accounts),
+                    youtubeOpen = false,
+                    youtubeBusy = false,
+                )
+                toast("YouTube Music relié")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = state.copy(
+                    youtubeBusy = false,
+                    youtubeError = NzErrors.text(e).ifBlank { "Impossible de relier ce compte." },
+                )
+            }
+        }
+    }
+
+    /** The service whose consent page the browser holds, until the app is back. */
+    private var consentPending: String? = null
+
+    /**
+     * Back from the browser (`services.js`'s `visibilitychange`): ONE read of the
+     * services, and only when a consent page was opened from here — a resume
+     * without one costs nothing. « Compte Spotify relié » once the server says so.
+     */
+    fun onResumed() {
+        val id = consentPending ?: return
+        consentPending = null
+        scope.launch {
+            val fresh = withContext(io) { runCatching { service.services() } }.getOrNull() ?: return@launch
+            state = state.copy(services = Section(fresh))
+            val linked = fresh.services.firstOrNull { it.id == id }
+            if (linked?.linked == true) toast("Compte ${linked.name} relié")
+        }
     }
 
     // --- the server's own settings (admin) ---------------------------------
@@ -479,6 +684,17 @@ class SettingsModel(
         }
         state = state.copy(server = service.saveDeezerArl(arl.trim()))
         toast("ARL Deezer enregistré et vérifié")
+        refreshDeezer(force = true)
+    }
+
+    /**
+     * « Se connecter avec mon compte Deezer » (`Settings.svelte#arlNative`): the
+     * ARL the login screen handed back becomes the SERVER's, verified first.
+     */
+    fun saveDeezerLogin(arl: String) = serverWrite {
+        if (arl.isBlank()) return@serverWrite
+        state = state.copy(server = service.saveDeezerArl(arl.trim()))
+        toast("Compte Deezer connecté")
         refreshDeezer(force = true)
     }
 
@@ -515,8 +731,97 @@ class SettingsModel(
         }
     }
 
-    /** The level lives in MB5's own store; the slider shows it before any save. */
-    private fun readDiscoveryLevel(): Double = state.discoveryLevel
+    // --- Nouveautés, Sources de découverte (admin) --------------------------
+
+    /**
+     * `Settings.svelte#loadReleases`: the kept answer paints at once, then ONE
+     * read. A member asks nothing (the routes are the administrator's).
+     */
+    private fun loadReleases() {
+        val port = releasesAdmin ?: return
+        if (!state.admin) return
+        if (state.releases == null) {
+            state = state.copy(releases = runCatching { port.cached() }.getOrNull())
+        }
+        scope.launch {
+            runCatching { withContext(io) { port.read() } }
+                .onSuccess { state = state.copy(releases = it) }
+            // A failed read keeps the kept copy; with none the cards stay hidden,
+            // as the web's `rel = null`.
+        }
+    }
+
+    /**
+     * `Settings.svelte#saveReleases`: one control, one key. The switch moves
+     * at once (rule 4); the server's clamped answer then replaces it, and a
+     * refusal puts the server's own values back with « Réglage refusé ».
+     */
+    fun saveReleases(change: ReleaseSettingsChange) {
+        val port = releasesAdmin ?: return
+        if (state.releasesSaving) return
+        state = state.copy(releasesSaving = true, releases = state.releases?.let { applyReleases(it, change) })
+        scope.launch {
+            try {
+                state = state.copy(releases = withContext(io) { port.save(change) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Réglage refusé")
+                runCatching { withContext(io) { port.read() } }.onSuccess { state = state.copy(releases = it) }
+            } finally {
+                state = state.copy(releasesSaving = false)
+            }
+        }
+    }
+
+    /**
+     * « Enregistrer » the Last.fm key: 32 hexadecimal characters, checked here
+     * first as the web does (`saveLastfm`). Answers whether it was sent.
+     */
+    fun saveLastfmKey(typed: String): Boolean {
+        val key = typed.trim()
+        if (!LASTFM_KEY.matches(key)) {
+            toast("Une clé API Last.fm compte 32 caractères hexadécimaux")
+            return false
+        }
+        saveReleases(ReleaseSettingsChange(lastfmKey = key))
+        return true
+    }
+
+    /**
+     * « Vérifier maintenant »: the server's worker runs the pass (rule 2); the
+     * button says « Vérification… » at once and the card reads the status every
+     * [RELEASES_POLL_MS] until it ends, as `checkReleases` polls — only while
+     * this page is open.
+     */
+    fun checkReleases() {
+        val port = releasesAdmin ?: return
+        val now = state.releases ?: return
+        if (now.running) return
+        state = state.copy(releases = now.copy(running = true))
+        releasesPoll?.cancel()
+        releasesPoll = scope.launch {
+            val started = try {
+                withContext(io) { port.check() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = state.copy(releases = state.releases?.copy(running = false))
+                toast(NzErrors.text(e))
+                return@launch
+            }
+            state = state.copy(releases = started)
+            while (state.releases?.running == true) {
+                delay(RELEASES_POLL_MS)
+                val fresh = runCatching { withContext(io) { port.read() } }.getOrNull() ?: break
+                state = state.copy(releases = fresh)
+            }
+        }
+    }
+
+    /** The level lives in MB5's own store (Accueil's); read, never a request. */
+    private fun readDiscoveryLevel(): Double =
+        discovery?.let { runCatching { it.level() }.getOrNull() } ?: state.discoveryLevel
 
     /**
      * `lib/discovery.js#setDiscovery`: the value moves at once, and the write
@@ -529,9 +834,13 @@ class SettingsModel(
         discoveryJob = scope.launch {
             kotlinx.coroutines.delay(SETTLE_MS)
             val pending = state.discoveryPending ?: return@launch
-            val saved = withContext(io) { runCatching { service.set(key = "discover.level", value = pending.toString()) } }
-            if (saved.isFailure) toast(NzErrors.text(saved.exceptionOrNull()!!))
-            state = state.copy(discoveryPending = null)
+            val prefs = discovery
+            val saved = withContext(io) {
+                runCatching { prefs?.setLevel(pending) ?: error("Le lecteur n'a pas démarré.") }
+            }
+            saved.onSuccess { kept -> if (state.discoveryPending == pending) state = state.copy(discoveryLevel = kept) }
+            saved.onFailure { toast(NzErrors.text(it)) }
+            if (state.discoveryPending == pending) state = state.copy(discoveryPending = null)
         }
     }
 
@@ -678,8 +987,24 @@ class SettingsModel(
 
         /** `MyAccounts.svelte#schedule`: how often a running import is read. */
         const val IMPORT_POLL_MS = 1500L
+
+        /** `Settings.svelte#checkReleases`'s `setInterval(…, 2000)`. */
+        const val RELEASES_POLL_MS = 2000L
+
+        private val LASTFM_KEY = Regex("^[0-9a-fA-F]{32}$")
     }
 }
+
+/** What a releases change shows before the server answers (its clamp then wins). */
+internal fun applyReleases(data: ReleaseSettingsData, change: ReleaseSettingsChange): ReleaseSettingsData =
+    data.copy(
+        on = change.on ?: data.on,
+        every = change.every ?: data.every,
+        window = change.window ?: data.window,
+        close = change.close ?: data.close,
+        listened = change.listened ?: data.listened,
+        ext = change.ext ?: data.ext,
+    )
 
 /** A consent URL the platform's browser must open (Spotify's PKCE door). */
 data class ServiceLink(val url: String)
@@ -713,6 +1038,19 @@ fun SettingsData.with(key: String, json: String): SettingsData? {
         else -> null
     }
 }
+
+/**
+ * `SourceOrder.svelte#better`: best quality first — Deezer's class, then the
+ * bit rate; equal notes keep their order (`sortedWith` is stable).
+ */
+fun fallbacksByQuality(data: SourcesData): List<SourceData> = data.sources
+    .filter { it.place == "fallback" }
+    .sortedBy { it.rank ?: 0 }
+    .sortedWith(compareByDescending<SourceData> { it.qualityClass }.thenByDescending { it.qualityKbps })
+
+/** True when the fallbacks already stand best first: « Classer » has nothing to do. */
+fun fallbacksInQualityOrder(data: SourcesData): Boolean =
+    fallbacksByQuality(data).map { it.id } == data.sources.filter { it.place == "fallback" }.sortedBy { it.rank ?: 0 }.map { it.id }
 
 /** The sources as they will be once [order] is saved — the optimistic card. */
 fun SettingsModel.Section<SourcesData>.previews(order: List<String>): SettingsModel.Section<SourcesData> {

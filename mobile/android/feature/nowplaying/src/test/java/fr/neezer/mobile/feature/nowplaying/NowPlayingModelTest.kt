@@ -43,6 +43,57 @@ class NowPlayingModelTest {
         return model to toasts
     }
 
+    /**
+     * « Enregistrer en playlist »: the WHOLE queue, in order, read in pages of
+     * 500 — a 4 000-title queue is 8 window calls, played rows included.
+     */
+    @Test
+    fun the_whole_queue_is_read_in_pages_for_the_save() = runTest {
+        val player = FakePlayerPort(
+            snapshot = FakePlayerPort.snapshot(index = 1u, len = 4_000u),
+            queueRows = FakePlayerPort.queueOf(4_000),
+        )
+        val (model, _) = model(player, scope = this)
+        model.refresh()
+        val source = model.state.value.queue as RowSource
+        val before = source.windows
+        val rows = model.queueRows()
+        assertEquals(4_000, rows.size)
+        assertEquals("9001", rows.first().key)
+        assertEquals("13000", rows.last().key)
+        assertEquals("eight pages of 500", 8, source.windows - before)
+    }
+
+    /**
+     * « Marquer cette position » from the player's ⋯ (`markers.js#addMarkerAt`):
+     * where the playhead is AT THE TAP, whole seconds, one request, the web's
+     * toast. A music title marks nothing.
+     */
+    @Test
+    fun an_episode_is_marked_where_the_playhead_is_at_the_tap() = runTest {
+        val player = FakePlayerPort(
+            snapshot = FakePlayerPort.snapshot(current = FakePlayerPort.track(key = "ep-1", episode = true)),
+        )
+        val service = FakeService()
+        val (model, toasts) = model(player, service, scope = this)
+        model.refresh()
+        player.position = PositionInfo(754.6, 3600.0, 3600.0, true)
+        model.markPosition()
+        advanceUntilIdle()
+        assertEquals(listOf("ep-1" to 754_000), service.markers)
+        assertEquals(listOf("Marqueur ajouté à 12:34"), toasts)
+        player.position = PositionInfo(5535.2, 7200.0, 7200.0, true)
+        model.markPosition()
+        advanceUntilIdle()
+        assertEquals("past an hour, h:mm:ss", "Marqueur ajouté à 1:32:15", toasts.last())
+
+        player.snapshot = FakePlayerPort.snapshot()
+        model.refresh()
+        model.markPosition()
+        advanceUntilIdle()
+        assertEquals("a music title marks nothing", 2, service.markers.size)
+    }
+
     /** A tap answers in the same frame: the glyph flips BEFORE the command. */
     @Test
     fun a_tap_flips_the_glyph_and_sends_one_command() = runTest {

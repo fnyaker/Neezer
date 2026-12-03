@@ -607,3 +607,62 @@ fn an_undecodable_body_stops_with_a_sentence_and_is_not_fetched_for_ever() {
     );
     player.shutdown();
 }
+
+/// The threshold is the person's (`fade.trimDb`): the bounds are asked at the
+/// level the slider says, and a moved slider asks again instead of reusing the
+/// cut measured at the old one (`knownEdges(key, threshold)` keys them so).
+#[test]
+fn the_silence_bounds_are_asked_at_the_chosen_threshold() {
+    let dir = TempDir::new("trim-db");
+    let bench = Bench::start();
+    let padded = Fixture::Padded.write(dir.path());
+    bench.track("padded", &padded);
+    bench.edges("padded", 0.5, 2.5, 5.5);
+
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.trim_silence = true;
+    audio.trim_db = -60.0;
+    player.set_audio(audio);
+    assert_eq!(player.audio().trim_db, -60.0);
+
+    let play = |sink: &mut _| {
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![track_ref_of("padded", 5)],
+                start: 0,
+                context: None,
+            },
+            1,
+        );
+        let _ = pump_until_audio(sink, &player, 30.0, 0.01);
+    };
+    let edges_asked = || -> Vec<String> {
+        bench
+            .recorded()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/api/audio/edges/"))
+            .filter_map(|r| r.query("db").map(str::to_owned))
+            .collect()
+    };
+    play(&mut sink);
+    assert_eq!(edges_asked(), vec!["-60".to_owned()]);
+
+    // Out of the slider's range is clamped to its end, never sent as typed.
+    let mut audio = player.audio();
+    audio.trim_db = -90.0;
+    player.set_audio(audio);
+    assert_eq!(player.audio().trim_db, -70.0);
+    play(&mut sink);
+    // Waits on the request itself, not a clock: the play may answer before the
+    // worker has asked.
+    for _ in 0..200 {
+        if edges_asked().len() >= 2 {
+            break;
+        }
+        let _ = pump(&mut sink, 0.05);
+    }
+    assert_eq!(edges_asked(), vec!["-60".to_owned(), "-70".to_owned()]);
+    player.shutdown();
+}

@@ -64,6 +64,9 @@ composeCompiler {
 dependencies {
     implementation(project(":bridge"))
     implementation(project(":designsystem"))
+    implementation(project(":feature:trackactions"))
+    implementation(project(":feature:playlist"))
+    implementation(libs.androidx.activity.compose)
     // MB15's DownloadButton, hosted (never copied): a show downloads through it.
     implementation(project(":feature:offline"))
     implementation(platform(libs.androidx.compose.bom))

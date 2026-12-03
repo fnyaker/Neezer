@@ -181,4 +181,31 @@ pub struct ReleasesSettings {
     pub last_error: Option<String>,
     #[serde(default)]
     pub running: bool,
+    /// The open services (ListenBrainz, MusicBrainz) for close artists —
+    /// `openartists.enabled()`; an older server without the key means on, as
+    /// the web reads it (`rel.ext !== false`).
+    #[serde(default = "releases_ext_default")]
+    pub ext: bool,
+    /// A Last.fm API key is stored (the key itself never leaves the server).
+    #[serde(default)]
+    pub lastfm: bool,
+    /// Close artists found per open source.
+    #[serde(default)]
+    pub found: ReleasesFound,
+    /// Why the open services last failed, if they did.
+    #[serde(default)]
+    pub ext_error: Option<String>,
+}
+
+fn releases_ext_default() -> bool {
+    true
+}
+
+/// `openartists.status()["found"]` — close artists found per source.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReleasesFound {
+    #[serde(default)]
+    pub listenbrainz: u32,
+    #[serde(default)]
+    pub lastfm: u32,
 }

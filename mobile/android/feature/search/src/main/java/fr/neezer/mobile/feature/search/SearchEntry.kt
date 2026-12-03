@@ -9,16 +9,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
-import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.trackactions.EntityActions
+import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.EntityKind
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.TranscriptHit
 
 /**
  * Rechercher — lot MB6 (docs/agents/mobile.md, feature inventory).
@@ -63,6 +66,12 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
     LaunchedEffect(visible) { if (!visible) model.leave() }
 
     val state by model.state.collectAsState()
+    LaunchedEffect(state.openShow) {
+        state.openShow?.let { id ->
+            model.consumeOpenShow()
+            nav.go(AppLink.Podcast(id))
+        }
+    }
     SearchScreen(
         state = state,
         actions = SearchActions(
@@ -78,26 +87,53 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             retryFallback = model::retryFallback,
             // A title plays and then its radio: the queue is that title alone with
             // the `radio` context, and the player's own refill tops it up.
-            playTrack = { row -> player.play(listOf(row), "radio", "track:${row.id}") },
+            playTrack = { row -> TrackActions.tap(row, nav) { player.play(listOf(row), "radio", "track:${row.id}") } },
             more = { row -> TrackActions.open(row, nav) },
+            addTo = { row -> TrackActions.openPicker(row, nav) },
             openEntity = { kind, id -> nav.go(linkOf(kind, id)) },
+            openShow = model::openShow,
+            entityMenu = { row ->
+                EntityActions.open(
+                    EntityTarget(
+                        kind = kindName(row.kind),
+                        id = row.id,
+                        title = row.title,
+                        cover = row.cover,
+                        deezerId = row.deezerId.ifEmpty { null },
+                        artist = row.subtitle.ifEmpty { null }.takeIf { row.kind == EntityKind.ALBUM },
+                    ),
+                    nav,
+                )
+            },
             playTop = { top ->
                 if (top.kind == EntityKind.ARTIST) {
                     player.playEntity("artist", top.row.id)
                 } else {
-                    nav.go(AppLink.Podcast(top.row.deezerId))
+                    model.openShow(top.row)
                 }
             },
-            // MB13 owns the episode panel and the seek into a transcript's
-            // moment; until it lands the tap says where the passage will open
-            // (this lot's docs list it as not ported).
-            openPassage = {
-                NzToasts.show("La lecture d'un passage arrive avec le lot MB13.")
-            },
+            // `pickPassage`: the episode plays at that moment, and its show opens
+            // with the episode's panel on « Transcription ». A hit whose show
+            // the answer did not name still plays; it has no page to open.
+            openPassage = { hit -> pickPassage(hit, player, nav::go) },
             importLink = { offer -> nav.go(AppLink.Import(offer.url)) },
         ),
         modifier = modifier,
     )
+}
+
+/**
+ * `Search.svelte#pickPassage`: the episode plays at the passage's moment, and its
+ * show opens with the episode's panel on « Transcription ». A hit whose show the
+ * answer did not name still plays; it has no page to open.
+ */
+internal fun pickPassage(hit: TranscriptHit, player: SearchPlayer, go: (AppLink) -> Unit) {
+    val at = hit.startS.toDouble()
+    player.playEpisodeAt(hit, at)
+    if (hit.channelId.isNotBlank()) {
+        EpisodePanelRequests.request(hit.channelId, hit.episodeId, at)
+        go(AppLink.Podcast(hit.channelId))
+    }
 }
 
 /** The route an entity card opens: the tab the person tapped names the kind. */

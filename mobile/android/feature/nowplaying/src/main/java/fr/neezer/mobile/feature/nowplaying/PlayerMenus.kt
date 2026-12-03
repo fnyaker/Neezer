@@ -266,17 +266,32 @@ internal fun SpeedChip(rate: Float, model: NowPlayingModel) {
     val colors = Sillon.colors
     val choices = remember { NowPlayingCore.service()?.speedChoices().orEmpty() }
     Box {
+        // `SpeedButton.svelte`'s `.trigger`: a 34 dp pill on `--s2` with a hairline,
+        // the accent's ink when the rate is not 1; the TARGET stays 48 dp.
+        val on = rate != 1f
         Box(
             Modifier
                 .heightIn(min = NzMinTouchTarget)
                 .widthIn(min = NzMinTouchTarget)
-                .clip(RoundedCornerShape(NzRadius.chip))
-                .background(if (rate != 1f) colors.s2 else colors.s1)
-                .clickable(role = Role.Button) { open = !open }
-                .padding(horizontal = NzSpacing.s),
+                .clickable(role = Role.Button, onClickLabel = "Vitesse de lecture") { open = !open },
             contentAlignment = Alignment.Center,
         ) {
-            Text(speedLabel(rate), style = Sillon.type.label, color = colors.tx)
+            Box(
+                Modifier
+                    .height(34.dp)
+                    .widthIn(min = 46.dp)
+                    .clip(RoundedCornerShape(NzRadius.chip))
+                    .background(colors.s2)
+                    .border(1.dp, if (on) colors.acText else colors.ln, RoundedCornerShape(NzRadius.chip))
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    speedLabel(rate),
+                    style = Sillon.type.label.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold),
+                    color = if (on) colors.acText else colors.tx,
+                )
+            }
         }
         NzPopupList(expanded = open, onDismiss = { open = false }) {
             Text(

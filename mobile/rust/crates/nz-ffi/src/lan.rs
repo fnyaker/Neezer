@@ -229,6 +229,30 @@ impl LanApi {
     }
 }
 
+/// The administrator's « Serveur » card of « Appareils et amis ».
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct LanServerFfi {
+    /// The exchange is on for this server.
+    pub enabled: bool,
+    /// How long a device credential lives, 7–90 days.
+    pub credential_days: u32,
+    /// The key in service (`n° 56475aa7`), when the status answered.
+    pub key: Option<String>,
+    /// After a renewal: the new key's label.
+    pub rotated: Option<String>,
+}
+
+impl From<nz_core::settings::LanServerView> for LanServerFfi {
+    fn from(view: nz_core::settings::LanServerView) -> Self {
+        LanServerFfi {
+            enabled: view.enabled,
+            credential_days: view.credential_days,
+            key: view.key,
+            rotated: view.rotated,
+        }
+    }
+}
+
 /// What the node tells Kotlin, on change only.
 ///
 /// `callback_interface` and not `export(with_foreign)`: this crate's three other
@@ -414,6 +438,36 @@ impl LanApi {
     pub async fn remove_friend(&self, user_id: String) -> Result<(), NzError> {
         let node = self.node().await?;
         node.remove_friend(&user_id).await.map_err(NzError::from)
+    }
+
+    // -- the server's own LAN settings (an administrator's « Serveur » card) --
+    // These go through the session, not the node: an administrator turns the
+    // exchange back on from a device whose node cannot start while it is off.
+
+    /// Whether the signed-in person administers the server (the session's
+    /// `/api/me`, in memory: zero request).
+    pub fn is_admin(&self) -> bool {
+        self.core.me().is_some_and(|me| me.user.admin)
+    }
+
+    /// `GET /api/lan/settings` + `GET /api/lan/status` (2 requests).
+    pub async fn server_settings(&self) -> Result<LanServerFfi, NzError> {
+        Ok(self.core.lan_server().await?.into())
+    }
+
+    /// `PUT /api/lan/settings {enabled}` — the server-wide switch.
+    pub async fn set_server_enabled(&self, on: bool) -> Result<LanServerFfi, NzError> {
+        Ok(self.core.save_lan_server(Some(on), None).await?.into())
+    }
+
+    /// `PUT /api/lan/settings {credential_days}` — 7 to 90 days.
+    pub async fn set_credential_days(&self, days: u32) -> Result<LanServerFfi, NzError> {
+        Ok(self.core.save_lan_server(None, Some(days)).await?.into())
+    }
+
+    /// `POST /api/lan/rotate`, then the settings and the key read back.
+    pub async fn rotate_key(&self) -> Result<LanServerFfi, NzError> {
+        Ok(self.core.rotate_lan_key().await?.into())
     }
 
     /// The port Kotlin registers with `NsdManager` — the one really bound, which is

@@ -11,7 +11,7 @@ use reqwest::Method;
 use crate::client::{Api, Quality, TrackId, encode};
 use crate::error::ApiError;
 use crate::lanes::Lane;
-use nz_model::TrackShare;
+use nz_model::{TrackShare, TrackShares};
 
 impl Api {
     /// `/api/stream/<id>?q=&start=` — the SPA's `api.streamUrl`.
@@ -91,6 +91,23 @@ impl Api {
         let path = format!("/track/{}/share", encode(id));
         self.send_json(Method::POST, &path, &serde_json::json!({}))
             .await
+    }
+
+    /// `GET /api/track-shares` — every live link this account holds, newest
+    /// first (Réglages → Compte → « Liens partagés »).
+    pub async fn track_shares(&self) -> Result<TrackShares, ApiError> {
+        self.get_value("/track-shares").await
+    }
+
+    /// `DELETE /api/track-shares/<id>` — cut one of this account's links;
+    /// somebody else's reads as not found.
+    pub async fn revoke_track_share(&self, id: &str) -> Result<(), ApiError> {
+        self.send_none(
+            Method::DELETE,
+            &format!("/track-shares/{}", encode(id)),
+            &serde_json::json!({}),
+        )
+        .await
     }
 }
 

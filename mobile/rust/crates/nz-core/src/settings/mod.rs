@@ -56,11 +56,12 @@ pub use local::{
     VIZ_MODES,
 };
 pub use view::{
-    AccessAccountView, AccessView, AccountView, AccountsView, CountView, DeezerCardView,
-    DeezerStatusView, FeatureView, GrantView, GroupView, LastView, PersonView, ProviderView,
-    RunningView, ServerSettingsView, ServiceView, ServicesView, SourceView, SourcesView,
-    access_view, account_view, accounts_view, deezer_status_view, server_settings_view,
-    service_view, services_view, source_view, sources_view,
+    AccessAccountView, AccessView, AccountItemView, AccountItemsView, AccountView, AccountsView,
+    CountView, DeezerCardView, DeezerStatusView, FeatureView, GrantView, GroupView, LastView,
+    PICKABLE, PersonView, ProviderView, RunningView, ServerSettingsView, ServiceView, ServicesView,
+    SourceView, SourcesView, access_view, account_items_view, account_view, accounts_view,
+    deezer_status_view, server_settings_view, service_view, services_view, source_view,
+    sources_view,
 };
 
 use crate::core::{Core, CoreError};
@@ -218,6 +219,150 @@ impl Core {
         api.import_account(id, kinds.as_deref()).await?;
         self.note_settings_traffic(&api, before);
         self.refresh_accounts(&api).await
+    }
+
+    /// `GET /api/me/accounts/<id>/library/<kind>` — what that account lists,
+    /// for « Choisir ce qui est importé ». The server answers its last listing
+    /// at once and refreshes it on ONE worker behind (`refreshing`): the sheet
+    /// reads again while that flag holds, at most 20 times. Never kept on the
+    /// device: a listing is the account's, read while the sheet is open.
+    pub async fn account_items(
+        &self,
+        id: &str,
+        kind: &str,
+        fresh: bool,
+    ) -> Result<AccountItemsView, CoreError> {
+        check_pick(id, kind)?;
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let answer = api.account_library(id, kind, fresh).await;
+        self.note_settings_traffic(&api, before);
+        Ok(account_items_view(kind, &answer?))
+    }
+
+    /// `PUT /api/me/accounts/<id>/library/<kind>` — tick or untick any number
+    /// of items in ONE request (« Tout cocher » included). Answers whether a
+    /// ticked item's import started now (`false`: a run in flight takes it).
+    pub async fn set_account_items(
+        &self,
+        id: &str,
+        kind: &str,
+        refs: Vec<String>,
+        on: bool,
+    ) -> Result<bool, CoreError> {
+        check_pick(id, kind)?;
+        let refs: Vec<String> = refs
+            .into_iter()
+            .filter(|r| !r.is_empty() && r.len() <= 64)
+            .collect();
+        if refs.is_empty() || refs.len() > MAX_PICKED {
+            return Err(CoreError::Invalid {
+                detail: "Aucun élément à changer.".to_owned(),
+            });
+        }
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let answer = api.set_account_items(id, kind, &refs, on).await;
+        self.note_settings_traffic(&api, before);
+        Ok(answer?
+            .get("imported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    // --- the LAN exchange, server side (admin) -----------------------------
+
+    /// `GET /api/lan/settings` + `GET /api/lan/status` — the administrator's
+    /// « Serveur » card of « Appareils et amis » (`LanSettings.svelte`): the
+    /// switch, the lifetime of a device credential, and the key that signs
+    /// them. Two requests; nothing kept on the device (an admin's settings are
+    /// the server's, read while the card is open).
+    pub async fn lan_server(&self) -> Result<LanServerView, CoreError> {
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let settings = api.lan_settings().await;
+        let status = match &settings {
+            Ok(_) => api.lan_status().await.ok(),
+            Err(_) => None,
+        };
+        self.note_settings_traffic(&api, before);
+        Ok(lan_server_view(&settings?, status.as_ref(), None))
+    }
+
+    /// `PUT /api/lan/settings` with the ONE field that changed (the web's
+    /// `saveSettings({enabled})` / `({credential_days})`): the other is never
+    /// sent from a stale copy. The lifetime is 7–90 days; outside, nothing is
+    /// sent.
+    pub async fn save_lan_server(
+        &self,
+        enabled: Option<bool>,
+        credential_days: Option<u32>,
+    ) -> Result<LanServerView, CoreError> {
+        let mut body = serde_json::Map::new();
+        if let Some(on) = enabled {
+            body.insert("enabled".to_owned(), Value::Bool(on));
+        }
+        if let Some(days) = credential_days {
+            if !(LAN_DAYS_MIN..=LAN_DAYS_MAX).contains(&days) {
+                return Err(CoreError::Invalid {
+                    detail: format!("Entre {LAN_DAYS_MIN} et {LAN_DAYS_MAX} jours."),
+                });
+            }
+            body.insert("credential_days".to_owned(), Value::from(days));
+        }
+        if body.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "Rien à enregistrer.".to_owned(),
+            });
+        }
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let saved = api
+            .send::<Value, nz_model::LanServerSettings>(
+                Lane::User,
+                Method::PUT,
+                "/lan/settings",
+                Some(&Value::Object(body)),
+            )
+            .await;
+        self.note_settings_traffic(&api, before);
+        let saved = saved?.ok_or_else(|| CoreError::Invalid {
+            detail: "Le serveur n'a rien répondu.".to_owned(),
+        })?;
+        Ok(lan_server_view(&saved, None, None))
+    }
+
+    /// `POST /api/lan/rotate` — a new server key signs the device credentials
+    /// from now on (the previous one stays valid 90 days), then the status is
+    /// read again for the key now in service. Never retried: a replay would
+    /// rotate twice.
+    pub async fn rotate_lan_key(&self) -> Result<LanServerView, CoreError> {
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let rotated = api
+            .send::<Value, Value>(
+                Lane::User,
+                Method::POST,
+                "/lan/rotate",
+                Some(&serde_json::json!({})),
+            )
+            .await;
+        let rotated = match rotated {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.note_settings_traffic(&api, before);
+                return Err(error.into());
+            }
+        };
+        let settings = api.lan_settings().await;
+        let status = api.lan_status().await.ok();
+        self.note_settings_traffic(&api, before);
+        let kid = rotated
+            .as_ref()
+            .and_then(|answer| answer.get("kid"))
+            .and_then(Value::as_str)
+            .map(short_kid);
+        Ok(lan_server_view(&settings?, status.as_ref(), kid))
     }
 
     /// The accounts after a write, and the device's copy refreshed with them.
@@ -392,6 +537,35 @@ impl Core {
             snapshot.services = Some(services.clone());
         });
         Ok(services)
+    }
+
+    /// `POST /api/services/youtube/connect` — YouTube Music linked with the
+    /// request headers a browser signed in to it sends (`YoutubeConnect.svelte`).
+    /// The server checks them, stores them encrypted, and also creates the « Mes
+    /// comptes » YouTube account (and starts its import), so BOTH copies are read
+    /// back: three requests, the headers in the first one only. Nothing of them is
+    /// kept on this device — `nz-model`'s records have no field for them.
+    pub async fn connect_youtube(
+        &self,
+        headers: &str,
+    ) -> Result<(Services, MyAccounts), CoreError> {
+        let headers = headers.trim();
+        if headers.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "Collez les en-têtes de la requête.".to_owned(),
+            });
+        }
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        api.connect_youtube(&Value::String(headers.to_owned()))
+            .await?;
+        self.note_settings_traffic(&api, before);
+        let services = wire::fetch_services(&api).await?;
+        wire::Snapshot::write(self, |snapshot| {
+            snapshot.services = Some(services.clone());
+        });
+        let accounts = self.refresh_accounts(&api).await?;
+        Ok((services, accounts))
     }
 
     /// `GET /api/services/spotify/authorize` — the consent URL to open in the
@@ -610,6 +784,7 @@ fn track_row(track: &Track, position: u32) -> Row {
         _ => "deezer",
     };
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key: row_id.clone().unwrap_or_else(|| provider_id.clone()),
         id: row_id.unwrap_or(provider_id),
         title: track.title.clone(),
@@ -652,6 +827,56 @@ fn artist_line(track: &Track) -> String {
         return credited.join(", ");
     }
     track.artist.name.trim().to_owned()
+}
+
+/// `lan.js#CREDENTIAL_DAYS_MIN/MAX`: a device credential lives 7 to 90 days.
+pub const LAN_DAYS_MIN: u32 = 7;
+pub const LAN_DAYS_MAX: u32 = 90;
+
+/// The administrator's LAN card, screen-shaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanServerView {
+    pub enabled: bool,
+    pub credential_days: u32,
+    /// The key in service, `n° 56475aa7` (`lan.js#keyLabel`); `None` when the
+    /// status could not be read.
+    pub key: Option<String>,
+    /// After a renewal: the new key's label.
+    pub rotated: Option<String>,
+}
+
+fn short_kid(kid: &str) -> String {
+    format!("n° {}", kid.chars().take(8).collect::<String>())
+}
+
+fn lan_server_view(
+    settings: &nz_model::LanServerSettings,
+    status: Option<&nz_model::LanStatus>,
+    rotated: Option<String>,
+) -> LanServerView {
+    LanServerView {
+        enabled: settings.enabled,
+        credential_days: settings.credential_days,
+        key: status
+            .and_then(|status| status.keys.first())
+            .map(|key| key.kid.as_str())
+            .filter(|kid| !kid.is_empty())
+            .map(short_kid),
+        rotated,
+    }
+}
+
+/// `libraryimport.MAX_ITEMS`: the server refuses a longer list in one request.
+const MAX_PICKED: usize = 20_000;
+
+/// The ids a listing route takes: the server answers 404 for any other kind.
+fn check_pick(id: &str, kind: &str) -> Result<(), CoreError> {
+    if id.is_empty() || !PICKABLE.contains(&kind) {
+        return Err(CoreError::Invalid {
+            detail: "Ce compte ne liste pas cela.".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -816,6 +1041,147 @@ mod tests {
             .expect("the copy is on disk");
         assert!(!body.contains("super-secret-arl"), "{body}");
         assert!(body.contains("…a1b2"), "{body}");
+    }
+
+    /// « Relier YouTube Music »: the pasted headers travel once, as the string
+    /// the server parses (`{"headers": "<text>"}`), then the services and the
+    /// accounts are read back; an empty paste costs no request; the headers are
+    /// never written to the device's copy.
+    #[tokio::test]
+    async fn youtube_headers_are_posted_once_and_both_lists_read_back() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let refused = core.connect_youtube("   ").await.expect_err("empty");
+        assert!(matches!(refused, CoreError::Invalid { .. }), "{refused:?}");
+        assert_eq!(server.count(), 0, "an empty paste costs no request");
+
+        let headers = "cookie: SAPISID=very-secret\nx-goog-authuser: 0";
+        core.connect_youtube(headers).await.expect("linked");
+        assert_eq!(
+            server.routes(),
+            vec![
+                "POST /api/services/youtube/connect",
+                "GET /api/services",
+                "GET /api/me/accounts",
+            ]
+        );
+        assert_eq!(
+            server
+                .last_body_of("POST", "/api/services/youtube/connect")
+                .as_deref(),
+            Some(r#"{"headers":"cookie: SAPISID=very-secret\nx-goog-authuser: 0"}"#)
+        );
+        let body = std::fs::read_to_string(wire::snapshot_path_for_test(&core))
+            .expect("the copy is on disk");
+        assert!(!body.contains("very-secret"), "{body}");
+    }
+
+    /// « Choisir ce qui est importé »: a listing is ONE read (`fresh=1` only on
+    /// « Réessayer »), a tick of any number of items ONE write naming them all,
+    /// and a kind the server does not list costs no request. Nothing of it is
+    /// kept on the device.
+    #[tokio::test]
+    async fn an_accounts_items_are_one_read_and_a_tick_one_write() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let refused = core
+            .account_items("acc-1", "tracks", false)
+            .await
+            .expect_err("tracks are not picked one by one");
+        assert!(matches!(refused, CoreError::Invalid { .. }), "{refused:?}");
+        assert_eq!(server.count(), 0);
+
+        let items = core
+            .account_items("acc-1", "artists", false)
+            .await
+            .expect("the listing");
+        assert_eq!(
+            server.routes(),
+            vec!["GET /api/me/accounts/acc-1/library/artists"]
+        );
+        assert_eq!(items.items.len(), 2);
+        assert!(items.refreshing);
+        assert!(!items.items[1].on);
+        core.account_items("acc-1", "artists", true)
+            .await
+            .expect("a fresh listing");
+        assert!(
+            server
+                .hits()
+                .last()
+                .expect("hit")
+                .path
+                .ends_with("?fresh=1")
+        );
+
+        server.forget();
+        let imported = core
+            .set_account_items("acc-1", "artists", vec!["27".into(), "75".into()], true)
+            .await
+            .expect("ticked");
+        assert!(imported);
+        assert_eq!(
+            server.routes(),
+            vec!["PUT /api/me/accounts/acc-1/library/artists"]
+        );
+        assert_eq!(
+            server
+                .last_body_of("PUT", "/api/me/accounts/acc-1/library/artists")
+                .as_deref(),
+            Some(r#"{"on":true,"refs":["27","75"]}"#)
+        );
+        let none = core
+            .set_account_items("acc-1", "artists", vec![], false)
+            .await
+            .expect_err("nothing to change");
+        assert!(matches!(none, CoreError::Invalid { .. }), "{none:?}");
+        assert_eq!(server.count(), 1);
+        let body = std::fs::read_to_string(wire::snapshot_path_for_test(&core)).unwrap_or_default();
+        assert!(!body.contains("Justice"), "a listing is not kept: {body}");
+    }
+
+    /// The administrator's LAN card: opening it is 2 reads; a switch sends
+    /// ONLY `enabled`; a lifetime outside 7–90 days costs 0 requests; a renewal
+    /// is one POST, then the settings and the status read back.
+    #[tokio::test]
+    async fn the_lan_server_card_sends_one_field_and_a_renewal_once() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let card = core.lan_server().await.expect("the card");
+        assert_eq!(
+            server.routes(),
+            vec!["GET /api/lan/settings", "GET /api/lan/status"]
+        );
+        assert!(card.enabled);
+        assert_eq!(card.credential_days, 30);
+        assert_eq!(card.key.as_deref(), Some("n° 56475aa7"));
+
+        server.forget();
+        core.save_lan_server(Some(false), None)
+            .await
+            .expect("switched");
+        assert_eq!(
+            server.last_body_of("PUT", "/api/lan/settings").as_deref(),
+            Some(r#"{"enabled":false}"#)
+        );
+        let refused = core
+            .save_lan_server(None, Some(120))
+            .await
+            .expect_err("too long");
+        assert!(matches!(refused, CoreError::Invalid { .. }), "{refused:?}");
+        assert_eq!(server.count(), 1);
+
+        server.forget();
+        let renewed = core.rotate_lan_key().await.expect("renewed");
+        assert_eq!(
+            server.routes(),
+            vec![
+                "POST /api/lan/rotate",
+                "GET /api/lan/settings",
+                "GET /api/lan/status"
+            ]
+        );
+        assert_eq!(renewed.rotated.as_deref(), Some("n° 9f00d1e2"));
     }
 
     /// "Je n'aime pas" crosses as rows the shared list draws, each marked

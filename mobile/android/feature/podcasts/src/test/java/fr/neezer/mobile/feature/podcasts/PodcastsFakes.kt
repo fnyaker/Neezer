@@ -45,6 +45,7 @@ class FakePodcastService(
     var cachedShowAnswer: ShowPageData? = null
     var failShows: Throwable? = null
     var failSubscribe: Throwable? = null
+    var failUnsubscribe: Throwable? = null
     var failArchive: Throwable? = null
     var failSearch: Throwable? = null
     var failChapters: Throwable? = null
@@ -86,6 +87,7 @@ class FakePodcastService(
 
     override suspend fun unsubscribe(id: String) {
         calls += "unsubscribe:$id"
+        failUnsubscribe?.let { throw it }
     }
 
     override suspend fun cachedShow(id: String): ShowPageData? {

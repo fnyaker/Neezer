@@ -642,6 +642,12 @@ Maven repo that an init script OUTSIDE the repo adds first (`beforeSettings { it
 `gradle --offline -I <init> -PskipRust :feature:<m>:recordRoborazziDebug --tests '*GoldenTest*'` records and
 `-Proborazzi.test.verify=true :feature:<m>:testDebugUnitTest` verifies, ~1 min per module warm. A screen
 change is LOOKED at that way before it is pushed (lot D1, 2026-12-03: Apparence, Import, Explorer).
+A new FFI field compiles here too: `-PskipRust` reads the Kotlin left in
+`bridge/build/generated/uniffi`, and that file is regenerated WITHOUT the NDK from the host library —
+`cd mobile/rust && cargo build --offline --locked -p nz-ffi && cargo run --offline --quiet --locked -p
+nz-bindgen -- generate --library target/debug/libnz_ffi.so --language kotlin --no-format --config
+uniffi.toml --out-dir ../android/bridge/build/generated/uniffi` (build-android.sh's own two steps, ~30 s
+warm). Without it a record field added in Rust is « unresolved » in every Kotlin module.
 
 **The bench answers a gain, so the normalisation can be measured.** `Bench::gains(id, Some(lufs))`
 serves what `/api/gains` would answer for that id (`None` = measured as absent, answered `null`); it
@@ -3563,6 +3569,15 @@ panel, public page) plus the import job.
   service export is a job polled every 800 ms with its progress, its matched count, its missing
   titles with their artists and « Copier la liste » — a `relink` refreshes the accounts instead of
   pretending.
+- **The audio ZIP is a process job, not a screen's.** « Télécharger le ZIP » asks SAF
+  (`CreateDocument("application/zip")`, `<titre>.zip`); the core writes `filesDir/exports/<uuid>.zip`
+  (never `cacheDir`, which Android may empty mid-download) through `<path>.part`, whose size the sheet
+  reads every 500 ms (« 13 Mo reçus »); then a copy into the chosen document, and both temp files go on
+  success, failure and cancel. One export at a time (`ArchiveExports`, its own `SupervisorJob`), it
+  outlives the sheet; not resumed after the process dies (the next export sweeps the leftovers).
+  `ArchiveExporterTest`: 8 tests, 4 fail when the lock, the `.part` cleanup, the poll or the cause go.
+  The flow is target-generic (`ExportFlow.kt`, kind/id): the favourites use it (`favorites:me`, no
+  « Lien » tab), so `:feature:library` depends on `:feature:playlist` and `:feature:offline`.
 - **The import is a server job, with a cause per line.** `POST /api/import/playlist` answers an id,
   the screen polls it every 700 ms (`Import.svelte`'s own beat), stops as soon as the state is
   final, keeps the item list while a save's polls carry none, and shows « À vérifier » (matched but
@@ -4908,6 +4923,23 @@ above it says whose player it drives.
 - **A `Row` cuts, a two-line `Text` wraps.** The link row's « Complet · Expire dans 1 jour ·
   connecté » lost its last word at 360 dp; the sheet's link metadata and the banner's line now take
   two lines with an ellipsis.
+
+- **The owner's queue is the phone's OWN editor, and an edit names its row** (gap 11, 2026-12-03).
+  `QueueEditorList` (`designsystem`) is the one editor the now-playing sheet and the loan screen
+  share, as `QueueList.svelte` is on the web; a `queue` link gets it read-only (`editable = false`,
+  `commands.js#OPS`: transport only). The loan's rows come ONLY from server reads, so after an edit
+  the screen still shows the old order until the next read: `Transport::wire` therefore sends every
+  remove/move/jump with the row's `key` (`remove_named`, `MoveArgs.id`), and the host
+  (`PlayerState::resolve`) acts on THAT row — measured in
+  `queue_edits_from_this_phone_reach_the_desktop_named_by_their_row`: Move 3→1 then Remove(1) removes
+  Bravo by key, not the Charlie a bare index would hit. An index the view does not hold is refused
+  with **0 requests**. Edits are never dropped while another command flies (two « Retirer » = two
+  rows), unlike the transport's one-at-a-time.
+- **« Lire ensuite sur le lecteur de Léa » is a menu entry, never a rebound player.** During an
+  editing loan the track and episode menus add it (and « Ajouter à la file de Léa ») AFTER the phone's
+  own entries; `NzLoan` (`bridge`) is the door `RemoteModel` opens on a non-`queue` grant and closes
+  on leave or end. A door closed under the menu says « Le contrôle du lecteur de Léa est terminé »
+  instead of falling back to the phone's queue.
 
 **Measured** (this machine; loopback server speaking `remote.py`'s routes, `NZ_PYTHON` unset for
 CI's sake, the desktop's own `nz-remote::host` + `nz_player` as the controlled player):
@@ -8239,6 +8271,13 @@ montée, `sizeTransform = null`).
    l'accueil, le récit, la grille + la note) a besoin d'une `Column` intérieure, sinon ils se
    superposent. Cette `Column` reprend le rythme de la `Column` extérieure : la géométrie est
    identique à l'image près (goldens T3 inchangés).
+   **Depuis le 2026-12-03 c'est `NzSwap` qui la pose** (`Column { content(state) }`) : la règle
+   laissée à chaque appelant avait été oubliée dans Réglages, et la page Sources entière (ordre,
+   comptes, accès) était un tas de mots superposés, en production, sans qu'aucun golden ne le voie —
+   la page n'en avait pas. `TransitionTest.nzSwapLaysAPhaseOutAsAColumn` le fige (0 dp au lieu de
+   40 dp sans la `Column`) ; aucun autre golden de l'app n'a bougé. Une page de Réglages sans golden
+   est une page que personne n'a regardée : `settings-sources-360dp` et `settings-groupes-360dp`
+   existent pour ça.
 3. **Une note « rien ici » qui est une phase n'a pas besoin d'un second `NzAppear`.** `AnimatedVisibility(visible = true)`
    ne joue rien à la première composition ; le fondu vient donc du `NzSwap` de la phase. `NzAppear`
    est réservé aux vrais bascules en flux (la note vide de l'accueil, le vide filtré d'une sortie),
@@ -9010,6 +9049,157 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     voit alors périmés. Formater avec `cargo fmt -p nz-core -p nz-ffi`.
 12. **Une capture ne dépend pas de l'heure.** Le héros parle selon l'heure ; les goldens de l'accueil la
     fixent (`HomeGreeting.fixedHour = 9`), sinon la CI du soir lisait « BONSOIR ».
+13. **Une feuille sans pochette à givrer repose sur le fond de la page.** Le verre de feuille est à
+    93 % et Compose ne sait pas flouter ce qui est derrière un nœud : sans fond, les lignes sous le voile
+    transparaissaient en texte fantôme (« Choisir ce qui est importé » sur « Mes comptes », visible
+    dans le golden `settings-choisir-import`, pris par `captureScreen`, et dans 13 autres : tri et
+    export de la Bibliothèque, feuilles de playlist et de podcast). `SheetGroundTest` lit le même pixel
+    de la feuille sur une page blanche puis noire, animations actives (8 niveaux d'écart avant, 0 après).
+    Comparer deux goldens en RGB : `ImageChops.difference(...).getbbox()` sur du RGBA ne lit que
+    l'alpha, toujours égal, et a fait croire qu'aucun golden ne bougeait.
+14. **Pas de ligne d'aide en natif non plus (#471, D4).** Le web a retiré ses paragraphes d'aide le
+    2026-11-27 ; 96 phrases étaient restées dans le natif (15 modules, et trois dans le cœur Rust :
+    sorties « en cours de lecture », fin de soirée). Restent le libellé, la donnée, l'erreur, la raison
+    d'un contrôle désactivé, la confirmation d'une action irréversible. Pour trouver un reste :
+    `git show e9c234ba -- webapp/src` donne chaque phrase retirée, à chercher dans `mobile/android`.
+15. **Une capture ne dépend pas du jour non plus.** « Dernier import il y a 16 j » lit l'horloge :
+    `SettingsClock.fixedMillis` la fige dans les goldens de Réglages (comme `HomeGreeting.fixedHour`).
+16. **Un faux appelé depuis de vrais threads d'E/S doit être sûr entre threads.** `deezerArlAt360`
+    rougissait en CI : le modèle lit sources, comptes et accès en parallèle sur `Dispatchers.IO`, et
+    le journal `calls` du faux était une `ArrayList` ; deux `add` concurrents qui la font grandir
+    lèvent, `screenFlow` en fait une carte « Mes comptes » en échec. Attendre plus (10 s réels) n'y
+    changeait rien. `calls` est une `CopyOnWriteArrayList`, et `awaitText` dit ce qui EST affiché
+    quand le texte n'arrive pas.
+17. **Une cible de 48 dp ne tient pas dans une ligne de 24 dp.** Le « ⋯ » d'un épisode prenait la
+    hauteur de la ligne de titre (`Modifier.layout`) en croyant garder 48 dp au doigt : un tap 20 dp
+    sous le glyphe n'ouvrait rien, et TalkBack voyait 23 dp (ATF `TouchTargetSizeCheck`). Une cible
+    plus haute que sa ligne se pose PAR-DESSUS la rangée (`Box` + `align(TopEnd)`, 12 dp de marge en
+    haut), la ligne ne garde que la place du glyphe ; le prouver par un tap depuis la racine
+    (`EpisodeMenuTest.theMenuTakesATapOutsideItsLine`), pas par les bornes non rognées.
+18. **« Écoutés récemment » est l'historique de l'appareil, noté au DÉMARRAGE d'une voix.** Le web
+    pousse au `loadTrack` (`stores.js#pushRecent`, 30 titres par compte et par appareil, 8 albums) ;
+    le natif note dans `player::on_started` (`home/recent.rs`), donc une rafale de « Suivant » ne
+    liste pas les titres survolés, et une reprise sans couture (aucune commande) est notée aussi
+    (`a_row_that_starts_lands_in_the_recent_albums_even_through_a_handover` : `[]` sans le crochet).
+    La clé kv nomme le compte ; hors ligne au lancement `/me` est inconnu, le dernier compte connu
+    sert tant que le cookie reste (une déconnexion l'efface). L'album d'un résultat de catalogue
+    prend `uuid5(NS_ALBUM, deezer_id)`, comme `entity.js` : une pochette par album, pas deux.
+    L'accueil relit la rangée (disque seul, zéro requête) à chaque retour et à chaque titre qui
+    démarre (clé et lecture du `PlayerFeed`, passées par le shell).
+19. **« Téléchargés » se relit à chaque ouverture, jamais en cache.** La feuille de la bibliothèque
+    lit le magasin hors ligne (`OfflineDownloads.list()`, une poignée fenêtrée : 4 000 titres en
+    pages de 64), à chaque ouverture et quand le nombre de titres sur l'appareil change
+    (`DownloadsModel.state.storage.tracks`, l'équivalent de `$downloads` du web). Une relecture
+    garde la liste affichée (un téléchargement qui arrive ne fait jamais clignoter un squelette) ;
+    seule une première lecture ratée dit sa cause avec « Réessayer ». « Tout lire » joue sous le
+    contexte `downloads` du web. Le shell lit `Shell.kt` en texte (`ShellTabsTest`) : garder la
+    branche `Tab.Accueil -> HomeEntry(nav, visible = visible…` sur une ligne, un bloc la casse.
+20. **Un glisser vers le haut sur le lecteur ouvre « À propos »** (`revealMove`/`revealEnd` du
+    web) avec les nombres du web : 22 % de la hauteur ou un coup de 450 dp/s (0,45 px/ms). Le
+    panneau natif est un `NzSheet` qui glisse seul, donc le lecteur ne le suit pas au doigt : il se
+    soulève, amorti (un tiers du trajet) et plafonné à 48 dp, la bande découverte peinte du fond de
+    page (`drawBehind`, lu au dessin, zéro recomposition), puis revient à 0 (336 ms mesurés) pendant
+    que le panneau monte. Dans un test, le relâcher d'un coup doit être dans le MÊME
+    `performTouchInput` que les mouvements : un second bloc relance l'horloge et le traqueur lit
+    la pause (le cas `aFlickUpOpensAbout` a échoué ainsi avant d'être corrigé).
+21. **La file s'enregistre en playlist ENTIÈRE, dans l'ordre** (`PlaylistPicker.svelte`, mode
+    `queue` : `queueRefs = player.queue`, titres déjà joués compris). Le natif lit la file au clic
+    seulement, en pages de 500 (4 000 titres = 8 appels `window`, `queueRows`), puis UNE requête
+    `createPlaylistFrom`. Le sélecteur a un mode file : le formulaire de nom d'emblée, « N titres
+    dans la file », « Créer » (pas « Créer et ajouter »), désactivé sur une file vide. Chaque ligne
+    à venir a son « + » (le sélecteur tout de suite). Un champ de NOM n'a pas de loupe : le
+    formulaire de création réutilisait le champ de recherche et la portait.
+22. **« À propos » d'un épisode, c'est le panneau de l'épisode** (`MobileNowPlaying.svelte` ouvre
+    `PodcastEpisodePanel` pour un épisode). Le lecteur ne dépend pas du module podcasts : le shell
+    pose une porte (`NowPlayingDoors.episodePanel`, comme `TrackActions.creditsSheet`), et
+    `AboutPane` la prend pour un épisode, la fiche titre sinon. Le panneau charge l'émission (UNE
+    page, `channelId`, sinon `albumId`) puis s'ouvre sur l'épisode, onglet Chapitres et non
+    Transcription (`openRequested(id, transcript = false)`). Un chapitre touché pendant que CET
+    épisode joue fait `seek` — jamais `play`, qui relançait la file au début de l'épisode
+    (`PlayerEpisodePanelTest`). Squelette pendant le chargement, la cause si l'émission ne se lit pas.
+23. **Le chapitre de l'épisode se lit EN ENTIER** (`ctxLine` du web : « Chapitre N · titre »,
+    « Prochain chapitre · … », « N chapitres », « À propos »). À 360 dp, à côté de « 1× », de la lune,
+    du badge et du « ⋯ », le centre de l'en-tête garde ~60 dp : une ligne donnait « Chapitr… », deux
+    « Chapitre 2 · Le … » (le web tronque aussi). Sur téléphone la ligne est donc une rangée à elle
+    sous l'en-tête (48 dp, ouvre « À propos ») ; sur fenêtre large elle reste au centre. Elle suit la
+    tête de lecture par un `derivedStateOf` : l'en-tête se recompose au changement de CHAPITRE, pas à
+    chaque image. Chapitres : la copie disque puis UNE requête par épisode ; un échec garde la copie.
+    Les repères (`ChapterTicks.svelte`) : 2 × 6 dp, cerclés du fond, seulement à ≥ 7 dp par repère.
+    Pas de porte « Paroles » pour un épisode ; « 1× » est la pilule du web (34 dp, `s2`, filet).
+24. **Une ligne de titre porte les marques du web** (`TrackRow.svelte` `.t`) : alerte d'accent et titre
+    en `--dim` pour un titre mort, marque « hors-ligne » quand le fichier est sur l'appareil, « E »
+    explicite après le titre (le titre s'ellipse AVANT le « E »). Une seule composante, `NzRowTitle`,
+    pour toutes les listes. Un titre gardé sur l'appareil n'est jamais mort (`isDead` =
+    `unavailable && !downloaded`, comme le web). Le badge du web (13 px) n'est pas une cible pour un
+    doigt : toucher une ligne MORTE ouvre « Remplacer le titre » (`TrackActions.tap`), elle ne peut
+    pas jouer de toute façon (`RowTapTest`, `lignes-marques-360dp-f1.0.png`).
+25. **« Indisponibles » fait ce que fait le web** (`UnavailableList.svelte`) : case par ligne et
+    « tout sélectionner », « Supprimer » armé par un premier toucher puis envoyé par lots de 200
+    (`DELETE_CHUNK`, chaque tâche suivie jusqu'à sa fin), « dans {playlists} » lu par le cœur
+    (`Library.unavailable_places`, le même corps `UNAVAILABLE` sur disque, aucune requête de plus),
+    et « Remplacer » par ligne. Mesuré : 450 titres → 3 requêtes de suppression + 2 lectures de la
+    liste (`deadRowsAreDeletedInBatchesOfTwoHundred…`). Les trois messages du serveur (archivé,
+    encore lisible, aucun fournisseur) sont les toasts du web, jamais un simple compte. À 360 dp un
+    `NzButton` « Remplacer » mangeait un tiers de la ligne et coupait le titre à « Une chan… » : c'est
+    la pastille compacte du web (`.more`, 36 dp dans une cible de 48). Armée, la barre ne répète pas
+    « N sélectionnés » : le bouton rouge le dit déjà, et les trois ne tenaient pas (le compte tombait
+    à « 2 »). Toucher une ligne la coche, l'appui long ouvre son menu
+    (`library-indisponibles*-360dp-f1.0.png`).
+26. **Le « + » de la Bibliothèque a tout le menu du web** (`Library.svelte#addMenu`) : « Importer des
+    fichiers audio » (le sélecteur système, `audio/*`, plusieurs) et, pour un administrateur,
+    « Synchroniser depuis Deezer ». Les deux appartiennent au PROCESSUS (`LibraryImportsHost`, le
+    modèle d'`ArchiveExports`) : quitter la Bibliothèque n'arrête ni un envoi ni le suivi d'une
+    synchro, et le bandeau « Import… 2 / 5 » (ou « Synchronisation Deezer… ») sous l'en-tête le dit à
+    chaque retour ; le « + » est grisé pendant ce temps, comme le web. Un `content://` n'est pas un
+    chemin : chaque fichier est copié dans `cacheDir/uploads` puis envoyé (`Api::upload_file`,
+    flux depuis le disque, voie Bulk) et supprimé, échec compris. UN fichier par requête : 5 fichiers
+    = 5 requêtes, un échec coûte un fichier et dit son nom et sa CAUSE (« « big.flac » : fichier trop
+    volumineux (limite du serveur) »), là où le web disait « Échec de l'import ». La synchro : 1
+    `POST /sync` puis 1 `GET /sync/status` toutes les 3 s — 9 s de synchro = 1 + 3 requêtes
+    (`LibraryImportsTest`). À la fin, « Mes fichiers » (et le quota) ou les favoris et les playlists
+    déjà chargés sont relus en gardant les lignes à l'écran. « Mes fichiers » vide n'affiche plus
+    « Tout lire · 0 fichier » au-dessus de l'état vide, et son bouton est « Importer des fichiers »
+    (`library-ajouter-admin-360dp-f1.0.png`, `library-import-en-cours-360dp-f1.0.png`).
+27. **Une sortie de « Toutes les sorties » se met en favori** (`Releases.svelte#favoriteGroup`) : le
+    cœur entre « Lire » et la disclosure, seul sur un téléphone comme le `.fav` du web, ses mots
+    (« Ajouter aux favoris » / « Dans tes favoris ») dans le nom accessible. Il se remplit AVANT la
+    réponse (règle 4), UNE écriture (`setEntityFavorite("album", …)`), un second toucher n'envoie
+    rien ; un refus le vide et dit pourquoi. Enregistré, il reste allumé en accent : désactivé, il
+    sortait gris, c'est-à-dire « pas en favori » (`ReleasesModelTest`, `discovery-nouveautes-360dp-f1.0.png`).
+28. **« Partager… » ouvre la feuille de partage du web** (`ShareSheet.svelte`) au lieu de poser le
+    lien à l'aveugle dans la feuille système : onglet « Lien » d'abord (UN `GET /track/<id>/share` à
+    l'ouverture, rien de créé ; « Partager le lien » crée au premier appui, UN `POST`, puis réutilise ;
+    « Révoquer ce lien » demande d'abord, puis UN `DELETE /track-shares/<id>`), « Fichier complet »
+    ensuite (Original / MP3 320 / AAC ; un épisode n'a ni page publique ni MP3 320). Le fichier passe
+    par `ShareFiles`, tenu par le PROCESSUS (règle 2) : fermer la feuille ne coupe pas un FLAC de
+    40 Mo, et la fin ou sa CAUSE arrive en toast. « Télécharger » demande où au SAF (`CreateDocument`
+    dont le type suit l'extension), écrit d'abord dans `files/shares/` (pas `cacheDir`, vidé sous
+    pression), copie, puis supprime le brouillon et son `.part` ; un échec retire le document vide.
+    « Partager » écrit sous son vrai nom dans `cache/shared/titles/` (ce qu'expose déjà le
+    FileProvider de `:feature:setup`) et donne la permission par `ClipData`. Le cœur télécharge sur la
+    voie `Bulk` (règle 1) et refuse un format inconnu sans requête (`download_share_file`). Les refus
+    disent les mots du web par statut (404, 409 « pas encore archivé », 429, 5xx). Pas de « Quiconque a
+    le lien peut l'écouter. » : ligne d'aide (règle 5). `NzChip` dit maintenant `selected` aux
+    lecteurs d'écran (`ShareSheetModelTest`, `ShareSheetScreenshotTest`, `partage-*-360dp-f1.0.png`).
+29. **« Extrait » : l'éditeur d'extrait du web, porté** (`ShareSheet.svelte`). La géométrie est
+    `ClipSelection` (fractions de la largeur, donc testée en JVM) : 1 s minimum, 10 min maximum
+    (`CLIP_MAX_SECONDS` du serveur) PLAFONNÉ du côté qui ne bouge pas, zoom jusqu'à 3 s visibles qui
+    garde sous les doigts le temps pincé, « Ajuster » = l'extrait sur ~70 % de la frise. Défaut : 30 s
+    autour de la tête de lecture si ce titre joue, sinon les 30 premières. La frise coûte UNE requête
+    (`/share/waveform`), seulement à l'ouverture de l'onglet ; un épisode s'ouvre dessus (défaut du
+    web). Au doigt : saisie d'un bord à 24 dp (les 12 px du web sont ceux d'une souris), glisser
+    dedans déplace, ailleurs dessine, un toucher place la tête, deux doigts zooment ; la bande
+    d'ensemble déplace la fenêtre. **Pré-écoute** : le web lit l'original par plages HTTP ; le natif
+    n'a pas de flux authentifié pour un lecteur à part, donc il demande l'extrait DÉCOUPÉ par le
+    serveur en MP3 (voie `User` : c'est l'appui de la personne), le garde (`cache/preview/clip.mp3`,
+    réutilisé tant que la plage ne bouge pas) et le lit dans un `MediaPlayer` à lui après avoir mis en
+    pause le lecteur de l'app (jamais deux sons). Déplacer la plage arrête la pré-écoute (le fichier
+    dirait faux) ; zoomer non. « Télécharger » / « Partager » passent par `ShareFiles` sur la voie
+    `Bulk`, nom `artiste - titre (1m02s-1m35s).ext` comme le serveur. Pas de frise sur « Fichier
+    complet » : ce serait le fichier entier sur un lien mobile. À 360 dp les trois onglets ne tiennent que
+    sans glyphes (≈ 370 dp avec) : glyphes à partir de 400 dp ; « Ajuster à la sélection » devient
+    « Ajuster » au même seuil. Chiffres en `tnum` du corps, pas en mono (le `.bv` du web)
+    (`ClipSelectionTest` 9, `ShareSheetModelTest` 17, `partage-extrait-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 
@@ -9020,8 +9210,8 @@ Comparé à `MobileNowPlaying.svelte` rendu à 412 px (Pixel 7, banc `perf_api -
 page (32/700) ; le « + » est une porte de verre comme « Paroles » et « File », et les portes portent
 l'anneau du web (`--tx` à 8 %). L'en-tête dit « FLOW » pendant un Flow : l'instantané transporte le type de contexte
 (`Snapshot.context_kind`, `PlayerSnapshot.contextKind` avec une valeur par défaut UniFFI pour que
-les constructeurs Kotlin existants restent valides). Reste à faire : le style (« Ambient ») et la
-bande de barres entre le transport et les portes.
+les constructeurs Kotlin existants restent valides). Le style (« Ambient · 120 BPM ») et la bande
+de barres entre le transport et les portes : NC8.
 
 **Le crash de l'accueil / d'Explorer (bughunt, run 46550775358).** `NzPlayer.getState` montrait
 BUFFERING/READY avec une playlist VIDE juste après une nouvelle file (« Reprendre », une station) :
@@ -9167,3 +9357,255 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   maintenant 503 `ffmpeg-missing` avec sa cause. La position de la session se lit EXTRAPOLÉE
   (`updated` + `speed`, comme l'interface système) : `dumpsys` imprime la position du dernier
   changement d'état, immobile pendant une lecture.
+
+## Réglages D3 : ce que les cartes de la parité ont appris (2026-12-03)
+
+- **Une commande, une clé.** `PUT /api/releases/settings` (et tout réglage serveur qui accepte un
+  sous-ensemble) reçoit un `ReleaseSettingsChange` partiel : seuls les champs posés partent, comme
+  `Settings.svelte#saveReleases`. L'ancien `save_release_settings(on, every, window)` écrasait
+  `listened` et `close` qu'il ne connaissait pas. L'écran affiche la réponse bornée du serveur.
+- **Un champ numérique envoie une fois.** La valeur part quand le champ perd le focus ; « OK » ne
+  fait que lâcher le focus. Envoyer aussi sur « OK » faisait deux `PUT` (attrapé par
+  `ReleasesCardsTest.aFieldSendsItsOneKeyOnDone`).
+- **Un sondage vit avec sa page.** « Vérifier maintenant » lit le statut toutes les 2 s tant que
+  `running`, et `open()` annule ce travail en quittant la page : 1 check + 3 lectures pour une passe
+  qui répond « en cours » deux fois, 0 après.
+- **Une golden attend un ÉVÉNEMENT.** `groupsAt360` capturait parfois « Mes comptes » encore sur
+  « Chargement… » (une carte au-dessus, tout décalé) : `awaitText("Relier un compte")` avant de
+  défiler, borné à 50 tours de boucle. Trois passes `--rerun-tasks` identiques.
+- **Une ligne de liste à 360 dp :** deux icônes côte à côte (48 dp chacune) laissaient 140 dp au
+  texte et coupaient « Expire le 3 janvier 2027 ». Quand la ligne fait déjà trois lignes, les icônes
+  s'empilent dans une colonne de 48 dp, et chaque information a sa propre ligne avec ellipse
+  (`SharedLinksSection.kt`). Une révocation retire la ligne APRÈS la réponse du serveur : un lien
+  public qui répond encore ne doit pas avoir l'air coupé.
+- **Un seuil réglé est une clé de cache.** Le seuil de silence (`fade.trimDb`, −70…−25 dB, comme
+  `AudioEffects.svelte`) part dans `GET /audio/edges/<id>?db=` ; le lecteur garde les bornes par
+  `(titre, seuil)`, comme `knownEdges(key, threshold)` côté web, donc un curseur déplacé redemande au
+  prochain titre au lieu de réutiliser la coupe de l'ancien seuil (`the_silence_bounds_are_asked_at_
+  the_chosen_threshold` : `-60` puis `-70`, deux requêtes). Une ligne `player.audio` d'avant le
+  curseur n'a pas `trim_db` : serde lit −45 (`an_audio_row_without_a_threshold_reads_the_default`).
+- **Un drapeau de menu se lit à la source, pas chez chaque appelant.** `offline`, `genreTag` et
+  `markers` du `TrackActionsContext` valaient `false` partout : « Télécharger » n'apparaissait
+  jamais, et l'action répondait « Cette action arrivera dans une prochaine version ». L'hôte du menu
+  décide maintenant `offline` (le cœur l'ôte en télécommande) et demande `downloaded` au magasin
+  (`is_downloaded`, 0 requête), donc une ligne dessinée avant la fin du téléchargement lit quand même
+  « Retirer le téléchargement ». Un titre part en set `track:<id>` sur la voie `Bulk`, comme le
+  `DownloadButton` d'un album (rule 1).
+- **Ce qu'une ligne ne nomme pas, le menu ne l'offre pas, donc la ligne doit le nommer.** « Aller à
+  l'artiste » n'était sur aucune liste : `TrackRow` ne portait que les noms joints, et aucun écran ne
+  passait `MenuContext.artists`. `Row::artist_refs` (`lists::artist_refs`, `format.js#credits` :
+  crédits principaux d'abord, sans page ni doublon écartés, repli sur `artist`) est rempli par chaque
+  constructeur qui lit un `Track` (bibliothèque, recherche, album/artiste, playlist, lecteur), et
+  le menu s'en sert quand l'écran n'a rien passé. 0 requête de plus à l'ouverture.
+- **Un passage de transcription mène à son moment.** Rechercher lit l'épisode à `start_s` (l'id
+  d'un épisode EST son id de flux), puis ouvre l'émission avec `EpisodePanelRequests` : la page de
+  l'émission, une fois ses épisodes posés, ouvre le panneau sur « Transcription », même pour un
+  épisode loin sous la fenêtre (lecture disque, 0 requête). Le toast « arrive avec le lot MB13 »
+  est retiré.
+- **Une émission du catalogue n'a pas de page avant l'abonnement.** Rechercher ouvrait
+  `AppLink.Podcast(<id Deezer>)`, que `/api/podcast/<id>` refuse (404) pour une émission que le serveur
+  n'a pas. Une carte d'émission (et le « + » du meilleur résultat) abonne d'abord quand `id ==
+  deezer_id` (l'émission n'est pas tenue), puis ouvre l'id que le serveur répond
+  (`PodcastCard.svelte#add`) ; une émission tenue s'ouvre sans écriture.
+- **Une entrée de menu n'existe que si quelqu'un sait la faire.** « Marquer cette position » est
+  offerte quand la surface passe son écrivain (`TrackActionsContext.markPosition`, que la page d'une
+  émission donne tant que CET épisode joue), et le marqueur prend la tête de lecture au moment du
+  toucher (`player.position()`), pas celle du dernier dessin. Sans écrivain, le constructeur Rust
+  reçoit `markers = false` : pas d'entrée qui ne marque rien.
+- **Une cible tactile de 48 dp n'a pas à prendre 48 dp de mise en page.** Le « ⋯ » d'un épisode, posé
+  dans la ligne du titre, poussait la description de 14 dp (capture à 360 dp) ; il garde sa cible et ne
+  déclare que la hauteur d'une ligne (`Modifier.layout`, 24 dp).
+- **Un curseur distant n'envoie qu'une valeur à la fois, et la dernière suit.** Le volume de la
+  télécommande (`RemoteModel.setVolume`, `volume {v}` 0–1 comme `commands.js`) : `send` refuse une
+  commande tant qu'une autre est en route, donc un glissé perdait la valeur où le doigt s'arrêtait.
+  La valeur demandée pendant l'envoi attend et part à la fin (3 demandes → 2 envois, test
+  `a_volume_drag_sends_one_at_a_time_and_ends_on_the_last`) ; la barre suit le doigt tout de suite.
+- **Une porte que personne n'installe est une fonction absente.** `TrackActions.creditsSheet` (MB7)
+  et `TrackActions.genreSheet` (MB18) attendaient « la coquille » depuis leurs lots, et aucune
+  coquille ne les posait : « Voir les crédits » et « Étiqueter le genre… » manquaient au menu sur
+  tous les appareils, sans un test rouge (chaque module se testait avec sa porte simulée). `NzApp`
+  les pose une fois, avant tout menu ; une porte nouvelle se pose au même endroit dans le même lot.
+- **La feuille de genre ouverte depuis un titre ferme sur l'écriture et ne relit rien derrière.**
+  `GenreTagHost` = le modèle du studio avec `onSheetDone` : 1 lecture pour ouvrir
+  (`/genre/track/<id>`, le vocabulaire vient avec), 1 écriture pour étiqueter, la feuille se ferme
+  comme `GenreTagSheet.svelte` ; dans le studio la même feuille relit le studio, qui est à l'écran.
+- **Un lot de genres se désigne par les clés que le SERVEUR lit, pas par celles qu'on imagine.**
+  `webui/genre.py#_bulk_tracks` ne connaît que `artist` et `tracks` : le cœur envoyait `{"album": id}`
+  / `{"playlist": id}`, refusés en 400 « tracks must be a list » — jamais vu, car aucun écran n'ouvrait
+  la feuille. `genre_bulk_preview(tracks, artist, tag)` : les ids de la page (album, playlist, comme
+  `data.tracks` du web) OU l'artiste ; les deux, ou aucun, ne partent pas (test
+  `a_bulk_scope_is_tracks_or_an_artist_never_both`).
+- **Une écriture d'administrateur ne se met pas dans une carte que tout le monde voit.** `DeezerAccountCard`
+  (« Lier mon compte Deezer », dans Compte) postait l'ARL de la page de connexion à `POST /api/settings`,
+  l'ARL DU SERVEUR, réservé à l'administrateur : refusé pour tous les autres. La connexion Deezer est
+  maintenant une porte (`rememberDeezerLogin`) que chaque carte ouvre vers SA route : « Mes comptes »
+  relie le compte à la personne (`POST /api/me/accounts/deezer`, mode `browser`, comme
+  `MyAccounts.svelte#linkNative`), la carte ARL de l'administrateur en fait celui du serveur. La carte
+  Deezer en lecture seule de la page Serveur (un doublon avec une ligne d'aide, absent du web) est retirée.
+- **Ce que le serveur n'envoie qu'à l'administrateur dit qui demande.** Le bloc « Application Spotify du
+  serveur » testait `access.data?.admin`, que la page Compte ne charge pas : un administrateur qui
+  ouvrait Compte directement ne le voyait jamais. `/api/services` n'envoie `client_id` et `redirect_uri`
+  qu'à un administrateur, donc leur présence suffit (golden `settings-spotify-app-360dp`). L'adresse
+  se copie d'un toucher ; « Adresse non enregistrée » quand le serveur répond ailleurs que l'adresse
+  enregistrée, « Spotify exige https. » pour une adresse en clair hors boucle locale ; ambre `#f0b44c`
+  du web, pas l'accent.
+- **Le retour d'une page de consentement coûte une lecture, et seulement s'il y en a eu une.** Au
+  `ON_RESUME`, les services sont relus si « Relier » a ouvert le navigateur depuis l'écran (1 requête
+  après un consentement, 0 pour un simple retour) et « Compte Spotify relié » s'affiche quand le
+  serveur le dit
+  (`aResumeReadsTheServicesOnceAndOnlyAfterAConsentPage`).
+- **Un libellé coupé à 360 dp est un défaut, même copié du web.** « Se connecter avec mon compte
+  Deezer » perdait sa fin dans la carte (golden) : « Se connecter avec Deezer ».
+- **« Relier YouTube Music » : une requête, et les deux listes relues.** Le serveur vérifie les
+  en-têtes collés, les chiffre ET crée l'entrée « Mes comptes » : `connect_youtube` relit
+  `/api/services` puis `/api/me/accounts` (3 requêtes, les en-têtes dans la première seulement, rien
+  d'eux dans la copie de l'appareil, test `youtube_headers_are_posted_once_and_both_lists_read_back`).
+  Un collage vide coûte 0 requête. Le refus du serveur reste sous le champ, formulaire ouvert, dans
+  l'encre d'erreur (`nzDangerInk`, pas `hrt` qui est le cœur). Les trois étapes du web SONT le
+  formulaire ; la note de chiffrement du web n'est pas reprise (règle 5). Numéros d'étape dans une
+  colonne de 18 dp : sans elle, « 1. » et « 2. » décalaient le texte de 5 px.
+- **« Choisir ce qui est importé » vit avec sa feuille.** Le serveur répond sa dernière liste tout
+  de suite et liste à nouveau derrière (`refreshing`) : la feuille relit toutes les 1,5 s, 20 fois au
+  plus, comme `AccountPicker.svelte`. Mesuré : 21 lectures pour une liste qui ne finit jamais, et 0
+  après la fermeture. Fermer la feuille ANNULE ses lectures (`AccountPickerModel.close`, appelé par
+  `closePicker` et par la sortie de composition) : sans cela, 4 lectures continuaient après la
+  fermeture (attrapé par `thePickerPollsBoundedTicksOptimisticallyAndPutsARefusalBack`). Une coche
+  est optimiste et UNE requête, même pour « Tout cocher » ; un toucher pendant l'écriture n'en fait
+  pas une seconde, et un refus remet la case avec la cause. « Filtrer » ignore accents et casse. La
+  liste n'est jamais gardée sur l'appareil (elle est au compte). Les lignes d'aide du pied (« Décoché :
+  plus suivi… ») ne sont pas reprises (règle 5).
+- **La carte « Serveur » de l'échange passe par la session, pas par le nœud.** Un administrateur
+  doit pouvoir RALLUMER l'échange depuis un téléphone dont le nœud ne démarre pas tant qu'il est
+  coupé (le serveur répond alors comme un serveur sans la fonction : `Unsupported`) ; la page garde
+  donc, pour lui, « Échange entre appareils désactivé » et l'interrupteur
+  (`aSwitchedOffServerKeepsTheAdministratorsSwitch`). `PUT /api/lan/settings` n'envoie QUE le champ
+  qui change (`{"enabled":false}`), jamais l'autre depuis une copie ; une durée hors 7–90 jours coûte
+  0 requête ; « Renouveler la clé » = 1 `POST` derrière un second toucher, puis réglages et statut
+  relus (3 requêtes, `the_lan_server_card_sends_one_field_and_a_renewal_once`). Une réponse sans
+  ligne de clé garde la clé déjà affichée. Lignes d'aide de la page retirées (règle 5) : l'intro
+  « Vos appareils… sur ce Wi-Fi », l'aide sous « Qualités tolérées », le paragraphe avant
+  l'autorisation réseau.
+- **Une feuille dans sa propre fenêtre se capture à l'écran, et se referme avant la fin du test.**
+  `NzSheetWindow` est un `Dialog` : `capture()` (la racine de la composition) en trouve deux, et le
+  contrôle d'accessibilité de fin de test aussi. `ScreenGoldenRule.captureScreen` prend toutes les
+  fenêtres ; le test referme ensuite la feuille (« Fermer »), ce qui vérifie aussi la relecture des
+  comptes après elle.
+- **Un titre qui porte déjà le genre est coché et immobile, et n'est pas renvoyé** (`picked[key] =
+  !r.disagree && !r.same`) ; l'aperçu est une `LazyColumn` (un artiste va jusqu'au plafond du serveur) ;
+  une case vide se dessine dans l'encre atténuée, 1,5 dp (le liseré disparaissait sur le fond de la
+  feuille, golden `genres-lot-apercu`).
+- **« Exporter » existe partout où le web le montre : album et émission comme favoris et playlist.**
+  `rememberStandaloneExport()` (feature:playlist) = le flux d'export de la playlist sur une autre
+  cible : `open` en haut de la page, `Sheet()` composée APRÈS la page (une feuille composée avant
+  était dessinée dessous) ; le sélecteur ZIP est enregistré hors de la feuille. Un podcast n'a que
+  le ZIP (`listable`, les routes `/api/services/…` ne prennent pas `podcast`) : pas de bande
+  d'onglets, et `services` n'est pas lu (une requête de moins, test `StandaloneExportTest`). La
+  ligne sous « Exporter » dit ce qui part, comme le web : « Cet album — « Discovery » ».
+- **Un golden ne voit pas un texte gris qui change.** `changeThreshold = 0.001` (1 296 px à
+  720×1 800) : passer de « « Favoris » » à « Vos favoris — « Favoris » » dans l'encre atténuée ne
+  différait que de **587 px**, et la vérification passait (`changed:false`). Un texte qui change se
+  tient par une assertion sur le texte (`onNodeWithText`), le golden ne tient que la mise en page ;
+  après un changement de copie, réenregistrer les goldens qui la montrent et les regarder.
+- **Un seul exporteur pour tout ZIP que l'application enregistre.** `ArchiveExporter.start(target, fmt,
+  to, fetch)` : l'audio d'une liste comme les transcriptions d'une émission passent par le même
+  brouillon privé, la même progression, la même copie SAF, le même toast avec sa cause, et un seul
+  ZIP à la fois (la voie `Bulk`). Le « Réessayer » relance CE téléchargement (test
+  `aFetchOfItsOwnTakesTheSamePathAndItsRetryRepeatsIt`).
+- **« Exporter les transcriptions »** (`TranscriptExportSheet.svelte`, au pied de la carte
+  Transcription, quel que soit l'état du moteur) : les saisons sont lues **1** fois à l'ouverture
+  (`/podcast/<id>/transcripts/seasons`), puis le ZIP fait **1** requête
+  (`/transcripts/export?season=&fmt=`, voie `Bulk`). Une saison sans rien de prêt ne peut être ni
+  choisie ni gardée (repli sur l'émission entière, sinon sur la première saison prête, comme le web).
+  Un format inconnu ou une saison vide ne partent pas (test Rust
+  `a_transcripts_export_without_a_known_format_or_a_season_sends_nothing`).
+- **Menu ⋯ d'une playlist : dossier et voiture** (`Playlist.svelte#playlistMenu`,
+  `MoveToFolderSheet.svelte`) : l'arbre des dossiers vient du cache du cœur
+  (`cachedLibraryPlaylists`, **0** requête à l'ouverture) et n'est lu (**1** fois) que si ce cache
+  est vide. « Déplacer vers un dossier… » n'apparaît que pour une liste de SA bibliothèque
+  (`myEntry`), « Retirer du dossier » que si elle est dans un dossier ; un déplacement fait **1**
+  `movePlaylistTo` (le dossier actuel ferme sans requête, un 2ᵉ tap pendant l'envoi est ignoré) et le
+  cœur réécrit son cache, donc la Bibliothèque montre la liste à sa nouvelle place sans recharger.
+  « Nouveau dossier… » crée puis déplace (2 requêtes). « Épingler pour la voiture » passe par
+  `CarPrefs` (la porte unique du plafond de 24) et devient « Retirer de la voiture » une fois
+  épinglée — l'écran voiture natif bascule déjà ainsi. Le glyphe d'« Exporter » est `Archive`, celui
+  du web (`PlaylistFolderModelTest`, `PlaylistFolderSheetTest`, 13 tests).
+- **Sonde de version d'une liste partagée** (`Playlist.svelte#probe`, `probeDecision`) : seulement
+  si quelqu'un d'autre est sur la liste, seulement page visible (`LifecycleStartEffect`) — **1**
+  `GET …/version` toutes les **30 s**, et tout de suite au retour si la dernière a **≥ 10 s**. Elle
+  passe par la voie `Bulk` (un titre tapé n'attend jamais derrière) et lit des OCTETS, jamais le
+  `get` typé : celui-ci répond du disque quand le lien tombe, et une version en cache cacherait le
+  changement même qu'on cherche. Contenu changé : relecture tout de suite, ou, si la liste est en
+  édition ou qu'une écriture part, la pastille « Modifiée par … — actualiser ». Membres changés :
+  **1** relecture des membres seule. 404 : la page part. Les tests sur horloge virtuelle doivent
+  ANNULER la boucle avant la fin de `runTest`, qui vide l'horloge et tournerait sans fin (mesuré :
+  la suite a dépassé 590 s avant ce `finally`). En-tête : « Modifié par … · 18 nov. à 10:00 »
+  (`editMoment`), « Dossier · … » vers Bibliothèque → Playlists (`NzNavigator.openLibrary`), et la
+  note des titres privés dans Collaborateurs. Le ⋯ était réservé à qui gère la liste : un
+  éditeur ou un lecteur n'avait ni Exporter ni Collaborateurs. Il est maintenant pour tous, comme
+  sur le web (`PlaylistProbeTest` 8, `PlaylistLiveGoldenTest` 2, test Rust
+  `the_version_probe_is_one_read_and_sees_a_bump`).
+- **Cartes d'entité** (`Card.svelte`, `trackmenu.js#buildEntityMenu`) : chaque carte album, artiste
+  ou playlist (recherche, bibliothèque, discographie et artistes similaires d'une page artiste,
+  « Autres sorties » des Nouveautés) porte le rond « Lire » en bas à droite de sa pochette,
+  TOUJOURS visible : le web le montre au survol, et sous `hover: none` il est simplement là. Le
+  doigt a toujours 44 dp, mais le disque suit la pochette : **28 %** (le rapport du web, 44 px sur
+  une carte d'environ 160 px), borné à 32–44 dp. Un disque de 44 dp sur les pochettes de 82 dp de la
+  grille à 3 colonnes (360 dp, texte à 130 %) en couvrait la moitié (capture regardée). Un appui
+  long ouvre LE menu des cartes (`EntityActions`, dessiné une fois par la coquille à côté de
+  `TrackActionsHost`, au-dessus du lecteur quand il est ouvert) : Lire, Ouvrir, Télécharger (album,
+  playlist), Ajouter aux favoris (seulement avec un `deezer_id`), Suivre (artiste). Une entrée fait
+  **1** appel et répond par un toast dans les mots du web. Les cartes de playlist de la bibliothèque
+  gardent leur propre menu (dossiers) sur l'appui long. Les « Autres sorties » n'étaient pas
+  touchables du tout en natif. Ce sont maintenant des cartes en grille à 2 colonnes, avec la
+  pastille « Nouveau » posée sur la pochette (`.cell.new::after`). Dans une `LazyColumn`, un test ne
+  peut pas faire défiler jusqu'à une carte hors écran : elle n'est pas composée. Il vérifie donc
+  celles du premier écran (`EntityActionsTest` 5, `SearchCardsTest` 2).
+
+## D5 : le système de design au pas du web (2026-12-03)
+
+- **Lire la règle `@media`, pas l'ordre du DOM.** `TrackRow.svelte` écrit `.add` puis `.fav`, mais
+  sous 640 px `.acts` passe en `flex-direction: row-reverse` : sur un téléphone, c'est le cœur PUIS
+  « + ». Un premier jet a inversé les lignes de l'album, de la playlist et de la bibliothèque sur la
+  foi du DOM ; la capture du web l'a démenti. Avant de porter un ordre, ouvrir le bloc
+  `@media (max-width: 640px)` du composant.
+- **Une ligne de téléphone n'a ni durée ni ⋮.** `.dur` et `.more` sont cachés sous 640 px ; le menu
+  passe à l'appui long. `TrackRowView` prend un `trailing` : avec lui, la ligne dessine cette cellule
+  (cœur, « + ») et ouvre le menu par `combinedClickable(onLongClick, onLongClickLabel = « Plus
+  d'actions pour … »)`, l'action reste donc annoncée par TalkBack. L'accueil (« Pour toi ») et
+  Explorer s'en servent ; le cœur est `RowHeart` (une écriture, optimiste) et « + » `RowAdd`
+  (le sélecteur de playlist, 0 requête à l'ouverture).
+- **`.chip` et `.btn-ghost` n'ont pas de fond.** Un `1px var(--ln)` sur rien : une puce non choisie
+  et le bouton secondaire natifs posaient `s1`/`s2`, ce qui alourdissait chaque rangée de filtres.
+  Une puce fait 44 dp dans sa cible de 48 (`.chip` 36 px, 44 sous un doigt), 16 dp de marge.
+- **Un titre de section fait 22 sp sur un téléphone** (`h2`, `.section-title` sous 640 px), pas 24.
+- **Une page a son titre de page** (`.page-title`, 32 px sur un téléphone) : Explorer, Nouveautés et
+  Récap le portent en `displaySmall`, marqués `heading()` ; le studio s'appelle « Studio de genres »
+  comme le web. Podcasts n'en a pas : c'est un onglet de la Bibliothèque, comme sur le web.
+- **`.btn-icon` est un disque cerclé**, pas un glyphe nu : `NzIconButton(outlined = true)` pose 44 dp
+  de `s1` avec un liseré `ln` dans la cible de 48 (cœur, étiquette, ⋯ et tri des pages, en-tête de la
+  Bibliothèque). Choisi, l'anneau prend l'encre du glyphe (`.btn-icon.on`, `.rev`). Une encre passée
+  par l'appelant l'emporte maintenant sur l'accent : le cœur d'un album aimé était jaune, pas `--hrt`.
+- **L'accueil au pas du web (D7).** « Tes artistes » est une grille de 3 sur un téléphone (12 au plus,
+  l'avatar remplit sa cellule, le nom sur une ligne) avec « Tout afficher » vers Bibliothèque →
+  Artistes ; un rail cachait la plupart derrière un bord coupé et luttait avec le glissement entre
+  onglets. L'en-tête « Nouveautés » suit `.section-head` : titre puis compte (qui passe dessous à
+  360 dp), ▶ cerclé, « Tout afficher » en `--dim`. Le bloc d'accueil prend ses mesures de
+  `HomeHero.svelte` : coins 24, marge 24 × 20, titre 34 sp d'interligne 1, salut mono 12/500/0.08em,
+  « Lancer le Flow » 48 dp à 15/700, anneaux r 170…50 centrés à (largeur − 90 dp, 110 dp). Les
+  sections sont à 28 dp (`.home` sous 640 px), la barre reste à 32 dp du bloc. Deux « Tout afficher »
+  sur la page : celui des nouveautés porte `HOME_RELEASES_ALL_TAG` pour son test.
+- **Un état vide de liste est un cadre, pas une icône (D8).** `Library.svelte` et `Releases.svelte`
+  posent `.empty` : un cadre en pointillés `--ln` (40 × 18 px sur un téléphone), trois anneaux de
+  64 px (r 28/18/6, `--dim` à 80 %) au lieu d'un glyphe, un titre de 20 px et le bouton avec SON glyphe
+  (loupe pour « Explorer », flèche pour « Importer des fichiers »). `EmptyState(framed = true,
+  actionGlyph = …)`. Le cadre a besoin de la marge de page : dans la Bibliothèque, un état vide sans
+  cadre n'en avait pas besoin et touchait les bords une fois cadré (vu à la capture) ; il prend
+  `side` comme les squelettes.
+- **D9 — la file comme le web (`QueueList.svelte`).** Compteur en capitales mono, « Enregistrer en playlist » en bouton plein pleine largeur, ligne en cours sur fond `ac` 10 % et titre 700, titres passés à 0,5 d'opacité, plus de pastille lecture sur la pochette, fermeture par ⌄ (le web ferme le panneau vers le bas). La feuille prend 86 % de la hauteur pour qu'une file de 4 000 titres en montre au moins six d'un coup. Mesuré : 201 tests JVM, 2 goldens (`nowplaying-file`, `remote-file-modifiable`).
+- **D10 — menu d'un titre, sélecteur de playlist, Historique, champ de recherche.** Le menu (`ContextMenu.svelte` sous 640 px) s'ouvre directement sur ses entrées, sans ligne de titre ; lignes à 14 dp de marge (≥ 48 dp mesuré), sous-menu « dans » la même matière (encre 4 %, retrait 40 dp) et pas de fond propre sur l'entrée ouverte. Le sélecteur (`PlaylistPicker.svelte`) : titre 24/700, « Nouvelle playlist » en contour pointillé 52 dp (mesuré 52,0), noms 15/600, cases contour 2 dp, « RÉCENTE » cerclé, champ en pilule sur le fond avec liseré, libellé en `.label-mono`. L'Historique : carte en verre, en-tête qui PASSE À LA LIGNE (`flex-wrap`) au lieu d'écraser « 30 derniers jours » sur trois lignes, chiffres 25/700 sur s2, tops en capitales mono, cellule d'artiste qui ouvre l'artiste (elle n'ouvrait rien), jours en séparateurs 13/700 avec liseré, événements 72 dp à pochette 44 et pastille de verdict 11/700 — et plus de ⋯ par ligne : le menu est l'appui long, comme le menu contextuel du web. Champ de recherche : sans loupe, 15 sp, 18 dp de marge (`.bar input`). Goldens ajoutés : `trackactions-menu`, `trackactions-picker`, `library-historique` (il n'y en avait aucun pour ces trois écrans).
+- **D11 — Sorties, Podcasts, émission, entités.** Cartes d'étagère (`ReleaseCard.svelte` sous 640 px) : mosaïque 64 dp rayon 12 dont la 3e pochette couvre la ligne du bas, titre 22/700, lignes de 48 dp séparées par des liserés (pochette 40 rayon 8, 14/600 sur 12,5), « Tout voir » en gris sous un liseré — un repère, pas un second bouton (il était en accent). Podcasts : pochette pleine largeur de la carte, titre 700 sur une ligne, compte qui PASSE À LA LIGNE avec le badge « auto » en pastille accent 16 % (il était tronqué en « 2 000 épis… »), champ sans loupe rayon 10 sur s2. Émission : pochette 150 AU-DESSUS du texte (`GradientHeader` en colonne sous 640 px), surtitre « PODCAST » 12,8/700, titre 26, épisodes titre 16/700, date 12,8, pied 13. Entités : le surtitre (`.kind`) est en mono 12 / 0,04em, écrit tel quel (pas en capitales) ; sur la page Artiste les actions sont dans la colonne à côté du disque de 104 dp (bande 16 dp haut/bas, 14 dp d'écart). Tri : nouveau `NzSelect` (la pilule `.sortsel` + chevron, menu ancré, option cochée) suivi du bouton qui inverse l'ordre, sur la playlist et l'étagère — à la place de six puces qui défilaient. « Modifier » a le crayon (`edit`), pas la poignée.
+- **N — Contrôle à distance.** La feuille suit la mise en page téléphone de `RemoteSheet.svelte` (sous 640 px) : titres de section en capitales 12,5/700/0,06em, niveaux en cartes sur la surface (tuile 34 dp pour le glyphe, rayon 14) qui, choisies, gardent leur fond — liseré accent, voile accent 8 %, pastille cochée en coin — au lieu d'une dalle accent pleine ; durées en contrôle segmenté (4 cases égales dans un puits de 3 dp, la case choisie sur s2) ; « Pour » rayon 12 avec liseré (accent au focus) ; « Créer le lien » pleine largeur ; liens actifs en tuiles 36 dp rayon 11 (accent quand quelqu'un est dessus) et carrés bordés 40 dp rayon 12 dessinés dans la cible de 48 ; pied empilé (« Tout couper » pleine largeur puis « Ce lecteur : {modèle} » centré), le second appui disant « Confirmer : tout le monde est déconnecté » en rouge. Bug corrigé : le carré « partager » d'un lien listé FERMAIT la carte d'invitation (`dismissInvite`) au lieu de la rouvrir (`showInvite`) — le bouton ne faisait rien ; la capture `remote-invitation` le tient. Écart volontaire : la deuxième ligne d'un lien tient sur deux lignes (à 360 dp, une seule coupait « connecté »).
+- **O — Studio de genres.** Onglets dans l'ordre du web (Bibliothèque, Arbre, Étiquetage, Modèle ; Étiquetage reste l'onglet d'ouverture), en mots soulignés sur un liseré — la couleur et la barre accent de 2 dp sont l'indicateur — avec le compte d'étiquetés en pastille ; l'ordre des candidats en deux petites pilules bordées (12,5 px, 0,72 d'opacité, accent quand choisie), « Là où le modèle hésite » comme le web. Lignes d'aide retirées (vocabulaire, empreintes, arbre, « neuf genres les plus probables », corps du vide) ; « Aucun modèle actif. », « Plus rien à étiqueter pour l'instant. », « Arbre des genres ».
+- **S — Comptes (admin).** La liste suit les cartes téléphone d'`AdminUsers.svelte` : la ligne de compte en mono capitales (« · Actualisé à … » en casse normale après) AU-DESSUS des deux actions poussées à droite ; filtres en pilules bordées sur une ligne qui défile, la choisie sur l'accent, chacune avec son compte en mono à 72 % quand il est CONNU (le modèle le calculait — `chipCount` — sans que l'écran l'affiche), « Effacer les filtres » en lien souligné au bout ; plus de boîte autour de la liste : un liseré au-dessus, un sous chaque carte de 88 dp (avatar 40, nom en face d'affiche 16/600 avec « VOUS » en pastille mono bordée, chevron au bout, rôle — bouclier et encre pour un admin — à côté de l'état avec son glyphe : coche, lien, minuteur, cercle barré), « INVITATIONS EN ATTENTE » sur sa ligne ; une invitation dit « Invitation créée {il y a…} · Expire le … » comme le web (le natif ne donnait que l'expiration) ; la ligne de rang en mono capitales. Piège mesuré : deux `weight` dans la ligne du nom (le nom `fill = false` et un `Spacer`) se partagent la place et le chevron flotte au milieu — le nom et la pastille vont dans une `Row(weight(1f))`, le chevron après.
+- **Bibliothèque vide.** « Aucune playlist » propose « Nouvelle playlist » (le bouton du web), qui ouvre la même feuille que le menu « + ».
+- **Album.** Le bandeau n'est que la pochette et les faits (comme `Album.svelte`) ; les actions passent DESSOUS, sur la page (20 dp sous le liseré, 18 au-dessus de la liste) — elles étaient dans la bande s2. L'artiste est en face d'affiche 15/600 à l'encre (il était en gris 14). La ligne des faits reste sur toute la largeur au-dessus de la pochette (écart volontaire déjà noté : à côté d'une pochette de 96 dp elle passait à la ligne après le dernier séparateur). Capture `entity-album-360dp`.

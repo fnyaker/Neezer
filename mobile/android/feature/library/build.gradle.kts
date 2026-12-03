@@ -70,10 +70,18 @@ dependencies {
     // A row's ⋯ opens MB10's ONE context menu: this module declares the stub's
     // module and never copies the menu.
     implementation(project(":feature:trackactions"))
+    // Lot D2b: the favourites' « Exporter » opens the playlist's ONE export sheet
+    // (`ExportFlow.kt`, target `favorites:me`, no « Lien » tab), and their download
+    // is MB15's own `DownloadButton("favorites:me")` — never a copy of either.
+    // No cycle: `:feature:playlist` and `:feature:offline` know nothing of this module.
+    implementation(project(":feature:playlist"))
+    implementation(project(":feature:offline"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
+    // The system picker of « Importer des fichiers audio » (`OpenMultipleDocuments`).
+    implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
 
     // --- JVM tests -----------------------------------------------------------

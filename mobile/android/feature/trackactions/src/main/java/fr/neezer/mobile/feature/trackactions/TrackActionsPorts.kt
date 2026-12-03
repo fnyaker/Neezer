@@ -7,6 +7,9 @@ import uniffi.nz_ffi.MenuContext
 import uniffi.nz_ffi.MenuEntry
 import uniffi.nz_ffi.MenuPerson
 import uniffi.nz_ffi.MutationReport
+import uniffi.nz_ffi.NzCore
+import uniffi.nz_ffi.OfflineApi
+import uniffi.nz_ffi.offlineAttach
 import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlaylistChoice
 import uniffi.nz_ffi.PlayerApi
@@ -126,6 +129,65 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
  * The play rules (the queue, the radio's refill, a removal that follows the
  * playhead) stay the player's — this seam only names them.
  */
+/**
+ * « Télécharger » / « Retirer le téléchargement » of ONE title
+ * (`lib/actions.js#downloadTrackTo`, `#undownloadTrack`), over the same queue
+ * as an album's `DownloadButton`: a `track:<id>` set on the `Bulk` lane, so it
+ * yields to what is playing (rule 1).
+ */
+interface TrackDownloads {
+    /** From the published set: no statement, no request. */
+    fun isDownloaded(id: String): Boolean
+
+    /** Queues the title; answers at once, the worker runs in the background. */
+    suspend fun download(row: TrackRow, quality: String)
+
+    /** Its file off the device, and its own set if it had one. */
+    suspend fun remove(id: String)
+}
+
+/** No core: nothing is downloaded, and the menu does not offer it. */
+object NoTrackDownloads : TrackDownloads {
+    override fun isDownloaded(id: String): Boolean = false
+    override suspend fun download(row: TrackRow, quality: String) = Unit
+    override suspend fun remove(id: String) = Unit
+}
+
+/** The real port: `OfflineApi`, bound once per process (`offline_attach` is idempotent). */
+class NzTrackDownloads(private val core: NzCore) : TrackDownloads {
+    private suspend fun api(): OfflineApi {
+        if (!attached.get()) {
+            offlineAttach(core)
+            attached.set(true)
+        }
+        return core.offline()
+    }
+
+    override fun isDownloaded(id: String): Boolean =
+        runCatching { core.offline().isDownloaded(id) }.getOrDefault(false)
+
+    override suspend fun download(row: TrackRow, quality: String) {
+        api().addSet("track", row.id, quality, row.title, row.artists)
+    }
+
+    /** A card's « Télécharger »: the album's or the playlist's whole set (its page carries the labels). */
+    suspend fun downloadSet(kind: String, id: String, title: String) {
+        api().addSet(kind, id, "", title, "")
+    }
+
+    override suspend fun remove(id: String) {
+        val api = api()
+        // A title queued from this menu is its own `track:` set: taken back so the
+        // worker does not fetch it again. One that came with an album has none.
+        runCatching { api.removeSet("track", id) }
+        api.removeDownload(id)
+    }
+
+    private companion object {
+        val attached = java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+}
+
 interface TrackActionPlayer {
     /** "Lire ensuite" — right after the playing title. */
     fun playNext(row: TrackRow)
@@ -264,6 +326,7 @@ fun TrackActionsGlyph(name: String): NzGlyph = when (name) {
     "mic" -> NzGlyph.Mic
     "bookmarkPlus" -> NzGlyph.BookmarkPlus
     "trash" -> NzGlyph.Trash
+    "remote" -> NzGlyph.Remote
     else -> NzGlyph.More
 }
 
@@ -288,6 +351,7 @@ internal fun menuContext(
     offline: Boolean = false,
     genreTag: Boolean = false,
     markers: Boolean = false,
+    loanOwner: String? = fr.neezer.mobile.bridge.NzLoan.owner,
 ): MenuContext = MenuContext(
     surface = surface,
     index = index?.coerceAtLeast(0)?.toUInt(),
@@ -308,4 +372,5 @@ internal fun menuContext(
     offline = offline,
     genreTag = genreTag,
     markers = markers,
+    loanOwner = loanOwner,
 )

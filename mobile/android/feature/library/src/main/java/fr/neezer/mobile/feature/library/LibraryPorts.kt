@@ -124,8 +124,26 @@ interface LibraryService {
 
     suspend fun unavailable(): LibraryRows
 
+    /** « dans {playlists} » of each dead row, index `i` for row `i` (disk only). */
+    suspend fun unavailablePlaces(): List<String> = emptyList()
+
+    /** `POST /api/tracks/delete` — at most 200 keys; answers the server's job. */
+    suspend fun deleteTracks(keys: List<String>): uniffi.nz_ffi.MutationReport =
+        throw UnsupportedOperationException("Suppression indisponible")
+
+    /** `GET /api/replace/status/<job>` — the deletion's progress and its causes. */
+    suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport =
+        throw UnsupportedOperationException("Suppression indisponible")
+
     /** The ids only: every heart, and the car's counter. */
     suspend fun favoriteIds(): FavoriteIdsData
+
+    /**
+     * « Téléchargés »: the titles on this device (`Library.svelte#loadOffline`),
+     * read from the offline store. Disk only, so it is re-read whenever the leaf
+     * opens or a download lands, never cached.
+     */
+    suspend fun downloads(): LibraryRows = throw UnsupportedOperationException("Téléchargements indisponibles")
 }
 
 /** What the history route asks: its own pair, so the two screens load apart. */
@@ -141,7 +159,14 @@ interface HistoryService {
 }
 
 /** The one real implementation of [LibraryService]. */
-class NzLibraryService(private val screens: Screens) : LibraryService {
+class NzLibraryService(
+    private val screens: Screens,
+    private val offline: suspend () -> uniffi.nz_ffi.ListHandle = {
+        fr.neezer.mobile.feature.offline.OfflineDownloads.list()
+    },
+) : LibraryService {
+    override suspend fun downloads(): LibraryRows = HandleRows(offline())
+
     override suspend fun cachedTree(): LibraryTree? = screens.cachedLibraryPlaylists()
 
     override suspend fun tree(): LibraryTree = screens.libraryPlaylists()
@@ -203,6 +228,13 @@ class NzLibraryService(private val screens: Screens) : LibraryService {
         screens.cachedUnavailable()?.let(::HandleRows)
 
     override suspend fun unavailable(): LibraryRows = HandleRows(screens.unavailable())
+
+    override suspend fun unavailablePlaces(): List<String> = screens.unavailablePlaces()
+
+    override suspend fun deleteTracks(keys: List<String>): uniffi.nz_ffi.MutationReport =
+        screens.deleteTracks(keys)
+
+    override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport = screens.deleteStatus(job)
 
     override suspend fun favoriteIds(): FavoriteIdsData = screens.favoriteIds()
 }

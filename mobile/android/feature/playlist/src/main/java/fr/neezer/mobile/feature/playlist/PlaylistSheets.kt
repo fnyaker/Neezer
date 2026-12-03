@@ -83,9 +83,20 @@ data class PlaylistSheetActions(
     val createLink: () -> Unit = {},
     val shareLink: () -> Unit = {},
     val revokeLink: () -> Unit = {},
+    val downloadArchive: () -> Unit = {},
+    val cancelArchive: () -> Unit = {},
     val renameTitle: (String) -> Unit = {},
     val renameDescription: (String) -> Unit = {},
     val saveRename: () -> Unit = {},
+    /** « Donner un genre » — an administrator's only, on a list with titles. */
+    val tagGenre: (() -> Unit)? = null,
+    /** « Déplacer vers un dossier… » — only for a list of the person's library (`myEntry`). */
+    val moveToFolder: (() -> Unit)? = null,
+    /** « Retirer du dossier » — only while it is in one. */
+    val removeFromFolder: (() -> Unit)? = null,
+    /** « Épingler pour la voiture » / « Retirer de la voiture » (`carPin`). */
+    val toggleCar: (() -> Unit)? = null,
+    val carPinned: Boolean = false,
 )
 
 /** The ⋯ menu: the acts a playlist is for, never a bare delete icon. */
@@ -93,9 +104,36 @@ data class PlaylistSheetActions(
 fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
     NzSheet(visible = state.more, onDismiss = actions.close) {
         Text("Playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        MoreEntry("Exporter", NzGlyph.Upload) {
+        MoreEntry("Exporter", NzGlyph.Archive) {
             actions.close()
             actions.openExport()
+        }
+        actions.moveToFolder?.let { move ->
+            MoreEntry("Déplacer vers un dossier…", NzGlyph.FolderMove) {
+                actions.close()
+                move()
+            }
+        }
+        actions.removeFromFolder?.let { remove ->
+            MoreEntry("Retirer du dossier", NzGlyph.FolderMinus) {
+                actions.close()
+                remove()
+            }
+        }
+        actions.toggleCar?.let { toggle ->
+            val label = if (actions.carPinned) "Retirer de la voiture" else "Épingler pour la voiture"
+            MoreEntry(label, NzGlyph.Pin) {
+                actions.close()
+                toggle()
+            }
+        }
+        actions.tagGenre?.let { tag ->
+            if ((state.rows?.len() ?: 0) > 0) {
+                MoreEntry("Donner un genre", NzGlyph.Tag) {
+                    actions.close()
+                    tag()
+                }
+            }
         }
         MoreEntry("Collaborateurs", NzGlyph.Users) {
             actions.close()
@@ -211,6 +249,24 @@ fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
                 )
             }
         }
+        // `PlaylistMembersSheet.svelte`'s note: the titles only this person can
+        // play (their uploads) stay theirs on a shared list.
+        val private = state.page?.meta?.privateTracks?.toInt() ?: 0
+        if (private > 0) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
+                Icon(
+                    glyph = NzGlyph.Eye,
+                    size = 15.dp,
+                    tint = colors.dim,
+                    contentDescription = null,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(privateNote(private), style = Sillon.type.bodySmall, color = colors.dim)
+            }
+        }
         if (sheet.role == PlaylistRole.EDITOR || sheet.role == PlaylistRole.VIEWER) {
             NzButton(
                 text = "Quitter la playlist",
@@ -280,7 +336,7 @@ private fun MemberRow(
  * into `:designsystem` (that module is MB1's, one writer per file).
  */
 @Composable
-private fun PlaylistField(
+internal fun PlaylistField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -309,15 +365,77 @@ internal fun roleLabel(role: PlaylistRole): String = when (role) {
 }
 
 /**
+ * The presses the export sheet reports (`ExportSheet.svelte`), whatever it
+ * exports: [ExportController.actions] wires them to the one flow.
+ */
+data class ExportActions(
+    val close: () -> Unit = {},
+    val chooseTab: (ExportTab) -> Unit = {},
+    val chooseFormat: (String) -> Unit = {},
+    val chooseListFormat: (String) -> Unit = {},
+    val chooseService: (String) -> Unit = {},
+    val exportName: (String) -> Unit = {},
+    val togglePublic: () -> Unit = {},
+    val sendExport: () -> Unit = {},
+    val resetJob: () -> Unit = {},
+    val toggleMissing: () -> Unit = {},
+    val downloadList: () -> Unit = {},
+    val copyMissing: () -> Unit = {},
+    val createLink: () -> Unit = {},
+    val shareLink: () -> Unit = {},
+    val revokeLink: () -> Unit = {},
+    val downloadArchive: () -> Unit = {},
+    val cancelArchive: () -> Unit = {},
+)
+
+/** The playlist sheet's presses, narrowed to the export panel's. */
+internal fun PlaylistSheetActions.export(): ExportActions = ExportActions(
+    close = close,
+    chooseTab = chooseTab,
+    chooseFormat = chooseFormat,
+    chooseListFormat = chooseListFormat,
+    chooseService = chooseService,
+    exportName = exportName,
+    togglePublic = togglePublic,
+    sendExport = sendExport,
+    resetJob = resetJob,
+    toggleMissing = toggleMissing,
+    downloadList = downloadList,
+    copyMissing = copyMissing,
+    createLink = createLink,
+    shareLink = shareLink,
+    revokeLink = revokeLink,
+    downloadArchive = downloadArchive,
+    cancelArchive = cancelArchive,
+)
+
+/** The playlist's export panel: [ExportSheet] on the playlist's own state. */
+@Composable
+fun PlaylistExportSheet(state: PlaylistModel.State, actions: PlaylistSheetActions, archive: ArchiveJob? = null) {
+    val export = state.export ?: return
+    ExportSheet(export = export, actions = actions.export(), archive = archive)
+}
+
+/** The tab labels, in the SPA's order; « Lien » only for a [ExportUi.linkable] target. */
+fun exportTabs(export: ExportUi): List<String> = when {
+    !export.target.listable -> emptyList()
+    export.linkable -> listOf("Service", "Audio", "Liste", "Lien")
+    else -> listOf("Service", "Audio", "Liste")
+}
+
+/**
  * The export panel (`ExportSheet.svelte`): the audio ZIP, another service, a LIST
  * file, and the public read-only link — the last tab only for a playlist the
- * caller may manage.
+ * caller may manage (never the favourites).
+ *
+ * [archive] is the process's running audio export ([ArchiveExporter]), whatever
+ * list it is for: the Audio tab follows it for this list, and waits while it
+ * runs for another (one Bulk export at a time).
  */
 @Composable
-fun PlaylistExportSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
-    val export = state.export ?: return
+fun ExportSheet(export: ExportUi, actions: ExportActions, archive: ArchiveJob? = null) {
     val colors = Sillon.colors
-    val canLink = state.canManage
+    val canLink = export.linkable
     NzSheet(visible = true, onDismiss = actions.close) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Exporter", style = Sillon.type.titleSmall, color = colors.tx)
@@ -325,13 +443,19 @@ fun PlaylistExportSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
             NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = actions.close)
         }
         Text(
-            "« ${state.displayTitle} »",
+            // The SPA's « Cet album — « Titre » »: what is exported, then its name.
+            if (export.title.isBlank()) export.target.subject else "${export.target.subject} — « ${export.title} »",
             style = Sillon.type.bodySmall,
             color = colors.dim,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        val tabs = if (canLink) listOf("Service", "Audio", "Liste", "Lien") else listOf("Service", "Audio", "Liste")
+        val tabs = exportTabs(export)
+        if (tabs.isEmpty()) {
+            // A podcast: the ZIP alone, no strip of one tab (the SPA's `!listable`).
+            AudioTab(export, actions, archive)
+            return@NzSheet
+        }
         val index = when (export.tab) {
             ExportTab.Service -> 0
             ExportTab.Audio -> 1
@@ -353,20 +477,16 @@ fun PlaylistExportSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
             },
         )
         when (export.tab) {
-            ExportTab.Audio -> AudioTab(export, state, actions)
+            ExportTab.Audio -> AudioTab(export, actions, archive)
             ExportTab.List -> ListTab(export, actions)
-            ExportTab.Service -> ServiceTab(export, state, actions)
-            ExportTab.Link -> LinkTab(export, actions)
+            ExportTab.Service -> ServiceTab(export, actions)
+            ExportTab.Link -> if (canLink) LinkTab(export, actions) else ServiceTab(export, actions)
         }
     }
 }
 
 @Composable
-private fun AudioTab(
-    export: PlaylistModel.ExportUi,
-    state: PlaylistModel.State,
-    actions: PlaylistSheetActions,
-) {
+private fun AudioTab(export: ExportUi, actions: ExportActions, archive: ArchiveJob?) {
     val colors = Sillon.colors
     when {
         export.formatsLoading -> Text("Chargement des formats…", style = Sillon.type.bodySmall, color = colors.dim)
@@ -379,27 +499,63 @@ private fun AudioTab(
             color = colors.dim,
         )
         else -> Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            val running = archive?.takeIf { it.isFor(export.target) }
             export.formats.forEach { format ->
                 ChoiceRow(
                     label = format.label,
                     detail = ".${format.ext}",
-                    selected = export.fmt == format.id,
+                    selected = (running?.fmt ?: export.fmt) == format.id,
+                    enabled = running == null,
                     onClick = { actions.chooseFormat(format.id) },
                 )
             }
-            Text(
-                "Un fichier ZIP avec un fichier par titre et une playlist .m3u. " +
-                    "Les titres pas encore archivés sont récupérés au passage : un gros export peut prendre un moment.",
-                style = Sillon.type.labelSmall,
-                color = colors.dim,
-            )
+            Spacer(Modifier.height(NzSpacing.xxs))
+            if (running != null) {
+                ArchiveProgress(running, actions.cancelArchive)
+            } else {
+                NzButton(
+                    text = "Télécharger le ZIP",
+                    onClick = actions.downloadArchive,
+                    glyph = NzGlyph.Download,
+                    enabled = archive == null && export.fmt != null,
+                )
+            }
         }
     }
 }
 
+/**
+ * The running ZIP export: where it is, and « Annuler » — the Audio tab's, and
+ * the show's transcript export's (one exporter, one line).
+ */
 @Composable
-private fun ListTab(export: PlaylistModel.ExportUi, actions: PlaylistSheetActions) {
+fun ArchiveProgress(job: ArchiveJob, onCancel: () -> Unit) {
     val colors = Sillon.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = NzMinTouchTarget),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            color = colors.acText,
+            trackColor = colors.s2,
+            strokeWidth = 2.dp,
+        )
+        Text(
+            job.label,
+            modifier = Modifier.weight(1f),
+            style = Sillon.type.bodySmall,
+            color = colors.tx,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        NzButton(text = "Annuler", onClick = onCancel, kind = NzButtonKind.Secondary)
+    }
+}
+
+@Composable
+private fun ListTab(export: ExportUi, actions: ExportActions) {
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         export.listFormats.forEach { format ->
             ChoiceRow(
@@ -409,12 +565,7 @@ private fun ListTab(export: PlaylistModel.ExportUi, actions: PlaylistSheetAction
                 onClick = { actions.chooseListFormat(format.id) },
             )
         }
-        Text(
-            "Le nom des titres, pas leur son. Pour Apple Music, Tidal ou Amazon Music : " +
-                "importez le CSV sur TuneMyMusic ou Soundiiz, qui le recréent là-bas.",
-            style = Sillon.type.labelSmall,
-            color = colors.dim,
-        )
+        Spacer(Modifier.height(NzSpacing.xxs))
         NzButton(
             text = "Partager la liste",
             onClick = actions.downloadList,
@@ -425,11 +576,7 @@ private fun ListTab(export: PlaylistModel.ExportUi, actions: PlaylistSheetAction
 }
 
 @Composable
-private fun ServiceTab(
-    export: PlaylistModel.ExportUi,
-    state: PlaylistModel.State,
-    actions: PlaylistSheetActions,
-) {
+private fun ServiceTab(export: ExportUi, actions: ExportActions) {
     val colors = Sillon.colors
     val services = export.services
     val job = export.job
@@ -531,17 +678,12 @@ private fun ServiceTab(
                 )
             } else {
                 Text(
-                    "Aucun compte relié. Reliez Spotify ou YouTube Music dans Réglages → Sources.",
+                    "Aucun compte relié.",
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                 )
             }
-            Text(
-                "Pour Apple Music, Tidal… : l'onglet Liste exporte un CSV à importer sur TuneMyMusic ou Soundiiz.",
-                style = Sillon.type.labelSmall,
-                color = colors.dim,
-            )
-            if (state.canManage) {
+            if (export.linkable) {
                 Spacer(Modifier.height(NzSpacing.xxs))
             }
         }
@@ -557,11 +699,11 @@ internal fun jobLabel(job: uniffi.nz_ffi.PlaylistExportJob): String = when {
 }
 
 @Composable
-private fun LinkTab(export: PlaylistModel.ExportUi, actions: PlaylistSheetActions) {
+private fun LinkTab(export: ExportUi, actions: ExportActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         Text(
-            "Toute personne avec ce lien peut voir la playlist et écouter les titres déjà archivés. Rien n'est modifiable.",
+            "Lecture seule, sans compte.",
             style = Sillon.type.bodySmall,
             color = colors.dim,
         )
@@ -616,8 +758,9 @@ internal fun expiryLabel(expires: String?): String {
     return "Expire le $formatted"
 }
 
+/** One choice of an export sheet (a format, a season): the label, its detail, a tick. */
 @Composable
-private fun ChoiceRow(
+fun ChoiceRow(
     label: String,
     detail: String,
     selected: Boolean,
@@ -821,3 +964,11 @@ fun AddTracksSheet(
         }
     }
 }
+
+/** « 1 titre privé ne sera pas visible par les autres. » — the web's own agreement. */
+internal fun privateNote(count: Int): String =
+    if (count > 1) {
+        "$count titres privés ne seront pas visibles par les autres."
+    } else {
+        "$count titre privé ne sera pas visible par les autres."
+    }

@@ -61,9 +61,19 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
+    // `rememberLauncherForActivityResult`: « Télécharger le ZIP » asks the
+    // Storage Access Framework where to save the archive (`ArchiveExport.kt`).
+    implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(project(":feature:offline"))
     implementation(project(":feature:trackactions"))
+    implementation(project(":feature:genres"))
+    // « Épingler pour la voiture »: this device's car pins (`CarPrefs`), the
+    // native side of the SPA's `carPin`.
+    implementation(project(":car"))
+    // `LifecycleStartEffect`: the live probe of a shared list runs while the
+    // page is visible, never with the app in the background.
+    implementation(libs.androidx.lifecycle.runtime.compose)
 
     // --- JVM tests -----------------------------------------------------------
     // `PlaylistModelTest` is plain Kotlin over the screen's ports (a fake 4 000-row

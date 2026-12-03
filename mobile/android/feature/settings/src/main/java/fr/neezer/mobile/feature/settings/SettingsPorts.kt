@@ -7,6 +7,9 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzThemeKind
 import uniffi.nz_ffi.AccessData
+import uniffi.nz_ffi.ReleaseSettingsChange
+import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.SharedLinkData
 import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.DeezerStatusData
@@ -57,6 +60,12 @@ interface SettingsService {
     suspend fun setDefaultAccount(id: String?): AccountsData
     suspend fun importAccount(id: String, kinds: List<String>): AccountsData
 
+    /** « Choisir ce qui est importé »: one kind of an account's listing. */
+    suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData
+
+    /** Tick or untick items in one request; `true` when an import started now. */
+    suspend fun setAccountItems(id: String, kind: String, refs: List<String>, on: Boolean): Boolean
+
     // -- who may use what ---------------------------------------------------
     fun cachedAccess(): AccessData?
     suspend fun access(): AccessData
@@ -71,6 +80,7 @@ interface SettingsService {
     suspend fun disconnectService(id: String): ServicesData
     suspend fun setSpotifyApp(clientId: String): ServicesData
     suspend fun spotifyAuthorize(): String
+    suspend fun connectYoutube(headers: String): uniffi.nz_ffi.YoutubeLinked
 
     // -- the server's own settings (admin only) -----------------------------
     fun cachedServerSettings(): ServerSettingsData?
@@ -121,6 +131,12 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
     override suspend fun importAccount(id: String, kinds: List<String>): AccountsData =
         api.importAccount(id, kinds)
 
+    override suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData =
+        api.accountItems(id, kind, fresh)
+
+    override suspend fun setAccountItems(id: String, kind: String, refs: List<String>, on: Boolean): Boolean =
+        api.setAccountItems(id, kind, refs, on)
+
     override fun cachedAccess(): AccessData? = api.cachedAccess()
 
     override suspend fun access(): AccessData = api.access()
@@ -148,6 +164,8 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
     override suspend fun setSpotifyApp(clientId: String): ServicesData = api.setSpotifyApp(clientId)
 
     override suspend fun spotifyAuthorize(): String = api.spotifyAuthorize()
+
+    override suspend fun connectYoutube(headers: String): uniffi.nz_ffi.YoutubeLinked = api.connectYoutube(headers)
 
     override fun cachedServerSettings(): ServerSettingsData? = api.cachedServerSettings()
 
@@ -194,6 +212,90 @@ object AppSettings {
     fun playback(): PlaybackAudio? = runCatching {
         NzBridge.core?.player()?.let(::NzPlaybackAudio)
     }.getOrNull()
+
+    /** The discovery level's one owner (Accueil's Flow reads the same store). */
+    fun discovery(): DiscoveryPrefs? = runCatching {
+        NzBridge.core?.screens()?.let(::NzDiscoveryPrefs)
+    }.getOrNull()
+
+    /** « Liens partagés »: this account's public track links. */
+    fun sharedLinks(): SharedLinks? = runCatching {
+        NzBridge.core?.screens()?.let(::NzSharedLinks)
+    }.getOrNull()
+
+    /** The administrator's releases check (« Nouveautés », « Sources de découverte »). */
+    fun releases(): ReleasesAdmin? = runCatching {
+        NzBridge.core?.screens()?.let(::NzReleasesAdmin)
+    }.getOrNull()
+}
+
+/**
+ * `/api/releases/settings` (`neezer/releases.py`): how often the server looks for
+ * new releases, whom it watches, and the open services that find close artists.
+ * Admin routes: a member never opens them (the card is drawn for `admin` only).
+ */
+interface ReleasesAdmin {
+    /** The last answer, from the device: the card paints with no request. */
+    fun cached(): ReleaseSettingsData?
+
+    /** `GET /api/releases/settings`. */
+    suspend fun read(): ReleaseSettingsData
+
+    /** `PUT` of the fields set, then the server's own clamped answer. */
+    suspend fun save(change: ReleaseSettingsChange): ReleaseSettingsData
+
+    /** `POST /api/releases/check`: the server's worker runs it, this answers at once. */
+    suspend fun check(): ReleaseSettingsData
+}
+
+/**
+ * `/api/track-shares` (`SharedLinks.svelte`): every live public link this
+ * account holds, and « Révoquer ». A link is a capability — one track, no
+ * account — so cutting it is the owner's own action, from here.
+ */
+interface SharedLinks {
+    /** `GET /api/track-shares`, newest first. */
+    suspend fun list(): List<SharedLinkData>
+
+    /** `DELETE /api/track-shares/<id>`. */
+    suspend fun revoke(id: String)
+}
+
+class NzSharedLinks(private val screens: uniffi.nz_ffi.Screens) : SharedLinks {
+    override suspend fun list(): List<SharedLinkData> = screens.sharedLinks()
+
+    override suspend fun revoke(id: String) = screens.revokeSharedLink(id)
+}
+
+class NzReleasesAdmin(private val screens: uniffi.nz_ffi.Screens) : ReleasesAdmin {
+    override fun cached(): ReleaseSettingsData? = screens.cachedReleaseSettings()
+
+    override suspend fun read(): ReleaseSettingsData = screens.releaseSettings()
+
+    override suspend fun save(change: ReleaseSettingsChange): ReleaseSettingsData =
+        screens.saveReleaseSettings(change)
+
+    override suspend fun check(): ReleaseSettingsData = screens.checkReleases()
+}
+
+/**
+ * Le niveau de découverte : the SAME store and the SAME `PUT /api/discover/prefs`
+ * as Accueil's slider (`nz-ffi/src/home.rs`). Réglages used to write a local
+ * key `discover.level` that the core refuses (it is not a device setting), and
+ * read back its own default, so the slider never saved and always showed 0.35.
+ */
+interface DiscoveryPrefs {
+    /** What the device holds now (no request). */
+    fun level(): Double
+
+    /** The device first, then ONE request; answers the level the server kept. */
+    suspend fun setLevel(level: Double): Double
+}
+
+class NzDiscoveryPrefs(private val screens: uniffi.nz_ffi.Screens) : DiscoveryPrefs {
+    override fun level(): Double = screens.discoveryLevel()
+
+    override suspend fun setLevel(level: Double): Double = screens.setDiscoveryLevel(level)
 }
 
 /**

@@ -1,6 +1,7 @@
 package fr.neezer.mobile.app
 
 import android.app.Application
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
@@ -209,6 +210,20 @@ class AppGraph(private val application: Application) : NzNavigator {
     override fun openGenres() {
         val nav = controller ?: return
         nav.navigate(Routes.Genres) { launchSingleTop = true }
+    }
+
+    /**
+     * L'onglet Bibliothèque sur un sous-onglet : la même navigation qu'un tap sur
+     * la barre (`openTab`), qui ne remonte pas Réglages avec elle, plus l'argument
+     * que `NavGraph` lit pour choisir le sous-onglet.
+     */
+    override fun openLibrary(tab: String?) {
+        val nav = controller ?: return
+        nav.navigate(Routes.Library(tab)) {
+            popUpTo(nav.graph.findStartDestination().id) { saveState = false }
+            launchSingleTop = true
+            restoreState = false
+        }
     }
 
     /**

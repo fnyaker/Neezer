@@ -12,6 +12,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzTheme
@@ -84,5 +86,38 @@ class OfflineGoldenTest {
         shadowOf(Looper.getMainLooper()).idle()
         rule.composeRule.waitForIdle()
         rule.capture("offline-telechargements-360dp-f1.0.png")
+    }
+
+    /** « Titres téléchargés » : the count line and « Tout effacer », then its second tap. */
+    @Test
+    fun downloadsPageAt360() {
+        val port = FakeOfflinePort()
+        port.stateFlow.value = offlineState()
+        val model = DownloadsModel(
+            port = port,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            freeSpace = { 8L * 1024 * 1024 * 1024 },
+            toast = { _, _, _ -> },
+            causeText = { it.message ?: "erreur" },
+        )
+        model.start()
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg).clipToBounds()) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l)) {
+                        DownloadsPage(model, onBack = {})
+                    }
+                }
+            }
+        }
+        rule.composeRule.mainClock.advanceTimeBy(1_000)
+        shadowOf(Looper.getMainLooper()).idle()
+        rule.composeRule.waitForIdle()
+        rule.capture("offline-titres-telecharges-360dp-f1.0.png")
+        rule.composeRule.onNodeWithText("Tout effacer").performClick()
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("Tout supprimer ?").assertExists()
+        rule.capture("offline-titres-telecharges-confirmer-360dp-f1.0.png")
     }
 }

@@ -198,6 +198,7 @@ fn track_key(track: &Track) -> (String, String) {
 pub(super) fn track_row(track: &Track, position: u32, liked: bool) -> Row {
     let (key, id) = track_key(track);
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key,
         id,
         title: track.title.clone(),
@@ -395,6 +396,61 @@ pub(super) fn parse_tracks(path: &str, body: &str) -> Result<Vec<Row>, CoreError
     Ok(track_rows(&list.tracks, false))
 }
 
+/// `POST /api/upload`'s answer: `{count, imported, skipped, quota_exceeded?}`.
+/// A field the server left out is the SPA's default (`r.count` falsy, no
+/// skipped name, no quota hit).
+pub(super) fn upload_outcome(body: &serde_json::Value) -> super::UploadOutcome {
+    super::UploadOutcome {
+        imported: body
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(0, |count| count.min(u64::from(u32::MAX)) as u32),
+        skipped: body
+            .get("skipped")
+            .and_then(serde_json::Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        quota_exceeded: body
+            .get("quota_exceeded")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+/// Each `/unavailable` track's playlists, in the rows' order (one entry per
+/// track, so index `i` is row `i`): their titles joined with « , ».
+pub(super) fn unavailable_places(body: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(tracks) = value.get("tracks").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    tracks
+        .iter()
+        .map(|track| {
+            track
+                .get("playlists")
+                .and_then(serde_json::Value::as_array)
+                .map(|lists| {
+                    lists
+                        .iter()
+                        .filter_map(|list| list.get("title").and_then(serde_json::Value::as_str))
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 /// The favourites keep a `liked` flag: they ARE the stars.
 pub(super) fn parse_favorites(body: &str) -> Result<Vec<Row>, CoreError> {
     let list: MyFavorites = parse("/me/favorites", body)?;
@@ -414,6 +470,39 @@ pub(super) fn parse_playlists(body: &str) -> Result<PlaylistList, CoreError> {
 mod tests {
     use super::*;
     use nz_model::{AlbumId, TrackAlbum, TrackArtist, TrackId};
+
+    #[test]
+    fn an_upload_answer_says_what_was_imported_and_what_was_set_aside() {
+        let quota = serde_json::json!({
+            "imported": [{}], "count": 1, "skipped": ["b.flac", "c.txt"],
+            "quota": 1073741824u64, "used": 1000, "quota_exceeded": true
+        });
+        assert_eq!(
+            upload_outcome(&quota),
+            super::super::UploadOutcome {
+                imported: 1,
+                skipped: vec!["b.flac".into(), "c.txt".into()],
+                quota_exceeded: true,
+            }
+        );
+        // An admin (no quota): the keys are simply absent.
+        let admin = serde_json::json!({"imported": [], "count": 0, "skipped": []});
+        assert_eq!(
+            upload_outcome(&admin),
+            super::super::UploadOutcome::default()
+        );
+    }
+
+    #[test]
+    fn each_dead_row_names_its_playlists_in_order() {
+        let body = r#"{"tracks": [
+            {"title": "A", "playlists": [{"id": "1", "title": "Voyage"}, {"id": "2", "title": " Été "}]},
+            {"title": "B", "playlists": []},
+            {"title": "C"}
+        ]}"#;
+        assert_eq!(unavailable_places(body), ["Voyage, Été", "", ""]);
+        assert!(unavailable_places("pas du json").is_empty());
+    }
 
     fn track(title: &str, artists: &[&str]) -> Track {
         Track {

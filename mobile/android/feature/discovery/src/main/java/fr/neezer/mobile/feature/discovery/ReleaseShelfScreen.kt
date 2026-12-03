@@ -31,14 +31,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
-import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzSelect
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -154,11 +155,6 @@ fun ReleaseShelfScreen(
                     item(key = "empty") {
                         EmptyState(
                             title = "Rien par ici pour l'instant",
-                            body = if (page.key == "artists") {
-                                DiscoveryCopy.SHELF_EMPTY_ARTISTS
-                            } else {
-                                DiscoveryCopy.SHELF_EMPTY_DISCOVERY
-                            },
                             glyph = NzGlyph.Sparkles,
                             actionLabel = "Voir les nouveautés",
                             onAction = actions.openReleases,
@@ -224,7 +220,6 @@ private fun Banner(page: ShelfPage, back: () -> Unit, stale: Boolean) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(page.description, style = type.bodySmall, color = colors.dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 if (stale) {
                     Text(DiscoveryCopy.OFFLINE_KEPT, style = type.label, color = colors.dim)
                 }
@@ -245,21 +240,24 @@ private fun Toolbar(state: ReleaseShelfModel.State, actions: ShelfActions) {
         SearchField(query = state.query, onQuery = actions.search)
         // `FlowRow`: the SPA's toolbar wraps, and six pills at the 200 % scale
         // are wider than a phone — a LazyRow would hide the sort behind a swipe.
-        androidx.compose.foundation.layout.FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        // `ReleaseShelf.svelte`'s toolbar: the sort select, then the button that
+        // reverses the order (`.btn-icon.rev`).
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            ReleaseShelfModel.SORTS.forEach { (key, label) ->
-                NzChip(
-                    text = label,
-                    selected = state.sort == key,
-                    onClick = { actions.sort(key) },
-                )
-            }
-            NzChip(
-                text = "Inverser l'ordre",
+            NzSelect(
+                options = ReleaseShelfModel.SORTS,
+                selected = state.sort,
+                onSelect = { actions.sort(it) },
+                label = "Trier par",
+                modifier = Modifier.weight(1f),
+            )
+            NzIconButton(
                 glyph = NzGlyph.Sort,
+                contentDescription = "Inverser l'ordre",
                 selected = state.descending,
+                outlined = true,
                 onClick = actions.reverse,
             )
         }
@@ -307,7 +305,7 @@ private fun ShelfRowView(
         ) {
             CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.album.ifEmpty { row.key })
             Column(Modifier.weight(1f)) {
-                Text(row.title, style = type.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NzRowTitle(row = row, playing = false)
                 Text(row.artists, style = type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)

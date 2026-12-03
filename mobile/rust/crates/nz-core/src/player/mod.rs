@@ -92,6 +92,9 @@ use crate::core::{Core, CoreError};
 /// The trim threshold the server measures at, which is the SPA's own default
 /// (`stores.js#trimThresholdDb`, `edges.py#DEFAULT_THRESHOLD`).
 pub const TRIM_DB: f64 = -45.0;
+/// The threshold's range, the SPA's own slider (`AudioEffects.svelte`: −70…−25).
+pub const TRIM_DB_MIN: f32 = -70.0;
+pub const TRIM_DB_MAX: f32 = -25.0;
 /// The read-ahead a network source may spool while somebody is looking (rule 1:
 /// a prefetched next track stops instead of downloading itself whole).
 pub const READ_AHEAD_ON_BYTES: u64 = 2 * 1024 * 1024;
@@ -252,6 +255,8 @@ pub struct NowPlaying {
     /// `deezer` or `local` — what the source chip says.
     pub source: String,
     pub liked: bool,
+    /// An episode's show (`trackmenu.js`: « Ouvrir le podcast »).
+    pub channel_id: Option<String>,
 }
 
 impl NowPlaying {
@@ -295,6 +300,7 @@ impl NowPlaying {
                 "deezer".to_owned()
             },
             liked,
+            channel_id: entry.channel_id.clone().filter(|id| !id.is_empty()),
         }
     }
 }
@@ -751,8 +757,8 @@ struct Work {
     /// The loudness the server answered (`None` = measured as absent, which is
     /// not the same as "not asked").
     loudness: HashMap<String, Option<f32>>,
-    edges: HashMap<String, nz_audio::Edges>,
-    edges_pending: std::collections::HashSet<String>,
+    edges: HashMap<(String, i32), nz_audio::Edges>,
+    edges_pending: std::collections::HashSet<(String, i32)>,
     /// When the current row may be retried, in milliseconds.
     /// The row and position of the last CUT voice (`nz-audio`'s early-drain
     /// rule): a retry cut again at the same spot means the audio really ends
@@ -1710,10 +1716,17 @@ impl Player {
         let Ok(api) = self.core.api() else {
             return;
         };
-        let (normalization, trim) = {
+        let (normalization, trim, trim_db) = {
             let machine = self.lock();
-            (machine.audio.normalization, machine.audio.trim_silence)
+            (
+                machine.audio.normalization,
+                machine.audio.trim_silence,
+                machine.audio.trim_db,
+            )
         };
+        // The bounds are kept per threshold, as `knownEdges(key, threshold)` keys
+        // them: a moved slider asks again instead of reusing the old cut.
+        let edges_key = (reference.clone(), trim_db.round() as i32);
         let lane = if current {
             nz_api::Lane::User
         } else {
@@ -1755,23 +1768,23 @@ impl Player {
         // The silence bounds, once each: a voice built before they land plays
         // the silence the trim exists to remove (D6's own measured rule).
         if trim
-            && !work.edges.contains_key(&reference)
-            && work.edges_pending.insert(reference.clone())
+            && !work.edges.contains_key(&edges_key)
+            && work.edges_pending.insert(edges_key.clone())
         {
             let mut gone = self.opener.gone();
             let answer = source::block_on(
                 &self.runtime_handle(),
                 &mut gone,
-                api.audio_edges_on(lane, &reference, TRIM_DB),
+                api.audio_edges_on(lane, &reference, f64::from(edges_key.1)),
             );
-            work.edges_pending.remove(&reference);
+            work.edges_pending.remove(&edges_key);
             if let Some(Ok(edges)) = answer
                 && edges.ready
                 && let (Some(start), Some(end), Some(duration)) =
                     (edges.start, edges.end, edges.duration)
             {
                 work.edges.insert(
-                    reference.clone(),
+                    edges_key.clone(),
                     nz_audio::Edges {
                         start,
                         end,
@@ -1782,7 +1795,7 @@ impl Player {
         }
         let edges = work
             .edges
-            .get(&reference)
+            .get(&edges_key)
             .copied()
             .and_then(|edges| edges.accepted(Some(f64::from(entry.duration))));
         work.meta.entry(reference).or_default().edges = edges;
@@ -2260,6 +2273,19 @@ impl Player {
                 "a start for a row outside the queue"
             );
             return;
+        }
+        // « Écoutés récemment »: the row whose voice began — the one the machine
+        // names, or the next one a handover reached (`home/recent.rs`).
+        let started = {
+            let machine = self.lock();
+            if current.as_deref() == Some(id) {
+                machine.state.current().cloned()
+            } else {
+                machine.state.next_entry().cloned()
+            }
+        };
+        if let Some(entry) = started {
+            self.core.note_recent(&entry);
         }
         let pending = {
             let mut machine = self.lock();
@@ -2921,6 +2947,7 @@ fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
 /// Turns a queued `Entry` into the row a `ListHandle` draws.
 fn row_of(entry: &Entry, position: usize) -> crate::lists::Row {
     crate::lists::Row {
+        artist_refs: Vec::new(),
         key: entry.key().to_owned(),
         id: entry.reference().unwrap_or_default().to_owned(),
         title: entry.title.clone(),

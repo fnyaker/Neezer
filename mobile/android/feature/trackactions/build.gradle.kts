@@ -8,6 +8,8 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    // T3: verifying goldens (see :testkit) — the share sheet's.
+    id("io.github.takahirom.roborazzi")
 }
 
 android {
@@ -71,6 +73,10 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.kotlinx.coroutines.android)
+    // The share sheet: « Télécharger » asks the Storage Access Framework where
+    // (`CreateDocument`), « Partager » hands a file through the app's FileProvider.
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
 
     // --- JVM tests -----------------------------------------------------------
     // `TrackActionsModelTest` is plain Kotlin over the lot's ports: no JNA, no
@@ -78,6 +84,8 @@ dependencies {
     // pixels, so it runs on Robolectric with its NATIVE graphics backend (Skia on
     // the host) — the recipe MB1 measured, MB5 used and MB7 holds.
     testImplementation(libs.junit)
+    testImplementation(project(":testkit"))
+    testImplementation(libs.roborazzi)
     testImplementation("org.robolectric:robolectric:4.18")
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.test.ext:junit:1.3.0")
@@ -99,6 +107,12 @@ dependencies {
 // Absolute paths, handed to the test: no test carries `../../..` arithmetic.
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
+// T3: the ONE committed golden root (see :feature:library's note on why the
+// plugin keeps its own output directory).
+val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
+    systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
+    inputs.dir(goldenRoot)
 }

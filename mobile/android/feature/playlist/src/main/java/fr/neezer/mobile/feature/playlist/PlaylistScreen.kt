@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -53,8 +53,8 @@ import fr.neezer.mobile.designsystem.ListWindow
 import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
-import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzSelect
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
@@ -206,6 +206,11 @@ data class PlaylistActions(
     val toggleFavorite: (() -> Unit)? = null,
     val staleRefresh: () -> Unit = {},
     val leavePlaylist: () -> Unit = {},
+    /** « Modifiée par … — actualiser » (the live probe's pill). */
+    val refreshChanged: () -> Unit = {},
+    /** The folder the person filed it in (`myFolder`), and its link to the library. */
+    val folder: String? = null,
+    val openFolder: () -> Unit = {},
 )
 
 @Composable
@@ -283,11 +288,33 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
                 Icon(glyph = NzGlyph.Edit, size = 13.dp, tint = colors.dim, contentDescription = null)
+                val moment = state.lastEditedAt?.let(::editMoment).orEmpty()
                 Text(
-                    text = "Modifié par $editedBy",
+                    text = if (moment.isEmpty()) "Modifié par $editedBy" else "Modifié par $editedBy · $moment",
                     style = Sillon.type.mono,
                     color = colors.dim,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        actions.folder?.let { folder ->
+            Row(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clip(RoundedCornerShape(NzRadius.chip))
+                    .clickable(role = Role.Button, onClick = actions.openFolder)
+                    .padding(end = NzSpacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            ) {
+                Icon(glyph = NzGlyph.Folder, size = 14.dp, tint = colors.acText, contentDescription = null)
+                Text(
+                    text = "Dossier · $folder",
+                    style = Sillon.type.labelSmall,
+                    color = colors.acText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -381,16 +408,28 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
             NzButton(
                 text = if (state.editing) "Terminé" else "Modifier",
                 onClick = actions.toggleEdit,
-                glyph = if (state.editing) NzGlyph.Check else NzGlyph.Grip,
+                glyph = if (state.editing) NzGlyph.Check else NzGlyph.Edit,
                 kind = if (state.editing) NzButtonKind.Primary else NzButtonKind.Secondary,
                 enabled = state.manualView || state.editing,
             )
         } else if (actions.toggleFavorite != null) {
+            val favorite = state.page?.meta?.isFavorite == true
+            // `.btn-icon.on`: the filled heart in `--hrt`, its ring too.
             NzIconButton(
-                glyph = NzGlyph.Heart,
-                contentDescription = "Ajouter aux favoris",
-                selected = state.page?.meta?.isFavorite == true,
+                glyph = if (favorite) NzGlyph.HeartFilled else NzGlyph.Heart,
+                contentDescription = if (favorite) "Retirer des favoris" else "Ajouter aux favoris",
+                selected = favorite,
+                tint = if (favorite) Sillon.colors.hrt else null,
+                outlined = true,
                 onClick = actions.toggleFavorite,
+            )
+        }
+        state.changedBy?.let { by ->
+            NzButton(
+                text = if (by.isNotEmpty()) "Modifiée par $by — actualiser" else "La playlist a changé — actualiser",
+                onClick = actions.refreshChanged,
+                glyph = NzGlyph.Refresh,
+                kind = NzButtonKind.Ghost,
             )
         }
         if (state.role == PlaylistRole.EDITOR || state.role == PlaylistRole.VIEWER) {
@@ -401,13 +440,14 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 kind = NzButtonKind.Ghost,
             )
         }
-        if (state.canManage) {
-            NzIconButton(
-                glyph = NzGlyph.More,
-                contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
-                onClick = actions.openMore,
-            )
-        }
+        // Every member reaches the ⋯ (`menuItems.length`: « Exporter » and
+        // « Collaborateurs » are a viewer's too); it held a manager's only.
+        NzIconButton(
+            glyph = NzGlyph.More,
+            contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
+            onClick = actions.openMore,
+            outlined = true,
+        )
     }
 }
 
@@ -611,13 +651,7 @@ private fun PlaylistRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
-                Text(
-                    text = row.title,
-                    style = Sillon.type.rowTitle,
-                    color = colors.tx,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                NzRowTitle(row = row, playing = false, maxLines = 2)
                 Text(
                     text = row.artists,
                     style = Sillon.type.rowSub,
@@ -764,22 +798,20 @@ private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            LazyRow(
+            // `.selwrap .sortsel` under 640 px: one select that takes the line,
+            // then the button that reverses the order.
+            NzSelect(
+                options = PlaylistSort.entries.map { it to it.label },
+                selected = state.sort,
+                onSelect = { actions.sort(it) },
+                label = "Trier par",
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                items(PlaylistSort.entries.toList()) { sort ->
-                    NzChip(
-                        text = sort.label,
-                        selected = state.sort == sort,
-                        onClick = { actions.sort(sort) },
-                    )
-                }
-            }
+            )
             NzIconButton(
                 glyph = NzGlyph.Sort,
                 contentDescription = if (state.descending) "Ordre croissant" else "Ordre décroissant",
                 selected = state.descending,
+                outlined = true,
                 onClick = actions.direction,
             )
         }
@@ -931,4 +963,21 @@ private fun ListWindow.itemKey(index: Int): String {
     var rank = 0
     for ((other, value) in rows) if (other < index && value.key == row.key) rank += 1
     return if (rank == 0) row.key else "${row.key}#$rank"
+}
+
+/**
+ * `Playlist.svelte#editMoment`: « aujourd'hui à 14:02 », else « 18 nov. à
+ * 10:00 ». A stamp without an offset is the device's local time, as
+ * `new Date(iso)` reads it; an unreadable one says nothing.
+ */
+internal fun editMoment(iso: String, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): String {
+    val zone = now.zone
+    val at = runCatching { java.time.OffsetDateTime.parse(iso).atZoneSameInstant(zone) }.getOrNull()
+        ?: runCatching { java.time.LocalDateTime.parse(iso).atZone(zone) }.getOrNull()
+        ?: return ""
+    val locale = java.util.Locale.FRANCE
+    val time = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", locale))
+    if (at.toLocalDate() == now.toLocalDate()) return "aujourd'hui à $time"
+    val day = at.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", locale))
+    return "$day à $time"
 }

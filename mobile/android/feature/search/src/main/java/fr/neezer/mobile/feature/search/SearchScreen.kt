@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -56,6 +58,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
@@ -78,6 +82,9 @@ import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.discovery.ExplorerStylesSection
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
+import fr.neezer.mobile.feature.trackactions.RowAdd
+import fr.neezer.mobile.feature.trackactions.RowHeart
 import uniffi.nz_ffi.EntityKind
 import uniffi.nz_ffi.ImportOffer
 import uniffi.nz_ffi.SearchEntity
@@ -129,8 +136,14 @@ data class SearchActions(
     val playTrack: (TrackRow) -> Unit = { _ -> },
     /** A row's ⋯ — MB10's ONE context menu. */
     val more: (TrackRow) -> Unit = { _ -> },
+    /** « + »: the playlist picker (`TrackRow.svelte`'s `.add`). */
+    val addTo: (TrackRow) -> Unit = { _ -> },
     /** An entity card: its page (`AppLink.Artist`/`Album`/`Playlist`/`Podcast`). */
     val openEntity: (EntityKind, String) -> Unit = { _, _ -> },
+    /** A show: open it, or subscribe first when the library does not hold it. */
+    val openShow: (SearchEntity) -> Unit = { _ -> },
+    /** A card's long press: `Card.svelte#menu` (the cards' ONE menu). */
+    val entityMenu: (SearchEntity) -> Unit = { _ -> },
     /** The best result's own control: play the artist, subscribe to the show. */
     val playTop: (TopResult) -> Unit = { _ -> },
     /** The transcript hit: the episode at that moment (MB13's panel). */
@@ -238,14 +251,10 @@ fun searchBlocks(state: SearchModel.State, topTracks: Int): List<SearchBlock> {
         if (state.scope == SearchScope.PODCASTS) {
             if (answer.transcripts.isEmpty()) {
                 blocks += SearchBlock.Note("Rien pour « $term » dans les podcasts.")
-                blocks += SearchBlock.Note(
-                    "La recherche porte sur les titres des émissions et sur le texte des " +
-                        "épisodes déjà transcrits.",
-                )
             } else {
                 blocks += SearchBlock.Note(summaryOf(answer))
                 if (answer.transcriptMore) {
-                    blocks += SearchBlock.Note("20 passages affichés — la recherche s'arrête là.")
+                    blocks += SearchBlock.Note("20 passages affichés.")
                 }
                 for (index in answer.transcripts.indices) blocks += SearchBlock.Passage(index)
             }
@@ -470,7 +479,9 @@ private fun Block(
         }
         SearchBlock.Tabs -> TabsRow(state, actions)
         SearchBlock.PodcastTabs -> PodcastTabsRow(state, actions)
-        SearchBlock.TopCard -> answer?.top?.let { TopCard(it, actions) }
+        SearchBlock.TopCard -> answer?.top?.let {
+            TopCard(it, actions, busy = state.subscribing != null && state.subscribing == it.row.deezerId)
+        }
         is SearchBlock.Section -> SectionHeading(block, answer, actions)
         is SearchBlock.Shelf -> ShelfView(block, answer, actions)
         is SearchBlock.Track -> TrackBlock(window?.rowAt(block.index), state, actions)
@@ -504,7 +515,13 @@ private fun Block(
 private fun Header(state: SearchModel.State, actions: SearchActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Text(text = "Explorer", style = Sillon.type.title, color = colors.tx)
+        // `.page-title`: 32 px on a phone.
+        Text(
+            text = "Explorer",
+            style = Sillon.type.displaySmall,
+            color = colors.tx,
+            modifier = Modifier.semantics { heading() },
+        )
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -536,7 +553,7 @@ private fun Header(state: SearchModel.State, actions: SearchActions) {
         SearchField(
             value = state.query,
             placeholder = if (state.scope == SearchScope.LIBRARY) {
-                "Titres, artistes, albums, podcasts…"
+                "Rechercher"
             } else {
                 "Rechercher dans les podcasts…"
             },
@@ -567,6 +584,10 @@ private fun answer_offers_radio(state: SearchModel.State): Boolean =
         state.answer.term == state.term &&
         !state.loading
 
+/** The field's text: the body face at 15 px (`.bar input`). */
+private val SEARCH_TEXT: androidx.compose.ui.text.TextStyle
+    @Composable get() = Sillon.type.body.copy(fontSize = 15.sp, lineHeight = 20.sp)
+
 @Composable
 private fun SearchField(
     value: String,
@@ -588,7 +609,7 @@ private fun SearchField(
         value = value,
         onValueChange = onValue,
         singleLine = true,
-        textStyle = Sillon.type.body.copy(color = colors.tx),
+        textStyle = SEARCH_TEXT.copy(color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit() }),
@@ -603,16 +624,16 @@ private fun SearchField(
                     .clip(shape)
                     .background(colors.s1)
                     .border(1.dp, colors.ln, shape)
-                    .padding(horizontal = NzSpacing.m),
+                    // `.bar input`: no magnifier, 18 px inside, 15 px text.
+                    .padding(start = 18.dp, end = if (value.isEmpty()) 18.dp else NzSpacing.xxs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
-                Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim)
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
-                            style = Sillon.type.body,
+                            style = SEARCH_TEXT,
                             color = colors.dim,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -835,6 +856,7 @@ private fun TrackBlock(row: TrackRow?, state: SearchModel.State, actions: Search
         row = row,
         onClick = { actions.playTrack(row) },
         onMore = { actions.more(row) },
+        onAdd = { actions.addTo(row) },
     )
 }
 
@@ -847,27 +869,27 @@ private fun TrackBlock(row: TrackRow?, state: SearchModel.State, actions: Search
  * badge `webapp.md` asks for ("Every YouTube row says YT and its Opus rate").
  */
 @Composable
-private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Unit) {
+private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Unit, onAdd: () -> Unit) {
     val colors = Sillon.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(NzRadius.chip))
-            .clickable(role = Role.Button, onClick = onClick)
+            // The menu opens on a long press, as the web's row on a phone.
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onMore,
+                onLongClickLabel = "Plus d'actions pour ${row.title}",
+            )
             .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = row.title,
-                style = Sillon.type.rowTitle,
-                color = colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            NzRowTitle(row = row, playing = false)
             // The fallback's mark rides the ARTIST line, where a narrow row hides
             // the quality cell (`webapp.md`: `.qinline`) — a trailing cell squeezed
             // the title to « Titr… » at 200 % (this lot's own screenshot).
@@ -888,25 +910,22 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
                 }
             }
         }
-        Text(
-            text = nzDuration(row.durationS.toInt()),
-            style = Sillon.type.mono,
-            color = colors.dim,
-        )
-        NzIconButton(
-            glyph = NzGlyph.MoreVertical,
-            contentDescription = "Plus d'actions pour ${row.title}",
-            onClick = onMore,
-        )
+        // The web's row on a phone (`TrackRow.svelte`'s `.acts`, `row-reverse`
+        // under 640 px): the heart, then « + »; the duration and ⋮ are hidden.
+        RowHeart(row)
+        RowAdd(row, onAdd)
     }
 }
 
 @Composable
-private fun TopCard(top: TopResult, actions: SearchActions) {
+private fun TopCard(top: TopResult, actions: SearchActions, busy: Boolean = false) {
     val colors = Sillon.colors
     val row = top.row
     val round = top.kind == EntityKind.ARTIST
-    NzCard(onClick = { actions.openEntity(row.kind, row.id) }, modifier = Modifier.fillMaxWidth()) {
+    NzCard(
+        onClick = { if (row.kind == EntityKind.SHOW) actions.openShow(row) else actions.openEntity(row.kind, row.id) },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -931,9 +950,10 @@ private fun TopCard(top: TopResult, actions: SearchActions) {
                 )
             }
             NzIconButton(
-                glyph = if (round) NzGlyph.Play else NzGlyph.Plus,
+                // `.add.spin`: the « + » turns while the subscribe is in flight.
+                glyph = if (round) NzGlyph.Play else if (busy) NzGlyph.Refresh else NzGlyph.Plus,
                 contentDescription = if (round) "Lire" else "S'abonner",
-                onClick = { actions.playTop(top) },
+                onClick = { if (!busy) actions.playTop(top) },
                 selected = true,
             )
         }
@@ -985,18 +1005,37 @@ private fun EntityCard(
     imageDp: Dp,
 ) {
     val colors = Sillon.colors
+    val show = row.kind == EntityKind.SHOW
     Column(
         modifier = modifier
             .nzGlass(RoundedCornerShape(NzRadius.card), NzGlassTier.Card)
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button) { actions.openEntity(row.kind, row.id) }
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = if (show) null else ({ actions.entityMenu(row) }),
+                onLongClickLabel = if (show) null else "Actions",
+            ) {
+                if (show) actions.openShow(row) else actions.openEntity(row.kind, row.id)
+            }
             .padding(NzSpacing.s),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        if (row.kind == EntityKind.ARTIST) {
-            Avatar(name = row.title, sizeDp = imageDp, url = row.cover)
-        } else {
-            CoverImage(url = row.cover, sizeDp = imageDp, seed = row.id)
+        Box {
+            if (row.kind == EntityKind.ARTIST) {
+                Avatar(name = row.title, sizeDp = imageDp, url = row.cover)
+            } else {
+                CoverImage(url = row.cover, sizeDp = imageDp, seed = row.id)
+            }
+            // `Card.svelte .play`: a finger has no hover, so it is simply there.
+            if (!show) {
+                EntityPlayButton(
+                    kind = kindName(row.kind),
+                    id = row.id,
+                    title = row.title,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                    sleeve = imageDp,
+                )
+            }
         }
         Text(
             text = row.title,
@@ -1145,4 +1184,12 @@ private fun StaleNote() {
         color = Sillon.colors.dim,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/** The kind's name as `playEntity` and the card menu take it. */
+internal fun kindName(kind: EntityKind): String = when (kind) {
+    EntityKind.ARTIST -> "artist"
+    EntityKind.ALBUM -> "album"
+    EntityKind.PLAYLIST -> "playlist"
+    EntityKind.SHOW -> "show"
 }

@@ -1,6 +1,19 @@
 package fr.neezer.mobile.feature.trackactions
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +88,7 @@ fun PlaylistPickerSheet(
 ) {
     val picker = state.picker ?: return
     val colors = Sillon.colors
+    val queue = picker.queue
     NzSheet(visible = !state.closed, onDismiss = onDismiss, modifier = modifier) {
         Column(
             modifier = Modifier
@@ -87,17 +101,29 @@ fun PlaylistPickerSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (picker.creating) "Nouvelle playlist" else PICKER_MARKER,
-                        style = Sillon.type.titleSmall,
+                        text = when {
+                            queue != null -> "Enregistrer la file en playlist"
+                            picker.creating -> "Nouvelle playlist"
+                            else -> PICKER_MARKER
+                        },
+                        // `PlaylistPicker.svelte`'s h2: display 24/700, -0.02em.
+                        style = Sillon.type.title.copy(
+                            fontSize = 24.sp,
+                            lineHeight = 26.4.sp,
+                            fontWeight = FontWeight.W700,
+                            letterSpacing = (-0.02).em,
+                        ),
                         color = colors.tx,
                     )
-                    Text(
-                        text = state.row.title + if (state.row.artists.isBlank()) "" else " · ${state.row.artists}",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (queue == null) {
+                        Text(
+                            text = state.row.title + if (state.row.artists.isBlank()) "" else " · ${state.row.artists}",
+                            style = Sillon.type.bodySmall,
+                            color = colors.dim,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 NzIconButton(
                     glyph = NzGlyph.Close,
@@ -106,7 +132,25 @@ fun PlaylistPickerSheet(
                 )
             }
 
-            if (picker.creating) {
+            if (queue != null) {
+                Text(
+                    text = "${queue.size} titre${if (queue.size > 1) "s" else ""} dans la file",
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+                CreateForm(
+                    name = picker.name,
+                    suggestion = picker.suggestion,
+                    busy = picker.busy || queue.isEmpty(),
+                    onName = onName,
+                    onCancel = onDismiss,
+                    onCreate = onCreate,
+                    createLabel = "Créer",
+                )
+                if (queue.isEmpty()) {
+                    Text(text = "La file est vide.", style = Sillon.type.bodySmall, color = colors.dim)
+                }
+            } else if (picker.creating) {
                 CreateForm(
                     name = picker.name,
                     suggestion = picker.suggestion,
@@ -116,12 +160,7 @@ fun PlaylistPickerSheet(
                     onCreate = onCreate,
                 )
             } else {
-                NzButton(
-                    text = "Nouvelle playlist",
-                    kind = NzButtonKind.Secondary,
-                    onClick = onStartCreating,
-                    glyph = NzGlyph.Plus,
-                )
+                NewPlaylistButton(onClick = onStartCreating)
                 if (picker.filterShown) {
                     SearchField(
                         value = picker.query,
@@ -189,6 +228,36 @@ fun PlaylistPickerSheet(
     }
 }
 
+/** « Nouvelle playlist »: the web's `.newbtn`, a 52 dp dashed outline (1.5 dp, dim, radius 14). */
+@Composable
+private fun NewPlaylistButton(onClick: () -> Unit) {
+    val colors = Sillon.colors
+    val dim = colors.dim
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .drawBehind {
+                val stroke = 1.5.dp.toPx()
+                val dash = 4.dp.toPx()
+                drawRoundRect(
+                    color = dim,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius(14.dp.toPx() - stroke / 2),
+                    style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash))),
+                )
+            }
+            .clickable(role = Role.Button, onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(glyph = NzGlyph.Plus, size = 18.dp, tint = colors.tx, contentDescription = null)
+        Text(text = "Nouvelle playlist", style = Sillon.type.rowTitle, color = colors.tx)
+    }
+}
+
 @Composable
 private fun PlaylistRow(
     choice: PlaylistChoice,
@@ -219,7 +288,7 @@ private fun PlaylistRow(
             ) {
                 Text(
                     text = choice.title,
-                    style = Sillon.type.body,
+                    style = Sillon.type.rowTitle,
                     color = colors.tx,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -228,23 +297,23 @@ private fun PlaylistRow(
                 if (choice.recent) {
                     Text(
                         text = "RÉCENTE",
-                        style = Sillon.type.labelMono,
+                        style = Sillon.type.labelMono.copy(fontSize = 10.sp, lineHeight = 10.sp),
                         color = colors.dim,
                         modifier = Modifier
-                            .background(colors.s2, RoundedCornerShape(NzRadius.chip))
-                            .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xxs),
+                            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
             Text(text = subtitle, style = Sillon.type.mono, color = colors.dim, maxLines = 1)
         }
+        // The web's `.box`: a 2 dp dim outline, filled with the accent once ticked.
+        val box = RoundedCornerShape(7.dp)
         Box(
             modifier = Modifier
                 .size(24.dp)
-                .background(
-                    if (added) colors.ac else colors.s2,
-                    RoundedCornerShape(NzRadius.field),
-                ),
+                .then(if (added) Modifier.background(colors.ac, box) else Modifier)
+                .border(2.dp, if (added) colors.acText else colors.dim, box),
             contentAlignment = Alignment.Center,
         ) {
             if (added) {
@@ -262,15 +331,19 @@ private fun CreateForm(
     onName: (String) -> Unit,
     onCancel: () -> Unit,
     onCreate: () -> Unit,
+    createLabel: String = "Créer et ajouter",
 ) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
-        Text(text = "Nom de la playlist", style = Sillon.type.label, color = colors.dim)
+        // `.label-mono`: the small mono capitals.
+        Text(text = "NOM DE LA PLAYLIST", style = Sillon.type.labelMono, color = colors.dim)
         SearchField(
             value = name,
             placeholder = suggestion,
             label = "Nom de la playlist",
             onValue = onName,
+            // A name is not a search: no magnifier (`PlaylistPicker.svelte`'s `.nameinput`).
+            glyph = false,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -278,7 +351,7 @@ private fun CreateForm(
         ) {
             NzButton(text = "Annuler", kind = NzButtonKind.Ghost, onClick = onCancel)
             NzButton(
-                text = "Créer et ajouter",
+                text = createLabel,
                 kind = NzButtonKind.Primary,
                 onClick = onCreate,
                 enabled = !busy,
@@ -293,18 +366,24 @@ private fun SearchField(
     placeholder: String,
     label: String,
     onValue: (String) -> Unit,
+    glyph: Boolean = true,
 ) {
     val colors = Sillon.colors
+    // The web's `.searchbox` / `.nameinput`: a pill on the page's ground, a hairline.
+    val pill = RoundedCornerShape(NzRadius.chip)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.s2, RoundedCornerShape(NzRadius.chip))
+            .background(colors.bg, pill)
+            .border(1.dp, colors.ln, pill)
             .sizeIn(minHeight = NzMinTouchTarget)
             .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim, contentDescription = null)
+        if (glyph) {
+            Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim, contentDescription = null)
+        }
         BasicTextField(
             value = value,
             onValueChange = onValue,

@@ -1,6 +1,20 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.NzBodyFont
+import fr.neezer.mobile.designsystem.NzGlassTier
+import fr.neezer.mobile.designsystem.nzGlass
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +83,15 @@ private const val LARGE_TEXT_SCALE = 1.3f
  * The history's own scrolling list, for S2's tail assertion: the day headings and
  * the event rows live in ONE `LazyColumn`, and a tag is invisible to TalkBack.
  */
+/** `.day h2`: the body face at 13 px, 700, 0.01em — a day is a divider, not a title. */
+private val DAY_STYLE = TextStyle(
+    fontFamily = NzBodyFont,
+    fontWeight = FontWeight.W700,
+    fontSize = 13.sp,
+    lineHeight = 17.sp,
+    letterSpacing = 0.01.em,
+)
+
 private const val HISTORY_HEAD_KEY = "history-head"
 
 const val HISTORY_LIST_TAG = "history-list"
@@ -213,7 +236,7 @@ fun rememberHistoryItems(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.s),
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HistoryFilter.entries.forEach { filter ->
                     NzChip(
@@ -282,6 +305,7 @@ fun rememberHistoryItems(
 }
 
 /** The 30-day card: three figures, two tops, and the door to the recap. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryCard(
     summary: HistorySummaryData,
@@ -293,23 +317,36 @@ private fun SummaryCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = NzSpacing.pageX)
-            .clip(RoundedCornerShape(NzRadius.card))
-            .background(colors.s1)
-            .padding(NzSpacing.m),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            // `.summary.card`: the glass card, 16 px inside on a phone.
+            .nzGlass(RoundedCornerShape(NzRadius.card), NzGlassTier.Card)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // `.sum-head`: flex, wrap, space-between — on a phone the note and the
+        // button go UNDER the title rather than squeezing it onto three lines.
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = "${summary.days} derniers jours",
-                style = Sillon.type.titleSmall,
+                style = Sillon.type.title,
                 color = colors.tx,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.semantics { heading() },
             )
-            NzButton(
-                text = "Mon récap",
-                onClick = actions.openRecap,
-                kind = NzButtonKind.Ghost,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(text = "TON ÉCOUTE", style = Sillon.type.labelMono, color = colors.dim)
+                NzButton(
+                    text = "Mon récap",
+                    onClick = actions.openRecap,
+                    kind = NzButtonKind.Secondary,
+                )
+            }
         }
         val largeText = LocalDensity.current.fontScale >= LARGE_TEXT_SCALE
         if (largeText) {
@@ -319,55 +356,66 @@ private fun SummaryCard(
                 Stat("${summary.minutes}", if (summary.minutes > 1u) "minutes" else "minute", Modifier.fillMaxWidth())
             }
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Stat("${summary.listens}", if (summary.listens > 1u) "écoutes" else "écoute", Modifier.weight(1f))
                 Stat("${summary.skips}", if (summary.skips > 1u) "sauts" else "saut", Modifier.weight(1f))
                 Stat("${summary.minutes}", if (summary.minutes > 1u) "minutes" else "minute", Modifier.weight(1f))
             }
         }
         if (summary.topArtists.isNotEmpty()) {
-            Text(text = "Artistes les plus écoutés", style = Sillon.type.mono, color = colors.dim)
+            TopHeading("Artistes les plus écoutés")
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 summary.topArtists.forEach { artist ->
+                    // `.artist`: a 92 px cell, the whole cell opens the artist.
                     Column(
                         modifier = Modifier
+                            .width(92.dp)
                             .clip(RoundedCornerShape(NzRadius.card))
-                            .semantics {
+                            .clickable(role = Role.Button) { actions.openArtist(artist.id) }
+                            .semantics(mergeDescendants = true) {
                                 contentDescription =
                                     "Ouvrir ${artist.name}, ${plural(artist.count.toInt(), "écoute", "écoutes")}"
                             }
-                            .padding(NzSpacing.xxs),
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Avatar(name = artist.name, sizeDp = 48.dp, url = artist.cover)
+                        Avatar(name = artist.name, sizeDp = 44.dp, url = artist.cover)
                         Text(
                             text = artist.name,
-                            style = Sillon.type.bodySmall,
+                            style = Sillon.type.rowTitle.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
                             color = colors.tx,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = plural(artist.count.toInt(), "écoute", "écoutes"),
-                            style = Sillon.type.mono,
+                            style = Sillon.type.mono.copy(fontSize = 10.5.sp, lineHeight = 12.sp),
                             color = colors.dim,
+                            maxLines = 1,
                         )
                     }
                 }
             }
         }
         if (summary.topTracks.isNotEmpty()) {
-            Text(text = "Titres les plus écoutés", style = Sillon.type.mono, color = colors.dim)
+            TopHeading("Titres les plus écoutés")
             summary.topTracks.forEach { item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) { actions.playTrack(item.track) }
+                        .clip(RoundedCornerShape(10.dp))
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = { actions.playTrack(item.track) },
+                            onLongClick = { actions.more(item.track) },
+                            onLongClickLabel = "Plus d'actions pour ${item.track.title}",
+                        )
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
                         .semantics {
                             contentDescription = "Lire ${item.track.title}"
                         },
@@ -378,24 +426,26 @@ private fun SummaryCard(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
                             text = item.track.title,
-                            style = Sillon.type.body,
+                            style = Sillon.type.rowTitle.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
                             color = colors.tx,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = item.track.artists,
-                            style = Sillon.type.bodySmall,
+                            style = Sillon.type.rowSub.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = colors.dim,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = plural(item.count.toInt(), "écoute", "écoutes"),
-                        style = Sillon.type.mono,
-                        color = colors.dim,
-                    )
+                    // A phone hides the count and keeps the play disc (`.top-track-play`).
+                    Box(
+                        modifier = Modifier.size(28.dp).clip(CircleShape).background(colors.s2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(glyph = NzGlyph.Play, size = 14.dp, tint = colors.tx)
+                    }
                 }
             }
         }
@@ -409,12 +459,39 @@ private fun Stat(value: String, label: String, modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
             .background(Sillon.colors.s2)
-            .padding(NzSpacing.s),
+            .padding(horizontal = 11.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(text = value, style = Sillon.type.title, color = Sillon.colors.tx)
-        Text(text = label, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
+        // `.stat strong` on a phone: display 25/700, -0.03em, line-height 1.
+        Text(
+            text = value,
+            style = Sillon.type.displaySmall.copy(fontSize = 25.sp, lineHeight = 25.sp),
+            color = Sillon.colors.tx,
+            maxLines = 1,
+        )
+        Text(
+            text = label,
+            style = Sillon.type.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.W600),
+            color = Sillon.colors.dim,
+        )
     }
+}
+
+/** `.tops h3`: the small mono capitals over each top. */
+@Composable
+private fun TopHeading(text: String) {
+    Text(
+        text = text.uppercase(java.util.Locale.FRENCH),
+        style = Sillon.type.labelMono,
+        color = Sillon.colors.dim,
+        modifier = Modifier.semantics { heading() },
+    )
+}
+
+/** The web's 1 px hairline under a day heading and under each event. */
+private fun Modifier.hairline(color: androidx.compose.ui.graphics.Color): Modifier = drawBehind {
+    val w = 1.dp.toPx()
+    drawRect(color, topLeft = Offset(0f, size.height - w), size = Size(size.width, w))
 }
 
 /** A day's heading: its name and its own counts. */
@@ -422,15 +499,18 @@ private fun Stat(value: String, label: String, modifier: Modifier = Modifier) {
 private fun DayHeading(day: HistoryDay, modifier: Modifier = Modifier) {
     val colors = Sillon.colors
     val largeText = LocalDensity.current.fontScale >= LARGE_TEXT_SCALE
+    // `.day`: 44 px, the words on its floor (6 px), a hairline under it.
     val heading = modifier
         .fillMaxWidth()
+        .padding(horizontal = NzSpacing.pageX)
         .heightIn(min = 44.dp)
-        .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.xxs)
+        .hairline(colors.ln)
+        .padding(start = 2.dp, end = 2.dp, top = NzSpacing.xxs, bottom = 6.dp)
     if (largeText) {
         Column(heading, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = day.label,
-                style = Sillon.type.titleSmall,
+                style = DAY_STYLE,
                 color = colors.tx,
             )
             if (day.meta.isNotEmpty()) {
@@ -441,19 +521,19 @@ private fun DayHeading(day: HistoryDay, modifier: Modifier = Modifier) {
     }
     Row(
         modifier = heading,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             text = day.label,
-            style = Sillon.type.titleSmall,
+            style = DAY_STYLE,
             color = colors.tx,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { heading() },
         )
         if (day.meta.isNotEmpty()) {
-            Text(text = day.meta, style = Sillon.type.mono, color = colors.dim)
+            Text(text = day.meta, style = Sillon.type.mono.copy(fontSize = 10.sp, lineHeight = 13.sp), color = colors.dim, maxLines = 1)
         }
     }
 }
@@ -469,35 +549,44 @@ private fun EventRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
+    // `.ev` on a phone: 72 px, a 44 px sleeve, a hairline under it; the menu is
+    // the long-press (the web's context menu), not a ⋯ on every row.
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onPlay,
+                onLongClick = onMore,
+                onLongClickLabel = "Plus d'actions pour ${event.track.title}",
+            )
+            .padding(horizontal = NzSpacing.pageX)
             .heightIn(min = 72.dp)
-            .clickable(role = Role.Button, onClick = onPlay)
-            .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.xxs)
+            .hairline(colors.ln)
+            .padding(horizontal = 2.dp, vertical = NzSpacing.xxs)
             .semantics { contentDescription = "Lire ${event.track.title}" },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        CoverImage(url = event.track.cover, sizeDp = 56.dp, seed = event.track.id)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        CoverImage(url = event.track.cover, sizeDp = 44.dp, seed = event.track.id)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = event.track.title,
-                style = Sillon.type.body,
+                style = Sillon.type.rowTitle.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
                 color = colors.tx,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = event.track.artists,
-                style = Sillon.type.bodySmall,
+                style = Sillon.type.rowSub.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${whenOf(event, zone)} · ${listenedLine(event)}",
-                style = Sillon.type.mono,
+                style = Sillon.type.mono.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -511,11 +600,6 @@ private fun EventRow(
         if (LocalDensity.current.fontScale < LARGE_TEXT_SCALE) {
             Verdict(verdictOf(event))
         }
-        NzIconButton(
-            glyph = NzGlyph.More,
-            contentDescription = "Plus d'actions pour ${event.track.title}",
-            onClick = onMore,
-        )
     }
 }
 
@@ -528,16 +612,23 @@ private fun Verdict(verdict: HistoryVerdict) {
         HistoryVerdict.Skip -> NzGlyph.Next
         HistoryVerdict.Partial -> NzGlyph.Minus
     }
+    // `.verdict`: a 24 px pill, 11/700; « Écouté » and « Passé » in ink, « Partiel » dim.
+    val ink = if (verdict == HistoryVerdict.Partial) colors.dim else colors.tx
     Row(
         modifier = Modifier
+            .heightIn(min = 24.dp)
             .clip(RoundedCornerShape(NzRadius.pill))
             .background(colors.s2)
-            .padding(horizontal = NzSpacing.s, vertical = 4.dp),
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(glyph = glyph, size = 13.dp, tint = colors.dim)
-        Text(text = verdict.label, style = Sillon.type.labelSmall, color = colors.dim)
+        Icon(glyph = glyph, size = 14.dp, tint = ink)
+        Text(
+            text = verdict.label,
+            style = Sillon.type.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.W700),
+            color = ink,
+        )
     }
 }
 

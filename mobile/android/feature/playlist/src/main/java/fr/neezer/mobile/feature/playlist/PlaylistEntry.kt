@@ -11,11 +11,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzSpacing
@@ -69,10 +73,28 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(model, id) { model.start(id) }
+    // The live probe (`Playlist.svelte#probe`): while the page is visible only.
+    LifecycleStartEffect(model) {
+        model.startProbing()
+        onStopOrDispose { model.stopProbing() }
+    }
     // Leaving sends the order still in the drag, and stops the export's polls.
     DisposableEffect(model) { onDispose { model.leaveScreen() } }
 
     val state by model.state.collectAsState()
+    val admin = remember { runCatching { NzBridge.core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
+    var tagging by remember { mutableStateOf(false) }
+    // The library's folders and this device's car pins (`Playlist.svelte#playlistMenu`).
+    val folders = remember(screens, scope, context) {
+        screens?.let {
+            PlaylistFolderModel(NzPlaylistFolderService(it), AndroidCarPins(context), scope, NzToasts::show)
+        }
+    }
+    LaunchedEffect(folders, id) { folders?.start(id) }
+    val folderState = folders?.state?.collectAsState()?.value
+    // « Télécharger le ZIP »: the picker, then the process's one exporter — it
+    // keeps running when this screen goes away.
+    val archive = rememberArchiveDownload(service) { model.state.value.export }
 
     // A playlist that is gone (deleted, access revoked) takes the person back to
     // the library, exactly as the SPA pushes `/library` (`#markGone`).
@@ -120,9 +142,20 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         createLink = model::createLink,
         shareLink = model::shareLink,
         revokeLink = { model.revokeLink(false) },
+        downloadArchive = archive.download,
+        cancelArchive = archive.cancel,
         renameTitle = model::onTitle,
         renameDescription = model::onDescription,
         saveRename = model::saveMeta,
+        tagGenre = if (admin) ({ tagging = true }) else null,
+        moveToFolder = if (folderState?.entry != null) ({ folders.openMove() }) else null,
+        removeFromFolder = if (folderState?.current != null) ({ folders.removeFromFolder() }) else null,
+        toggleCar = if (folders != null && state.page != null) {
+            { folders.toggleCar(state.displayTitle, state.page?.meta?.nbTracks?.toInt() ?: 0) }
+        } else {
+            null
+        },
+        carPinned = folderState?.pinned == true,
     )
 
     PlaylistScreen(
@@ -136,7 +169,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             toggleEdit = model::toggleEdit,
             move = model::move,
             remove = model::removeAt,
-            openRow = { _, index -> model.playFrom(index) },
+            openRow = { row, index -> TrackActions.tap(row, nav) { model.playFrom(index) } },
             playRecommendation = model::playRecommendation,
             more = { row, index ->
                 TrackActions.open(
@@ -159,6 +192,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             retryRecommendations = model::retryRecommendations,
             staleRefresh = model::refresh,
             leavePlaylist = { model.leave(false) },
+            refreshChanged = model::refreshChanged,
+            folder = folderState?.currentName,
+            openFolder = { nav.openLibrary("playlists") },
         ),
         modifier = modifier,
     )
@@ -173,9 +209,25 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         PlaylistMembersSheet(state, sheetActions)
     }
     if (state.export != null) {
-        PlaylistExportSheet(state, sheetActions)
+        PlaylistExportSheet(state, sheetActions, archive.job)
     }
     PlaylistConfirmSheet(state, sheetActions)
+    if (folders != null && folderState?.moving == true) {
+        PlaylistMoveSheet(folderState, state.displayTitle, folders)
+    }
+    val rows = state.rows
+    if (tagging && rows != null) {
+        // The list's titles (`data.tracks`): the server has no playlist key.
+        val tracks = remember(rows.version()) { rows.source.window(0, rows.len()).map { it.id } }
+        GenreBulkHost(
+            scopeLabel = "la playlist",
+            title = state.displayTitle,
+            cover = state.page?.meta?.cover,
+            tracks = tracks,
+            artist = null,
+            onDismiss = { tagging = false },
+        )
+    }
 
     AddTracksSheet(
         state = state,

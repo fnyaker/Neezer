@@ -18,6 +18,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,8 @@ import fr.neezer.mobile.feature.discovery.ReleasesEntry
 import fr.neezer.mobile.feature.entity.AlbumEntry
 import fr.neezer.mobile.feature.entity.ArtistEntry
 import fr.neezer.mobile.feature.entity.CreditsEntry
+import fr.neezer.mobile.feature.entity.TrackCreditsHost
+import fr.neezer.mobile.feature.genres.GenreTagHost
 import fr.neezer.mobile.feature.genres.GenresEntry
 import fr.neezer.mobile.feature.lan.LanEntry
 import fr.neezer.mobile.feature.lan.PeerSetsEntry
@@ -70,9 +73,12 @@ import fr.neezer.mobile.feature.remote.RemoteHostNotice
 import fr.neezer.mobile.feature.settings.SettingsEntry
 import fr.neezer.mobile.feature.setup.LoginEntry
 import fr.neezer.mobile.feature.setup.SetupEntry
+import fr.neezer.mobile.feature.trackactions.TrackActions
+import fr.neezer.mobile.feature.trackactions.EntityActionsHost
 import fr.neezer.mobile.feature.trackactions.TrackActionsHost
 import fr.neezer.mobile.feature.viz.VizEntry
 import kotlinx.serialization.Serializable
+import uniffi.nz_ffi.TrackRow
 
 /**
  * Every route of the inventory (docs/agents/mobile.md, MB0 "Contract"), written
@@ -173,6 +179,39 @@ fun NzApp(graph: AppGraph) {
     // La destination de départ est figée à la première composition : elle est
     // décidée avant, à partir de l'appareil seul (aucune requête).
     val startRoute = remember(graph) { graph.startRoute() }
+
+    // The track menu's two doors to sheets of modules it cannot depend on
+    // (`:feature:entity` and `:feature:genres` both depend on it): installed
+    // once, here, on the shell's first frame — before a person can tap a menu.
+    // Without them « Voir les crédits » and « Étiqueter le genre… » were hidden
+    // on every device (bughunt, 2026-12-03: no shell ever set them). A shell
+    // that goes away takes ITS doors with it, never a newer shell's.
+    DisposableEffect(graph) {
+        val credits: @Composable (TrackRow, () -> Unit) -> Unit =
+            { track, dismiss -> TrackCreditsHost(track = track, onDismiss = dismiss, nav = graph) }
+        val genre: @Composable (TrackRow, () -> Unit) -> Unit =
+            { track, dismiss -> GenreTagHost(track = track, onDismiss = dismiss) }
+        TrackActions.creditsSheet = credits
+        TrackActions.genreSheet = genre
+        // The player's « À propos » on an episode: the podcasts module's panel.
+        val episode: @Composable (String, String?, fr.neezer.mobile.bridge.NzNavigator, () -> Unit) -> Unit =
+            { id, channel, navigator, close ->
+                fr.neezer.mobile.feature.podcasts.PlayerEpisodePanel(
+                    episodeId = id,
+                    channelId = channel,
+                    nav = navigator,
+                    onDismiss = close,
+                )
+            }
+        fr.neezer.mobile.feature.nowplaying.NowPlayingDoors.episodePanel = episode
+        onDispose {
+            if (TrackActions.creditsSheet === credits) TrackActions.creditsSheet = null
+            if (TrackActions.genreSheet === genre) TrackActions.genreSheet = null
+            if (fr.neezer.mobile.feature.nowplaying.NowPlayingDoors.episodePanel === episode) {
+                fr.neezer.mobile.feature.nowplaying.NowPlayingDoors.episodePanel = null
+            }
+        }
+    }
 
     val backStackEntry by nav.currentBackStackEntryAsState()
     val destination = backStackEntry?.destination
@@ -292,6 +331,7 @@ fun NzApp(graph: AppGraph) {
                 // UNDER the player, and its « ⋯ », its « + », « Radio lancée » and
                 // every failure toast were invisible (bughunt, 2026-12-01).
                 if (!NowPlayingState.open) TrackActionsHost()
+                if (!NowPlayingState.open) EntityActionsHost()
                 // M2 : la SEULE surface où un toast est dessiné. Il y avait
                 // quarante appels à `NzToasts.show` sur master (réglages, file,
                 // album, party…) et aucune coquille ne montait `NzToastHost` :
@@ -307,6 +347,7 @@ fun NzApp(graph: AppGraph) {
                 NowPlayingHost(nav = graph)
                 if (NowPlayingState.open) {
                     TrackActionsHost()
+                    EntityActionsHost()
                     NzToastHost(
                         modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                         bottomPadding = NzSpacing.m,

@@ -139,7 +139,7 @@ class ShellTabsTest {
         ).readText()
         assertTrue(
             "la page de l'accueil ne dessine pas HomeEntry",
-            shell.contains("Tab.Accueil -> HomeEntry(nav, visible = visible)"),
+            shell.contains("Tab.Accueil -> HomeEntry(nav, visible = visible"),
         )
         rule.onNodeWithTag("page0").assertExists()
     }

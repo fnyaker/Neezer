@@ -9,6 +9,7 @@ import uniffi.nz_ffi.RadioPlan
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
 import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.TranscriptHit
 
 /**
  * The two seams, as a test sees them: every call counted, and a failure or a
@@ -119,6 +120,16 @@ class FakeSearchService(
 
     override fun isAdmin(): Boolean = admin
 
+    /** The provider ids subscribed, in order; a non-null failure is thrown instead. */
+    val subscribed = mutableListOf<String>()
+    var subscribeFailure: Exception? = null
+
+    override suspend fun subscribePodcast(deezerId: String): String {
+        subscribeFailure?.let { throw it }
+        subscribed += deezerId
+        return "uuid-$deezerId"
+    }
+
     override fun importOffer(text: String): ImportOffer? =
         offer?.takeIf { text.contains(it.url) }
 
@@ -144,6 +155,12 @@ class FakeSearchPlayer : SearchPlayer {
 
     override fun playEntity(kind: String, id: String) {
         entities += kind to id
+    }
+
+    val passages = mutableListOf<Pair<String, Double>>()
+
+    override fun playEpisodeAt(hit: TranscriptHit, seconds: Double) {
+        passages += hit.episodeId to seconds
     }
 }
 

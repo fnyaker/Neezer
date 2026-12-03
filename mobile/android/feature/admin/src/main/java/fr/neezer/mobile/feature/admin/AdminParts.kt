@@ -70,14 +70,23 @@ internal fun AdminCard(
     title: String,
     subtitle: String? = null,
     modifier: Modifier = Modifier,
+    /** A sheet's « Fermer », in the header beside the title (`InviteSheet.svelte`). */
+    onClose: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = Sillon.colors
     NzCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Text(text = title, style = Sillon.type.label, color = colors.tx)
-            if (subtitle != null) {
-                Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim)
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    Text(text = title, style = Sillon.type.label, color = colors.tx)
+                    if (subtitle != null) {
+                        Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim)
+                    }
+                }
+                if (onClose != null) {
+                    NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = onClose)
+                }
             }
             content()
         }
@@ -406,9 +415,9 @@ internal fun AdminActions(
 @Composable
 internal fun AdminActionRow(
     title: String,
-    description: String,
     glyph: NzGlyph,
     onClick: () -> Unit,
+    description: String? = null,
     enabled: Boolean = true,
     danger: Boolean = false,
 ) {
@@ -444,7 +453,9 @@ internal fun AdminActionRow(
                 style = Sillon.type.body,
                 color = if (enabled) colors.tx else colors.dim,
             )
-            Text(text = description, style = Sillon.type.bodySmall, color = colors.dim)
+            if (description != null) {
+                Text(text = description, style = Sillon.type.bodySmall, color = colors.dim)
+            }
         }
         if (enabled) Icon(glyph = NzGlyph.ChevronRight, size = 18.dp, tint = colors.dim)
     }

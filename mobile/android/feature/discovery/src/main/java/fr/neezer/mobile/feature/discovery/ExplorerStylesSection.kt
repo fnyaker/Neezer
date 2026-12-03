@@ -394,7 +394,7 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
             )
             when (state.phase) {
                 ExplorerModel.Phase.Pending -> Text(
-                    "Recherche de playlists Deezer pour ${tile.name}… La vérification des titres prend quelques secondes.",
+                    "Recherche pour ${tile.name}…",
                     style = type.bodySmall,
                     color = colors.dim,
                 )
@@ -421,8 +421,6 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                             kind = NzButtonKind.Ghost,
                             onClick = model::widen,
                         )
-                    } else {
-                        Text("Essayez un autre style.", style = type.bodySmall, color = colors.dim)
                     }
                 }
 
@@ -436,7 +434,7 @@ internal fun DiscoverSheet(model: ExplorerModel, state: ExplorerModel.State) {
                     }
                 }
 
-                ExplorerModel.Phase.Idle -> Text(DiscoveryCopy.STYLE_HINT, style = type.bodySmall, color = colors.dim)
+                ExplorerModel.Phase.Idle -> Unit
             }
         }
     }
@@ -483,16 +481,14 @@ private fun StationsSheet(model: ExplorerModel, state: ExplorerModel.State) {
                         style = type.titleSmall,
                         modifier = Modifier.semantics { heading() },
                     )
-                    Text(
-                        "Un genre, ses sous-genres et votre écoute." +
-                            if (state.allRows is ScreenState.Ready) {
-                                " ${state.allRows.data.size} styles"
-                            } else {
-                                ""
-                            },
-                        style = type.bodySmall,
-                        color = colors.dim,
-                    )
+                    if (state.allRows is ScreenState.Ready) {
+                        val count = state.allRows.data.size
+                        Text(
+                            "$count style${if (count == 1) "" else "s"}",
+                            style = type.bodySmall,
+                            color = colors.dim,
+                        )
+                    }
                 }
                 NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = model::closeStations)
             }

@@ -337,10 +337,6 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
                     style = Sillon.type.title.copy(color = colors.tx),
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(
-                    text = "Choisissez-en au moins un.",
-                    style = Sillon.type.body.copy(color = colors.dim),
-                )
                 SearchField(
                     value = state.query,
                     onValue = actions.query,
@@ -475,14 +471,6 @@ private fun ProgressRow(state: OnboardingModel.State) {
                 style = Sillon.type.labelSmall.copy(color = colors.tx),
             )
         }
-        Text(
-            OnboardingCopy.progressHint(state.liked),
-            style = Sillon.type.bodySmall.copy(color = colors.dim),
-            modifier = Modifier.semantics {
-                stateDescription = "${OnboardingCopy.artistCount(state.liked)}. " +
-                    OnboardingCopy.progressHint(state.liked)
-            },
-        )
     }
 }
 
@@ -696,17 +684,11 @@ private fun AccountPane(state: OnboardingModel.State, actions: OnboardingActions
         verticalArrangement = Arrangement.spacedBy(NzSpacing.l),
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                Text(
-                    "Reliez ce que vous écoutez ailleurs",
-                    style = Sillon.type.title.copy(color = colors.tx),
-                    modifier = Modifier.semantics { heading() },
-                )
-                Text(
-                    "Chaque option est facultative. Rien n'est publié ni modifié sur vos comptes.",
-                    style = Sillon.type.body.copy(color = colors.dim),
-                )
-            }
+            Text(
+                "Reliez ce que vous écoutez ailleurs",
+                style = Sillon.type.title.copy(color = colors.tx),
+                modifier = Modifier.semantics { heading() },
+            )
         }
         state.accountNotice?.let { notice ->
             item { AlertLine(notice, onRetry = null) }
@@ -741,16 +723,10 @@ private fun AccountPane(state: OnboardingModel.State, actions: OnboardingActions
             if (state.importRunning) {
                 item {
                     Text(
-                        "Un import est déjà en cours. Attendez qu'il finisse pour en lancer un autre.",
+                        "Un import est déjà en cours.",
                         style = Sillon.type.bodySmall.copy(color = colors.dim),
                     )
                 }
-            }
-            item {
-                Text(
-                    "Modifiable plus tard dans Réglages → Sources.",
-                    style = Sillon.type.bodySmall.copy(color = colors.dim),
-                )
             }
         }
     }
@@ -760,7 +736,6 @@ private fun AccountPane(state: OnboardingModel.State, actions: OnboardingActions
 private fun ProviderCard(
     key: String,
     title: String,
-    description: String,
     glyph: NzGlyph,
     provider: ProviderOptions,
     summary: OnboardingCopy.Summary?,
@@ -768,9 +743,9 @@ private fun ProviderCard(
     actions: OnboardingActions,
     secretLabel: String,
     secretPlaceholder: String,
-    secretHint: String,
     submitLabel: String,
     busyLabel: String,
+    secretHint: String = "",
 ) {
     val colors = Sillon.colors
     val skipped = state.skipped.contains(key)
@@ -795,7 +770,10 @@ private fun ProviderCard(
                 }
                 return@Column
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
                     Modifier
                         .size(44.dp)
@@ -805,24 +783,23 @@ private fun ProviderCard(
                 ) {
                     Icon(glyph, size = 20.dp, tint = colors.tx)
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                    Text(title, style = Sillon.type.titleSmall.copy(color = colors.tx))
-                    Text(description, style = Sillon.type.bodySmall.copy(color = colors.dim))
-                }
+                Text(
+                    title,
+                    style = Sillon.type.titleSmall.copy(color = colors.tx),
+                    modifier = Modifier.weight(1f),
+                )
             }
             if (summary != null) {
                 SummaryLine(summary)
             }
             val account = provider.account
             if (provider.linked && account != null && provider.available) {
-                Text(
-                    if (account.running != null) {
-                        "L'import de votre compte continue sur le serveur. Vous pouvez quitter cette page."
-                    } else {
-                        "Votre compte est relié : ses nouveaux éléments sont importés automatiquement."
-                    },
-                    style = Sillon.type.bodySmall.copy(color = colors.dim),
-                )
+                if (account.running != null) {
+                    Text(
+                        "Import en cours sur le serveur.",
+                        style = Sillon.type.bodySmall.copy(color = colors.dim),
+                    )
+                }
             } else if (provider.canLink && state.open != key) {
                 NzButton(
                     text = if (key == "youtube") "Relier YouTube Music" else "Relier mon compte",
@@ -882,8 +859,6 @@ private fun DeezerCard(
     ProviderCard(
         key = "deezer",
         title = "Deezer",
-        description = "Retrouvez vos artistes suivis, vos titres aimés et vos playlists. " +
-            "Le compte est lu, jamais modifié.",
         glyph = NzGlyph.Music,
         provider = options.deezer,
         summary = OnboardingCopy.deezerState(options.deezer),
@@ -891,8 +866,6 @@ private fun DeezerCard(
         actions = actions,
         secretLabel = "ARL Deezer",
         secretPlaceholder = "Collez votre ARL",
-        secretHint = "Votre ARL vaut une session : il est chiffré sur le serveur et ne sert qu'à " +
-            "lire vos favoris.",
         submitLabel = "Relier mon compte",
         busyLabel = "Connexion…",
     )
@@ -907,8 +880,6 @@ private fun YouTubeCard(
     ProviderCard(
         key = "youtube",
         title = "YouTube Music",
-        description = "Importez vos playlists et vos favoris. La connexion se fait depuis un " +
-            "ordinateur, avec les en-têtes d'une session ouverte.",
         glyph = NzGlyph.Youtube,
         provider = options.youtube,
         summary = OnboardingCopy.youtubeState(options.youtube),
@@ -916,8 +887,7 @@ private fun YouTubeCard(
         actions = actions,
         secretLabel = "En-têtes de la requête browse",
         secretPlaceholder = "cookie: …\nauthorization: …",
-        secretHint = "Copiez les en-têtes d'une requête browse de music.youtube.com, connecté. " +
-            "Ils valent une session : ils sont chiffrés sur le serveur.",
+        secretHint = "Depuis un ordinateur uniquement.",
         submitLabel = "Relier YouTube Music",
         busyLabel = "Connexion…",
     )
@@ -946,7 +916,10 @@ private fun PlaylistCard(
                 }
                 return@Column
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
                     Modifier
                         .size(44.dp)
@@ -956,13 +929,11 @@ private fun PlaylistCard(
                 ) {
                     Icon(NzGlyph.Link, size = 20.dp, tint = colors.tx)
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                    Text("Playlist publique", style = Sillon.type.titleSmall.copy(color = colors.tx))
-                    Text(
-                        "Importez une playlist publique par son lien.",
-                        style = Sillon.type.bodySmall.copy(color = colors.dim),
-                    )
-                }
+                Text(
+                    "Playlist publique",
+                    style = Sillon.type.titleSmall.copy(color = colors.tx),
+                    modifier = Modifier.weight(1f),
+                )
             }
             val job = state.importJob
             if (job != null) {
@@ -985,8 +956,6 @@ private fun PlaylistCard(
                     placeholder = "https://open.spotify.com/playlist/…",
                     value = url,
                     onValue = { url = it },
-                    hint = "Les titres sont rapprochés de votre bibliothèque ; rien n'est " +
-                        "enregistré avant votre accord.",
                     keyboardType = KeyboardType.Uri,
                 )
                 NzButton(
@@ -1048,7 +1017,7 @@ private fun ImportBlock(
                 }
             }
             Text(
-                "L'import continue sur le serveur si vous quittez cette page.",
+                "Import en cours sur le serveur.",
                 style = Sillon.type.bodySmall.copy(color = colors.dim),
             )
         }
@@ -1114,14 +1083,14 @@ private fun UnmatchedBlock(job: ImportJob) {
     }
 }
 
-/** A labelled field: 48 dp minimum, its hint under it, its error in the accent. */
+/** A labelled field: 48 dp minimum, its hint (if any) under it, its error in the accent. */
 @Composable
 internal fun NzField(
     label: String,
     placeholder: String,
     value: String,
     onValue: (String) -> Unit,
-    hint: String,
+    hint: String = "",
     masked: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     error: String = "",
@@ -1155,7 +1124,9 @@ internal fun NzField(
                 }
             },
         )
-        Text(hint, style = Sillon.type.bodySmall.copy(color = colors.dim))
+        if (hint.isNotEmpty()) {
+            Text(hint, style = Sillon.type.bodySmall.copy(color = colors.dim))
+        }
         if (error.isNotEmpty()) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),

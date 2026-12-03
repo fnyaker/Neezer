@@ -16,6 +16,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.nz_ffi.ReleaseSettingsChange
+import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.SharedLinkData
 
 /**
  * Réglages' rules, on the JVM: the counts (what a section asks), the four states
@@ -44,6 +47,9 @@ class SettingsModelTest {
         service: FakeSettingsService,
         toasts: MutableList<String> = mutableListOf(),
         playback: PlaybackAudio? = null,
+        discovery: DiscoveryPrefs? = null,
+        releases: ReleasesAdmin? = null,
+        links: SharedLinks? = null,
     ): SettingsModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher)
@@ -56,7 +62,75 @@ class SettingsModelTest {
             // Explicitly the test's own port (or none): the default would reach
             // `AppSettings.playback()`, i.e. the core this JVM test does not have.
             playback = playback,
+            discovery = discovery,
+            releasesAdmin = releases,
+            sharedLinks = links,
         )
+    }
+
+    /** `/api/track-shares`: the rows, each request, and a refusal on demand. */
+    private class FakeLinks(var rows: List<SharedLinkData> = listOf(sharedLink("a"), sharedLink("b"))) : SharedLinks {
+        val calls = mutableListOf<String>()
+        var failList = false
+        var refuseRevoke = false
+        override suspend fun list(): List<SharedLinkData> {
+            calls += "list"
+            if (failList) error("hors ligne")
+            return rows
+        }
+        override suspend fun revoke(id: String) {
+            calls += "revoke $id"
+            if (refuseRevoke) error("404 not found")
+            rows = rows.filterNot { it.id == id }
+        }
+    }
+
+    /** `/api/releases/settings`: the kept copy, each request, and the server's clamp. */
+    private class FakeReleases(
+        var kept: ReleaseSettingsData? = releasesData(),
+        var server: ReleaseSettingsData = releasesData(),
+    ) : ReleasesAdmin {
+        val calls = mutableListOf<String>()
+        val changes = mutableListOf<ReleaseSettingsChange>()
+        var refuse = false
+        /** How many reads still answer `running` after a check. */
+        var runningReads = 0
+
+        override fun cached(): ReleaseSettingsData? = kept
+
+        override suspend fun read(): ReleaseSettingsData {
+            calls += "read"
+            if (runningReads > 0) {
+                runningReads -= 1
+                return server.copy(running = true)
+            }
+            return server
+        }
+
+        override suspend fun save(change: ReleaseSettingsChange): ReleaseSettingsData {
+            calls += "save"
+            changes += change
+            if (refuse) error("400 invalid settings")
+            // The server's own clamp (`releases.BOUNDS`): `every` within 1..168.
+            server = applyReleases(server, change).let { it.copy(every = it.every.coerceIn(1u, 168u)) }
+            return server
+        }
+
+        override suspend fun check(): ReleaseSettingsData {
+            calls += "check"
+            return server.copy(running = true)
+        }
+    }
+
+    /** Accueil's store: what the device holds, and each request it sends. */
+    private class FakeDiscovery(var stored: Double, val kept: (Double) -> Double = { it }) : DiscoveryPrefs {
+        val writes = mutableListOf<Double>()
+        override fun level(): Double = stored
+        override suspend fun setLevel(level: Double): Double {
+            writes += level
+            stored = kept(level)
+            return stored
+        }
     }
 
     /**
@@ -266,24 +340,142 @@ class SettingsModelTest {
     }
 
     /**
+     * « Source principale » (`SourceOrder.svelte#lead`): the chosen source leads
+     * and the old main becomes the FIRST fallback — it keeps its catalogue — in
+     * the same frame, then the server's answer.
+     */
+    @Test
+    fun choosing_the_main_source_makes_the_old_one_the_first_fallback() = runTest {
+        val service = FakeSettingsService()
+        service.sources = service.sources.copy(
+            sources = listOf(
+                SettingsFixtures.source("deezer", "Deezer", "main", canLead = true),
+                SettingsFixtures.source("youtube", "YouTube", "fallback", rank = 1),
+                SettingsFixtures.source("qobuz", "Qobuz", "fallback", rank = 2, canLead = true),
+            ),
+        )
+        val model = model(service)
+        model.open("sources")
+
+        model.leadSource("qobuz")
+
+        val placed = model.state.sources.data!!.sources.associate { it.id to (it.place to it.rank) }
+        assertEquals("main" to 0L, placed["qobuz"])
+        assertEquals("fallback" to 1L, placed["deezer"])
+        assertEquals("fallback" to 2L, placed["youtube"])
+        assertEquals(1, service.calls.count { it == "saveSourcesOrder" })
+    }
+
+    /**
+     * A member chip turns in the same frame (`AccessSettings.svelte#toggleMember`,
+     * rule 4), the server's list replaces it, and a refusal puts the old members
+     * back with its cause.
+     */
+    @Test
+    fun a_member_chip_turns_at_once_and_a_refusal_puts_it_back() = runTest {
+        val service = FakeSettingsService()
+        val gate = CompletableDeferred<Unit>()
+        service.writeGate = gate
+        service.failures["setGroupMembers"] = IllegalStateException("groupe introuvable")
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.open("sources")
+        fun members() = model.state.access.data!!.groups.single().members.map { it.id }
+        assertEquals(listOf("u2"), members())
+
+        model.toggleGroupMember("g1", uniffi.nz_ffi.PersonData("u2", "Léo"))
+        assertEquals("out in the same frame", emptyList<String>(), members())
+
+        gate.complete(Unit)
+        assertEquals("the refusal puts Léo back", listOf("u2"), members())
+        assertTrue(toasts.single().contains("groupe introuvable"))
+    }
+
+    @Test
+    fun a_new_group_opens_on_its_members() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.open("sources")
+        var opened: String? = null
+        model.createGroup("  Bureau ") { opened = it }
+        assertEquals("g2", opened)
+        assertTrue("createGroup" in service.calls)
+    }
+
+    /**
+     * « Classer les secours par qualité » sorts on Deezer's class then the bit
+     * rate (`SourceOrder.svelte#better`). The old sort read the label: « FLAC »
+     * first, then the labels backwards — « Opus 160 » above « MP3 320 ».
+     */
+    @Test
+    fun the_quality_sort_reads_the_class_and_the_rate_not_the_label() {
+        val data = SettingsFixtures.sources().copy(
+            sources = listOf(
+                SettingsFixtures.source("deezer", "Deezer", "main", qualityClass = 40, kbps = 1411),
+                SettingsFixtures.source("youtube", "YouTube", "fallback", rank = 1, quality = "Opus 160", qualityClass = 10, kbps = 160),
+                SettingsFixtures.source("soundcloud", "SoundCloud", "fallback", rank = 2, quality = "MP3 320", qualityClass = 30, kbps = 320),
+                SettingsFixtures.source("qobuz", "Qobuz", "fallback", rank = 3, quality = "FLAC 24", qualityClass = 40, kbps = 4608),
+            ),
+        )
+        assertEquals(listOf("qobuz", "soundcloud", "youtube"), fallbacksByQuality(data).map { it.id })
+        assertTrue(!fallbacksInQualityOrder(data))
+        val sorted = data.copy(
+            sources = data.sources.map {
+                when (it.id) { "qobuz" -> it.copy(rank = 1L); "soundcloud" -> it.copy(rank = 2L); "youtube" -> it.copy(rank = 3L); else -> it }
+            },
+        )
+        assertTrue("« Classer » hides once there is nothing to do", fallbacksInQualityOrder(sorted))
+    }
+
+    /**
      * One drag of the discovery level is ONE write: the value moves at once, and
-     * the save waits for the hand to settle (450 ms, `lib/discovery.js`).
+     * the save waits for the hand to settle (450 ms, `lib/discovery.js`). It goes
+     * to Accueil's store (`PUT /api/discover/prefs`), never to a device key: the
+     * old code wrote `discover.level`, which the core refuses, so nothing saved.
      */
     @Test
     fun one_discovery_drag_saves_once() = runTest {
         val service = FakeSettingsService()
-        val model = model(service)
+        val discovery = FakeDiscovery(stored = 0.35)
+        val model = model(service, discovery = discovery)
         model.start()
 
         model.setDiscoveryLevel(0.2)
         model.setDiscoveryLevel(0.3)
         model.setDiscoveryLevel(0.55)
         assertEquals(0.55, model.state.discoveryLevel, 0.0001)
-        assertTrue("nothing saved yet", service.writes.isEmpty())
+        assertTrue("nothing saved yet", discovery.writes.isEmpty())
 
         advanceTimeBy(SettingsModel.SETTLE_MS + 1)
-        assertEquals("one write for the whole drag", 1, service.writes.size)
-        assertEquals("discover.level" to "0.55", service.writes.single())
+        assertEquals("one write for the whole drag", listOf(0.55), discovery.writes)
+        assertTrue("no device key written", service.writes.none { it.first == "discover.level" })
+        assertEquals(null, model.state.discoveryPending)
+    }
+
+    /** Opening Découverte shows the level the person set (on Accueil or here), not 0.35. */
+    @Test
+    fun opening_discovery_reads_the_stored_level() = runTest {
+        val discovery = FakeDiscovery(stored = 0.8)
+        val model = model(FakeSettingsService(), discovery = discovery)
+        model.open("discovery")
+        assertEquals(0.8, model.state.discoveryLevel, 0.0001)
+    }
+
+    /** The server's answer wins (it clamps); a refusal says why and keeps the hand's value. */
+    @Test
+    fun the_kept_level_is_adopted_and_a_failure_says_so() = runTest {
+        val toasts = mutableListOf<String>()
+        val discovery = FakeDiscovery(stored = 0.35, kept = { 0.9 })
+        val model = model(FakeSettingsService(), toasts = toasts, discovery = discovery)
+        model.setDiscoveryLevel(0.95)
+        advanceTimeBy(SettingsModel.SETTLE_MS + 1)
+        assertEquals(0.9, model.state.discoveryLevel, 0.0001)
+
+        val none = model(FakeSettingsService(), toasts = toasts, discovery = null)
+        none.setDiscoveryLevel(0.4)
+        advanceTimeBy(SettingsModel.SETTLE_MS + 1)
+        assertEquals(1, toasts.size)
+        assertEquals(0.4, none.state.discoveryLevel, 0.0001)
     }
 
     /** The prefetch count is 1…10, as the SPA's `setPrefetchCount` clamps it. */
@@ -379,4 +571,363 @@ class SettingsModelTest {
         val found = model.state.categories.flatMap { it.second }
         assertEquals(listOf("discovery"), found.map { it.id })
     }
+
+    // --- Nouveautés, Sources de découverte (admin) ------------------------
+
+    /** An administrator's model with « Découverte » open: `/access` said admin. */
+    private fun TestScope.adminOnDiscovery(
+        releases: FakeReleases,
+        toasts: MutableList<String> = mutableListOf(),
+    ): SettingsModel {
+        val model = model(FakeSettingsService(), toasts, releases = releases)
+        model.open("sources")
+        assertTrue("the fake's /access says admin", model.state.admin)
+        model.open("discovery")
+        return model
+    }
+
+    /** The kept answer paints at once, then ONE read replaces it. */
+    @Test
+    fun the_releases_cards_paint_from_the_copy_then_read_once() = runTest {
+        val releases = FakeReleases(kept = releasesData(every = 6u), server = releasesData(every = 12u))
+        val model = adminOnDiscovery(releases)
+        assertEquals(listOf("read"), releases.calls)
+        assertEquals(12u, model.state.releases?.every)
+    }
+
+    /** A member asks nothing: the routes are the administrator's. */
+    @Test
+    fun a_member_never_asks_for_the_releases_settings() = runTest {
+        val releases = FakeReleases()
+        val model = model(FakeSettingsService(), releases = releases)
+        model.open("discovery")
+        assertEquals(emptyList<String>(), releases.calls)
+        assertNull(model.state.releases)
+    }
+
+    /** One control, one key; the server's clamp is what the card then shows. */
+    @Test
+    fun a_releases_field_sends_its_one_key_and_shows_the_servers_clamp() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        model.saveReleases(ReleaseSettingsChange(every = 500u))
+        assertEquals(listOf(ReleaseSettingsChange(every = 500u)), releases.changes)
+        assertEquals("the server clamps 500 h to 168 h", 168u, model.state.releases?.every)
+        assertEquals(false, model.state.releasesSaving)
+    }
+
+    /** The switch moves in the same call; a refusal puts the server's back. */
+    @Test
+    fun a_refused_releases_switch_rolls_back_with_reglage_refuse() = runTest {
+        val releases = FakeReleases().apply { refuse = true }
+        val toasts = mutableListOf<String>()
+        val model = adminOnDiscovery(releases, toasts)
+        releases.calls.clear()
+        model.saveReleases(ReleaseSettingsChange(ext = false))
+        assertEquals(listOf("Réglage refusé"), toasts)
+        assertEquals("save, then the server's own values", listOf("save", "read"), releases.calls)
+        assertEquals(true, model.state.releases?.ext)
+    }
+
+    /** A key that is not 32 hexadecimal characters is not sent. */
+    @Test
+    fun a_malformed_lastfm_key_is_refused_before_any_request() = runTest {
+        val releases = FakeReleases()
+        val toasts = mutableListOf<String>()
+        val model = adminOnDiscovery(releases, toasts)
+        assertEquals(false, model.saveLastfmKey("abc"))
+        assertEquals(listOf("Une clé API Last.fm compte 32 caractères hexadécimaux"), toasts)
+        assertTrue(releases.changes.isEmpty())
+        assertEquals(true, model.saveLastfmKey(" 0123456789abcdef0123456789ABCDEF "))
+        assertEquals("0123456789abcdef0123456789ABCDEF", releases.changes.single().lastfmKey)
+    }
+
+    /**
+     * « Vérifier maintenant » says « Vérification… » at once, then reads every
+     * 2 s while the server's worker runs, and stops when it ends. Counted: one
+     * check, then 3 reads for a pass that answers `running` twice.
+     */
+    @Test
+    fun checking_now_polls_every_two_seconds_until_the_pass_ends() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        releases.calls.clear()
+        releases.runningReads = 2
+        model.checkReleases()
+        assertEquals(true, model.state.releases?.running)
+        assertEquals(listOf("check"), releases.calls)
+        advanceTimeBy(SettingsModel.RELEASES_POLL_MS + 1)
+        assertEquals(listOf("check", "read"), releases.calls)
+        advanceTimeBy(2 * SettingsModel.RELEASES_POLL_MS + 1)
+        assertEquals(listOf("check", "read", "read", "read"), releases.calls)
+        assertEquals(false, model.state.releases?.running)
+        advanceTimeBy(10 * SettingsModel.RELEASES_POLL_MS)
+        assertEquals("no read once the pass ended", 4, releases.calls.size)
+    }
+
+    /** Leaving the page stops the reads (the web clears its interval on destroy). */
+    @Test
+    fun leaving_the_page_stops_the_releases_poll() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        releases.calls.clear()
+        releases.runningReads = 100
+        model.checkReleases()
+        model.open(null)
+        advanceTimeBy(10 * SettingsModel.RELEASES_POLL_MS)
+        assertEquals(listOf("check"), releases.calls)
+    }
+
+    // --- Liens partagés -------------------------------------------------------
+
+    /** Opening « Compte » lists the links in ONE request. */
+    @Test
+    fun the_account_page_lists_the_shared_links_in_one_request() = runTest {
+        val links = FakeLinks()
+        val model = model(FakeSettingsService(), links = links)
+        model.open("account")
+        assertEquals(listOf("list"), links.calls)
+        assertEquals(listOf("a", "b"), model.state.links.data?.map { it.id })
+    }
+
+    /** A list that cannot load names its cause, and « Réessayer » asks again. */
+    @Test
+    fun a_shared_links_failure_names_its_cause_and_retries() = runTest {
+        val links = FakeLinks().apply { failList = true }
+        val model = model(FakeSettingsService(), links = links)
+        model.open("account")
+        assertNotNull(model.state.links.failure)
+        links.failList = false
+        model.loadSharedLinks()
+        assertNull(model.state.links.failure)
+        assertEquals(2, model.state.links.data?.size)
+    }
+
+    /** The row goes once the server cut the link; a refusal keeps it, with its cause. */
+    @Test
+    fun revoking_removes_the_row_only_once_the_server_cut_it() = runTest {
+        val links = FakeLinks()
+        val toasts = mutableListOf<String>()
+        val model = model(FakeSettingsService(), toasts, links = links)
+        model.open("account")
+        model.revokeSharedLink("a")
+        assertEquals(listOf("b"), model.state.links.data?.map { it.id })
+        assertEquals("Lien révoqué", toasts.last())
+        assertNull(model.state.revoking)
+
+        links.refuseRevoke = true
+        model.revokeSharedLink("b")
+        assertEquals(listOf("b"), model.state.links.data?.map { it.id })
+        assertTrue(toasts.last().startsWith("Révocation impossible"))
+    }
+
+    /**
+     * Back from Spotify's consent page (`services.js`'s `visibilitychange`): ONE
+     * read of the services, and only when a consent page was opened from here; a
+     * plain resume costs 0 requests. The server's « linked » is what says relié.
+     */
+    @Test
+    fun aResumeReadsTheServicesOnceAndOnlyAfterAConsentPage() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.onResumed()
+        assertEquals("a resume without a consent page asks nothing", 0, service.calls.count { it == "services" })
+
+        model.linkService("spotify")
+        assertEquals(listOf("https://accounts.spotify.com/authorize?x=1"), model.pendingLink.map { it.url })
+        service.services = service.services.copy(
+            services = service.services.services.map { if (it.id == "spotify") it.copy(linked = true, account = "léa") else it },
+        )
+        model.onResumed()
+        model.onResumed()
+        assertEquals(1, service.calls.count { it == "services" })
+        assertEquals(listOf("Compte Spotify relié"), toasts)
+        assertTrue(model.state.services.data!!.services.first { it.id == "spotify" }.linked)
+    }
+
+    /** `MyAccounts.svelte#link`: the toast says what the link starts, default or not. */
+    @Test
+    fun aDeezerLinkSaysWhetherItImports() = runTest {
+        val service = FakeSettingsService(accounts = SettingsFixtures.accounts(listOf(SettingsFixtures.account(isDefault = true))))
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.linkDeezer("arl-from-the-login", mode = "browser")
+        service.accounts = SettingsFixtures.accounts(listOf(SettingsFixtures.account(isDefault = false)))
+        model.linkDeezer("arl-2")
+        assertEquals(
+            listOf(
+                "Compte Deezer relié : import de vos artistes et titres aimés",
+                "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut",
+            ),
+            toasts,
+        )
+        assertEquals(listOf("linkDeezer", "linkDeezer"), service.calls.filter { it == "linkDeezer" })
+    }
+
+    /** « Se connecter avec mon compte Deezer » on the admin card: the server's ARL, then a forced check. */
+    @Test
+    fun theAdminLoginBecomesTheServersArl() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.saveDeezerLogin("arl-from-the-login")
+        assertEquals(listOf("saveDeezerArl", "deezerStatus"), service.calls.filter { it == "saveDeezerArl" || it == "deezerStatus" })
+        assertEquals(listOf("Compte Deezer connecté"), toasts)
+    }
+
+    /**
+     * « Relier YouTube Music »: an empty paste says so with 0 requests; a refusal
+     * stays under the field with the server's reason and the form open; a link is
+     * ONE call that brings both cards' lists back, then closes the form.
+     */
+    @Test
+    fun youtubeHeadersAreOneCallAndARefusalStaysUnderTheField() = runTest {
+        val service = FakeSettingsService()
+        service.services = service.services.copy(
+            services = service.services.services.map { if (it.id == "youtube") it.copy(linked = false, account = null) else it },
+        )
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.linkService("youtube")
+        assertTrue(model.state.youtubeOpen)
+        model.connectYoutube("   ")
+        assertEquals("Collez les en-têtes de la requête.", model.state.youtubeError)
+        assertEquals(0, service.calls.count { it == "connectYoutube" })
+
+        service.failures["connectYoutube"] = IllegalArgumentException("Ces en-têtes ne donnent pas accès à YouTube Music.")
+        model.connectYoutube("cookie: x")
+        assertTrue(model.state.youtubeOpen)
+        assertTrue(model.state.youtubeError!!.contains("Ces en-têtes ne donnent pas accès"))
+
+        service.failures.clear()
+        model.connectYoutube("cookie: SAPISID=x\nx-goog-authuser: 0")
+        assertEquals(2, service.calls.count { it == "connectYoutube" })
+        assertEquals(false, model.state.youtubeOpen)
+        assertEquals(null, model.state.youtubeError)
+        assertTrue(model.state.services.data!!.services.first { it.id == "youtube" }.linked)
+        assertTrue(model.state.accounts.data!!.accounts.any { it.provider == "youtube" })
+        assertEquals(listOf("YouTube Music relié"), toasts)
+    }
+
+    /**
+     * « Choisir ce qui est importé »: the listing is read while the server
+     * lists again, every 1.5 s and 20 times at most, never after the sheet
+     * closed; a tick is ONE write that shows at once; « Tout cocher » sends
+     * only the filtered items that change, in one request; a refusal puts the
+     * box back and says why. Measured: 21 reads for a listing that never ends
+     * (1 + 20), 0 after close.
+     */
+    @Test
+    fun thePickerPollsBoundedTicksOptimisticallyAndPutsARefusalBack() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        val account = SettingsFixtures.account()
+        model.openPicker(account)
+        val picker = model.state.picker!!
+        assertEquals(listOf("artists", "albums"), picker.state.kinds)
+
+        service.refreshingReads = 100
+        picker.start()
+        assertEquals(1, service.calls.count { it == "accountItems:artists" })
+        advanceTimeBy(AccountPickerModel.POLL_MS * 30)
+        assertEquals(1 + AccountPickerModel.MAX_POLLS, service.calls.count { it == "accountItems:artists" })
+        assertEquals("2 / 3", "${picker.state.onCount} / ${picker.state.all.size}")
+
+        // A tick: on at once, one write naming that item.
+        val justice = picker.state.all.first { it.reference == "75" }
+        service.writeGate = CompletableDeferred()
+        picker.toggle(justice)
+        assertTrue(picker.state.all.first { it.reference == "75" }.on)
+        assertTrue("75" in picker.state.pending)
+        picker.toggle(picker.state.all.first { it.reference == "75" })
+        assertEquals("a tap during the write is not a second write", 1, service.calls.count { it == "setAccountItems" })
+        service.writeGate!!.complete(Unit)
+        assertTrue(picker.state.pending.isEmpty())
+        assertTrue("an import started: it is in the library", picker.state.all.first { it.reference == "75" }.inLibrary)
+
+        // « Filtrer » folds accents; « Tout décocher » sends the shown ones only.
+        picker.filter("emilie")
+        assertEquals(listOf("80"), picker.state.shown.map { it.reference })
+        picker.setAll(false)
+        assertEquals("items:artists:false" to "80", service.writes.last())
+        picker.filter("")
+
+        // A refusal: the box comes back, with the cause.
+        service.failures["setAccountItems"] = IllegalStateException("Ce compte ne répond plus.")
+        picker.toggle(picker.state.all.first { it.reference == "27" })
+        val daft = picker.state.all.first { it.reference == "27" }
+        assertTrue(daft.on && daft.inLibrary)
+        assertTrue(toasts.last().contains("Ce compte ne répond plus."))
+
+        // Another tab reads its own kind once; closing stops every read.
+        picker.pick("albums")
+        assertEquals(1, service.calls.count { it == "accountItems:albums" })
+        model.closePicker()
+        assertNull(model.state.picker)
+        val reads = service.calls.count { it.startsWith("accountItems") }
+        advanceTimeBy(AccountPickerModel.POLL_MS * 5)
+        assertEquals(reads, service.calls.count { it.startsWith("accountItems") })
+    }
+
+    /** A broken account opens no sheet; a failed read says why and « Réessayer » asks for a fresh listing. */
+    @Test
+    fun aFailedListingSaysWhyAndRetriesFresh() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.openPicker(SettingsFixtures.account(status = "broken"))
+        assertNull(model.state.picker)
+        model.openPicker(SettingsFixtures.account())
+        val picker = model.state.picker!!
+        service.failures["accountItems:artists"] = IllegalStateException("Deezer n'a pas répondu.")
+        picker.start()
+        assertTrue(picker.state.listing.error!!.contains("Deezer n'a pas répondu."))
+        service.failures.clear()
+        picker.retry()
+        assertEquals(1, service.calls.count { it == "accountItems:artists:fresh" })
+        assertNull(picker.state.listing.error)
+        assertEquals(3, picker.state.all.size)
+    }
 }
+
+/** A releases status as `neezer/releases.py#status` answers it. */
+internal fun releasesData(
+    every: UInt = 6u,
+    on: Boolean = true,
+    running: Boolean = false,
+    lastError: String = "",
+    extError: String = "",
+): ReleaseSettingsData = ReleaseSettingsData(
+    on = on,
+    every = every,
+    window = 14u,
+    close = 3u,
+    listened = 30u,
+    watched = 120u,
+    favourites = 4u,
+    links = 8u,
+    asked = 120u,
+    releases = 64u,
+    running = running,
+    lastRun = "2026-11-18T06:00:00",
+    lastError = lastError,
+    ext = true,
+    lastfm = false,
+    foundListenbrainz = 12u,
+    foundLastfm = 5u,
+    extError = extError,
+)
+
+/** One row of « Liens partagés ». */
+internal fun sharedLink(id: String, title: String = "Titre $id", artist: String = "Les Voisins du dessus"): SharedLinkData =
+    SharedLinkData(
+        id = id,
+        url = "https://neezer.example/t/$id",
+        title = title,
+        artist = artist,
+        cover = null,
+        trackId = "track-$id",
+        expiry = "Expire le 3 janvier 2027",
+        listened = "Écouté le 1 déc.",
+    )

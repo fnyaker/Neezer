@@ -534,7 +534,7 @@ mod tests {
             active: true,
             lost: true,
         };
-        host.error = Some("Le serveur a redémarré et le lien a changé.".to_owned());
+        host.error = Some("Lien changé — partagez le nouveau.".to_owned());
         let data = PartyStateData::of(&host);
         assert!(matches!(
             data.role,
@@ -579,10 +579,7 @@ mod tests {
         card.phase = Phase::Ended;
         let data = PartyStateData::of(&card);
         assert_eq!(data.phase_title.as_deref(), Some("La party est terminée"));
-        assert_eq!(
-            data.phase_body.as_deref(),
-            Some("L'hôte l'a arrêtée. Merci d'avoir écouté.")
-        );
+        assert_eq!(data.phase_body.as_deref(), Some("L'hôte l'a arrêtée."));
         card.phase = Phase::Missing;
         let data = PartyStateData::of(&card);
         assert_eq!(

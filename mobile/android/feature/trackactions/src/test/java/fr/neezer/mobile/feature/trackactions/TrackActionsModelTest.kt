@@ -42,7 +42,7 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
     channelId = context.channelId,
     offline = context.offline,
     genreTag = context.genreTag,
-    markers = context.markers,
+    markers = context.markPosition != null,
 )
 
 class TrackActionsModelTest {
@@ -79,6 +79,7 @@ class TrackActionsModelTest {
         var failReplace: Exception? = null
         var failDelete: Exception? = null
         var failShare: Exception? = null
+        var shareCalls = 0
         var admin = false
         var lastPlaylist: uniffi.nz_ffi.LastPlaylist? = null
         val likes = mutableListOf<Pair<String, Boolean>>()
@@ -238,6 +239,7 @@ class TrackActionsModelTest {
         override suspend fun deleteUploads(keys: List<String>): MutationReport = deleteTracks(keys)
 
         override suspend fun shareLink(kind: String, id: String): String {
+            shareCalls++
             failShare?.let { throw it }
             // A title is the public page; an episode is still the archived file.
             return if (kind == "episode") {
@@ -296,14 +298,31 @@ class TrackActionsModelTest {
         fun texts(): List<String> = entries.map { it.text }
     }
 
+    private class FakeDownloads : TrackDownloads {
+        val queued = mutableListOf<Pair<String, String>>()
+        val removed = mutableListOf<String>()
+        var failure: Exception? = null
+        override fun isDownloaded(id: String): Boolean = false
+        override suspend fun download(row: TrackRow, quality: String) {
+            failure?.let { throw it }
+            queued += row.id to quality
+        }
+        override suspend fun remove(id: String) {
+            failure?.let { throw it }
+            removed += id
+        }
+    }
+
     private class Harness(
         val service: FakeService = FakeService(),
+        val downloads: FakeDownloads = FakeDownloads(),
         val player: FakePlayer = FakePlayer(),
         val nav: RecordingNav = RecordingNav(),
         val sharer: RecordingSharer = RecordingSharer(),
         val context: TrackActionsContext = TrackActionsContext(),
         val creditsDoor: Boolean = true,
         val closeHost: () -> Unit = {},
+        val genreDoor: Boolean = false,
     ) {
         val toasts = ToastLog()
         var closed = 0
@@ -325,6 +344,9 @@ class TrackActionsModelTest {
                 closed++
                 closeHost()
             },
+            downloads = downloads,
+            markPosition = context.markPosition,
+            genreDoor = genreDoor,
         )
 
         init {
@@ -415,6 +437,33 @@ class TrackActionsModelTest {
         assertEquals(0, harness.service.candidateQueries.size)
     }
 
+    /// During a remote-control loan, « Lire ensuite sur le lecteur de Léa » and
+    /// « Ajouter à la file de Léa » go to the OWNER's queue through the loan's
+    /// door, never the phone's own player; a loan that ended says so.
+    @Test
+    fun the_loan_entries_fill_the_owners_queue_not_the_phones() {
+        val sent = mutableListOf<Pair<String, Boolean>>()
+        fr.neezer.mobile.bridge.NzLoan.open("Léa") { tracks, next -> sent += tracks.single().key to next }
+        try {
+            val harness = Harness()
+            assertEquals("Léa", harness.model.mergedContext().loanOwner)
+            harness.model.run(MenuAction.LoanPlayNext)
+            harness.model.run(MenuAction.LoanAddToQueue)
+            assertEquals(listOf(TrackActionsFixtures.KEY to true, TrackActionsFixtures.KEY to false), sent)
+            assertTrue("the phone's own queue is untouched", harness.player.next.isEmpty() && harness.player.queued.isEmpty())
+            assertEquals(
+                listOf("Lira ensuite « ${TrackActionsFixtures.row().title} » chez Léa", "Ajouté à la file de Léa"),
+                harness.toasts.texts(),
+            )
+            fr.neezer.mobile.bridge.NzLoan.close()
+            harness.model.run(MenuAction.LoanPlayNext)
+            assertEquals(2, sent.size)
+            assertEquals("Le contrôle du lecteur de Léa est terminé", harness.toasts.texts().last())
+        } finally {
+            fr.neezer.mobile.bridge.NzLoan.close()
+        }
+    }
+
     /// A queue row is removed BY KEY at its own index, so a playhead that moved
     /// under an open menu cannot remove the wrong row.
     @Test
@@ -439,6 +488,43 @@ class TrackActionsModelTest {
             ),
             harness.nav.visited,
         )
+    }
+
+    /// « Télécharger » queues the title's own `track:` set at the rung asked (an
+    /// empty one is the settings' rung), says so at once and closes; « Retirer le
+    /// téléchargement » takes it back. Before, both toasted « Cette action
+    /// arrivera dans une prochaine version ».
+    @Test
+    fun the_download_entries_queue_and_take_back_the_title() {
+        val harness = Harness()
+        harness.model.run(MenuAction.Download(quality = null))
+        harness.model.run(MenuAction.Download(quality = "FLAC"))
+        assertEquals(
+            listOf(TrackActionsFixtures.row().id to "", TrackActionsFixtures.row().id to "FLAC"),
+            harness.downloads.queued,
+        )
+        assertTrue(harness.toasts.texts().all { it.startsWith("Téléchargement de « ") })
+        assertEquals(2, harness.closed)
+
+        harness.model.run(MenuAction.Undownload)
+        assertEquals(listOf(TrackActionsFixtures.row().id), harness.downloads.removed)
+        assertEquals("Téléchargement retiré", harness.toasts.last().text)
+        assertTrue(harness.toasts.texts().none { it.contains("prochaine version") })
+    }
+
+    /// A refused queueing names its cause and offers the same call again.
+    @Test
+    fun a_refused_download_says_why_and_retries() {
+        val harness = Harness()
+        harness.downloads.failure = IllegalStateException("aucune session")
+        harness.model.run(MenuAction.Download(quality = null))
+        val last = harness.toasts.last()
+        assertEquals("Téléchargement refusé : aucune session", last.text)
+        assertEquals("Réessayer", last.action)
+
+        harness.downloads.failure = null
+        last.run!!.invoke()
+        assertEquals(1, harness.downloads.queued.size)
     }
 
     /// "Voir les crédits" sets the subject MB7's sheet draws; without its door the
@@ -587,6 +673,48 @@ class TrackActionsModelTest {
         assertEquals(1, harness.closed)
     }
 
+    /// « Enregistrer la file en playlist » (`PlaylistPicker.svelte`'s `queue`
+    /// mode): the name form at once, the suggestion over the person's lists, the
+    /// whole queue IN ORDER in ONE request, and the web's toast. A refusal keeps
+    /// the sheet and offers « Réessayer », which sends the same request again.
+    @Test
+    fun saving_the_queue_creates_one_playlist_with_its_titles_in_order() {
+        val service = FakeService()
+        service.lists = listOf(TrackActionsFixtures.choice(id = "a", title = "Ma playlist 1"))
+        val harness = Harness(service = service)
+        val keys = listOf("k3", "k1", "k2", "k1")
+        harness.model.openQueueSave(keys)
+        val picker = harness.model.state.value.picker!!
+        assertTrue("the queue mode opens on the name form", picker.creating)
+        assertEquals(keys, picker.queue)
+        assertEquals("Ma playlist 2", picker.suggestion)
+
+        service.failCreate = IllegalStateException("hors ligne")
+        harness.model.createPlaylist()
+        val refused = harness.toasts.last()
+        assertEquals("Impossible d'enregistrer la file dans « Ma playlist 2 » : hors ligne", refused.text)
+        assertEquals("Réessayer", refused.action)
+        assertEquals(0, harness.closed)
+        assertFalse(harness.model.state.value.picker!!.busy)
+
+        service.failCreate = null
+        refused.run?.invoke()
+        assertEquals("one request, the queue as it was", "Ma playlist 2" to keys, service.creates.single())
+        assertEquals("File enregistrée dans « Ma playlist 2 » · 4 titres", harness.toasts.last().text)
+        assertEquals(1, harness.closed)
+    }
+
+    /// An empty queue sends nothing (the web disables « Créer »).
+    @Test
+    fun an_empty_queue_is_never_saved() {
+        val service = FakeService()
+        val harness = Harness(service = service)
+        harness.model.openQueueSave(emptyList())
+        harness.model.createPlaylist()
+        assertTrue(service.creates.isEmpty())
+        assertEquals(0, harness.closed)
+    }
+
     // -- the replacement sheet -------------------------------------------------
 
     /// One read for the candidates, and a typed query REPLACES the list rather
@@ -684,30 +812,17 @@ class TrackActionsModelTest {
 
     // -- sharing ---------------------------------------------------------------
 
-    /// "Partager…" asks the core for the address and hands it to the platform's
-    /// own sheet — the link is the person's to send.
+    /// « Partager… » opens the share sheet (`ShareSheet.svelte`) and sends
+    /// nothing from the menu: the sheet reads the link itself, once.
     @Test
-    fun sharing_hands_the_core_link_to_the_platform() {
-        val harness = Harness()
-        harness.model.share()
-        assertEquals(1, harness.sharer.shared.size)
-        val (link, title) = harness.sharer.shared.single()
-        assertTrue(link.endsWith("/t/track-token"))
-        assertTrue(title.contains("Ouverture"))
-        assertEquals(1, harness.closed)
-    }
-
-    @Test
-    fun a_failed_share_offers_its_retry() {
+    fun sharing_opens_the_share_sheet_and_sends_nothing() {
         val service = FakeService()
-        service.failShare = TrackActionsFixtures.offline()
         val harness = Harness(service = service)
         harness.model.share()
+        assertEquals(TrackActionsModel.Sheet.Share, harness.model.state.value.sheet)
+        assertEquals(0, service.shareCalls)
         assertEquals(0, harness.sharer.shared.size)
-        assertEquals("Réessayer", harness.toasts.last().action)
-        service.failShare = null
-        harness.toasts.last().run?.invoke()
-        assertEquals(1, harness.sharer.shared.size)
+        assertEquals("the host stays open under the share sheet", 0, harness.closed)
     }
 
     // -- what the host does ----------------------------------------------------
@@ -731,5 +846,52 @@ class TrackActionsModelTest {
         val built = harness.model.mergedContext()
         assertEquals("queue", built.surface)
         assertEquals(4, built.index?.toInt())
+    }
+
+    // -- « Marquer cette position » ---------------------------------------------
+
+    /// The show page hands its writer: the entry marks once, says nothing of its
+    /// own (the page says « Marqueur ajouté à 12:34 ») and closes the menu.
+    @Test
+    fun marking_the_position_runs_the_surfaces_writer_once() {
+        var marks = 0
+        val harness = Harness(
+            context = TrackActionsContext(episode = true, episodePlaying = true, markPosition = { marks++ }),
+        )
+        assertTrue(harness.model.mergedContext().markers)
+        harness.model.run(MenuAction.MarkPosition)
+        assertEquals(1, marks)
+        assertTrue(harness.toasts.entries.isEmpty())
+        assertEquals(1, harness.closed)
+    }
+
+    /// Without a writer the builder is told there is none, so the entry is not
+    /// offered at all.
+    @Test
+    fun no_writer_means_no_mark_entry() {
+        val harness = Harness(context = TrackActionsContext(episode = true, episodePlaying = true))
+        assertEquals(false, harness.model.mergedContext().markers)
+    }
+
+    // -- « Étiqueter le genre… » ------------------------------------------------
+
+    /// With the shell's door, the entry hands THIS row to the genre sheet and the
+    /// menu steps aside; dismissing the sheet closes the host once.
+    @Test
+    fun tagging_the_genre_opens_the_door_with_the_row() {
+        val harness = Harness(context = TrackActionsContext(genreTag = true), genreDoor = true)
+        assertTrue(harness.model.mergedContext().genreTag)
+        harness.model.run(MenuAction.TagGenre)
+        assertEquals(TrackActionsFixtures.row().id, harness.model.state.value.genre?.id)
+        assertEquals(0, harness.closed)
+        harness.model.dismissGenre()
+        assertEquals(1, harness.closed)
+    }
+
+    /// No door, no entry: the builder is told the genre sheet is not there.
+    @Test
+    fun no_genre_door_means_no_entry() {
+        val harness = Harness(context = TrackActionsContext(genreTag = true))
+        assertEquals(false, harness.model.mergedContext().genreTag)
     }
 }

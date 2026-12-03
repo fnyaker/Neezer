@@ -12,6 +12,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.nz_ffi.EntityKind
+import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
 
@@ -52,6 +54,46 @@ class SearchModelTest {
         val bench = Bench(service)
         bench.start(this, StandardTestDispatcher(testScheduler))
         body(bench)
+    }
+
+    /**
+     * `PodcastCard.svelte#add`: a catalogue show is subscribed, then the show the
+     * server answered opens; a show the library holds opens at once, without a
+     * write. Before, the provider's id was opened and ended on « Podcast
+     * introuvable ».
+     */
+    @Test
+    fun aCatalogueShowIsSubscribedThenOpened() = bench { bench ->
+        val catalogue = SearchEntity(
+            id = "123", deezerId = "123", title = "Les Histoires", subtitle = "", cover = null, kind = EntityKind.SHOW,
+        )
+        bench.model.openShow(catalogue)
+        assertEquals("123", bench.model.state.value.subscribing)
+        advanceUntilIdle()
+        assertEquals(listOf("123"), bench.service.subscribed)
+        assertEquals("uuid-123", bench.model.state.value.openShow)
+        assertNull(bench.model.state.value.subscribing)
+        assertEquals("Podcast ajouté", bench.toasts.last())
+        bench.model.consumeOpenShow()
+        assertNull(bench.model.state.value.openShow)
+
+        val held = catalogue.copy(id = "uuid-9", deezerId = "9")
+        bench.model.openShow(held)
+        assertEquals("uuid-9", bench.model.state.value.openShow)
+        assertEquals("no write for a show already held", 1, bench.service.subscribed.size)
+    }
+
+    /** A refused subscribe names its cause and opens nothing. */
+    @Test
+    fun aRefusedSubscribeSaysWhy() = bench { bench ->
+        bench.service.subscribeFailure = IllegalStateException("hors ligne")
+        bench.model.openShow(
+            SearchEntity(id = "5", deezerId = "5", title = "X", subtitle = "", cover = null, kind = EntityKind.SHOW),
+        )
+        advanceUntilIdle()
+        assertNull(bench.model.state.value.openShow)
+        assertNull(bench.model.state.value.subscribing)
+        assertTrue(bench.toasts.last().startsWith("Échec de l'ajout du podcast : "))
     }
 
     /** « daft punk » typed fast: ONE debounce, so ONE search and ONE fallback. */

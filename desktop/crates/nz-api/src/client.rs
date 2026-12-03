@@ -761,6 +761,113 @@ impl Api {
             .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
     }
 
+    /// `POST /api/upload` with ONE audio file (`api.upload`), streamed from disk.
+    ///
+    /// The SPA's only multipart route a phone needs. `reqwest`'s `multipart`
+    /// feature is in neither lockfile (desktop.md, *the two multipart routes*),
+    /// and an in-memory form would hold a whole FLAC (30–100 MB) in RAM; so the
+    /// form is WRITTEN beside the file — the head, the file copied in 64 KiB
+    /// chunks, the tail — and that file is the body (`Body::from(File)`, the
+    /// `stream` feature already on), with its exact `Content-Length`. The
+    /// wrapper is removed whatever the outcome; `path` itself is left alone.
+    ///
+    /// One file per request: the screen counts « 2 / 5 », a failure costs one
+    /// file, and the server's quota check is per file anyway. Never retried (a
+    /// replay would import it twice). The `Bulk` lane: a minutes-long send
+    /// must yield to what the person plays (rule 1), and the server renices it
+    /// (`X-NS-Background`). The deadline grows with the size (16 KiB/s, at
+    /// least a minute, at most two hours): a fixed 12 s cut every real upload.
+    pub async fn upload_file(
+        &self,
+        path: &Path,
+        file_name: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        let boundary = format!(
+            "neezer-{:016x}{:016x}",
+            self.jitter(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64)
+        );
+        let wrapper = upload_wrapper_path(path);
+        let result = self
+            .upload_through(path, &wrapper, file_name, &boundary)
+            .await;
+        let _ = tokio::fs::remove_file(&wrapper).await;
+        result
+    }
+
+    async fn upload_through(
+        &self,
+        path: &Path,
+        wrapper: &Path,
+        file_name: &str,
+        boundary: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        let local = |error: std::io::Error| {
+            ApiError::Invalid(format!("fichier illisible ({file_name}) : {error}"))
+        };
+        let (head, tail) = multipart_frame(boundary, file_name);
+        {
+            use tokio::io::AsyncWriteExt as _;
+            let mut out = tokio::fs::File::create(wrapper).await.map_err(local)?;
+            out.write_all(&head).await.map_err(local)?;
+            let mut source = tokio::fs::File::open(path).await.map_err(local)?;
+            tokio::io::copy(&mut source, &mut out)
+                .await
+                .map_err(local)?;
+            out.write_all(&tail).await.map_err(local)?;
+            out.flush().await.map_err(local)?;
+        }
+        let file = tokio::fs::File::open(wrapper).await.map_err(local)?;
+        let length = file.metadata().await.map_err(local)?.len();
+        let deadline = Duration::from_secs((length / 16_384).clamp(60, 7_200));
+
+        let guard = self.gates.acquire(Lane::Bulk).await;
+        let url = self.hop(self.endpoint("/upload"))?;
+        let request = self
+            .http
+            .request(Method::POST, url)
+            .header(reqwest::header::ACCEPT, Want::Json.accept())
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(reqwest::header::CONTENT_LENGTH, length)
+            .header(BACKGROUND_HEADER, "1")
+            .timeout(deadline)
+            .body(reqwest::Body::from(file));
+        self.stats.request(&self.tag, length);
+        let mark = self.pin.as_ref().map(|pin| pin.mark());
+        let response = send_off_caller(request)
+            .await
+            .map_err(|failure| self.send_failure(failure, mark))?;
+        self.note_reachable();
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let bytes = response.bytes().await.map_err(|err| {
+            if is_network_failure(&err) {
+                self.note_unreachable();
+                ApiError::Offline
+            } else {
+                ApiError::Http {
+                    status,
+                    message: err.to_string(),
+                    code: None,
+                }
+            }
+        })?;
+        self.stats.bytes_in(&self.tag, bytes.len() as u64);
+        drop(guard);
+        let body = String::from_utf8_lossy(&bytes);
+        // A redirect is not followed: a multipart body is not replayed to a
+        // host the person never chose, and the server never answers one here.
+        if !(200..300).contains(&status) {
+            return Err(self.classify(status, &headers, &body, Lane::Bulk));
+        }
+        serde_json::from_str(&body).map_err(|err| ApiError::Decode(format!("/upload: {err}")))
+    }
+
     /// A GET whose answer is BYTES: an archived sleeve (`/api/cover/<id>`).
     ///
     /// D8a added this and nothing else to the client. A cover is an image, and
@@ -1873,6 +1980,33 @@ async fn send_off_caller(
         Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
         Err(_) => Err(SendFailure::Stopped),
     }
+}
+
+/// Where [`Api::upload_file`] writes its form: beside the file, so the copy
+/// stays on the same disk (and in the app's own cache directory on a phone).
+fn upload_wrapper_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".form");
+    path.with_file_name(name)
+}
+
+/// The bytes around the file of a one-part `multipart/form-data` body, as a
+/// browser's `FormData` writes `fd.append("files", file)`: the name's quotes
+/// become `%22` and its line breaks `%0A`/`%0D` (the HTML standard's escape),
+/// so a hostile file name cannot close the header or add one.
+fn multipart_frame(boundary: &str, file_name: &str) -> (Vec<u8>, Vec<u8>) {
+    let escaped = file_name
+        .replace('"', "%22")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A");
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{escaped}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    (head.into_bytes(), tail.into_bytes())
 }
 
 /// The SPA's `TRANSIENT` set: a restart, a cold worker.

@@ -14,6 +14,7 @@ fn audio() -> AudioSettings {
         quality: Quality::Opus320,
         crossfade_s: 0.0,
         trim_silence: false,
+        trim_db: -45.0,
         normalization: Normalization::Off,
         eq_db: vec![0.0; BANDS],
         eq_preset: None,
@@ -476,5 +477,26 @@ fn the_card_shows_the_threshold_the_player_sends() {
         "ms since the epoch, like Date.now()"
     );
     assert_eq!(TRIM_DB, -45.0);
-    assert_eq!(TRIM_DB as i32, -45);
+    assert_eq!(FxSettings::default().trim_db, -45.0);
+
+    // The slider's value reaches the player whole-dB and inside −70…−25.
+    let mut settings = FxSettings {
+        trim_db: -52.4,
+        ..FxSettings::default()
+    };
+    assert_eq!(settings.clone().clamped().to_audio(&audio()).trim_db, -52.0);
+    settings.trim_db = -10.0;
+    assert_eq!(settings.clone().clamped().trim_db, -25.0);
+    settings.trim_db = f32::NAN;
+    assert_eq!(settings.clamped().trim_db, -45.0);
+}
+
+/// A device upgraded from before the slider: its stored `player.audio` has no
+/// `trim_db`, and it reads the server's default instead of failing to load.
+#[test]
+fn an_audio_row_without_a_threshold_reads_the_default() {
+    let mut row = serde_json::to_value(audio()).unwrap();
+    row.as_object_mut().unwrap().remove("trim_db");
+    let read: AudioSettings = serde_json::from_value(row).unwrap();
+    assert_eq!(read.trim_db, -45.0);
 }

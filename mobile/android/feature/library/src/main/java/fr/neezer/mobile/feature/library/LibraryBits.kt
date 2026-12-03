@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.sp
@@ -44,6 +45,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.ListWindow
@@ -288,7 +290,7 @@ internal fun SortSheet(
                     .fillMaxWidth()
                     .heightIn(min = NzMinTouchTarget)
                     .clip(RoundedCornerShape(NzRadius.field))
-                    .background(if (chosen) colors.s1 else Color.Transparent)
+                    .background(if (chosen) colors.s2 else Color.Transparent)
                     .clickable(role = Role.RadioButton) { onPick(option) }
                     .semantics { selected = chosen }
                     .padding(horizontal = NzSpacing.m),
@@ -394,12 +396,24 @@ internal fun PlaylistCardTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMore,
+                onLongClickLabel = if (onMore != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(NzSpacing.xs),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
         Box {
             CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+            EntityPlayButton(
+                kind = "playlist",
+                id = card.id,
+                title = card.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = 148.dp,
+            )
             if (onMore != null) {
                 Box(modifier = Modifier.align(Alignment.TopEnd)) {
                     NzIconButton(
@@ -433,21 +447,36 @@ internal fun ArtistTile(
     artist: LibraryArtist,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = if (onMenu != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(NzSpacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        fr.neezer.mobile.designsystem.Avatar(
-            name = artist.name,
-            sizeDp = 96.dp,
-            url = artist.picture,
-        )
+        Box {
+            fr.neezer.mobile.designsystem.Avatar(
+                name = artist.name,
+                sizeDp = 96.dp,
+                url = artist.picture,
+            )
+            EntityPlayButton(
+                kind = "artist",
+                id = artist.id,
+                title = artist.name,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = 96.dp,
+            )
+        }
         Text(
             text = artist.name,
             style = Sillon.type.body,
@@ -471,16 +500,31 @@ internal fun AlbumTile(
     card: uniffi.nz_ffi.LibraryAlbum,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(NzRadius.card))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = if (onMenu != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(NzSpacing.xs),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+        Box {
+            CoverImage(url = card.cover, sizeDp = 148.dp, seed = card.id)
+            EntityPlayButton(
+                kind = "album",
+                id = card.id,
+                title = card.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = 148.dp,
+            )
+        }
         Text(
             text = card.title,
             style = Sillon.type.body,
@@ -766,14 +810,7 @@ internal fun LibraryTrackRow(
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = row.title,
-                    style = Sillon.type.rowTitle,
-                    color = if (playing) colors.acText else colors.tx,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                NzRowTitle(row = row, playing = playing)
                 Text(
                     text = row.artists,
                     style = Sillon.type.rowSub,
@@ -823,7 +860,7 @@ internal fun LibraryTrackRow(
 
 /** What a page that has not landed yet draws: a row-shaped skeleton. */
 @Composable
-private fun SkeletonRow(modifier: Modifier = Modifier) {
+internal fun SkeletonRow(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()

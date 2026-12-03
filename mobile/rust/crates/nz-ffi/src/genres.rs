@@ -861,6 +861,7 @@ impl Screens {
             .into_iter()
             .enumerate()
             .map(|(index, row)| nz_core::lists::Row {
+                artist_refs: Vec::new(),
                 key: row.key.clone(),
                 id: row.name.clone(),
                 title: row.name.clone(),
@@ -949,24 +950,19 @@ impl Screens {
         ))
     }
 
-    /// `POST /api/genre/bulk/preview` — the scope is ONE of an album, a playlist
-    /// or an artist (`GenreBulkSheet.svelte`'s three doors), each with the
-    /// server's own id. Two of them, or none, is refused before it travels.
+    /// `POST /api/genre/bulk/preview` — the scope is the page's track ids (an
+    /// album, a playlist) or an artist (`GenreBulkSheet.svelte`'s three doors),
+    /// the two keys the server reads. Both, or neither, is refused before it
+    /// travels.
     pub async fn genre_bulk_preview(
         &self,
-        album: Option<String>,
-        playlist: Option<String>,
+        tracks: Vec<String>,
         artist: Option<String>,
         tag: String,
     ) -> Result<GenreBulkPreview, NzError> {
         Ok(GenreBulkPreview::from(
             self.studio()
-                .bulk_preview_scope(
-                    album.as_deref(),
-                    playlist.as_deref(),
-                    artist.as_deref(),
-                    &tag,
-                )
+                .bulk_preview_scope(&tracks, artist.as_deref(), &tag)
                 .await
                 .map_err(NzError::from)?,
         ))

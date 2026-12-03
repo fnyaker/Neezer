@@ -64,11 +64,6 @@ internal fun WhoSheet(
             style = Sillon.type.titleSmall,
             color = colors.tx,
         )
-        Text(
-            text = "Sans personne, ce service reste là pour ce qui est déjà archivé, mais il n'est plus interrogé pour les autres.",
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
         ChoiceRow(
             label = "Tout le monde",
             selected = everyone,
@@ -109,11 +104,6 @@ internal fun WhoSheet(
             )
             NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Ghost)
         }
-        Text(
-            text = "L'accès que vous donnez vaut pour ce compte : la personne utilise alors VOTRE compte, jamais le sien.",
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
     }
 }
 

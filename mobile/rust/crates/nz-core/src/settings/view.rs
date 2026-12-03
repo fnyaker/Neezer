@@ -67,6 +67,9 @@ pub struct AccountView {
     pub lossless: Option<bool>,
     /// The KIND of a failure only, when the account is broken.
     pub error: Option<String>,
+    /// What « Choisir les artistes… » lists one by one (`artists`, `albums`,
+    /// `playlists`), in the server's order.
+    pub pickable: Vec<String>,
 }
 
 /// One grant: who, and which features.
@@ -87,6 +90,11 @@ pub struct PersonView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureView {
     pub id: String,
+    /// The server's French name (« Recherche », « Écoute »…); a server that
+    /// predates it sends none, and the screen falls back on the id.
+    pub label: String,
+    /// `none` or `account`: whether it needs an account (« sans compte »).
+    pub auth: String,
     pub scope: String,
 }
 
@@ -144,6 +152,11 @@ pub struct ServiceView {
     pub account: Option<String>,
     pub file: bool,
     pub client_id: Option<String>,
+    /// Admin only: the address to register in the Spotify app.
+    pub redirect_uri: Option<String>,
+    /// Admin only: the address this server answers on now; differs from
+    /// `redirect_uri` when the server moved since the app was saved.
+    pub redirect_here: Option<String>,
 }
 
 /// `/api/services`, screen-shaped (the formats as their names).
@@ -219,6 +232,110 @@ pub fn account_view(account: &Account) -> AccountView {
         }),
         lossless: account.lossless,
         error: account.error.clone(),
+        pickable: account
+            .pickable
+            .iter()
+            .filter(|kind| PICKABLE.contains(&kind.as_str()))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// The kinds an account lists one by one (`libraryimport.PICKABLE`).
+pub const PICKABLE: [&str; 3] = ["artists", "albums", "playlists"];
+
+/// One item of an account's listing, as « Choisir ce qui est importé » draws
+/// it (`AccountPicker.svelte`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountItemView {
+    /// The provider's own id: what a tick sends back.
+    pub reference: String,
+    pub title: String,
+    /// An album's artists, a playlist's « 12 titres »; `None` for an artist.
+    pub detail: Option<String>,
+    pub cover: Option<String>,
+    /// Ticked: imported (not unticked by this person).
+    pub on: bool,
+    /// Already starred here (the playlist exists here).
+    pub in_library: bool,
+}
+
+/// `GET /api/me/accounts/<id>/library/<kind>`, screen-shaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountItemsView {
+    pub items: Vec<AccountItemView>,
+    /// A listing runs on the server: read again in 1.5 s.
+    pub refreshing: bool,
+    /// The last listing failed, and an older one is shown: its cause.
+    pub notice: Option<String>,
+}
+
+/// The listing's answer, read once. An item without an id is dropped (a tick
+/// could not name it); the title falls back as the web's does.
+pub fn account_items_view(kind: &str, value: &serde_json::Value) -> AccountItemsView {
+    let items = value
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let reference = match item.get("ref")? {
+                        serde_json::Value::String(text) if !text.is_empty() => text.clone(),
+                        serde_json::Value::Number(number) => number.to_string(),
+                        _ => return None,
+                    };
+                    let title = text(Some(item), "name")
+                        .filter(|name| !name.is_empty())
+                        .or_else(|| text(Some(item), "title").filter(|name| !name.is_empty()))
+                        .unwrap_or_else(|| "Sans titre".to_owned());
+                    Some(AccountItemView {
+                        reference,
+                        title,
+                        detail: item_detail(kind, item),
+                        cover: text(Some(item), "cover_url").filter(|url| !url.is_empty()),
+                        on: item
+                            .get("on")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(true),
+                        in_library: item
+                            .get("in_library")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    AccountItemsView {
+        items,
+        refreshing: value
+            .get("refreshing")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        notice: text(Some(value), "error").filter(|error| !error.is_empty()),
+    }
+}
+
+/// `AccountPicker.svelte#sub`: an album's artists, a playlist's size.
+fn item_detail(kind: &str, item: &serde_json::Value) -> Option<String> {
+    match kind {
+        "albums" => {
+            let names: Vec<&str> = item
+                .get("artists")?
+                .as_array()?
+                .iter()
+                .filter_map(|artist| artist.get("name").and_then(serde_json::Value::as_str))
+                .filter(|name| !name.is_empty())
+                .collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        }
+        "playlists" => match number(Some(item), "tracks_count") {
+            0 => None,
+            1 => Some("1 titre".to_owned()),
+            count => Some(format!("{count} titres")),
+        },
+        _ => None,
     }
 }
 
@@ -295,6 +412,8 @@ pub fn access_view(access: &Access) -> AccessView {
                     .iter()
                     .map(|feature| FeatureView {
                         id: feature.id.clone(),
+                        label: feature.label.clone(),
+                        auth: feature.auth.clone(),
                         scope: feature.scope.clone(),
                     })
                     .collect(),
@@ -339,6 +458,8 @@ pub fn service_view(service: &Service) -> ServiceView {
         account: service.account.clone(),
         file: service.file.unwrap_or(false),
         client_id: service.client_id.clone(),
+        redirect_uri: service.redirect_uri.clone(),
+        redirect_here: service.redirect_here.clone(),
     }
 }
 
@@ -368,6 +489,10 @@ pub struct SourceView {
     pub can_lead: bool,
     pub switchable: bool,
     pub quality_label: String,
+    /// Deezer's quality class (40 = FLAC, 30 = 320 kbps…) and the bit rate:
+    /// what « Classer les secours par qualité » sorts on (`SourceOrder.svelte#better`).
+    pub quality_class: u32,
+    pub quality_kbps: u32,
     pub lossless: bool,
     /// Seconds the source is left alone after a transport failure.
     pub resting_s: u32,
@@ -395,6 +520,8 @@ pub fn source_view(source: &Source) -> SourceView {
         can_lead: source.can_lead,
         switchable: source.switchable,
         quality_label: source.quality.label.clone(),
+        quality_class: source.quality.class,
+        quality_kbps: source.quality.kbps,
         lossless: source.quality.lossless,
         resting_s: source.resting,
         resting_why: source.resting_why.clone(),
@@ -450,6 +577,7 @@ pub struct DeezerStatusView {
     pub reason: Option<String>,
     pub message: Option<String>,
     pub admin: bool,
+    pub account: Option<String>,
 }
 
 /// `/api/deezer/status`, screen-shaped.
@@ -459,12 +587,70 @@ pub fn deezer_status_view(status: &DeezerStatus) -> DeezerStatusView {
         reason: status.reason.clone(),
         message: status.message.clone(),
         admin: status.admin,
+        account: status.account.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// The picker's listing: `ref` as a string or a number, the title's
+    /// fallbacks, an album's artists and a playlist's size, an item without an
+    /// id dropped, and the older listing's cause kept as a notice.
+    #[test]
+    fn an_accounts_listing_is_read_as_the_picker_draws_it() {
+        let answer = serde_json::json!({
+            "items": [
+                {"ref": "12", "name": "Daft Punk", "cover_url": "https://c/1.jpg", "on": true, "in_library": true},
+                {"ref": 34, "title": "Discovery", "artists": [{"name": "Daft Punk"}, {"name": ""}], "on": false},
+                {"name": "sans id"},
+                {"ref": "56", "name": "", "tracks_count": 1}
+            ],
+            "refreshing": true,
+            "error": "Deezer n'a pas répondu."
+        });
+        let view = account_items_view("albums", &answer);
+        assert_eq!(view.items.len(), 3);
+        assert_eq!(view.items[0].reference, "12");
+        assert!(view.items[0].on && view.items[0].in_library);
+        assert_eq!(view.items[1].reference, "34");
+        assert_eq!(view.items[1].title, "Discovery");
+        assert_eq!(view.items[1].detail.as_deref(), Some("Daft Punk"));
+        assert!(!view.items[1].on);
+        assert_eq!(view.items[2].title, "Sans titre");
+        assert!(view.refreshing);
+        assert_eq!(view.notice.as_deref(), Some("Deezer n'a pas répondu."));
+
+        let playlists = account_items_view("playlists", &answer);
+        assert_eq!(playlists.items[2].detail.as_deref(), Some("1 titre"));
+        assert_eq!(playlists.items[0].detail, None);
+        let empty = account_items_view("artists", &serde_json::json!({"items": []}));
+        assert!(empty.items.is_empty() && !empty.refreshing && empty.notice.is_none());
+    }
+
     use super::*;
+
+    /// « Connecté — Léa » and the Spotify redirect address reach the screen:
+    /// both views used to drop what the server sent (`account`, `redirect_uri`,
+    /// `redirect_here`), so the card could only say « Connecté » and an
+    /// administrator had no address to register.
+    #[test]
+    fn the_account_and_the_redirect_address_reach_the_screen() {
+        let status: DeezerStatus =
+            serde_json::from_str(r#"{"ok":true,"reason":null,"account":"Léa"}"#).expect("status");
+        assert_eq!(deezer_status_view(&status).account.as_deref(), Some("Léa"));
+        let older: DeezerStatus =
+            serde_json::from_str(r#"{"ok":false,"reason":"arl"}"#).expect("an older server");
+        assert_eq!(deezer_status_view(&older).account, None);
+
+        let service: Service = serde_json::from_str(
+            r#"{"id":"spotify","name":"Spotify","ready":true,"linked":false,"client_id":"abc",
+                "redirect_uri":"https://a.example/cb","redirect_here":"https://b.example/cb"}"#,
+        )
+        .expect("service");
+        let view = service_view(&service);
+        assert_eq!(view.redirect_uri.as_deref(), Some("https://a.example/cb"));
+        assert_eq!(view.redirect_here.as_deref(), Some("https://b.example/cb"));
+    }
 
     /// An import's report: the zeroes are not news, a missing key is `None`, and
     /// the running job keeps its own phase and counts.
@@ -525,11 +711,22 @@ mod tests {
             providers: vec![nz_model::AccessProvider {
                 id: "deezer".into(),
                 name: "Deezer".into(),
-                features: vec![nz_model::ProviderFeature {
-                    id: "search".into(),
-                    scope: "shared".into(),
-                    ..nz_model::ProviderFeature::default()
-                }],
+                features: vec![
+                    nz_model::ProviderFeature {
+                        id: "search".into(),
+                        label: "Recherche".into(),
+                        auth: "none".into(),
+                        scope: "shared".into(),
+                        ..nz_model::ProviderFeature::default()
+                    },
+                    nz_model::ProviderFeature {
+                        id: "stream".into(),
+                        label: "Écoute".into(),
+                        auth: "account".into(),
+                        scope: "shared".into(),
+                        ..nz_model::ProviderFeature::default()
+                    },
+                ],
                 ..nz_model::AccessProvider::default()
             }],
             ..Access::default()
@@ -537,6 +734,9 @@ mod tests {
         let view = access_view(&access);
         assert_eq!(view.groups[0].members[0].name, "Léo");
         assert_eq!(view.providers[0].features[0].scope, "shared");
+        // The server's French name crosses: the card shows « Recherche », not `search`.
+        assert_eq!(view.providers[0].features[0].label, "Recherche");
+        assert_eq!(view.providers[0].features[1].auth, "account");
         assert!(view.users.is_empty(), "a member lends nothing");
     }
 }

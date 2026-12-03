@@ -101,9 +101,9 @@ interface GenresService {
     suspend fun treeReset(): GenreTree
 
     // -- le lot -------------------------------------------------------------
+    /** The page's track ids (an album, a playlist) OR an artist — the server's two keys. */
     suspend fun bulkPreview(
-        album: String? = null,
-        playlist: String? = null,
+        tracks: List<String> = emptyList(),
         artist: String? = null,
         tag: String,
     ): GenreBulkPreview
@@ -199,11 +199,10 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
     override suspend fun treeReset(): GenreTree = screens.genreTreeReset()
 
     override suspend fun bulkPreview(
-        album: String?,
-        playlist: String?,
+        tracks: List<String>,
         artist: String?,
         tag: String,
-    ): GenreBulkPreview = screens.genreBulkPreview(album, playlist, artist, tag)
+    ): GenreBulkPreview = screens.genreBulkPreview(tracks, artist, tag)
 
     override suspend fun bulkApply(tracks: List<String>, tag: String): GenreBulkApplied =
         screens.genreBulkApply(tracks, tag)

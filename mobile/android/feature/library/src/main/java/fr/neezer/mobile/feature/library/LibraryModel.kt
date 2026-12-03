@@ -34,6 +34,9 @@ enum class LibraryLeaf(val id: String, val label: String) {
     Artists("artists", "Artistes"),
     Albums("albums", "Albums"),
     Playlists("playlists", "Playlists"),
+
+    /** The titles on this device (`Library.svelte`'s `downloaded` leaf). */
+    Downloaded("downloaded", "Téléchargés"),
     Local("local", "Mes fichiers"),
     Unavailable("gone", "Indisponibles"),
 
@@ -148,6 +151,8 @@ class LibraryModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit = { NzToasts.show(it) },
     private val prefs: LibraryPrefs = NoLibraryPrefs,
+    /** How often a deletion's job is asked about (`pollJob`'s `every: 700`). */
+    private val deletePollMs: Long = 700,
 ) {
     data class State(
         val leaf: LibraryLeaf = LibraryLeaf.Favorites,
@@ -172,9 +177,18 @@ class LibraryModel(
         val container: String = CONTAINER_FOLDERS,
         val organizeStatus: String = "",
         val local: ScreenState<LibraryRows> = ScreenState.Loading,
+        val downloaded: ScreenState<LibraryRows> = ScreenState.Loading,
         /** The upload quota, loaded with « Mes fichiers » (its own request). */
         val usage: UploadUsageData? = null,
         val unavailable: ScreenState<LibraryRows> = ScreenState.Loading,
+        /** « dans {playlists} » of each dead row, by its index in [unavailable]. */
+        val unavailablePlaces: List<String> = emptyList(),
+        /** The dead rows ticked for « Supprimer » (`UnavailableList.svelte#selected`). */
+        val deadSelected: Set<String> = emptySet(),
+        /** « Supprimer » asked once: the button now reads « Confirmer : … ». */
+        val deadConfirming: Boolean = false,
+        /** A deletion running: (done, total), else `null`. */
+        val deadProgress: Pair<Int, Int>? = null,
         val dislikes: ScreenState<LibraryRows> = ScreenState.Loading,
         /** `Some(false)` hides the folder affordances (an older server, rule 7). */
         val foldersSupported: Boolean? = null,
@@ -197,6 +211,8 @@ class LibraryModel(
 
         val localRows: LibraryRows? get() = (local as? ScreenState.Ready)?.data
 
+        val downloadedRows: LibraryRows? get() = (downloaded as? ScreenState.Ready)?.data
+
         val unavailableRows: LibraryRows? get() = (unavailable as? ScreenState.Ready)?.data
 
         val dislikeRows: LibraryRows? get() = (dislikes as? ScreenState.Ready)?.data
@@ -210,6 +226,7 @@ class LibraryModel(
             LibraryLeaf.Albums -> albums
             LibraryLeaf.Playlists -> tree
             LibraryLeaf.Local -> local
+            LibraryLeaf.Downloaded -> downloaded
             LibraryLeaf.Unavailable -> unavailable
             LibraryLeaf.Dislikes -> dislikes
             // The history leaf owns its own flow (`HistoryModel`).
@@ -353,6 +370,7 @@ class LibraryModel(
     private var albumsJob: Job? = null
     private var treeJob: Job? = null
     private var localJob: Job? = null
+    private var downloadedJob: Job? = null
     private var unavailableJob: Job? = null
     private var dislikesJob: Job? = null
     private var foldersProbe: Job? = null
@@ -382,6 +400,7 @@ class LibraryModel(
             LibraryLeaf.Albums -> loadAlbums()
             LibraryLeaf.Playlists -> loadTree()
             LibraryLeaf.Local -> loadLocal()
+            LibraryLeaf.Downloaded -> refreshDownloaded()
             LibraryLeaf.Unavailable -> loadUnavailable()
             LibraryLeaf.Dislikes -> loadDislikes()
         }
@@ -395,13 +414,16 @@ class LibraryModel(
 
     // -- favourites ------------------------------------------------------------
 
-    private fun loadFavorites() {
-        if (favoritesJob?.isActive == true || _state.value.favoriteRows != null) return
+    private fun loadFavorites(force: Boolean = false) {
+        if (!force && (favoritesJob?.isActive == true || _state.value.favoriteRows != null)) return
+        favoritesJob?.cancel()
         favoritesJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedFavorites() } },
+                cached = { if (force) null else withContext(io) { service.cachedFavorites() } },
                 fresh = { withContext(io) { service.favorites() } },
             ).collect { screen ->
+                // A re-read keeps the rows on screen until the new list lands.
+                if (force && screen !is ScreenState.Ready) return@collect
                 _state.update { it.copy(favorites = screen) }
                 if (screen is ScreenState.Ready) {
                     applyFavoriteTools()
@@ -477,6 +499,7 @@ class LibraryModel(
     private fun rowsOf(leaf: LibraryLeaf): Pair<LibraryRows, String>? = when (leaf) {
         LibraryLeaf.Favorites -> _state.value.favoriteRows?.let { it to CONTEXT_FAVORITES }
         LibraryLeaf.Local -> _state.value.localRows?.let { it to CONTEXT_LOCAL }
+        LibraryLeaf.Downloaded -> _state.value.downloadedRows?.let { it to CONTEXT_DOWNLOADS }
         LibraryLeaf.Unavailable -> _state.value.unavailableRows?.let { it to CONTEXT_UNAVAILABLE }
         LibraryLeaf.Dislikes -> _state.value.dislikeRows?.let { it to CONTEXT_DISLIKES }
         else -> null
@@ -510,14 +533,38 @@ class LibraryModel(
 
     // -- playlists and folders -------------------------------------------------
 
-    private fun loadTree() {
-        if (treeJob?.isActive == true || _state.value.treeData != null) return
+    private fun loadTree(force: Boolean = false) {
+        if (!force && (treeJob?.isActive == true || _state.value.treeData != null)) return
+        treeJob?.cancel()
         treeJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedTree() } },
+                cached = { if (force) null else withContext(io) { service.cachedTree() } },
                 fresh = { withContext(io) { service.tree() } },
-            ).collect { screen -> _state.update { it.copy(tree = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready) return@collect
+                _state.update { it.copy(tree = screen) }
+            }
         }
+    }
+
+    /**
+     * An upload ended (`LibraryImports`): « Mes fichiers » and the quota are read
+     * again — the rows stay on screen until the new list lands — and the leaf
+     * opens, as the SPA's `choose("local")` does.
+     */
+    fun afterUpload() {
+        loadLocal(force = true)
+        selectLeaf(LibraryLeaf.Local)
+    }
+
+    /**
+     * A Deezer sync ended: what it can change — the favourites and the playlists
+     * — is read again, only where it was already loaded (a leaf nobody opened
+     * costs nothing; it reads fresh when it opens).
+     */
+    fun afterSync() {
+        if (_state.value.favoriteRows != null) loadFavorites(force = true)
+        if (_state.value.treeData != null) loadTree(force = true)
     }
 
     /**
@@ -829,30 +876,170 @@ class LibraryModel(
 
     // -- mes fichiers, indisponibles, je n'aime pas ----------------------------
 
-    private fun loadLocal() {
-        if (localJob?.isActive == true || _state.value.localRows != null) return
+    private fun loadLocal(force: Boolean = false) {
+        if (!force && (localJob?.isActive == true || _state.value.localRows != null)) return
+        localJob?.cancel()
         localJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedLocal() } },
+                cached = { if (force) null else withContext(io) { service.cachedLocal() } },
                 fresh = { withContext(io) { service.local() } },
-            ).collect { screen -> _state.update { it.copy(local = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready && _state.value.localRows != null) return@collect
+                _state.update { it.copy(local = screen) }
+            }
             // The quota bar is THIS leaf's own request, never the library's.
-            runCatching { withContext(io) { service.cachedUsage() } }
-                .getOrNull()
-                ?.let { usage -> _state.update { it.copy(usage = usage) } }
+            if (!force) {
+                runCatching { withContext(io) { service.cachedUsage() } }
+                    .getOrNull()
+                    ?.let { usage -> _state.update { it.copy(usage = usage) } }
+            }
             runCatching { withContext(io) { service.usage() } }
                 .onSuccess { usage -> _state.update { it.copy(usage = usage) } }
         }
     }
 
-    private fun loadUnavailable() {
-        if (unavailableJob?.isActive == true || _state.value.unavailableRows != null) return
+    /**
+     * « Téléchargés »: one read of the device's store. It runs on every open of
+     * the leaf and whenever the downloads change (`Library.svelte` re-reads on
+     * `$downloads`), and keeps what it showed while it reads, so a download that
+     * lands never blinks the list back to a skeleton. Nothing asks the network.
+     */
+    fun refreshDownloaded() {
+        if (downloadedJob?.isActive == true) return
+        downloadedJob = scope.launch {
+            val screen: ScreenState<LibraryRows> = try {
+                ScreenState.Ready(withContext(io) { service.downloads() })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (_state.value.downloadedRows != null) return@launch
+                ScreenState.Failed(failure.message ?: "Les téléchargements n'ont pas pu se lire") { refreshDownloaded() }
+            }
+            _state.update { it.copy(downloaded = screen) }
+        }
+    }
+
+    private fun loadUnavailable(force: Boolean = false) {
+        if (!force && (unavailableJob?.isActive == true || _state.value.unavailableRows != null)) return
+        unavailableJob?.cancel()
         unavailableJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedUnavailable() } },
+                cached = { if (force) null else withContext(io) { service.cachedUnavailable() } },
                 fresh = { withContext(io) { service.unavailable() } },
-            ).collect { screen -> _state.update { it.copy(unavailable = screen) } }
+            ).collect { screen ->
+                // A reload after a deletion keeps the rows on screen until the
+                // new list lands: no skeleton flash over a list that was there.
+                if (force && screen !is ScreenState.Ready) return@collect
+                // The places come from the SAME copy the rows were read from.
+                val places = if (screen is ScreenState.Ready) {
+                    withContext(io) { runCatching { service.unavailablePlaces() }.getOrDefault(emptyList()) }
+                } else {
+                    _state.value.unavailablePlaces
+                }
+                _state.update { state ->
+                    val keys = (screen as? ScreenState.Ready)?.data?.let { rows ->
+                        rows.window(0, rows.len()).mapTo(HashSet()) { it.key }
+                    }
+                    state.copy(
+                        unavailable = screen,
+                        unavailablePlaces = places,
+                        // A row gone from the list leaves the selection too.
+                        deadSelected = if (keys == null) state.deadSelected else state.deadSelected.filterTo(HashSet()) { it in keys },
+                    )
+                }
+            }
         }
+    }
+
+    // -- « Indisponibles »: select, then delete (`UnavailableList.svelte`) ------
+
+    /** One row's box. */
+    fun toggleDead(key: String) {
+        if (_state.value.deadProgress != null) return
+        _state.update { state ->
+            val next = if (key in state.deadSelected) state.deadSelected - key else state.deadSelected + key
+            state.copy(deadSelected = next, deadConfirming = false)
+        }
+    }
+
+    /** The bar's box: every row, or none. */
+    fun toggleAllDead() {
+        val rows = _state.value.unavailableRows ?: return
+        if (_state.value.deadProgress != null) return
+        val all = rows.window(0, rows.len()).mapTo(HashSet()) { it.key }
+        _state.update { state ->
+            state.copy(
+                deadSelected = if (all.isNotEmpty() && state.deadSelected.containsAll(all)) emptySet() else all,
+                deadConfirming = false,
+            )
+        }
+    }
+
+    fun cancelDeadDelete() = _state.update { it.copy(deadConfirming = false) }
+
+    /**
+     * « Supprimer », then « Confirmer » (`deleteSelected`): batches of
+     * [DELETE_CHUNK] keys (the server's cap), each a job polled every 700 ms
+     * until it ends. The server re-checks each title against both sources: what
+     * it keeps (archived, playable again) and what it cannot confirm get their
+     * own sentence, never a bare count. The list is read again once, at the end.
+     */
+    fun deleteDead() {
+        val start = _state.value
+        if (start.deadSelected.isEmpty() || start.deadProgress != null) return
+        if (!start.deadConfirming) {
+            _state.update { it.copy(deadConfirming = true) }
+            return
+        }
+        val ids = start.deadSelected.toList()
+        _state.update { it.copy(deadConfirming = false, deadProgress = 0 to ids.size) }
+        scope.launch {
+            val deleted = mutableListOf<String>()
+            val kept = mutableListOf<uniffi.nz_ffi.KeptTitle>()
+            var failed = 0
+            for (base in ids.indices step DELETE_CHUNK) {
+                val part = ids.subList(base, minOf(base + DELETE_CHUNK, ids.size))
+                try {
+                    val started = withContext(io) { service.deleteTracks(part) }
+                    val end = started.job?.let { job -> pollDeletion(job, base, ids.size) } ?: started
+                    if (end.running || !end.ok) {
+                        failed += part.size - end.deleted.size
+                        deleted += end.deleted
+                    } else {
+                        deleted += end.deleted
+                        kept += end.kept
+                        failed += end.missing.size
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failed += part.size
+                }
+                _state.update { it.copy(deadProgress = minOf(ids.size, base + part.size) to ids.size) }
+            }
+            _state.update { it.copy(deadProgress = null, deadSelected = emptySet()) }
+            deletionToasts(deleted.size, kept, failed).forEach(toast)
+            if (deleted.isNotEmpty()) {
+                loadUnavailable(force = true)
+                // The favourites may have held them (`loadFavorites(true)`).
+                favoritesJob?.cancel()
+                _state.update { it.copy(favorites = ScreenState.Loading) }
+                if (_state.value.leaf == LibraryLeaf.Favorites) loadFavorites()
+            }
+        }
+    }
+
+    /** The job's last report, the done count folded into the bar as it goes. */
+    private suspend fun pollDeletion(job: String, base: Int, total: Int): uniffi.nz_ffi.MutationReport {
+        var last: uniffi.nz_ffi.MutationReport? = null
+        repeat(DELETE_POLLS) {
+            kotlinx.coroutines.delay(deletePollMs)
+            val report = withContext(io) { service.deleteStatus(job) }
+            last = report
+            _state.update { it.copy(deadProgress = minOf(total, base + report.done.toInt()) to total) }
+            if (!report.running) return report
+        }
+        return last ?: throw IllegalStateException("la suppression ne répond plus")
     }
 
     private fun loadDislikes() {
@@ -942,7 +1129,16 @@ class LibraryModel(
         /** `Player.svelte`'s context kinds: what the queue's refill reads. */
         const val CONTEXT_FAVORITES = "favorites"
         const val CONTEXT_LOCAL = "local"
+
+        /** `{ kind: "downloads" }`, the SPA's context for this leaf's queue. */
+        const val CONTEXT_DOWNLOADS = "downloads"
         const val CONTEXT_UNAVAILABLE = "unavailable"
+
+        /** The server's cap per `POST /api/tracks/delete`. */
+        const val DELETE_CHUNK = 200
+
+        /** 700 ms × 860 ≈ 10 min for one batch, then it reads as unconfirmed. */
+        const val DELETE_POLLS = 860
         const val CONTEXT_DISLIKES = "dislikes"
     }
 }
@@ -1030,3 +1226,36 @@ internal fun LibraryRows.allRows(): List<TrackRow> {
 /** « Sans dossier »'s destination row in « Déplacer vers » (`FolderOptionView`). */
 internal fun rootFolderOption(state: LibraryModel.State): FolderOptionView =
     FolderOptionView(id = "", title = "Sans dossier", count = state.rootCount)
+
+/**
+ * What a deletion says (`UnavailableList.svelte#deleteSelected`'s three
+ * toasts): what went, what the server kept and why, and what it could not
+ * confirm — with the cause.
+ */
+internal fun deletionToasts(deleted: Int, kept: List<uniffi.nz_ffi.KeptTitle>, failed: Int): List<String> {
+    val out = mutableListOf<String>()
+    if (deleted > 0) {
+        val s = if (deleted > 1) "s" else ""
+        out += "$deleted titre$s retiré$s de la bibliothèque"
+    }
+    val why = mapOf("archived" to "archivé sur le serveur", "playable" to "de nouveau lisible sur Deezer")
+    val playable = kept.filter { it.reason in why }
+    if (playable.isNotEmpty()) {
+        out += if (playable.size == 1) {
+            "1 titre conservé : ${why.getValue(playable[0].reason)}"
+        } else {
+            "${playable.size} titres conservés : ils sont en fait lisibles"
+        }
+    }
+    val unsure = kept.size - playable.size + failed
+    if (unsure > 0) {
+        val s = if (unsure > 1) "s" else ""
+        val off = kept.any { it.reason == "no provider" }
+        out += "$unsure titre$s non supprimé$s : " + if (off) {
+            "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"
+        } else {
+            "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard"
+        }
+    }
+    return out
+}

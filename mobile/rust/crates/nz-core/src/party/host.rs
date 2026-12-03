@@ -158,6 +158,7 @@ mod tests {
 
     fn row(id: &str, title: &str, duration: u32) -> Row {
         Row {
+            artist_refs: Vec::new(),
             key: format!("deezer:{id}"),
             id: id.to_owned(),
             title: title.to_owned(),

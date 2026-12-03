@@ -116,8 +116,12 @@ class FakeRemoteService(
         return "friend"
     }
 
+    /** Holds every send until completed: a command still on its way. */
+    var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun send(command: RemoteCommand) {
         record("send:${command::class.simpleName}")
+        sendGate?.await()
         failSend?.let { throw IllegalStateException(it) }
         sent += command
         now = now.copy(playing = command is RemoteCommand.Pause && false || command is RemoteCommand.Play)

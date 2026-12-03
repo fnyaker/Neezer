@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.NowPlaying
@@ -75,6 +77,9 @@ class NowPlayingModel(
         /** The header's `.ctx-s` line (« Ambient · 120 BPM ») and the title it is for. */
         val style: String? = null,
         val styleKey: String? = null,
+        /** The playing episode's chapters (`chaptersByEpisode`) and the episode they are for. */
+        val chapters: List<uniffi.nz_ffi.ChapterData> = emptyList(),
+        val chaptersKey: String? = null,
     ) {
         val current: NowPlaying? get() = snapshot?.current
         val playing: Boolean get() = snapshot?.state == PlayState.PLAYING
@@ -202,6 +207,37 @@ class NowPlayingModel(
         return true
     }
 
+    /**
+     * « Marquer cette position » from the player's ⋯ (`markers.js#addMarkerAt`):
+     * where the playhead is at the tap, whole seconds, one request, and the
+     * web's own toast — « Marqueur ajouté à 12:34 », or the cause.
+     */
+    fun markPosition() {
+        val now = _state.value.current ?: return
+        if (!now.isEpisode) return
+        val seconds = runCatching { player.position().positionS }.getOrNull()
+            ?: _position.value.positionS
+        val whole = seconds.coerceAtLeast(0.0).toInt()
+        scope.launch {
+            try {
+                withContext(io) { service.addMarker(now.id, whole * 1000) }
+                toast("Marqueur ajouté à ${markTime(whole)}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(NowPlayingCore.cause(e).ifBlank { "Échec de l'ajout du marqueur" })
+            }
+        }
+    }
+
+    /** `format.js#duration`: `m:ss`, and `h:mm:ss` past an hour (never « 92:15 »). */
+    internal fun markTime(seconds: Int): String {
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = (seconds % 60).toString().padStart(2, '0')
+        return if (h > 0) "$h:${m.toString().padStart(2, '0')}:$s" else "$m:$s"
+    }
+
     /** A tap on the rail: the position moves NOW, the engine chases it. */
     fun seek(seconds: Double) {
         _position.value = _position.value.copy(positionS = seconds.coerceAtLeast(0.0))
@@ -268,6 +304,26 @@ class NowPlayingModel(
         if (_state.value.upcoming <= 0) return
         player.command(PlayerCommand.ClearUpcoming)
         toast("File vidée")
+    }
+
+    /**
+     * « Enregistrer en playlist »: the WHOLE queue, in order (`PlaylistPicker`'s
+     * `queueRefs` is `player.queue`, played rows included). One read on [io], in
+     * pages of [QUEUE_PAGE], only when the person asks — a 4 000-title queue is
+     * eight pages, never a page per scroll.
+     */
+    suspend fun queueRows(): List<uniffi.nz_ffi.TrackRow> = withContext(io) {
+        val source = _state.value.queue ?: return@withContext emptyList()
+        val len = source.len()
+        buildList {
+            var at = 0
+            while (at < len) {
+                val page = source.window(at, minOf(QUEUE_PAGE, len - at))
+                if (page.isEmpty()) break
+                addAll(page)
+                at += page.size
+            }
+        }
     }
 
     // -- the room -------------------------------------------------------------
@@ -353,8 +409,48 @@ class NowPlayingModel(
         _state.update { if (it.styleKey == key) it.copy(style = styleLine(fresh)) else it }
     }
 
+    /**
+     * The playing episode's chapters (`chapters.js#loadChapters`): the disk's
+     * copy at once, then ONE request per episode — the header names the chapter
+     * and the rail marks them. A failure keeps what the disk had: the header
+     * then says « À propos », never an error.
+     */
+    suspend fun loadChapters(episodeId: String) {
+        if (episodeId.isBlank() || _state.value.chaptersKey == episodeId) return
+        val cached = withContext(io) { runCatching { service.cachedChapters(episodeId) }.getOrNull() }
+        _state.update { it.copy(chapters = cached?.chapters.orEmpty(), chaptersKey = episodeId) }
+        val fresh = withContext(io) { runCatching { service.chapters(episodeId) }.getOrNull() } ?: return
+        _state.update { if (it.chaptersKey == episodeId) it.copy(chapters = fresh.chapters) else it }
+    }
+
     /** One save of the queue's order is the player's: nothing is written here. */
     suspend fun warmAudio() = withContext(io) { refresh() }
+}
+
+/**
+ * The episode's `.ctx-s` (`MobileNowPlaying.svelte#ctxLine`): « Chapitre 3 ·
+ * titre » inside a chapter, « Prochain chapitre · titre » before one, the
+ * chapter count past the last one, else « À propos ».
+ */
+internal fun chapterLine(chapters: List<uniffi.nz_ffi.ChapterData>, positionS: Double): String {
+    if (chapters.isEmpty()) return "À propos"
+    val t = positionS.coerceAtLeast(0.0)
+    val at = chapters.indexOfLast { it.start.toDouble() <= t }
+    if (at >= 0) {
+        val chapter = chapters[at]
+        val end = chapter.end
+        if (end == null || t < end.toDouble()) {
+            // The core's own label (`chapters.js#chapterLabel`), rebuilt if absent.
+            if (chapter.label.isNotBlank()) return chapter.label
+            val base = "Chapitre ${at + 1}"
+            return if (chapter.title.isNotBlank()) "$base · ${chapter.title.trim()}" else base
+        }
+    }
+    val next = chapters.indexOfFirst { it.start.toDouble() > t }
+    if (next >= 0) {
+        return "Prochain chapitre · " + chapters[next].title.trim().ifBlank { "Chapitre ${next + 1}" }
+    }
+    return if (chapters.size > 1) "${chapters.size} chapitres" else "1 chapitre"
 }
 
 /** `{styleLabel} · {bpm} BPM`, the SPA's `.ctx-s`; `null` when there is no genre. */
@@ -414,3 +510,6 @@ fun speedLabel(rate: Float): String {
     val rounded = Math.round(rate * 100f) / 100f
     return rounded.toString().replace('.', ',') + "×"
 }
+
+/** The page a full read of the queue asks for (`queueRows`). */
+internal const val QUEUE_PAGE = 500

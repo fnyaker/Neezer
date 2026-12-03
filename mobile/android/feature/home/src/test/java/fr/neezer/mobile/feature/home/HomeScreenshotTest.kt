@@ -138,7 +138,7 @@ class HomeGoldenTest {
         )
         assertEquals("la marge haute de la page est celle du SPA (20 dp)", 20f, bar.top.value, 1f)
         assertEquals("la barre et le héros sont à 32 dp", 32f, hero.top.value - bar.bottom.value, 1f)
-        assertEquals("deux sections sont à 32 dp", 32f, resume.top.value - hero.bottom.value, 1f)
+        assertEquals("deux sections sont à 28 dp (`.home`'s gap on a phone)", 28f, resume.top.value - hero.bottom.value, 1f)
     }
 
     /**

@@ -220,6 +220,49 @@ pub struct ReleaseSettingsData {
     pub running: bool,
     pub last_run: String,
     pub last_error: String,
+    /// « Artistes proches selon ListenBrainz et MusicBrainz ».
+    pub ext: bool,
+    /// A Last.fm key is stored on the server.
+    pub lastfm: bool,
+    pub found_listenbrainz: u32,
+    pub found_lastfm: u32,
+    /// Why the open services last failed ("" when they did not).
+    pub ext_error: String,
+}
+
+/// One change to the releases settings: only the fields set are sent
+/// (`Settings.svelte#saveReleases`, one key per control).
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq)]
+pub struct ReleaseSettingsChange {
+    #[uniffi(default = None)]
+    pub on: Option<bool>,
+    #[uniffi(default = None)]
+    pub every: Option<u32>,
+    #[uniffi(default = None)]
+    pub window: Option<u32>,
+    #[uniffi(default = None)]
+    pub close: Option<u32>,
+    #[uniffi(default = None)]
+    pub listened: Option<u32>,
+    #[uniffi(default = None)]
+    pub ext: Option<bool>,
+    /// 32 hexadecimal characters, or "" to forget the stored key.
+    #[uniffi(default = None)]
+    pub lastfm_key: Option<String>,
+}
+
+impl From<ReleaseSettingsChange> for core::ReleaseSettingsChange {
+    fn from(change: ReleaseSettingsChange) -> Self {
+        core::ReleaseSettingsChange {
+            on: change.on,
+            every: change.every,
+            window: change.window,
+            close: change.close,
+            listened: change.listened,
+            ext: change.ext,
+            lastfm_key: change.lastfm_key,
+        }
+    }
 }
 
 impl From<core::ReleaseSettingsData> for ReleaseSettingsData {
@@ -238,6 +281,11 @@ impl From<core::ReleaseSettingsData> for ReleaseSettingsData {
             running: data.running,
             last_run: data.last_run,
             last_error: data.last_error,
+            ext: data.ext,
+            lastfm: data.lastfm,
+            found_listenbrainz: data.found_listenbrainz,
+            found_lastfm: data.found_lastfm,
+            ext_error: data.ext_error,
         }
     }
 }
@@ -651,12 +699,10 @@ impl Screens {
     /// status, which is what the screen draws.
     pub async fn save_release_settings(
         &self,
-        on: bool,
-        every: u32,
-        window: u32,
+        change: ReleaseSettingsChange,
     ) -> Result<ReleaseSettingsData, NzError> {
         self.core()
-            .save_release_settings(on, every, window)
+            .save_release_settings(change.into())
             .await
             .map(Into::into)
             .map_err(NzError::from)

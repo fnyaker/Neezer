@@ -79,6 +79,12 @@ class FakeOfflinePort : OfflinePort {
         failRemove?.let { throw it }
     }
 
+    override suspend fun removeAllDownloads(): Int {
+        calls += "removeAllDownloads"
+        failRemove?.let { throw it }
+        return 0
+    }
+
     override suspend fun retry(key: String) {
         calls += "retry:$key"
         failRetry?.let { throw it }

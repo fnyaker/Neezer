@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -78,6 +81,10 @@ data class AlbumActions(
     val add: ((TrackRow) -> Unit)? = null,
     /** The artist's page. */
     val openArtist: (String) -> Unit = {},
+    /** « Donner un genre à l'album » — an administrator's only (`$isAdmin`). */
+    val tagGenre: (() -> Unit)? = null,
+    /** « Exporter »: the export sheet on `album:<id>` (`Album.svelte`'s `openExport`). */
+    val export: (() -> Unit)? = null,
 )
 
 /**
@@ -233,7 +240,7 @@ fun AlbumScreen(
     }
 }
 
-/** The band: sleeve, facts, title, the artist link, and the actions. */
+/** The band (sleeve, facts, title, the artist link), then the actions under it. */
 @Composable
 private fun AlbumBand(
     page: AlbumView,
@@ -273,8 +280,14 @@ private fun AlbumBand(
                 if (page.artistName.isNotBlank()) {
                     Text(
                         text = page.artistName,
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
+                        // `.artist` under 640 px: the display face, 15 px, 600, in ink.
+                        style = Sillon.type.title.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.W600,
+                            letterSpacing = (-0.01).em,
+                        ),
+                        color = colors.tx,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -293,6 +306,11 @@ private fun AlbumBand(
                 }
             }
         }
+    }
+    Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+    // `Album.svelte`'s `.actions` sit UNDER the band, on the page (20 px under
+    // its hairline, 18 above the list) — the band is the sleeve and the facts.
+    Box(modifier.padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = 20.dp, bottom = 18.dp)) {
         ActionRow {
             NzButton(text = "Lire", onClick = actions.playAll, glyph = NzGlyph.Play)
             NzButton(
@@ -303,8 +321,11 @@ private fun AlbumBand(
             )
             // MB15's own button: the album is what a person downloads offline.
             DownloadButton(context = "album:${page.id}")
+            actions.export?.let { open ->
+                NzButton(text = "Exporter", onClick = open, glyph = NzGlyph.Archive, kind = NzButtonKind.Secondary)
+            }
             HeartButton(favorite = state.isFavorite, followed = false, onClick = actions.favorite)
+            actions.tagGenre?.let { TagGenreButton("Donner un genre à l'album", it) }
         }
     }
-    Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
 }

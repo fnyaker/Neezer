@@ -4,7 +4,6 @@ import fr.neezer.mobile.bridge.NzErrors
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.Locale
 import uniffi.nz_ffi.AdminInviteRow
 import uniffi.nz_ffi.AdminServerCard
@@ -213,7 +212,10 @@ object AdminCopy {
     private val DATE: DateTimeFormatter =
         DateTimeFormatter.ofPattern("d MMM yyyy", Locale.FRENCH)
     private val DATETIME: DateTimeFormatter =
-        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withLocale(Locale.FRENCH)
+        // The SPA's « 17 nov. 2026 à 09:30 » (`dateStyle: "medium", timeStyle:
+        // "short"`, comma made « à »), spelled out: the localized MEDIUM style
+        // printed seconds, and its date/time separator differs between runtimes.
+        DateTimeFormatter.ofPattern("d MMM yyyy 'à' HH:mm", Locale.FRENCH)
     private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.FRENCH)
 
     /**
@@ -225,14 +227,27 @@ object AdminCopy {
         return runCatching { LocalDateTime.parse(iso.trim().removeSuffix("Z")) }.getOrNull()
     }
 
+    /**
+     * `InviteSheet.svelte#sourceDuration` — the validity a renewed link keeps:
+     * `expires - created`, clamped to 1 h..30 j, named like the chips when it is
+     * one of them, in days otherwise.
+     */
+    fun inviteDuration(invite: AdminInviteRow): String {
+        val start = at(invite.created)
+        val end = at(invite.expires)
+        val raw = if (start != null && end != null) java.time.Duration.between(start, end).seconds else 0L
+        val seconds = (if (raw == 0L) INVITE_DEFAULT_TTL.toLong() else raw).coerceIn(3_600L, 2_592_000L)
+        INVITE_DURATIONS.firstOrNull { it.first.toLong() == seconds }?.let { return it.second }
+        val days = Math.round(seconds / 86_400.0)
+        return "$days jour" + if (days > 1) "s" else ""
+    }
+
     fun shortDate(iso: String?): String =
         at(iso)?.toLocalDate()?.format(DATE) ?: "—"
 
     fun absoluteTime(iso: String?): String {
         val when_ = at(iso) ?: return "—"
-        // `DATETIME.format(...).replace(",", " à")` : la SPA écrit « 17 nov. 2026
-        // à 09:30 », et `FormatStyle.MEDIUM` met une virgule.
-        return DATETIME.format(when_).replace(",", " à")
+        return DATETIME.format(when_)
     }
 
     fun clockTime(iso: String?): String = at(iso)?.format(CLOCK) ?: "—"

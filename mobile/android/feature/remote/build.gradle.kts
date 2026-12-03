@@ -8,6 +8,8 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    // T3: verifying goldens (see :testkit).
+    id("io.github.takahirom.roborazzi")
 }
 
 android {
@@ -74,6 +76,8 @@ dependencies {
     testImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(project(":testkit"))
+    testImplementation(libs.roborazzi)
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
@@ -81,6 +85,12 @@ dependencies {
 // for the tests that read the SPA's own files.
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
+// T3: the ONE committed golden root (see :feature:playlist for why the plugin
+// keeps its own output directory).
+val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
+    systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
+    inputs.dir(goldenRoot)
 }

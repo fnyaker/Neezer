@@ -514,6 +514,7 @@ impl Core {
             .map(|(position, key)| {
                 let label = labels.get(key);
                 Row {
+                    artist_refs: Vec::new(),
                     key: key.clone(),
                     id: key.clone(),
                     title: label

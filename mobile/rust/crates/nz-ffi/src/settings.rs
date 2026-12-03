@@ -146,6 +146,11 @@ pub struct SourceData {
     pub switchable: bool,
     /// `FLAC`, `Opus 160`, … — the best it delivers.
     pub quality_label: String,
+    /// Deezer's quality class (40 = FLAC, 30 = 320 kbps…) and the bit rate:
+    /// « Classer les secours par qualité » sorts on them, best first
+    /// (`SourceOrder.svelte#better`), never on the label's spelling.
+    pub quality_class: u32,
+    pub quality_kbps: u32,
     pub lossless: bool,
     /// Seconds the source is left alone after a transport failure.
     pub resting_s: u32,
@@ -166,6 +171,8 @@ impl From<core_settings::SourceView> for SourceData {
             can_lead: source.can_lead,
             switchable: source.switchable,
             quality_label: source.quality_label,
+            quality_class: source.quality_class,
+            quality_kbps: source.quality_kbps,
             lossless: source.lossless,
             resting_s: source.resting_s,
             resting_why: source.resting_why,
@@ -233,6 +240,8 @@ pub struct AccountData {
     pub lossless: Option<bool>,
     /// The KIND of a failure only, when the account is broken.
     pub error: Option<String>,
+    /// What « Choisir les artistes… » lists one by one, in the server's order.
+    pub pickable: Vec<String>,
 }
 
 /// `kind` → count, for an import's report.
@@ -284,6 +293,53 @@ impl From<core_settings::AccountView> for AccountData {
             last_kept,
             lossless: account.lossless,
             error: account.error,
+            pickable: account.pickable,
+        }
+    }
+}
+
+/// One item of an account's listing (« Choisir ce qui est importé »).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct AccountItemData {
+    /// The provider's own id: what a tick sends back.
+    pub reference: String,
+    pub title: String,
+    /// An album's artists, a playlist's « 12 titres ».
+    pub detail: Option<String>,
+    pub cover: Option<String>,
+    /// Ticked: imported.
+    pub on: bool,
+    /// Already starred here.
+    pub in_library: bool,
+}
+
+/// An account's listing of one kind.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct AccountItemsData {
+    pub items: Vec<AccountItemData>,
+    /// A listing runs on the server: read again in 1.5 s.
+    pub refreshing: bool,
+    /// The last listing failed and an older one is shown: its cause.
+    pub notice: Option<String>,
+}
+
+impl From<core_settings::AccountItemsView> for AccountItemsData {
+    fn from(view: core_settings::AccountItemsView) -> Self {
+        AccountItemsData {
+            items: view
+                .items
+                .into_iter()
+                .map(|item| AccountItemData {
+                    reference: item.reference,
+                    title: item.title,
+                    detail: item.detail,
+                    cover: item.cover,
+                    on: item.on,
+                    in_library: item.in_library,
+                })
+                .collect(),
+            refreshing: view.refreshing,
+            notice: view.notice,
         }
     }
 }
@@ -326,6 +382,11 @@ impl From<core_settings::AccountsView> for AccountsData {
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct FeatureData {
     pub id: String,
+    /// The server's French name (« Recherche »…), empty from an older server:
+    /// the card then shows the id, never a blank row.
+    pub label: String,
+    /// `none` or `account` — « sans compte » / « compte », as the web's tag.
+    pub auth: String,
     /// `shared` or `personal`.
     pub scope: String,
 }
@@ -451,6 +512,8 @@ impl From<core_settings::AccessView> for AccessData {
                         .into_iter()
                         .map(|feature| FeatureData {
                             id: feature.id,
+                            label: feature.label,
+                            auth: feature.auth,
                             scope: feature.scope,
                         })
                         .collect(),
@@ -484,6 +547,12 @@ pub struct ServiceData {
     pub file: bool,
     /// Spotify's own app id, empty when unset.
     pub client_id: Option<String>,
+    /// Admin only: the address to register in the Spotify app.
+    #[uniffi(default = None)]
+    pub redirect_uri: Option<String>,
+    /// Admin only: where this server answers now (differs once it moved).
+    #[uniffi(default = None)]
+    pub redirect_here: Option<String>,
 }
 
 /// `/api/services` as *Services de streaming* draws it.
@@ -508,6 +577,8 @@ impl From<core_settings::ServicesView> for ServicesData {
                     account: service.account,
                     file: service.file,
                     client_id: service.client_id,
+                    redirect_uri: service.redirect_uri,
+                    redirect_here: service.redirect_here,
                 })
                 .collect(),
             formats: services.formats,
@@ -553,6 +624,13 @@ impl From<core_settings::ServerSettingsView> for ServerSettingsData {
     }
 }
 
+/// What « Relier YouTube Music » changed: both cards' lists, read back.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct YoutubeLinked {
+    pub services: ServicesData,
+    pub accounts: AccountsData,
+}
+
 /// `/api/deezer/status` — the provider's own verdict, with its reason.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct DeezerStatusData {
@@ -562,6 +640,9 @@ pub struct DeezerStatusData {
     /// The French sentence the server wrote, when it wrote one.
     pub message: Option<String>,
     pub admin: bool,
+    /// The Deezer account's name when `ok` (« Connecté — Léa »).
+    #[uniffi(default = None)]
+    pub account: Option<String>,
 }
 
 impl From<core_settings::DeezerStatusView> for DeezerStatusData {
@@ -571,6 +652,7 @@ impl From<core_settings::DeezerStatusView> for DeezerStatusData {
             reason: status.reason,
             message: status.message,
             admin: status.admin,
+            account: status.account,
         }
     }
 }
@@ -774,6 +856,37 @@ impl SettingsApi {
         Ok(AccountsData::from(core_settings::accounts_view(&accounts)))
     }
 
+    /// `GET /api/me/accounts/<id>/library/<kind>` — what that account lists
+    /// (`fresh`: « Réessayer » asks for a new listing).
+    pub async fn account_items(
+        &self,
+        id: String,
+        kind: String,
+        fresh: bool,
+    ) -> Result<AccountItemsData, NzError> {
+        let items = self
+            .core
+            .account_items(&id, &kind, fresh)
+            .await
+            .map_err(NzError::from)?;
+        Ok(AccountItemsData::from(items))
+    }
+
+    /// `PUT /api/me/accounts/<id>/library/<kind>` — tick or untick these
+    /// items in one request; `true` when a ticked item's import started now.
+    pub async fn set_account_items(
+        &self,
+        id: String,
+        kind: String,
+        refs: Vec<String>,
+        on: bool,
+    ) -> Result<bool, NzError> {
+        self.core
+            .set_account_items(&id, &kind, refs, on)
+            .await
+            .map_err(NzError::from)
+    }
+
     // --- who may use what -------------------------------------------------
 
     pub fn cached_access(&self) -> Option<AccessData> {
@@ -856,6 +969,21 @@ impl SettingsApi {
             .await
             .map_err(NzError::from)?;
         Ok(ServicesData::from(core_settings::services_view(&services)))
+    }
+
+    /// `POST /api/services/youtube/connect` — « Relier YouTube Music » with the
+    /// pasted request headers; answers the services AND the accounts, both read
+    /// back (the server also creates the « Mes comptes » entry).
+    pub async fn connect_youtube(&self, headers: String) -> Result<YoutubeLinked, NzError> {
+        let (services, accounts) = self
+            .core
+            .connect_youtube(&headers)
+            .await
+            .map_err(NzError::from)?;
+        Ok(YoutubeLinked {
+            services: ServicesData::from(core_settings::services_view(&services)),
+            accounts: AccountsData::from(core_settings::accounts_view(&accounts)),
+        })
     }
 
     /// `PUT /api/services/spotify/app` — the operator's own Spotify app.
@@ -1014,6 +1142,8 @@ mod tests {
             can_lead: false,
             switchable: true,
             quality_label: "Opus 160".into(),
+            quality_class: 10,
+            quality_kbps: 160,
             lossless: false,
             resting_s: 120,
             resting_why: "n'a pas répondu".into(),
@@ -1022,6 +1152,11 @@ mod tests {
         assert_eq!(data.place, "fallback");
         assert_eq!(data.rank, Some(2));
         assert_eq!(data.quality_label, "Opus 160");
+        assert_eq!(
+            (data.quality_class, data.quality_kbps),
+            (10, 160),
+            "what the quality sort reads"
+        );
         assert_eq!(data.resting_s, 120, "the card says why and for how long");
     }
 
@@ -1043,6 +1178,7 @@ mod tests {
             last: None,
             lossless: Some(true),
             error: None,
+            pickable: vec!["artists".into()],
         });
         assert_eq!(data.running_phase, None);
         assert_eq!(data.running_done, 0);

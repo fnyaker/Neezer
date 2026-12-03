@@ -104,6 +104,14 @@ fun RecapScreen(
             .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.s),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
+        // `Recap.svelte`'s `.head`: the page's title; a phone hides the period
+        // line and the heading's « Partager » (the one under the deck stays).
+        Text(
+            "Récap",
+            style = type.displaySmall,
+            color = colors.tx,
+            modifier = Modifier.semantics { heading() },
+        )
         // The story's PAGE changes phase (no year, a failure, the skeleton, the
         // empty year, the deck) with one in-place swap (M7). The card change
         // inside the deck is the story's own pager, untouched.
@@ -112,19 +120,16 @@ fun RecapScreen(
                 when (phase) {
                     RECAP_NO_YEARS -> EmptyState(
                         title = DiscoveryCopy.RÉCAP_NO_YEARS,
-                        body = "Écoute quelques titres et reviens : ton année se raconte ici.",
                         glyph = NzGlyph.Music,
                     )
 
                     RECAP_INVALID -> EmptyState(
                         title = DiscoveryCopy.RÉCAP_INVALID_TITLE,
-                        body = DiscoveryCopy.RÉCAP_INVALID_BODY,
                         glyph = NzGlyph.Alert,
                     )
 
                     RECAP_OFFLINE -> EmptyState(
                         title = DiscoveryCopy.RÉCAP_OFFLINE_TITLE,
-                        body = "Ton récap est privé et n'est pas gardé sur l'appareil : il faut le serveur pour le lire.",
                         glyph = NzGlyph.CloudOff,
                         actionLabel = "Réessayer",
                         onAction = actions.retry,

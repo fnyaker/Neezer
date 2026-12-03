@@ -50,8 +50,25 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
 
     private var meterOpen = false
 
+    /**
+     * The player's output volume and mute, as the card's « Volume » row shows
+     * them (`AudioEffects.svelte`'s `volPct`): the same engine value the player
+     * bar drives, read from its snapshot — no request.
+     */
+    var level: Float by mutableStateOf(1f)
+        private set
+    var muted: Boolean by mutableStateOf(false)
+        private set
+
+    private fun readVolume() {
+        runCatching { backend.volume() to backend.isMuted() }
+            .onSuccess { (read, mute) -> level = read; muted = mute }
+    }
+
     /** The card appeared. Cheap and request-free: `kv` only. */
     fun start() {
+        // Every visit: the volume may have moved on the player since the last one.
+        readVolume()
         if (state != null) return
         runCatching { backend.state() }
             .onSuccess { state = it; failure = null }
@@ -80,6 +97,35 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
 
     // -- the controls ---------------------------------------------------------
 
+    /**
+     * The slider: the knob moves at once, the engine follows (a local command,
+     * no request). Setting a level is how a person unmutes — the engine's own
+     * rule (`nz-player/src/state.rs#set_volume`) and the SPA's `setVolume`.
+     */
+    fun setVolume(target: Float) {
+        val next = (Math.round(target.coerceIn(0f, 1f) * 100f) / 100f)
+        if (next == this.level && !muted) return
+        this.level = next
+        muted = false
+        runCatching {
+            backend.setVolume(next)
+            backend.noteChange("volume")
+        }.onFailure { error ->
+            readVolume()
+            failure = error.message ?: error::class.java.simpleName
+            NzToasts.show(failure ?: "Réglage impossible")
+        }
+    }
+
+    /** The button beside it: mute, or give the sound back at its level. */
+    fun toggleMute() {
+        muted = !muted
+        runCatching {
+            backend.toggleMute()
+            backend.noteChange("volume")
+        }.onFailure { readVolume() }
+    }
+
     fun setEqEnabled(on: Boolean) = write("eq") { backend.setEqEnabled(on) }
 
     fun setBand(index: Int, db: Float) = write("band:$index") { backend.setBand(index, db) }
@@ -101,6 +147,11 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         write("fade") { backend.setSkipFade(enabled, seconds.coerceIn(0f, 5f)) }
 
     fun setTrim(on: Boolean) = write("trim") { backend.setTrim(on) }
+
+    /** Whole dB inside the web's −70…−25: the next title is measured at it. */
+    fun setTrimDb(db: Float) = write("trimDb") {
+        backend.setTrimDb(kotlin.math.round(db).coerceIn(FxCopy.TRIM_DB_MIN, FxCopy.TRIM_DB_MAX))
+    }
 
     fun setOutput(mode: String) = write("output") { backend.setOutput(mode) }
 
@@ -179,6 +230,7 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
             backend.setVolume(target)
             backend.noteChange("volume")
         }.onFailure { failure = it.message }
+        readVolume()
         NzToasts.show(
             FxCopy.volumeReduced(FxFormat.db(cutDb)),
             FxCopy.undo(),
@@ -187,6 +239,7 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
                 backend.setVolume(before.first)
                 if (before.second && !backend.isMuted()) backend.toggleMute()
             }
+            readVolume()
         }
     }
 

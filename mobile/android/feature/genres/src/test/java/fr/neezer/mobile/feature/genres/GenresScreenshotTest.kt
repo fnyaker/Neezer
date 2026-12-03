@@ -150,6 +150,42 @@ class GenresChipsGoldenTest {
         scope.cancel()
     }
 
+    /** « Donner un genre à l'album », step one: the vocabulary, filtered. */
+    @Test
+    fun bulkPickAt360() {
+        renderBulk(review = false)
+        rule.capture("genres-lot-choix-360dp-f1.0.png")
+        scope.cancel()
+    }
+
+    /** Step two: the counts, one row per title (worn = ticked and still). */
+    @Test
+    fun bulkReviewAt360() {
+        renderBulk(review = true)
+        rule.capture("genres-lot-apercu-360dp-f1.0.png")
+        scope.cancel()
+    }
+
+    private fun renderBulk(review: Boolean) {
+        val model = GenresModel(service(), scope, io = Dispatchers.Main, toast = {}, onSheetDone = {})
+        model.openBulkPick("l'album", "Al", tracks = listOf("2001", "2002", "2003"))
+        shadowOf(Looper.getMainLooper()).idle()
+        if (review) {
+            model.chooseBulkTag(model.bulkTags().first().name)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    val sheet = model.state.sheet as? GenresModel.Sheet.Bulk
+                    if (sheet != null) GenreBulkSheetPage(model, model.state, sheet)
+                }
+            }
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        rule.composeRule.waitForIdle()
+    }
+
     private fun shotChips(width: Int, scale: Float) {
         render(fontScale = scale)
         rule.capture("genres-etiquettes-${width}dp-f$scale.png")

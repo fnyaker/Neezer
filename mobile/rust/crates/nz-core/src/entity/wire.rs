@@ -392,6 +392,7 @@ pub(super) fn row(track: &Track, position: u32) -> Row {
         _ => "deezer",
     };
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key: row_id.clone().unwrap_or_else(|| deezer.clone()),
         id: row_id.unwrap_or(deezer),
         title: track.title.clone(),

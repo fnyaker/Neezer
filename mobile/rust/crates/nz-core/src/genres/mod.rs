@@ -637,18 +637,19 @@ impl Studio {
     /// `POST /api/genre/bulk/preview` — what tagging this album, playlist or
     /// artist would do, track by track. One request.
     ///
-    /// The scope is the SPA's own object (`GenreBulkSheet.svelte`): `album`,
-    /// `playlist` or `artist`, each with the server's own id. Exactly one of them
-    /// is set by [`Studio::bulk_scope`], and a request with none is refused before
-    /// it travels.
+    /// The scope is what the server reads (`webui/genre.py#_bulk_tracks`): the
+    /// page's own track ids for an album or a playlist (`GenreBulkSheet.svelte`
+    /// sends `data.tracks`), or `artist` for every library row of that artist.
+    /// The server has no `album` or `playlist` key — a scope naming one was
+    /// refused with 400 « tracks must be a list ». Exactly one of the two is set,
+    /// and a request with neither is refused before it travels.
     pub async fn bulk_preview_scope(
         &self,
-        album: Option<&str>,
-        playlist: Option<&str>,
+        tracks: &[String],
         artist: Option<&str>,
         tag: &str,
     ) -> Result<BulkPreviewView, CoreError> {
-        let scope = bulk_scope(album, playlist, artist)?;
+        let scope = bulk_scope(tracks, artist)?;
         self.bulk_preview(&scope, tag).await
     }
 
@@ -1224,23 +1225,15 @@ impl TrainingSink for StateSink {
 /// The one scope a bulk sheet can name: an album, a playlist or an artist (the
 /// page's own three doors). More than one — or none — is a body the server would
 /// refuse, so it is refused here.
-fn bulk_scope(
-    album: Option<&str>,
-    playlist: Option<&str>,
-    artist: Option<&str>,
-) -> Result<serde_json::Value, CoreError> {
-    let named: Vec<(&str, &str)> = [("album", album), ("playlist", playlist), ("artist", artist)]
-        .into_iter()
-        .filter_map(|(key, value)| value.map(|value| (key, value)))
-        .collect();
-    if named.len() != 1 {
-        return Err(CoreError::Invalid {
-            detail: "un lot désigne un album, une playlist ou un artiste — un seul".to_owned(),
-        });
+fn bulk_scope(tracks: &[String], artist: Option<&str>) -> Result<serde_json::Value, CoreError> {
+    let artist = artist.filter(|artist| !artist.is_empty());
+    match (tracks.is_empty(), artist) {
+        (true, Some(artist)) => Ok(serde_json::json!({ "artist": artist })),
+        (false, None) => Ok(serde_json::json!({ "tracks": tracks })),
+        _ => Err(CoreError::Invalid {
+            detail: "un lot désigne des titres ou un artiste — un seul".to_owned(),
+        }),
     }
-    let mut scope = serde_json::Map::new();
-    scope.insert(named[0].0.to_owned(), serde_json::Value::from(named[0].1));
-    Ok(serde_json::Value::Object(scope))
 }
 
 /// The candidates page as a view, from the device's copy.

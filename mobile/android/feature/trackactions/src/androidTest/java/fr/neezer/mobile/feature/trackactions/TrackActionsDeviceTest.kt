@@ -297,6 +297,10 @@ class TrackActionsDeviceTest {
         "Ajouter aux favoris",
         "Je n'aime pas",
         "Aller à l'album",
+        // Device-local, offered to every account (`trackmenu.js`): its own lot
+        // left it off until the downloads' queue took a single title.
+        "Télécharger",
+        "Télécharger en…",
     ).all { label -> rule.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
 
     /** The core, over the bench, once per test PROCESS (a phone installs one). */

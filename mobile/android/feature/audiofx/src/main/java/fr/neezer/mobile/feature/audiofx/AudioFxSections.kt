@@ -31,9 +31,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
@@ -42,6 +49,7 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzFader
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
@@ -206,6 +214,7 @@ private fun PanCard(model: AudioFxModel, state: FxState) {
             onChange = { fraction -> model.setBalance(fraction * 2f - 1f) },
             label = "Balance gauche-droite",
             valueText = "",
+            valueWidth = 0.dp,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -240,6 +249,26 @@ private fun PanCard(model: AudioFxModel, state: FxState) {
 @Composable
 private fun AudioCard(model: AudioFxModel, state: FxState) {
     FxCard(FxCopy.AUDIO_TITLE) {
+        Text(FxCopy.VOLUME, style = Sillon.type.label, color = Sillon.colors.tx)
+        Spacer(Modifier.height(NzSpacing.xs))
+        val shown = if (model.muted) 0f else model.level
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NzIconButton(
+                glyph = if (shown <= 0f) NzGlyph.Mute else NzGlyph.Volume,
+                contentDescription = FxCopy.MUTE,
+                onClick = model::toggleMute,
+                selected = model.muted,
+            )
+            Box(Modifier.weight(1f)) {
+                FxSlider(
+                    value = shown,
+                    onChange = model::setVolume,
+                    label = FxCopy.VOLUME_OUTPUT,
+                    valueText = FxFormat.percent(shown),
+                )
+            }
+        }
+        Spacer(Modifier.height(NzSpacing.m))
         Text(FxCopy.NORMALIZATION, style = Sillon.type.label, color = Sillon.colors.tx)
         Spacer(Modifier.height(NzSpacing.xs))
         FxChoiceRow(
@@ -325,21 +354,28 @@ private fun PresetsBlock(model: AudioFxModel, state: FxState) {
             NzButton(FxCopy.CANCEL, { model.cancelNaming() }, kind = NzButtonKind.Ghost)
         }
     } else {
-        val label = when {
-            selection == null -> ""
-            selection.builtin -> "« ${selection.name} » · intégré"
-            else -> "« ${selection.name} » · à jour."
-        }
-        if (label.isNotEmpty()) {
-            // Above the buttons, on its own line: beside them it was squeezed
-            // into a two-character column (the first capture).
-            Text(
-                text = label,
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        // `.pstate`: what the curve is, in the web's words — a built-in, one of
+        // mine (« modifié » in bold once the curve or the level moved), or
+        // nothing named at all. Above the buttons, on its own line: beside them
+        // it was squeezed into a two-character column (the first capture).
+        Text(
+            text = buildAnnotatedString {
+                when {
+                    selection == null -> append(FxCopy.CUSTOM_SETTING)
+                    selection.builtin -> append("« ${selection.name} » · intégré")
+                    selection.modified -> {
+                        append("« ${selection.name} » · ")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Sillon.colors.tx)) {
+                            append(FxCopy.MODIFIED)
+                        }
+                    }
+                    else -> append("« ${selection.name} »")
+                }
+            },
+            style = Sillon.type.bodySmall,
+            color = Sillon.colors.dim,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -348,7 +384,15 @@ private fun PresetsBlock(model: AudioFxModel, state: FxState) {
             if (selection?.builtin == true || selection == null) {
                 NzButton(FxCopy.SAVE_AS, { model.openNaming() }, kind = NzButtonKind.Secondary)
             } else {
-                NzButton(FxCopy.UPDATE, { model.updateSelected() }, kind = NzButtonKind.Secondary)
+                // Disabled until there is something to write (the SPA's
+                // `disabled={!dirty}`): pressing it on an unchanged preset did a
+                // write that changed nothing and said nothing.
+                NzButton(
+                    FxCopy.UPDATE,
+                    { model.updateSelected() },
+                    kind = NzButtonKind.Secondary,
+                    enabled = selection.modified,
+                )
                 NzButton(FxCopy.DELETE, { model.deleteSelected() }, kind = NzButtonKind.Ghost)
             }
         }
@@ -465,6 +509,7 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
             onChange = { fraction -> model.setCrossfade(state.crossfadeEnabled, fraction * 12f) },
             label = FxCopy.CROSSFADE_DURATION,
             valueText = FxFormat.fade(state.crossfadeS),
+            valueWidth = 104.dp,
             enabled = state.crossfadeEnabled,
         )
         Spacer(Modifier.height(NzSpacing.m))
@@ -479,14 +524,19 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
             onChange = { fraction -> model.setSkipFade(state.crossfadeOnSkip, fraction * 5f) },
             label = FxCopy.SKIP_DURATION,
             valueText = FxFormat.skipFade(state.crossfadeSkipS),
+            valueWidth = 104.dp,
             enabled = state.crossfadeEnabled && state.crossfadeOnSkip,
         )
         Spacer(Modifier.height(NzSpacing.m))
         FxSwitchRow(FxCopy.TRIM, state.trim, model::setTrim)
-        Text(
-            text = FxCopy.trimThreshold(state.trimDb),
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
+        val span = FxCopy.TRIM_DB_MAX - FxCopy.TRIM_DB_MIN
+        FxSlider(
+            value = (state.trimDb - FxCopy.TRIM_DB_MIN) / span,
+            onChange = { fraction -> model.setTrimDb(FxCopy.TRIM_DB_MIN + fraction * span) },
+            label = FxCopy.TRIM_THRESHOLD,
+            valueText = FxCopy.trimThreshold(state.trimDb),
+            valueWidth = 104.dp,
+            enabled = state.trim,
         )
     }
 }
@@ -596,6 +646,13 @@ private fun FxSlider(
     label: String,
     valueText: String,
     enabled: Boolean = true,
+    /**
+     * The readout's column. `.val` is 46 px, right-aligned, for « 57 % »; the
+     * fades' words (« enchaîné direct ») need their own, fixed so the rail does
+     * not change length under the thumb as the text changes. `0.dp`: no column
+     * (the balance has its labels under the rail).
+     */
+    valueWidth: Dp = 52.dp,
 ) {
     val colors = Sillon.colors
     val current = rememberUpdatedState(value)
@@ -622,6 +679,7 @@ private fun FxSlider(
                 .semantics {
                     contentDescription = label
                     progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
+                    if (!enabled) disabled()
                 }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
@@ -674,15 +732,18 @@ private fun FxSlider(
                 )
             }
         }
-        Text(
-            text = valueText,
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(104.dp),
-        )
+        if (valueWidth > 0.dp) {
+            Text(
+                text = valueText,
+                style = Sillon.type.label,
+                color = if (enabled) colors.tx else colors.dim,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.width(valueWidth),
+            )
+        }
     }
 }
 

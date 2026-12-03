@@ -1,0 +1,300 @@
+package fr.neezer.mobile.feature.trackactions
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.designsystem.CoverImage
+import fr.neezer.mobile.designsystem.Icon
+import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.designsystem.Sillon
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.NzCore
+import uniffi.nz_ffi.PlayerCommand
+
+/**
+ * An album, an artist or a playlist as a CARD shows it (`Card.svelte`): the
+ * kind, the id its page opens by (`entityRef`), and the labels a favourite needs
+ * when the star is the first thing that ever named it (`trackmenu.js#entityMeta`).
+ */
+data class EntityTarget(
+    /** `album`, `artist` or `playlist`. */
+    val kind: String,
+    val id: String,
+    val title: String,
+    val cover: String? = null,
+    /** Set on a catalogue row: what makes « Ajouter aux favoris » possible. */
+    val deezerId: String? = null,
+    val artist: String? = null,
+    val artistId: String? = null,
+)
+
+/** One entry of a card's menu (`trackmenu.js#buildEntityMenu`), in its order. */
+enum class EntityEntry(val label: String, val glyph: NzGlyph) {
+    Play("Lire", NzGlyph.Play),
+    Open("Ouvrir", NzGlyph.Open),
+    Download("Télécharger", NzGlyph.Download),
+    Favorite("Ajouter aux favoris", NzGlyph.Heart),
+    Follow("Suivre", NzGlyph.Heart),
+}
+
+/**
+ * `buildEntityMenu`'s list: « Lire », « Ouvrir », « Télécharger » for what has
+ * titles to keep, « Ajouter aux favoris » for a catalogue album or playlist, and
+ * « Suivre » for an artist. The playlist's folder entries are the library's own
+ * menu (its cards carry them); a card elsewhere does not know the library's tree.
+ */
+fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<EntityEntry> = buildList {
+    add(EntityEntry.Play)
+    add(EntityEntry.Open)
+    val listed = target.kind == "album" || target.kind == "playlist"
+    if (listed && canDownload) add(EntityEntry.Download)
+    if (listed && !target.deezerId.isNullOrEmpty()) add(EntityEntry.Favorite)
+    if (target.kind == "artist" && target.id.isNotEmpty()) add(EntityEntry.Follow)
+}
+
+/** What a card's menu does, behind a port so a JVM test counts the calls. */
+interface EntityActionsPort {
+    fun play(kind: String, id: String)
+
+    suspend fun download(target: EntityTarget)
+
+    suspend fun favorite(target: EntityTarget)
+}
+
+/** The real one: the app's player, the core's offline store and its favourite write. */
+class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
+    private val downloads = NzTrackDownloads(core)
+
+    override fun play(kind: String, id: String) {
+        TrackActionsPlayerHolder.api()?.command(PlayerCommand.PlayEntity(kind = kind, id = id, shuffle = false), 0uL)
+    }
+
+    override suspend fun download(target: EntityTarget) {
+        downloads.downloadSet(target.kind, target.id, target.title)
+    }
+
+    override suspend fun favorite(target: EntityTarget) {
+        core.screens().setEntityFavorite(
+            target.kind,
+            target.id,
+            true,
+            target.title,
+            target.artist,
+            target.artistId,
+        )
+    }
+}
+
+/**
+ * Runs one entry: each is ONE call, and its answer is a toast in the web's own
+ * words (`actions.js`: « Ajouté à vos favoris », « Échec de la mise à jour »).
+ */
+class EntityMenuRunner(
+    private val port: EntityActionsPort,
+    private val scope: CoroutineScope,
+    private val toast: (String) -> Unit,
+) {
+    fun run(entry: EntityEntry, target: EntityTarget, nav: NzNavigator) {
+        when (entry) {
+            EntityEntry.Play -> port.play(target.kind, target.id)
+            EntityEntry.Open -> entityLink(target)?.let(nav::go)
+            EntityEntry.Download -> scope.launch {
+                try {
+                    port.download(target)
+                    toast("« ${target.title} » ajouté aux téléchargements")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    toast("Téléchargement impossible : ${NzErrors.text(e)}")
+                }
+            }
+            EntityEntry.Favorite, EntityEntry.Follow -> scope.launch {
+                try {
+                    port.favorite(target)
+                    toast(if (entry == EntityEntry.Follow) "Artiste suivi" else "Ajouté à vos favoris")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    toast("Échec de la mise à jour : ${NzErrors.text(e)}")
+                }
+            }
+        }
+    }
+}
+
+/** The page a card opens. */
+fun entityLink(target: EntityTarget): AppLink? = when (target.kind) {
+    "album" -> AppLink.Album(target.id)
+    "artist" -> AppLink.Artist(target.id)
+    "playlist" -> AppLink.Playlist(target.id)
+    else -> null
+}
+
+/**
+ * The cards' ONE menu, like [TrackActions] for the rows: a long press on any
+ * album, artist or playlist card opens it, and the shell draws it once
+ * ([EntityActionsHost]).
+ */
+object EntityActions {
+    data class Request(val target: EntityTarget, val nav: NzNavigator)
+
+    private val current = mutableStateOf<Request?>(null)
+
+    fun currentRequest(): Request? = current.value
+
+    fun open(target: EntityTarget, nav: NzNavigator) {
+        if (target.id.isEmpty()) return
+        current.value = Request(target, nav)
+    }
+
+    fun close() {
+        current.value = null
+    }
+
+    /** A card's round « Lire » (`Card.svelte#play`): the entity at once. */
+    fun play(kind: String, id: String) {
+        if (id.isEmpty()) return
+        NzBridge.core?.let(::NzEntityActionsPort)?.play(kind, id)
+    }
+}
+
+/** Placed once by the shell, next to [TrackActionsHost]. */
+@Composable
+fun EntityActionsHost() {
+    val request = EntityActions.currentRequest() ?: return
+    val core = NzBridge.core ?: return
+    val scope = rememberCoroutineScope()
+    val runner = remember(core, scope) {
+        EntityMenuRunner(NzEntityActionsPort(core), scope) { NzToasts.show(it) }
+    }
+    EntityMenuSheet(
+        target = request.target,
+        entries = entityEntries(request.target),
+        onRun = { entry ->
+            EntityActions.close()
+            runner.run(entry, request.target, request.nav)
+        },
+        onDismiss = EntityActions::close,
+    )
+}
+
+/** The menu itself, the track menu's look: the sleeve frosted behind, one row per entry. */
+@Composable
+fun EntityMenuSheet(
+    target: EntityTarget,
+    entries: List<EntityEntry>,
+    onRun: (EntityEntry) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = Sillon.colors
+    NzSheet(
+        visible = true,
+        onDismiss = onDismiss,
+        backdrop = { CoverImage(url = target.cover, sizeDp = 640.dp, seed = target.id) },
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
+                .semantics { contentDescription = ENTITY_MENU_MARKER },
+            verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
+        ) {
+            Text(
+                text = target.title,
+                style = Sillon.type.titleSmall,
+                color = colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = NzSpacing.s, end = NzSpacing.s, bottom = NzSpacing.s),
+            )
+            entries.forEach { entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sizeIn(minHeight = NzMinTouchTarget)
+                        .clip(RoundedCornerShape(NzRadius.field))
+                        .clickable(role = Role.Button) { onRun(entry) }
+                        .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                ) {
+                    Icon(glyph = entry.glyph, size = 18.dp, tint = colors.tx, contentDescription = null)
+                    Text(entry.label, style = Sillon.type.body, color = colors.tx)
+                }
+            }
+        }
+    }
+}
+
+/** The label a test waits for. */
+const val ENTITY_MENU_MARKER = "Actions de la carte"
+
+/**
+ * A card's round « Lire » (`Card.svelte .play`): always visible (a touch screen
+ * has no hover to reveal it), the accent fill, a soft drop. The FINGER always
+ * gets 44 dp; the disc follows the sleeve — the web's 44 px sits on a ~160 px
+ * card (28 %), and the same disc on an 82 dp sleeve (three columns at 360 dp,
+ * text at 130 %) covered half of it. So the disc is 28 % of [sleeve], kept
+ * between 32 and 44 dp, drawn in the touch box's bottom-right corner.
+ */
+@Composable
+fun EntityPlayButton(kind: String, id: String, title: String, modifier: Modifier = Modifier, sleeve: Dp = 160.dp) {
+    val colors = Sillon.colors
+    val disc = (sleeve * 0.28f).coerceIn(32.dp, 44.dp)
+    Box(
+        modifier = modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button) { EntityActions.play(kind, id) }
+            .semantics { contentDescription = "Lire $title" },
+        contentAlignment = Alignment.BottomEnd,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(disc)
+                .shadow(10.dp, CircleShape)
+                .clip(CircleShape)
+                .background(colors.btn),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(glyph = NzGlyph.Play, size = if (disc < 40.dp) 14.dp else 18.dp, tint = colors.onbtn, contentDescription = null)
+        }
+    }
+}

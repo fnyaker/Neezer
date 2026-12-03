@@ -49,6 +49,7 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             playAll = model::playAll,
             playGroup = model::playGroup,
             toggleGroup = model::toggleGroup,
+            favoriteGroup = model::favoriteGroup,
             toggleAll = model::toggleAll,
             openShelf = { kind ->
                 model.seenOnShelf()
@@ -56,6 +57,21 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             },
             playGroupAt = model::playGroupAt,
             retry = model::retry,
+            openRelease = { release -> nav.go(AppLink.Album(release.key)) },
+            releaseMenu = { release ->
+                fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                    fr.neezer.mobile.feature.trackactions.EntityTarget(
+                        kind = "album",
+                        id = release.key,
+                        title = release.title,
+                        cover = release.cover,
+                        deezerId = release.key,
+                        artist = release.artist.ifEmpty { null },
+                        artistId = release.artistId,
+                    ),
+                    nav,
+                )
+            },
         ),
         modifier = modifier,
     )
@@ -95,7 +111,7 @@ fun ReleaseShelfEntry(kind: String, nav: NzNavigator, modifier: Modifier = Modif
             search = model::search,
             sort = model::sort,
             reverse = model::reverse,
-            playRow = model::playRow,
+            playRow = { row -> TrackActions.tap(row, nav) { model.playRow(row) } },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
             retry = model::retry,

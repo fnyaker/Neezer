@@ -1,19 +1,27 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.designsystem.isDead
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzToasts
+import uniffi.nz_ffi.PlayerCommand
+import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -38,6 +46,10 @@ object TrackActions {
         val context: TrackActionsContext,
         /** Straight to « Ajouter à une playlist » (a row's « + »), no menu first. */
         val picker: Boolean = false,
+        /** « Enregistrer la file en playlist »: the queue's keys, in order. */
+        val queue: List<String>? = null,
+        /** Straight to « Remplacer le titre » (a dead row's badge), no menu first. */
+        val replace: Boolean = false,
     )
 
     private val current = mutableStateOf<Request?>(null)
@@ -53,6 +65,13 @@ object TrackActions {
      * a bug, rule 5).
      */
     var creditsSheet: (@Composable (TrackRow, () -> Unit) -> Unit)? = null
+
+    /**
+     * The genre sheet's door (MB18's `GenreTagHost`, « Étiqueter le genre… »),
+     * installed by the shell for the same reason as [creditsSheet]: until it is,
+     * the entry is not offered.
+     */
+    var genreSheet: (@Composable (TrackRow, () -> Unit) -> Unit)? = null
 
     /** What the host is drawing now, or `null`. Read by [TrackActionsHost]. */
     fun currentRequest(): Request? = current.value
@@ -79,6 +98,34 @@ object TrackActions {
     fun openPicker(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
         if (row == null) return
         current.value = Request(row, nav, context, picker = true)
+    }
+
+    /**
+     * The queue's « Enregistrer en playlist » (`QueueList.svelte`'s `.qsave`):
+     * the picker in its queue mode, the name form at once. [row] is the playing
+     * title, only so the sheet has a subject; [keys] are the whole queue, in order.
+     */
+    fun openQueueSave(row: TrackRow?, keys: List<String>, nav: NzNavigator) {
+        if (row == null) return
+        current.value = Request(row, nav, TrackActionsContext(surface = "queue"), picker = true, queue = keys)
+    }
+
+    /**
+     * A dead row's badge (`TrackRow.svelte`'s `.gonebadge` → `openReplace`): the
+     * replacement sheet at once, and closing it closes everything.
+     */
+    fun openReplace(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
+        if (row == null) return
+        current.value = Request(row, nav, context, replace = true)
+    }
+
+    /**
+     * A row's tap: a dead title (`isDead`) opens « Remplacer le titre » — it
+     * cannot play, and the web's 13 px badge is no target for a finger — and
+     * any other runs [play].
+     */
+    fun tap(row: TrackRow, nav: NzNavigator, play: () -> Unit) {
+        if (row.isDead) openReplace(row, nav) else play()
     }
 
     /** Closes the sheet (the veil, Escape, or an entry that did its job). */
@@ -123,6 +170,12 @@ data class TrackActionsContext(
     val offline: Boolean = false,
     val genreTag: Boolean = false,
     val markers: Boolean = false,
+    /**
+     * « Marquer cette position »: what the surface does with the playhead. The
+     * entry exists only when a surface hands this (the show page, while its
+     * episode plays) — never a button that marks nothing.
+     */
+    val markPosition: (() -> Unit)? = null,
 )
 
 /**
@@ -144,8 +197,11 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val sharer = remember(context) { AndroidSharer(context) }
     val scope = rememberCoroutineScope()
+    val downloads = remember(core) { core?.let(::NzTrackDownloads) ?: NoTrackDownloads }
     val creditsSheet = TrackActions.creditsSheet
     val credits = remember(creditsSheet) { creditsSheet != null }
+    val genreSheet = TrackActions.genreSheet
+    val genreDoor = remember(genreSheet) { genreSheet != null }
 
     if (service == null) {
         // A process whose core could not be built: no sheet rather than one that
@@ -167,24 +223,39 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 canKeep = request.context.canKeep,
                 canBrowse = request.context.canBrowse,
                 remote = request.context.remote,
-                downloaded = request.context.downloaded,
+                // Asked of the store, not of each caller: a row drawn before its
+                // download finished still reads « Retirer le téléchargement ».
+                downloaded = request.context.downloaded || request.row.downloaded ||
+                    downloads.isDownloaded(request.row.id),
                 episode = request.context.episode,
                 episodePlaying = request.context.episodePlaying,
                 channelId = request.context.channelId,
                 // The credits door is the shell's: hidden until it is installed.
                 credits = credits,
-                offline = request.context.offline,
-                genreTag = request.context.genreTag,
-                markers = request.context.markers,
+                // Device-local, so every account may download (`trackmenu.js`);
+                // the core leaves it off a remote control.
+                offline = request.context.offline || downloads !== NoTrackDownloads,
+                // The core still asks for an administrator (one library, one model).
+                genreTag = request.context.genreTag || genreDoor,
+                // Offered only with somewhere to put the mark.
+                markers = request.context.markPosition != null,
             ),
             scope = scope,
             creditsDoor = credits,
             closeHost = TrackActions::close,
+            downloads = downloads,
             initialRow = request.row,
+            markPosition = request.context.markPosition,
+            genreDoor = genreDoor,
         )
     }
     LaunchedEffect(model) {
-        if (request.picker) model.openPicker()
+        val queue = request.queue
+        when {
+            queue != null -> model.openQueueSave(queue)
+            request.picker -> model.openPicker()
+            request.replace -> model.openReplace()
+        }
     }
     val state by model.state.collectAsState()
 
@@ -193,6 +264,12 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
         // MB7's own sheet, over the screen the menu came from: one component for
         // the full-screen player's « À propos » and for this menu.
         creditsSheet.invoke(subject) { model.dismissCredits() }
+        return
+    }
+
+    val genreSubject = state.genre
+    if (genreSheet != null && genreSubject != null) {
+        genreSheet.invoke(genreSubject) { model.dismissGenre() }
         return
     }
 
@@ -217,6 +294,13 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onDismiss = if (request.picker) model::close else model::backToMenu,
             modifier = modifier,
         )
+        TrackActionsModel.Sheet.Share -> TrackShareHost(
+            row = state.row,
+            screens = screens,
+            sharer = model.sharer,
+            onClose = model::close,
+            modifier = modifier,
+        )
         TrackActionsModel.Sheet.Replace -> ReplaceSheet(
             state = state,
             onSearch = model::searchReplace,
@@ -224,11 +308,99 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onCommit = model::commitReplace,
             onDelete = model::deleteTarget,
             onRetry = model::retryCandidates,
-            onDismiss = model::backToMenu,
+            onDismiss = if (request.replace) model::close else model::backToMenu,
             modifier = modifier,
         )
     }
 }
+
+/**
+ * The share sheet over the real core: the link through `Screens`, the file
+ * through the process's [ShareFiles], « Télécharger » through the Storage Access
+ * Framework (the person picks where; no storage permission).
+ */
+@Composable
+private fun TrackShareHost(
+    row: TrackRow,
+    screens: Screens?,
+    sharer: TrackActionSharer,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val port = remember(screens) { screens?.let(::NzSharePort) } ?: return
+    val files = remember(context) { ShareFiles.get(context) }
+    val scope = rememberCoroutineScope()
+    val model = remember(row.id, port) {
+        ShareSheetModel(
+            row = row,
+            port = port,
+            files = files,
+            sharer = sharer,
+            copy = { text -> copyToClipboard(context, text) },
+            scope = scope,
+            preview = AndroidClipPreview(),
+            playhead = {
+                val player = TrackActionsPlayerHolder.api()
+                val now = player?.snapshot()?.current
+                if (now != null && (now.id == row.id || now.key == row.id)) player.position().positionS else null
+            },
+            pauseMain = { TrackActionsPlayerHolder.api()?.command(PlayerCommand.Pause, 0uL) },
+        )
+    }
+    // The preview's player never outlives the sheet (a back gesture, a rotation).
+    DisposableEffect(model) { onDispose { model.close() } }
+    val state by model.state.collectAsState()
+    val job by files.state.collectAsState()
+    val currentModel by rememberUpdatedState(model)
+    val saveAs = rememberLauncherForActivityResult(CreateShareDocument()) { uri ->
+        if (uri != null) currentModel.save(uri.toString())
+    }
+    val close = {
+        model.close()
+        onClose()
+    }
+    ShareSheet(
+        model = model,
+        state = state,
+        preparing = job != null,
+        actions = ShareSheetActions(
+            setMode = model::setMode,
+            setFormat = model::setFormat,
+            copy = model::copyLink,
+            shareLink = model::shareLink,
+            askRevoke = model::askRevoke,
+            cancelRevoke = model::cancelRevoke,
+            revoke = model::revoke,
+            download = {
+                try {
+                    saveAs.launch(model.fileName())
+                } catch (e: ActivityNotFoundException) {
+                    NzToasts.show("Aucune application ne peut enregistrer le fichier sur cet appareil.")
+                }
+            },
+            send = model::send,
+            dismiss = close,
+            setClipFormat = model::setClipFormat,
+            setSelection = model::setSelection,
+            setCursor = model::setCursor,
+            edgeToCursor = model::edgeToCursor,
+            togglePreview = model::togglePreview,
+        ),
+        modifier = modifier,
+    )
+}
+
+/** `CreateDocument` whose MIME type follows the file's extension (FLAC, MP3, AAC). */
+private class CreateShareDocument : ActivityResultContracts.CreateDocument("audio/*") {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, input).setType(shareMime(input))
+}
+
+private fun copyToClipboard(context: Context, text: String): Boolean = runCatching {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Lien de partage", text))
+}.isSuccess
 
 /**
  * The platform's share sheet: what "Partager…" hands the address to.

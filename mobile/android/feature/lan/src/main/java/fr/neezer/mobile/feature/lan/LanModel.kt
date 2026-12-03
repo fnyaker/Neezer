@@ -17,6 +17,7 @@ import uniffi.nz_ffi.LanDeviceFfi
 import uniffi.nz_ffi.LanFriendFfi
 import uniffi.nz_ffi.LanFriendsFfi
 import uniffi.nz_ffi.LanPlaylistFfi
+import uniffi.nz_ffi.LanServerFfi
 import uniffi.nz_ffi.LanSettingsFfi
 import uniffi.nz_ffi.LanSnapshotFfi
 import uniffi.nz_ffi.LanStateFfi
@@ -79,6 +80,17 @@ class LanModel(
         /** The friend whose playlist scope is open (a picker, not a route). */
         val pickerFor: String? = null,
         val playlistChoices: List<LanPlaylistFfi> = emptyList(),
+        /** The administrator's « Serveur » card; `null` for everybody else. */
+        val server: ScreenState<LanServerFfi>? = null,
+        /** The lifetime field, while the administrator types. */
+        val daysDraft: String = "",
+        val daysError: String? = null,
+        /** « Renouveler la clé » asked for its second tap. */
+        val confirmingRenew: Boolean = false,
+        val rotating: Boolean = false,
+        /** A server write's cause, with the same write again. */
+        val serverError: String? = null,
+        val serverAgain: (() -> Unit)? = null,
     ) {
         /** My devices, as the note's screen wants them ("what a person owns"). */
         val devicesSeen: List<LanDeviceFfi>
@@ -125,9 +137,108 @@ class LanModel(
             LanFeed.version.collect { publish() }
         }
         refresh()
+        if (port.isAdmin()) loadServer()
         scope.launch {
             runCatching { port.start() }
             publish()
+        }
+    }
+
+    // -- the administrator's « Serveur » card (`LanSettings.svelte`) ---------
+
+    /** Its own card: a refusal there never blanks the lists, which are everybody's. */
+    fun loadServer() {
+        _state.update { it.copy(server = ScreenState.Loading, serverError = null, serverAgain = null) }
+        scope.launch {
+            val result: ScreenState<LanServerFfi> = try {
+                val got = withContext(io) { port.serverSettings() }
+                _state.update { it.copy(daysDraft = got.credentialDays.toString()) }
+                ScreenState.Ready(got)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                ScreenState.Failed(NzErrors.text(e)) { loadServer() }
+            }
+            _state.update { it.copy(server = result) }
+        }
+    }
+
+    private fun serverNow(): LanServerFfi? = (_state.value.server as? ScreenState.Ready)?.data
+
+    /** The switch moves at once; a refusal puts it back with its cause. */
+    fun toggleServer() {
+        val before = serverNow() ?: return
+        val next = !before.enabled
+        _state.update { it.copy(server = ScreenState.Ready(before.copy(enabled = next)), serverError = null, serverAgain = null) }
+        scope.launch {
+            try {
+                val saved = withContext(io) { port.setServerEnabled(next) }
+                _state.update { it.copy(server = ScreenState.Ready(saved.copy(key = saved.key ?: before.key))) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _state.update {
+                    it.copy(server = ScreenState.Ready(before), serverError = NzErrors.text(e), serverAgain = ::toggleServer)
+                }
+            }
+        }
+    }
+
+    fun setDaysDraft(text: String) {
+        _state.update { it.copy(daysDraft = text.filter(Char::isDigit).take(3), daysError = null) }
+    }
+
+    /** `saveDays`: 7–90 or the field says so (0 request); the same value sends nothing. */
+    fun saveDays() {
+        val before = serverNow() ?: return
+        val value = _state.value.daysDraft.toIntOrNull()
+        if (value == null || value !in DAYS_MIN..DAYS_MAX) {
+            _state.update { it.copy(daysError = "Entre $DAYS_MIN et $DAYS_MAX jours.") }
+            return
+        }
+        if (value == before.credentialDays.toInt()) return
+        _state.update {
+            it.copy(server = ScreenState.Ready(before.copy(credentialDays = value.toUInt())), daysError = null, serverError = null)
+        }
+        scope.launch {
+            try {
+                val saved = withContext(io) { port.setCredentialDays(value) }
+                _state.update {
+                    it.copy(
+                        server = ScreenState.Ready(saved.copy(key = saved.key ?: before.key)),
+                        daysDraft = saved.credentialDays.toString(),
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _state.update {
+                    it.copy(
+                        server = ScreenState.Ready(before),
+                        daysDraft = before.credentialDays.toString(),
+                        serverError = NzErrors.text(e),
+                        serverAgain = ::saveDays,
+                    )
+                }
+            }
+        }
+    }
+
+    fun askRenew(on: Boolean) {
+        _state.update { it.copy(confirmingRenew = on) }
+    }
+
+    /** One POST, never twice at once; the new key's label stays on the card. */
+    fun renewKey() {
+        if (_state.value.rotating) return
+        _state.update { it.copy(rotating = true, confirmingRenew = false, serverError = null, serverAgain = null) }
+        scope.launch {
+            try {
+                val saved = withContext(io) { port.rotateKey() }
+                _state.update { it.copy(server = ScreenState.Ready(saved), daysDraft = saved.credentialDays.toString()) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _state.update { it.copy(serverError = NzErrors.text(e), serverAgain = ::renewKey) }
+            } finally {
+                _state.update { it.copy(rotating = false) }
+            }
         }
     }
 

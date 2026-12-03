@@ -11,31 +11,16 @@ import java.text.Normalizer
  * node suite) and carried across as ready sentences.
  */
 object DiscoveryCopy {
-    /** The page's title, said once: the shell's top bar names the route. */
-    const val RELEASES_LEAD =
-        "Les sorties récentes de tes artistes favoris, de ceux que tu écoutes le plus et de quelques artistes très proches d'eux."
-
     const val ALL_RELEASES = "Toutes les sorties"
-    const val ALL_RELEASES_HINT = "Regroupées par sortie, la plus récente d'abord."
     const val NOTHING_NEW_TITLE = "Rien de neuf pour l'instant"
-    const val NOTHING_NEW_BODY =
-        "Ajoute des artistes à tes favoris : leurs prochaines sorties apparaîtront ici."
-    const val SHELF_EMPTY_ARTISTS =
-        "Ajoute des artistes à tes favoris : leurs prochaines sorties apparaîtront ici."
-    const val SHELF_EMPTY_DISCOVERY =
-        "Le serveur proposera des artistes proches de tes favoris dès qu'il en trouvera."
     const val SHELF_FAILED = "Cette sélection n'a pas pu être chargée."
     const val OFFLINE_KEPT = "Hors ligne · version mémorisée"
     const val RÉCAP_OFFLINE_TITLE = "Ton récap a besoin du serveur"
     const val RÉCAP_INVALID_TITLE = "Cette année n'existe pas dans ton récap"
-    const val RÉCAP_INVALID_BODY =
-        "Le lien est peut-être incomplet, ou l'année est hors de l'historique de ce serveur."
-    const val RÉCAP_NO_YEARS = "Ton récap apparaîtra quand tu auras écouté quelques titres."
+    const val RÉCAP_NO_YEARS = "Pas encore de récap"
     const val EXPLORER_TITLE = "Parcourir par style"
     const val ALL_STATIONS = "Toutes les stations"
     const val STATIONS_EMPTY = "Aucun style analysé ne correspond à votre bibliothèque."
-    const val STYLE_HINT =
-        "Choisissez un niveau, puis « Découvrir » : le serveur cherche des playlists Deezer dans ce style et vérifie leurs titres."
 }
 
 /**

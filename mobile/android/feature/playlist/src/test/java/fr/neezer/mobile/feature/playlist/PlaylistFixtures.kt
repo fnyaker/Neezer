@@ -448,6 +448,16 @@ class FakePlaylistService(
         return membersWrite
     }
 
+    /** What `…/version` answers; `null` models a double without the probe. */
+    var probe: uniffi.nz_ffi.PlaylistVersionProbe? = null
+    var probeFailure: Exception? = null
+
+    override suspend fun version(id: String): uniffi.nz_ffi.PlaylistVersionProbe? {
+        note("version")
+        probeFailure?.let { throw it }
+        return probe
+    }
+
     override suspend fun invite(id: String, username: String, role: PlaylistRole): PlaylistMembersWrite {
         note("invite:$username")
         return membersWrite

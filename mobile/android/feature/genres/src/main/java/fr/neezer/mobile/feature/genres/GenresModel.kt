@@ -60,6 +60,12 @@ class GenresModel(
     private val causeText: (Throwable) -> String = { NzErrors.text(it) },
     /** Un travail du serveur se sonde toutes les 400 ms, et seulement tant qu'il travaille. */
     private val pollMs: Long = 400,
+    /**
+     * The tag sheet opened from elsewhere (the track menu's « Étiqueter le
+     * genre… », [GenreTagHost]): a label closes it, as `GenreTagSheet.svelte`
+     * does, and nothing of the studio is re-read behind it.
+     */
+    private val onSheetDone: (() -> Unit)? = null,
 ) {
     /** Un écran, ses quatre états (règle 3). */
     data class Section<T>(
@@ -86,10 +92,19 @@ class GenresModel(
     /** La feuille ouverte par-dessus l'écran. */
     sealed interface Sheet {
         /** L'étiquette d'UN titre (le menu d'un titre, MB10). */
-        data class Tag(val reference: String, val title: String) : Sheet
+        data class Tag(val reference: String, val title: String, val cover: String? = null) : Sheet
 
-        /** L'aperçu d'un lot (album, playlist, artiste). */
-        data class Bulk(val tag: String, val scopeLabel: String) : Sheet
+        /**
+         * Un lot (album, playlist, artiste) : `tag == null` tant que le genre
+         * n'est pas choisi (`step = "pick"`), puis l'aperçu (`"review"`).
+         * [scopeLabel] est « l'album », « la playlist » ou « l'artiste ».
+         */
+        data class Bulk(
+            val tag: String?,
+            val scopeLabel: String,
+            val title: String = "",
+            val cover: String? = null,
+        ) : Sheet
     }
 
     data class State(
@@ -137,6 +152,8 @@ class GenresModel(
         val sheetTagId: Long? = null,
         val bulk: Section<GenreBulkPreview> = Section(),
         val bulkTicked: Set<String> = emptySet(),
+        /** Le filtre de l'étape « choisir un genre ». */
+        val bulkQuery: String = "",
         val bulkApplying: Boolean = false,
     ) {
         val tags: List<GenreTagRow> get() = studio.data?.tags ?: emptyList()
@@ -713,8 +730,8 @@ class GenresModel(
 
     // --- the tag sheet of one track -----------------------------------------
 
-    fun openSheet(reference: String, title: String) {
-        state = state.copy(sheet = Sheet.Tag(reference, title))
+    fun openSheet(reference: String, title: String, cover: String? = null) {
+        state = state.copy(sheet = Sheet.Tag(reference, title, cover))
         scope.launch {
             try {
                 val sheet = withContext(io) { service.trackSheet(reference) }
@@ -761,9 +778,9 @@ class GenresModel(
                 )
                 val name = tagId?.let { id -> state.sheetRanked.firstOrNull { it.id == id }?.name }
                 toast(
-                    if (name != null) GenresCopy.labelled(title, name) else GenresCopy.SHEET_REMOVE,
+                    if (name != null) GenresCopy.labelled(title, name) else GenresCopy.SHEET_REMOVED,
                 )
-                loadStudio()
+                if (onSheetDone != null) closeSheet() else loadStudio()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -782,26 +799,91 @@ class GenresModel(
             sheetTitle = "",
             sheetTagId = null,
         )
+        onSheetDone?.invoke()
     }
 
     // --- the bulk sheet ------------------------------------------------------
 
-    /** L'aperçu d'un lot : un désaccord arrive DÉCOCHÉ (la règle de la page). */
-    fun openBulk(tag: String, scopeLabel: String, album: String? = null, playlist: String? = null, artist: String? = null) {
-        state = state.copy(sheet = Sheet.Bulk(tag, scopeLabel), bulk = Section(loading = true))
+    /** Le lot que la feuille désigne : les titres de la page, OU un artiste. */
+    private var bulkTracks: List<String> = emptyList()
+    private var bulkArtist: String? = null
+
+    /**
+     * `GenreBulkSheet.svelte#open` : la feuille s'ouvre sur le vocabulaire
+     * (étape « choisir »), lu du studio (la copie d'abord).
+     */
+    fun openBulkPick(
+        scopeLabel: String,
+        title: String,
+        cover: String? = null,
+        tracks: List<String> = emptyList(),
+        artist: String? = null,
+    ) {
+        bulkTracks = tracks
+        bulkArtist = artist
+        state = state.copy(
+            sheet = Sheet.Bulk(null, scopeLabel, title, cover),
+            bulk = Section(),
+            bulkTicked = emptySet(),
+            bulkQuery = "",
+        )
+        if (state.studio.data == null) loadStudio()
+    }
+
+    fun setBulkQuery(query: String) {
+        state = state.copy(bulkQuery = query)
+    }
+
+    /** Les genres que le filtre garde, dans l'ordre du vocabulaire. */
+    fun bulkTags(): List<GenreTagRow> {
+        val needle = state.bulkQuery.trim().lowercase()
+        return if (needle.isEmpty()) state.tags else state.tags.filter { it.name.lowercase().contains(needle) }
+    }
+
+    /** `choose(t)` : le genre choisi, l'aperçu de CE lot. */
+    fun chooseBulkTag(tag: String) {
+        val sheet = state.sheet as? Sheet.Bulk ?: return
+        openBulk(tag, sheet.scopeLabel, bulkTracks, bulkArtist, sheet.title, sheet.cover)
+    }
+
+    /** Une erreur de lecture du vocabulaire : « Réessayer ». */
+    fun retryStudio() = loadStudio()
+
+    /**
+     * L'aperçu d'un lot. Un désaccord arrive DÉCOCHÉ (la règle de la page), et
+     * un titre qui porte déjà ce genre est coché d'office mais n'est pas renvoyé
+     * (`picked[key] = !r.disagree && !r.same`).
+     */
+    fun openBulk(
+        tag: String,
+        scopeLabel: String,
+        tracks: List<String> = emptyList(),
+        artist: String? = null,
+        title: String = "",
+        cover: String? = null,
+    ) {
+        bulkTracks = tracks
+        bulkArtist = artist
+        state = state.copy(sheet = Sheet.Bulk(tag, scopeLabel, title, cover), bulk = Section(loading = true))
         scope.launch {
             try {
                 val preview = withContext(io) {
-                    service.bulkPreview(album = album, playlist = playlist, artist = artist, tag = tag)
+                    service.bulkPreview(tracks = tracks, artist = artist, tag = tag)
                 }
                 state = state.copy(
                     bulk = Section(data = preview),
-                    bulkTicked = preview.rows.filter { it.disagree.isEmpty() }.map { it.reference }.toSet(),
+                    bulkTicked = preview.rows.filter { it.disagree.isEmpty() && !it.same }.map { it.reference }.toSet(),
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state = state.copy(bulk = Section(failure = causeText(e)))
+                // `step = "pick"` : la cause, et le choix du genre de nouveau.
+                state = state.copy(
+                    sheet = Sheet.Bulk(null, scopeLabel, title, cover),
+                    bulk = Section(),
+                    actionError = causeText(e),
+                )
+                toast(causeText(e))
             }
         }
     }
@@ -815,23 +897,28 @@ class GenresModel(
     /** Un clic, une écriture : les titres cochés, et rien d'autre. */
     fun applyBulk() {
         val sheet = state.sheet as? Sheet.Bulk ?: return
+        val tag = sheet.tag ?: return
         if (state.bulkApplying || state.bulkTicked.isEmpty()) return
         val tracks = state.bulkTicked.toList()
         state = state.copy(bulkApplying = true)
         scope.launch {
             try {
-                val applied = withContext(io) { service.bulkApply(tracks, sheet.tag) }
+                val applied = withContext(io) { service.bulkApply(tracks, tag) }
                 state = state.copy(
                     bulkApplying = false,
                     sheet = null,
                     actionError = null,
                 )
                 toast(
-                    GenresCopy.bulkApplied(applied.applied.toInt()) +
+                    GenresCopy.bulkApplied(applied.applied.toInt(), tag) +
                         if (applied.missing > 0u) " · " + GenresCopy.bulkMissing(applied.missing.toInt()) else "",
                 )
-                loadStudio()
-                loadCandidates()
+                if (onSheetDone != null) {
+                    closeBulk()
+                } else {
+                    loadStudio()
+                    loadCandidates()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -842,7 +929,8 @@ class GenresModel(
     }
 
     fun closeBulk() {
-        state = state.copy(sheet = null, bulk = Section(), bulkTicked = emptySet())
+        state = state.copy(sheet = null, bulk = Section(), bulkTicked = emptySet(), bulkQuery = "")
+        onSheetDone?.invoke()
     }
 
     // --- the tabs and the shell ----------------------------------------------

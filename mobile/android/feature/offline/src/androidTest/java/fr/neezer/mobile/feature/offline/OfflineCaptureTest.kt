@@ -215,6 +215,8 @@ class OfflineCaptureTest {
 
         override suspend fun removeDownload(key: String) = Unit
 
+        override suspend fun removeAllDownloads(): Int = 0
+
         override suspend fun retry(key: String) = Unit
 
         override suspend fun retryAll() = Unit

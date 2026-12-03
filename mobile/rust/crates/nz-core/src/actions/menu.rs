@@ -157,6 +157,12 @@ pub struct MenuContext {
     pub genre_tag: bool,
     /// The podcast markers are on this device (MB13).
     pub markers: bool,
+    /// This phone is driving another person's player (a remote-control loan),
+    /// named by its owner. The phone keeps its OWN queue (MB19: the loan is a
+    /// screen, never a rebound player), so the owner's queue gets entries of its
+    /// own that say whose it is — the SPA's controller sends « Lire ensuite » /
+    /// « Ajouter à la file » to the owner (`commands.js#commandFor`).
+    pub loan_owner: Option<String>,
 }
 
 impl MenuContext {
@@ -204,6 +210,10 @@ pub enum MenuAction {
     PlayNext,
     /// Append the title to the queue (`player.addToQueue`).
     AddToQueue,
+    /// Insert it right after the playing title of the player this phone drives.
+    LoanPlayNext,
+    /// Append it to the queue of the player this phone drives.
+    LoanAddToQueue,
     /// Remove this queue row — by KEY, so a playhead that moved under an open
     /// menu cannot remove the wrong row (`webapp.md`'s own lesson).
     RemoveFromQueue { key: String },
@@ -315,6 +325,7 @@ fn episode_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
             "queue",
             MenuAction::AddToQueue,
         )));
+        loan_entries(&mut entries, ctx);
     }
     // Playing this very episode: offer a one-tap marker at the current position.
     if ctx.episode_playing && ctx.markers {
@@ -342,6 +353,29 @@ fn episode_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
     normalise(entries)
 }
 
+/// The owner's queue, while this phone drives another player: the same two
+/// verbs, each saying whose queue it fills.
+fn loan_entries(entries: &mut Vec<MenuEntry>, ctx: &MenuContext) {
+    let Some(owner) = ctx
+        .loan_owner
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+    else {
+        return;
+    };
+    entries.push(item(MenuItem::new(
+        format!("Lire ensuite sur le lecteur de {owner}"),
+        "remote",
+        MenuAction::LoanPlayNext,
+    )));
+    entries.push(item(MenuItem::new(
+        format!("Ajouter à la file de {owner}"),
+        "remote",
+        MenuAction::LoanAddToQueue,
+    )));
+}
+
 /// `buildTrackMenu`, in the SPA's own order.
 fn track_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
@@ -364,6 +398,7 @@ fn track_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
             "queue",
             MenuAction::AddToQueue,
         )));
+        loan_entries(&mut entries, ctx);
     }
 
     // Adding to a playlist is every account's business (a shared playlist with an
@@ -479,9 +514,23 @@ fn track_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
     // One entry per credited artist. A single credit stays a plain item (the
     // common case should not grow a submenu for nothing); a feat. track opens a
     // submenu so the guest is reachable too.
+    // The surface's own credits win; else the row's (`Row::artist_refs`, what
+    // every library, search, album and playlist row now carries).
+    let from_row: Vec<MenuPerson> = if ctx.artists.is_empty() {
+        row.artist_refs
+            .iter()
+            .map(|credit| MenuPerson {
+                id: credit.id.clone(),
+                name: credit.name.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let people: Vec<&MenuPerson> = ctx
         .artists
         .iter()
+        .chain(from_row.iter())
         .filter(|person| !person.id.is_empty())
         .collect();
     match people.len() {
@@ -656,6 +705,45 @@ mod tests {
 
     /// The queue's own row: what comes later can be removed, and nothing is
     /// queued twice (`run.mjs`'s "file d'attente (à venir)" surface).
+    /// During a remote-control loan, the owner's queue gets its own two
+    /// entries right after the phone's, saying whose queue they fill; none in
+    /// the queue editor, none without a loan, none for a blank owner.
+    #[test]
+    fn a_loan_adds_the_owners_queue_after_the_phones_own() {
+        let mut ctx = MenuContext::own_list();
+        ctx.loan_owner = Some("Léa".to_owned());
+        let entries = build(&row(1, "Titre 1"), &ctx);
+        let labels = labels_of(&entries);
+        assert_eq!(
+            &labels[..4],
+            &[
+                "Lire ensuite",
+                "Ajouter à la file",
+                "Lire ensuite sur le lecteur de Léa",
+                "Ajouter à la file de Léa",
+            ]
+        );
+        ctx.episode = true;
+        assert!(labels_of(&build(&row(1, "Épisode"), &ctx)).contains(&"Ajouter à la file de Léa"));
+
+        let mut queue = MenuContext::queue(3, Some(1));
+        queue.loan_owner = Some("Léa".to_owned());
+        assert!(
+            !labels_of(&build(&row(3, "Titre 3"), &queue))
+                .iter()
+                .any(|l| l.contains("Léa"))
+        );
+        for owner in [None, Some("  ".to_owned())] {
+            let mut ctx = MenuContext::own_list();
+            ctx.loan_owner = owner;
+            assert!(
+                !labels_of(&build(&row(1, "Titre 1"), &ctx))
+                    .iter()
+                    .any(|l| l.contains("lecteur de"))
+            );
+        }
+    }
+
     #[test]
     fn a_queue_row_ahead_of_the_playhead_removes_and_does_not_queue_again() {
         let entries = build(&row(3, "Titre 3"), &MenuContext::queue(3, Some(1)));
@@ -890,6 +978,40 @@ mod tests {
             MenuAction::GoToArtist {
                 id: "a-2".to_owned()
             }
+        );
+    }
+
+    /// The row's own credits (`Row::artist_refs`) open the artist when the
+    /// surface passed none: every library, search, album and playlist row now
+    /// names its artists' pages. Before, no surface passed `ctx.artists`, so
+    /// « Aller à l'artiste » was on no list at all.
+    #[test]
+    fn the_rows_own_credits_name_the_artist_page() {
+        let mut solo = row(1, "Titre");
+        solo.artist_refs = vec![crate::lists::ArtistRef {
+            id: "27".to_owned(),
+            name: "Daft Punk".to_owned(),
+        }];
+        let built = build(&solo, &MenuContext::own_list());
+        assert_eq!(
+            action_of(&built, "Aller à l'artiste"),
+            Some(&MenuAction::GoToArtist {
+                id: "27".to_owned()
+            })
+        );
+
+        // The surface's own list wins over the row's.
+        let mut ctx = MenuContext::own_list();
+        ctx.artists = vec![MenuPerson {
+            id: "a-1".to_owned(),
+            name: "Ascenseur".to_owned(),
+        }];
+        let built = build(&solo, &ctx);
+        assert_eq!(
+            action_of(&built, "Aller à l'artiste"),
+            Some(&MenuAction::GoToArtist {
+                id: "a-1".to_owned()
+            })
         );
     }
 

@@ -9,9 +9,9 @@
 # then the home with real covers) and then walks the screens a person uses:
 #
 #   Accueil → Explorer → Bibliothèque → Podcasts → Accueil
-#   → Réglages → Lecture & son → Mode voiture
+#   → Réglages → Lecture & son, then Apparence → Mode voiture
 #
-# Eight doors. Each one is a tap plus the literal ONLY that screen draws, so a
+# Nine doors. Each one is a tap plus the literal ONLY that screen draws, so a
 # tab that opens the previous screen, a screen that silently fails to load, or a
 # route that never arrives fails here instead of passing as "the shell opened".
 # After every step the process must still be `pidof fr.neezer.mobile`, and
@@ -25,7 +25,7 @@
 # voiture » died before its first frame on the minified build, and every CI job
 # stayed green because nothing OPENED it. This script opens it, on that build.
 #
-# Prints `release_journey=1 doors=8/8 car_settings=1 crash=0 seconds=<n>`; on a
+# Prints `release_journey=1 doors=9/9 car_settings=1 crash=0 seconds=<n>`; on a
 # failure it prints the door that failed, the screen's own texts, the last tree
 # (bounded) and the crash buffer's cause, then exits 1.
 #
@@ -128,7 +128,7 @@ if [[ -n "$evidence" ]]; then
     exec > >(tee "$evidence/journey.txt")
 fi
 
-readonly doors_expected=8
+readonly doors_expected=9
 doors=0
 car_settings=0
 started=$SECONDS
@@ -433,7 +433,7 @@ open_door "Podcasts" "Podcasts" "Podcasts Neezer"
 shot 04-podcasts
 open_door "Accueil (retour)" "Accueil" "Accueil Neezer"
 
-# --- 2. Réglages → Lecture & son → Mode voiture ------------------------------
+# --- 2. Réglages → Lecture & son, then Apparence → Mode voiture -------------
 # Réglages is the bottom bar's FIFTH item (L1 removed the top bar; it used to be
 # the top-bar action); its menu is proved by its filter's own label. The
 # Bibliothèque tab's WORD is « Biblio » (the SPA's label: 72 dp on a 360 dp bar),
@@ -447,17 +447,31 @@ shot 05-reglages
 open_door "Lecture & son" "Lecture & son" "Qualité demandée au serveur"
 shot 06-lecture-et-son
 
-# The car-settings card is the LAST of that section, behind the quality card and
-# the five effect cards (output, pan, audio, equaliser with its ten faders,
-# transitions): eight bounded swipes, along the margin so the faders' own drags
-# are never touched. Its button is the one gate M13 left; the Activity draws
+# The car-settings card lives under « Apparence », as the SPA places it: BACK
+# to the menu (proved by its filter's label), then « Apparence », proved by
+# « Couleur personnalisée », a title only `AppearanceSection` draws (the menu row
+# just tapped says « Apparence » too). The card is the last of the pane, under
+# the three theme cards. Its button is the one gate M13 left; the Activity draws
 # « Déclenchement », which no other screen has.
+adb_dev shell input keyevent KEYCODE_BACK >/dev/null
+if ! await_text "Chercher un réglage" 10; then
+    verdict 0
+    fail_screen "BACK from Lecture & son did not return to the Réglages menu"
+fi
+open_door "Apparence" "Apparence" "Couleur personnalisée"
 expected_needle="Déclenchement"
 if ! scroll_to_text "Mode voiture" 8; then
     printf 'door=Mode voiture opened=0 expected="%s"\n' "$expected_needle"
     verdict 0
-    fail_screen "no « Mode voiture » card in Lecture & son"
+    fail_screen "no « Mode voiture » card in Apparence"
 fi
+# `scroll_to_text` stops as soon as the card's TITLE enters the window, which
+# can leave its button under the mini player and the tab bar: both are drawn
+# over the pane and neither hides a node from the dump, so `tap_text` taps them
+# instead (CI 59cb88e6: the pane stayed on Apparence with the mini player's
+# title on screen, « Déclenchement » never came). The card is the pane's last:
+# one more swipe settles it at its end, where its bottom padding clears them.
+ui_swipe_up
 # The button asks for POST_NOTIFICATIONS (API 33+) and opens the Activity in the
 # same click: the permission dialog would cover the Activity and the dump would
 # describe the dialog. `ci-emulator.sh` installs with `-g`, but `pm clear` in the
@@ -486,13 +500,13 @@ shot 07-mode-voiture
 
 # BACK finishes the Activity (it is started NEW_TASK from the settings screen).
 # The pane returns at whatever offset it was left at, so either of its own card
-# titles names it — the car card just tapped, or the quality card at the top if
+# titles names it — the car card just tapped, or « Couleur personnalisée » if
 # the scroll state was rebuilt; neither exists on the car Activity.
 adb_dev shell input keyevent KEYCODE_BACK >/dev/null
 if ! await_text "Ouvrir les réglages" 6 &&
-    ! await_text "Qualité demandée au serveur" 10; then
+    ! await_text "Couleur personnalisée" 10; then
     verdict 0
-    fail_screen "BACK from the car settings did not return to Lecture & son"
+    fail_screen "BACK from the car settings did not return to Apparence"
 fi
 if ! tap_text "Accueil" || ! await_text "Accueil Neezer" 15; then
     verdict 0

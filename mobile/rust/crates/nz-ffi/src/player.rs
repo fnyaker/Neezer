@@ -145,6 +145,10 @@ pub struct NowPlaying {
     /// `deezer` or `local`.
     pub source: String,
     pub liked: bool,
+    /// An episode's show, for « Ouvrir le podcast » from the player's menu.
+    /// Defaulted so the Kotlin constructors written before it stay valid.
+    #[uniffi(default = None)]
+    pub channel_id: Option<String>,
 }
 
 /// The whole player, pushed on every CHANGE and never on a timer.
@@ -187,6 +191,9 @@ pub struct AudioSettings {
     pub quality: Quality,
     pub crossfade_s: f32,
     pub trim_silence: bool,
+    /// The silence threshold, dBFS, −70…−25 (`fade.trimDb`).
+    #[uniffi(default = -45.0)]
+    pub trim_db: f32,
     pub normalization: Normalization,
     /// The ten peaking bands, in dB (webapp's `AudioEffects`).
     pub eq_db: Vec<f32>,
@@ -910,6 +917,7 @@ fn snapshot_of(snapshot: core::Snapshot) -> PlayerSnapshot {
             quality: now.quality,
             source: now.source,
             liked: now.liked,
+            channel_id: now.channel_id,
         }),
         index: snapshot.index,
         len: snapshot.len,
@@ -990,6 +998,7 @@ fn audio_of(audio: core::AudioSettings) -> AudioSettings {
         quality: quality_of(audio.quality),
         crossfade_s: audio.crossfade_s,
         trim_silence: audio.trim_silence,
+        trim_db: audio.trim_db,
         normalization: normalization_of(audio.normalization),
         eq_db: audio.eq_db,
         eq_preset: audio.eq_preset,
@@ -1006,6 +1015,7 @@ fn core_audio(audio: AudioSettings) -> core::AudioSettings {
         quality: core_quality(audio.quality),
         crossfade_s: audio.crossfade_s,
         trim_silence: audio.trim_silence,
+        trim_db: audio.trim_db,
         normalization: core_normalization(audio.normalization),
         eq_db: audio.eq_db,
         eq_preset: audio.eq_preset,
@@ -1434,6 +1444,7 @@ mod tests {
                 quality: Quality::Auto,
                 crossfade_s: 3.0,
                 trim_silence: true,
+                trim_db: -52.0,
                 normalization: level,
                 eq_db: vec![0.0; 10],
                 eq_preset: Some("Plat".into()),

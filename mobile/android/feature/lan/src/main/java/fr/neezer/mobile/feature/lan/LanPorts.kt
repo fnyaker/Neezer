@@ -8,6 +8,7 @@ import uniffi.nz_ffi.LanApi
 import uniffi.nz_ffi.LanDeviceFfi
 import uniffi.nz_ffi.LanFriendsFfi
 import uniffi.nz_ffi.LanListener
+import uniffi.nz_ffi.LanServerFfi
 import uniffi.nz_ffi.LanSettingsFfi
 import uniffi.nz_ffi.LanSnapshotFfi
 import uniffi.nz_ffi.PeerSetFfi
@@ -74,6 +75,18 @@ interface LanPort {
 
     suspend fun removeFriend(userId: String)
 
+    // -- the server's own settings (an administrator's « Serveur » card) -----
+    /** The session's `/api/me` says administrator (memory, zero request). */
+    fun isAdmin(): Boolean
+
+    suspend fun serverSettings(): LanServerFfi
+
+    suspend fun setServerEnabled(on: Boolean): LanServerFfi
+
+    suspend fun setCredentialDays(days: Int): LanServerFfi
+
+    suspend fun rotateKey(): LanServerFfi
+
     /** The counted bytes of the node's state (worker rule 4: never an RSS). */
     fun memoryBytes(): Long
 }
@@ -131,6 +144,16 @@ internal class FfiLanPort : LanPort {
         api().setFriendScope(userId, all, playlists)
 
     override suspend fun removeFriend(userId: String) = api().removeFriend(userId)
+
+    override fun isAdmin(): Boolean = runCatching { api().isAdmin() }.getOrDefault(false)
+
+    override suspend fun serverSettings(): LanServerFfi = api().serverSettings()
+
+    override suspend fun setServerEnabled(on: Boolean): LanServerFfi = api().setServerEnabled(on)
+
+    override suspend fun setCredentialDays(days: Int): LanServerFfi = api().setCredentialDays(days.toUInt())
+
+    override suspend fun rotateKey(): LanServerFfi = api().rotateKey()
 
     override fun memoryBytes(): Long = api().memoryBytes().toLong()
 }

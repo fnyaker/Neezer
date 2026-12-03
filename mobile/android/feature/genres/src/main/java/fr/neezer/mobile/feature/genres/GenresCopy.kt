@@ -16,17 +16,14 @@ internal object GenresCopy {
     const val TAB_TREE = "Arbre"
     const val TAB_MODEL = "Modèle"
 
-    val TABS = listOf(TAB_TAG, TAB_LIBRARY, TAB_TREE, TAB_MODEL)
+    val TABS = listOf(TAB_LIBRARY, TAB_TREE, TAB_TAG, TAB_MODEL)
 
     // -- l'étiquetage --------------------------------------------------------
-    const val TITLE = "Genres"
+    const val TITLE = "Studio de genres"
     const val LOADING = "Chargement du studio…"
-    const val NO_CANDIDATES = "Plus rien à étiqueter"
-    const val NO_CANDIDATES_BODY =
-        "Tout ce qui a un genre est étiqueté. Étiqueter un titre depuis sa fiche en ajoute ici."
+    const val NO_CANDIDATES = "Plus rien à étiqueter pour l'instant."
     const val SORT_PLAYS = "Les plus écoutés"
-    const val SORT_ACTIVE = "Les moins sûrs"
-    const val RANKED_HINT = "Les neuf genres les plus probables pour ce titre."
+    const val SORT_ACTIVE = "Là où le modèle hésite"
     const val SEARCH_HINT = "Chercher un genre"
     const val UNDO = "Annuler"
     const val SKIP = "Passer"
@@ -36,25 +33,19 @@ internal object GenresCopy {
     const val PREVIEW = "Écouter un extrait"
     const val PREVIEW_STOP = "Arrêter l'extrait"
 
-    fun labelled(title: String, tag: String) = "« $title » : $tag"
+    fun labelled(title: String, tag: String) = "« $title » étiqueté $tag"
     fun undone(title: String) = "Annulé : « $title »"
     fun countLabel(count: Int, one: String, many: String) =
         "$count ${if (count > 1) many else one}"
 
     // -- la bibliothèque -----------------------------------------------------
     const val LIBRARY_TITLE = "Votre vocabulaire"
-    const val LIBRARY_BODY =
-        "Le studio a semé les genres du moteur. Ajoutez les vôtres : un genre " +
-            "s'étiquette, il ne se tape pas."
     const val NEW_TAG = "Nouveau genre"
     const val EDIT_TAG = "Renommer"
     const val DELETE_TAG = "Supprimer"
     const val DEFAULTS = "Genres du moteur"
     const val EMBED = "Calculer les empreintes"
     const val EMBED_FORCE = "Recalculer tout"
-    const val EMBED_BODY =
-        "Chaque titre archivé sans empreinte est décodé une fois. C'est le travail " +
-            "long du studio : il cède la place à ce que vous écoutez."
     const val EMBED_RUNNING = "Calcul des empreintes"
     const val EMBED_DONE = "Empreintes à jour"
     const val EMBED_FAILURES = "Échecs"
@@ -66,10 +57,7 @@ internal object GenresCopy {
     const val NO_TAG_NAME = "Un genre a besoin d'un nom"
 
     // -- l'arbre ------------------------------------------------------------
-    const val TREE_TITLE = "Qui est sous qui"
-    const val TREE_BODY =
-        "Un genre peut être sous plusieurs parents. Chaque écriture renvoie l'arbre " +
-            "entier : l'écran peint la réponse du serveur, jamais sa supposition."
+    const val TREE_TITLE = "Arbre des genres"
     const val TREE_SEARCH = "Chercher dans l'arbre"
     const val TREE_UNDO = "Annuler"
     const val TREE_RESET = "Arbre d'origine"
@@ -85,9 +73,7 @@ internal object GenresCopy {
 
     // -- le modèle ----------------------------------------------------------
     const val MODEL_TITLE = "Le modèle"
-    const val MODEL_NONE =
-        "Aucun modèle : le serveur classe avec ses règles et vos étiquettes. " +
-            "Entraînez-en un ci-dessous."
+    const val MODEL_NONE = "Aucun modèle actif."
     const val MODEL_READY = "en service"
     const val MODEL_UNUSABLE = "illisible par le serveur : il l'ignore"
     const val MODEL_SEND = "Envoyer au serveur"
@@ -100,19 +86,12 @@ internal object GenresCopy {
     const val TRAIN_AGAIN = "Réentraîner"
     const val TRAIN_NEED = "Il faut au moins deux genres de cinq titres étiquetés."
     const val SELF_TRAIN = "Apprendre aussi des titres non étiquetés"
-    const val SELF_TRAIN_BODY =
-        "Le modèle étiquette lui-même les titres dont il est sûr et s'en sert ; la " +
-            "seconde tête ne part que si elle fait mieux sur des titres qu'elle n'a pas vus."
     const val READY_TITLE = "Avant d'entraîner"
-    const val READY_BODY = "Titres étiquetés par genre. Cinq au minimum pour être appris."
     const val HEALTH = "Verdict"
     const val PER_CLASS = "Par genre"
     const val CONFUSIONS = "Confusions"
     const val CLEANUP = "Ce qui a été écarté"
     const val MEASURE = "Mesurer les titres étiquetés"
-    const val MEASURE_BODY =
-        "La mesure locale décode chaque titre archivé et n'envoie que des nombres : " +
-            "le serveur décide. Reprend où elle s'est arrêtée."
     const val MEASURE_STOP = "Arrêter la mesure"
     const val CONSTRUCTION = "Construction"
     const val TRAIN_MODES = "Capacité"
@@ -120,14 +99,6 @@ internal object GenresCopy {
     const val MODE_LINEAR = "Rapide"
     const val MODE_DEEP = "Approfondi"
     const val MODE_DEEP2 = "Maximum"
-
-    fun modeDescription(mode: String) = when (mode) {
-        MODE_LINEAR -> "Tête linéaire. Une seconde. Le bon choix par défaut."
-        MODE_DEEP -> "Réseau 256, une couche cachée. Quelques secondes."
-        MODE_DEEP2 -> "Réseau 2×512, deux couches cachées. Plusieurs minutes."
-        else -> "Tête linéaire, et un réseau seulement s'il fait mieux sur des " +
-            "titres qu'il n'a pas vus."
-    }
 
     fun balanced(percent: Int) = "$percent % sur des titres qu'il n'a pas vus"
     fun examples(count: Int) = countLabel(count, "exemple", "exemples")
@@ -141,15 +112,21 @@ internal object GenresCopy {
     fun relabelDone(scanned: Int, changed: Int) = "$scanned titres vus, $changed verdicts changés"
 
     // -- la feuille d'étiquette d'un titre ----------------------------------
-    const val SHEET_TITLE = "Étiqueter le genre"
+    const val SHEET_TITLE = "Donner un genre"
+    const val SHEET_LOADING = "Chargement des genres…"
+    const val SHEET_EMPTY = "Aucun genre dans le vocabulaire."
+    const val SHEET_REMOVED = "Étiquette retirée"
+    const val SHEET_SEARCH = "Chercher un genre…"
     const val SHEET_NONE = "Aucun genre"
     const val SHEET_REMOVE = "Retirer le genre"
     const val SHEET_WEARS = "porte"
 
     // -- la feuille de lot --------------------------------------------------
-    const val BULK_TITLE = "Donner un genre"
-    const val BULK_REVIEW =
-        "Un désaccord arrive décoché : seuls les titres cochés portent le genre."
+    const val BULK_FILTER = "Filtrer…"
+    const val BULK_NO_MATCH = "Aucun genre ne correspond."
+    const val BULK_READING = "Lecture des titres et de l'avis du modèle…"
+    fun bulkPickTitle(scope: String) = "Donner un genre à $scope"
+    fun bulkReviewTitle(tag: String) = "Étiqueter $tag"
     const val BULK_APPLY = "Étiqueter"
     const val BULK_EMPTY = "Aucun titre à étiqueter ici."
     const val BULK_SAME = "déjà ce genre"
@@ -159,7 +136,7 @@ internal object GenresCopy {
     const val BULK_UNJUDGED = "non jugés"
     const val BULK_MISSING = "hors bibliothèque"
 
-    fun bulkApplied(applied: Int) = countLabel(applied, "titre étiqueté", "titres étiquetés")
+    fun bulkApplied(applied: Int, tag: String) = countLabel(applied, "titre étiqueté", "titres étiquetés") + " $tag"
     fun bulkMissing(missing: Int) =
         countLabel(missing, "titre absent de la bibliothèque", "titres absents de la bibliothèque")
 

@@ -71,13 +71,14 @@ internal class FakeAudioFx(
     )
 
     override fun setTrim(on: Boolean) = apply("trim=$on", state.copy(trim = on))
+    override fun setTrimDb(db: Float) = apply("trimDb=$db", state.copy(trimDb = db.toInt()))
 
     override fun setOutput(mode: String) = apply("output=$mode", state.copy(output = mode))
 
     override fun savePreset(name: String): FxPreset? {
         failure?.let { throw it }
         writes += "save=$name"
-        val preset = FxPreset(id = "p-new", name = name, builtin = false, spark = List(10) { 0.5f })
+        val preset = FxPreset(id = "p-new", name = name, builtin = false, spark = List(10) { 0.5f }, modified = false)
         state = state.copy(presets = state.presets + preset, activePreset = preset.id)
         return preset
     }
@@ -144,6 +145,8 @@ internal class FakeAudioFx(
         failure?.let { throw it }
         writes += "volume=$volume"
         this.level = volume
+        // The engine's rule (`nz-player/src/state.rs#set_volume`): a level unmutes.
+        muted = false
     }
 
     override fun toggleMute() {
@@ -155,13 +158,13 @@ internal class FakeAudioFx(
 /** The card's data for the tests and the screenshots. */
 internal object FxFixtures {
     fun presets() = listOf(
-        FxPreset("flat", "Plat", true, List(10) { 0.5f }),
-        FxPreset("bass", "Basses+", true, List(10) { 0.6f }),
-        FxPreset("vocal", "Voix", true, List(10) { 0.45f }),
-        FxPreset("treble", "Aigus+", true, List(10) { 0.55f }),
-        FxPreset("loud", "Loudness", true, List(10) { 0.5f }),
-        FxPreset("p-car", "Voiture", false, List(10) { 0.62f }),
-        FxPreset("p-night", "Nuit", false, List(10) { 0.4f }),
+        FxPreset("flat", "Plat", true, List(10) { 0.5f }, false),
+        FxPreset("bass", "Basses+", true, List(10) { 0.6f }, false),
+        FxPreset("vocal", "Voix", true, List(10) { 0.45f }, false),
+        FxPreset("treble", "Aigus+", true, List(10) { 0.55f }, false),
+        FxPreset("loud", "Loudness", true, List(10) { 0.5f }, false),
+        FxPreset("p-car", "Voiture", false, List(10) { 0.62f }, false),
+        FxPreset("p-night", "Nuit", false, List(10) { 0.4f }, false),
     )
 
     fun state(

@@ -36,6 +36,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -157,6 +176,7 @@ private fun UsersPage(model: AdminModel, state: AdminModel.State) {
         if (sheet != null || openUser != null) {
             when (sheet) {
                 is AdminModel.Sheet.Invite -> InviteSheet(model, state, sheet.source)
+                is AdminModel.Sheet.InviteDetail -> InviteDetailSheet(model, state, sheet.invite)
                 is AdminModel.Sheet.Confirm -> ConfirmSheet(model, state, sheet)
                 null -> state.rows.users().firstOrNull { it.id == openUser }?.let { UserSheet(model, state, it) }
             }
@@ -193,39 +213,48 @@ internal fun adminUsersPhase(state: AdminModel.State): String = when {
 @Composable
 private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String) {
     val colors = Sillon.colors
-    // The SPA's head, re-flowed for a phone: the two actions on their own
-    // line (a count line squeezed beside them wrapped mid-phrase), then what
-    // the list is and when it was refreshed, full width.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NzButton(
-            text = "Inviter",
-            onClick = { model.openInvite() },
-            glyph = NzGlyph.PersonAdd,
-        )
-        NzIconButton(
-            glyph = NzGlyph.Refresh,
-            contentDescription = "Rafraîchir la liste",
-            onClick = model::refresh,
-            enabled = !state.usersLoading,
-        )
-    }
-    if (state.usersFailure == null) {
-        Text(
-            text = state.countLine(),
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
-    }
-    state.refreshedAt?.let { at ->
-        Text(
-            text = "Actualisé à " + AdminCopy.clockTimeOf(at),
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
+    // `.admin-head` under 640 px: a column — the count line first (mono
+    // capitals, « · Actualisé à … » in plain case after it), then the two
+    // actions pushed to the end.
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (state.usersFailure == null) {
+            val count = state.countLine().uppercase(java.util.Locale.FRENCH)
+            val fresh = state.refreshedAt?.let { " · Actualisé à " + AdminCopy.clockTimeOf(it) }
+            Text(
+                text = buildAnnotatedString {
+                    append(count)
+                    if (fresh != null) {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = Sillon.type.bodySmall.fontFamily,
+                                letterSpacing = 0.sp,
+                                color = colors.dim.copy(alpha = 0.8f),
+                            ),
+                        ) { append(fresh) }
+                    }
+                },
+                style = Sillon.type.labelMono.copy(lineHeight = 16.5.sp),
+                color = colors.dim,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NzButton(
+                text = "Inviter",
+                onClick = { model.openInvite() },
+                glyph = NzGlyph.PersonAdd,
+            )
+            NzIconButton(
+                glyph = NzGlyph.Refresh,
+                contentDescription = "Rafraîchir la liste",
+                onClick = model::refresh,
+                enabled = !state.usersLoading,
+            )
+        }
     }
 
     if (state.usersStale) AdminStaleNote()
@@ -237,23 +266,10 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
         onClear = model::clearQuery,
     )
     if (state.query.trim().length == 1) {
-        AdminHint("Saisissez au moins 2 caractères pour filtrer.")
+        AdminHint("2 caractères minimum.")
     }
 
-    AdminChips(
-        options = AdminCopy.FILTERS.map { it.id to it.label },
-        selected = state.filter.id,
-        onSelect = { model.setFilter(AccountFilter.of(it)) },
-    )
-    if (state.hasFilters) {
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(
-                text = "Effacer les filtres",
-                onClick = model::clearFilters,
-                kind = NzButtonKind.Secondary,
-            )
-        }
-    }
+    AccountFilters(state = state, onSelect = model::setFilter, onClear = model::clearFilters)
 
     state.actionError?.let { AdminError(it) }
 
@@ -277,7 +293,7 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(text = state.rangeLine(), style = Sillon.type.bodySmall, color = colors.dim)
+            Text(text = state.rangeLine().uppercase(java.util.Locale.FRENCH), style = Sillon.type.labelMono, color = colors.dim)
             Spacer(Modifier.weight(1f))
             NzButton(
                 text = if (state.moreLoading) "Chargement…" else "Charger plus",
@@ -287,10 +303,10 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
             )
         }
     } else if (state.visible.isNotEmpty()) {
-        Text(text = state.rangeLine(), style = Sillon.type.bodySmall, color = colors.dim)
+        Text(text = state.rangeLine().uppercase(java.util.Locale.FRENCH), style = Sillon.type.labelMono, color = colors.dim)
     }
     if (state.capped) {
-        AdminHint("${AdminCopy.MAX_ROWS} comptes chargés. Affinez la recherche pour trouver les autres.")
+        AdminHint("${AdminCopy.MAX_ROWS} comptes chargés.")
     }
 }
 
@@ -299,28 +315,24 @@ private fun EmptyAccounts(model: AdminModel, state: AdminModel.State) {
     when {
         state.filter == AccountFilter.Invited && state.term.isNotEmpty() -> EmptyState(
             title = "Aucune invitation ne correspond.",
-            body = "Essayez un autre nom ou retirez la recherche.",
             actionLabel = "Effacer les filtres",
             onAction = model::clearFilters,
             glyph = NzGlyph.PersonAdd,
         )
         state.filter == AccountFilter.Invited -> EmptyState(
             title = "Aucune invitation en attente.",
-            body = "Un lien d'invitation crée un compte membre, une seule fois.",
             actionLabel = "Inviter quelqu'un",
             onAction = { model.openInvite() },
             glyph = NzGlyph.PersonAdd,
         )
         state.hasFilters -> EmptyState(
             title = "Aucun compte ne correspond.",
-            body = "Essayez un autre nom ou retirez les filtres.",
             actionLabel = "Effacer les filtres",
             onAction = model::clearFilters,
             glyph = NzGlyph.Users,
         )
         else -> EmptyState(
             title = "Aucun compte pour l'instant.",
-            body = "Invitez la première personne : le lien crée un compte membre, une seule fois.",
             actionLabel = "Inviter quelqu'un",
             onAction = { model.openInvite() },
             glyph = NzGlyph.PersonAdd,
@@ -328,7 +340,88 @@ private fun EmptyAccounts(model: AdminModel, state: AdminModel.State) {
     }
 }
 
-/** The table: the accounts, then the pending invitations under their own line. */
+/**
+ * `.filters`: one scrolling line of outlined pills (13/600, dim), the chosen one
+ * on the accent, each with its count in mono at 72 % when it is KNOWN (`null`
+ * until every account is loaded — a guess is not a count), and « Effacer les
+ * filtres » as an underlined accent link at the end of the line.
+ */
+@Composable
+private fun AccountFilters(
+    state: AdminModel.State,
+    onSelect: (AccountFilter) -> Unit,
+    onClear: () -> Unit,
+) {
+    val colors = Sillon.colors
+    val pill = RoundedCornerShape(NzRadius.pill)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp)
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AdminCopy.FILTERS.forEach { item ->
+            val filter = item
+            val on = state.filter == filter
+            val count = state.chipCount(filter)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clip(pill)
+                    .background(if (on) colors.ac else Color.Transparent, pill)
+                    .border(1.dp, if (on) colors.ac else colors.ln, pill)
+                    .selectable(selected = on, role = Role.RadioButton) { onSelect(filter) }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val ink = if (on) colors.onac else colors.dim
+                Text(
+                    item.label,
+                    style = Sillon.type.label.copy(fontSize = 13.sp, fontWeight = if (on) FontWeight.W700 else FontWeight.W600),
+                    color = ink,
+                    maxLines = 1,
+                )
+                if (count != null) {
+                    Text(
+                        count.toString(),
+                        style = Sillon.type.mono.copy(fontSize = 11.sp),
+                        color = ink.copy(alpha = 0.72f),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (state.hasFilters && state.visible.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clickable(role = Role.Button, onClick = onClear)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Effacer les filtres",
+                    style = Sillon.type.label.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.W600,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    color = colors.acText,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * `.cards`: no box around the list — a hairline above it and one under each
+ * card, the accounts first, then « INVITATIONS EN ATTENTE » on its own line.
+ */
 @Composable
 private fun AccountTable(model: AdminModel, state: AdminModel.State) {
     val colors = Sillon.colors
@@ -339,16 +432,18 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(NzRadius.card))
-            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.card))
-            .background(colors.s1),
+            .padding(top = 10.dp)
+            .hairline(colors.ln, top = true),
     ) {
         state.visibleUsers.forEach { user ->
             AccountRowItem(
                 name = user.name,
-                subtitle = "${AdminCopy.roleLabel(user)} · ${AdminCopy.stateLabel(user)}",
+                role = AdminCopy.roleLabel(user),
+                admin = user.admin,
+                stateText = AdminCopy.stateLabel(user),
+                stateGlyph = if (user.disabled) NzGlyph.MinusCircle else NzGlyph.Check,
+                stateStrong = !user.disabled,
                 detail = "Dernière connexion : " + AdminCopy.lastSeenLabel(user),
-                isAdmin = user.admin,
                 isMe = user.name == state.adminName,
                 isInvite = false,
                 onClick = { model.openUser(user) },
@@ -360,76 +455,138 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
                     text = "INVITATIONS EN ATTENTE",
                     style = Sillon.type.labelMono,
                     color = colors.dim,
-                    modifier = Modifier.padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hairline(colors.ln, top = false)
+                        .padding(12.dp),
                 )
             }
             state.visibleInvites.forEach { invite ->
+                val key = AdminCopy.inviteKey(invite)
                 AccountRowItem(
                     name = AdminCopy.inviteName(invite),
-                    subtitle = "Membre · " + AdminCopy.inviteStateLabel(invite),
-                    detail = AdminCopy.lastSeenLabel(invite),
-                    isAdmin = false,
+                    role = "Membre",
+                    admin = false,
+                    stateText = AdminCopy.inviteStateLabel(invite),
+                    stateGlyph = when (key) {
+                        "invite" -> NzGlyph.Link
+                        "expired" -> NzGlyph.Timer
+                        "revoked" -> NzGlyph.MinusCircle
+                        else -> NzGlyph.Check
+                    },
+                    stateStrong = false,
+                    detail = "Invitation créée " + AdminCopy.relativeTime(invite.created) +
+                        " · " + AdminCopy.lastSeenLabel(invite),
                     isMe = false,
                     isInvite = true,
-                    onClick = { model.openInvite(invite) },
+                    onClick = { model.openInviteDetail(invite) },
                 )
             }
         }
     }
 }
 
-/** One line of the table: a groove avatar, the name, the role, the state. */
+/** A 1 dp line along the top or the bottom edge, drawn behind the content. */
+private fun Modifier.hairline(color: Color, top: Boolean): Modifier = drawBehind {
+    val h = 1.dp.toPx()
+    val y = if (top) 0f else size.height - h
+    drawRect(color, topLeft = Offset(0f, y), size = Size(size.width, h))
+}
+
+/**
+ * One `.row-card`: the groove avatar (40), the name in the display face with
+ * « VOUS » in a bordered mono pill and the chevron at the end, the role (the
+ * shield and the ink for an admin) beside the state with its glyph, then the
+ * last connection — 88 dp tall, a hairline under it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountRowItem(
     name: String,
-    subtitle: String,
+    role: String,
+    admin: Boolean,
+    stateText: String,
+    stateGlyph: NzGlyph,
+    stateStrong: Boolean,
     detail: String,
-    isAdmin: Boolean,
     isMe: Boolean,
     isInvite: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = Sillon.colors
+    val small = Sillon.type.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 88.dp)
+            .hairline(colors.ln, top = false)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s)
-            .semantics {
+            .padding(horizontal = 12.dp, vertical = 14.dp)
+            .semantics(mergeDescendants = true) {
                 contentDescription = if (isInvite) "Ouvrir l'invitation $name" else "Ouvrir le compte de $name"
             },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Avatar(name = name, sizeDp = 40.dp)
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 Text(
                     text = name,
-                    style = Sillon.type.label,
+                    style = Sillon.type.title.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.W600,
+                        letterSpacing = (-0.01).em,
+                    ),
                     color = colors.tx,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (isMe) {
-                    Text(text = "VOUS", style = Sillon.type.labelMono, color = colors.dim)
+                    Text(
+                        text = "VOUS",
+                        style = Sillon.type.mono.copy(fontSize = 10.sp, lineHeight = 12.sp, letterSpacing = 0.04.em),
+                        color = colors.dim,
+                        modifier = Modifier
+                            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.pill))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
                 }
+                }
+                Icon(glyph = NzGlyph.ChevronRight, size = 17.dp, tint = colors.dim)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                if (isAdmin) Icon(glyph = NzGlyph.Shield, size = 13.dp, tint = colors.acText)
-                Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim, maxLines = 1)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (admin) Icon(glyph = NzGlyph.Shield, size = 13.dp, tint = colors.tx)
+                    Text(
+                        role,
+                        style = if (admin) small.copy(fontWeight = FontWeight.W600) else small,
+                        color = if (admin) colors.tx else colors.dim,
+                        maxLines = 1,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val ink = if (stateStrong) colors.tx else colors.dim
+                    Icon(glyph = stateGlyph, size = 14.dp, tint = ink)
+                    Text(stateText, style = small, color = ink, maxLines = 1)
+                }
             }
             Text(
                 text = detail,
-                style = Sillon.type.bodySmall,
+                style = Sillon.type.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.5.sp),
                 color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
-        Icon(glyph = NzGlyph.ChevronRight, size = 18.dp, tint = colors.dim)
     }
 }
 
@@ -447,7 +604,7 @@ private fun AdminSearchField(
         value = value,
         onValueChange = onValue,
         singleLine = true,
-        textStyle = Sillon.type.body.copy(color = colors.tx),
+        textStyle = Sillon.type.body.copy(fontSize = 14.sp, color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
         modifier = Modifier
             .fillMaxWidth()
@@ -476,7 +633,7 @@ private fun AdminSearchField(
                     if (value.isEmpty()) {
                         Text(
                             text = "Rechercher un nom…",
-                            style = Sillon.type.body,
+                            style = Sillon.type.body.copy(fontSize = 14.sp),
                             color = colors.dim,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -543,29 +700,19 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
         }
 
         if (me) {
-            AdminHint("Vous ne pouvez pas modifier votre propre compte ici. Demandez à un autre administrateur.")
+            AdminHint("Compte personnel : non modifiable ici.")
         }
         state.userDetail.failure?.let { AdminHint(it, warn = true) }
         state.actionError?.let { AdminError(it) }
 
         AdminActionRow(
             title = if (user.admin) "Retirer les droits d'administrateur" else "Nommer administrateur",
-            description = if (user.admin) {
-                "Garde le compte, perd les réglages du serveur et les comptes."
-            } else {
-                "Accès aux réglages du serveur et à tous les comptes."
-            },
             glyph = NzGlyph.Shield,
             enabled = !me && !state.busy,
             onClick = { model.setRole(user, !user.admin) },
         )
         AdminActionRow(
             title = if (user.disabled) "Réactiver le compte" else "Désactiver le compte",
-            description = if (user.disabled) {
-                "La personne pourra se reconnecter."
-            } else {
-                "Déconnecte la personne partout. Ses données restent."
-            },
             glyph = if (user.disabled) NzGlyph.Refresh else NzGlyph.MinusCircle,
             enabled = !me && !state.busy,
             onClick = { model.setDisabled(user, !user.disabled) },
@@ -573,7 +720,7 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
         AdminSubtitle("Zone dangereuse")
         AdminActionRow(
             title = "Supprimer le compte",
-            description = "Définitif. Ses playlists et son historique partent ; l'audio archivé reste.",
+            description = "Suppression définitive.",
             glyph = NzGlyph.Trash,
             enabled = !me && !state.busy,
             danger = true,
@@ -594,16 +741,17 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
     AdminCard(
         title = if (issued != null) "Lien d'invitation créé" else if (source != null) "Renvoyer l'invitation" else "Inviter quelqu'un",
         subtitle = when {
-            issued != null -> "Ce lien ne sera plus affiché. Il ne sert qu'à un compte."
-            source != null -> "L'ancien lien sera révoqué immédiatement. Seul le nouveau fonctionnera."
-            else -> "Le lien crée un compte membre. Il ne sert qu'une fois."
+            issued != null -> "Lien affiché une seule fois."
+            source != null -> "L'ancien lien sera révoqué."
+            else -> "Usage unique, un seul compte."
         },
+        onClose = if (issued != null) null else model::closeSheet,
     ) {
         if (issued != null) {
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(text = issued, style = Sillon.type.mono, color = colors.tx)
             }
-            AdminHint("Copiez ce lien maintenant : il ne sera plus affiché.", warn = true)
+            AdminHint("Copiez ce lien maintenant.", warn = true)
             AdminActions {
                 NzButton(
                     text = "Copier le lien",
@@ -618,37 +766,26 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
             return@AdminCard
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = if (source != null) "Pour qui" else "Pour qui ? (facultatif)",
-                    style = Sillon.type.labelSmall,
-                    color = colors.dim,
-                )
-            }
-            NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = model::closeSheet)
-        }
         if (source != null) {
-            Text(text = source.note ?: "Sans note", style = Sillon.type.body, color = colors.tx)
+            // The SPA's `dl.facts`: who it is for, and the validity the new link
+            // KEEPS — nothing to choose, so no chips.
+            InviteFact("Pour qui", source.note ?: "Sans note")
+            InviteFact("Durée", AdminCopy.inviteDuration(source))
         } else {
             AdminField(
-                label = "Note, pour vous y retrouver",
+                label = "Pour qui ? (facultatif)",
                 value = note,
                 onValue = { if (it.length <= 64) note = it },
                 numeric = false,
                 hint = "${note.length}/64",
             )
+            AdminSubtitle("Durée de validité")
+            AdminChips(
+                options = AdminCopy.INVITE_DURATIONS.map { it.first.toString() to it.second },
+                selected = ttl.toString(),
+                onSelect = { id -> ttl = id.toUInt() },
+            )
         }
-        AdminSubtitle("Durée de validité")
-        AdminChips(
-            options = AdminCopy.INVITE_DURATIONS.map { it.first.toString() to it.second },
-            selected = if (source != null) source.id else ttl.toString(),
-            onSelect = { id -> if (source == null) ttl = id.toUInt() },
-        )
         state.actionError?.let { AdminError(it) }
         AdminActions {
             NzButton(
@@ -660,12 +797,75 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
             if (source != null) {
                 NzButton(
                     text = "Révoquer",
-                    onClick = { model.confirmRevoke(source) },
+                    // Asked first, as the SPA's inline « Révoquer l'invitation ? »:
+                    // it used to revoke on the tap.
+                    onClick = { model.askRevoke(source) },
                     kind = NzButtonKind.Secondary,
                     enabled = !state.busy,
                 )
             }
         }
+    }
+}
+
+/**
+ * A pending invitation (`AdminUsers.svelte`'s detail, `kind === "invite"`): who
+ * made it and when it lapses, then « Copier le lien » — or « Lien non
+ * disponible » when it was not minted on this screen — « Renvoyer
+ * l'invitation », and « Révoquer » under « Zone dangereuse », asked first.
+ */
+@Composable
+private fun InviteDetailSheet(model: AdminModel, state: AdminModel.State, invite: AdminInviteRow) {
+    val context = LocalContext.current
+    val link = state.links[invite.id]
+    AdminCard(
+        title = AdminCopy.inviteName(invite),
+        subtitle = "Membre · " + AdminCopy.inviteStateLabel(invite, model.now()),
+        onClose = model::closeSheet,
+    ) {
+        InviteFact("Créée par", invite.createdBy ?: "—")
+        InviteFact("Créée le", AdminCopy.absoluteTime(invite.created))
+        InviteFact(
+            "Expire le",
+            AdminCopy.absoluteTime(invite.expires) + " (" + AdminCopy.expiryLabel(invite.expires, model.now()) + ")",
+        )
+        state.actionError?.let { AdminError(it) }
+        if (link != null) {
+            AdminActionRow(
+                title = "Copier le lien",
+                glyph = NzGlyph.Copy,
+                onClick = {
+                    copyToClipboard(context, link)
+                    model.notify("Lien copié")
+                },
+            )
+        } else {
+            AdminActionRow(title = "Lien non disponible", glyph = NzGlyph.Link, onClick = {}, enabled = false)
+        }
+        AdminActionRow(
+            title = "Renvoyer l'invitation",
+            glyph = NzGlyph.Refresh,
+            enabled = !state.busy,
+            onClick = { model.openInvite(invite) },
+        )
+        AdminSubtitle("Zone dangereuse")
+        AdminActionRow(
+            title = "Révoquer l'invitation",
+            description = "Lien révoqué immédiatement.",
+            glyph = NzGlyph.MinusCircle,
+            enabled = !state.busy,
+            danger = true,
+            onClick = { model.askRevoke(invite) },
+        )
+    }
+}
+
+/** One `dt`/`dd` pair of the SPA's `dl.facts`. */
+@Composable
+private fun InviteFact(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(text = label, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
+        Text(text = value, style = Sillon.type.body, color = Sillon.colors.tx)
     }
 }
 
@@ -747,7 +947,9 @@ private fun ServerPage(model: AdminModel, state: AdminModel.State) {
         SimilarCard(model, state)
         AutomatchCard(model, state)
         TranscribeCard(model, state)
-        DeezerCard(model, state)
+        // No Deezer card here: the web's Serveur page has none. The ARL card
+        // (state, « Tester », the Deezer login, the pasted ARL) is Réglages →
+        // Sources', and a second, read-only copy here only said so in a help line.
     }
 }
 
@@ -756,7 +958,6 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
     val section = state.archive
     AdminCard(
         title = "Archive du serveur",
-        subtitle = "Un titre archivé est à vous : il reste lisible même si Deezer le retire de son catalogue, ou si Deezer est injoignable. L'archivage est automatique ; ce bouton rattrape ce qui manquerait encore. Rien n'est jamais supprimé de l'archive.",
     ) {
         section.data?.let { status ->
             if (status.running) {
@@ -766,7 +967,7 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
                     detail = "${status.archived} archivé(s)" +
                         (if (status.unavailable > 0u) " · ${status.unavailable} indisponible(s)" else ""),
                 )
-                AdminHint("Vous pouvez fermer l'application, le serveur continue.")
+                AdminHint("Le serveur continue.")
             } else {
                 AdminActions {
                     AdminCopy.ARCHIVE_SCOPES.forEach { (scope, label) ->
@@ -798,7 +999,6 @@ private fun MigrateCard(model: AdminModel, state: AdminModel.State) {
     val section = state.migrate
     AdminCard(
         title = "Mise à niveau des fichiers",
-        subtitle = "Réécrit les titres archivés avant le détachement de Deezer : plus de volume Deezer dans les étiquettes, la date de sortie la plus ancienne, les faits dans le fichier compagnon. Sans risque : relancer ne change plus rien.",
     ) {
         section.data?.let { migrate -> MigrateBody(model, migrate) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("migrate") }) }
@@ -837,7 +1037,6 @@ private fun EnrichCard(model: AdminModel, state: AdminModel.State) {
     val section = state.enrich
     AdminCard(
         title = "Faits complétés par MusicBrainz",
-        subtitle = "Date de première sortie, compositeur, parolier et producteur.",
     ) {
         section.data?.let { enrich -> EnrichBody(model, enrich) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("enrich") }) }
@@ -870,10 +1069,10 @@ private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
             )
         }
         val found = enrich.found.sumOf { it.count.toInt() }
-        AdminHint(
-            when {
-                !enrich.enabled -> "Désactivé dans la configuration ([enrich] enabled)."
-                enrich.tried > 0u -> buildString {
+        when {
+            !enrich.enabled -> AdminHint("Désactivé dans la configuration ([enrich] enabled).")
+            enrich.tried > 0u -> AdminHint(
+                buildString {
                     append("$found titre(s) complété(s)")
                     if (enrich.found.isNotEmpty()) {
                         append(" (")
@@ -881,12 +1080,8 @@ private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
                         append(")")
                     }
                     append(", ${enrich.untried} pas encore essayé(s).")
-                }
-                else -> "Un titre archivé ou téléversé est complété tout seul, à une requête par seconde."
-            },
-        )
-        if (!enrich.acoustid) {
-            AdminHint("L'empreinte sonore (AcoustID) demande l'outil fpcalc et une clé.", warn = true)
+                },
+            )
         }
     }
     enrich.error?.let { AdminHint(it, warn = true) }
@@ -897,7 +1092,6 @@ private fun CreditsCard(model: AdminModel, state: AdminModel.State) {
     val section = state.credits
     AdminCard(
         title = "Crédits des titres",
-        subtitle = "Compositeur, auteur et producteur, pour le lecteur plein écran.",
     ) {
         section.data?.let { credits -> CreditsBody(model, credits) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("credits") }) }
@@ -927,15 +1121,9 @@ private fun CreditsBody(model: AdminModel, credits: AdminCredits) {
                 kind = NzButtonKind.Secondary,
             )
         }
-        AdminHint(
-            if (credits.tracks > 0u) {
-                "${credits.tracks} titre(s) ont leurs crédits." +
-                    (if (credits.completed) " La bibliothèque archivée avant a été complétée."
-                    else " La bibliothèque archivée avant sera complétée au prochain démarrage.")
-            } else {
-                "Compositeur, auteur, producteur : conservés pour le lecteur, jamais pendant la lecture."
-            },
-        )
+        if (credits.tracks > 0u) {
+            AdminHint("${credits.tracks} titre(s) avec crédits")
+        }
     }
     credits.error?.let { AdminHint(it, warn = true) }
     JobFailuresBlock(credits.failures, "crédits")
@@ -946,7 +1134,6 @@ private fun RulesCard(model: AdminModel, state: AdminModel.State) {
     val section = state.rules
     AdminCard(
         title = "Règles d'archivage",
-        subtitle = "Ce qui déclenche un archivage. La lecture n'est pas dans la liste : un titre lu est toujours archivé, c'est ainsi que fonctionne le transcodage.",
     ) {
         section.data?.let { rules -> RulesBody(model, rules) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("rules") }) }
@@ -956,10 +1143,7 @@ private fun RulesCard(model: AdminModel, state: AdminModel.State) {
 @Composable
 private fun RulesBody(model: AdminModel, rules: AdminRules) {
     if (!rules.archiveLibrary) {
-        AdminHint(
-            "L'archivage est désactivé côté serveur (archive_library) : ces règles sont sans effet.",
-            warn = true,
-        )
+        AdminHint("Archivage désactivé côté serveur.", warn = true)
     }
     rules.events.forEach { event ->
         AdminSwitchRow(
@@ -969,7 +1153,6 @@ private fun RulesBody(model: AdminModel, rules: AdminRules) {
         )
     }
     AdminSubtitle("Artiste mis en favori")
-    AdminHint("Une discographie complète peut représenter des dizaines de Go. Limitez-la si le disque est petit.")
     AdminChips(
         options = rules.artistScopes.map { it to (AdminCopy.SCOPE_LABELS[it] ?: it) },
         selected = rules.rules.artistScope,
@@ -988,13 +1171,11 @@ private fun RulesBody(model: AdminModel, rules: AdminRules) {
     AdminSubtitle("Chapitres des épisodes")
     AdminSwitchRow(
         title = "Lire les chapitres à l'archivage",
-        hint = "Depuis le fichier de l'épisode, sans requête à personne.",
         checked = rules.rules.chapters,
         onChange = { on -> model.saveRule("chapters", if (on) "true" else "false") },
     )
     AdminSwitchRow(
         title = "Suivre aussi le lien de chapitres du fichier",
-        hint = "Une requête tierce par épisode ; désactivé par défaut.",
         checked = rules.rules.chapterUrls,
         onChange = { on -> model.saveRule("chapter_urls", if (on) "true" else "false") },
     )
@@ -1006,7 +1187,6 @@ private fun CleanupCard(model: AdminModel, state: AdminModel.State) {
     val rules = state.rules.data
     AdminCard(
         title = "Nettoyage automatique",
-        subtitle = "La SEULE fonction qui supprime de l'audio archivé. Elle ne touche que des titres re-téléchargeables depuis Deezer — un fichier que vous avez importé vous-même n'est jamais concerné. Le titre reste dans vos playlists et se réarchive à la prochaine lecture ; seuls les octets partent.",
     ) {
         if (rules != null) {
             AdminSwitchRow(
@@ -1052,7 +1232,6 @@ private fun CleanupPolicy(model: AdminModel, rules: AdminRules) {
     )
     AdminSwitchRow(
         title = "Les épisodes de podcast",
-        hint = "Un podcast disparu de Deezer reste protégé quoi qu'il arrive.",
         checked = rules.rules.cleanKeepPodcast,
         onChange = { on -> model.saveRule("clean_keep_podcast", if (on) "true" else "false") },
     )
@@ -1110,7 +1289,6 @@ private fun StorageCard(model: AdminModel, state: AdminModel.State) {
     val section = state.storage
     AdminCard(
         title = "Stockage serveur",
-        subtitle = "Le cache (transcodages Opus, pochettes proxifiées) se reconstruit tout seul : le vider ne coûte que du CPU. L'archive, elle, n'est pas un cache — aucun bouton ici ne peut y toucher.",
     ) {
         section.data?.let { store ->
             AdminGauge(
@@ -1153,7 +1331,6 @@ private fun AnalysisCard(model: AdminModel, state: AdminModel.State) {
     val analysis = state.analysis
     AdminCard(
         title = "Analyse de la bibliothèque",
-        subtitle = "Tempo, style et empreinte de chaque titre, mesurés par le serveur. L'analyse s'efface devant vous : elle se met en pause dès qu'on écoute de la musique, et reprend après.",
     ) {
         plan.data?.let { view -> PlanBody(model, view) }
         plan.failure?.let { AdminCardFailure(it, { model.retryCard("plan") }) }
@@ -1264,7 +1441,6 @@ private fun SimilarCard(model: AdminModel, state: AdminModel.State) {
     val section = state.similar
     AdminCard(
         title = "Voisins sonores",
-        subtitle = "Ce qui fait marcher la radio, le flow et les « sons proches » : les 50 titres qui sonnent le plus comme chacun. Un titre mesuré les reçoit tout seul ; ce bouton rattrape une bibliothèque mesurée avant.",
     ) {
         section.data?.let { similar -> SimilarBody(model, similar) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("similar") }) }
@@ -1298,7 +1474,6 @@ private fun AutomatchCard(model: AdminModel, state: AdminModel.State) {
     val section = state.automatch
     AdminCard(
         title = "Remplacement automatique",
-        subtitle = "L'extrait du titre perdu, servi par sa source, est comparé à l'audio des candidats. À 99 % ou plus, c'est le même enregistrement : il est remplacé partout, sans rien demander.",
     ) {
         section.data?.let { status -> AutomatchBody(model, status) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("automatch") }) }
@@ -1374,14 +1549,8 @@ private fun AutomatchBody(model: AdminModel, status: uniffi.nz_ffi.AdminAutomatc
 private fun TranscribeCard(model: AdminModel, state: AdminModel.State) {
     val section = state.transcribe
     val settings = section.data
-    val onWorkers = settings?.destination == "workers"
     AdminCard(
         title = "Transcription des podcasts",
-        subtitle = if (onWorkers) {
-            "Le texte est produit sur l'ordinateur enrôlé, à partir des fichiers archivés du serveur. Aucun audio n'est envoyé à un tiers. Rien n'est transcrit automatiquement : chaque épisode se demande depuis sa page."
-        } else {
-            "Le texte est produit sur ce serveur, à partir des fichiers archivés. Aucun audio n'est envoyé à un tiers. Rien n'est transcrit automatiquement : chaque épisode se demande depuis sa page."
-        },
     ) {
         settings?.let { TranscribeBody(model, it, section.loading) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("transcribe") }) }
@@ -1432,13 +1601,13 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         selected = settings.dailyMinutes.toString(),
         onSelect = { minutes -> model.saveTranscribe("daily_minutes", minutes) },
     )
-    AdminHint("0 = illimité. La transcription s'arrête d'elle-même au budget.")
+    AdminHint("0 = illimité.")
     AdminSubtitle("Recherche dans les transcriptions")
     AdminHint(
         if (settings.searchSegments > 0uL) {
-            "${settings.searchSegments} segments parcourus au plus."
+            "${settings.searchSegments} segments au plus."
         } else {
-            "Toute la bibliothèque transcrite."
+            "Toute la bibliothèque."
         },
     )
     settings.engineName?.let { name ->
@@ -1459,7 +1628,7 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         AdminHint("${settings.threads} fils de calcul sur ce serveur.")
     }
     if (settings.workersEnrolled > 0u && settings.workersOnline == 0u) {
-        AdminHint("L'ordinateur enrôlé est hors ligne : la file attend son retour.", warn = true)
+        AdminHint("Appareil enrôlé hors ligne.", warn = true)
     }
     if (settings.runningNow > 0u || settings.queued > 0u) {
         AdminHint("File : ${settings.runningNow} en cours, ${settings.queued} en attente.")
@@ -1474,48 +1643,10 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
 }
 
 @Composable
-private fun DeezerCard(model: AdminModel, state: AdminModel.State) {
-    val section = state.server
-    AdminCard(
-        title = "Compte Deezer (ARL)",
-        subtitle = "Tout le catalogue passe par ce seul identifiant de session. Il expire régulièrement : collez-en un nouveau ici et il remplacera aussitôt celui défini dans la configuration du serveur, sans redémarrage.",
-    ) {
-        section.data?.let { card ->
-            AdminPill(
-                text = when {
-                    state.deezerChecking -> "Vérification…"
-                    card.statusOk == true -> "Connecté"
-                    card.statusReason == "arl" -> "ARL invalide ou expiré"
-                    card.statusReason == "network" -> "Deezer injoignable"
-                    card.statusReason == "disabled" -> "Proxy Deezer désactivé"
-                    else -> "État inconnu"
-                },
-                ok = card.statusOk,
-            )
-            Text(
-                text = AdminCopy.arlLine(card),
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-            )
-            NzButton(
-                text = "Tester",
-                onClick = model::testDeezer,
-                glyph = NzGlyph.Refresh,
-                kind = NzButtonKind.Secondary,
-                enabled = !state.deezerChecking,
-            )
-            AdminHint("L'ARL se colle et se vérifie depuis Réglages → Sources, où il n'est jamais réaffiché.")
-        }
-        section.failure?.let { AdminCardFailure(it, { model.retryCard("server") }) }
-    }
-}
-
-@Composable
 private fun QuotaSection(model: AdminModel, state: AdminModel.State) {
     val section = state.server
     AdminCard(
         title = "Quota d'upload (utilisateurs non-admin)",
-        subtitle = "Limite l'espace total que chaque utilisateur non-administrateur peut occuper avec ses fichiers importés. Les administrateurs ne sont pas limités. Mettez 0 pour désactiver la limite.",
     ) {
         AdminField(
             label = "Go par utilisateur",

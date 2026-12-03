@@ -32,6 +32,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,18 +44,28 @@ import androidx.compose.ui.unit.dp
  *  * [Primary] — the action a screen is for (« Lire », « Lancer mon Flow »): the
  *    `--btn` surface with `--onbtn` text, i.e. lemon on Encre and INK on Papier
  *    (the lemon is a highlighter there, never a button);
- *  * [Secondary] — a normal action beside it: `--s2` with the theme's ink;
- *  * [Ghost] — a tertiary action that must not compete: no surface at all.
+ *  * [Secondary] — a normal action beside it: `.btn-ghost`, NO surface, a
+ *    `--ln` hairline and the theme's ink (the web has no filled second weight);
+ *  * [Ghost] — a tertiary action that must not compete: no surface at all;
+ *  * [Danger] — the second tap of a destruction (« Supprimer ? », « Tout
+ *    supprimer ? »): `.ghost-btn.danger`, a red hairline and red ink — `#ff6b6b`
+ *    on a dark theme as on the web, `#c62828` on Papier (`#ff6b6b` reads 2.8:1
+ *    on white, `#c62828` 5.6:1).
  */
-enum class NzButtonKind { Primary, Secondary, Ghost }
+enum class NzButtonKind { Primary, Secondary, Ghost, Danger }
+
+/** [NzButtonKind.Danger]'s ink on this theme. */
+@Composable
+fun nzDangerInk(): Color = if (Sillon.colors.isDark) Color(0xFFFF6B6B) else Color(0xFFC62828)
 
 @Composable
 private fun nzButtonColors(kind: NzButtonKind): Pair<Color, Color> {
     val c = Sillon.colors
     return when (kind) {
         NzButtonKind.Primary -> c.btn to c.onbtn
-        NzButtonKind.Secondary -> c.s2 to c.tx
+        NzButtonKind.Secondary -> Color.Transparent to c.tx
         NzButtonKind.Ghost -> Color.Transparent to c.tx
+        NzButtonKind.Danger -> Color.Transparent to nzDangerInk()
     }
 }
 
@@ -118,8 +130,11 @@ fun NzButton(
             .clip(RoundedCornerShape(NzRadius.pill))
             .background(fill)
             .then(
-                if (kind == NzButtonKind.Secondary) Modifier.border(1.dp, Sillon.colors.ln, RoundedCornerShape(NzRadius.pill))
-                else Modifier,
+                when (kind) {
+                    NzButtonKind.Secondary -> Modifier.border(1.dp, Sillon.colors.ln, RoundedCornerShape(NzRadius.pill))
+                    NzButtonKind.Danger -> Modifier.border(1.dp, if (enabled) ink else Sillon.colors.ln, RoundedCornerShape(NzRadius.pill))
+                    else -> Modifier
+                },
             )
             .clickable(
                 interactionSource = interaction,
@@ -149,6 +164,10 @@ fun NzButton(
  * An icon-only control: 48 × 48 dp of target, one glyph of 20, and a
  * `contentDescription` that is NOT optional — an unlabelled icon control is a
  * bug (`webapp.md` §10).
+ *
+ * [outlined] is `app.css .btn-icon`: a 44 dp disc on `--s1` with a `--ln`
+ * hairline (the page's heart, tag, ⋯ and sort); a [selected] one takes its
+ * ink's colour on the ring too (`.btn-icon.on`, `.btn-icon.rev`).
  */
 @Composable
 fun NzIconButton(
@@ -160,6 +179,7 @@ fun NzIconButton(
     tint: Color? = null,
     enabled: Boolean = true,
     selected: Boolean = false,
+    outlined: Boolean = false,
 ) {
     val motion = Sillon.motion
     val colors = Sillon.colors
@@ -172,7 +192,8 @@ fun NzIconButton(
     )
     val ink = when {
         !enabled -> colors.dim
-        selected -> colors.acText
+        // A caller's own ink wins over the accent (the heart's `--hrt`).
+        selected -> tint ?: colors.acText
         else -> tint ?: colors.tx
     }
     androidx.compose.foundation.layout.Box(
@@ -189,7 +210,20 @@ fun NzIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph = glyph, size = size, tint = ink, contentDescription = contentDescription)
+        if (outlined) {
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(colors.s1)
+                    .border(1.dp, if (selected && enabled) ink else colors.ln, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(glyph = glyph, size = size, tint = ink, contentDescription = contentDescription)
+            }
+        } else {
+            Icon(glyph = glyph, size = size, tint = ink, contentDescription = contentDescription)
+        }
     }
 }
 
@@ -216,8 +250,9 @@ fun NzChip(
         animationSpec = motion.displace(),
         label = "nz-chip-press",
     )
+    // `.chip`: no surface at rest, only its `--ln` hairline (`app.css`).
     val surface by animateColorAsState(
-        targetValue = if (selected) colors.ac else colors.s2,
+        targetValue = if (selected) colors.ac else Color.Transparent,
         animationSpec = motion.tween(NzDur.Instant, NzEase.Standard),
         label = "nz-chip-fill",
     )
@@ -230,11 +265,6 @@ fun NzChip(
         modifier = modifier
             .scale(scale)
             .sizeIn(minHeight = NzMinTouchTarget, minWidth = NzMinTouchTarget)
-            .clip(RoundedCornerShape(NzRadius.chip))
-            .background(surface)
-            .then(
-                if (selected) Modifier else Modifier.border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip)),
-            )
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -242,7 +272,17 @@ fun NzChip(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = NzSpacing.m, vertical = NzSpacing.xs),
+            // A choice says it is the chosen one to a screen reader, not only in colour.
+            .semantics { this.selected = selected }
+            // The pill reads 44 dp (`.chip` under a finger), the target stays 48.
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(NzRadius.chip))
+            .background(surface)
+            .then(
+                if (selected) Modifier else Modifier.border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip)),
+            )
+            // `.chip`'s 16 px of side padding.
+            .padding(horizontal = NzSpacing.l, vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs, Alignment.CenterHorizontally),
     ) {

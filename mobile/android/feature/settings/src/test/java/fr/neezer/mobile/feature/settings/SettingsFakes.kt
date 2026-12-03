@@ -73,6 +73,8 @@ object SettingsFixtures {
         configured: Boolean = true,
         canLead: Boolean = false,
         quality: String = "",
+        qualityClass: Int = 0,
+        kbps: Int = 0,
         lossless: Boolean = false,
         resting: Int = 0,
         restingWhy: String = "",
@@ -87,6 +89,8 @@ object SettingsFixtures {
         canLead = canLead,
         switchable = true,
         qualityLabel = quality,
+        qualityClass = qualityClass.toUInt(),
+        qualityKbps = kbps.toUInt(),
         lossless = lossless,
         restingS = resting.toUInt(),
         restingWhy = restingWhy,
@@ -97,8 +101,8 @@ object SettingsFixtures {
         admin = admin,
         main = "deezer",
         sources = listOf(
-            source("deezer", "Deezer", "main", quality = "FLAC", lossless = true, canLead = true),
-            source("youtube", "YouTube", "fallback", rank = 1, quality = "Opus 160", resting = 120, restingWhy = "n'a pas répondu"),
+            source("deezer", "Deezer", "main", quality = "FLAC", qualityClass = 40, kbps = 1411, lossless = true, canLead = true),
+            source("youtube", "YouTube", "fallback", rank = 1, quality = "Opus 160", qualityClass = 10, kbps = 160, resting = 120, restingWhy = "n'a pas répondu"),
             source("qobuz", "Qobuz", "off", enabled = false, configured = false, canLead = true, setup = "Ajoutez vos identifiants Qobuz."),
         ),
     )
@@ -132,7 +136,11 @@ object SettingsFixtures {
         lastKept = emptyList(),
         lossless = true,
         error = null,
+        pickable = listOf("artists", "albums"),
     )
+
+    fun item(ref: String, title: String, on: Boolean = true, inLibrary: Boolean = false, detail: String? = null) =
+        uniffi.nz_ffi.AccountItemData(reference = ref, title = title, detail = detail, cover = null, on = on, inLibrary = inLibrary)
 
     fun accounts(accounts: List<AccountData> = listOf(account())) = AccountsData(
         accounts = accounts,
@@ -164,7 +172,7 @@ object SettingsFixtures {
                 allowed = listOf("search", "stream"),
                 anonymousGrants = emptyList(),
                 anonymousEditable = false,
-                features = listOf(FeatureData("search", "shared"), FeatureData("stream", "shared")),
+                features = listOf(FeatureData("search", "Recherche", "none", "shared"), FeatureData("stream", "Écoute", "account", "shared")),
             ),
         ),
     )
@@ -214,7 +222,11 @@ class FakeSettingsService(
     var deezer: DeezerStatusData? = SettingsFixtures.deezerStatus(),
 ) : SettingsService {
     /** What was asked, by route — the acceptance counts these. */
-    val calls = mutableListOf<String>()
+    // Thread-safe: the screen's model reads its sources, accounts and access on
+    // REAL IO threads at once (`Dispatchers.IO`), and an `ArrayList.add` racing
+    // another while it grows throws — which `screenFlow` turned into a failed
+    // « Mes comptes » card (`deezerArlAt360`, red in CI three times).
+    val calls: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
 
     /** Failure to raise for one call, by route (`"sources"`, `"set"`, …). */
     val failures = mutableMapOf<String, Throwable>()
@@ -226,7 +238,7 @@ class FakeSettingsService(
     var readGate: CompletableDeferred<Unit>? = null
 
     /** The values written, in order, for a test that reads what travelled. */
-    val writes = mutableListOf<Pair<String, String>>()
+    val writes: MutableList<Pair<String, String>> = java.util.concurrent.CopyOnWriteArrayList()
 
     private fun record(route: String) {
         calls.add(route)
@@ -321,6 +333,32 @@ class FakeSettingsService(
         return accounts
     }
 
+    /** `kind` → what the account lists; `refreshingReads` reads answer « refreshing ». */
+    var listings: MutableMap<String, List<uniffi.nz_ffi.AccountItemData>> = mutableMapOf(
+        "artists" to listOf(
+            SettingsFixtures.item("27", "Daft Punk", inLibrary = true),
+            SettingsFixtures.item("75", "Justice", on = false),
+            SettingsFixtures.item("80", "Émilie Simon"),
+        ),
+        "albums" to listOf(SettingsFixtures.item("301", "Discovery", detail = "Daft Punk")),
+    )
+    var refreshingReads = 0
+    var importedOnTick = true
+
+    override suspend fun accountItems(id: String, kind: String, fresh: Boolean): uniffi.nz_ffi.AccountItemsData {
+        record(if (fresh) "accountItems:$kind:fresh" else "accountItems:$kind")
+        val refreshing = refreshingReads > 0
+        if (refreshing) refreshingReads--
+        return uniffi.nz_ffi.AccountItemsData(items = listings[kind].orEmpty(), refreshing = refreshing, notice = null)
+    }
+
+    override suspend fun setAccountItems(id: String, kind: String, refs: List<String>, on: Boolean): Boolean {
+        record("setAccountItems")
+        writes += "items:$kind:$on" to refs.joinToString(",")
+        writeGate?.await()
+        return on && importedOnTick
+    }
+
     override fun cachedAccess(): AccessData? = accessCache
 
     override suspend fun access(): AccessData {
@@ -344,6 +382,7 @@ class FakeSettingsService(
     }
 
     override suspend fun setGroupMembers(id: String, members: List<String>): List<PersonData> {
+        writeGate?.await()
         record("setGroupMembers")
         return members.map { PersonData(it, it) }
     }
@@ -373,6 +412,16 @@ class FakeSettingsService(
     override suspend fun spotifyAuthorize(): String {
         record("spotifyAuthorize")
         return "https://accounts.spotify.com/authorize?x=1"
+    }
+
+    override suspend fun connectYoutube(headers: String): uniffi.nz_ffi.YoutubeLinked {
+        record("connectYoutube")
+        writes += "youtube" to headers
+        services = services.copy(
+            services = services.services.map { if (it.id == "youtube") it.copy(linked = true, account = "nadia") else it },
+        )
+        accounts = accounts.copy(accounts = accounts.accounts + SettingsFixtures.account(id = "yt-1", provider = "youtube", name = "YouTube", isDefault = false))
+        return uniffi.nz_ffi.YoutubeLinked(services, accounts)
     }
 
     override fun cachedServerSettings(): ServerSettingsData? = serverCache

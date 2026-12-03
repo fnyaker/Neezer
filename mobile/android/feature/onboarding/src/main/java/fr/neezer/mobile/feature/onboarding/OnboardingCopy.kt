@@ -27,14 +27,6 @@ object OnboardingCopy {
     /** `artistCountLabel`: « 3 artistes ». */
     fun artistCount(count: Int): String = "${number(count)} ${plural(count, "artiste", "artistes")}"
 
-    /** `progressHint`. */
-    fun progressHint(count: Int): String = when {
-        count < 1 -> "Choisissez-en au moins un."
-        count < 3 -> "Encore ${3 - count} pour un bon départ."
-        count < 5 -> "C'est un bon départ."
-        else -> "Vous pouvez continuer ou terminer."
-    }
-
     /** `finishMessage`: why the step cannot end yet. */
     fun finishMessage(blocked: FinishBlock?): String = when (blocked) {
         FinishBlock.MIN -> "Choisissez au moins un artiste pour terminer."

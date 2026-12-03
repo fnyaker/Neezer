@@ -790,6 +790,72 @@ impl Core {
         Ok(())
     }
 
+    /// `GET /api/podcast/<id>/transcripts/seasons` — the seasons the server
+    /// derives from the titles, each with its ready count, and the whole show's
+    /// (`TranscriptExportSheet.svelte` reads it once on open). Only seasons with
+    /// a key are kept: a season without one cannot be asked for.
+    pub async fn transcript_seasons(&self, id: &str) -> Result<TranscriptSeasons, CoreError> {
+        let api = self.podcasts_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::transcript_seasons(&api, id).await;
+        self.note_podcasts_traffic(&api, before);
+        let answer = answer?;
+        Ok(TranscriptSeasons {
+            episodes: answer.all.episodes,
+            transcribed: answer.all.transcribed,
+            seasons: answer
+                .seasons
+                .into_iter()
+                .filter(|season| !season.key.is_empty())
+                .map(|season| TranscriptSeason {
+                    label: if season.label.is_empty() {
+                        season.key.clone()
+                    } else {
+                        season.label
+                    },
+                    key: season.key,
+                    episodes: season.episodes,
+                    transcribed: season.transcribed,
+                })
+                .collect(),
+        })
+    }
+
+    /// `GET /api/podcast/<id>/transcripts/export?season=&fmt=` into
+    /// `destination` — one season (or `all`) as a ZIP of text files, on the
+    /// `Bulk` lane (rule 1). A format the server does not write, or no season,
+    /// is refused here without a request. Answers the bytes written.
+    pub async fn export_transcripts(
+        &self,
+        id: &str,
+        season: &str,
+        fmt: &str,
+        destination: std::path::PathBuf,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<u64, CoreError> {
+        if !TRANSCRIPT_EXPORT_FORMATS.contains(&fmt) {
+            return Err(CoreError::Invalid {
+                detail: format!("format de transcription inconnu : {fmt}"),
+            });
+        }
+        if season.trim().is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "saison manquante".to_owned(),
+            });
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| CoreError::Internal {
+                detail: format!("{} : {error}", parent.display()),
+            })?;
+        }
+        let api = self.podcasts_api()?;
+        let before = wire::totals(&api);
+        let answer =
+            wire::download_transcripts(&api, id, season.trim(), fmt, &destination, &cancel).await;
+        self.note_podcasts_traffic(&api, before);
+        answer
+    }
+
     /// What this device holds of this episode's transcript: pages and bytes
     /// (`transcriptcache.js#cacheStats`), so the panel can say it and a test can
     /// assert the caps.
@@ -900,6 +966,27 @@ impl From<&nz_model::TranscribeStatus> for TranscribeStatusCard {
             budget_used_ms: status.queue.budget_used_ms,
         }
     }
+}
+
+/// The text formats the show's transcript ZIP is written in
+/// (`TranscriptExportSheet.svelte`'s `FORMATS`, `transcribe.py#_export_format`).
+pub const TRANSCRIPT_EXPORT_FORMATS: [&str; 4] = ["txt", "srt", "vtt", "md"];
+
+/// One season of a show's transcripts (`/transcripts/seasons`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptSeason {
+    pub key: String,
+    pub label: String,
+    pub episodes: u32,
+    pub transcribed: u32,
+}
+
+/// A show's seasons and the whole show's counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptSeasons {
+    pub episodes: u32,
+    pub transcribed: u32,
+    pub seasons: Vec<TranscriptSeason>,
 }
 
 /// What the transcript cache holds (`cacheStats`).

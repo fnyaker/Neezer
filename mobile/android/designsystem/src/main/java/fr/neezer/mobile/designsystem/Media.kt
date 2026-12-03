@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.testTag
@@ -40,6 +42,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
@@ -355,13 +359,27 @@ fun TrackRowView(
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
         Row(
             modifier = rowModifier
                 .height(56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .then(
+                    if (trailing == null) {
+                        Modifier.clickable(role = Role.Button, onClick = onClick)
+                    } else {
+                        // With its own cell (the phone's « + » and heart) the menu
+                        // moves to a long press, as `TrackRow.svelte` on a phone.
+                        Modifier.combinedClickable(
+                            role = Role.Button,
+                            onClick = onClick,
+                            onLongClick = onMore,
+                            onLongClickLabel = "Plus d'actions pour ${row.title}",
+                        )
+                    },
+                )
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             // The web's row (`TrackRow.svelte`): a 40 px sleeve, 12 px apart.
@@ -382,15 +400,8 @@ fun TrackRowView(
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = row.title,
-                    // `.t`: 15 px, 600 — the 16 px regular body read thin and large
-                    // beside the web's list.
-                    style = Sillon.type.rowTitle,
-                    color = if (playing) colors.acText else colors.tx,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // `.t`: 15 px, 600, with the web's marks (dead, offline, « E »).
+                NzRowTitle(row = row, playing = playing)
                 Text(
                     text = row.artists,
                     // `.a`: 13 px.
@@ -400,17 +411,99 @@ fun TrackRowView(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = nzDuration(row.durationS.toInt()),
-                style = Sillon.type.mono,
-                color = colors.dim,
-            )
-            NzIconButton(
-                glyph = NzGlyph.MoreVertical,
-                contentDescription = "Plus d'actions pour ${row.title}",
-                onClick = onMore,
-            )
+            if (trailing != null) {
+                trailing()
+            } else {
+                Text(
+                    text = nzDuration(row.durationS.toInt()),
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+                NzIconButton(
+                    glyph = NzGlyph.MoreVertical,
+                    contentDescription = "Plus d'actions pour ${row.title}",
+                    onClick = onMore,
+                )
+            }
         }
+    }
+}
+
+/**
+ * A title the server flagged dead (`TrackRow.svelte#unavailable`). A title kept
+ * on the device plays from it, so it is never dead to its owner.
+ */
+val TrackRow.isDead: Boolean get() = unavailable && !downloaded
+
+/**
+ * A row's title line as the web draws it (`TrackRow.svelte`'s `.t`): the dead
+ * mark (`.gonebadge`, the accent's alert) and the title in `--dim`, the
+ * « hors-ligne » mark (`.dlbadge`) when the file is on the device, the title,
+ * then the explicit « E » (`app.css .explicit`). The marks are 14 dp glyphs in
+ * the line, not buttons: a dead row's TAP opens « Remplacer le titre » (the
+ * web's 13 px badge is no target for a finger), see [isDead].
+ */
+@Composable
+fun NzRowTitle(
+    row: TrackRow,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+    color: androidx.compose.ui.graphics.Color? = null,
+) {
+    val colors = Sillon.colors
+    val dead = row.isDead
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (dead) {
+            Icon(glyph = NzGlyph.Alert, size = 14.dp, tint = colors.acText, contentDescription = "Indisponible")
+        }
+        if (row.downloaded) {
+            Icon(glyph = NzGlyph.Downloaded, size = 14.dp, tint = colors.acText, contentDescription = "Disponible hors-ligne")
+        }
+        Text(
+            text = row.title,
+            style = Sillon.type.rowTitle,
+            color = when {
+                dead -> colors.dim
+                color != null -> color
+                playing -> colors.acText
+                else -> colors.tx
+            },
+            maxLines = maxLines,
+            softWrap = maxLines > 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (row.explicit) NzExplicitBadge()
+    }
+}
+
+/** `app.css .explicit`: a small « E » in the page's ground on a `--dim` tile. */
+@Composable
+fun NzExplicitBadge() {
+    val colors = Sillon.colors
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(colors.dim)
+            .padding(horizontal = 4.dp)
+            .semantics { contentDescription = "Explicite" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "E",
+            style = Sillon.type.labelMono.copy(
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified,
+            ),
+            color = colors.bg,
+        )
     }
 }
 

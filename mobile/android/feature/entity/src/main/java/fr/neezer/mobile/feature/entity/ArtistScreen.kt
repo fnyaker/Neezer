@@ -42,6 +42,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
+import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.ArtistData
 import uniffi.nz_ffi.TrackRow
 
@@ -91,7 +92,13 @@ private fun artistPhase(state: ArtistModel.State): ArtistPhase {
 
 /** Everything the artist page can do, so the screen stays a pure function. */
 data class ArtistActions(
+    /** A release's long press: `Card.svelte#menu`, the cards' ONE menu. */
+    val albumMenu: ((AlbumCardData) -> Unit)? = null,
+    /** A similar artist's long press: the same menu. */
+    val artistMenu: ((uniffi.nz_ffi.ArtistTileData) -> Unit)? = null,
     val retry: () -> Unit = {},
+    /** « Donner un genre à l'artiste » — an administrator's only (`$isAdmin`). */
+    val tagGenre: (() -> Unit)? = null,
     /** A tab of the page (the list tabs load on their first open). */
     val tab: (ArtistTab) -> Unit = {},
     /** A row of the popular shelf: the title then its radio. */
@@ -248,21 +255,24 @@ private fun ArtistBand(
             .fillMaxWidth()
             .background(colors.s2)
             .testTag(ARTIST_BAND_TAG)
-            .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
+            // `.banner` under 640 px: 16 px top and bottom, 14 px between disc and words.
+            .padding(horizontal = NzSpacing.pageX, vertical = if (wide) NzSpacing.l else 16.dp),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            horizontalArrangement = Arrangement.spacedBy(if (wide) NzSpacing.l else 14.dp),
         ) {
             Avatar(
                 name = data.name,
                 sizeDp = if (wide) 140.dp else 104.dp,
                 url = data.picture,
             )
+            // `Artist.svelte` under 640 px: the facts, the name AND the actions
+            // share the column beside the 104 px disc (6 px apart).
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 FactsLine(artistFacts(state, data))
                 Text(
@@ -270,30 +280,37 @@ private fun ArtistBand(
                     style = if (wide) Sillon.type.display else Sillon.type.displaySmall,
                     color = colors.tx,
                 )
+                ActionRow(modifier = Modifier.padding(top = 2.dp)) {
+                    NzButton(
+                        text = "Lire",
+                        onClick = actions.playTopAll,
+                        glyph = NzGlyph.Play,
+                        enabled = data.top.isNotEmpty(),
+                    )
+                    NzButton(
+                        text = "Radio",
+                        onClick = actions.radio,
+                        glyph = NzGlyph.Radio,
+                        kind = NzButtonKind.Secondary,
+                        enabled = !state.radioBusy,
+                    )
+                    HeartButton(
+                        favorite = state.isFavorite,
+                        followed = true,
+                        onClick = actions.favorite,
+                    )
+                    actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
+                }
             }
-        }
-        ActionRow {
-            NzButton(
-                text = "Lire",
-                onClick = actions.playTopAll,
-                glyph = NzGlyph.Play,
-                enabled = data.top.isNotEmpty(),
-            )
-            NzButton(
-                text = "Radio",
-                onClick = actions.radio,
-                glyph = NzGlyph.Radio,
-                kind = NzButtonKind.Secondary,
-                enabled = !state.radioBusy,
-            )
-            HeartButton(
-                favorite = state.isFavorite,
-                followed = true,
-                onClick = actions.favorite,
-            )
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+}
+
+/** The tag of both entity pages (`Album.svelte`'s `btn-icon` « tag »). */
+@Composable
+internal fun TagGenreButton(label: String, onClick: () -> Unit) {
+    NzIconButton(glyph = NzGlyph.Tag, contentDescription = label, onClick = onClick, outlined = true)
 }
 
 /**
@@ -315,6 +332,7 @@ internal fun HeartButton(favorite: Boolean, followed: Boolean, onClick: () -> Un
         onClick = onClick,
         selected = favorite,
         tint = if (favorite) colors.hrt else null,
+        outlined = true,
     )
 }
 
@@ -389,6 +407,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -421,6 +440,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -441,6 +461,7 @@ private fun LazyListScope.artistOverview(
                         columns = columns,
                         tileSize = tileSize,
                         onOpen = { card -> actions.openAlbum(card.id) },
+                        onMenu = actions.albumMenu,
                         modifier = pad,
                     )
                 }
@@ -461,6 +482,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -473,6 +495,7 @@ private fun LazyListScope.artistOverview(
                 columns = columns,
                 tileSize = tileSize,
                 onOpen = { card -> actions.openAlbum(card.id) },
+                onMenu = actions.albumMenu,
                 modifier = pad,
             )
         }
@@ -480,7 +503,7 @@ private fun LazyListScope.artistOverview(
     if (data.related.isNotEmpty()) {
         item(key = "related-title") { SectionTitle("Artistes similaires", pad) }
         item(key = "related") {
-            ArtistShelf(cards = data.related, onOpen = actions.openArtist, modifier = pad)
+            ArtistShelf(cards = data.related, onOpen = actions.openArtist, modifier = pad, onMenu = actions.artistMenu)
         }
     }
     data.bio?.let { bio ->

@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,11 +90,16 @@ fun LanSettingsSection(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
         val snapshot = state.snapshot
         if (snapshot != null && snapshot.state == LanStateFfi.Unsupported) {
+            // Switched off by an administrator, or an older server: the node
+            // stays off either way. An administrator keeps the switch that
+            // turns it back on (`LanSettings.svelte` « Réactivable dans
+            // « Serveur » »).
+            val server = (state.server as? ScreenState.Ready)?.data
             LanCard(
-                title = "Échange entre appareils",
-                subtitle = "Ce serveur ne propose pas l'échange entre appareils proches. " +
-                    "Rien n'est activé sur ce téléphone, et rien ne changera tant qu'il n'aura pas été mis à jour.",
+                title = if (server?.enabled == false) "Échange entre appareils désactivé" else "Échange entre appareils",
+                subtitle = if (server?.enabled == false) "" else stateText(LanStateFfi.Unsupported),
             ) {}
+            if (state.server != null) ServerCard(host, state)
             return@Column
         }
         val settings = state.settings
@@ -112,6 +119,7 @@ fun LanSettingsSection(
             FriendsCard(host, state)
             AdvancedCard(host, state, settings, snapshot)
         }
+        if (state.server != null) ServerCard(host, state)
         state.notice?.let { cause ->
             CauseLine(cause = cause, onDismiss = host::dismissNotice)
         }
@@ -144,11 +152,6 @@ internal fun LanSettingsScreenBody(nav: NzNavigator) {
             .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        Text(
-            text = "Vos appareils et vos amis de confiance sur ce Wi-Fi.",
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-        )
         LanSettingsSection()
     }
 }
@@ -164,8 +167,6 @@ private fun ExchangeCard(host: LanModel, settings: LanSettingsFfi, snapshot: Lan
     ) {
         SwitchLine(
             label = "Échanger avec mes appareils à proximité",
-            hint = "Recherche et annonce sur ce Wi-Fi, tant que l'application est ouverte, qu'elle joue " +
-                "ou qu'un téléchargement tourne.",
             checked = settings.enabled,
             onChange = host::setEnabled,
             tag = "lan-enabled",
@@ -174,7 +175,6 @@ private fun ExchangeCard(host: LanModel, settings: LanSettingsFfi, snapshot: Lan
         LocalNetworkPermissionLine(enabled = true)
         SwitchLine(
             label = "Partager mes sons",
-            hint = "Vos autres appareils peuvent prendre les titres que ce téléphone a déjà téléchargés.",
             checked = settings.serve,
             onChange = host::setServe,
             tag = "lan-serve",
@@ -193,7 +193,6 @@ private fun ExchangeCard(host: LanModel, settings: LanSettingsFfi, snapshot: Lan
                 )
             }
         }
-        Text(text = TOLERATED_HINT, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
     }
 }
 
@@ -284,7 +283,6 @@ private fun PeerRow(peer: LanPeerFfi) {
 private fun MyDevicesCard(host: LanModel, devices: ScreenState<List<LanDeviceFfi>>) {
     LanCard(
         title = "Mes appareils",
-        subtitle = "Les appareils inscrits sur votre compte. « Révoquer » les coupe du LAN au prochain contact.",
     ) {
         // The three phases replace in place (M7): the list fades in over 140 ms
         // with 4 dp of rise, and a failure arrives the same way — no pop, no exit.
@@ -381,7 +379,6 @@ private fun FriendsCard(host: LanModel, state: LanModel.State) {
     var name by remember { mutableStateOf("") }
     LanCard(
         title = "Amis de confiance",
-        subtitle = "Un ami ne voit que ce que vous partagez avec lui. Ajoutez-le par le nom exact de son compte.",
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             LanTextField(
@@ -534,8 +531,10 @@ private fun AdvancedCard(
 ) {
     LanCard(
         title = "Avancé",
-        subtitle = "Le port UDP de l'échange, et l'état de la clé qui vous identifie sur le réseau local.",
     ) {
+        // The field always holds a number (0 at least), so its placeholder never
+        // shows: the label stands above it, as the key lifetime's does.
+        Text("Port UDP", style = Sillon.type.label, color = Sillon.colors.tx)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             LanTextField(
                 value = state.portDraft,
@@ -562,12 +561,85 @@ private fun AdvancedCard(
     }
 }
 
+/**
+ * The administrator's « Serveur » card (`LanSettings.svelte`): the server-wide
+ * switch, the lifetime of a device credential (7–90 days, sent when the field
+ * is left), the key in service, and its renewal behind a second tap.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ServerCard(host: LanModel, state: LanModel.State) {
+    val colors = Sillon.colors
+    LanCard(title = "Serveur") {
+        state.serverError?.let { cause -> CauseLine(cause = cause, onRetry = state.serverAgain) }
+        when (val server = state.server) {
+            is ScreenState.Loading, null -> Text("Chargement…", style = Sillon.type.bodySmall, color = colors.dim)
+            is ScreenState.Failed -> CauseLine(cause = server.cause, onRetry = server.retry)
+            is ScreenState.Ready -> {
+                val data = server.data
+                SwitchLine(
+                    label = "Échanger entre les appareils de ce serveur",
+                    checked = data.enabled,
+                    onChange = { host.toggleServer() },
+                    tag = "lan-server-enabled",
+                )
+                Text("Durée de validité d'une clé d'appareil", style = Sillon.type.label, color = colors.tx)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    LanTextField(
+                        value = state.daysDraft,
+                        onValue = host::setDaysDraft,
+                        label = "Durée de validité en jours",
+                        modifier = Modifier
+                            .width(96.dp)
+                            .onFocusChanged { if (!it.isFocused) host.saveDays() },
+                        numeric = true,
+                        onSubmit = host::saveDays,
+                    )
+                    Text("jours", style = Sillon.type.body, color = colors.dim)
+                }
+                state.daysError?.let { Text(it, style = Sillon.type.bodySmall, color = fr.neezer.mobile.designsystem.nzDangerInk()) }
+                data.key?.let { key ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                        Icon(glyph = NzGlyph.Shield, size = 14.dp, tint = colors.dim)
+                        Text("Clé du serveur $key", style = Sillon.type.bodySmall, color = colors.dim)
+                    }
+                }
+                data.rotated?.let { label ->
+                    Text("Nouvelle clé du serveur $label, déjà en service.", style = Sillon.type.bodySmall, color = colors.tx)
+                }
+                if (state.confirmingRenew) {
+                    Text("Ancienne clé valable 90 jours.", style = Sillon.type.bodySmall, color = colors.dim)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                    ) {
+                        NzButton(
+                            text = if (state.rotating) "Renouvellement…" else "Confirmer le renouvellement",
+                            onClick = host::renewKey,
+                            kind = NzButtonKind.Danger,
+                            enabled = !state.rotating,
+                        )
+                        NzButton(text = "Annuler", onClick = { host.askRenew(false) }, kind = NzButtonKind.Ghost)
+                    }
+                } else {
+                    NzButton(
+                        text = if (state.rotating) "Renouvellement…" else "Renouveler la clé",
+                        onClick = { host.askRenew(true) },
+                        kind = NzButtonKind.Secondary,
+                        glyph = NzGlyph.Refresh,
+                        enabled = !state.rotating,
+                    )
+                }
+            }
+        }
+    }
+}
+
 // -- the small pieces --------------------------------------------------------
 
 @Composable
 private fun SwitchLine(
     label: String,
-    hint: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     tag: String,
@@ -577,10 +649,7 @@ private fun SwitchLine(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(text = label, style = Sillon.type.body, color = Sillon.colors.tx)
-            Text(text = hint, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        }
+        Text(text = label, style = Sillon.type.body, color = Sillon.colors.tx, modifier = Modifier.weight(1f))
         NzSwitch(
             checked = checked,
             onCheckedChange = onChange,
@@ -609,12 +678,6 @@ private fun LocalNetworkPermissionLine(enabled: Boolean) {
     }
     if (granted) return
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Text(
-            text = "Android doit autoriser l'accès au réseau local pour que les appareils se voient. " +
-                "Rien n'est demandé au démarrage : seulement quand vous activez l'échange.",
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-        )
         NzButton(
             text = "Autoriser l'accès au réseau local",
             onClick = { if (enabled) launcher.launch(permission) },
@@ -640,11 +703,15 @@ fun isGranted(context: android.content.Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-private fun LanCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+private fun LanCard(title: String, subtitle: String = "", content: @Composable () -> Unit) {
     NzCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text(text = title, style = Sillon.type.label, color = Sillon.colors.tx)
-            Text(text = subtitle, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+            // A STATE line only (« Actif », the server's refusal) — never an
+            // explanation of the card (rule 5).
+            if (subtitle.isNotBlank()) {
+                Text(text = subtitle, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+            }
             content()
         }
     }

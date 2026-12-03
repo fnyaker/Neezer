@@ -49,7 +49,8 @@ class TrackActionsModel(
     private val service: TrackActionsService,
     private val player: TrackActionPlayer,
     private val nav: NzNavigator,
-    private val sharer: TrackActionSharer,
+    /** The platform's share sheet, which the share sheet's « Partager le lien » hands to. */
+    val sharer: TrackActionSharer,
     private val context: MenuContext,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -66,14 +67,20 @@ class TrackActionsModel(
     /** Whether the shell installed the credits sheet's door (MB7's component). */
     private val creditsDoor: Boolean = false,
     private val closeHost: () -> Unit = {},
+    /** One title's download (`track:<id>`), the same queue as an album's. */
+    private val downloads: TrackDownloads = NoTrackDownloads,
     /**
      * The row this opening is about. The menu is built in the constructor, so the
      * sheet's very first frame is the menu — not a title with no entries.
      */
     initialRow: TrackRow? = null,
+    /** « Marquer cette position »: the surface's own writer (the show page's). */
+    private val markPosition: (() -> Unit)? = null,
+    /** Whether the shell installed the genre sheet's door (MB18's component). */
+    private val genreDoor: Boolean = false,
 ) {
     /** Which sheet the one host is drawing. */
-    enum class Sheet { Menu, Picker, Replace }
+    enum class Sheet { Menu, Picker, Replace, Share }
 
     /** The picker's own state (`PlaylistPicker.svelte`). */
     data class Picker(
@@ -89,6 +96,11 @@ class TrackActionsModel(
         val creating: Boolean = false,
         val name: String = "",
         val busy: Boolean = false,
+        /**
+         * « Enregistrer la file en playlist » (`PlaylistPicker.svelte`'s `queue`
+         * mode): the queue's keys IN ORDER, or `null` in the add-a-title mode.
+         */
+        val queue: List<String>? = null,
     ) {
         /** `editableList`: a viewer's list is not a target. */
         val targets: List<PlaylistChoice>
@@ -152,6 +164,8 @@ class TrackActionsModel(
         val replace: Replace? = null,
         /** The credits sheet's subject, when the shell installed its door. */
         val credits: TrackRow? = null,
+        /** The genre sheet's subject (« Étiqueter le genre… »), when its door exists. */
+        val genre: TrackRow? = null,
         /** The host draws nothing once this is true. */
         val closed: Boolean = false,
         /** The open accordion's label, if any (`openSub` in the SPA). */
@@ -233,8 +247,9 @@ class TrackActionsModel(
             channelId = context.channelId,
             credits = context.credits && hasCreditsDoor,
             offline = context.offline,
-            genreTag = context.genreTag,
+            genreTag = context.genreTag && genreDoor,
             markers = context.markers,
+            loanOwner = context.loanOwner,
         )
     }
 
@@ -272,6 +287,20 @@ class TrackActionsModel(
             is MenuAction.AddToQueue -> {
                 player.addToQueue(row)
                 toast("Ajouté à la file", null, null)
+                close()
+            }
+            is MenuAction.LoanPlayNext, is MenuAction.LoanAddToQueue -> {
+                val next = action is MenuAction.LoanPlayNext
+                val owner = context.loanOwner.orEmpty()
+                if (fr.neezer.mobile.bridge.NzLoan.send(listOf(row), next)) {
+                    toast(
+                        if (next) "Lira ensuite « ${row.title} » chez $owner" else "Ajouté à la file de $owner",
+                        null,
+                        null,
+                    )
+                } else {
+                    toast("Le contrôle du lecteur de $owner est terminé", null, null)
+                }
                 close()
             }
             is MenuAction.RemoveFromQueue -> {
@@ -314,13 +343,68 @@ class TrackActionsModel(
                 close()
                 nav.go(AppLink.Podcast(action.id))
             }
-            is MenuAction.Download, is MenuAction.Undownload,
-            is MenuAction.MarkPosition, is MenuAction.TagGenre,
-            -> {
+            is MenuAction.Download -> download(action.quality)
+            is MenuAction.Undownload -> undownload()
+            is MenuAction.MarkPosition -> {
+                val mark = markPosition
+                if (mark != null) {
+                    // The show page's `addMarkerAt`: it says « Marqueur ajouté à
+                    // 12:34 » itself, or why the server refused it.
+                    mark()
+                } else {
+                    toast("Cette action arrivera dans une prochaine version", null, null)
+                }
+                close()
+            }
+            is MenuAction.TagGenre -> if (genreDoor) {
+                // MB18's sheet over this screen; the menu steps aside until it
+                // is dismissed, as the credits sheet does.
+                _state.update { it.copy(genre = row) }
+            } else {
                 // Gated off until its lot lands (MB15, MB13, MB18): a button
                 // that does nothing is a bug, so saying so is the honest path.
                 toast("Cette action arrivera dans une prochaine version", null, null)
                 close()
+            }
+        }
+    }
+
+    // -- one title's download --------------------------------------------------
+
+    /**
+     * `lib/actions.js#downloadTrackTo`: « Téléchargement de « X »… » at once, the
+     * set queued in the background (`Bulk`: it waits on what is playing). The
+     * progress and a failure's cause are the downloads' own (their listener and
+     * Réglages → Téléchargements); a refused queueing says why here, with
+     * « Réessayer ».
+     */
+    fun download(quality: String?) {
+        val row = _state.value.row
+        close()
+        toast("Téléchargement de « ${row.title} »…", null, null)
+        scope.launch {
+            try {
+                withContext(io) { downloads.download(row, quality.orEmpty()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Téléchargement refusé : ${causeText(e)}", "Réessayer") { download(quality) }
+            }
+        }
+    }
+
+    /** `lib/actions.js#undownloadTrack`: the file off the device, then « Téléchargement retiré ». */
+    fun undownload() {
+        val row = _state.value.row
+        close()
+        scope.launch {
+            try {
+                withContext(io) { downloads.remove(row.id) }
+                toast("Téléchargement retiré", null, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Retrait impossible : ${causeText(e)}", "Réessayer") { undownload() }
             }
         }
     }
@@ -385,6 +469,21 @@ class TrackActionsModel(
             _state.update { state ->
                 state.copy(picker = state.picker?.copy(lists = cached, stale = true))
             }
+        }
+        loadPicker()
+    }
+
+    /**
+     * The queue mode: the name form at once (no list to tick), over the lists so
+     * the suggested name never repeats one (`suggestName`).
+     */
+    fun openQueueSave(keys: List<String>) {
+        _state.update {
+            it.copy(sheet = Sheet.Picker, picker = Picker(queue = keys.filter(String::isNotEmpty), creating = true))
+        }
+        val cached = runCatching { service.cachedPlaylists() }.getOrNull()
+        if (cached != null) {
+            _state.update { state -> state.copy(picker = state.picker?.copy(lists = cached, stale = true)) }
         }
         loadPicker()
     }
@@ -470,6 +569,11 @@ class TrackActionsModel(
         if (picker.busy) return
         val name = (picker.name.trim().ifEmpty { picker.suggestion }).trim()
         if (name.isEmpty()) return
+        val queue = picker.queue
+        if (queue != null) {
+            saveQueue(name, queue)
+            return
+        }
         val key = _state.value.row.key
         _state.update { state -> state.copy(picker = state.picker?.copy(busy = true)) }
         scope.launch {
@@ -482,6 +586,30 @@ class TrackActionsModel(
             } catch (e: Exception) {
                 _state.update { state -> state.copy(picker = state.picker?.copy(busy = false)) }
                 toast("Impossible de créer « $name » : ${causeText(e)}", "Réessayer") {
+                    createPlaylist()
+                }
+            }
+        }
+    }
+
+    /**
+     * `saveQueueAsPlaylist`: the queue's titles, in order, become a new playlist
+     * in ONE request; only the answer closes the sheet.
+     */
+    private fun saveQueue(name: String, keys: List<String>) {
+        if (keys.isEmpty()) return
+        _state.update { state -> state.copy(picker = state.picker?.copy(busy = true)) }
+        scope.launch {
+            try {
+                withContext(io) { service.createPlaylist(name, keys) }
+                val count = "${keys.size} titre" + if (keys.size > 1) "s" else ""
+                toast("File enregistrée dans « $name » · $count", null, null)
+                close()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state -> state.copy(picker = state.picker?.copy(busy = false)) }
+                toast("Impossible d'enregistrer la file dans « $name » : ${causeText(e)}", "Réessayer") {
                     createPlaylist()
                 }
             }
@@ -653,6 +781,11 @@ class TrackActionsModel(
     }
 
     /** The credits sheet was dismissed: back to the screen the menu came from. */
+    fun dismissGenre() {
+        _state.update { it.copy(genre = null, closed = true) }
+        closeHost()
+    }
+
     fun dismissCredits() {
         _state.update { it.copy(credits = null, closed = true) }
         closeHost()
@@ -664,22 +797,13 @@ class TrackActionsModel(
 
     // -- sharing --------------------------------------------------------------
 
-    /** "Partager…": the link comes from the core, the sheet from the platform. */
+    /**
+     * « Partager… » opens the share sheet (`ShareSheet.svelte`): the public link
+     * first, the whole file second. Opening it sends nothing from here — the
+     * sheet reads the live link itself, once.
+     */
     fun share() {
-        val row = _state.value.row
-        close()
-        scope.launch {
-            try {
-                val link = withContext(io) {
-                    service.shareLink(if (row.source == "podcast") "episode" else "track", row.id)
-                }
-                sharer.share(link, "Partager « ${row.title} »")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("Impossible de partager : ${causeText(e)}", "Réessayer") { share() }
-            }
-        }
+        _state.update { it.copy(sheet = Sheet.Share, expanded = null) }
     }
 
     // -- a server job ---------------------------------------------------------

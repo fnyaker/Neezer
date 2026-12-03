@@ -271,6 +271,11 @@ const ACCOUNTS: &str = r#"{"default":"acc-1","can_link":{"deezer":false,"youtube
   "last":{"at":"2026-11-17T10:00:00Z","added":{"tracks":12,"playlists":1},"kept":{"albums":3}},
   "running":{"phase":"import","kind":"tracks","done":40,"total":120}}]}"#;
 
+/// `acc-1`'s followed artists, the second one unticked, a listing running.
+const ACCOUNT_ARTISTS: &str = r#"{"items":[
+ {"ref":"27","name":"Daft Punk","cover_url":"https://c/27.jpg","on":true,"imported":true,"in_library":true},
+ {"ref":"75","name":"Justice","on":false,"imported":true,"in_library":false}],"refreshing":true}"#;
+
 /// Two providers and one group, as `accessapi.py` answers.
 const ACCESS: &str = r#"{"me":"u-settings","admin":true,"groups":[
  {"id":"g1","name":"Maison","members":[{"id":"u2","name":"Léo"}]}],
@@ -280,7 +285,7 @@ const ACCESS: &str = r#"{"me":"u-settings","admin":true,"groups":[
     {"id":"acc-1","mode":"server","label":"serveur","server":true,"owner":null,"mine":true,
      "editable":true,"grants":{"*":["search","stream"]}}],
    "allowed":["search","stream"],"anonymous":false,"anonymous_use":null,
-   "auth_modes":[],"features":[{"id":"search","scope":"shared"},{"id":"stream","scope":"shared"}]},
+   "auth_modes":[],"features":[{"id":"search","label":"Recherche","auth":"none","scope":"shared"},{"id":"stream","label":"Écoute","auth":"account","scope":"shared"}]},
   {"id":"youtube","name":"YouTube","role":"fallback","account":false,"accounts":[],
    "allowed":[],"anonymous":true,"anonymous_use":{"editable":true,"grants":{"*":["search"]}},
    "auth_modes":[],"features":[{"id":"search","scope":"shared"}]}]}"#;
@@ -323,10 +328,19 @@ fn answer_for(method: &str, route: &str) -> (u16, String, Vec<u8>) {
         | ("PUT", "/api/me/accounts/default") => ACCOUNTS,
         ("GET", "/api/access") => ACCESS,
         ("GET", "/api/services") => SERVICES,
+        ("POST", "/api/services/youtube/connect") => r#"{"ok":true,"account":"nadia"}"#,
         ("GET", "/api/settings") | ("POST", "/api/settings") => SERVER_SETTINGS,
         ("GET", "/api/deezer/status") => DEEZER_STATUS,
         ("GET", "/api/me/dislikes") => DISLIKES,
         ("POST", "/api/dislike") => r#"{"ok":true}"#,
+        ("GET", "/api/lan/settings") => r#"{"enabled":true,"credential_days":30}"#,
+        ("PUT", "/api/lan/settings") => r#"{"enabled":false,"credential_days":30}"#,
+        ("GET", "/api/lan/status") => {
+            r#"{"enabled":true,"subject":"ab","keys":[{"kid":"56475aa7c0ffee00","pub":"00"}],"credential_days":30}"#
+        }
+        ("POST", "/api/lan/rotate") => r#"{"kid":"9f00d1e2aabbccdd"}"#,
+        ("GET", "/api/me/accounts/acc-1/library/artists") => ACCOUNT_ARTISTS,
+        ("PUT", "/api/me/accounts/acc-1/library/artists") => r#"{"on":true,"imported":true}"#,
         _ if route.starts_with("/api/me/accounts/") => ACCOUNTS,
         _ => {
             return (404, json.to_owned(), br#"{"error":"not found"}"#.to_vec());

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     ConflictScope, Data, ExportFormat, ExportFormats, ExportJob, ImportItem, ImportLine,
     ImportStatus, MemberRow, Meta, MissingTitle, Recommendations, Role, ServiceRow, Services,
-    ShareLink, SharedData, SharedHeader, SharedRow,
+    ShareLink, SharedData, SharedHeader, SharedRow, VersionProbe,
 };
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
@@ -208,6 +208,7 @@ pub(super) fn rows_of(tracks: &[Track]) -> Vec<Row> {
 /// else the provider id — the same string the server resolves a write by.
 pub(super) fn row_of(track: &Track, position: u32) -> Row {
     Row {
+        artist_refs: crate::lists::artist_refs(track),
         key: row_key(track),
         id: reference_of(track),
         title: track.title.clone(),
@@ -575,6 +576,31 @@ fn share_of(answer: &PlaylistShare) -> Option<ShareLink> {
 }
 
 /// `GET /api/playlist/<id>/share` — the live link, if one exists.
+/// `GET /api/playlist/<id>/version` — bytes on the `Bulk` lane, parsed here: a
+/// typed `get` may answer from the disk when the link is down, and a stale
+/// version would hide the change the probe exists to see.
+pub(super) async fn read_version(core: &Core, id: &str) -> Result<VersionProbe, Failure> {
+    let path = format!("/playlist/{}/version", segment(id));
+    let bytes = counted(core, |api| async move {
+        api.bytes(Lane::Bulk, &path).await.map_err(Failure::from)
+    })
+    .await?;
+    let answer: nz_model::PlaylistVersion =
+        serde_json::from_slice(&bytes).map_err(|error| Failure {
+            cause: CoreError::Invalid {
+                detail: format!("réponse de version illisible : {error}"),
+            },
+            conflict: None,
+        })?;
+    Ok(VersionProbe {
+        version: answer.version,
+        members_version: answer.members_version,
+        nb_tracks: answer.nb_tracks,
+        last_edited_by: answer.last_edited_by.filter(|name| !name.is_empty()),
+        last_edited_at: answer.last_edited_at.filter(|at| !at.is_empty()),
+    })
+}
+
 pub(super) async fn read_share(core: &Core, id: &str) -> Result<Option<ShareLink>, Failure> {
     let answer = counted(core, |api| async move {
         api.playlist_share(id).await.map_err(Failure::from)
@@ -669,6 +695,7 @@ impl From<&Row> for StoredRow {
 impl From<StoredRow> for Row {
     fn from(row: StoredRow) -> Row {
         Row {
+            artist_refs: Vec::new(),
             key: row.key,
             id: row.id,
             title: row.title,

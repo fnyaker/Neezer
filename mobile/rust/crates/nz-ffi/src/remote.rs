@@ -316,19 +316,44 @@ impl From<LocalSettings> for RemoteLocalSettings {
 
 /// One transport command from the loan's screen (`commands.js#OPS`, cut to what
 /// this screen offers).
-#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq)]
+#[derive(uniffi::Enum, Debug, Clone, PartialEq)]
 pub enum RemoteCommand {
     Play,
     Pause,
     Toggle,
     Next,
     Prev,
-    Seek { s: f64 },
-    Jump { index: u32 },
-    Volume { v: f64 },
+    Seek {
+        s: f64,
+    },
+    Jump {
+        index: u32,
+    },
+    Volume {
+        v: f64,
+    },
     Mute,
     Shuffle,
     Repeat,
+    /// « Retirer de la file » on a row of the owner's queue.
+    Remove {
+        index: u32,
+    },
+    /// A row moved; « Lire ensuite » is `to = playing + 1`.
+    Move {
+        from: u32,
+        to: u32,
+    },
+    /// « Vider la suite ».
+    Clear,
+    /// « Ajouter à la file de … ».
+    Add {
+        tracks: Vec<crate::lists::TrackRow>,
+    },
+    /// « Lire ensuite sur … ».
+    PlayNext {
+        tracks: Vec<crate::lists::TrackRow>,
+    },
 }
 
 impl From<RemoteCommand> for Transport {
@@ -345,6 +370,15 @@ impl From<RemoteCommand> for Transport {
             RemoteCommand::Mute => Transport::Mute,
             RemoteCommand::Shuffle => Transport::Shuffle,
             RemoteCommand::Repeat => Transport::Repeat,
+            RemoteCommand::Remove { index } => Transport::Remove(index),
+            RemoteCommand::Move { from, to } => Transport::Move { from, to },
+            RemoteCommand::Clear => Transport::Clear,
+            RemoteCommand::Add { tracks } => {
+                Transport::Add(tracks.into_iter().map(Into::into).collect())
+            }
+            RemoteCommand::PlayNext { tracks } => {
+                Transport::PlayNext(tracks.into_iter().map(Into::into).collect())
+            }
         }
     }
 }
@@ -486,6 +520,7 @@ impl HostPlayer for FfiPlayer {
             .queue_rows()
             .into_iter()
             .map(|track| nz_core::lists::Row {
+                artist_refs: Vec::new(),
                 key: track.key,
                 id: track.id,
                 title: track.title,
@@ -521,6 +556,7 @@ impl HostPlayer for FfiPlayer {
 /// A track as the list row the wire publishes.
 fn row_of(track: FfiNowPlaying, index: u32) -> nz_core::lists::Row {
     nz_core::lists::Row {
+        artist_refs: Vec::new(),
         key: track.key,
         id: track.id,
         title: track.title,

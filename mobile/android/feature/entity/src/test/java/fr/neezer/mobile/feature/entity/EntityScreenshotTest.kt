@@ -77,6 +77,24 @@ class EntityGoldenTest {
         rule.capture("entity-artiste-grille-${width}dp-f$scale.png")
     }
 
+    /** The album page at 360 dp, the band and the first rows, as a person opens it. */
+    @Test
+    fun albumAt360() {
+        val state = AlbumModel.State(
+            id = EntityFixtures.ALBUM_ID,
+            screen = ScreenState.Ready(EntityFixtures.albumView()),
+        )
+        rule.setContent(1f) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                    AlbumScreen(state = state, actions = AlbumActions(add = {}, export = {}))
+                }
+            }
+        }
+        rule.composeRule.waitForIdle()
+        rule.capture("entity-album-360dp-f1.0.png")
+    }
+
     private fun render(
         state: ArtistModel.State,
         fontScale: Float = 1f,

@@ -18,9 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,7 +39,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.feature.playlist.ExportTarget
+import fr.neezer.mobile.feature.playlist.rememberStandaloneExport
+import fr.neezer.mobile.feature.trackactions.TrackActions
+import fr.neezer.mobile.feature.trackactions.TrackActionsContext
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -52,6 +58,8 @@ import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSkeletonKind
@@ -98,8 +106,16 @@ fun ShowEntry(
         return
     }
     val state by model.state.collectAsState()
+    // A passage tapped in Rechercher: once the show's episodes are on screen, its
+    // panel opens on « Transcription » (`takePanelRequest`).
+    val ready = state.loaded > 0
+    LaunchedEffect(model, id, ready) {
+        if (ready) EpisodePanelRequests.take(id)?.let { model.openRequested(it.episodeId) }
+    }
     val sheetOpen = state.sheet != null
     val snapshot by rememberPlayerState(player, sheetOpen)
+    val export = rememberStandaloneExport()
+    val transcripts = rememberTranscriptExport()
     val position by rememberPosition(
         player = player,
         active = sheetOpen && snapshot?.current?.key == state.sheet,
@@ -139,6 +155,14 @@ fun ShowEntry(
             removeMarker = model::removeMarker,
             openEpisode = { episodeId -> model.openSheet(episodeId) },
             consumeMessage = model::consumeMessage,
+            askUnsubscribe = if (isAdmin) model::askUnsubscribe else null,
+            openMenu = { card -> openEpisodeMenu(card, nav, player, model) },
+            export = export?.let { host ->
+                { state.show?.let { show -> host.open(ExportTarget.podcast(show.id, show.title)) } }
+            },
+            exportTranscripts = transcripts?.let { host ->
+                { state.show?.let { show -> host.open(show.id, show.title) } }
+            },
         ),
         isAdmin = isAdmin,
         currentKey = snapshot?.current?.key,
@@ -150,9 +174,10 @@ fun ShowEntry(
     // The sheet: the episode the person opened, its chapters and its transcript.
     val sheet = state.sheet
     if (sheet != null) {
-        val card = state.cards.values.firstOrNull { it.id == sheet }
+        val card = state.cards.values.firstOrNull { it.id == sheet } ?: state.sheetCard
         EpisodePanelSheet(
             episode = card,
+            transcriptFirst = state.sheetTranscript,
             service = service,
             chapters = state.chapters[sheet],
             chaptersBusy = state.chapterBusy.contains(sheet),
@@ -174,6 +199,42 @@ fun ShowEntry(
             onDismiss = model::closeSheet,
         )
     }
+    export?.Sheet()
+    transcripts?.Sheet()
+    UnsubscribeSheet(
+        visible = state.confirmUnsubscribe,
+        busy = state.unsubscribing,
+        onConfirm = {
+            model.unsubscribe {
+                NzToasts.show("Désabonné")
+                nav.back()
+            }
+        },
+        onDismiss = model::cancelUnsubscribe,
+    )
+}
+
+/**
+ * `episodeMenu` (`trackmenu.js#episodeMenu`): the app's one title menu with the
+ * episode's facts. « Marquer cette position » is offered only while THIS episode
+ * plays, and marks where the playhead is at the tap, not where it was drawn.
+ */
+internal fun openEpisodeMenu(card: uniffi.nz_ffi.EpisodeData, nav: NzNavigator, player: PodcastsPlayer, model: ShowModel) {
+    val playingThis = player.snapshot()?.current?.key == card.id
+    TrackActions.open(
+        card.row,
+        nav,
+        TrackActionsContext(
+            episode = true,
+            episodePlaying = playingThis,
+            channelId = card.channelId.ifBlank { null },
+            markPosition = if (playingThis) {
+                { model.addMarker(card.id, player.position()?.positionS ?: 0.0) }
+            } else {
+                null
+            },
+        ),
+    )
 }
 
 private fun currentKeyIs(snapshot: PlayerSnapshot?, episodeId: String): Boolean =
@@ -205,6 +266,14 @@ data class ShowActions(
     val removeMarker: (uniffi.nz_ffi.EpisodeMarkerData) -> Unit,
     val openEpisode: (String) -> Unit,
     val consumeMessage: () -> Unit,
+    /** « Se désabonner » (`Show.svelte:729`), the admin's: opens the confirmation. */
+    val askUnsubscribe: (() -> Unit)? = null,
+    /** `episodeMenu`: the row's « ⋯ » (`Show.svelte:570`). */
+    val openMenu: (uniffi.nz_ffi.EpisodeData) -> Unit = {},
+    /** « Exporter »: the show's episodes in one ZIP (`Show.svelte`'s `openExport("podcast")`). */
+    val export: (() -> Unit)? = null,
+    /** « Exporter les transcriptions » (`openTranscriptExport`), at the foot of the card. */
+    val exportTranscripts: (() -> Unit)? = null,
 )
 
 /** The show page itself: a pure function of the model's state. */
@@ -319,36 +388,33 @@ private fun ShowBody(
                 ),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
             ) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    CoverImage(url = show.cover, sizeDp = 96.dp, seed = show.id)
-                    Column(
-                        modifier = Modifier
-                            .padding(start = NzSpacing.l)
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
-                    ) {
-                        Text(
-                            text = if (show.local) "Podcast · Local" else "Podcast",
-                            style = Sillon.type.labelMono,
-                            color = colors.dim,
-                        )
-                        Text(
-                            text = show.title,
-                            style = Sillon.type.title,
-                            color = colors.tx,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = PodcastsCopy.episodeCount(state.loaded),
-                            style = Sillon.type.bodySmall,
-                            color = colors.dim,
-                        )
-                    }
-                }
-                if (show.local) {
+                // `GradientHeader` under 640 px: the 150 px sleeve ABOVE the
+                // words (a column, 16 px apart), then the kicker in capitals, the
+                // title and the count.
+                CoverImage(url = show.cover, sizeDp = 150.dp, seed = show.id)
+                Column(
+                    modifier = Modifier.padding(top = NzSpacing.s),
+                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                ) {
                     Text(
-                        text = PodcastsCopy.LOCAL_NOTE,
+                        text = if (show.local) "PODCAST · LOCAL" else "PODCAST",
+                        style = Sillon.type.labelSmall.copy(
+                            fontSize = 12.8.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.W700,
+                            letterSpacing = 0.06.em,
+                        ),
+                        color = colors.tx,
+                    )
+                    Text(
+                        text = show.title,
+                        style = Sillon.type.displaySmall.copy(fontSize = 26.sp, lineHeight = 28.sp),
+                        color = colors.tx,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        text = PodcastsCopy.episodeCount(state.loaded),
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
@@ -363,9 +429,12 @@ private fun ShowBody(
                         color = colors.dim,
                     )
                 }
-                Row(
+                // Wraps: « Lire », « Tout télécharger » and « Exporter » are 360 dp
+                // and more side by side.
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = NzSpacing.xs),
                 ) {
                     NzButton(
@@ -377,6 +446,18 @@ private fun ShowBody(
                     // MB15's button, never a hand-made one: it already knows its
                     // five states, its failures and its cause.
                     DownloadButton(context = "show:${show.id}", label = "Tout télécharger")
+                    actions.export?.let { open ->
+                        NzButton(
+                            text = "Exporter",
+                            onClick = open,
+                            glyph = NzGlyph.Archive,
+                            kind = NzButtonKind.Secondary,
+                            enabled = state.loaded > 0,
+                        )
+                    }
+                    actions.askUnsubscribe?.let { ask ->
+                        NzIconButton(glyph = NzGlyph.Trash, contentDescription = "Se désabonner", onClick = ask)
+                    }
                 }
             }
         }
@@ -460,6 +541,7 @@ private fun ShowBody(
                             onSeek = { seconds -> actions.playAt(card.id, seconds) },
                             onRemoveMarker = actions.removeMarker,
                             modifier = motion.padding(horizontal = NzSpacing.pageX),
+                            onMore = { actions.openMenu(card) },
                         )
                     }
                 }
@@ -618,11 +700,6 @@ private fun TranscriptionCard(
                     color = colors.dim,
                 )
             }
-            Text(
-                text = PodcastsCopy.TRANSCRIPT_LOCAL,
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
             when {
                 settings == null && state.transcribeFailure != null -> {
                     Text(
@@ -733,6 +810,16 @@ private fun TranscriptionCard(
                         color = colors.dim,
                     )
                 }
+            }
+            // Outside the states above, as in `Show.svelte`: the texts already
+            // written can be exported whatever the engine says today.
+            actions.exportTranscripts?.let { open ->
+                NzButton(
+                    text = "Exporter les transcriptions",
+                    onClick = open,
+                    kind = NzButtonKind.Ghost,
+                    glyph = NzGlyph.Download,
+                )
             }
         }
     }
@@ -952,30 +1039,26 @@ private fun TranscriptHitRow(hit: TranscriptHitData, onPick: () -> Unit) {
 /** The languages the transcription picker offers (`transcript.js#LANGUAGES`). */
 internal val TRANSCRIBE_LANGUAGES = listOf("auto", "fr", "en", "es", "de", "it", "pt")
 
-/** A confirmation for the admin's « Se désabonner ». */
+/**
+ * The admin's « Se désabonner » confirmation (`confirmDialog({ danger: true })`):
+ * the question and the two buttons, as the SPA — the app's sheet, not a
+ * Material dialog.
+ */
 @Composable
-internal fun UnsubscribeDialog(title: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    val colors = Sillon.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Se désabonner de ce podcast ?", style = Sillon.type.titleSmall) },
-        text = {
-            Text(
-                "« $title » quittera la liste des abonnements. Ce qui est déjà archivé reste " +
-                    "sur le serveur et jouable.",
-                style = Sillon.type.body,
-                color = colors.dim,
+internal fun UnsubscribeSheet(visible: Boolean, busy: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    NzSheet(visible = visible, onDismiss = onDismiss) {
+        Text("Se désabonner de ce podcast ?", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
+        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Secondary, enabled = !busy)
+            NzButton(
+                text = if (busy) "Désabonnement…" else "Se désabonner",
+                onClick = onConfirm,
+                glyph = NzGlyph.Trash,
+                kind = NzButtonKind.Danger,
+                enabled = !busy,
             )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Se désabonner", color = colors.btn)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler", color = colors.dim) }
-        },
-    )
+        }
+    }
 }
 
 /** The player's state, refreshed while [active] — the sheet is the only caller. */

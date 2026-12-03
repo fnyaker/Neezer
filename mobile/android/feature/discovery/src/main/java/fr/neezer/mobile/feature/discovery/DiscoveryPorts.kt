@@ -12,6 +12,7 @@ import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.RecapData
 import uniffi.nz_ffi.RecapYearsData
 import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.ReleaseRowData
 import uniffi.nz_ffi.ReleasesData
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.StationRowData
@@ -211,6 +212,14 @@ interface DiscoveryService {
     /** `POST /releases/seen` on the person's own action. */
     suspend fun releasesSeen()
 
+    /**
+     * « Ajouter aux favoris » of a release (`Releases.svelte#favoriteGroup`):
+     * the album into the favourites, with what its row already knows.
+     */
+    suspend fun favoriteRelease(release: ReleaseRowData) {
+        throw UnsupportedOperationException("favoriteRelease")
+    }
+
     /** One shelf's page, from the kept feed: NO request. */
     fun releaseShelf(kind: String): ShelfPage?
 
@@ -274,6 +283,15 @@ class NzDiscoveryService(private val screens: Screens) : DiscoveryService {
     override suspend fun releases(): ReleasesData = screens.releases()
 
     override suspend fun releasesSeen() = screens.releasesSeen()
+
+    override suspend fun favoriteRelease(release: ReleaseRowData) = screens.setEntityFavorite(
+        "album",
+        release.key,
+        true,
+        release.title,
+        release.artist.ifEmpty { null },
+        release.artistId,
+    )
 
     override fun releaseShelf(kind: String): ShelfPage? =
         screens.releaseShelf(kind)?.let { page ->

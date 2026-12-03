@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +44,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -103,27 +115,7 @@ fun GenresPage(nav: NzNavigator?, model: GenresModel, modifier: Modifier = Modif
     val state = model.state
     Column(modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
         NzTopBar(title = GenresCopy.TITLE, onBack = nav?.let { back -> { back.back() } })
-        // A scrollable row of chips, not `NzSegmented`: four French tab labels on
-        // 360 dp made every one of them wrap ("Étiquet / age", "Biblioth / èque") —
-        // a pill that breaks its own label is a bug (rule 5, measured).
-        androidx.compose.foundation.lazy.LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = NzSpacing.s),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = NzSpacing.pageX,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-        ) {
-            items(count = GenresCopy.TABS.size) { index ->
-                val tab = GenresCopy.TABS[index]
-                NzChip(
-                    text = tab,
-                    onClick = { model.selectTab(tab) },
-                    selected = state.tab == tab,
-                )
-            }
-        }
+        StudioTabs(selected = state.tab, labelled = state.labelled, onSelect = model::selectTab)
         Box(modifier = Modifier.fillMaxSize()) {
             // The tab's body, swapped in place: a fade and 4 dp, never a pop (M7),
             // and nothing at eco (X0's preset).
@@ -165,7 +157,6 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
         )
         page.data != null && page.data.rows.isEmpty() -> EmptyState(
             title = GenresCopy.NO_CANDIDATES,
-            body = GenresCopy.NO_CANDIDATES_BODY,
             glyph = NzGlyph.Check,
             actionLabel = GenresCopy.RETRY,
             onAction = { model.loadCandidates() },
@@ -220,19 +211,108 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
     }
 }
 
+/**
+ * `.sortbar`: two small outlined pills (12.5 px, 0.72 opacity), the chosen one in
+ * the accent — an order switch, quieter than the tabs above it.
+ */
 @Composable
 private fun SortRow(model: GenresModel, state: GenresModel.State) {
-    Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        NzChip(
-            text = GenresCopy.SORT_PLAYS,
-            onClick = { model.setSort(GenresModel.SORT_PLAYS) },
-            selected = state.sort == GenresModel.SORT_PLAYS,
+    Row(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SortPill(GenresCopy.SORT_PLAYS, state.sort == GenresModel.SORT_PLAYS) { model.setSort(GenresModel.SORT_PLAYS) }
+        SortPill(GenresCopy.SORT_ACTIVE, state.sort == GenresModel.SORT_ACTIVE) { model.setSort(GenresModel.SORT_ACTIVE) }
+    }
+}
+
+@Composable
+private fun SortPill(text: String, on: Boolean, onClick: () -> Unit) {
+    val colors = Sillon.colors
+    val pill = RoundedCornerShape(NzRadius.pill)
+    // The 48 dp target around a pill drawn at the SPA's 28 dp.
+    Box(
+        modifier = Modifier
+            .heightIn(min = NzMinTouchTarget)
+            .selectable(selected = on, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = Sillon.type.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+            color = if (on) colors.acText else colors.tx.copy(alpha = 0.72f),
+            maxLines = 1,
+            modifier = Modifier
+                .border(1.dp, if (on) colors.acText else colors.ln, pill)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         )
-        NzChip(
-            text = GenresCopy.SORT_ACTIVE,
-            onClick = { model.setSort(GenresModel.SORT_ACTIVE) },
-            selected = state.sort == GenresModel.SORT_ACTIVE,
+    }
+}
+
+/**
+ * `.tabs`: underlined words on a hairline, not chips — the colour and the 2 dp
+ * accent bar ARE the indicator. The order is the SPA's (Bibliothèque, Arbre,
+ * Étiquetage, Modèle) and « Étiquetage » carries its count in a pill.
+ */
+@Composable
+private fun StudioTabs(selected: String, labelled: Int, onSelect: (String) -> Unit) {
+    val colors = Sillon.colors
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 14.dp),
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = NzSpacing.pageX)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.ln),
         )
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = NzSpacing.pageX)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            GenresCopy.TABS.forEach { tab ->
+                val on = tab == selected
+                val bar = colors.ac
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = NzMinTouchTarget)
+                        .selectable(selected = on, role = Role.Tab) { onSelect(tab) }
+                        .drawBehind {
+                            if (on) {
+                                val h = 2.dp.toPx()
+                                drawRect(bar, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = tab,
+                        style = Sillon.type.body.copy(fontSize = 14.7.sp, fontWeight = FontWeight.W600),
+                        color = if (on) colors.tx else colors.dim,
+                        maxLines = 1,
+                    )
+                    if (tab == GenresCopy.TAB_TAG && labelled > 0) {
+                        Text(
+                            text = labelled.toString(),
+                            style = Sillon.type.labelSmall.copy(fontSize = 11.8.sp, fontWeight = FontWeight.W700),
+                            color = colors.tx,
+                            modifier = Modifier
+                                .background(colors.s2, RoundedCornerShape(NzRadius.pill))
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -290,11 +370,6 @@ private fun PicksCard(model: GenresModel, state: GenresModel.State) {
             modifier = Modifier.padding(NzSpacing.m),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(
-                text = if (state.query.isEmpty()) GenresCopy.RANKED_HINT else GenresCopy.SEARCH_HINT,
-                style = Sillon.type.labelSmall,
-                color = Sillon.colors.dim,
-            )
             val rows = if (state.query.isEmpty()) state.picks else state.ranked.take(24)
             rows.forEach { tag ->
                 PickRow(tag = tag, enabled = !state.busy) { model.label(tag) }
@@ -390,7 +465,6 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Text(GenresCopy.LIBRARY_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        Text(GenresCopy.LIBRARY_BODY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
         Row(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             verticalAlignment = Alignment.CenterVertically,
@@ -423,7 +497,6 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
         NzCard(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 Text(GenresCopy.EMBED, style = Sillon.type.label, color = Sillon.colors.tx)
-                Text(GenresCopy.EMBED_BODY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
                 val embed = state.model.data?.embed
                 if (embed != null) {
                     val label = buildString {
@@ -590,7 +663,6 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             Text(GenresCopy.TREE_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-            Text(GenresCopy.TREE_BODY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
             GenreSearchField(
                 query = state.treeQuery,
                 onQuery = { model.setTreeQuery(it) },
@@ -637,7 +709,6 @@ internal fun TreeList(model: GenresModel, state: GenresModel.State) {
     if (rows == null || rows.len() == 0) {
         EmptyState(
             title = GenresCopy.TREE_TITLE,
-            body = GenresCopy.NO_CANDIDATES_BODY,
             glyph = NzGlyph.Sort,
             modifier = Modifier.padding(NzSpacing.pageX),
         )
@@ -834,13 +905,8 @@ private fun ModelTab(model: GenresModel, state: GenresModel.State) {
 }
 
 @Composable
-private fun SectionTitle(text: String, body: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Text(text, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        if (body != null) {
-            Text(body, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        }
-    }
+private fun SectionTitle(text: String) {
+    Text(text, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
 }
 
 @Composable
@@ -901,7 +967,7 @@ private fun ModelStateCard(model: GenresModel, state: GenresModel.State) {
 private fun ReadinessCard(state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            SectionTitle(GenresCopy.READY_TITLE, GenresCopy.READY_BODY)
+            SectionTitle(GenresCopy.READY_TITLE)
             val ready = state.readiness.take(12)
             ready.forEach { (name, count) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -937,7 +1003,7 @@ private fun ReadinessCard(state: GenresModel.State) {
 private fun TrainingCard(model: GenresModel, state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth().testTag("genre-training")) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            SectionTitle(GenresCopy.TRAIN_MODES, GenresCopy.modeDescription(state.mode))
+            SectionTitle(GenresCopy.TRAIN_MODES)
             listOf(
                 listOf("auto" to GenresCopy.MODE_AUTO, "linear" to GenresCopy.MODE_LINEAR),
                 listOf("deep" to GenresCopy.MODE_DEEP, "deep2" to GenresCopy.MODE_DEEP2),
@@ -960,7 +1026,6 @@ private fun TrainingCard(model: GenresModel, state: GenresModel.State) {
                     label = GenresCopy.SELF_TRAIN,
                 )
             }
-            Text(GenresCopy.SELF_TRAIN_BODY, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
             val training = state.training
             if (training.running) {
                 Text(
@@ -1105,7 +1170,7 @@ private fun CleanupCard(sentences: List<String>) {
 private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth().testTag("genre-measure")) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            SectionTitle(GenresCopy.MEASURE, GenresCopy.MEASURE_BODY)
+            SectionTitle(GenresCopy.MEASURE)
             val construction = state.model.data?.construction
             if (construction != null) {
                 Text(
@@ -1157,13 +1222,28 @@ private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
 
 // --- the tag sheet of one track --------------------------------------------------
 
+/**
+ * `GenreTagSheet.svelte`: the cover, « Donner un genre » and the title in
+ * quotes, then the vocabulary in THIS track's order (the core's `rankTags`), a
+ * search, and « Retirer le genre » when one is worn. Shared by the studio and
+ * by the track menu's « Étiqueter le genre… » ([GenreTagHost]).
+ */
 @Composable
-private fun GenreTagSheetPage(
+internal fun GenreTagSheetPage(
     model: GenresModel,
     state: GenresModel.State,
     sheet: GenresModel.Sheet.Tag,
 ) {
-    fr.neezer.mobile.designsystem.NzSheet(visible = true, onDismiss = { model.closeSheet() }) {
+    val colors = Sillon.colors
+    fr.neezer.mobile.designsystem.NzSheet(
+        visible = true,
+        onDismiss = { model.closeSheet() },
+        // The track menu's sleeve: the list behind ghosted through the chips
+        // (« Chanson française 42 % » under the search, on the 360 dp golden).
+        backdrop = {
+            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.reference)
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1171,28 +1251,61 @@ private fun GenreTagSheetPage(
                 .padding(NzSpacing.l),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(GenresCopy.SHEET_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-            Text(sheet.title, style = Sillon.type.body, color = Sillon.colors.dim, maxLines = 1)
-            GenreSearchField(
-                query = state.sheetQuery,
-                onQuery = { model.setSheetQuery(it) },
-                hint = GenresCopy.SEARCH_HINT,
-            )
-            state.sheetRanked.take(40).forEach { tag ->
-                val selected = state.sheetTagId == tag.id
-                NzChip(
-                    text = if (selected) "✓ ${tag.name}" else tag.name,
-                    onClick = { model.sheetLabel(if (selected) null else tag.id) },
-                    selected = selected,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            ) {
+                fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 48.dp, seed = sheet.reference)
+                Column(Modifier.weight(1f)) {
+                    Text(GenresCopy.SHEET_TITLE, style = Sillon.type.titleSmall, color = colors.tx)
+                    Text(
+                        "« ${sheet.title} »",
+                        style = Sillon.type.bodySmall,
+                        color = colors.dim,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                fr.neezer.mobile.designsystem.NzIconButton(
+                    glyph = NzGlyph.Close,
+                    contentDescription = "Fermer",
+                    onClick = { model.closeSheet() },
                 )
             }
-            if (state.sheetTagId != null) {
-                NzButton(
-                    text = GenresCopy.SHEET_REMOVE,
-                    onClick = { model.sheetLabel(null) },
-                    kind = NzButtonKind.Ghost,
-                    glyph = NzGlyph.Trash,
-                )
+            when {
+                state.sheetReference == null ->
+                    Text(GenresCopy.SHEET_LOADING, style = Sillon.type.bodySmall, color = colors.dim)
+                state.sheetRanked.isEmpty() && state.sheetQuery.isBlank() ->
+                    Text(GenresCopy.SHEET_EMPTY, style = Sillon.type.bodySmall, color = colors.dim)
+                else -> {
+                    GenreSearchField(
+                        query = state.sheetQuery,
+                        onQuery = { model.setSheetQuery(it) },
+                        hint = GenresCopy.SHEET_SEARCH,
+                    )
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        state.sheetRanked.take(40).forEach { tag ->
+                            val selected = state.sheetTagId == tag.id
+                            NzChip(
+                                text = tag.name,
+                                onClick = { model.sheetLabel(if (selected) null else tag.id) },
+                                selected = selected,
+                                glyph = if (selected) NzGlyph.Check else null,
+                            )
+                        }
+                    }
+                    if (state.sheetTagId != null) {
+                        NzButton(
+                            text = GenresCopy.SHEET_REMOVE,
+                            onClick = { model.sheetLabel(null) },
+                            kind = NzButtonKind.Ghost,
+                            glyph = NzGlyph.Trash,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1200,120 +1313,194 @@ private fun GenreTagSheetPage(
 
 // --- the bulk sheet ---------------------------------------------------------------
 
+/**
+ * `GenreBulkSheet.svelte`: an album, a playlist or an artist tagged at once,
+ * after a REVIEW. First the genre (the vocabulary, filtered), then every title
+ * with what it wears and what the model thinks: a disagreement comes unticked,
+ * a title already wearing the genre is ticked and not sent again, and only the
+ * ticked titles are tagged. One lazy list: an artist's lot is up to the
+ * server's cap, never drawn whole.
+ */
 @Composable
-private fun GenreBulkSheetPage(
+internal fun GenreBulkSheetPage(
     model: GenresModel,
     state: GenresModel.State,
     sheet: GenresModel.Sheet.Bulk,
 ) {
-    fr.neezer.mobile.designsystem.NzSheet(visible = true, onDismiss = { model.closeBulk() }) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(NzSpacing.l),
+    val colors = Sillon.colors
+    fr.neezer.mobile.designsystem.NzSheet(
+        visible = true,
+        onDismiss = { model.closeBulk() },
+        backdrop = {
+            fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 640.dp, seed = sheet.title)
+        },
+    ) {
+        androidx.compose.foundation.lazy.LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(NzSpacing.l),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(GenresCopy.BULK_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-            Text(
-                text = sheet.tag + " · " + sheet.scopeLabel,
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-            )
-            Text(GenresCopy.BULK_REVIEW, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
-            val preview = state.bulk
-            when {
-                preview.failure != null -> LoadFailed(
-                    cause = preview.failure,
-                    onRetry = { model.closeBulk() },
-                )
-                preview.data == null -> Text(GenresCopy.LOADING, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
-                preview.data.rows.isEmpty() -> Text(
-                    GenresCopy.BULK_EMPTY,
-                    style = Sillon.type.bodySmall,
-                    color = Sillon.colors.dim,
-                )
-                else -> {
-                    val counts = preview.data.counts
-                    Text(
-                        text = listOfNotNull(
-                            GenresCopy.countLabel(counts.tracks.toInt(), "titre", "titres"),
-                            if (counts.otherTag > 0u) "${counts.otherTag} ${GenresCopy.BULK_OTHER}" else null,
-                            if (counts.model > 0u) "${counts.model} ${GenresCopy.BULK_MODEL}" else null,
-                            if (counts.same > 0u) "${counts.same} ${GenresCopy.BULK_SAME}" else null,
-                            if (counts.noVector > 0u) "${counts.noVector} ${GenresCopy.BULK_NO_VECTOR}" else null,
-                            if (counts.unjudged > 0u) "${counts.unjudged} ${GenresCopy.BULK_UNJUDGED}" else null,
-                            if (counts.missing > 0u) "${counts.missing} ${GenresCopy.BULK_MISSING}" else null,
-                        ).joinToString(" · "),
-                        style = Sillon.type.labelSmall,
-                        color = Sillon.colors.dim,
-                    )
-                    preview.data.rows.forEach { row ->
-                        val ticked = row.reference in state.bulkTicked
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .sizeIn(minHeight = 48.dp)
-                                .clickable(role = Role.Checkbox) { model.toggleBulk(row.reference) }
-                                .padding(vertical = NzSpacing.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                        ) {
-                            // A box, ticked or empty: a "+" for "not chosen yet"
-                            // said the opposite of what the row means.
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 20.dp, minHeight = 20.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (ticked) Sillon.colors.ac else Color.Transparent)
-                                    .then(
-                                        if (ticked) {
-                                            Modifier
-                                        } else {
-                                            Modifier.border(1.dp, Sillon.colors.ln, RoundedCornerShape(4.dp))
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (ticked) {
-                                    Icon(
-                                        glyph = NzGlyph.Check,
-                                        size = 14.dp,
-                                        tint = Sillon.colors.onac,
-                                        contentDescription = "Coché",
-                                    )
-                                }
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(row.title, style = Sillon.type.body, color = Sillon.colors.tx, maxLines = 1)
-                                Text(
-                                    text = buildList {
-                                        add(row.artist)
-                                        row.current?.let { add("${GenresCopy.SHEET_WEARS} $it") }
-                                        row.opinion?.let { add("${GenresCopy.BULK_MODEL} : $it") }
-                                    }.filter { it.isNotBlank() }.joinToString(" · "),
-                                    style = Sillon.type.labelSmall,
-                                    color = Sillon.colors.dim,
-                                    maxLines = 1,
-                                )
-                            }
+            item(key = "head") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                ) {
+                    fr.neezer.mobile.designsystem.CoverImage(url = sheet.cover, sizeDp = 48.dp, seed = sheet.title)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = sheet.tag?.let(GenresCopy::bulkReviewTitle) ?: GenresCopy.bulkPickTitle(sheet.scopeLabel),
+                            style = Sillon.type.titleSmall,
+                            color = colors.tx,
+                        )
+                        if (sheet.title.isNotBlank()) {
+                            Text(
+                                "« ${sheet.title} »",
+                                style = Sillon.type.bodySmall,
+                                color = colors.dim,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                        NzButton(
-                            text = GenresCopy.BULK_APPLY + " (${state.bulkTicked.size})",
-                            onClick = { model.applyBulk() },
-                            kind = NzButtonKind.Primary,
-                            enabled = state.bulkTicked.isNotEmpty() && !state.bulkApplying,
-                        )
-                        NzButton(
-                            text = "Fermer",
-                            onClick = { model.closeBulk() },
-                            kind = NzButtonKind.Ghost,
-                        )
+                    fr.neezer.mobile.designsystem.NzIconButton(
+                        glyph = NzGlyph.Close,
+                        contentDescription = "Fermer",
+                        onClick = { model.closeBulk() },
+                    )
+                }
+            }
+            if (sheet.tag == null) bulkPick(model, state) else bulkReview(model, state)
+        }
+    }
+}
+
+/** `step = "pick"`: the vocabulary, filtered; a tap asks for the preview. */
+private fun androidx.compose.foundation.lazy.LazyListScope.bulkPick(model: GenresModel, state: GenresModel.State) {
+    val studio = state.studio
+    item(key = "pick") {
+        val colors = Sillon.colors
+        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            when {
+                studio.failure != null && studio.data == null ->
+                    LoadFailed(cause = studio.failure, onRetry = { model.retryStudio() })
+                studio.data == null ->
+                    Text(GenresCopy.SHEET_LOADING, style = Sillon.type.bodySmall, color = colors.dim)
+                state.tags.isEmpty() ->
+                    Text(GenresCopy.SHEET_EMPTY, style = Sillon.type.bodySmall, color = colors.dim)
+                else -> {
+                    GenreSearchField(
+                        query = state.bulkQuery,
+                        onQuery = { model.setBulkQuery(it) },
+                        hint = GenresCopy.BULK_FILTER,
+                    )
+                    val shown = model.bulkTags()
+                    if (shown.isEmpty()) {
+                        Text(GenresCopy.BULK_NO_MATCH, style = Sillon.type.bodySmall, color = colors.dim)
+                    }
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        shown.forEach { tag ->
+                            NzChip(text = tag.name, onClick = { model.chooseBulkTag(tag.name) })
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** `step = "review"`: the counts, then one row per title, then « Étiqueter ». */
+private fun androidx.compose.foundation.lazy.LazyListScope.bulkReview(model: GenresModel, state: GenresModel.State) {
+    val preview = state.bulk.data
+    if (preview == null) {
+        item(key = "reading") {
+            Text(GenresCopy.BULK_READING, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+        }
+        return
+    }
+    if (preview.rows.isEmpty()) {
+        item(key = "empty") {
+            Text(GenresCopy.BULK_EMPTY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
+        }
+        return
+    }
+    item(key = "counts") {
+        val counts = preview.counts
+        Text(
+            text = listOfNotNull(
+                GenresCopy.countLabel(counts.tracks.toInt(), "titre", "titres"),
+                if (counts.otherTag > 0u) "${counts.otherTag} ${GenresCopy.BULK_OTHER}" else null,
+                if (counts.model > 0u) "${counts.model} ${GenresCopy.BULK_MODEL}" else null,
+                if (counts.same > 0u) "${counts.same} ${GenresCopy.BULK_SAME}" else null,
+                if (counts.noVector > 0u) "${counts.noVector} ${GenresCopy.BULK_NO_VECTOR}" else null,
+                if (counts.unjudged > 0u) "${counts.unjudged} ${GenresCopy.BULK_UNJUDGED}" else null,
+                if (counts.missing > 0u) "${counts.missing} ${GenresCopy.BULK_MISSING}" else null,
+            ).joinToString(" · "),
+            style = Sillon.type.labelSmall,
+            color = Sillon.colors.dim,
+        )
+    }
+    items(preview.rows, key = { it.reference }) { row ->
+        BulkRow(row, ticked = row.same || row.reference in state.bulkTicked) { model.toggleBulk(row.reference) }
+    }
+    item(key = "apply") {
+        NzButton(
+            text = GenresCopy.BULK_APPLY + " (${state.bulkTicked.size})",
+            onClick = { model.applyBulk() },
+            kind = NzButtonKind.Primary,
+            enabled = state.bulkTicked.isNotEmpty() && !state.bulkApplying,
+        )
+    }
+}
+
+@Composable
+private fun BulkRow(row: uniffi.nz_ffi.GenreBulkRow, ticked: Boolean, onToggle: () -> Unit) {
+    val colors = Sillon.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 48.dp)
+            // A title already wearing the genre is not a choice: ticked, still.
+            .then(if (row.same) Modifier else Modifier.clickable(role = Role.Checkbox, onClick = onToggle))
+            .padding(vertical = NzSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        // A box, ticked or empty: a "+" for "not chosen yet" said the opposite
+        // of what the row means.
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = 20.dp, minHeight = 20.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (ticked) (if (row.same) colors.s2 else colors.ac) else Color.Transparent)
+                // The hairline vanished on the sheet's fill (360 dp golden): an empty box
+                // is drawn in the dim ink, as `.box`'s border is.
+                .then(if (ticked) Modifier else Modifier.border(1.5.dp, colors.dim, RoundedCornerShape(4.dp))),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (ticked) {
+                Icon(
+                    glyph = NzGlyph.Check,
+                    size = 14.dp,
+                    tint = if (row.same) colors.dim else colors.onac,
+                    contentDescription = "Coché",
+                )
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(row.title, style = Sillon.type.body, color = if (row.same) colors.dim else colors.tx, maxLines = 1)
+            Text(
+                text = buildList {
+                    add(row.artist)
+                    row.current?.let { add("${GenresCopy.SHEET_WEARS} $it") }
+                    row.opinion?.let { add("${GenresCopy.BULK_MODEL} : $it") }
+                }.filter { it.isNotBlank() }.joinToString(" · "),
+                style = Sillon.type.labelSmall,
+                color = colors.dim,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -2,11 +2,13 @@ package fr.neezer.mobile.feature.offline
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,8 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -206,7 +212,7 @@ private fun SetRowView(model: DownloadsModel, set: SetProgress) {
                 contentDescription = if (set.failed > 0u) {
                     "${set.title}, $done sur $total, ${set.failed} échec(s)"
                 } else {
-                    "${set.title}, $done titre(s) sur $total"
+                    "${set.title}, $done ${titles(done)} sur $total"
                 }
             },
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -326,23 +332,22 @@ private fun StorageCard(model: DownloadsModel, state: DownloadsModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text("Stockage des téléchargements", style = Sillon.type.titleSmall, color = colors.tx)
-            Text(
-                "Vos téléchargements sont permanents : ils restent disponibles hors ligne " +
-                    "jusqu'à ce que vous les retiriez vous-même. Ce n'est pas un cache — rien " +
-                    "n'est supprimé automatiquement.",
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
             // The size on its line, the count on the next: a row squeezed the
             // count to one character per line at 200 % (measured), and a figure
             // nobody can read is worse than a line.
             Text(
-                text = DownloadsModel.bytesLabel((storage?.downloadsBytes ?: 0uL).toLong()),
-                style = Sillon.type.titleSmall,
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                        append(DownloadsModel.bytesLabel((storage?.downloadsBytes ?: 0uL).toLong()))
+                    }
+                    append(" utilisés sur cet appareil")
+                },
+                style = Sillon.type.body,
                 color = colors.tx,
             )
+            val tracks = (storage?.tracks ?: 0u).toInt()
             Text(
-                text = "${storage?.tracks ?: 0u} titre(s)",
+                text = "$tracks ${titles(tracks)}",
                 style = Sillon.type.mono,
                 color = colors.dim,
             )
@@ -354,19 +359,12 @@ private fun StorageCard(model: DownloadsModel, state: DownloadsModel.State) {
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Hors ligne : ne lire que les titres téléchargés",
-                        style = Sillon.type.label,
-                        color = colors.tx,
-                    )
-                    Text(
-                        "Lancer une playlist hors ligne ne met en file que ce qui est sur " +
-                            "l'appareil, sans sauter les manquants.",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                }
+                Text(
+                    "Hors-ligne : ne lire que les titres téléchargés",
+                    style = Sillon.type.label,
+                    color = colors.tx,
+                    modifier = Modifier.weight(1f),
+                )
                 // No `label` on the switch: its own label would sit beside the
                 // knob and take the whole row's width, squeezing the sentence
                 // on the left to one letter per line (measured at 360 dp). The
@@ -429,20 +427,9 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                         color = colors.dim,
                         modifier = Modifier.weight(1f),
                     )
-                    Text("$ahead", style = Sillon.type.mono, color = colors.tx)
+                    Text("$ahead", style = Sillon.type.title, color = colors.ac)
                 }
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                ) {
-                    DownloadsModel.AHEAD_STEPS.forEach { count ->
-                        ChoiceChip(
-                            label = "$count",
-                            selected = ahead == count,
-                            onClick = { model.setPrefetch(true, count) },
-                        )
-                    }
-                }
+                AheadSteps(ahead = ahead, onPick = { model.setPrefetch(true, it) })
             }
             Box(
                 Modifier
@@ -467,9 +454,12 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                     color = colors.dim,
                 )
             }
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            // `.limits` wraps (`flex-wrap`): a scrolled row cut « 4 Go » at the
+            // card's edge at 360 dp (seen on the capture).
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
                 DownloadsModel.CACHE_CAPS.forEach { (bytes, label) ->
                     ChoiceChip(
@@ -503,6 +493,43 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+/**
+ * `.steps`: ten equal targets, at least 44 dp wide with 8 dp between them, that
+ * wrap onto a second row on a narrow phone rather than shrink (the SPA's
+ * `repeat(auto-fit, minmax(44px, 1fr))`). A scrolled row hid 6–10 off-screen.
+ */
+@Composable
+private fun AheadSteps(ahead: Int, onPick: (Int) -> Unit) {
+    val colors = Sillon.colors
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = NzSpacing.xs
+        val columns = ((maxWidth + gap) / (44.dp + gap)).toInt().coerceIn(1, DownloadsModel.AHEAD_STEPS.size)
+        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+            DownloadsModel.AHEAD_STEPS.chunked(columns).forEach { line ->
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    line.forEach { count ->
+                        val selected = ahead == count
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(NzMinTouchTarget)
+                                .clip(RoundedCornerShape(NzRadius.field))
+                                .background(if (selected) colors.ac else colors.s2)
+                                .clickable(role = Role.RadioButton, onClick = { onPick(count) })
+                                .semantics { this.selected = selected },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("$count", style = Sillon.type.label, color = if (selected) colors.onac else colors.tx)
+                        }
+                    }
+                    // The last line keeps the grid's column width.
+                    repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
 /** The row that opens the per-title list, with what is in it (the SPA's `subnav`). */
 @Composable
 private fun DownloadsRow(state: DownloadsModel.State, onOpen: () -> Unit) {
@@ -516,7 +543,7 @@ private fun DownloadsRow(state: DownloadsModel.State, onOpen: () -> Unit) {
                     text = if (count == 0u) {
                         "Aucun titre sur cet appareil"
                     } else {
-                        "$count titre(s) · ${DownloadsModel.bytesLabel((state.storage?.downloadsBytes ?: 0uL).toLong())}"
+                        "$count ${titles(count.toInt())} · ${DownloadsModel.bytesLabel((state.storage?.downloadsBytes ?: 0uL).toLong())}"
                     },
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
@@ -553,11 +580,40 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
                 color = colors.tx,
                 modifier = Modifier.weight(1f),
             )
+        }
+        // `Settings.svelte` (`.dl-head`): what is here, and « Tout effacer ».
+        // A second tap within 4 s confirms (« Tout supprimer ? »), as « Délier ? »
+        // and the groups' bin do — the web's own dialog asks the same question.
+        val tracks = (state.storage?.tracks ?: 0u).toInt()
+        var confirming by remember { mutableStateOf(false) }
+        LaunchedEffect(confirming) {
+            if (confirming) {
+                kotlinx.coroutines.delay(WIPE_CONFIRM_MS)
+                confirming = false
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "${state.storage?.tracks ?: 0u} · ${DownloadsModel.bytesLabel((state.storage?.downloadsBytes ?: 0uL).toLong())}",
+                "$tracks ${titles(tracks)} · ${DownloadsModel.bytesLabel((state.storage?.downloadsBytes ?: 0uL).toLong())}",
                 style = Sillon.type.mono,
                 color = colors.dim,
+                modifier = Modifier.weight(1f),
             )
+            if (tracks > 0) {
+                NzButton(
+                    text = if (confirming) "Tout supprimer ?" else "Tout effacer",
+                    onClick = {
+                        if (confirming) {
+                            confirming = false
+                            model.removeAll()
+                        } else {
+                            confirming = true
+                        }
+                    },
+                    kind = if (confirming) NzButtonKind.Danger else NzButtonKind.Ghost,
+                    glyph = if (confirming) null else NzGlyph.Trash,
+                )
+            }
         }
 
         NzSwap(targetState = downloadsPagePhase(state.failure, handle), label = "liste-telecharges") { phase ->
@@ -583,6 +639,9 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
         }
     }
 }
+
+/** `AccessSettings.svelte#removeGroup`'s window, the app's one for a second tap. */
+private const val WIPE_CONFIRM_MS = 4_000L
 
 internal const val OFFLINE_DOWNLOADS_FAILED = "echec"
 internal const val OFFLINE_DOWNLOADS_EMPTY = "vide"
@@ -709,3 +768,6 @@ private fun DownloadRowView(
         )
     }
 }
+
+/** « titre » / « titres », the SPA's `titre{n > 1 ? "s" : ""}`. */
+internal fun titles(count: Int): String = if (count > 1) "titres" else "titre"

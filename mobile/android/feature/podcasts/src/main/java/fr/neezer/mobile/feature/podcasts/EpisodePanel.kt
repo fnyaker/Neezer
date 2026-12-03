@@ -81,6 +81,8 @@ import uniffi.nz_ffi.TranscriptSegmentData
 @Composable
 fun EpisodePanelSheet(
     episode: EpisodeData?,
+    /** Opens on « Transcription » (a passage from Rechercher) when it has one. */
+    transcriptFirst: Boolean = false,
     service: PodcastService?,
     chapters: ChaptersData?,
     chaptersBusy: Boolean,
@@ -100,15 +102,26 @@ fun EpisodePanelSheet(
     onDeleteTranscript: () -> Unit,
     onOpenShow: (String) -> Unit,
     onDismiss: () -> Unit,
+    /** The episode is being read (the player's door): a skeleton, not « pas chargé ». */
+    loading: Boolean = false,
+    /** Why there is no episode to show, when the caller knows. */
+    absent: String? = null,
 ) {
     NzSheet(visible = true, onDismiss = onDismiss) {
         if (episode == null) {
             Box(Modifier.padding(NzSpacing.xl)) {
-                Text(
-                    text = "Cet épisode n'est pas chargé.",
-                    style = Sillon.type.body,
-                    color = Sillon.colors.dim,
-                )
+                if (loading) {
+                    fr.neezer.mobile.designsystem.Skeleton(
+                        kind = fr.neezer.mobile.designsystem.NzSkeletonKind.List,
+                        count = 4,
+                    )
+                } else {
+                    Text(
+                        text = absent ?: "Cet épisode n'est pas chargé.",
+                        style = Sillon.type.body,
+                        color = Sillon.colors.dim,
+                    )
+                }
             }
             return@NzSheet
         }
@@ -120,6 +133,7 @@ fun EpisodePanelSheet(
 
         EpisodePanelBody(
             episode = episode,
+            transcriptFirst = transcriptFirst,
             model = model,
             chapters = chapters,
             chaptersBusy = chaptersBusy,
@@ -145,6 +159,7 @@ fun EpisodePanelSheet(
 @Composable
 private fun EpisodePanelBody(
     episode: EpisodeData,
+    transcriptFirst: Boolean,
     model: TranscriptModel?,
     chapters: ChaptersData?,
     chaptersBusy: Boolean,
@@ -169,7 +184,9 @@ private fun EpisodePanelBody(
     val canTranscript = admin || episode.transcript != null
     val hasChapters = episode.chapterCount > 0u || (chapters?.chapters?.isNotEmpty() == true)
     var segment = androidx.compose.runtime.remember(episode.id) {
-        androidx.compose.runtime.mutableIntStateOf(if (hasChapters || !canTranscript) 0 else 1)
+        androidx.compose.runtime.mutableIntStateOf(
+            if (canTranscript && (transcriptFirst || !hasChapters)) 1 else 0,
+        )
     }
     LaunchedEffect(episode.id, chapters?.chapters?.size) { onLoadChapters() }
 
@@ -932,25 +949,20 @@ private fun TranscriptBlock(
             state.status == "none" -> {
                 if (!episode.archived) {
                     Text(
-                        text = "L'épisode doit d'abord être archivé sur le serveur.",
+                        text = "Épisode non archivé.",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
                 } else if (!admin) {
                     Text(
-                        text = "Aucune transcription pour cet épisode.",
+                        text = "Aucune transcription.",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
                 } else {
                     Text("Transcrire cet épisode", style = Sillon.type.label, color = colors.tx)
                     Text(
-                        text = PodcastsCopy.TRANSCRIPT_LOCAL,
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                    Text(
-                        text = PodcastsCopy.TRANSCRIPT_SLOW,
+                        text = PodcastsCopy.SERVER_CONTINUES,
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
@@ -964,7 +976,7 @@ private fun TranscriptBlock(
             state.status == "queued" -> {
                 Text("En attente de transcription…", style = Sillon.type.label, color = colors.tx)
                 Text(
-                    text = "La file avance ; le serveur continue si vous fermez cet écran.",
+                    text = PodcastsCopy.SERVER_CONTINUES,
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                 )

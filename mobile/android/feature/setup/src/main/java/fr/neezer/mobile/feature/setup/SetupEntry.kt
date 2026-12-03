@@ -43,7 +43,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzBridge
-import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -134,11 +133,6 @@ fun SetupEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             NzCard {
                 Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
                     Text("Adresse du serveur", style = Sillon.type.titleSmall)
-                    Text(
-                        "Le serveur Neezer qui héberge ta musique. Sur un réseau local, " +
-                            "laisse la vérification active si ton serveur a un vrai certificat.",
-                        style = Sillon.type.bodySmall,
-                    )
                     NzField(
                         value = server.host,
                         onValueChange = setup::onHost,
@@ -300,11 +294,6 @@ private fun LoginForm(model: LoginModel, nav: NzNavigator) {
                 onClick = submit,
                 enabled = state.canSubmit,
                 glyph = NzGlyph.User,
-            )
-            Text(
-                "La session reste ouverte sur cet appareil : tu ne seras pas redemandé à " +
-                    "chaque lancement.",
-                style = Sillon.type.bodySmall,
             )
         }
     }
@@ -481,81 +470,27 @@ private fun NzField(
 }
 
 /**
- * Réglages → Compte (MB16 places this card): links the Deezer account through
- * [DeezerLoginActivity], the only route to an ARL that still exists.
+ * The Deezer login as a door any screen opens (`lib/nativeDeezer.js` on the web):
+ * [DeezerLoginActivity] answers through the Activity Result contract, not a
+ * broadcast, so the ARL comes back to the very screen that asked, and a cancelled
+ * login calls [onCancel] instead of leaving a button spinning (rule 3).
  *
- * The value crosses back to the SERVER, never to this device: the activity hands
- * it to `Screens.saveDeezerArl`, which posts it to `/api/settings`. The card says
- * what happened, and when the server refused the ARL, its own reason.
+ * WHERE the ARL goes is the caller's: « Mes comptes » links it to the person
+ * (`POST /api/me/accounts/deezer`, mode `browser`), the administrator's ARL card
+ * makes it the server's (`POST /api/settings`). This module used to post every
+ * ARL to the server's own setting from a card shown to everyone in « Compte » —
+ * an administrator's write a person could not make.
  */
 @Composable
-fun DeezerAccountCard(modifier: Modifier = Modifier) {
+fun rememberDeezerLogin(onArl: (String) -> Unit, onCancel: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
-    val core = NzBridge.core
-    val screens: Screens? = remember(core) { core?.screens() }
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var cause by remember { mutableStateOf<String?>(null) }
-    var linked by remember { mutableStateOf<String?>(null) }
-
-    fun submit(arl: String) {
-        val target = screens
-        if (target == null) {
-            cause = "La liaison Deezer a besoin du noyau de l'application"
-            busy = false
-            return
-        }
-        scope.launch {
-            runCatching { target.saveDeezerArl(arl) }
-                .onSuccess { link ->
-                    linked = link.hint?.let { "Compte lié ($it)" } ?: "Compte lié"
-                    busy = false
-                }
-                .onFailure { error ->
-                    cause = NzErrors.text(error)
-                    busy = false
-                }
-        }
-    }
-
-    // The Activity Result contract, not a broadcast: the ARL comes back to the
-    // very screen that asked for it, and a cancelled screen closes the loop
-    // instead of leaving the button spinning (rule 3).
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val arl = result.data?.getStringExtra(DeezerLoginActivity.EXTRA_ARL)
-        if (result.resultCode == Activity.RESULT_OK && !arl.isNullOrEmpty()) {
-            submit(arl)
-        } else {
-            busy = false
-        }
+        if (result.resultCode == Activity.RESULT_OK && !arl.isNullOrEmpty()) onArl(arl) else onCancel()
     }
-
-    NzCard(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Text("Compte Deezer", style = Sillon.type.titleSmall)
-            Text(
-                "La connexion se fait sur la page de Deezer, dans un écran dédié : le mot de " +
-                    "passe ne passe ni par l'application ni par le serveur, seul le jeton de " +
-                    "session est transmis à ton serveur.",
-                style = Sillon.type.bodySmall,
-            )
-            cause?.let { Text(it, style = Sillon.type.bodySmall, color = Sillon.colors.hrt) }
-            linked?.let { Text(it, style = Sillon.type.bodySmall) }
-            NzButton(
-                text = if (busy) "Liaison…" else "Lier mon compte Deezer",
-                onClick = {
-                    busy = true
-                    cause = null
-                    launcher.launch(
-                        Intent(context, DeezerLoginActivity::class.java),
-                    )
-                },
-                enabled = !busy && screens != null,
-                kind = NzButtonKind.Secondary,
-                glyph = NzGlyph.Link,
-            )
-        }
+    return remember(launcher, context) {
+        { launcher.launch(Intent(context, DeezerLoginActivity::class.java)) }
     }
 }

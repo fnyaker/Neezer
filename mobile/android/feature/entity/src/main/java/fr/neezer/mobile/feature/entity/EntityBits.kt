@@ -35,6 +35,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
@@ -48,6 +51,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.AlbumCardData
 import uniffi.nz_ffi.TrackRow
 
@@ -114,9 +118,11 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 /** A mono facts line: « Album · 1998 · 12 titres · 43:12 ». */
 @Composable
 internal fun FactsLine(text: String, modifier: Modifier = Modifier) {
+    // `.kind` (Album, Artist, Playlist): mono 12, 0.04em, dim, line-height 1.5
+    // on a phone — written as it is, not in capitals.
     Text(
-        text = text.uppercase(),
-        style = Sillon.type.labelMono,
+        text = text,
+        style = Sillon.type.mono.copy(fontSize = 12.sp, lineHeight = 18.sp, letterSpacing = 0.04.em),
         color = Sillon.colors.dim,
         modifier = modifier,
     )
@@ -152,20 +158,35 @@ internal fun AlbumTile(
     size: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .width(size)
             .clip(RoundedCornerShape(NzRadius.cover))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = if (onMenu != null) "Actions" else null,
+                onClick = onClick,
+            )
             .padding(bottom = NzSpacing.xs)
             .semantics {
                 contentDescription = "${card.title}, ${albumSubtitle(card)}"
             },
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
     ) {
-        CoverImage(url = card.cover, sizeDp = size, seed = card.id)
+        Box {
+            CoverImage(url = card.cover, sizeDp = size, seed = card.id)
+            EntityPlayButton(
+                kind = "album",
+                id = card.id,
+                title = card.title,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                sleeve = size,
+            )
+        }
         Text(
             text = card.title,
             style = Sillon.type.label,
@@ -196,6 +217,7 @@ internal fun AlbumGrid(
     tileSize: Dp,
     onOpen: (AlbumCardData) -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: ((AlbumCardData) -> Unit)? = null,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -204,7 +226,7 @@ internal fun AlbumGrid(
         cards.chunked(columns.coerceAtLeast(1)).forEach { line ->
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
                 line.forEach { card ->
-                    AlbumTile(card = card, size = tileSize, onClick = { onOpen(card) })
+                    AlbumTile(card = card, size = tileSize, onClick = { onOpen(card) }, onMenu = onMenu?.let { m -> { m(card) } })
                 }
                 // Keep the last line's tiles their own size instead of stretching.
                 repeat(columns - line.size) {
@@ -221,6 +243,7 @@ internal fun ArtistShelf(
     cards: List<uniffi.nz_ffi.ArtistTileData>,
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onMenu: ((uniffi.nz_ffi.ArtistTileData) -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
@@ -233,13 +256,26 @@ internal fun ArtistShelf(
                 modifier = Modifier
                     .width(96.dp)
                     .clip(RoundedCornerShape(NzRadius.card))
-                    .clickable(role = Role.Button) { onOpen(card.id) }
+                    .combinedClickable(
+                        role = Role.Button,
+                        onLongClick = onMenu?.let { m -> { m(card) } },
+                        onLongClickLabel = if (onMenu != null) "Actions" else null,
+                    ) { onOpen(card.id) }
                     .padding(NzSpacing.xs)
                     .semantics { contentDescription = card.name },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
-                Avatar(name = card.name, sizeDp = 88.dp, url = card.picture)
+                Box {
+                    Avatar(name = card.name, sizeDp = 88.dp, url = card.picture)
+                    EntityPlayButton(
+                        kind = "artist",
+                        id = card.id,
+                        title = card.name,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        sleeve = 88.dp,
+                    )
+                }
                 Text(
                     text = card.name,
                     style = Sillon.type.labelSmall,
@@ -375,14 +411,7 @@ internal fun EntityTrackRow(
                 // SPA's own rows truncate (« Ouvert… »), and Compose's default
                 // breaks « Ouver / ture » when a word is wider than the cell,
                 // which read as a clipped row (this lot's first 200 % shot).
-                Text(
-                    text = row.title,
-                    style = Sillon.type.rowTitle,
-                    color = if (playing) colors.acText else colors.tx,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                NzRowTitle(row = row, playing = playing)
                 Text(
                     text = row.artists,
                     style = Sillon.type.rowSub,

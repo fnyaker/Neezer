@@ -558,9 +558,11 @@ fn run(shared: Arc<Shared>) {
         // though this loop reads 10 ms at a time (its own measured rule).
         let dt = got as f64 / SAMPLE_RATE as f64;
         let frame = frame::sample(&mut state, shape, palette, dt, settings.needs_wave());
+        // Published BEFORE it is counted: whoever sees a tick also sees its
+        // frame (a reader between the two counted the buffers without it).
+        *shared.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(frame));
         shared.ticks.fetch_add(1, Ordering::AcqRel);
         shared.frames.fetch_add(1, Ordering::AcqRel);
-        *shared.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(frame));
     }
 
     // The thread owns the subscription: dropping it here is the unsubscribe.

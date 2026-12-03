@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
@@ -313,6 +315,13 @@ internal fun PlayerHeader(
     onStatusLayout: ((androidx.compose.ui.text.TextLayoutResult) -> Unit)? = null,
 ) {
     val colors = Sillon.colors
+    // An episode's chapter line. On a phone it is a row of its own under the
+    // header: beside the rate, the moon and the badge a 360 dp header leaves
+    // ~60 dp, and the line read « Chapitre 2 · Le … » (the capture). On a wide
+    // window it stays the centre's `.ctx-s`, as on the web.
+    val episodeTap = state.current?.isEpisode == true && playbackStatus(state) == null
+    val lineBelow = episodeTap && !wide
+    Column(Modifier.fillMaxWidth()) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -324,7 +333,25 @@ internal fun PlayerHeader(
             onClick = onClose,
             size = 24.dp,
         )
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        // An episode's centre is one button onto « À propos » (the web's `.ctx-b`):
+        // the whole block, so the target is 48 dp and not the 14 dp line.
+        Column(
+            Modifier
+                .weight(1f)
+                .then(
+                    if (episodeTap && !lineBelow) {
+                        Modifier
+                            .heightIn(min = NzMinTouchTarget)
+                            .clickable(role = Role.Button, onClickLabel = "Ouvrir À propos de l'épisode") {
+                                NowPlayingState.showPane(Pane.About)
+                            }
+                    } else {
+                        Modifier
+                    },
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
             // « En lecture » on a wide window; on a phone the sheet IS the player,
             // and at 200 % the label is the first thing to squeeze the chips — so
             // the line that stays is the one with information in it: what the
@@ -345,16 +372,27 @@ internal fun PlayerHeader(
                 modifier = Modifier.alpha(if (labelFits) 1f else 0f),
             )
             val key = state.current?.key
+            val episode = state.current?.isEpisode == true
             LaunchedEffect(key, state.playing) {
-                if (key != null && state.current?.isEpisode != true) model.loadStyle(key, state.playing)
+                if (key != null && !episode) model.loadStyle(key, state.playing)
+            }
+            LaunchedEffect(key) {
+                if (key != null && episode) model.loadChapters(key)
             }
             val status = playbackStatus(state)
-            // `.ctx-s`: the genre (or « Podcast ») when nothing more urgent is said.
+            // `.ctx-s`: the genre when nothing more urgent is said; an episode's
+            // is its chapter, a button onto « À propos ».
             val ctx = when {
                 status != null -> null
-                state.current?.isEpisode == true -> "Podcast"
+                episode -> null
                 state.styleKey == key -> state.style
                 else -> null
+            }
+            if (status == null && episode && !lineBelow) {
+                EpisodeContext(
+                    chapters = if (state.chaptersKey == key) state.chapters else emptyList(),
+                    model = model,
+                )
             }
             if (ctx != null) {
                 Text(
@@ -394,15 +432,41 @@ internal fun PlayerHeader(
                 fr.neezer.mobile.feature.trackactions.TrackActions.open(
                     row = nowPlayingRow(now),
                     nav = nav,
+                    // An episode playing here: the web's « Marquer cette position »
+                    // and « Ouvrir le podcast » (`trackmenu.js#episodeMenu`).
                     context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(
                         surface = "player",
                         index = state.index,
                         currentIndex = state.index,
                         episode = now.isEpisode,
+                        episodePlaying = now.isEpisode,
+                        channelId = now.channelId.takeIf { now.isEpisode },
+                        markPosition = if (now.isEpisode) model::markPosition else null,
                     ),
                 )
             },
         )
+    }
+    if (lineBelow) {
+        val key = state.current?.key
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = NzMinTouchTarget)
+                .clip(RoundedCornerShape(NzRadius.field))
+                .clickable(role = Role.Button, onClickLabel = "Ouvrir À propos de l'épisode") {
+                    NowPlayingState.showPane(Pane.About)
+                }
+                .padding(horizontal = NzSpacing.m),
+            contentAlignment = Alignment.Center,
+        ) {
+            EpisodeContext(
+                chapters = if (state.chaptersKey == key) state.chapters else emptyList(),
+                model = model,
+                lines = 1,
+            )
+        }
+    }
     }
 }
 
@@ -439,12 +503,21 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                     Modifier
                 },
             )
+            // The web's `ArtistLine`: the name opens the artist's page.
+            val artistId = now?.artistId?.takeIf { it.isNotBlank() && !now.isEpisode }
             Text(
                 text = now?.artists ?: "",
                 style = Sillon.type.body.copy(fontSize = 15.sp),
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (artistId != null) {
+                    Modifier.clickable(role = Role.Button, onClickLabel = "Ouvrir l'artiste") {
+                        nav.go(uniffi.nz_ffi.AppLink.Artist(artistId))
+                    }
+                } else {
+                    Modifier
+                },
             )
         }
         // « Radio », one tap from the title (reported: too hard to find in the
@@ -491,6 +564,56 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
             size = 24.dp,
             tint = if (liked) colors.hrt else colors.dim,
         )
+    }
+}
+
+/**
+ * An episode's `.ctx-b`: the chapter under the playhead (the header's centre
+ * is the button onto « À propos »). The line follows the playhead through a derived state, so
+ * the header re-composes when the CHAPTER changes, not on every frame.
+ */
+@Composable
+private fun EpisodeContext(chapters: List<uniffi.nz_ffi.ChapterData>, model: NowPlayingModel, lines: Int = 2) {
+    val position by model.position.collectAsState()
+    val line by remember(chapters) { derivedStateOf { chapterLine(chapters, position.positionS) } }
+    Text(
+        text = line,
+        style = Sillon.type.labelMono.copy(
+            letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
+            lineHeight = 14.sp,
+        ),
+        color = Sillon.colors.tx,
+        maxLines = lines,
+        textAlign = TextAlign.Center,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * The episode's chapter marks on the rail (`ChapterTicks.svelte`): a 2 dp × 6 dp
+ * notch per chapter start inside the episode, ringed in the page's ground so it
+ * reads over the played part too. Drawn only when there are at least 7 dp per
+ * mark — closer, they are a comb.
+ */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.chapterTicks(
+    chapters: List<uniffi.nz_ffi.ChapterData>,
+    duration: Double,
+    ink: androidx.compose.ui.graphics.Color,
+    ground: androidx.compose.ui.graphics.Color,
+) {
+    if (duration <= 0.0) return
+    val marks = chapters.filter { it.start.toDouble() > 0.0 && it.start.toDouble() < duration }
+    if (marks.isEmpty() || size.width / marks.size < 7.dp.toPx()) return
+    val w = 2.dp.toPx()
+    val h = 6.dp.toPx()
+    val ring = 1.dp.toPx()
+    val top = (size.height - h) / 2f
+    for (mark in marks) {
+        val x = (size.width * (mark.start.toDouble() / duration)).toFloat()
+        drawRect(ground, androidx.compose.ui.geometry.Offset(x - w / 2f - ring, top - ring),
+            androidx.compose.ui.geometry.Size(w + 2 * ring, h + 2 * ring))
+        drawRect(ink.copy(alpha = ink.alpha * 0.7f), androidx.compose.ui.geometry.Offset(x - w / 2f, top),
+            androidx.compose.ui.geometry.Size(w, h))
     }
 }
 
@@ -564,6 +687,17 @@ private fun SeekRail(state: NowPlayingModel.State, model: NowPlayingModel) {
                     .clip(CircleShape)
                     .background(colors.acMark),
             )
+            if (state.current?.isEpisode == true && state.chaptersKey == state.current?.key) {
+                val chapters = state.chapters
+                val ink = colors.dim
+                val ground = colors.bg
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .drawBehind { chapterTicks(chapters, duration, ink, ground) },
+                )
+            }
             // The thumb's centre follows the position: a 0 % title has it at the
             // very start, a 100 % one at the very end (the SPA's 15 px thumb).
             Box(
@@ -659,11 +793,13 @@ private fun Doors(
     val colors = Sillon.colors
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
+    // An episode has no lyrics: no « Paroles » door (`{#if !podcast}`).
+    val episode = state.current?.isEpisode == true
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // The words in the type scale IN FORCE: at 200 % the measurer answers
         // double, which is exactly the case the screenshot bench renders.
         val words = with(density) {
-            (measurer.measure("Paroles", Sillon.type.label).size.width +
+            ((if (episode) 0 else measurer.measure("Paroles", Sillon.type.label).size.width) +
                 measurer.measure("File · ${state.upcoming}", Sillon.type.label).size.width).toDp()
         }
         val icons = 1 + (if (party != null) 1 else 0) + (if (remote != null) 1 else 0)
@@ -680,7 +816,8 @@ private fun Doors(
                 contentDescription = "Ajouter à une playlist",
                 onClick = {
                     val now = state.current ?: return@Door
-                    fr.neezer.mobile.feature.trackactions.TrackActions.open(
+                    // `MobileNowPlaying.svelte`: the picker at once, not the menu.
+                    fr.neezer.mobile.feature.trackactions.TrackActions.openPicker(
                         row = nowPlayingRow(now),
                         nav = nav,
                         context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(
@@ -695,7 +832,7 @@ private fun Doors(
             }
             if (party != null) Box(Modifier.width(NzMinTouchTarget)) { party() }
             if (remote != null) Box(Modifier.width(NzMinTouchTarget)) { remote() }
-            Door(contentDescription = "Paroles", onClick = { NowPlayingState.showPane(Pane.Lyrics) }) {
+            if (!episode) Door(contentDescription = "Paroles", onClick = { NowPlayingState.showPane(Pane.Lyrics) }) {
                 if (labelled) {
                     Text(
                         "Paroles",

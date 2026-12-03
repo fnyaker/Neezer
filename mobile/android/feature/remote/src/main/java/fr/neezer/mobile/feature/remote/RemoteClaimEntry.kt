@@ -117,18 +117,12 @@ private fun ClaimCard(
         when (phase) {
             ClaimPhase.Claiming, ClaimPhase.Idle -> {
                 Text("Connexion au lecteur…", style = Sillon.type.title, color = colors.tx)
-                Text(
-                    "Le lien est vérifié, puis l'app se met à piloter ce lecteur.",
-                    style = Sillon.type.body,
-                    color = colors.dim,
-                    textAlign = TextAlign.Center,
-                )
             }
 
             ClaimPhase.Offline -> {
                 Text("Pas de connexion", style = Sillon.type.title, color = colors.tx)
                 Text(
-                    "Le serveur est injoignable pour l'instant.",
+                    "Serveur injoignable.",
                     style = Sillon.type.body,
                     color = colors.dim,
                     textAlign = TextAlign.Center,
@@ -139,7 +133,7 @@ private fun ClaimCard(
             ClaimPhase.Invalid -> {
                 Text("Ce lien n'est plus valide", style = Sillon.type.title, color = colors.tx)
                 Text(
-                    "Il a été coupé ou il a expiré. Demandez-en un nouveau à la personne qui vous l'a envoyé.",
+                    "Lien coupé ou expiré.",
                     style = Sillon.type.body,
                     color = colors.dim,
                     textAlign = TextAlign.Center,

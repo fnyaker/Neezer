@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 // -- toasts -------------------------------------------------------------------
@@ -351,39 +353,96 @@ fun EmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     glyph: NzGlyph = NzGlyph.Disc,
+    /**
+     * `Library.svelte` / `Releases.svelte`'s `.empty`: a dashed `--ln` card
+     * (40 × 18 dp on a phone), the three-groove `.rings` (64 dp, r 28/18/6,
+     * `--dim` at 80 %) instead of the glyph, a 20 sp title.
+     */
+    framed: Boolean = false,
+    /** The action's glyph (`<Icon name="search">` before « Explorer »). */
+    actionGlyph: NzGlyph? = null,
 ) {
     val colors = Sillon.colors
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(NzSpacing.xl),
+            .then(
+                if (framed) {
+                    Modifier
+                        .padding(top = NzSpacing.xs)
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRoundRect(
+                                color = colors.ln,
+                                topLeft = Offset(stroke / 2, stroke / 2),
+                                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(NzRadius.card.toPx()),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                    width = stroke,
+                                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                                        floatArrayOf(3.dp.toPx(), 3.dp.toPx()),
+                                    ),
+                                ),
+                            )
+                        }
+                        .padding(horizontal = 18.dp, vertical = 40.dp)
+                } else {
+                    Modifier.padding(NzSpacing.xl)
+                },
+            ),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(88.dp)
-                .clip(CircleShape)
-                .border(1.dp, colors.ln, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.size(88.dp)) {
+        if (framed) {
+            Canvas(Modifier.size(64.dp)) {
                 val center = Offset(size.width / 2f, size.height / 2f)
-                var radius = size.minDimension * 0.12f
-                while (radius < size.minDimension / 2f) {
-                    drawCircle(color = colors.ln, radius = radius, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(1f))
-                    radius += 6.dp.toPx()
+                for (r in listOf(28f, 18f, 6f)) {
+                    drawCircle(
+                        color = colors.dim.copy(alpha = 0.8f),
+                        radius = r.dp.toPx(),
+                        center = center,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()),
+                    )
                 }
             }
-            Icon(glyph = glyph, size = 28.dp, tint = colors.dim)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(88.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, colors.ln, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(88.dp)) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    var radius = size.minDimension * 0.12f
+                    while (radius < size.minDimension / 2f) {
+                        drawCircle(color = colors.ln, radius = radius, center = center, style = androidx.compose.ui.graphics.drawscope.Stroke(1f))
+                        radius += 6.dp.toPx()
+                    }
+                }
+                Icon(glyph = glyph, size = 28.dp, tint = colors.dim)
+            }
         }
-        Text(text = title, style = Sillon.type.titleSmall, color = colors.tx, textAlign = TextAlign.Center)
+        Text(
+            text = title,
+            style = if (framed) {
+                Sillon.type.titleSmall.copy(
+                    fontSize = 20.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.W600,
+                )
+            } else {
+                Sillon.type.titleSmall
+            },
+            color = colors.tx,
+            textAlign = TextAlign.Center,
+        )
         if (body.isNotBlank()) {
             Text(text = body, style = Sillon.type.bodySmall, color = colors.dim, textAlign = TextAlign.Center)
         }
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(NzSpacing.xs))
-            NzButton(text = actionLabel, onClick = onAction)
+            NzButton(text = actionLabel, onClick = onAction, glyph = actionGlyph)
         }
     }
 }

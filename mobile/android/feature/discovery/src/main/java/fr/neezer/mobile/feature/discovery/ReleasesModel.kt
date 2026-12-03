@@ -57,6 +57,8 @@ class ReleasesModel(
         val opening: String? = null,
         /** A group's rows, once asked for (the handle's first page is drawn). */
         val groupRows: Map<String, List<TrackRow>> = emptyMap(),
+        /** Releases put in the favourites this visit (`Releases.svelte#saved`). */
+        val saved: Set<String> = emptySet(),
     ) {
         val data: ReleasesData? get() = (screen as? ScreenState.Ready)?.data
 
@@ -135,6 +137,25 @@ class ReleasesModel(
         scope.launch {
             val rows = withContext(io) { service.releasesTracks() }
             player.play(rows, 0, CONTEXT_RELEASES, "")
+        }
+    }
+
+    /**
+     * « Ajouter aux favoris » (`favoriteGroup`): the heart fills at once (rule 4)
+     * and the button rests, as the web's `disabled={saved.has(id)}`; ONE write.
+     * A refusal empties the heart again and says so (« Échec de la mise à jour »).
+     */
+    fun favoriteGroup(group: ReleaseGroupData) {
+        val key = group.release.key
+        if (key in _state.value.saved) return
+        _state.update { it.copy(saved = it.saved + key) }
+        scope.launch {
+            runCatching { withContext(io) { service.favoriteRelease(group.release) } }
+                .onSuccess { toast("Ajouté à vos favoris") }
+                .onFailure {
+                    _state.update { state -> state.copy(saved = state.saved - key) }
+                    toast("Échec de la mise à jour : ${NzErrors.text(it)}")
+                }
         }
     }
 

@@ -284,14 +284,15 @@ class GenresModelTest {
     fun theBulkPreviewArrivesPartiallyTicked() = runTest {
         val service = FakeGenresService()
         val model = model(service, this)
-        model.openBulk(tag = "Frenchcore", scopeLabel = "Album « Al »", album = "42")
+        model.openBulk(tag = "Frenchcore", scopeLabel = "l'album", tracks = listOf("2001", "2002", "2003"))
         advanceUntilIdle()
-        assertEquals(setOf("2001"), model.state.bulkTicked)
+        // 2001 already wears it (ticked, not sent), 2002 and 2003 disagree.
+        assertEquals(emptySet<String>(), model.state.bulkTicked)
         assertEquals(3, model.state.bulk.data?.rows?.size)
         model.toggleBulk("2002")
         model.applyBulk()
         advanceUntilIdle()
-        assertEquals(listOf(listOf("2001", "2002") to "Frenchcore"), service.applied)
+        assertEquals(listOf(listOf("2002") to "Frenchcore"), service.applied)
         assertNull(model.state.sheet)
     }
 
@@ -368,4 +369,70 @@ class GenresModelTest {
             model.state.sheetRanked.firstOrNull { it.id.toLong() == id }?.name
         })
     }
+
+    /**
+     * From the track menu (`GenreTagHost`): one read to open, ONE write to
+     * label, the toast `GenreTagSheet.svelte` says, and the sheet closes — the
+     * studio behind it is not re-read (it is not on screen).
+     */
+    @Test
+    fun theMenusSheetLabelsOnceAndCloses() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        val toasts = mutableListOf<String>()
+        var done = 0
+        val model = GenresModel(
+            service = service,
+            scope = this,
+            io = UnconfinedTestDispatcher(testScheduler),
+            toast = { toasts += it },
+            onSheetDone = { done++ },
+        )
+        model.openSheet("1001", "Premier titre")
+        advanceUntilIdle()
+        val other = model.state.sheetRanked.first { it.id.toLong() != model.state.sheetTagId }
+        model.sheetLabel(other.id.toLong())
+        advanceUntilIdle()
+        assertEquals(listOf("GET /genre/track/1001", "POST /genre/label"), service.calls)
+        assertEquals("« Premier titre » étiqueté ${other.name}", toasts.last())
+        assertEquals(1, done)
+        assertEquals(null, model.state.sheet)
+    }
+
+    /**
+     * From an album page (`GenreBulkHost`): the vocabulary, a genre chosen, the
+     * preview of THESE tracks, one write, the web's toast, and the sheet closes.
+     */
+    @Test
+    fun aPagesLotPicksThenReviewsThenWritesOnce() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        var done = 0
+        val model = GenresModel(
+            service = service,
+            scope = this,
+            io = UnconfinedTestDispatcher(testScheduler),
+            toast = { toasts += it },
+            onSheetDone = { done++ },
+        )
+        model.openBulkPick("l'album", "Al", tracks = listOf("2001", "2002", "2003"))
+        advanceUntilIdle()
+        assertEquals(null, (model.state.sheet as GenresModel.Sheet.Bulk).tag)
+        val tag = model.bulkTags().first().name
+        model.setBulkQuery(tag.take(3))
+        assertTrue(model.bulkTags().any { it.name == tag })
+        model.chooseBulkTag(tag)
+        advanceUntilIdle()
+        assertEquals(listOf("2001", "2002", "2003"), service.previewTracks)
+        model.toggleBulk("2003")
+        model.applyBulk()
+        advanceUntilIdle()
+        assertEquals("1 titre étiqueté $tag", toasts.last().substringBefore(" · "))
+        assertEquals(1, done)
+        assertEquals(
+            listOf("GET /genre/status", "POST /genre/bulk/preview", "POST /genre/bulk"),
+            service.calls.filterNot { it.startsWith("GET /genre/candidates") },
+        )
+    }
 }
+

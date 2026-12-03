@@ -67,6 +67,12 @@ class AudioFxModelTest {
         model.setTrim(false)
         assertFalse(model.state!!.trim)
 
+        // Whole dB inside the web's −70…−25, whatever the thumb's fraction gave.
+        model.setTrimDb(-52.6f)
+        assertEquals(-53, model.state!!.trimDb)
+        model.setTrimDb(-90f)
+        assertEquals(-70, model.state!!.trimDb)
+
         model.setOutput("direct")
         assertEquals("direct", model.state!!.output)
     }
@@ -161,6 +167,38 @@ class AudioFxModelTest {
         assertEquals("Volume réduit de 6,5 dB", toast.text)
         toast.onAction?.invoke()
         assertEquals(0.8f, backend.level, 1e-6f)
+    }
+
+    /**
+     * The card's « Volume » row (`AudioEffects.svelte`): the slider is the
+     * player's own level, a move unmutes, the button mutes and gives the level
+     * back, and a visit re-reads what the player bar changed meanwhile.
+     */
+    @Test
+    fun theVolumeRowDrivesThePlayersOwnLevel() {
+        val backend = FakeAudioFx(level = 0.6f, muted = true)
+        val model = AudioFxModel(backend)
+        model.start()
+        assertEquals(0.6f, model.level, 1e-6f)
+        assertTrue("muted on the player, muted on the card", model.muted)
+
+        model.setVolume(0.4249f)
+        assertEquals("a hundredth, like the SPA's step", 0.42f, backend.level, 1e-6f)
+        assertFalse("a level unmutes", model.muted)
+        assertFalse(backend.muted)
+        assertEquals("change=volume", backend.writes.last())
+
+        model.toggleMute()
+        assertTrue(model.muted)
+        assertTrue(backend.muted)
+        assertEquals("the level is kept under the mute", 0.42f, model.level, 1e-6f)
+
+        // The player bar moved it while the card was closed.
+        backend.level = 0.9f
+        backend.muted = false
+        model.start()
+        assertEquals(0.9f, model.level, 1e-6f)
+        assertFalse(model.muted)
     }
 
     @Test

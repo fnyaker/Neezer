@@ -579,6 +579,23 @@ impl From<&core_podcasts::TranscribeStatusCard> for TranscribeStatusData {
     }
 }
 
+/// One season of a show's transcripts (`/transcripts/seasons`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct TranscriptSeasonData {
+    pub key: String,
+    pub label: String,
+    pub episodes: u32,
+    pub transcribed: u32,
+}
+
+/// A show's seasons and the whole show's counts (`TranscriptExportSheet.svelte`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct TranscriptSeasonsData {
+    pub episodes: u32,
+    pub transcribed: u32,
+    pub seasons: Vec<TranscriptSeasonData>,
+}
+
 /// What the device's transcript cache holds (`transcriptcache.js#cacheStats`).
 #[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TranscriptCacheData {
@@ -950,6 +967,55 @@ impl Screens {
     pub async fn podcast_delete_transcript(&self, episode_id: String) -> Result<(), NzError> {
         self.core()
             .delete_transcript(&episode_id)
+            .await
+            .map_err(NzError::from)
+    }
+
+    /// The show's seasons with their ready counts, read once when the export
+    /// sheet opens.
+    pub async fn podcast_transcript_seasons(
+        &self,
+        show_id: String,
+    ) -> Result<TranscriptSeasonsData, NzError> {
+        let answer = self
+            .core()
+            .transcript_seasons(&show_id)
+            .await
+            .map_err(NzError::from)?;
+        Ok(TranscriptSeasonsData {
+            episodes: answer.episodes,
+            transcribed: answer.transcribed,
+            seasons: answer
+                .seasons
+                .into_iter()
+                .map(|season| TranscriptSeasonData {
+                    key: season.key,
+                    label: season.label,
+                    episodes: season.episodes,
+                    transcribed: season.transcribed,
+                })
+                .collect(),
+        })
+    }
+
+    /// Downloads one season (or `all`) of the show's transcripts as a ZIP to
+    /// `destination`, on the `Bulk` lane (rule 1). Answers the bytes written.
+    pub async fn podcast_export_transcripts(
+        &self,
+        show_id: String,
+        season: String,
+        fmt: String,
+        destination: String,
+    ) -> Result<u64, NzError> {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.core()
+            .export_transcripts(
+                &show_id,
+                &season,
+                &fmt,
+                std::path::PathBuf::from(destination),
+                cancel,
+            )
             .await
             .map_err(NzError::from)
     }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -96,18 +97,8 @@ fun TrackMenuSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
         ) {
-            Text(
-                text = state.row.title,
-                style = Sillon.type.titleSmall,
-                color = Sillon.colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(
-                    start = NzSpacing.s,
-                    end = NzSpacing.s,
-                    bottom = NzSpacing.s,
-                ),
-            )
+            // No title row: the web's phone sheet (`ContextMenu.svelte`) opens
+            // straight on its entries, under the finger that long-pressed the row.
             state.entries.forEach { entry ->
                 when (entry) {
                     is MenuEntry.Divider -> MenuDivider()
@@ -161,10 +152,7 @@ private fun MenuItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .sizeIn(minHeight = NzMinTouchTarget)
-            .background(
-                if (expanded) colors.s2 else Color.Transparent,
-                RoundedCornerShape(NzRadius.field),
-            )
+            .clip(RoundedCornerShape(NzRadius.field))
             .selectable(
                 selected = expanded,
                 role = if (item.sub.isEmpty()) Role.Button else Role.DropdownList,
@@ -172,7 +160,7 @@ private fun MenuItemRow(
                     if (item.sub.isEmpty()) onRun(item.action) else onToggleSub(item)
                 },
             )
-            .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
+            .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
@@ -202,10 +190,12 @@ private fun MenuItemRow(
     }
     if (expanded && item.sub.isNotEmpty()) {
         Column(
+            // A step INTO the same material (the web's `.submenu`: 4 % of the ink),
+            // its rows indented 40 dp, not a second card beside the parent.
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = NzSpacing.xxl)
-                .background(colors.s2, RoundedCornerShape(NzRadius.field)),
+                .padding(horizontal = 2.dp, vertical = 2.dp)
+                .background(colors.tx.copy(alpha = 0.04f), RoundedCornerShape(NzRadius.field)),
         ) {
             item.sub.forEach { sub ->
                 Row(
@@ -217,7 +207,7 @@ private fun MenuItemRow(
                             role = Role.Button,
                             onClick = { onRun(sub.action) },
                         )
-                        .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
+                        .padding(start = 40.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
                 ) {

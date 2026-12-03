@@ -1,8 +1,11 @@
 package fr.neezer.mobile.feature.library
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -16,6 +19,13 @@ import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.feature.playlist.AndroidSharer
+import fr.neezer.mobile.feature.playlist.ExportActions
+import fr.neezer.mobile.feature.playlist.ExportModel
+import fr.neezer.mobile.feature.playlist.ExportTarget
+import fr.neezer.mobile.feature.playlist.ExportUi
+import fr.neezer.mobile.feature.playlist.NZPlaylistService
+import fr.neezer.mobile.feature.playlist.rememberArchiveDownload
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
@@ -73,6 +83,14 @@ fun LibraryEntry(
     val historyModel = remember(historyService, player, scope) {
         historyService?.let { HistoryModel(it, player, scope) }
     }
+    // « Exporter » des favoris (lot D2b): the playlist's own export flow on the
+    // `favorites:me` target — same calls, same sheet, no « Lien » tab.
+    val sharer = remember(context) { AndroidSharer(context) }
+    val exportModel = remember(screens, sharer, scope) {
+        screens?.let { ExportModel(NZPlaylistService(it), sharer, scope) }
+    }
+    // Leaving stops following a service job (the SPA's `onDestroy`).
+    DisposableEffect(exportModel) { onDispose { exportModel?.flow?.stop() } }
 
     if (model == null || historyModel == null) {
         Column(modifier.fillMaxSize()) {
@@ -93,7 +111,32 @@ fun LibraryEntry(
     LoadWhenShown(visible && world == LibraryWorld.Music, leaf) { model.load(leaf) }
 
     val state by model.state.collectAsState()
+    // « Téléchargés » follows the downloads (`Library.svelte` re-reads on
+    // `$downloads`): the leaf re-reads the device's store when the number of
+    // titles on it changes — a download landing, one removed — and on each open.
+    val onDevice by remember {
+        fr.neezer.mobile.feature.offline.OfflineHost.model().state
+            .map { it.storage?.tracks }
+            .distinctUntilChanged()
+    }.collectAsState(initial = null)
+    LaunchedEffect(visible, state.leaf, onDevice) {
+        if (visible && state.leaf == LibraryLeaf.Downloaded) {
+            fr.neezer.mobile.feature.offline.OfflineHost.model().start()
+            model.refreshDownloaded()
+        }
+    }
     val historyState by historyModel.state.collectAsState()
+    val export by (exportModel?.state ?: NoExport).collectAsState()
+    // « Télécharger le ZIP » des favoris: the picker, then the process's one
+    // exporter (it outlives this screen and the sheet).
+    val archiveService = remember(screens) { screens?.let(::NZPlaylistService) }
+    val archive = rememberArchiveDownload(archiveService) { exportModel?.state?.value }
+    val exportActions = remember(exportModel, archive.download, archive.cancel) {
+        (exportModel?.flow?.actions() ?: ExportActions()).copy(
+            downloadArchive = archive.download,
+            cancelArchive = archive.cancel,
+        )
+    }
 
     // The history leaf reads its own page the first time it opens (and only then).
     LaunchedEffect(state.leaf) {
@@ -107,11 +150,50 @@ fun LibraryEntry(
         nav.go(AppLink.Playlist(id))
     }
 
+    // « Importer des fichiers audio » and « Synchroniser depuis Deezer »: the
+    // process's one runner (it outlives this screen), the system picker for the
+    // files (`<input type=file accept="audio/*" multiple>`), and a re-read of what
+    // a run changed when it ends — here or on a later visit.
+    val imports = remember { LibraryImportsHost.get() }
+    val importState by imports.state.collectAsState()
+    val importPort = remember(screens) { screens?.let(::NzImportPort) }
+    val staging = remember(context) { ContentStaging(context) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val port = importPort ?: return@rememberLauncherForActivityResult
+        imports.upload(port, staging, uris.map { it.toString() })
+    }
+    val pickFiles: () -> Unit = remember(picker) {
+        {
+            try {
+                picker.launch(arrayOf("audio/*"))
+            } catch (_: android.content.ActivityNotFoundException) {
+                fr.neezer.mobile.designsystem.NzToasts.show("Aucune application ne peut choisir de fichier sur cet appareil.")
+            }
+        }
+    }
+    val admin = remember(core) { runCatching { core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
+    var seenChange by remember { mutableStateOf(importState.lastChange) }
+    LaunchedEffect(importState.lastChange) {
+        val change = importState.lastChange ?: return@LaunchedEffect
+        if (change == seenChange) return@LaunchedEffect
+        seenChange = change
+        when (change.first) {
+            LibraryImports.Change.Files -> model.afterUpload()
+            LibraryImports.Change.Account -> model.afterSync()
+        }
+    }
+
     LibraryScreen(
         state = state,
+        imports = importState,
         world = world,
         onWorld = { world = it },
         podcasts = podcasts?.let { slot -> { slot(visible && world == LibraryWorld.Podcasts) } },
+        export = export,
+        exportActions = exportActions,
+        archive = archive.job,
         actions = LibraryActions(
             selectLeaf = { next ->
                 model.selectLeaf(next)
@@ -123,7 +205,8 @@ fun LibraryEntry(
             reverseFavorites = model::reverseFavorites,
             playLeaf = { next -> model.playAll(next) },
             shuffleFavorites = model::shuffleFavorites,
-            playFrom = { row -> model.playFrom(row) },
+            openExport = { exportModel?.open(ExportTarget.Favorites) },
+            playFrom = { row -> TrackActions.tap(row, nav) { model.playFrom(row) } },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
             add = { row -> TrackActions.openPicker(row, nav) },
@@ -132,6 +215,7 @@ fun LibraryEntry(
             sortArtists = model::sortArtists,
             openArtist = { id -> nav.go(AppLink.Artist(id)) },
             openAlbum = { id -> nav.go(AppLink.Album(id)) },
+            entityMenu = { target -> fr.neezer.mobile.feature.trackactions.EntityActions.open(target, nav) },
             filterPlaylists = model::filterPlaylists,
             toggleSection = model::toggleSection,
             openFolderSheet = { id, title -> model.openFolderSheet(id, title) },
@@ -152,7 +236,21 @@ fun LibraryEntry(
             openSearch = { nav.go(AppLink.Search(q = null)) },
             openImport = { nav.go(AppLink.Import(url = "")) },
             newPlaylist = model::newPlaylist,
+            importFiles = if (importPort != null) pickFiles else null,
+            syncDeezer = if (admin && importPort != null) {
+                { imports.syncDeezer(importPort) }
+            } else {
+                null
+            },
             removeDislike = model::removeDislike,
+            dead = DeadActions(
+                toggle = model::toggleDead,
+                toggleAll = model::toggleAllDead,
+                delete = model::deleteDead,
+                cancel = model::cancelDeadDelete,
+                replace = { row -> TrackActions.openReplace(row, nav) },
+                more = { row -> TrackActions.open(row, nav) },
+            ),
             historyItems = {
                 rememberHistoryItems(
                     state = historyState,
@@ -209,7 +307,7 @@ fun HistoryEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             loadMore = model::loadMore,
             retry = model::retry,
             play = model::play,
-            playTrack = model::playTrack,
+            playTrack = { row -> TrackActions.tap(row, nav) { model.playTrack(row) } },
             more = { row -> TrackActions.open(row, nav) },
             openArtist = { id -> nav.go(AppLink.Artist(id)) },
             openRecap = { nav.go(AppLink.Recap(year = null)) },
@@ -218,3 +316,6 @@ fun HistoryEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         modifier = modifier,
     )
 }
+
+/** A closed export sheet, for a process whose core could not be built. */
+private val NoExport = kotlinx.coroutines.flow.MutableStateFlow<ExportUi?>(null)

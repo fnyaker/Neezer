@@ -74,7 +74,8 @@ fun NzBlurredBackdrop(
  * nothing to play.
  *
  * @param backdrop the picture the pane frosts (a sleeve): drawn blurred under
- *   the fill on API ≥ 31 and left out below it.
+ *   the fill on API ≥ 31 and left out below it. Without one, the pane sits on
+ *   the page ground: nothing of the page shows through it.
  */
 @Composable
 fun NzSheet(
@@ -130,6 +131,13 @@ fun NzSheet(
             ) {
                 if (backdrop != null) {
                     NzBlurredBackdrop(modifier = Modifier.matchParentSize()) { backdrop() }
+                } else {
+                    // No picture to frost: the page ground under the glass. The
+                    // SPA's sheet blurs the page 22 px, which leaves nothing
+                    // readable; Compose cannot sample behind a node, and 93 %
+                    // alone let the rows under the veil show through as ghost
+                    // text (« Choisir ce qui est importé » over « Mes comptes »).
+                    Box(Modifier.matchParentSize().background(colors.bg))
                 }
                 Column(
                     modifier = Modifier

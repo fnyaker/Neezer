@@ -397,6 +397,10 @@ pub struct DeezerStatus {
     pub message: Option<String>,
     #[serde(default)]
     pub admin: bool,
+    /// The Deezer account's name when the credential works (`deezer_status`'s
+    /// `account`, « Connecté — Léa »).
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// The Android release the server knows about (`/api/version`'s `android`).

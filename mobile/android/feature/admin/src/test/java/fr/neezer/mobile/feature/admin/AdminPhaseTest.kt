@@ -75,15 +75,15 @@ class AdminPhaseTest {
         }
         rule.mainClock.advanceTimeBy(250)
         rule.waitForIdle()
-        // Two nodes say it: the count line and the phase's hint (the screen's own
+        // Two nodes say it: the count line (in the mono capitals) and the phase's hint (the screen's own
         // wording, unchanged by this lot).
-        rule.onAllNodesWithText("Chargement des comptes…").assertCountEquals(2)
+        rule.onAllNodesWithText("Chargement des comptes…", ignoreCase = true).assertCountEquals(2)
         rule.onNodeWithText("Léo").assertDoesNotExist()
 
         fake.usersGate?.complete(Unit)
         rule.waitForIdle()
         rule.onNodeWithText("Léo").assertExists()
-        rule.onNodeWithText("Chargement des comptes…").assertDoesNotExist()
+        rule.onNodeWithText("Chargement des comptes…", ignoreCase = true).assertDoesNotExist()
 
         val full = inPlaceSpecs(NzMotion(NzMotionLevel.Full))
         assertEquals(NzDur.Fast, (full.fade as TweenSpec<*>).durationMillis)

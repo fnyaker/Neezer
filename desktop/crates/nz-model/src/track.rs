@@ -340,6 +340,39 @@ pub struct TrackShare {
     pub link: Option<TrackShareLink>,
 }
 
+/// `/api/track-shares` — every live link the caller holds, newest first
+/// (`neezer/webui/trackshare.py#track_shares_list`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackShares {
+    #[serde(default)]
+    pub links: Vec<TrackShareEntry>,
+}
+
+/// One live link and the title it opens.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackShareEntry {
+    #[serde(flatten)]
+    pub link: TrackShareLink,
+    #[serde(default)]
+    pub track: TrackShareTrack,
+}
+
+/// The title a link opens, as the list names it (no per-row hydration).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackShareTrack {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    /// A server path (`/api/cover/<id>`).
+    #[serde(default)]
+    pub cover: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +423,28 @@ mod tests {
         let track: Track = serde_json::from_str(json).expect("preview row");
         assert!(track.id.is_none());
         assert!(!track.unavailable);
+    }
+
+    /// The list as the route writes it: the link's own fields beside `track`.
+    #[test]
+    fn track_shares_read_the_routes_rows() {
+        let body = r#"{"links":[{"id":"9f1c","token":"abc","url":"/t/abc",
+            "created":"2026-11-30T10:00:00","expires":null,"last_used":"2026-12-01T08:00:00",
+            "track":{"id":"3000168","title":"Été","artist":"Les Voisins","album":"Le matin",
+            "cover":"/api/cover/3000168"}}]}"#;
+        let shares: TrackShares = serde_json::from_str(body).expect("parses");
+        let entry = &shares.links[0];
+        assert_eq!(entry.link.id, "9f1c");
+        assert_eq!(entry.link.url, "/t/abc");
+        assert_eq!(entry.link.expires, None);
+        assert_eq!(entry.track.title, "Été");
+        assert_eq!(entry.track.cover.as_deref(), Some("/api/cover/3000168"));
+        // An older server's empty answer, and a row with nulls, still read.
+        let empty: TrackShares = serde_json::from_str("{}").expect("empty");
+        assert!(empty.links.is_empty());
+        let bare: TrackShares =
+            serde_json::from_str(r#"{"links":[{"id":"1","track":{"artist":null}}]}"#)
+                .expect("bare");
+        assert_eq!(bare.links[0].track.artist, None);
     }
 }

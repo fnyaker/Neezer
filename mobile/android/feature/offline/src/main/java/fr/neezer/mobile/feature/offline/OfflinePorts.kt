@@ -89,6 +89,9 @@ interface OfflinePort {
 
     suspend fun removeDownload(key: String)
 
+    /** « Tout effacer »: every set and title off the device; how many titles were there. */
+    suspend fun removeAllDownloads(): Int
+
     suspend fun retry(key: String)
 
     suspend fun retryAll()
@@ -143,6 +146,8 @@ internal class FfiOfflinePort : OfflinePort {
     override suspend fun removeDownload(key: String) {
         api().removeDownload(key)
     }
+
+    override suspend fun removeAllDownloads(): Int = api().removeAllDownloads().toInt()
 
     override suspend fun retry(key: String) {
         api().retry(key)
@@ -209,3 +214,12 @@ fun splitContext(context: String): Pair<String, String> {
 class OfflineUnavailable : IllegalStateException(
     "Les téléchargements ne sont pas disponibles : le noyau n'a pas démarré",
 )
+
+/**
+ * The downloaded titles as a WINDOWED handle, for a screen outside this module
+ * (the library's « Téléchargés » leaf, `Library.svelte#loadOffline`). Disk only:
+ * the store is read, nothing asks the network.
+ */
+object OfflineDownloads {
+    suspend fun list(): ListHandle = (OfflineCore.api() ?: throw OfflineUnavailable()).downloads()
+}

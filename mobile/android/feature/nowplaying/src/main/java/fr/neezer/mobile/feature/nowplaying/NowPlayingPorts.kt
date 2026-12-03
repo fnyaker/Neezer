@@ -130,6 +130,15 @@ interface NowPlayingService {
     /** `GET /api/analysis/<id>` — the genre and tempo; an empty label while measured. */
     suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
 
+    /** `POST /api/podcast/episode/<id>/markers` — one marker at [positionMs]. */
+    suspend fun addMarker(episodeId: String, positionMs: Int) {}
+
+    /** The episode's chapters as the device has them — disk only, 0 requests. */
+    suspend fun cachedChapters(episodeId: String): uniffi.nz_ffi.ChaptersData? = null
+
+    /** `GET /api/podcast/episode/<id>/chapters` — the header's line and the rail's marks. */
+    suspend fun chapters(episodeId: String): uniffi.nz_ffi.ChaptersData? = null
+
     /** The lines a lyric card can offer. */
     fun cardLines(lyrics: LyricsData): List<CardLineData>
 
@@ -177,12 +186,22 @@ class NzNowPlayingService(private val screens: Screens) : NowPlayingService {
 
     override suspend fun lyrics(key: String): LyricsData = screens.lyrics(key)
 
+    override suspend fun addMarker(episodeId: String, positionMs: Int) {
+        screens.podcastAddMarker(episodeId, positionMs.coerceAtLeast(0).toUInt(), null)
+    }
+
     override suspend fun similarTracks(key: String): NzRowSource? =
         screens.similarTracks(key).asRowSource()
 
     override suspend fun cachedStyle(key: String): uniffi.nz_ffi.TrackStyleData? = screens.cachedStyle(key)
 
     override suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = screens.trackStyle(key)
+
+    override suspend fun cachedChapters(episodeId: String): uniffi.nz_ffi.ChaptersData? =
+        screens.cachedPodcastChapters(episodeId)
+
+    override suspend fun chapters(episodeId: String): uniffi.nz_ffi.ChaptersData? =
+        screens.podcastChapters(episodeId)
 
     override fun cardLines(lyrics: LyricsData): List<CardLineData> = screens.cardLines(lyrics)
 
