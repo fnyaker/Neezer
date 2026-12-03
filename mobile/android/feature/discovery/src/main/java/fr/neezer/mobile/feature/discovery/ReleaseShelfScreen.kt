@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -301,7 +302,7 @@ private fun ShelfRowView(
         ) {
             CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.album.ifEmpty { row.key })
             Column(Modifier.weight(1f)) {
-                Text(row.title, style = type.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NzRowTitle(row = row, playing = false)
                 Text(row.artists, style = type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)

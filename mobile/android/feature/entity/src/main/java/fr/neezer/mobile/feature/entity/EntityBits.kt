@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
@@ -406,14 +407,7 @@ internal fun EntityTrackRow(
                 // SPA's own rows truncate (« Ouvert… »), and Compose's default
                 // breaks « Ouver / ture » when a word is wider than the cell,
                 // which read as a clipped row (this lot's first 200 % shot).
-                Text(
-                    text = row.title,
-                    style = Sillon.type.rowTitle,
-                    color = if (playing) colors.acText else colors.tx,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                NzRowTitle(row = row, playing = playing)
                 Text(
                     text = row.artists,
                     style = Sillon.type.rowSub,

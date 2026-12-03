@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.trackactions
 
+import fr.neezer.mobile.designsystem.isDead
 import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
@@ -40,6 +41,8 @@ object TrackActions {
         val picker: Boolean = false,
         /** « Enregistrer la file en playlist »: the queue's keys, in order. */
         val queue: List<String>? = null,
+        /** Straight to « Remplacer le titre » (a dead row's badge), no menu first. */
+        val replace: Boolean = false,
     )
 
     private val current = mutableStateOf<Request?>(null)
@@ -98,6 +101,24 @@ object TrackActions {
     fun openQueueSave(row: TrackRow?, keys: List<String>, nav: NzNavigator) {
         if (row == null) return
         current.value = Request(row, nav, TrackActionsContext(surface = "queue"), picker = true, queue = keys)
+    }
+
+    /**
+     * A dead row's badge (`TrackRow.svelte`'s `.gonebadge` → `openReplace`): the
+     * replacement sheet at once, and closing it closes everything.
+     */
+    fun openReplace(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
+        if (row == null) return
+        current.value = Request(row, nav, context, replace = true)
+    }
+
+    /**
+     * A row's tap: a dead title (`isDead`) opens « Remplacer le titre » — it
+     * cannot play, and the web's 13 px badge is no target for a finger — and
+     * any other runs [play].
+     */
+    fun tap(row: TrackRow, nav: NzNavigator, play: () -> Unit) {
+        if (row.isDead) openReplace(row, nav) else play()
     }
 
     /** Closes the sheet (the veil, Escape, or an entry that did its job). */
@@ -226,6 +247,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
         when {
             queue != null -> model.openQueueSave(queue)
             request.picker -> model.openPicker()
+            request.replace -> model.openReplace()
         }
     }
     val state by model.state.collectAsState()
@@ -272,7 +294,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onCommit = model::commitReplace,
             onDelete = model::deleteTarget,
             onRetry = model::retryCandidates,
-            onDismiss = model::backToMenu,
+            onDismiss = if (request.replace) model::close else model::backToMenu,
             modifier = modifier,
         )
     }

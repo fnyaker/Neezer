@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
@@ -865,13 +866,7 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
     ) {
         CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = row.title,
-                style = Sillon.type.rowTitle,
-                color = colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            NzRowTitle(row = row, playing = false)
             // The fallback's mark rides the ARTIST line, where a narrow row hides
             // the quality cell (`webapp.md`: `.qinline`) — a trailing cell squeezed
             // the title to « Titr… » at 200 % (this lot's own screenshot).

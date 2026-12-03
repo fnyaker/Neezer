@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -646,13 +647,7 @@ private fun PlaylistRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
-                Text(
-                    text = row.title,
-                    style = Sillon.type.rowTitle,
-                    color = colors.tx,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                NzRowTitle(row = row, playing = false, maxLines = 2)
                 Text(
                     text = row.artists,
                     style = Sillon.type.rowSub,

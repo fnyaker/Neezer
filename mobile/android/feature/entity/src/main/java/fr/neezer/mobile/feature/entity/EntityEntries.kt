@@ -77,7 +77,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             radio = model::startRadio,
             favorite = model::toggleFavorite,
             playAllTracks = model::playAllTracks,
-            playTrack = model::playFromTracks,
+            playTrack = { row -> TrackActions.tap(row, nav) { model.playFromTracks(row) } },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
             add = { row -> TrackActions.openPicker(row, nav) },
@@ -87,7 +87,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
                 if (role.isEmpty()) model.clearCreditsRole() else model.loadCredits(role)
             },
             playCredits = model::playCredits,
-            playFromCredits = model::playFromCredits,
+            playFromCredits = { row -> TrackActions.tap(row, nav) { model.playFromCredits(row) } },
             openAlbum = { albumId -> nav.go(AppLink.Album(albumId)) },
             artistMenu = { card ->
                 fr.neezer.mobile.feature.trackactions.EntityActions.open(
@@ -170,7 +170,7 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             playAll = model::playAll,
             shuffle = model::playShuffled,
             favorite = model::toggleFavorite,
-            playFrom = model::playFrom,
+            playFrom = { row -> TrackActions.tap(row, nav) { model.playFrom(row) } },
             playMissing = model::playMissing,
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
@@ -231,7 +231,7 @@ fun CreditsEntry(name: String, nav: NzNavigator, modifier: Modifier = Modifier) 
             retry = model::retry,
             role = model::selectRole,
             playAll = model::playAll,
-            playFrom = model::playFrom,
+            playFrom = { row -> TrackActions.tap(row, nav) { model.playFrom(row) } },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },
         ),

@@ -87,7 +87,7 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             retryFallback = model::retryFallback,
             // A title plays and then its radio: the queue is that title alone with
             // the `radio` context, and the player's own refill tops it up.
-            playTrack = { row -> player.play(listOf(row), "radio", "track:${row.id}") },
+            playTrack = { row -> TrackActions.tap(row, nav) { player.play(listOf(row), "radio", "track:${row.id}") } },
             more = { row -> TrackActions.open(row, nav) },
             openEntity = { kind, id -> nav.go(linkOf(kind, id)) },
             openShow = model::openShow,

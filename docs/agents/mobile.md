@@ -9126,6 +9126,13 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     chaque image. Chapitres : la copie disque puis UNE requête par épisode ; un échec garde la copie.
     Les repères (`ChapterTicks.svelte`) : 2 × 6 dp, cerclés du fond, seulement à ≥ 7 dp par repère.
     Pas de porte « Paroles » pour un épisode ; « 1× » est la pilule du web (34 dp, `s2`, filet).
+24. **Une ligne de titre porte les marques du web** (`TrackRow.svelte` `.t`) : alerte d'accent et titre
+    en `--dim` pour un titre mort, marque « hors-ligne » quand le fichier est sur l'appareil, « E »
+    explicite après le titre (le titre s'ellipse AVANT le « E »). Une seule composante, `NzRowTitle`,
+    pour toutes les listes. Un titre gardé sur l'appareil n'est jamais mort (`isDead` =
+    `unavailable && !downloaded`, comme le web). Le badge du web (13 px) n'est pas une cible pour un
+    doigt : toucher une ligne MORTE ouvre « Remplacer le titre » (`TrackActions.tap`), elle ne peut
+    pas jouer de toute façon (`RowTapTest`, `lignes-marques-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 
