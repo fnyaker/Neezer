@@ -622,8 +622,17 @@ CREATE TABLE IF NOT EXISTS artist_link (
     pos INTEGER NOT NULL,
     fetched DATETIME NOT NULL,
     fans INTEGER,
+    source VARCHAR(16),
     PRIMARY KEY (provider, artist_ref, other_ref),
     INDEX index_artist_link_other (provider, other_ref)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS artist_match (
+    kind VARCHAR(16) NOT NULL,
+    name_key VARCHAR(191) NOT NULL,
+    value VARCHAR(128),
+    fans INTEGER,
+    checked DATETIME NOT NULL,
+    PRIMARY KEY (kind, name_key)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS artist_top (
     provider VARCHAR(16) NOT NULL,

@@ -604,6 +604,8 @@ Découverte, Sources, Compte, Serveur for an admin, Assistance), each a page —
 phone shows the list OR a category (back returns to the list, `replace` on a deep link); ≥ 900 px shows a column beside the
 open category. A link into a setting names its category (`/settings/sources`, `/settings/account`); old `fx`/`quality`
 names are mapped. Benches open the category they test (`#/settings/playback`, `#/settings/downloads`), never bare `#/settings`.
+Each category loads ITS cards' data when it opens (`loaded.<tab>`): a card whose data loads only from another
+category never shows on a deep link (Nouveautés under Découverte waited for Serveur until `20261204`).
 
 **The admin user dashboard** (`components/AdminUsers.svelte`, `InviteSheet.svelte`,
 `lib/adminusers.js`) is a category **Utilisateurs**, mounted only for a local admin — never for a

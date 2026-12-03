@@ -610,9 +610,18 @@ CREATE TABLE IF NOT EXISTS artist_link (
     pos INTEGER NOT NULL,
     fetched DATETIME NOT NULL,
     fans INTEGER,
+    source VARCHAR(16),
     PRIMARY KEY (provider, artist_ref, other_ref)
 );
 CREATE INDEX IF NOT EXISTS index_artist_link_other ON artist_link(provider, other_ref);
+CREATE TABLE IF NOT EXISTS artist_match (
+    kind VARCHAR(16) NOT NULL,
+    name_key VARCHAR(191) NOT NULL,
+    value VARCHAR(128),
+    fans INTEGER,
+    checked DATETIME NOT NULL,
+    PRIMARY KEY (kind, name_key)
+);
 CREATE TABLE IF NOT EXISTS artist_top (
     provider VARCHAR(16) NOT NULL,
     ref VARCHAR(128) NOT NULL,

@@ -37,6 +37,7 @@ import logging
 import threading
 import time
 
+from . import openartists
 from .db import (
     ArtistLink, ArtistRelease, ArtistTop, ArtistWatch, Artist, EntityRef, Meta,
     StarredArtist, close_connection, now, open_connection,
@@ -117,7 +118,9 @@ def settings() -> dict:
 
 
 def save_settings(values: dict) -> dict:
-    """Store what ``values`` carries (validated, clamped) and return the whole."""
+    """Store what ``values`` carries (validated, clamped) and return the whole.
+    ``ext`` (the open services) and ``lastfm_key`` are ``openartists``'."""
+    openartists.save_settings(values)
     names = {"on": KEY_ON, "every": KEY_EVERY, "close": KEY_CLOSE, "window": KEY_WINDOW,
              "listened": KEY_LISTENED}
     for name, key in names.items():
@@ -345,7 +348,7 @@ def _providers(app):
     return [p for p in found if reg.is_enabled(p.id)]
 
 
-def _ask(provider, method, ref, stats):
+def _ask(provider, method, ref, stats, **kw):
     """One call, translated: ``None`` when the provider answered there is no
     such artist (it is not asked again before its next turn), ``_Stop`` when
     it did not answer at all."""
@@ -355,7 +358,7 @@ def _ask(provider, method, ref, stats):
         raise _Stop()
     stats["asked"] = stats.get("asked", 0) + 1
     try:
-        return getattr(provider, method)(ref)
+        return getattr(provider, method)(ref, **kw)
     except (ProviderUnavailable, ProviderHeld) as exc:
         raise _Stop() from exc
     except (Gone, NotFound):
@@ -401,8 +404,10 @@ def _store_links(provider_id, ref, others):
     from .db import db
 
     with db.atomic():
+        # the provider's own list; the open services' rows are their own
         ArtistLink.delete().where(
             (ArtistLink.provider == provider_id) & (ArtistLink.artist_ref == ref)
+            & ArtistLink.source.is_null(True)
         ).execute()
         if rows:
             ArtistLink.insert_many(rows).on_conflict_ignore().execute()
@@ -617,6 +622,7 @@ def run_once(app, force=False, stats=None) -> dict:
     every = datetime.timedelta(hours=conf["every"])
     today = now().date()
     since = (today - datetime.timedelta(days=conf["window"])).isoformat()
+    quiet = False  # an open service did not answer: the rest of them waits a week
     for provider in _providers(app):
         pid = provider.id
         try:
@@ -647,6 +653,13 @@ def run_once(app, force=False, stats=None) -> dict:
                     skip = {ref} | {str(o.get("ref") or "") for o in others}
                     for o in _least_known(others[:LINKS_KEPT], HOPS):
                         _hop(provider, o, skip, force, stats)
+                    if not quiet:
+                        try:
+                            openartists.extend(app, provider, ref, name, others, force, stats)
+                        except openartists.Quiet as exc:
+                            quiet = True
+                            stats["open_quiet"] = str(exc)
+                            logger.info("Releases: %s; the open services wait for the next week", exc)
                 _watch(pid, ref, name, linked=now())
                 _pause(stats)
             # 2. who is watched: the favourites and their nearest
@@ -723,6 +736,7 @@ def status() -> dict:
     out["releases"] = ArtistRelease.select().count()
     out["links"] = ArtistLink.select().count()
     out.update(settings())
+    out.update(openartists.status())
     return out
 
 

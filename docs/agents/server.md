@@ -783,7 +783,20 @@ app looked untouched — and the cleanup decides what to drop from exactly this 
   `0.50 + 0.15·pos/19 + 0.2·obscurity`), obscurity 0 at a million fans, 0.5 at ten thousand, 1 at a hundred; its
   catalogue titles +0.10. `_links` is read once per profile (`Taste.links_memo`: `/api/recommend` reads it for titles,
   albums and artists). Measured at 0.8: picks by an artist under 10 000 fans 0 % → 92 % (62 % with the new data and the
-  old distances), 0 % at the default level. It is chosen ONE TITLE AT A TIME (`discover.flow_next`, `POST /api/flow/next`):
+  old distances), 0 % at the default level.
+  **The open services widen the neighbourhood** (`neezer/openartists.py`, called from `releases.run_once` after
+  Deezer's own hops; schema `20261204`): MusicBrainz gives the exact-name id (search score ≥ 90, the name keys equal),
+  ListenBrainz's labs `similar-artists` (session-based) gives close artists BY NAME, Last.fm `artist.getSimilar` too
+  when a key is set (Réglages › Découverte, `Meta rel.lastfm`, else `[lastfm] api_key`; never echoed back). Each name
+  is searched on Deezer and kept only on an EXACT name key (accents, case, "The", "&" folded), the most-followed
+  homonym winning; stored as `artist_link` rows with `source` set (Deezer's refresh deletes only `source IS NULL`),
+  ids and Deezer matches cached 30 days in `artist_match`, ≤ 12 Deezer lookups and 5 kept per source per artist.
+  Measured live: ListenBrainz brings 12/20, 17/20 and 19/20 names Deezer's list lacks (Angerfist, Daft Punk, Nils
+  Frahm): DIVERSITY, not obscurity (Daft Punk's LB median is more followed); obscurity is the fan count above.
+  A 503/429 is retried (`TRIES = 3`, the `Retry-After` slept by `enrich.http.Http`): MusicBrainz answers 503 to a
+  whole address over its rate, and from a cloud host 3 runs in 4 met one without the retry. A service still down
+  raises `Quiet`: the open part stops for this pass, Deezer's part goes on, and the cause shows in Réglages
+  (`ext_error`), never a verdict on the artist. `tests/net/test_openartists.py` runs the real services weekly. It is chosen ONE TITLE AT A TIME (`discover.flow_next`, `POST /api/flow/next`):
   the pool is built once per session (`sid`, kept 15 min), then each pick weighs the session (heard through +0.4,
   skipped under 30 s −0.35, "plus comme ça" +1, "moins comme ça" −0.75, older events fading ×0.85/×0.9) as
   `exp(1.5·affinity)` over the stored neighbours (Rocchio: the negative weaker than the positive). Skips IN A ROW

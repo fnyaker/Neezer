@@ -247,7 +247,7 @@
       dzError = e;
     }
   }
-  let loaded = { sources: false, server: false };
+  let loaded = { sources: false, server: false, discovery: false };
   async function loadArchive() {
     try {
       job = await api.archiveStatus();
@@ -276,6 +276,10 @@
       loadRules();
       loadCleanup();
       loadArchive();
+    } else if (tab === "discovery" && !loaded.discovery) {
+      // the Nouveautés and Sources de découverte cards live here
+      loaded = { ...loaded, discovery: true };
+      if (!rel) loadReleases();
     }
   }
 
@@ -301,6 +305,16 @@
     } finally {
       relSaving = false;
     }
+  }
+  let lastfmDraft = "";
+  async function saveLastfm() {
+    const key = lastfmDraft.trim();
+    if (!/^[0-9a-fA-F]{32}$/.test(key)) {
+      toasts.push("Une clé API Last.fm compte 32 caractères hexadécimaux");
+      return;
+    }
+    await saveReleases("lastfm_key", key);
+    if (rel?.lastfm) lastfmDraft = "";
   }
   async function checkReleases() {
     try {
@@ -1252,6 +1266,41 @@
     </div>
     {#if rel.last_error}<p class="muted hint warn"><Icon name="alert" size={14} /> {rel.last_error}</p>{/if}
   </section>
+
+  <section class="card">
+    <h2>Sources de découverte</h2>
+    <label class="rule">
+      <input type="checkbox" checked={rel.ext !== false} disabled={relSaving} on:change={(e) => saveReleases("ext", e.currentTarget.checked)} />
+      <span>Artistes proches selon ListenBrainz et MusicBrainz</span>
+    </label>
+    <div class="arl-row">
+      <input
+        class="arl-input"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Clé API Last.fm"
+        placeholder={rel.lastfm ? "Clé API Last.fm enregistrée" : "Clé API Last.fm (facultative)"}
+        bind:value={lastfmDraft}
+        on:keydown={(e) => e.key === "Enter" && saveLastfm()}
+      />
+      <button class="save" on:click={saveLastfm} disabled={relSaving || !lastfmDraft.trim()}>Enregistrer</button>
+    </div>
+    {#if rel.lastfm}
+      <button class="ghost danger" on:click={() => saveReleases("lastfm_key", "")} disabled={relSaving}>
+        <Icon name="trash" size={16} /> Oublier la clé Last.fm
+      </button>
+    {/if}
+    {#if rel.found?.listenbrainz || rel.found?.lastfm}
+      <p class="muted hint">
+        {[
+          rel.found.listenbrainz ? `${rel.found.listenbrainz} artiste${rel.found.listenbrainz > 1 ? "s" : ""} trouvé${rel.found.listenbrainz > 1 ? "s" : ""} via ListenBrainz` : "",
+          rel.found.lastfm ? `${rel.found.lastfm} via Last.fm` : "",
+        ].filter(Boolean).join(" · ")}
+      </p>
+    {/if}
+    {#if rel.ext_error}<p class="muted hint warn fail"><Icon name="alert" size={14} /> {rel.ext_error}</p>{/if}
+  </section>
 {/if}
 
 {/if}
@@ -1811,6 +1860,9 @@
     align-items: center;
     gap: 7px;
     color: var(--btn);
+  }
+  .warn.fail {
+    color: var(--accent-2);
   }
   .card.danger {
     border: 1px solid color-mix(in srgb, var(--accent-2) 30%, transparent);
