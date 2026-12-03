@@ -8,7 +8,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -74,7 +73,9 @@ import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.nowplaying.NowPlayingState.Pane
 import fr.neezer.mobile.feature.party.PartyButton
@@ -180,9 +181,10 @@ fun MiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(NzSpacing.miniPlayer)
-                .clip(shape)
-                .background(colors.glassBg2)
-                .border(1.dp, colors.glassBorder, shape),
+                // Tier 2, the SPA's floating card: beam, rim, hairline and the
+                // heavier shadow, drawn before the clip that would cut it.
+                .nzGlass(shape, NzGlassTier.Float)
+                .clip(shape),
         ) {
             Row(
                 modifier = Modifier

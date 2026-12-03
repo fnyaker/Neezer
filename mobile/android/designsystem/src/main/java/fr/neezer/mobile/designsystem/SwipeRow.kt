@@ -3,7 +3,6 @@ package fr.neezer.mobile.designsystem
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -19,6 +18,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -91,7 +92,7 @@ private const val SettleDamping = 0.85f
  *   track); called once per committed gesture.
  * @param hint the words painted behind the row while it moves.
  * @param content the row itself. It receives the `Modifier` that carries the
- *   translation and the background and must apply it **first**, so the whole row
+ *   translation (no fill: the row is transparent) and must apply it **first**, so the whole row
  *   (its padding included) moves as one node.
  */
 @Composable
@@ -137,20 +138,33 @@ fun SwipeRow(
     }
 
     Box(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = hint,
-            style = Sillon.type.label,
-            color = colors.acText,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = NzSpacing.l)
-                .graphicsLayer { alpha = (offset / commitPx).coerceIn(0f, 1f) },
-        )
+        // The hint lives in the strip the finger uncovers, and ONLY there
+        // (`TrackRow.svelte`'s `.action`, whose width is the drag): clipped to
+        // [0, offset] in the draw phase, so the row itself needs no opaque fill
+        // to hide it. A row at rest is transparent — it painted the flat theme
+        // ground under every track of every list, and the shell's cover ground
+        // (`ShellBackdrop`, `GlobalBackdrop.svelte`) showed only between lists.
+        Box(
+            Modifier
+                .matchParentSize()
+                .drawWithContent {
+                    if (offset > 0f) clipRect(right = offset) { this@drawWithContent.drawContent() }
+                },
+        ) {
+            Text(
+                text = hint,
+                style = Sillon.type.label,
+                color = colors.acText,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = NzSpacing.l)
+                    .graphicsLayer { alpha = (offset / commitPx).coerceIn(0f, 1f) },
+            )
+        }
         content(
             Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = offset }
-                .background(colors.bg)
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {

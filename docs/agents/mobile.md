@@ -7995,7 +7995,28 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   contraste d'ATF voient donc le même composite qu'avant. Retirer l'aplat à la racine aurait rendu
   toutes les captures transparentes. Le verre (`glassBg` 64 %, `glassBgStrong` 93 %) existait
   déjà ; c'est le sol opaque de chaque page qui en faisait des aplats gris. Le rail large passe en
-  `glassBg` (la barre latérale du web) ; la barre d'onglets reste `s1`, comme `MobileNav.svelte`.
+  `glassBg` (la barre latérale du web) ; la barre d'onglets aussi (`glassBg`, filet `glassBorder`) :
+  `MobileNav.svelte` peint `var(--s1)`, mais `app.css` réaliase `.mobilenav { --s1: --glass-bg;
+  --ln: --glass-border }` — lire le composant seul avait laissé la barre opaque.
+- **Le verre liquide est `Modifier.nzGlass(shape, tier)`** (`designsystem/Glass.kt`, 2026-12-03 :
+  « le web a … du liquidglass aux éléments, il faut le même en natif »). C'est la recette de
+  `.card` / `.glass-N`, pas une bibliothèque : remplissage du palier (64 / 78 / 93 %), **liseré**
+  1 dp en haut (`--glass-beam-x` : max à 12 %, rien à 62 %, reprise à 86 %), **rebord** 1 dp en bas
+  (`--glass-rim-x`), filet 1 dp `glassBorder`, et l'ombre deux couches du web (contact 0 1 1 +
+  ambiante 0 10 26 ; flottant 0 1 2 + 0 18 44) par `DropShadowPainter` **dessinée forme découpée**
+  (`ClipOp.Difference`), comme un `box-shadow` CSS. Mesuré (`GlassTest`) : sans la découpe, le
+  centre d'une carte sur un gris 110/255 tombe à **43/255 au lieu de 63** — l'ombre sous un verre à
+  64 % noircit le verre. Pas de lentille (réfraction), comme le web : elle rééchantillonne le fond à
+  chaque image. Pas de dépendance (Haze, Kyant0/AndroidLiquidGlass étudiés : RenderEffect API 31+,
+  AGSL 33+, minSdk 26 ici). **Éco** : `s1` opaque, `ln`, ni liseré, ni rebord, ni ombre
+  (`html[data-eco]`). Poser `nzGlass` AVANT le `clip` du nœud, sinon le clip mange l'ombre.
+  Paliers : `Card` (NzCard, cartes de recherche), `Float` (mini-carte), `Sheet` (NzSheet, épais 93 %
+  car Compose ne floute pas ce qui est derrière), `Thick`.
+- **Une ligne de liste ne peint pas de fond.** `SwipeRow` peignait `colors.bg` sous CHAQUE ligne
+  pour cacher son indice « File d'attente » : les listes faisaient un aplat opaque par-dessus la
+  pochette. L'indice est désormais coupé à la bande révélée (`clipRect(right = offset)`), la ligne
+  est transparente. Une ligne qui écrit son propre geste de glissement (l'ancienne étagère des
+  sorties : décalage jamais appliqué, fond opaque, glissement à gauche avalé) passe par `SwipeRow`.
 - **La colonne dans les barres.** `statusBarsPadding()` puis `navigationBarsPadding()` avant les
   4 dp du lot (M5). Et `CoverImage(url, sizeDp = size)` (M12) : la pochette se dessine à la taille
   de sa case, plus dans une boîte 420 dp rognée en haut à gauche.
