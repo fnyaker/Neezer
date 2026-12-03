@@ -83,6 +83,27 @@ class SettingsGoldenTest {
     @Config(sdk = [35], qualifiers = "w412dp-h900dp-xhdpi")
     fun appearanceAt412() = shotAppearance(412, 1.0f)
 
+    @Test
+    fun sourcesAt360() {
+        // Two sources that can lead: « Source principale » shows, as on the web.
+        val service = FakeSettingsService().apply {
+            sources = sources.copy(
+                sources = listOf(
+                    SettingsFixtures.source("deezer", "Deezer", "main", quality = "FLAC", qualityClass = 40, kbps = 1411, lossless = true, canLead = true),
+                    SettingsFixtures.source("qobuz", "Qobuz", "fallback", rank = 1, quality = "FLAC 24", qualityClass = 40, kbps = 4608, lossless = true, canLead = true),
+                    SettingsFixtures.source("youtube", "YouTube", "fallback", rank = 2, quality = "Opus 160", qualityClass = 10, kbps = 160, resting = 600),
+                    SettingsFixtures.source("soundcloud", "SoundCloud", "off", enabled = false, configured = false, setup = "Ajoutez une clé SoundCloud."),
+                ),
+            )
+        }
+        render(section = "sources", service = service)
+        rule.composeRule.onNodeWithText("SOURCE PRINCIPALE").assertExists()
+        rule.composeRule.onNodeWithText("En pause encore 10 min.").assertExists()
+        // Already best first: « Classer » has nothing to do, so it is not drawn.
+        rule.composeRule.onNodeWithText("Classer les secours par qualité").assertDoesNotExist()
+        rule.capture("settings-sources-360dp-f1.0.png")
+    }
+
     private fun shotAppearance(width: Int, scale: Float) {
         render(section = "appearance", fontScale = scale)
         // The web's card: no title above the themes, no sentence under the
@@ -117,11 +138,11 @@ class SettingsGoldenTest {
         rule.capture("settings-lecture-${width}dp-f$scale.png")
     }
 
-    private fun render(section: String?, fontScale: Float = 1f) {
+    private fun render(section: String?, fontScale: Float = 1f, service: FakeSettingsService = FakeSettingsService()) {
         rule.setContent(fontScale) {
             NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                    SettingsEntry(section = section, nav = nav, service = FakeSettingsService())
+                    SettingsEntry(section = section, nav = nav, service = service)
                 }
             }
         }

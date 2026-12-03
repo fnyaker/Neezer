@@ -279,6 +279,58 @@ class SettingsModelTest {
     }
 
     /**
+     * « Source principale » (`SourceOrder.svelte#lead`): the chosen source leads
+     * and the old main becomes the FIRST fallback — it keeps its catalogue — in
+     * the same frame, then the server's answer.
+     */
+    @Test
+    fun choosing_the_main_source_makes_the_old_one_the_first_fallback() = runTest {
+        val service = FakeSettingsService()
+        service.sources = service.sources.copy(
+            sources = listOf(
+                SettingsFixtures.source("deezer", "Deezer", "main", canLead = true),
+                SettingsFixtures.source("youtube", "YouTube", "fallback", rank = 1),
+                SettingsFixtures.source("qobuz", "Qobuz", "fallback", rank = 2, canLead = true),
+            ),
+        )
+        val model = model(service)
+        model.open("sources")
+
+        model.leadSource("qobuz")
+
+        val placed = model.state.sources.data!!.sources.associate { it.id to (it.place to it.rank) }
+        assertEquals("main" to 0L, placed["qobuz"])
+        assertEquals("fallback" to 1L, placed["deezer"])
+        assertEquals("fallback" to 2L, placed["youtube"])
+        assertEquals(1, service.calls.count { it == "saveSourcesOrder" })
+    }
+
+    /**
+     * « Classer les secours par qualité » sorts on Deezer's class then the bit
+     * rate (`SourceOrder.svelte#better`). The old sort read the label: « FLAC »
+     * first, then the labels backwards — « Opus 160 » above « MP3 320 ».
+     */
+    @Test
+    fun the_quality_sort_reads_the_class_and_the_rate_not_the_label() {
+        val data = SettingsFixtures.sources().copy(
+            sources = listOf(
+                SettingsFixtures.source("deezer", "Deezer", "main", qualityClass = 40, kbps = 1411),
+                SettingsFixtures.source("youtube", "YouTube", "fallback", rank = 1, quality = "Opus 160", qualityClass = 10, kbps = 160),
+                SettingsFixtures.source("soundcloud", "SoundCloud", "fallback", rank = 2, quality = "MP3 320", qualityClass = 30, kbps = 320),
+                SettingsFixtures.source("qobuz", "Qobuz", "fallback", rank = 3, quality = "FLAC 24", qualityClass = 40, kbps = 4608),
+            ),
+        )
+        assertEquals(listOf("qobuz", "soundcloud", "youtube"), fallbacksByQuality(data).map { it.id })
+        assertTrue(!fallbacksInQualityOrder(data))
+        val sorted = data.copy(
+            sources = data.sources.map {
+                when (it.id) { "qobuz" -> it.copy(rank = 1L); "soundcloud" -> it.copy(rank = 2L); "youtube" -> it.copy(rank = 3L); else -> it }
+            },
+        )
+        assertTrue("« Classer » hides once there is nothing to do", fallbacksInQualityOrder(sorted))
+    }
+
+    /**
      * One drag of the discovery level is ONE write: the value moves at once, and
      * the save waits for the hand to settle (450 ms, `lib/discovery.js`). It goes
      * to Accueil's store (`PUT /api/discover/prefs`), never to a device key: the

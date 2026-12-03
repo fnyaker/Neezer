@@ -146,6 +146,11 @@ pub struct SourceData {
     pub switchable: bool,
     /// `FLAC`, `Opus 160`, … — the best it delivers.
     pub quality_label: String,
+    /// Deezer's quality class (40 = FLAC, 30 = 320 kbps…) and the bit rate:
+    /// « Classer les secours par qualité » sorts on them, best first
+    /// (`SourceOrder.svelte#better`), never on the label's spelling.
+    pub quality_class: u32,
+    pub quality_kbps: u32,
     pub lossless: bool,
     /// Seconds the source is left alone after a transport failure.
     pub resting_s: u32,
@@ -166,6 +171,8 @@ impl From<core_settings::SourceView> for SourceData {
             can_lead: source.can_lead,
             switchable: source.switchable,
             quality_label: source.quality_label,
+            quality_class: source.quality_class,
+            quality_kbps: source.quality_kbps,
             lossless: source.lossless,
             resting_s: source.resting_s,
             resting_why: source.resting_why,
@@ -1014,6 +1021,8 @@ mod tests {
             can_lead: false,
             switchable: true,
             quality_label: "Opus 160".into(),
+            quality_class: 10,
+            quality_kbps: 160,
             lossless: false,
             resting_s: 120,
             resting_why: "n'a pas répondu".into(),
@@ -1022,6 +1031,11 @@ mod tests {
         assert_eq!(data.place, "fallback");
         assert_eq!(data.rank, Some(2));
         assert_eq!(data.quality_label, "Opus 160");
+        assert_eq!(
+            (data.quality_class, data.quality_kbps),
+            (10, 160),
+            "what the quality sort reads"
+        );
         assert_eq!(data.resting_s, 120, "the card says why and for how long");
     }
 

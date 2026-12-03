@@ -4,6 +4,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.SideEffect
@@ -107,6 +110,26 @@ class TransitionTest {
         rule.waitForIdle()
         rule.onNodeWithTag("phase-A").assertDoesNotExist()
         rule.onNodeWithTag("phase-B").assertExists()
+    }
+
+    /**
+     * A phase's children follow one another, they are not stacked: the Sources
+     * page drew its note, its picker and its rows at one place (`AnimatedContent`
+     * lays its lambda out like a `Box`).
+     */
+    @Test
+    fun nzSwapLaysAPhaseOutAsAColumn() {
+        rule.setContent {
+            NzTheme(motion = NzMotionLevel.Full) {
+                NzSwap(targetState = "A", label = "phase") {
+                    Box(Modifier.testTag("first").size(40.dp))
+                    Box(Modifier.testTag("second").size(40.dp))
+                }
+            }
+        }
+        val first = rule.onNodeWithTag("first").getUnclippedBoundsInRoot()
+        val second = rule.onNodeWithTag("second").getUnclippedBoundsInRoot()
+        assertEquals("the second starts where the first ends", first.bottom, second.top)
     }
 
     @Test

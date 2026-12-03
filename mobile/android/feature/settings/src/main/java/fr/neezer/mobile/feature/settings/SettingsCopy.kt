@@ -99,26 +99,17 @@ fun placeLabel(source: SourceData): String = when (source.place) {
     else -> if (source.configured) "Coupée" else "Indisponible"
 }
 
-/** `SourceOrder.svelte#statusLine`: where the source sits, or why it rests. */
-fun sourceStatus(source: SourceData, fallbacks: List<SourceData>): String {
+/**
+ * `SourceOrder.svelte#statusLine`: only what needs the admin — how to set it up,
+ * or how long it rests. A source that works says nothing (rule 5).
+ */
+fun sourceStatus(source: SourceData): String {
     if (!source.configured) return source.setup.ifBlank { "Pas encore configurée sur ce serveur." }
     if (source.restingS > 0u) {
         val minutes = ((source.restingS + 59u) / 60u).coerceAtLeast(1u)
-        val why = source.restingWhy.ifBlank { "n'a pas répondu" }
-        return "A $why : laissée tranquille encore $minutes min."
+        return "En pause encore $minutes min."
     }
-    return when (source.place) {
-        "main" -> "Recherche, pages et musique. Toujours interrogée en premier."
-        "fallback" -> {
-            val before = fallbacks.filter { (it.rank ?: 0) < (source.rank ?: 0) }.map { it.name }
-            when (before.size) {
-                0 -> "Interrogée quand aucune autre source n'a un titre."
-                1 -> "Interrogée quand ${before[0]} n'a pas un titre."
-                else -> "Interrogée quand ${before.dropLast(1).joinToString(", ")} et ${before.last()} n'ont pas un titre."
-            }
-        }
-        else -> "Coupée : ce qui en est déjà archivé reste lisible."
-    }
+    return ""
 }
 
 /** `sources.js#iconOf`: a source's own glyph, else the generic one. */

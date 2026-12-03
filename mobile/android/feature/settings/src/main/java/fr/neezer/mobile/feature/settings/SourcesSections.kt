@@ -28,6 +28,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,10 +83,7 @@ internal fun SourcesSection(model: SettingsModel, state: SettingsModel.State) {
 private fun SourceOrderCard(model: SettingsModel, state: SettingsModel.State) {
     val section = state.sources
     val colors = Sillon.colors
-    SettingsCard(
-        title = "Ordre des sources",
-        subtitle = "La source principale sert la recherche, les pages et la musique. Quand elle n'a pas un titre, les sources de secours sont interrogées dans l'ordre ci-dessous.",
-    ) {
+    SettingsCard(title = "Ordre des sources") {
         NzSwap(targetState = settingsPhase(section), label = "ordre-sources") { phase ->
         when (phase) {
             SETTINGS_PHASE_FAILED -> LoadFailed(cause = section.failure.orEmpty(), onRetry = { model.retry("sources") })
@@ -94,11 +95,13 @@ private fun SourceOrderCard(model: SettingsModel, state: SettingsModel.State) {
                 val fallbacks = sources.filter { it.place == "fallback" }
                 val admin = data.admin
                 if (sources.isEmpty()) {
-                    Text(
-                        text = "Aucune source de musique n'est installée sur ce serveur : seule la bibliothèque est lisible.",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
+                    Text(text = "Aucune source installée.", style = Sillon.type.bodySmall, color = colors.dim)
+                }
+                // `SourceOrder.svelte#leaders`: the sources that can lead (a whole
+                // catalogue) and are ready to — a choice only when there are two.
+                val leaders = sources.filter { it.canLead && it.configured && it.enabled }
+                if (admin && leaders.size > 1) {
+                    LeadPicker(leaders = leaders, busy = state.busy, onLead = model::leadSource)
                 }
                 sources.forEach { source ->
                     SourceRow(
@@ -119,18 +122,18 @@ private fun SourceOrderCard(model: SettingsModel, state: SettingsModel.State) {
                         onToggle = { on -> model.setSourceEnabled(source.id, on) },
                     )
                 }
-                if (admin && fallbacks.size > 1) {
+                if (admin && fallbacks.size > 1 && !fallbacksInQualityOrder(data)) {
                     NzButton(
                         text = "Classer les secours par qualité",
                         onClick = { model.sortFallbacksByQuality() },
-                        kind = NzButtonKind.Secondary,
+                        kind = NzButtonKind.Ghost,
                         glyph = NzGlyph.Sort,
                         enabled = !state.busy,
                     )
                 }
                 if (!admin) {
                     Text(
-                        text = "Réglé par l'administrateur du serveur.",
+                        text = "Réglé par l'administrateur.",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
@@ -140,6 +143,53 @@ private fun SourceOrderCard(model: SettingsModel, state: SettingsModel.State) {
         }
     }
 }
+
+/**
+ * « Source principale » (`SourceOrder.svelte`, `.seg`): one pill per source that
+ * can lead, the main one filled. Choosing one makes the old main the first
+ * fallback, in the same frame (the optimistic order), then the server's answer.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun LeadPicker(leaders: List<SourceData>, busy: Boolean, onLead: (String) -> Unit) {
+    Column(
+        modifier = Modifier.padding(bottom = NzSpacing.s),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+    ) {
+        Text(
+            text = "SOURCE PRINCIPALE",
+            style = Sillon.type.labelMono,
+            color = Sillon.colors.dim,
+            modifier = Modifier.semantics { heading() },
+        )
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.selectableGroup(),
+        ) {
+            leaders.forEach { source ->
+                val main = source.place == "main"
+                NzChip(
+                    text = source.name,
+                    onClick = { onLead(source.id) },
+                    selected = main,
+                    glyph = sourceGlyph(source.id),
+                    enabled = !busy,
+                    modifier = Modifier.semantics {
+                        role = Role.RadioButton
+                        selected = main
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** `.st.warn` (`#ff8a65`), the web's and the car's warm line on a dark theme. */
+private val SOURCE_WARN = androidx.compose.ui.graphics.Color(0xFFFF8A65)
+
+/** The same warmth on Papier: `#ff8a65` reads 2.3:1 on white, this one 5.2:1. */
+private val SOURCE_WARN_ON_LIGHT = androidx.compose.ui.graphics.Color(0xFFC2410C)
 
 /** One source: its place, its glyph, what it is and where it stands. */
 @Composable
@@ -203,11 +253,15 @@ private fun SourceRow(
                         )
                     }
                 }
-                Text(
-                    text = sourceStatus(source, fallbacks),
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                )
+                val status = sourceStatus(source)
+                if (status.isNotEmpty()) {
+                    Text(
+                        text = status,
+                        style = Sillon.type.bodySmall,
+                        // `.st.warn`: a source that needs the admin reads warm.
+                        color = if (colors.isDark) SOURCE_WARN else SOURCE_WARN_ON_LIGHT,
+                    )
+                }
             }
         }
         if (admin) {

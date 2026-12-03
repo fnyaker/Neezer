@@ -368,6 +368,10 @@ pub struct SourceView {
     pub can_lead: bool,
     pub switchable: bool,
     pub quality_label: String,
+    /// Deezer's quality class (40 = FLAC, 30 = 320 kbps…) and the bit rate:
+    /// what « Classer les secours par qualité » sorts on (`SourceOrder.svelte#better`).
+    pub quality_class: u32,
+    pub quality_kbps: u32,
     pub lossless: bool,
     /// Seconds the source is left alone after a transport failure.
     pub resting_s: u32,
@@ -395,6 +399,8 @@ pub fn source_view(source: &Source) -> SourceView {
         can_lead: source.can_lead,
         switchable: source.switchable,
         quality_label: source.quality.label.clone(),
+        quality_class: source.quality.class,
+        quality_kbps: source.quality.kbps,
         lossless: source.quality.lossless,
         resting_s: source.resting,
         resting_why: source.resting_why.clone(),

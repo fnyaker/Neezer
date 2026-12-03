@@ -1,6 +1,7 @@
 package fr.neezer.mobile.designsystem
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -109,6 +110,11 @@ fun glyphSpecs(motion: NzMotion): NzPreset = NzPreset(
  * (M10), and without it `AnimatedContent` would animate the height of every
  * phase change — the single most important line in this file.
  *
+ * The phase is laid out as a COLUMN. `AnimatedContent` stacks what its lambda
+ * emits, like a `Box`: a phase that drew a « hors ligne » note, a picker and its
+ * rows drew them all at the same place — the whole Sources page was one pile of
+ * words (caught by its first golden, `settings-sources-360dp`).
+ *
  * @param targetState the phase; `contentKey = { it }` makes a re-emit of the same
  *   phase play nothing (M6).
  */
@@ -141,7 +147,7 @@ fun NzSwap(
         contentKey = { it },
         label = label,
     ) { state ->
-        content(state)
+        Column { content(state) }
     }
 }
 

@@ -285,10 +285,21 @@ class SettingsModel(
     fun sortFallbacksByQuality() {
         val data = state.sources.data ?: return
         val main = data.sources.firstOrNull { it.place == "main" }
-        val fallbacks = data.sources.filter { it.place == "fallback" }
-            .sortedWith(compareByDescending<SourceData> { it.qualityLabel == "FLAC" }.thenByDescending { it.qualityLabel })
         val off = data.sources.filter { it.place == "off" }
-        saveSourceOrder((listOfNotNull(main) + fallbacks + off).map { it.id })
+        saveSourceOrder((listOfNotNull(main) + fallbacksByQuality(data) + off).map { it.id })
+    }
+
+    /**
+     * `SourceOrder.svelte#lead`: [id] becomes the main source, and the old main
+     * becomes the first fallback — it still has its catalogue.
+     */
+    fun leadSource(id: String) {
+        val data = state.sources.data ?: return
+        val main = data.sources.firstOrNull { it.place == "main" } ?: return
+        if (main.id == id || state.busy) return
+        val fallbacks = data.sources.filter { it.place == "fallback" }.sortedBy { it.rank ?: 0 }
+        val off = data.sources.filter { it.place == "off" }
+        saveSourceOrder(listOf(id, main.id) + fallbacks.map { it.id }.filter { it != id } + off.map { it.id })
     }
 
     // --- my accounts -------------------------------------------------------
@@ -720,6 +731,19 @@ fun SettingsData.with(key: String, json: String): SettingsData? {
         else -> null
     }
 }
+
+/**
+ * `SourceOrder.svelte#better`: best quality first — Deezer's class, then the
+ * bit rate; equal notes keep their order (`sortedWith` is stable).
+ */
+fun fallbacksByQuality(data: SourcesData): List<SourceData> = data.sources
+    .filter { it.place == "fallback" }
+    .sortedBy { it.rank ?: 0 }
+    .sortedWith(compareByDescending<SourceData> { it.qualityClass }.thenByDescending { it.qualityKbps })
+
+/** True when the fallbacks already stand best first: « Classer » has nothing to do. */
+fun fallbacksInQualityOrder(data: SourcesData): Boolean =
+    fallbacksByQuality(data).map { it.id } == data.sources.filter { it.place == "fallback" }.sortedBy { it.rank ?: 0 }.map { it.id }
 
 /** The sources as they will be once [order] is saved — the optimistic card. */
 fun SettingsModel.Section<SourcesData>.previews(order: List<String>): SettingsModel.Section<SourcesData> {

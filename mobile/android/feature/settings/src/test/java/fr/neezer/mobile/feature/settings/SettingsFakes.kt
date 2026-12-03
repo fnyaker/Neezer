@@ -73,6 +73,8 @@ object SettingsFixtures {
         configured: Boolean = true,
         canLead: Boolean = false,
         quality: String = "",
+        qualityClass: Int = 0,
+        kbps: Int = 0,
         lossless: Boolean = false,
         resting: Int = 0,
         restingWhy: String = "",
@@ -87,6 +89,8 @@ object SettingsFixtures {
         canLead = canLead,
         switchable = true,
         qualityLabel = quality,
+        qualityClass = qualityClass.toUInt(),
+        qualityKbps = kbps.toUInt(),
         lossless = lossless,
         restingS = resting.toUInt(),
         restingWhy = restingWhy,
@@ -97,8 +101,8 @@ object SettingsFixtures {
         admin = admin,
         main = "deezer",
         sources = listOf(
-            source("deezer", "Deezer", "main", quality = "FLAC", lossless = true, canLead = true),
-            source("youtube", "YouTube", "fallback", rank = 1, quality = "Opus 160", resting = 120, restingWhy = "n'a pas répondu"),
+            source("deezer", "Deezer", "main", quality = "FLAC", qualityClass = 40, kbps = 1411, lossless = true, canLead = true),
+            source("youtube", "YouTube", "fallback", rank = 1, quality = "Opus 160", qualityClass = 10, kbps = 160, resting = 120, restingWhy = "n'a pas répondu"),
             source("qobuz", "Qobuz", "off", enabled = false, configured = false, canLead = true, setup = "Ajoutez vos identifiants Qobuz."),
         ),
     )
