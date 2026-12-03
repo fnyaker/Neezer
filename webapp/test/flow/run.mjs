@@ -10,7 +10,7 @@
 // Before the fix (2026-12-03) one tap skipped two titles — T1 → T3 → T5 — the
 // Flow's own end-of-queue request and the player's continuation each moving the
 // queue on; nothing followed the playing title for most of each track.
-import { loadPlaywright, startServer, silence, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, silence, login, checker, deezerApi, dzcdn } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const { base, ids, stop } = await startServer();
@@ -19,8 +19,8 @@ const WAV = silence(30);
 
 const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-await ctx.route(/api\.deezer\.com/, (r) => r.abort());
-await ctx.route(/dzcdn\.net/, (r) => {
+await ctx.route(deezerApi, (r) => r.abort());
+await ctx.route(dzcdn, (r) => {
   const m = r.request().url().match(/cover\/0*(\d+)\//);
   const i = m ? +m[1] : 0;
   r.fulfill({
