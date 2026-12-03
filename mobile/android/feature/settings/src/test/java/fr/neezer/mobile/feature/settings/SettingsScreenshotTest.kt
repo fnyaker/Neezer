@@ -101,6 +101,8 @@ class SettingsGoldenTest {
             )
         }
         render(section = "sources", service = service)
+        awaitText("SOURCE PRINCIPALE")
+        awaitText("Relier un compte")
         rule.composeRule.onNodeWithText("SOURCE PRINCIPALE").assertExists()
         rule.composeRule.onNodeWithText("En pause encore 10 min.").assertExists()
         // Already best first: « Classer » has nothing to do, so it is not drawn.
@@ -129,6 +131,9 @@ class SettingsGoldenTest {
         // EVENT — its « Relier un compte » — never a duration). One run in a few
         // caught it on « Chargement… », which moved every card below.
         awaitText("Relier un compte")
+        // « Groupes » is drawn once `/access` answered (CI's run on cf594b7a
+        // reached this line before it did).
+        awaitText("Groupes")
         rule.composeRule.onNodeWithText("Groupes", useUnmergedTree = true).performScrollTo()
         rule.composeRule.onAllNodesWithText("Membres")[0].performScrollTo().performClick()
         rule.composeRule.waitForIdle()
@@ -186,10 +191,12 @@ class SettingsGoldenTest {
         repeat(50) {
             shadowOf(Looper.getMainLooper()).idle()
             rule.composeRule.waitForIdle()
-            if (rule.composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()) return
+            val drawn = rule.composeRule.onAllNodesWithText(text, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+            if (drawn) return
             rule.composeRule.mainClock.advanceTimeBy(100)
         }
-        rule.composeRule.onNodeWithText(text).assertExists()
+        rule.composeRule.onNodeWithText(text, useUnmergedTree = true).assertExists()
     }
 
     private fun render(section: String?, fontScale: Float = 1f, service: FakeSettingsService = FakeSettingsService()) {
