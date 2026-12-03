@@ -78,6 +78,8 @@ data class AlbumActions(
     val add: ((TrackRow) -> Unit)? = null,
     /** The artist's page. */
     val openArtist: (String) -> Unit = {},
+    /** « Donner un genre à l'album » — an administrator's only (`$isAdmin`). */
+    val tagGenre: (() -> Unit)? = null,
 )
 
 /**
@@ -304,6 +306,7 @@ private fun AlbumBand(
             // MB15's own button: the album is what a person downloads offline.
             DownloadButton(context = "album:${page.id}")
             HeartButton(favorite = state.isFavorite, followed = false, onClick = actions.favorite)
+            actions.tagGenre?.let { TagGenreButton("Donner un genre à l'album", it) }
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))

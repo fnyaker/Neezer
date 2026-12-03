@@ -151,9 +151,11 @@ internal object GenresCopy {
     const val SHEET_WEARS = "porte"
 
     // -- la feuille de lot --------------------------------------------------
-    const val BULK_TITLE = "Donner un genre"
-    const val BULK_REVIEW =
-        "Un désaccord arrive décoché : seuls les titres cochés portent le genre."
+    const val BULK_FILTER = "Filtrer…"
+    const val BULK_NO_MATCH = "Aucun genre ne correspond."
+    const val BULK_READING = "Lecture des titres et de l'avis du modèle…"
+    fun bulkPickTitle(scope: String) = "Donner un genre à $scope"
+    fun bulkReviewTitle(tag: String) = "Étiqueter $tag"
     const val BULK_APPLY = "Étiqueter"
     const val BULK_EMPTY = "Aucun titre à étiqueter ici."
     const val BULK_SAME = "déjà ce genre"
@@ -163,7 +165,7 @@ internal object GenresCopy {
     const val BULK_UNJUDGED = "non jugés"
     const val BULK_MISSING = "hors bibliothèque"
 
-    fun bulkApplied(applied: Int) = countLabel(applied, "titre étiqueté", "titres étiquetés")
+    fun bulkApplied(applied: Int, tag: String) = countLabel(applied, "titre étiqueté", "titres étiquetés") + " $tag"
     fun bulkMissing(missing: Int) =
         countLabel(missing, "titre absent de la bibliothèque", "titres absents de la bibliothèque")
 

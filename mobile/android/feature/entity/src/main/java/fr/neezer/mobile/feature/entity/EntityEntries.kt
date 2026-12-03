@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
@@ -61,6 +62,8 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
 
     LaunchedEffect(model, id) { model.load(id) }
     val state by model.state.collectAsState()
+    val admin = remember { isAdmin() }
+    var tagging by remember(id) { mutableStateOf(false) }
 
     ArtistScreen(
         state = state,
@@ -86,9 +89,22 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             openAlbum = { albumId -> nav.go(AppLink.Album(albumId)) },
             openArtist = { artistId -> nav.go(AppLink.Artist(artistId)) },
             openPerson = { name -> nav.go(AppLink.Credits(name)) },
+            tagGenre = if (admin) ({ tagging = true }) else null,
         ),
         modifier = modifier,
     )
+    val artist = state.data
+    if (tagging && artist != null) {
+        // Every library title of this artist: the server's `artist` key.
+        GenreBulkHost(
+            scopeLabel = "l'artiste",
+            title = artist.name,
+            cover = artist.picture,
+            tracks = emptyList(),
+            artist = id,
+            onDismiss = { tagging = false },
+        )
+    }
 }
 
 /**
@@ -118,6 +134,8 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
 
     LaunchedEffect(model, id) { model.load(id) }
     val state by model.state.collectAsState()
+    val admin = remember { isAdmin() }
+    var tagging by remember(id) { mutableStateOf(false) }
 
     AlbumScreen(
         state = state,
@@ -132,9 +150,23 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             more = { row -> TrackActions.open(row, nav) },
             add = { row -> TrackActions.openPicker(row, nav) },
             openArtist = { artistId -> nav.go(AppLink.Artist(artistId)) },
+            tagGenre = if (admin) ({ tagging = true }) else null,
         ),
         modifier = modifier,
     )
+    val album = state.data
+    if (tagging && album != null) {
+        // The page's own titles (`data.tracks`): the server has no album key.
+        val tracks = remember(album) { album.tracks.window(0, album.tracks.len()).map { it.id } }
+        GenreBulkHost(
+            scopeLabel = "l'album",
+            title = album.title,
+            cover = album.cover,
+            tracks = tracks,
+            artist = null,
+            onDismiss = { tagging = false },
+        )
+    }
 }
 
 /**
@@ -231,3 +263,12 @@ fun TrackCreditsHost(
         modifier = modifier,
     )
 }
+
+/**
+ * The SPA's `$isAdmin`: `user.admin` from `/api/me`, kept by the session — no
+ * request. The genre studio's writes are an administrator's (one library, one
+ * model).
+ */
+private fun isAdmin(): Boolean =
+    runCatching { NzBridge.core?.settings()?.identity()?.admin == true }.getOrDefault(false)
+

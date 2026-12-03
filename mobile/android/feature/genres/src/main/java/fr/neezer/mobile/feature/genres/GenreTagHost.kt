@@ -38,3 +38,34 @@ fun GenreTagHost(
     val sheet = model.state.sheet as? GenresModel.Sheet.Tag ?: return
     GenreTagSheetPage(model = model, state = model.state, sheet = sheet)
 }
+
+/**
+ * « Donner un genre à l'album / la playlist / l'artiste » (`GenreBulkSheet.svelte`),
+ * over the page it was asked from: the genre first, then the review, then one
+ * write. [tracks] are the page's ids (an album, a playlist); an artist passes
+ * [artist] instead — the two keys the server reads.
+ */
+@Composable
+fun GenreBulkHost(
+    scopeLabel: String,
+    title: String,
+    cover: String?,
+    tracks: List<String>,
+    artist: String?,
+    onDismiss: () -> Unit,
+    service: GenresService? = remember { AppGenres.service() },
+) {
+    val dismiss by rememberUpdatedState(onDismiss)
+    if (service == null) {
+        LaunchedEffect(Unit) {
+            NzToasts.show(GenresCopy.CORE_MISSING)
+            dismiss()
+        }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val model = remember(service) { GenresModel(service, scope, onSheetDone = { dismiss() }) }
+    LaunchedEffect(model) { model.openBulkPick(scopeLabel, title, cover, tracks, artist) }
+    val sheet = model.state.sheet as? GenresModel.Sheet.Bulk ?: return
+    GenreBulkSheetPage(model = model, state = model.state, sheet = sheet)
+}

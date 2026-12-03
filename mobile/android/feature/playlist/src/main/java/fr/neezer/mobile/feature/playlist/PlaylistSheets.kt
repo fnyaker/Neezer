@@ -88,6 +88,8 @@ data class PlaylistSheetActions(
     val renameTitle: (String) -> Unit = {},
     val renameDescription: (String) -> Unit = {},
     val saveRename: () -> Unit = {},
+    /** « Donner un genre » — an administrator's only, on a list with titles. */
+    val tagGenre: (() -> Unit)? = null,
 )
 
 /** The ⋯ menu: the acts a playlist is for, never a bare delete icon. */
@@ -98,6 +100,14 @@ fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions)
         MoreEntry("Exporter", NzGlyph.Upload) {
             actions.close()
             actions.openExport()
+        }
+        actions.tagGenre?.let { tag ->
+            if ((state.rows?.len() ?: 0) > 0) {
+                MoreEntry("Donner un genre", NzGlyph.Tag) {
+                    actions.close()
+                    tag()
+                }
+            }
         }
         MoreEntry("Collaborateurs", NzGlyph.Users) {
             actions.close()

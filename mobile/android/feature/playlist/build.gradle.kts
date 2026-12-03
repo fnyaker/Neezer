@@ -67,6 +67,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(project(":feature:offline"))
     implementation(project(":feature:trackactions"))
+    implementation(project(":feature:genres"))
 
     // --- JVM tests -----------------------------------------------------------
     // `PlaylistModelTest` is plain Kotlin over the screen's ports (a fake 4 000-row

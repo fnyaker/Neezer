@@ -11,11 +11,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzSpacing
@@ -73,6 +76,8 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     DisposableEffect(model) { onDispose { model.leaveScreen() } }
 
     val state by model.state.collectAsState()
+    val admin = remember { runCatching { NzBridge.core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
+    var tagging by remember { mutableStateOf(false) }
     // « Télécharger le ZIP »: the picker, then the process's one exporter — it
     // keeps running when this screen goes away.
     val archive = rememberArchiveDownload(service) { model.state.value.export }
@@ -128,6 +133,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         renameTitle = model::onTitle,
         renameDescription = model::onDescription,
         saveRename = model::saveMeta,
+        tagGenre = if (admin) ({ tagging = true }) else null,
     )
 
     PlaylistScreen(
@@ -181,6 +187,19 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         PlaylistExportSheet(state, sheetActions, archive.job)
     }
     PlaylistConfirmSheet(state, sheetActions)
+    val rows = state.rows
+    if (tagging && rows != null) {
+        // The list's titles (`data.tracks`): the server has no playlist key.
+        val tracks = remember(rows.version()) { rows.source.window(0, rows.len()).map { it.id } }
+        GenreBulkHost(
+            scopeLabel = "la playlist",
+            title = state.displayTitle,
+            cover = state.page?.meta?.cover,
+            tracks = tracks,
+            artist = null,
+            onDismiss = { tagging = false },
+        )
+    }
 
     AddTracksSheet(
         state = state,

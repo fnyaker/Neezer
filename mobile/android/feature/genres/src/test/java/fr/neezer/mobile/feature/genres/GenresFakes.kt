@@ -60,6 +60,7 @@ class FakeGenresService(
 
     /** Ce que le faux a reçu, dans l'ordre — la mesure des requêtes de l'écran. */
     val calls = mutableListOf<String>()
+    var previewTracks: List<String> = emptyList()
 
     var failures = mutableMapOf<String, String>()
     var caches = false
@@ -260,12 +261,12 @@ class FakeGenresService(
     }
 
     override suspend fun bulkPreview(
-        album: String?,
-        playlist: String?,
+        tracks: List<String>,
         artist: String?,
         tag: String,
     ): GenreBulkPreview {
         calls += "POST /genre/bulk/preview"
+        previewTracks = tracks
         fail("bulk")
         return GenreBulkPreview(
             tag = tags.firstOrNull { it.name == tag },

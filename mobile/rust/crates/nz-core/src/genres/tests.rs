@@ -342,6 +342,35 @@ fn the_embed_job_is_polled_until_it_ends() {
     assert_eq!(done.failed, 1);
 }
 
+/// The scope is what `webui/genre.py#_bulk_tracks` reads: an artist alone, or
+/// the page's tracks alone. Both, or neither, never travels.
+#[test]
+fn a_bulk_scope_is_tracks_or_an_artist_never_both() {
+    let bench = Bench::start("bulk");
+    bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .bulk_preview_scope(&[], Some("77"), "Frenchcore"),
+        )
+        .expect("an artist's preview");
+    assert_eq!(
+        bench.server.last_body_of("POST", "/api/genre/bulk/preview"),
+        Some(r#"{"artist":"77","tag":"Frenchcore"}"#.to_owned())
+    );
+    let before = bench.server.count();
+    for (tracks, artist) in [(vec![], None), (vec!["2001".to_owned()], Some("77"))] {
+        let refused = bench.runtime.block_on(bench.studio.bulk_preview_scope(
+            &tracks,
+            artist,
+            "Frenchcore",
+        ));
+        assert!(refused.is_err(), "{tracks:?} with {artist:?} is refused");
+    }
+    assert_eq!(bench.server.count(), before, "nothing travelled");
+}
+
 /// The bulk sheet: the preview says which tracks disagree, and applying is one
 /// write of the tracks the person kept.
 #[test]
@@ -349,11 +378,11 @@ fn a_bulk_preview_names_the_disagreements() {
     let bench = Bench::start("bulk");
     let preview = bench
         .runtime
-        .block_on(
-            bench
-                .studio
-                .bulk_preview(&serde_json::json!({"album": "42"}), "Frenchcore"),
-        )
+        .block_on(bench.studio.bulk_preview_scope(
+            &["2001".to_owned(), "2002".to_owned(), "2003".to_owned()],
+            None,
+            "Frenchcore",
+        ))
         .expect("the preview");
     assert_eq!(preview.rows.len(), 3);
     assert!(preview.rows[0].same);
@@ -365,7 +394,7 @@ fn a_bulk_preview_names_the_disagreements() {
     assert!(!preview.head_active, "no head yet: the counting says so");
     assert_eq!(
         bench.server.last_body_of("POST", "/api/genre/bulk/preview"),
-        Some(r#"{"album":"42","tag":"Frenchcore"}"#.to_owned())
+        Some(r#"{"tag":"Frenchcore","tracks":["2001","2002","2003"]}"#.to_owned())
     );
     let applied = bench
         .runtime

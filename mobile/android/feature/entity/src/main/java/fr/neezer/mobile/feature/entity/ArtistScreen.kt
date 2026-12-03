@@ -92,6 +92,8 @@ private fun artistPhase(state: ArtistModel.State): ArtistPhase {
 /** Everything the artist page can do, so the screen stays a pure function. */
 data class ArtistActions(
     val retry: () -> Unit = {},
+    /** « Donner un genre à l'artiste » — an administrator's only (`$isAdmin`). */
+    val tagGenre: (() -> Unit)? = null,
     /** A tab of the page (the list tabs load on their first open). */
     val tab: (ArtistTab) -> Unit = {},
     /** A row of the popular shelf: the title then its radio. */
@@ -291,9 +293,16 @@ private fun ArtistBand(
                 followed = true,
                 onClick = actions.favorite,
             )
+            actions.tagGenre?.let { TagGenreButton("Donner un genre à l'artiste", it) }
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+}
+
+/** The tag of both entity pages (`Album.svelte`'s `btn-icon` « tag »). */
+@Composable
+internal fun TagGenreButton(label: String, onClick: () -> Unit) {
+    NzIconButton(glyph = NzGlyph.Tag, contentDescription = label, onClick = onClick)
 }
 
 /**

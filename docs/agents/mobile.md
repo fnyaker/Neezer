@@ -9261,3 +9261,13 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   `GenreTagHost` = le modèle du studio avec `onSheetDone` : 1 lecture pour ouvrir
   (`/genre/track/<id>`, le vocabulaire vient avec), 1 écriture pour étiqueter, la feuille se ferme
   comme `GenreTagSheet.svelte` ; dans le studio la même feuille relit le studio, qui est à l'écran.
+- **Un lot de genres se désigne par les clés que le SERVEUR lit, pas par celles qu'on imagine.**
+  `webui/genre.py#_bulk_tracks` ne connaît que `artist` et `tracks` : le cœur envoyait `{"album": id}`
+  / `{"playlist": id}`, refusés en 400 « tracks must be a list » — jamais vu, car aucun écran n'ouvrait
+  la feuille. `genre_bulk_preview(tracks, artist, tag)` : les ids de la page (album, playlist, comme
+  `data.tracks` du web) OU l'artiste ; les deux, ou aucun, ne partent pas (test
+  `a_bulk_scope_is_tracks_or_an_artist_never_both`).
+- **Un titre qui porte déjà le genre est coché et immobile, et n'est pas renvoyé** (`picked[key] =
+  !r.disagree && !r.same`) ; l'aperçu est une `LazyColumn` (un artiste va jusqu'au plafond du serveur) ;
+  une case vide se dessine dans l'encre atténuée, 1,5 dp (le liseré disparaissait sur le fond de la
+  feuille, golden `genres-lot-apercu`).
