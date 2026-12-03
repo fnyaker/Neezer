@@ -179,6 +179,12 @@ pub struct FlowStateData {
     pub up_next: Option<FlowNextData>,
     /// Live, with nothing after the playing title: `FlowUpNext`'s sentence.
     pub waiting: bool,
+    /// The panel's six « Diversité » stops, without the home.
+    pub diversity_steps: Vec<DiscoveryStepData>,
+    /// The stop the level falls on: the one chip lit.
+    pub diversity_index: u32,
+    /// That stop's name.
+    pub diversity: String,
 }
 
 impl From<core::FlowState> for FlowStateData {
@@ -197,6 +203,9 @@ impl From<core::FlowState> for FlowStateData {
                 artists: next.artists,
             }),
             waiting: state.waiting,
+            diversity_steps: state.diversity_steps.into_iter().map(Into::into).collect(),
+            diversity_index: state.diversity_index,
+            diversity: state.diversity,
         }
     }
 }

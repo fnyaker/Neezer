@@ -221,6 +221,15 @@ pub struct FlowState {
     pub up_next: Option<FlowNext>,
     /// Live, with nothing after the playing title: `FlowUpNext`'s sentence.
     pub waiting: bool,
+    /// The six stops of the panel's « Diversité » (`flow.js#DIVERSITY_STEPS`),
+    /// here so the player's panel has them without reading the home: it showed
+    /// no stop at all (reported 2026-12-03: « le contrôleur de Flow ouvert
+    /// depuis le lecteur doit intégrer proprement le niveau de diversité »).
+    pub diversity_steps: Vec<DiversityStep>,
+    /// The stop the level falls on (`flow.js#diversityIndex`): ONE chip lit.
+    pub diversity_index: u32,
+    /// That stop's name (« Voisin »).
+    pub diversity: String,
 }
 
 /// The discovery level and its ladder (the hero's tuning panel, `FlowPicker`'s
@@ -755,6 +764,9 @@ impl Core {
             aim_short: aim_short(&prefs.styles, prefs.level),
             waiting: live && up_next.is_none(),
             up_next,
+            diversity_steps: prefs::diversity_steps(),
+            diversity_index: prefs::diversity_index(prefs.level) as u32,
+            diversity: prefs::diversity_step(prefs.level).name,
         }
     }
 
@@ -1387,6 +1399,42 @@ mod lot_tests {
         assert_eq!(core.discovery_level(), 0.9);
         assert_eq!(core.flow_state().aim_short, "Tous les styles · Large");
         assert_eq!(core.save_discovery_level(4.0).await.expect("clamped"), 1.0);
+    }
+
+    /// The player's Flow panel reads its « Diversité » from the device's Flow
+    /// state, without the home: the six stops and the ONE the level falls on
+    /// (it showed none, reported 2026-12-03).
+    #[tokio::test]
+    async fn the_flow_state_carries_its_diversity_stops() {
+        let (_server, _dir, core) = testing::configured().await;
+        let state = core.flow_state();
+        let names: Vec<_> = state
+            .diversity_steps
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Prudent",
+                "Proche",
+                "Voisin",
+                "Exploration",
+                "Aventure",
+                "Large"
+            ]
+        );
+        assert_eq!(
+            state.diversity_steps[state.diversity_index as usize].name,
+            state.diversity
+        );
+        core.save_discovery_level(0.5).await.expect("saved");
+        let state = core.flow_state();
+        assert_eq!(
+            (state.diversity_index, state.diversity.as_str()),
+            (3, "Exploration"),
+            "ties go up"
+        );
     }
 
     /// "Lancer le Flow" sends the SPA's OWN body: the notch, the level and the

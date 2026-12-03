@@ -88,7 +88,28 @@ class HomeModel(
         val discoverySteps get() = data?.discovery?.steps.orEmpty()
 
         /** The six names the Flow's picker offers. */
-        val flowSteps get() = data?.discovery?.flowSteps.orEmpty()
+        /**
+         * The panel's six « Diversité » stops: the device's Flow state carries
+         * them, so the player's panel (which never reads the home) has them too.
+         */
+        val flowSteps get() = flow?.diversitySteps?.takeIf { it.isNotEmpty() }
+            ?: data?.discovery?.flowSteps.orEmpty()
+
+        /**
+         * The ONE stop [level] lights (`flow.js#diversityIndex`: the nearest,
+         * ties upward), computed here so a tap lights its chip before the write
+         * answers. A distance test lit two chips at 0.3.
+         */
+        val diversityIndex: Int get() {
+            val steps = flowSteps
+            if (steps.isEmpty()) return -1
+            val value = level.coerceIn(0.0, 1.0)
+            var best = 0
+            for (i in 1 until steps.size) {
+                if (kotlin.math.abs(steps[i].value - value) <= kotlin.math.abs(steps[best].value - value)) best = i
+            }
+            return best
+        }
     }
 
     private val _state = MutableStateFlow(State())

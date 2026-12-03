@@ -405,6 +405,30 @@ class HomeModelTest {
         assertEquals("the genres: one request", 1, harness.service.styleCalls)
     }
 
+    /**
+     * The player's panel has its « Diversité » with no home read: six stops, ONE
+     * lit, and a tap lights its stop before the write answers. It showed none
+     * (the stops came from the home), and a distance test lit two at 0.5
+     * (reported 2026-12-03: « le contrôleur de Flow ouvert depuis le lecteur
+     * doit intégrer proprement le niveau de diversité »).
+     */
+    @Test
+    fun thePlayersPanelHasItsDiversityWithoutTheHome() {
+        val harness = Harness()
+        val model = harness.model
+        model.loadFlow()
+        val state = model.state.value
+        assertEquals("no home read", null, state.data)
+        assertEquals(listOf("Prudent", "Proche", "Voisin", "Exploration", "Aventure", "Large"), state.flowSteps.map { it.name })
+        assertEquals("Voisin", state.flowSteps[state.diversityIndex].name)
+
+        model.chooseDiscovery(0.5)
+        assertEquals("ties go up, one stop lit", "Exploration", model.state.value.flowSteps[model.state.value.diversityIndex].name)
+        model.chooseDiscovery(0.8)
+        assertEquals("Aventure", model.state.value.flowSteps[model.state.value.diversityIndex].name)
+        assertEquals("two taps, two saves", 2, harness.service.levelSaves)
+    }
+
     @Test
     fun lessLikeThisReplacesTheUpcomingThenSkips() {
         val harness = Harness()
