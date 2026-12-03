@@ -95,6 +95,11 @@ class TrackActionsModel(
         val creating: Boolean = false,
         val name: String = "",
         val busy: Boolean = false,
+        /**
+         * « Enregistrer la file en playlist » (`PlaylistPicker.svelte`'s `queue`
+         * mode): the queue's keys IN ORDER, or `null` in the add-a-title mode.
+         */
+        val queue: List<String>? = null,
     ) {
         /** `editableList`: a viewer's list is not a target. */
         val targets: List<PlaylistChoice>
@@ -467,6 +472,21 @@ class TrackActionsModel(
         loadPicker()
     }
 
+    /**
+     * The queue mode: the name form at once (no list to tick), over the lists so
+     * the suggested name never repeats one (`suggestName`).
+     */
+    fun openQueueSave(keys: List<String>) {
+        _state.update {
+            it.copy(sheet = Sheet.Picker, picker = Picker(queue = keys.filter(String::isNotEmpty), creating = true))
+        }
+        val cached = runCatching { service.cachedPlaylists() }.getOrNull()
+        if (cached != null) {
+            _state.update { state -> state.copy(picker = state.picker?.copy(lists = cached, stale = true)) }
+        }
+        loadPicker()
+    }
+
     /** `PlaylistPicker.svelte#loadList` — one request, or the copy kept with a cause. */
     fun loadPicker() {
         pickerJob?.cancel()
@@ -548,6 +568,11 @@ class TrackActionsModel(
         if (picker.busy) return
         val name = (picker.name.trim().ifEmpty { picker.suggestion }).trim()
         if (name.isEmpty()) return
+        val queue = picker.queue
+        if (queue != null) {
+            saveQueue(name, queue)
+            return
+        }
         val key = _state.value.row.key
         _state.update { state -> state.copy(picker = state.picker?.copy(busy = true)) }
         scope.launch {
@@ -560,6 +585,30 @@ class TrackActionsModel(
             } catch (e: Exception) {
                 _state.update { state -> state.copy(picker = state.picker?.copy(busy = false)) }
                 toast("Impossible de créer « $name » : ${causeText(e)}", "Réessayer") {
+                    createPlaylist()
+                }
+            }
+        }
+    }
+
+    /**
+     * `saveQueueAsPlaylist`: the queue's titles, in order, become a new playlist
+     * in ONE request; only the answer closes the sheet.
+     */
+    private fun saveQueue(name: String, keys: List<String>) {
+        if (keys.isEmpty()) return
+        _state.update { state -> state.copy(picker = state.picker?.copy(busy = true)) }
+        scope.launch {
+            try {
+                withContext(io) { service.createPlaylist(name, keys) }
+                val count = "${keys.size} titre" + if (keys.size > 1) "s" else ""
+                toast("File enregistrée dans « $name » · $count", null, null)
+                close()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state -> state.copy(picker = state.picker?.copy(busy = false)) }
+                toast("Impossible d'enregistrer la file dans « $name » : ${causeText(e)}", "Réessayer") {
                     createPlaylist()
                 }
             }

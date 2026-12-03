@@ -75,6 +75,7 @@ fun PlaylistPickerSheet(
 ) {
     val picker = state.picker ?: return
     val colors = Sillon.colors
+    val queue = picker.queue
     NzSheet(visible = !state.closed, onDismiss = onDismiss, modifier = modifier) {
         Column(
             modifier = Modifier
@@ -87,17 +88,23 @@ fun PlaylistPickerSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (picker.creating) "Nouvelle playlist" else PICKER_MARKER,
+                        text = when {
+                            queue != null -> "Enregistrer la file en playlist"
+                            picker.creating -> "Nouvelle playlist"
+                            else -> PICKER_MARKER
+                        },
                         style = Sillon.type.titleSmall,
                         color = colors.tx,
                     )
-                    Text(
-                        text = state.row.title + if (state.row.artists.isBlank()) "" else " · ${state.row.artists}",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (queue == null) {
+                        Text(
+                            text = state.row.title + if (state.row.artists.isBlank()) "" else " · ${state.row.artists}",
+                            style = Sillon.type.bodySmall,
+                            color = colors.dim,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 NzIconButton(
                     glyph = NzGlyph.Close,
@@ -106,7 +113,25 @@ fun PlaylistPickerSheet(
                 )
             }
 
-            if (picker.creating) {
+            if (queue != null) {
+                Text(
+                    text = "${queue.size} titre${if (queue.size > 1) "s" else ""} dans la file",
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+                CreateForm(
+                    name = picker.name,
+                    suggestion = picker.suggestion,
+                    busy = picker.busy || queue.isEmpty(),
+                    onName = onName,
+                    onCancel = onDismiss,
+                    onCreate = onCreate,
+                    createLabel = "Créer",
+                )
+                if (queue.isEmpty()) {
+                    Text(text = "La file est vide.", style = Sillon.type.bodySmall, color = colors.dim)
+                }
+            } else if (picker.creating) {
                 CreateForm(
                     name = picker.name,
                     suggestion = picker.suggestion,
@@ -262,6 +287,7 @@ private fun CreateForm(
     onName: (String) -> Unit,
     onCancel: () -> Unit,
     onCreate: () -> Unit,
+    createLabel: String = "Créer et ajouter",
 ) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
@@ -271,6 +297,8 @@ private fun CreateForm(
             placeholder = suggestion,
             label = "Nom de la playlist",
             onValue = onName,
+            // A name is not a search: no magnifier (`PlaylistPicker.svelte`'s `.nameinput`).
+            glyph = false,
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -278,7 +306,7 @@ private fun CreateForm(
         ) {
             NzButton(text = "Annuler", kind = NzButtonKind.Ghost, onClick = onCancel)
             NzButton(
-                text = "Créer et ajouter",
+                text = createLabel,
                 kind = NzButtonKind.Primary,
                 onClick = onCreate,
                 enabled = !busy,
@@ -293,6 +321,7 @@ private fun SearchField(
     placeholder: String,
     label: String,
     onValue: (String) -> Unit,
+    glyph: Boolean = true,
 ) {
     val colors = Sillon.colors
     Row(
@@ -304,7 +333,9 @@ private fun SearchField(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim, contentDescription = null)
+        if (glyph) {
+            Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim, contentDescription = null)
+        }
         BasicTextField(
             value = value,
             onValueChange = onValue,

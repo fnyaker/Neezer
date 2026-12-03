@@ -61,6 +61,10 @@ class QueueEditorActions(
     val clear: () -> Unit,
     /** A long press: the row's menu, where the surface has one. */
     val more: ((index: Int, row: TrackRow) -> Unit)? = null,
+    /** The « + » of an upcoming row (`QueueList.svelte`'s `.qadd`): the playlist picker. */
+    val add: ((index: Int, row: TrackRow) -> Unit)? = null,
+    /** « Enregistrer en playlist » (`.qsave`): the whole queue as a new playlist. */
+    val saveAll: (() -> Unit)? = null,
 )
 
 /**
@@ -146,6 +150,17 @@ fun QueueEditorList(
                     )
                 }
             }
+            val saveAll = actions.saveAll
+            if (editable && saveAll != null) {
+                // Sillon §7: what is left of the queue is a list one keeps.
+                NzButton(
+                    text = "Enregistrer en playlist",
+                    kind = NzButtonKind.Secondary,
+                    onClick = saveAll,
+                    glyph = NzGlyph.Plus,
+                    modifier = Modifier.padding(bottom = NzSpacing.s),
+                )
+            }
         }
 
         if (window == null || len == 0) {
@@ -196,6 +211,7 @@ fun QueueEditorList(
                         onPick = { actions.pick(at, row.key) },
                         onRemove = { actions.remove(at, row.key) },
                         onMore = actions.more?.let { more -> { more(at, row) } },
+                        onAdd = actions.add?.let { add -> { add(at, row) } },
                         onDragStart = {
                             dragFrom = at
                             dragTo = at
@@ -273,6 +289,7 @@ internal fun QueueRow(
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
+    onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     val density = LocalDensity.current
@@ -326,6 +343,14 @@ internal fun QueueRow(
             )
         }
         if (editable) {
+            if (onAdd != null) {
+                NzIconButton(
+                    glyph = NzGlyph.Plus,
+                    contentDescription = "Ajouter « ${row.title} » à une playlist",
+                    onClick = onAdd,
+                    size = 16.dp,
+                )
+            }
             NzIconButton(
                 glyph = NzGlyph.Close,
                 contentDescription = "Retirer « ${row.title} » de la file",

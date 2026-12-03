@@ -9102,6 +9102,13 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     que le panneau monte. Dans un test, le relâcher d'un coup doit être dans le MÊME
     `performTouchInput` que les mouvements : un second bloc relance l'horloge et le traqueur lit
     la pause (le cas `aFlickUpOpensAbout` a échoué ainsi avant d'être corrigé).
+21. **La file s'enregistre en playlist ENTIÈRE, dans l'ordre** (`PlaylistPicker.svelte`, mode
+    `queue` : `queueRefs = player.queue`, titres déjà joués compris). Le natif lit la file au clic
+    seulement, en pages de 500 (4 000 titres = 8 appels `window`, `queueRows`), puis UNE requête
+    `createPlaylistFrom`. Le sélecteur a un mode file : le formulaire de nom d'emblée, « N titres
+    dans la file », « Créer » (pas « Créer et ajouter »), désactivé sur une file vide. Chaque ligne
+    à venir a son « + » (le sélecteur tout de suite). Un champ de NOM n'a pas de loupe : le
+    formulaire de création réutilisait le champ de recherche et la portait.
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

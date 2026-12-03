@@ -671,6 +671,48 @@ class TrackActionsModelTest {
         assertEquals(1, harness.closed)
     }
 
+    /// « Enregistrer la file en playlist » (`PlaylistPicker.svelte`'s `queue`
+    /// mode): the name form at once, the suggestion over the person's lists, the
+    /// whole queue IN ORDER in ONE request, and the web's toast. A refusal keeps
+    /// the sheet and offers « Réessayer », which sends the same request again.
+    @Test
+    fun saving_the_queue_creates_one_playlist_with_its_titles_in_order() {
+        val service = FakeService()
+        service.lists = listOf(TrackActionsFixtures.choice(id = "a", title = "Ma playlist 1"))
+        val harness = Harness(service = service)
+        val keys = listOf("k3", "k1", "k2", "k1")
+        harness.model.openQueueSave(keys)
+        val picker = harness.model.state.value.picker!!
+        assertTrue("the queue mode opens on the name form", picker.creating)
+        assertEquals(keys, picker.queue)
+        assertEquals("Ma playlist 2", picker.suggestion)
+
+        service.failCreate = IllegalStateException("hors ligne")
+        harness.model.createPlaylist()
+        val refused = harness.toasts.last()
+        assertEquals("Impossible d'enregistrer la file dans « Ma playlist 2 » : hors ligne", refused.text)
+        assertEquals("Réessayer", refused.action)
+        assertEquals(0, harness.closed)
+        assertFalse(harness.model.state.value.picker!!.busy)
+
+        service.failCreate = null
+        refused.run?.invoke()
+        assertEquals("one request, the queue as it was", "Ma playlist 2" to keys, service.creates.single())
+        assertEquals("File enregistrée dans « Ma playlist 2 » · 4 titres", harness.toasts.last().text)
+        assertEquals(1, harness.closed)
+    }
+
+    /// An empty queue sends nothing (the web disables « Créer »).
+    @Test
+    fun an_empty_queue_is_never_saved() {
+        val service = FakeService()
+        val harness = Harness(service = service)
+        harness.model.openQueueSave(emptyList())
+        harness.model.createPlaylist()
+        assertTrue(service.creates.isEmpty())
+        assertEquals(0, harness.closed)
+    }
+
     // -- the replacement sheet -------------------------------------------------
 
     /// One read for the candidates, and a typed query REPLACES the list rather

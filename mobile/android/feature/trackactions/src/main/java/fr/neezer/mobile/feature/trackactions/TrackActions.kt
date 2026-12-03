@@ -38,6 +38,8 @@ object TrackActions {
         val context: TrackActionsContext,
         /** Straight to « Ajouter à une playlist » (a row's « + »), no menu first. */
         val picker: Boolean = false,
+        /** « Enregistrer la file en playlist »: the queue's keys, in order. */
+        val queue: List<String>? = null,
     )
 
     private val current = mutableStateOf<Request?>(null)
@@ -86,6 +88,16 @@ object TrackActions {
     fun openPicker(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
         if (row == null) return
         current.value = Request(row, nav, context, picker = true)
+    }
+
+    /**
+     * The queue's « Enregistrer en playlist » (`QueueList.svelte`'s `.qsave`):
+     * the picker in its queue mode, the name form at once. [row] is the playing
+     * title, only so the sheet has a subject; [keys] are the whole queue, in order.
+     */
+    fun openQueueSave(row: TrackRow?, keys: List<String>, nav: NzNavigator) {
+        if (row == null) return
+        current.value = Request(row, nav, TrackActionsContext(surface = "queue"), picker = true, queue = keys)
     }
 
     /** Closes the sheet (the veil, Escape, or an entry that did its job). */
@@ -210,7 +222,11 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
         )
     }
     LaunchedEffect(model) {
-        if (request.picker) model.openPicker()
+        val queue = request.queue
+        when {
+            queue != null -> model.openQueueSave(queue)
+            request.picker -> model.openPicker()
+        }
     }
     val state by model.state.collectAsState()
 

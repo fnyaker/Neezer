@@ -7,6 +7,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +63,7 @@ internal fun QueueEditor(
     nav: NzNavigator,
     modifier: Modifier = Modifier,
 ) {
+    val scope = rememberCoroutineScope()
     QueueEditorList(
         source = state.queue,
         version = state.queueVersion,
@@ -71,6 +74,16 @@ internal fun QueueEditor(
             remove = model::remove,
             move = model::move,
             clear = model::clearUpcoming,
+            // `QueueList.svelte`'s `.qadd`: the picker at once, one tap.
+            add = { _, row -> TrackActions.openPicker(row, nav) },
+            // `.qsave`: the whole queue, in order, as a new playlist.
+            saveAll = {
+                scope.launch {
+                    val rows = model.queueRows()
+                    val subject = rows.getOrNull(state.index) ?: rows.firstOrNull()
+                    TrackActions.openQueueSave(subject, rows.map { it.key }, nav)
+                }
+            },
             more = { index, row ->
                 TrackActions.open(
                     row = row,

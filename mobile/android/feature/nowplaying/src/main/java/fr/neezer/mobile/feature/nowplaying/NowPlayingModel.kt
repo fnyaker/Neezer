@@ -303,6 +303,26 @@ class NowPlayingModel(
         toast("File vidée")
     }
 
+    /**
+     * « Enregistrer en playlist »: the WHOLE queue, in order (`PlaylistPicker`'s
+     * `queueRefs` is `player.queue`, played rows included). One read on [io], in
+     * pages of [QUEUE_PAGE], only when the person asks — a 4 000-title queue is
+     * eight pages, never a page per scroll.
+     */
+    suspend fun queueRows(): List<uniffi.nz_ffi.TrackRow> = withContext(io) {
+        val source = _state.value.queue ?: return@withContext emptyList()
+        val len = source.len()
+        buildList {
+            var at = 0
+            while (at < len) {
+                val page = source.window(at, minOf(QUEUE_PAGE, len - at))
+                if (page.isEmpty()) break
+                addAll(page)
+                at += page.size
+            }
+        }
+    }
+
     // -- the room -------------------------------------------------------------
 
     /**
@@ -447,3 +467,6 @@ fun speedLabel(rate: Float): String {
     val rounded = Math.round(rate * 100f) / 100f
     return rounded.toString().replace('.', ',') + "×"
 }
+
+/** The page a full read of the queue asks for (`queueRows`). */
+internal const val QUEUE_PAGE = 500

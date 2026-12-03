@@ -44,6 +44,27 @@ class NowPlayingModelTest {
     }
 
     /**
+     * « Enregistrer en playlist »: the WHOLE queue, in order, read in pages of
+     * 500 — a 4 000-title queue is 8 window calls, played rows included.
+     */
+    @Test
+    fun the_whole_queue_is_read_in_pages_for_the_save() = runTest {
+        val player = FakePlayerPort(
+            snapshot = FakePlayerPort.snapshot(index = 1u, len = 4_000u),
+            queueRows = FakePlayerPort.queueOf(4_000),
+        )
+        val (model, _) = model(player, scope = this)
+        model.refresh()
+        val source = model.state.value.queue as RowSource
+        val before = source.windows
+        val rows = model.queueRows()
+        assertEquals(4_000, rows.size)
+        assertEquals("9001", rows.first().key)
+        assertEquals("13000", rows.last().key)
+        assertEquals("eight pages of 500", 8, source.windows - before)
+    }
+
+    /**
      * « Marquer cette position » from the player's ⋯ (`markers.js#addMarkerAt`):
      * where the playhead is AT THE TAP, whole seconds, one request, the web's
      * toast. A music title marks nothing.
