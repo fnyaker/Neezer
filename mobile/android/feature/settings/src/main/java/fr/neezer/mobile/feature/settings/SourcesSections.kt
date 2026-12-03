@@ -341,6 +341,15 @@ private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
             SETTINGS_PHASE_LOADING -> Text("Chargement…", style = Sillon.type.bodySmall, color = colors.dim)
             else -> {
                 if (section.stale) StaleNote()
+                state.importsLag?.let { lag ->
+                    // The import still runs on the server; its last numbers stay
+                    // below, and this line says why they stopped moving.
+                    Text(
+                        text = lag,
+                        style = Sillon.type.bodySmall,
+                        color = if (colors.isDark) SOURCE_WARN else SOURCE_WARN_ON_LIGHT,
+                    )
+                }
                 val data = section.data ?: return@NzSwap
                 val accounts = data.accounts
                 if (accounts.isNotEmpty()) {
@@ -1184,6 +1193,7 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
     SettingsCard(
         title = "Compte Deezer (ARL)",
     ) {
+        if (state.serverStale) StaleNote()
         val deezer = card.deezer
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text(

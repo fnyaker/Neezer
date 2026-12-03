@@ -8,12 +8,14 @@ import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
+import fr.neezer.mobile.feature.admin.pollJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AccessData
@@ -103,6 +105,13 @@ class SettingsModel(
         /** The administrator's two cards; absent for a member (the server refuses them). */
         val server: ServerSettingsData? = null,
         val serverFailure: String? = null,
+        /** What [server] shows is the device's copy: the fresh read failed or is still out. */
+        val serverStale: Boolean = false,
+        /**
+         * An import runs and its progress could not be read again: the cause,
+         * while the poll keeps trying (the numbers shown are the last ones read).
+         */
+        val importsLag: String? = null,
         val deezer: DeezerStatusData? = null,
         val deezerChecking: Boolean = false,
         /** « Relier YouTube Music » is open under the YouTube row. */
@@ -130,6 +139,8 @@ class SettingsModel(
         val releases: ReleaseSettingsData? = null,
         /** A releases setting is being written: its controls wait (`relSaving`). */
         val releasesSaving: Boolean = false,
+        /** « Vérification… » runs and its status could not be read again: the cause. */
+        val releasesLag: String? = null,
         /** « Liens partagés » (`SharedLinks.svelte`): the list, or why it is not here. */
         val links: Section<List<SharedLinkData>> = Section(),
         /** The link « Révoquer » is cutting (`busy`): its buttons wait. */
@@ -165,6 +176,7 @@ class SettingsModel(
     private var job: Job? = null
     private var discoveryJob: Job? = null
     private var releasesPoll: Job? = null
+    private var importsPoll: Job? = null
     private var linksJob: Job? = null
 
     /** The device's own settings, before any section asks for anything. */
@@ -199,7 +211,10 @@ class SettingsModel(
         if (state.section == section) return
         job?.cancel()
         releasesPoll?.cancel()
-        state = state.copy(section = section, versions = service.versions())
+        // The imports' progress is drawn by *Sources* alone: no read for a page
+        // nobody looks at. Opening *Sources* again resumes it (`loadSources`).
+        importsPoll?.cancel()
+        state = state.copy(section = section, versions = service.versions(), importsLag = null, releasesLag = null)
         if (section == null) return
         when (section) {
             "appearance", "viz", "downloads" -> start()
@@ -249,7 +264,14 @@ class SettingsModel(
                 screenFlow(
                     cached = { withContext(io) { service.cachedAccounts() } },
                     fresh = { withContext(io) { service.accounts() } },
-                ).collect { screen -> state = state.copy(accounts = screen.asSection()) }
+                ).collect { screen ->
+                    state = state.copy(accounts = screen.asSection())
+                    // An import started elsewhere (another device, the daily
+                    // sync, before the screen closed) is watched too — only on
+                    // the server's own answer, a copy saying « en cours » may be
+                    // hours old.
+                    if (screen is ScreenState.Ready && !screen.stale) pollImports()
+                }
             }
             val access = launch {
                 screenFlow(
@@ -266,18 +288,36 @@ class SettingsModel(
         }
     }
 
+    /**
+     * The administrator's server card: the device's copy paints, then the
+     * server's answer REPLACES it (`screenFlow`). It used to be
+     * `cachedServerSettings() ?: serverSettings()` — once a copy existed the
+     * server was never asked again, so a quota or an ARL changed on the web
+     * stayed wrong here for good. A dead link keeps the copy, flagged
+     * [State.serverStale]; with no copy, the cause ([State.serverFailure]).
+     */
     private suspend fun admin() {
-        val server = withContext(io) {
-            runCatching {
-                service.cachedServerSettings() ?: service.serverSettings()
-            }
+        if (state.deezer == null) {
+            state = state.copy(deezer = withContext(io) { runCatching { service.cachedDeezerStatus() }.getOrNull() })
         }
-        val settings = server.getOrNull()
-        state = state.copy(
-            server = settings,
-            serverFailure = server.exceptionOrNull()?.let(NzErrors::text),
-            deezer = withContext(io) { runCatching { service.cachedDeezerStatus() }.getOrNull() },
-        )
+        var settings: ServerSettingsData? = null
+        // The flow ends by itself on a settled answer (the fresh one, or the
+        // copy kept after a failure). A failure with nothing kept names the
+        // cause and stops HERE (`takeWhile`): a member's 403 must not sit on a
+        // retry signal, and « Réessayer » on the page reopens it.
+        screenFlow(
+            cached = { withContext(io) { service.cachedServerSettings() } },
+            fresh = { withContext(io) { service.serverSettings() } },
+        ).onEach { screen ->
+            when (screen) {
+                is ScreenState.Loading -> Unit
+                is ScreenState.Ready -> {
+                    settings = screen.data
+                    state = state.copy(server = screen.data, serverStale = screen.stale, serverFailure = null)
+                }
+                is ScreenState.Failed -> state = state.copy(serverFailure = screen.cause)
+            }
+        }.takeWhile { it !is ScreenState.Failed }.collect { }
         if (settings == null) return
         state = state.copy(deezerChecking = true)
         val status = withContext(io) { runCatching { service.deezerStatus(false) } }
@@ -353,17 +393,31 @@ class SettingsModel(
      * While an import runs, its progress is read every 1.5 s — the SPA's own
      * cadence (`MyAccounts.svelte#schedule`) — and NOT AT ALL when nothing runs
      * (rule 2: a job that is running says so, a screen never polls for nothing).
+     *
+     * ONE loop (a second import, or the picker closing, joins the running one
+     * instead of doubling the reads). A read that fails does not end it — it
+     * used to (`return@launch`), and « Import en cours… » then froze until the
+     * page was reopened: the cause is shown ([State.importsLag]) and the read
+     * comes back after a bounded backoff (`pollJob`), until no account runs.
      */
     private fun pollImports() {
-        scope.launch {
-            while (state.accounts.data?.accounts?.any { it.runningPhase != null } == true) {
-                kotlinx.coroutines.delay(IMPORT_POLL_MS)
-                val fresh = withContext(io) { runCatching { service.accounts() } }
-                fresh.getOrNull()?.let { state = state.copy(accounts = Section(it)) }
-                if (fresh.isFailure) return@launch
-            }
+        if (importsPoll?.isActive == true) return
+        if (!importsRunning(state.accounts.data)) return
+        importsPoll = scope.launch {
+            pollJob(
+                cadenceMs = IMPORT_POLL_MS,
+                read = { withContext(io) { service.accounts() } },
+                onAnswer = { fresh ->
+                    state = state.copy(accounts = Section(fresh), importsLag = null)
+                    importsRunning(fresh)
+                },
+                onMiss = { e -> state = state.copy(importsLag = POLL_LAG_PREFIX + NzErrors.text(e)) },
+            )
         }
     }
+
+    private fun importsRunning(data: AccountsData?): Boolean =
+        data?.accounts?.any { it.runningPhase != null } == true
 
     /** `MyAccounts.svelte#chooseDefault`: instant, and the server's answer replaces it. */
     fun chooseDefault(id: String?) = serverWrite {
@@ -433,6 +487,8 @@ class SettingsModel(
         }
         val accounts = service.linkDeezer(arl.trim(), mode)
         state = state.copy(accounts = Section(accounts))
+        // The link starts the first import: its progress is read like any other.
+        pollImports()
         val deezer = accounts.accounts.firstOrNull { it.provider == "deezer" }
         toast(
             if (deezer?.isDefault == true) {
@@ -810,12 +866,21 @@ class SettingsModel(
                 toast(NzErrors.text(e))
                 return@launch
             }
-            state = state.copy(releases = started)
-            while (state.releases?.running == true) {
-                delay(RELEASES_POLL_MS)
-                val fresh = runCatching { withContext(io) { port.read() } }.getOrNull() ?: break
-                state = state.copy(releases = fresh)
-            }
+            state = state.copy(releases = started, releasesLag = null)
+            if (!started.running) return@launch
+            // A failed read is not the end of the pass (it used to `break`, and
+            // the button stayed on « Vérification… » for good): the cause shows,
+            // the read comes back after a bounded backoff, and only the server
+            // saying the pass ended stops the loop.
+            pollJob(
+                cadenceMs = RELEASES_POLL_MS,
+                read = { withContext(io) { port.read() } },
+                onAnswer = { fresh ->
+                    state = state.copy(releases = fresh, releasesLag = null)
+                    fresh.running
+                },
+                onMiss = { e -> state = state.copy(releasesLag = POLL_LAG_PREFIX + NzErrors.text(e)) },
+            )
         }
     }
 
@@ -997,6 +1062,9 @@ class SettingsModel(
 
         /** `Settings.svelte#checkReleases`'s `setInterval(…, 2000)`. */
         const val RELEASES_POLL_MS = 2000L
+
+        /** What a running job's line says while its progress cannot be read. */
+        const val POLL_LAG_PREFIX = "Progression non actualisée : "
 
         private val LASTFM_KEY = Regex("^[0-9a-fA-F]{32}$")
     }
