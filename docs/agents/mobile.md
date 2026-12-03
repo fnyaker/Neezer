@@ -9560,3 +9560,21 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   pastille « Nouveau » posée sur la pochette (`.cell.new::after`). Dans une `LazyColumn`, un test ne
   peut pas faire défiler jusqu'à une carte hors écran : elle n'est pas composée. Il vérifie donc
   celles du premier écran (`EntityActionsTest` 5, `SearchCardsTest` 2).
+
+## D5 : le système de design au pas du web (2026-12-03)
+
+- **Lire la règle `@media`, pas l'ordre du DOM.** `TrackRow.svelte` écrit `.add` puis `.fav`, mais
+  sous 640 px `.acts` passe en `flex-direction: row-reverse` : sur un téléphone, c'est le cœur PUIS
+  « + ». Un premier jet a inversé les lignes de l'album, de la playlist et de la bibliothèque sur la
+  foi du DOM ; la capture du web l'a démenti. Avant de porter un ordre, ouvrir le bloc
+  `@media (max-width: 640px)` du composant.
+- **Une ligne de téléphone n'a ni durée ni ⋮.** `.dur` et `.more` sont cachés sous 640 px ; le menu
+  passe à l'appui long. `TrackRowView` prend un `trailing` : avec lui, la ligne dessine cette cellule
+  (cœur, « + ») et ouvre le menu par `combinedClickable(onLongClick, onLongClickLabel = « Plus
+  d'actions pour … »)`, l'action reste donc annoncée par TalkBack. L'accueil (« Pour toi ») et
+  Explorer s'en servent ; le cœur est `RowHeart` (une écriture, optimiste) et « + » `RowAdd`
+  (le sélecteur de playlist, 0 requête à l'ouverture).
+- **`.chip` et `.btn-ghost` n'ont pas de fond.** Un `1px var(--ln)` sur rien : une puce non choisie
+  et le bouton secondaire natifs posaient `s1`/`s2`, ce qui alourdissait chaque rangée de filtres.
+  Une puce fait 44 dp dans sa cible de 48 (`.chip` 36 px, 44 sous un doigt), 16 dp de marge.
+- **Un titre de section fait 22 sp sur un téléphone** (`h2`, `.section-title` sous 640 px), pas 24.

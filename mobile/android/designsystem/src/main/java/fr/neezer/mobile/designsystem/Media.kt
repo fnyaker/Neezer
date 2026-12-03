@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.testTag
@@ -357,13 +359,27 @@ fun TrackRowView(
     onMore: () -> Unit,
     onSwipeQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
         Row(
             modifier = rowModifier
                 .height(56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .then(
+                    if (trailing == null) {
+                        Modifier.clickable(role = Role.Button, onClick = onClick)
+                    } else {
+                        // With its own cell (the phone's « + » and heart) the menu
+                        // moves to a long press, as `TrackRow.svelte` on a phone.
+                        Modifier.combinedClickable(
+                            role = Role.Button,
+                            onClick = onClick,
+                            onLongClick = onMore,
+                            onLongClickLabel = "Plus d'actions pour ${row.title}",
+                        )
+                    },
+                )
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             // The web's row (`TrackRow.svelte`): a 40 px sleeve, 12 px apart.
@@ -395,16 +411,20 @@ fun TrackRowView(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = nzDuration(row.durationS.toInt()),
-                style = Sillon.type.mono,
-                color = colors.dim,
-            )
-            NzIconButton(
-                glyph = NzGlyph.MoreVertical,
-                contentDescription = "Plus d'actions pour ${row.title}",
-                onClick = onMore,
-            )
+            if (trailing != null) {
+                trailing()
+            } else {
+                Text(
+                    text = nzDuration(row.durationS.toInt()),
+                    style = Sillon.type.mono,
+                    color = colors.dim,
+                )
+                NzIconButton(
+                    glyph = NzGlyph.MoreVertical,
+                    contentDescription = "Plus d'actions pour ${row.title}",
+                    onClick = onMore,
+                )
+            }
         }
     }
 }

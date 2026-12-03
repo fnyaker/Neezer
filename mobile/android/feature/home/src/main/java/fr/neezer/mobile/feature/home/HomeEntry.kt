@@ -116,6 +116,7 @@ fun HomeEntry(
                 playReco = model::playReco,
                 queueReco = model::queueNext,
                 more = { row -> TrackActions.open(row, nav) },
+                addTo = { row -> TrackActions.openPicker(row, nav) },
                 moreSuggestions = model::refreshReco,
                 playMood = model::playMood,
                 openAlbum = { id -> nav.go(AppLink.Album(id)) },

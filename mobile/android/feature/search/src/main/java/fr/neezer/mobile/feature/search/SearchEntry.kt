@@ -89,6 +89,7 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             // the `radio` context, and the player's own refill tops it up.
             playTrack = { row -> TrackActions.tap(row, nav) { player.play(listOf(row), "radio", "track:${row.id}") } },
             more = { row -> TrackActions.open(row, nav) },
+            addTo = { row -> TrackActions.openPicker(row, nav) },
             openEntity = { kind, id -> nav.go(linkOf(kind, id)) },
             openShow = model::openShow,
             entityMenu = { row ->

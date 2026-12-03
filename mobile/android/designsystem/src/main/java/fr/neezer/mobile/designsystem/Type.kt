@@ -59,7 +59,7 @@ val NzMonoFont: FontFamily get() = JetBrainsMono
 /**
  * The type scale, named by ROLE, not by size: a screen asks for `title`, never
  * for `24.sp`. Values are `app.css`'s (`.page-title` 44/700/-0.03em/1.06,
- * `.section-title` 24/600/-0.015em/1.15, body 16/1.45, `.label-mono`
+ * `.section-title` 24/600/-0.015em/1.15, 22 on a phone, body 16/1.45, `.label-mono`
  * 11/500/0.08em, `.mono` 11/0.02em).
  */
 @Immutable
@@ -80,12 +80,12 @@ data class NzTypography(
         lineHeight = 33.9.sp,
         letterSpacing = (-0.03).em,
     ),
-    /** A section's title (`.section-title`). */
+    /** A section's title: `.section-title` / `h2` on a phone (22 px under 640 px). */
     val title: TextStyle = TextStyle(
         fontFamily = Bricolage,
         fontWeight = FontWeight.W600,
-        fontSize = 24.sp,
-        lineHeight = 27.6.sp,
+        fontSize = 22.sp,
+        lineHeight = 25.3.sp,
         letterSpacing = (-0.015).em,
     ),
     /** A card's or a sheet's heading. */

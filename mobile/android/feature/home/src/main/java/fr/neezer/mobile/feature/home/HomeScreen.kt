@@ -70,6 +70,8 @@ import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.TrackRowView
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzGrooveFor
+import fr.neezer.mobile.feature.trackactions.RowAdd
+import fr.neezer.mobile.feature.trackactions.RowHeart
 import java.util.Locale
 import uniffi.nz_ffi.FlowStateData
 import uniffi.nz_ffi.HomeData
@@ -107,6 +109,8 @@ data class HomeActions(
     val queueReco: (TrackRow) -> Unit = {},
     /** The row's ⋯ — MB10's ONE context menu. */
     val more: (TrackRow) -> Unit = {},
+    /** « + »: the playlist picker (`TrackRow.svelte`'s `.add`). */
+    val addTo: (TrackRow) -> Unit = {},
     val moreSuggestions: () -> Unit = {},
     /** A sleeve of « Écoutés récemment »: its page, or its menu (long press). */
     val openAlbum: (String) -> Unit = {},
@@ -851,7 +855,12 @@ private fun ForYou(data: HomeData, state: HomeModel.State, actions: HomeActions)
                     onClick = { actions.playReco(row) },
                     onMore = { actions.more(row) },
                     onSwipeQueue = { actions.queueReco(row) },
-                )
+                ) {
+                    // The phone's cell (`TrackRow.svelte`'s `.acts`, `row-reverse`
+                    // under 640 px): the heart, then « + »; the menu on a long press.
+                    RowHeart(row)
+                    RowAdd(row) { actions.addTo(row) }
+                }
             }
         }
     }

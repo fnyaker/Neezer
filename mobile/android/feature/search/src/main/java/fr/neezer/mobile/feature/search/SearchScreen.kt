@@ -81,6 +81,8 @@ import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.discovery.ExplorerStylesSection
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
+import fr.neezer.mobile.feature.trackactions.RowAdd
+import fr.neezer.mobile.feature.trackactions.RowHeart
 import uniffi.nz_ffi.EntityKind
 import uniffi.nz_ffi.ImportOffer
 import uniffi.nz_ffi.SearchEntity
@@ -132,6 +134,8 @@ data class SearchActions(
     val playTrack: (TrackRow) -> Unit = { _ -> },
     /** A row's ⋯ — MB10's ONE context menu. */
     val more: (TrackRow) -> Unit = { _ -> },
+    /** « + »: the playlist picker (`TrackRow.svelte`'s `.add`). */
+    val addTo: (TrackRow) -> Unit = { _ -> },
     /** An entity card: its page (`AppLink.Artist`/`Album`/`Playlist`/`Podcast`). */
     val openEntity: (EntityKind, String) -> Unit = { _, _ -> },
     /** A show: open it, or subscribe first when the library does not hold it. */
@@ -840,6 +844,7 @@ private fun TrackBlock(row: TrackRow?, state: SearchModel.State, actions: Search
         row = row,
         onClick = { actions.playTrack(row) },
         onMore = { actions.more(row) },
+        onAdd = { actions.addTo(row) },
     )
 }
 
@@ -852,14 +857,20 @@ private fun TrackBlock(row: TrackRow?, state: SearchModel.State, actions: Search
  * badge `webapp.md` asks for ("Every YouTube row says YT and its Opus rate").
  */
 @Composable
-private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Unit) {
+private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Unit, onAdd: () -> Unit) {
     val colors = Sillon.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(NzRadius.chip))
-            .clickable(role = Role.Button, onClick = onClick)
+            // The menu opens on a long press, as the web's row on a phone.
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClick = onMore,
+                onLongClickLabel = "Plus d'actions pour ${row.title}",
+            )
             .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -887,16 +898,10 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
                 }
             }
         }
-        Text(
-            text = nzDuration(row.durationS.toInt()),
-            style = Sillon.type.mono,
-            color = colors.dim,
-        )
-        NzIconButton(
-            glyph = NzGlyph.MoreVertical,
-            contentDescription = "Plus d'actions pour ${row.title}",
-            onClick = onMore,
-        )
+        // The web's row on a phone (`TrackRow.svelte`'s `.acts`, `row-reverse`
+        // under 640 px): the heart, then « + »; the duration and ⋮ are hidden.
+        RowHeart(row)
+        RowAdd(row, onAdd)
     }
 }
 

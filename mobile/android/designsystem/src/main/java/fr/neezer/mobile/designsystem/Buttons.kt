@@ -44,7 +44,8 @@ import androidx.compose.ui.unit.dp
  *  * [Primary] — the action a screen is for (« Lire », « Lancer mon Flow »): the
  *    `--btn` surface with `--onbtn` text, i.e. lemon on Encre and INK on Papier
  *    (the lemon is a highlighter there, never a button);
- *  * [Secondary] — a normal action beside it: `--s2` with the theme's ink;
+ *  * [Secondary] — a normal action beside it: `.btn-ghost`, NO surface, a
+ *    `--ln` hairline and the theme's ink (the web has no filled second weight);
  *  * [Ghost] — a tertiary action that must not compete: no surface at all;
  *  * [Danger] — the second tap of a destruction (« Supprimer ? », « Tout
  *    supprimer ? »): `.ghost-btn.danger`, a red hairline and red ink — `#ff6b6b`
@@ -62,7 +63,7 @@ private fun nzButtonColors(kind: NzButtonKind): Pair<Color, Color> {
     val c = Sillon.colors
     return when (kind) {
         NzButtonKind.Primary -> c.btn to c.onbtn
-        NzButtonKind.Secondary -> c.s2 to c.tx
+        NzButtonKind.Secondary -> Color.Transparent to c.tx
         NzButtonKind.Ghost -> Color.Transparent to c.tx
         NzButtonKind.Danger -> Color.Transparent to nzDangerInk()
     }
@@ -230,8 +231,9 @@ fun NzChip(
         animationSpec = motion.displace(),
         label = "nz-chip-press",
     )
+    // `.chip`: no surface at rest, only its `--ln` hairline (`app.css`).
     val surface by animateColorAsState(
-        targetValue = if (selected) colors.ac else colors.s2,
+        targetValue = if (selected) colors.ac else Color.Transparent,
         animationSpec = motion.tween(NzDur.Instant, NzEase.Standard),
         label = "nz-chip-fill",
     )
@@ -244,11 +246,6 @@ fun NzChip(
         modifier = modifier
             .scale(scale)
             .sizeIn(minHeight = NzMinTouchTarget, minWidth = NzMinTouchTarget)
-            .clip(RoundedCornerShape(NzRadius.chip))
-            .background(surface)
-            .then(
-                if (selected) Modifier else Modifier.border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip)),
-            )
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -258,7 +255,15 @@ fun NzChip(
             )
             // A choice says it is the chosen one to a screen reader, not only in colour.
             .semantics { this.selected = selected }
-            .padding(horizontal = NzSpacing.m, vertical = NzSpacing.xs),
+            // The pill reads 44 dp (`.chip` under a finger), the target stays 48.
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(NzRadius.chip))
+            .background(surface)
+            .then(
+                if (selected) Modifier else Modifier.border(1.dp, colors.ln, RoundedCornerShape(NzRadius.chip)),
+            )
+            // `.chip`'s 16 px of side padding.
+            .padding(horizontal = NzSpacing.l, vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs, Alignment.CenterHorizontally),
     ) {
