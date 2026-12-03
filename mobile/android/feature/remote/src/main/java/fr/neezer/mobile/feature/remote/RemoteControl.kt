@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.remote
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,9 +29,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,6 +50,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import uniffi.nz_ffi.RemoteCommand
 import uniffi.nz_ffi.RemotePhase
 
@@ -291,7 +297,93 @@ private fun OwnerTransport(model: RemoteModel, state: RemoteModel.State) {
                     model.send(RemoteCommand.Repeat)
                 }
             }
+            if (now != null) {
+                VolumeLine(
+                    volume = now.volume,
+                    muted = now.muted,
+                    onVolume = model::setVolume,
+                    onMute = { model.send(RemoteCommand.Mute) },
+                )
+            }
         }
+    }
+}
+
+/**
+ * The owner's volume, as the player bar draws it during a loan
+ * (`PlayerBar.svelte`'s `.vol-ic` and `.vol`): the mute toggle, then the bar.
+ * The bar follows the finger at once; what is sent is coalesced by
+ * [RemoteModel.setVolume], and the server's answer takes over when it lands.
+ */
+@Composable
+private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Unit, onMute: () -> Unit) {
+    val colors = Sillon.colors
+    val silent = muted || volume <= 0.0
+    var shown by remember(volume, muted) { androidx.compose.runtime.mutableStateOf(if (muted) 0.0 else volume) }
+    var width by remember { androidx.compose.runtime.mutableStateOf(1f) }
+    fun pick(x: Float) {
+        shown = (x / width).coerceIn(0f, 1f).toDouble()
+        onVolume(shown)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        NzIconButton(
+            glyph = if (silent) NzGlyph.Mute else NzGlyph.Volume,
+            contentDescription = if (silent) "Rétablir le son chez le lecteur" else "Couper le son chez le lecteur",
+            onClick = onMute,
+            size = 18.dp,
+            tint = colors.dim,
+            // The glyph lines up with the seek bar's left edge (it sat 16 dp in at
+            // 360 dp); the 48 dp touch target overhangs the card's padding.
+            modifier = Modifier.layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val width = VOLUME_ICON_SLOT.roundToPx()
+                layout(width, placeable.height) { placeable.place((width - placeable.width) / 2, 0) }
+            },
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = NzMinTouchTarget)
+                .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(Unit) { detectTapGestures { pick(it.x) } }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, _ -> pick(change.position.x) }
+                }
+                .semantics {
+                    contentDescription = "Volume du lecteur ${(shown * 100).roundToInt()} %"
+                    progressBarRangeInfo = ProgressBarRangeInfo(shown.toFloat(), 0f..1f)
+                    setProgress { target ->
+                        shown = target.coerceIn(0f, 1f).toDouble()
+                        onVolume(shown)
+                        true
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 4.dp)
+                    .background(colors.s2, RoundedCornerShape(NzRadius.pill)),
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth(shown.toFloat())
+                    .heightIn(min = 4.dp)
+                    .background(colors.acMark, RoundedCornerShape(NzRadius.pill)),
+            )
+        }
+        Text(
+            "${(shown * 100).roundToInt()} %",
+            style = Sillon.type.mono,
+            color = colors.dim,
+            modifier = Modifier.widthIn(min = 44.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        )
     }
 }
 
@@ -375,6 +467,9 @@ fun formatTime(seconds: Double): String {
     val total = seconds.toLong()
     return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
 }
+
+/** What the mute glyph takes in the row: its 18 dp and a hair. */
+private val VOLUME_ICON_SLOT = 20.dp
 
 /** How many rows a phone shows at once (the design system's own `VisibleRows`). */
 private const val QUEUE_VISIBLE = 10

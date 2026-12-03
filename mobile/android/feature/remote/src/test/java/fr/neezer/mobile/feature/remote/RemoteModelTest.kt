@@ -248,6 +248,32 @@ class RemoteModelTest {
         assertEquals(listOf<RemoteCommand>(RemoteCommand.Pause), service.sent)
     }
 
+    /**
+     * A volume drag: one value on its way at a time, and the LAST one asked
+     * meanwhile follows it — 3 asks, 2 sends, ending where the finger stopped.
+     */
+    @Test
+    fun a_volume_drag_sends_one_at_a_time_and_ends_on_the_last() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.grant = FakeRemoteService.grant("queue")
+        val (model, _) = model(service)
+        model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+        runCurrent()
+
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.sendGate = gate
+        model.setVolume(0.2)
+        runCurrent()
+        model.setVolume(0.5)
+        model.setVolume(1.4)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(
+            listOf<RemoteCommand>(RemoteCommand.Volume(0.2), RemoteCommand.Volume(1.0)),
+            service.sent,
+        )
+    }
+
     /** What Rust pushes: a controller arrived, then the loan ended. */
     @Test
     fun the_status_and_the_end_of_a_loan_are_pushed_not_polled() = runTest(dispatcher) {

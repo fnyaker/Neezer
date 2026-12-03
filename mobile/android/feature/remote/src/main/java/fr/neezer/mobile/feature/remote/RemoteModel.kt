@@ -412,8 +412,30 @@ class RemoteModel(
                 toast(NzErrors.text(e)) { send(command) }
             } finally {
                 _state.update { it.copy(sending = false) }
+                // The last volume asked while this command was on its way.
+                pendingVolume?.let { volume ->
+                    pendingVolume = null
+                    send(RemoteCommand.Volume(volume))
+                }
             }
         }
+    }
+
+    /** The newest volume a drag asked for while a command was on its way. */
+    private var pendingVolume: Double? = null
+
+    /**
+     * The volume slider (`commands.js`'s `setVolume` → `volume {v}`, 0–1). A drag
+     * asks many values; one is sent at a time and the LAST one waits for it, so
+     * the owner's player ends where the finger stopped and no value storms out.
+     */
+    fun setVolume(volume: Double) {
+        val v = volume.coerceIn(0.0, 1.0)
+        if (_state.value.sending) {
+            pendingVolume = v
+            return
+        }
+        send(RemoteCommand.Volume(v))
     }
 
     /** « Quitter » — the loan ends here, and the account comes back. */

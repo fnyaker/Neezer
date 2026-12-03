@@ -9247,3 +9247,8 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
 - **Une cible tactile de 48 dp n'a pas à prendre 48 dp de mise en page.** Le « ⋯ » d'un épisode, posé
   dans la ligne du titre, poussait la description de 14 dp (capture à 360 dp) ; il garde sa cible et ne
   déclare que la hauteur d'une ligne (`Modifier.layout`, 24 dp).
+- **Un curseur distant n'envoie qu'une valeur à la fois, et la dernière suit.** Le volume de la
+  télécommande (`RemoteModel.setVolume`, `volume {v}` 0–1 comme `commands.js`) : `send` refuse une
+  commande tant qu'une autre est en route, donc un glissé perdait la valeur où le doigt s'arrêtait.
+  La valeur demandée pendant l'envoi attend et part à la fin (3 demandes → 2 envois, test
+  `a_volume_drag_sends_one_at_a_time_and_ends_on_the_last`) ; la barre suit le doigt tout de suite.
