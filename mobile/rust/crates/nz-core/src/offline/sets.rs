@@ -39,6 +39,11 @@ pub const FAVORITES_TITLE: &str = "Favoris";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
     pub id: String,
+    /// The row's UUID when the server sent one that differs from the stream
+    /// id: every list keys that title by it, so the device's kept set carries
+    /// it as an alias (`offline::device_keys`) or no row would say
+    /// « téléchargé ».
+    pub row: Option<String>,
     pub label: TrackLabel,
 }
 
@@ -52,8 +57,14 @@ pub struct Resolved {
 impl Resolved {
     fn push(&mut self, track: &Track) {
         let id = track.deezer_id.as_str().to_owned();
+        let row = track
+            .id
+            .as_ref()
+            .map(|row| row.to_string())
+            .filter(|row| !row.is_empty() && *row != id);
         self.tracks.push(Wanted {
             id: id.clone(),
+            row,
             label: TrackLabel {
                 id,
                 title: track.title.clone(),
@@ -75,6 +86,7 @@ impl Resolved {
         }
         self.tracks.push(Wanted {
             id: id.clone(),
+            row: None,
             label: TrackLabel {
                 id,
                 title: episode.title.clone(),
@@ -202,6 +214,7 @@ pub async fn resolve(
             },
             tracks: vec![Wanted {
                 id: id.to_owned(),
+                row: None,
                 label: TrackLabel {
                     id: id.to_owned(),
                     title: title_hint.to_owned(),

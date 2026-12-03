@@ -139,6 +139,11 @@ pub struct OfflineState {
     pub storage: StorageReport,
     /// What the last run did, in one sentence (rule 2).
     pub note: Option<String>,
+    /// Moves each time the device's kept set changed (a download landed or
+    /// went). The open lists are already patched when it moves (`nz-core`
+    /// patches them before publishing): a screen re-reads the rows it shows.
+    #[uniffi(default = 0)]
+    pub downloaded_version: u64,
 }
 
 /// The download queue changed, or a set finished/failed. Pushed on a Rust
@@ -206,6 +211,7 @@ impl From<core::OfflineState> for OfflineState {
             settings: state.settings.into(),
             storage: state.storage.into(),
             note: state.note,
+            downloaded_version: state.downloaded_version,
         }
     }
 }

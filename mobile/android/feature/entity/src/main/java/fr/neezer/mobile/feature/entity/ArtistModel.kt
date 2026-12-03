@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.entity
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzRowSource
@@ -56,6 +57,12 @@ class ArtistModel(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit = { NzToasts.show(it) },
+    /**
+     * Where the heart's write runs: the process's scope, so « retour » right
+     * after the tap never cancels it mid-flight (the core had already flipped
+     * its copy; audit 2026-12-03, finding 3). A test hands in its own.
+     */
+    private val writes: CoroutineScope = NzWrites.scope,
 ) {
     data class State(
         /** The id the page was opened with — the SPA's route argument, and the
@@ -284,7 +291,7 @@ class ArtistModel(
         val id = _state.value.id
         val next = !_state.value.isFavorite
         _state.update { it.copy(favorite = next) }
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.setFavorite("artist", id, next, data.name) }
             } catch (e: CancellationException) {

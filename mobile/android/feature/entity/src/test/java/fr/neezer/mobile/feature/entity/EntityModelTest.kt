@@ -2,8 +2,11 @@ package fr.neezer.mobile.feature.entity
 
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzRowSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -58,6 +61,9 @@ class EntityModelTest {
         var failTracks: Exception? = null
         var failFavorite: Exception? = null
 
+        /** Holds the heart's request in flight until a test completes it. */
+        var favoriteGate: CompletableDeferred<Unit>? = null
+
         override suspend fun cachedArtist(id: String): ArtistData? {
             cachedCalls++
             return cached
@@ -105,6 +111,7 @@ class EntityModelTest {
             artist: String?,
             artistId: String?,
         ) {
+            favoriteGate?.await()
             failFavorite?.let { throw it }
             favorites += Triple(kind, id, on)
         }
@@ -121,6 +128,9 @@ class EntityModelTest {
         var failFresh: Exception? = null
         var failRest: Exception? = null
         var favorites = mutableListOf<Triple<String, String, Boolean>>()
+
+        /** Holds the heart's request in flight until a test completes it. */
+        var favoriteGate: CompletableDeferred<Unit>? = null
 
         override suspend fun cachedAlbum(id: String): AlbumView? {
             cachedCalls++
@@ -147,6 +157,7 @@ class EntityModelTest {
             artist: String?,
             artistId: String?,
         ) {
+            favoriteGate?.await()
             favorites += Triple(kind, id, on)
         }
     }
@@ -227,13 +238,18 @@ class EntityModelTest {
         val id: String = EntityFixtures.ARTIST_DEEZER,
     ) {
         val toasts = mutableListOf<String>()
+
+        /** The page's scope (the entry's `rememberCoroutineScope()`): « retour » cancels it. */
+        val page = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val model = ArtistModel(
             service = service,
             credits = credits,
             player = player,
-            scope = CoroutineScope(Dispatchers.Unconfined),
+            scope = page,
             io = Dispatchers.Unconfined,
             toast = { toasts += it },
+            // The process's write scope, stood in for.
+            writes = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
         )
 
         fun loaded(): ArtistModel {
@@ -247,12 +263,17 @@ class EntityModelTest {
         val player: FakePlayer = FakePlayer(),
     ) {
         val toasts = mutableListOf<String>()
+
+        /** The page's scope (the entry's `rememberCoroutineScope()`): « retour » cancels it. */
+        val page = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val model = AlbumModel(
             service = service,
             player = player,
-            scope = CoroutineScope(Dispatchers.Unconfined),
+            scope = page,
             io = Dispatchers.Unconfined,
             toast = { toasts += it },
+            // The process's write scope, stood in for.
+            writes = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
         )
 
         fun loaded(): AlbumModel {
@@ -570,6 +591,48 @@ class EntityModelTest {
         assertEquals("album", kind)
         assertEquals(EntityFixtures.ALBUM_DEEZER, id)
         assertTrue(on)
+    }
+
+    /**
+     * « Retour » while the album's heart is in flight: the write still lands
+     * (audit 2026-12-03, finding 3). Before: 0 writes — the call ran on the
+     * page's scope, cancelled under the request, after the core had already
+     * flipped its copy (the next visit showed a star the server never got).
+     */
+    @Test
+    fun theAlbumHeartLandsEvenWhenThePageIsLeftUnderIt() {
+        val service = FakeAlbum()
+        val harness = AlbumHarness(service)
+        val model = harness.loaded()
+        val gate = CompletableDeferred<Unit>()
+        service.favoriteGate = gate
+
+        model.toggleFavorite()
+        assertEquals("the request is in flight", 0, service.favorites.size)
+        harness.page.cancel()
+        gate.complete(Unit)
+
+        assertEquals(listOf(Triple("album", EntityFixtures.ALBUM_DEEZER, true)), service.favorites)
+        assertTrue("no rollback was invented", harness.toasts.isEmpty())
+    }
+
+    /** The same for the artist's « Suivre ». Before: 0 writes. */
+    @Test
+    fun theArtistFollowLandsEvenWhenThePageIsLeftUnderIt() {
+        val service = FakeArtist()
+        val harness = ArtistHarness(service)
+        val model = harness.loaded()
+        val gate = CompletableDeferred<Unit>()
+        service.favoriteGate = gate
+
+        model.toggleFavorite()
+        assertEquals(0, service.favorites.size)
+        harness.page.cancel()
+        gate.complete(Unit)
+
+        assertEquals(listOf(Triple("artist", EntityFixtures.ARTIST_DEEZER, true)), service.favorites)
+        assertTrue(model.state.value.isFavorite)
+        assertTrue(harness.toasts.isEmpty())
     }
 
     // -- the credits pages -----------------------------------------------------

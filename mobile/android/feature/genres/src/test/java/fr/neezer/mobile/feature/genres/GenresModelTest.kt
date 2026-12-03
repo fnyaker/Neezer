@@ -252,9 +252,13 @@ class GenresModelTest {
         advanceUntilIdle()
         assertEquals(listOf("linear" to false), service.trainings)
         service.reportProgress("entraînement", 0.4)
+        // A listener's update is applied on the screen's thread (the model's
+        // scope), never written from the core's: it lands on the next dispatch.
+        advanceUntilIdle()
         assertEquals("entraînement", model.state.training.stage)
         assertEquals(0.4, model.state.training.fraction, 1e-9)
         service.finishTraining(ok = true, head = FakeGenresService.head())
+        advanceUntilIdle()
         assertEquals("terminé", model.state.training.stage)
         assertEquals(0.91, model.state.training.head!!.balanced, 1e-9)
         assertEquals("good", model.state.training.head!!.healthLevel)
@@ -272,6 +276,7 @@ class GenresModelTest {
         model.train()
         advanceUntilIdle()
         service.finishTraining(ok = false, cause = "aucun titre étiqueté : étiquetez d'abord quelques titres")
+        advanceUntilIdle()
         assertEquals(
             "aucun titre étiqueté : étiquetez d'abord quelques titres",
             model.state.training.cause,
@@ -433,6 +438,101 @@ class GenresModelTest {
             listOf("GET /genre/status", "POST /genre/bulk/preview", "POST /genre/bulk"),
             service.calls.filterNot { it.startsWith("GET /genre/candidates") },
         )
+    }
+
+    private fun ranking(vararg names: String): List<uniffi.nz_ffi.GenreRankedTag> =
+        names.mapIndexed { index, name ->
+            uniffi.nz_ffi.GenreRankedTag(index + 1L, name, null, 5u, 0.9 - index * 0.1, null, null)
+        }
+
+    /**
+     * Audit 14 : les suggestions sont celles du titre COURANT d'une nouvelle page.
+     * `ranked` était calculé dans `state.copy(...)`, donc sur l'état d'AVANT la
+     * copie — après le `Loading` d'un rechargement, sur une page vide.
+     * Mesuré sur l'ancien code : `ranked` = 0 genre (attendu 2, ceux de 9001).
+     */
+    @Test
+    fun aNewPageRanksItsOwnCurrentTitle() = runTest {
+        val service = FakeGenresService()
+        service.ranking["1001"] = ranking("Hardtek", "Frenchcore")
+        service.ranking["9001"] = ranking("Gabber", "Zebda")
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        assertEquals("Hardtek", model.state.ranked.first().name)
+
+        // The other order is another set of titles; no device copy of it.
+        service.candidates = listOf(FakeGenresService.candidate("9001", "Autre titre", "Gabber", "Zebda"))
+        service.caches = false
+        model.setSort(GenresModel.SORT_ACTIVE)
+        advanceUntilIdle()
+        assertEquals("9001", model.state.current?.reference)
+        assertEquals(listOf("Gabber", "Zebda"), model.state.ranked.map { it.name })
+        assertEquals("Gabber", model.state.suggestion?.name)
+    }
+
+    /**
+     * « Passer » et « Retour » rangent pour le titre où le curseur ARRIVE.
+     * Mesuré sur l'ancien code : après `skip()`, le rang de 1001 (Hardtek) sous
+     * le titre 1002.
+     */
+    @Test
+    fun skippingRanksTheTitleTheCursorLandsOn() = runTest {
+        val service = FakeGenresService()
+        service.ranking["1001"] = ranking("Hardtek", "Frenchcore")
+        service.ranking["1002"] = ranking("Frenchcore", "Gabber")
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        model.skip()
+        assertEquals("1002", model.state.current?.reference)
+        assertEquals("Frenchcore", model.state.suggestion?.name)
+        model.back()
+        assertEquals("1001", model.state.current?.reference)
+        assertEquals("Hardtek", model.state.suggestion?.name)
+    }
+
+    /**
+     * Audit 14 : une mise à jour d'écouteur venue d'un fil du noyau n'est jamais
+     * perdue. Le faux la déclenche ENTRE la lecture de l'état par le fil principal
+     * et l'écriture de sa copie (pendant `ranked()`), l'entrelacement qu'un fil
+     * Rust produit pendant un entraînement. Mesuré sur l'ancien code : l'étape
+     * reste « » (la copie du fil principal écrase la progression), 0 mise à jour
+     * sur 1 conservée ; ici 1 sur 1.
+     */
+    @Test
+    fun aListenerUpdateDuringAMainThreadWriteIsKept() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        assertEquals("", model.state.training.stage)
+
+        service.duringRanked = {
+            service.duringRanked = null
+            service.reportProgress("entraînement", 0.5)
+        }
+        model.setQuery("hard")
+        advanceUntilIdle()
+        assertEquals("hard", model.state.query)
+        assertEquals("entraînement", model.state.training.stage)
+        assertEquals(0.5, model.state.training.fraction, 1e-9)
+        assertTrue(model.state.training.running)
+
+        // The measure listener follows the same road.
+        service.duringRanked = {
+            service.duringRanked = null
+            service.reportMeasure(
+                GenreMeasure(
+                    running = true, done = 2u, failed = 0u, total = 9u, current = "x",
+                    causes = emptyList(), stopped = null,
+                ),
+            )
+        }
+        model.skip()
+        advanceUntilIdle()
+        assertEquals(2u, model.state.measure?.done)
     }
 }
 

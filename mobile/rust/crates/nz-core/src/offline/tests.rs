@@ -608,6 +608,108 @@ async fn with_no_link_a_downloaded_set_still_lists_and_plays_locally() {
     offline.shutdown();
 }
 
+/// `playlist_json`, with each row's UUID beside its stream id — what the real
+/// server sends (`_db_track`: `"id"` is the row, `"deezer_id"` the stream).
+fn playlist_rows_json(id: &str, title: &str, tracks: &[(&str, &str)]) -> String {
+    let rows: Vec<String> = tracks
+        .iter()
+        .map(|(row, track)| {
+            format!(
+                r#"{{"id":"{row}","deezer_id":"{track}","title":"Titre {track}","duration":200,"explicit":false,"artist":{{"deezer_id":"9","name":"Artiste"}},"display_artist":"Artiste","album":{{"deezer_id":"8","title":"Album","cover":"/api/cover/8"}}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"playlist":{{"id":"{id}","title":"{title}"}},"tracks":[{}]}}"#,
+        rows.join(",")
+    )
+}
+
+/// A list row as every builder makes it: keyed by the row's UUID.
+fn list_row(row: &str, position: usize) -> crate::lists::Row {
+    crate::lists::Row {
+        key: row.to_owned(),
+        id: row.to_owned(),
+        ..crate::lists::Row::test_row(position, row)
+    }
+}
+
+/// **Fix 7 of the 2026-12-03 audit**: « disponible hors-ligne » showed on no
+/// list — every builder wrote `downloaded: false` and nothing patched an open
+/// list when a download landed. Now a title kept on the device says so in a
+/// list ALREADY OPEN when it lands (patched, its version bumped) and in a list
+/// built AFTER (marked at build time), matched by the row UUID every list
+/// keys it by (the store holds the stream id), and a removed title stops
+/// saying so. Measured: 2 rows of 3 flip in the open list, 2 of 3 are marked
+/// in the fresh one, `downloaded_version` moves (0 → ≥ 1) so Kotlin
+/// re-reads, then 1 row flips back after the bin. Old code: 0 of 3, always.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_downloaded_title_says_so_in_open_and_new_lists() {
+    let scratch = Scratch::new("marks");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["401", "402"], 4 * 1024),
+        playlist_rows_json("6", "Marques", &[("row-401", "401"), ("row-402", "402")]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    // On screen before the download: two of its titles and one stranger.
+    let rows = || {
+        vec![
+            list_row("row-401", 0),
+            list_row("row-402", 1),
+            list_row("row-999", 2),
+        ]
+    };
+    let open = core.lists().open(rows());
+    let before = open.version();
+    assert_eq!(offline.state().downloaded_version, 0, "nothing kept yet");
+    assert!(open.window(0, 3).iter().all(|row| !row.downloaded));
+
+    offline
+        .add_set("playlist", "6", "", "", "")
+        .await
+        .expect("queued");
+    let flags = |list: &crate::lists::List| -> Vec<bool> {
+        list.window(0, 3).iter().map(|row| row.downloaded).collect()
+    };
+    assert!(
+        wait_until(Duration::from_secs(30), || flags(&open)
+            == [true, true, false])
+        .await,
+        "the open list follows the landed downloads: {:?}",
+        flags(&open)
+    );
+    assert!(
+        open.version() > before,
+        "its version moved, so the UI re-windows"
+    );
+    assert!(
+        offline.state().downloaded_version >= 1,
+        "the listener is told the kept set moved"
+    );
+
+    let fresh = core.lists().open(rows());
+    assert_eq!(flags(&fresh), [true, true, false], "marked at build time");
+
+    let version = offline.state().downloaded_version;
+    offline.remove_download("401").await.expect("binned");
+    assert!(
+        wait_until(Duration::from_secs(30), || flags(&open)
+            == [false, true, false])
+        .await,
+        "a removed title stops saying so: {:?}",
+        flags(&open)
+    );
+    assert_eq!(flags(&fresh), [false, true, false]);
+    assert!(offline.state().downloaded_version > version);
+
+    // The aliases survive a restart: a store read back marks by UUID too.
+    let aliases = load_aliases(core.cache(), ["playlist:6".to_owned()].iter());
+    assert_eq!(aliases.get("playlist:6").map(Vec::len), Some(2));
+    offline.shutdown();
+}
+
 /// **Rule 1, the acceptance's own sentence**: while a track streams, a queued
 /// set reads at most a quarter of what that stream reads.
 ///

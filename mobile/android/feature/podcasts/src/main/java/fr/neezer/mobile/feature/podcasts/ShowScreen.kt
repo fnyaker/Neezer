@@ -515,7 +515,9 @@ private fun ShowBody(
                     )
                 }
             } else {
-                items(count = state.loaded, key = { index -> state.cards[index]?.id ?: "skeleton:$index" }) { index ->
+                // `rowKey`, never the bare id: an id held at two indices was the
+                // LazyColumn's duplicate-key crash (audit 2026-12-03, finding 2).
+                items(count = state.loaded, key = { index -> state.rowKey(index) }) { index ->
                     val card = state.cards[index]
                     // `enter` FIRST in the item's chain (D2), then the placement.
                     val motion = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut)

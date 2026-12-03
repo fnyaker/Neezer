@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,10 @@ fun RemoteButton(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owned = model ?: remember(scope) { RemoteModel(NzRemoteService, scope) }
+    // A model this button built leaves Rust with it; one handed in is its owner's.
+    DisposableEffect(owned) {
+        onDispose { if (model == null) owned.dispose() }
+    }
     var open by remember { mutableStateOf(false) }
     val state by owned.state.collectAsState()
     val live = state.status?.controllers?.size ?: 0

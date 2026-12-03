@@ -20,7 +20,8 @@
 //!   text are the list's own (`List::memory_bytes`), which is what
 //!   `NzCore::memory()` reports — never the RSS of a shared test process.
 
-use std::sync::{Mutex, RwLock, Weak};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use appcore::fold::{contains, fold_into};
 
@@ -439,6 +440,52 @@ impl List {
         }
         targets.len()
     }
+
+    /// Follows the device's kept set: a row whose key or id is in `added`
+    /// says « téléchargé », one in `removed` (and not re-added) no longer
+    /// does. One pass, no re-fold (the flag is neither searched nor sorted
+    /// on), and the version moves only when a row changed. Answers how many.
+    ///
+    /// Never CLEARS a flag on a row the diff does not name: a builder may have
+    /// set it for its own reason (the genre tree's open node rides this flag).
+    pub fn mark_downloaded(&self, added: &HashSet<String>, removed: &HashSet<String>) -> usize {
+        if added.is_empty() && removed.is_empty() {
+            return 0;
+        }
+        let mut state = self.state.write().unwrap_or_else(|err| err.into_inner());
+        let mut changed = 0;
+        for row in &mut state.rows {
+            if mark_row(row, added, removed) {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            state.version += 1;
+        }
+        changed
+    }
+}
+
+/// Whether `row` is named by `set`, by its key or by its id (a row's key is
+/// its UUID when the server sent one; the device's set holds the stream id
+/// AND the row ids a download was queued with, see `offline::device_keys`).
+fn names(set: &HashSet<String>, row: &Row) -> bool {
+    !set.is_empty()
+        && ((!row.key.is_empty() && set.contains(&row.key))
+            || (!row.id.is_empty() && set.contains(&row.id)))
+}
+
+/// Applies one diff of the kept set to one row; `true` when its flag moved.
+fn mark_row(row: &mut Row, added: &HashSet<String>, removed: &HashSet<String>) -> bool {
+    if !row.downloaded && names(added, row) {
+        row.downloaded = true;
+        return true;
+    }
+    if row.downloaded && names(removed, row) && !names(added, row) {
+        row.downloaded = false;
+        return true;
+    }
+    false
 }
 
 /// Every open list, by WEAK reference: the registry never keeps a list a screen
@@ -446,6 +493,12 @@ impl List {
 #[derive(Debug, Default)]
 pub struct Registry {
     lists: Mutex<Vec<Weak<List>>>,
+    /// What the device keeps, as the offline service last published it (the
+    /// stream ids and the row ids they were queued under): a list built after
+    /// a download landed says « téléchargé » from its first window, and one
+    /// already open is patched by [`Registry::set_downloaded`]. Empty until
+    /// the service published once.
+    downloaded: RwLock<Arc<HashSet<String>>>,
 }
 
 impl Registry {
@@ -454,17 +507,76 @@ impl Registry {
     }
 
     /// Registers a list the caller keeps (the FFI handle owns the strong `Arc`).
-    pub fn open(&self, rows: Vec<Row>) -> std::sync::Arc<List> {
+    ///
+    /// Rows the device keeps are marked « téléchargé » here, at build time,
+    /// whatever lot built them: no builder has to know about downloads.
+    pub fn open(&self, mut rows: Vec<Row>) -> std::sync::Arc<List> {
+        let seen = self.downloaded();
+        let none = HashSet::new();
+        for row in &mut rows {
+            mark_row(row, &seen, &none);
+        }
         let list = std::sync::Arc::new(List::new(rows));
-        self.adopt(&list);
+        self.register(&list, &seen);
         list
     }
 
-    /// Registers a list somebody else built.
+    /// Registers a list somebody else built, marking the rows the device keeps.
     pub fn adopt(&self, list: &std::sync::Arc<List>) {
+        self.register(list, &Arc::new(HashSet::new()));
+    }
+
+    /// Registers `list`, already marked against `seen`. Under the registry's
+    /// lock, so a kept set published while the list was being built is not
+    /// missed: the difference is applied here, before any patch can skip it.
+    fn register(&self, list: &std::sync::Arc<List>, seen: &Arc<HashSet<String>>) {
         let mut lists = self.lists.lock().unwrap_or_else(|err| err.into_inner());
+        let now = self.downloaded();
+        if !Arc::ptr_eq(&now, seen) {
+            let added: HashSet<String> = now.difference(seen).cloned().collect();
+            let removed: HashSet<String> = seen.difference(&now).cloned().collect();
+            list.mark_downloaded(&added, &removed);
+        }
         lists.retain(|weak| weak.strong_count() > 0);
         lists.push(std::sync::Arc::downgrade(list));
+    }
+
+    /// The kept set as last published.
+    pub fn downloaded(&self) -> Arc<HashSet<String>> {
+        Arc::clone(
+            &self
+                .downloaded
+                .read()
+                .unwrap_or_else(|err| err.into_inner()),
+        )
+    }
+
+    /// The device's kept set changed (a download landed, one was removed):
+    /// every open row it names follows, in one pass per list. Answers how many
+    /// rows changed in total — 0 when the set is the same, so a publish that
+    /// moved only a byte counter costs a comparison, never a walk.
+    pub fn set_downloaded(&self, kept: HashSet<String>) -> usize {
+        let (added, removed, live) = {
+            // The lists' lock first, as `register` takes it: a list is either
+            // registered before the swap (and patched below) or marks against
+            // the new set.
+            let lists = self.lists.lock().unwrap_or_else(|err| err.into_inner());
+            let mut slot = self
+                .downloaded
+                .write()
+                .unwrap_or_else(|err| err.into_inner());
+            if **slot == kept {
+                return 0;
+            }
+            let added: HashSet<String> = kept.difference(&slot).cloned().collect();
+            let removed: HashSet<String> = slot.difference(&kept).cloned().collect();
+            *slot = Arc::new(kept);
+            let live: Vec<std::sync::Arc<List>> = lists.iter().filter_map(Weak::upgrade).collect();
+            (added, removed, live)
+        };
+        live.iter()
+            .map(|list| list.mark_downloaded(&added, &removed))
+            .sum()
     }
 
     /// Applies `f` to every open row carrying `key` — what MB10's like/dislike
@@ -683,6 +795,72 @@ mod tests {
         assert_eq!(registry.live(), 1);
         let changed = registry.update_rows("test:1", |row| row.downloaded = true);
         assert_eq!(changed, 1, "only the screen that still shows it");
+    }
+
+    /// Fix 7 of the 2026-12-03 audit: « disponible hors-ligne » never showed
+    /// on any list, because every builder wrote `downloaded: false` and nothing
+    /// told an open list a download had landed. The kept set now reaches BOTH:
+    /// a list built after it (marked at `open`) and a list already on screen
+    /// (patched by `set_downloaded`, its version bumped so the UI re-windows).
+    /// A row matches by its key OR its id — the UUID a download was queued
+    /// under is an alias of the stream id (`offline::device_keys`).
+    #[test]
+    fn the_kept_set_marks_new_lists_and_patches_open_ones() {
+        let registry = Registry::new();
+        let open = registry.open(rows(4));
+        let before = open.version();
+        // Nothing is kept yet: no row says downloaded, no version moves.
+        assert_eq!(registry.set_downloaded(HashSet::new()), 0);
+        assert_eq!(open.version(), before);
+
+        // A download lands: rows 1 (by key) and 2 (by id) are kept.
+        let kept: HashSet<String> = ["test:1".to_owned(), "2".to_owned()].into();
+        assert_eq!(
+            registry.set_downloaded(kept.clone()),
+            2,
+            "2 rows of 4 change"
+        );
+        assert!(open.version() > before, "the open list re-windows");
+        let flags: Vec<bool> = open.window(0, 4).iter().map(|row| row.downloaded).collect();
+        assert_eq!(flags, [false, true, true, false]);
+
+        // The same set again walks nothing and moves no version.
+        let settled = open.version();
+        assert_eq!(registry.set_downloaded(kept), 0);
+        assert_eq!(open.version(), settled);
+
+        // A list built NOW says it from its first window.
+        let fresh = registry.open(rows(4));
+        let flags: Vec<bool> = fresh
+            .window(0, 4)
+            .iter()
+            .map(|row| row.downloaded)
+            .collect();
+        assert_eq!(flags, [false, true, true, false], "marked at build time");
+
+        // One is removed: both lists follow, the other row stays.
+        let kept: HashSet<String> = ["2".to_owned()].into();
+        assert_eq!(
+            registry.set_downloaded(kept),
+            2,
+            "row 1 in each of the 2 lists"
+        );
+        assert!(!open.window(1, 1)[0].downloaded);
+        assert!(fresh.window(2, 1)[0].downloaded);
+    }
+
+    /// A flag a builder set for its own reason (the genre tree's open node
+    /// rides `downloaded`) is never cleared by a set that does not name it.
+    #[test]
+    fn a_builders_own_flag_survives_the_kept_set() {
+        let registry = Registry::new();
+        let mut own = rows(2);
+        own[0].downloaded = true;
+        let list = registry.open(own);
+        registry.set_downloaded(["test:1".to_owned()].into());
+        registry.set_downloaded(HashSet::new());
+        assert!(list.window(0, 1)[0].downloaded, "row 0 was never named");
+        assert!(!list.window(1, 1)[0].downloaded, "row 1 came and went");
     }
 
     /// Memory is counted from the rows themselves, and a dropped list counts 0.

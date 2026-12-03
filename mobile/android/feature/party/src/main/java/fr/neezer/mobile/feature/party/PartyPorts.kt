@@ -1,11 +1,21 @@
 package fr.neezer.mobile.feature.party
 
 import fr.neezer.mobile.bridge.NzBridge
+import java.util.concurrent.atomic.AtomicBoolean
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PartyApi
 import uniffi.nz_ffi.PartyListener
 import uniffi.nz_ffi.PartyPrefs
 import uniffi.nz_ffi.PartyStateData
+
+/**
+ * One screen's listener in Rust. [close] REMOVES it there (`PartyApi.unsubscribe`),
+ * so neither the listener nor the model it holds outlives the screen; closing
+ * twice is a no-op.
+ */
+fun interface PartySubscription {
+    fun close()
+}
 
 /**
  * What the two party screens ask of the core: this lot's `nz-ffi` methods, one to
@@ -32,6 +42,13 @@ interface PartyService {
     /** Re-open the party this device hosted before, if any (one request). */
     suspend fun resume(): String?
 
+    /**
+     * [resume], asked at most ONCE per process — the door's first draw, the
+     * SPA's `maybeResumeHosting` at launch. Every later call answers `null`
+     * without a request, however many doors are drawn (rule 3).
+     */
+    suspend fun resumeAtLaunch(): String?
+
     suspend fun join(id: String, name: String): PartyStateData
 
     /** Leave (a guest) or end it (a host). */
@@ -52,8 +69,11 @@ interface PartyService {
     /** The device's own output delay, milliseconds (positive plays earlier). */
     fun setTrim(ms: Double)
 
-    /** One call per CHANGE, never per frame. */
-    fun subscribe(onChange: (PartyStateData) -> Unit)
+    /**
+     * One call per CHANGE, never per frame, on a Rust thread. The answer removes
+     * the listener again: a model closes it when its screen goes away.
+     */
+    fun subscribe(onChange: (PartyStateData) -> Unit): PartySubscription
 }
 
 /**
@@ -66,7 +86,17 @@ interface PartyService {
  * declared `NzCore::party()` before either object could carry a `Core`.
  */
 class NzPartyService(private val api: PartyApi) : PartyService {
-    override suspend fun supported(): Boolean? = api.supported()
+    /** A server's definitive answer, kept for the process: a door drawn again asks nothing. */
+    @Volatile
+    private var support: Boolean? = null
+
+    private val launchResumeAsked = AtomicBoolean(false)
+
+    override suspend fun supported(): Boolean? {
+        support?.let { return it }
+        // A doubt (`null`, offline) is not kept: the next door asks again.
+        return api.supported()?.also { support = it }
+    }
 
     override suspend fun cachedPeek(id: String): PartyStateData? = api.cachedPeek(id)
 
@@ -75,6 +105,9 @@ class NzPartyService(private val api: PartyApi) : PartyService {
     override suspend fun host(): String = api.host()
 
     override suspend fun resume(): String? = api.resume()
+
+    override suspend fun resumeAtLaunch(): String? =
+        if (launchResumeAsked.compareAndSet(false, true)) api.resume() else null
 
     override suspend fun join(id: String, name: String): PartyStateData = api.join(id, name)
 
@@ -94,14 +127,16 @@ class NzPartyService(private val api: PartyApi) : PartyService {
 
     override fun setTrim(ms: Double) = api.setTrim(ms)
 
-    override fun subscribe(onChange: (PartyStateData) -> Unit) {
-        api.subscribe(
+    override fun subscribe(onChange: (PartyStateData) -> Unit): PartySubscription {
+        val id = api.subscribe(
             object : PartyListener {
                 override fun onChanged(state: PartyStateData) {
                     onChange(state)
                 }
             },
         )
+        val open = AtomicBoolean(true)
+        return PartySubscription { if (open.compareAndSet(true, false)) api.unsubscribe(id) }
     }
 }
 

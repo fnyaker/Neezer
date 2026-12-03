@@ -830,7 +830,17 @@ impl Player {
         };
         let (engine, sink) = Engine::new_external(config, source);
         let store = Store::new(core.cache());
-        let audio = store.load_audio();
+        let mut audio = store.load_audio();
+        // The crossfade block the card SHOWS is `kv`'s (the SPA's keys, which a
+        // migration from the web app fills): the engine plays with the same.
+        let (crossfade_s, skip_fade_s) =
+            crate::audiofx::AudioFx::stored_fade(&core.cache().kv(), &audio);
+        if (crossfade_s, skip_fade_s) != (audio.crossfade_s, audio.skip_fade_s) {
+            audio.crossfade_s = crossfade_s;
+            audio.skip_fade_s = skip_fade_s;
+            audio = audio.clamped();
+            store.save_audio(&audio);
+        }
         let (mut state, restore_effects) = match store.load_queue() {
             Some(snapshot) => PlayerState::restore(snapshot),
             None => (PlayerState::new(), Vec::new()),
@@ -982,7 +992,7 @@ impl Player {
         let was_step = matches!(&cmd, Command::Next | Command::Prev);
         let engine_before = self.engine.current_id();
         let preloaded = self.engine.preloaded_id();
-        let (action, playing, replacing) = {
+        let (action, playing, replacing, soften) = {
             let mut machine = self.lock();
             let action = machine.apply_command(cmd, now);
             let new_row = machine
@@ -1008,12 +1018,12 @@ impl Player {
                 machine.pending_load = None;
                 machine.pending_start = 0.0;
             }
-            (action, machine.state.playing(), replacing)
+            // « Adoucir les changements manuels », read under this one lock.
+            let soften = machine.audio.crossfade_s > 0.0 && machine.audio.skip_fade_s > 0.0;
+            (action, machine.state.playing(), replacing, soften)
         };
         if replacing {
-            self.stop_generation
-                .store(self.engine.max_generation(), Ordering::SeqCst);
-            self.engine.stop_current();
+            self.drop_voices(soften);
         }
         self.last_command_locks
             .store(TAKEN.with(|taken| taken.get()), Ordering::SeqCst);
@@ -1611,20 +1621,26 @@ impl Player {
                 machine.pending_load = Some(reference.clone());
                 machine.pending_start = position;
             }
-            if let Some(work) = work.as_deref_mut() {
-                self.prime(entry, work, true);
-                let meta = work.meta.get(&reference).copied().unwrap_or_default();
-                self.engine.set_track_meta(&reference, meta);
-            }
             let audio_quality = to_audio_quality(quality);
             // The row was ALREADY decoded by `preload_next`: a manual skip (the
             // next button, a headset, MediaSession, the car) promotes that voice
             // in the mixer instead of reopening the source it just paid for.
             // `false` (another id or quality, or a natural handover already
             // consumed it) falls back to a real load.
+            //
+            // The promotion comes FIRST and asks nothing: the voice was built
+            // with what its preload primed. Priming here (the silence bounds on
+            // the `User` lane when the trim is on and they were not measured
+            // yet) put a round trip of the phone's link in front of a voice that
+            // was already decoded — « Suivant » waited on it.
             let promoted = position <= 0.001
                 && self.engine.preloaded_id().as_deref() == Some(reference.as_str())
                 && self.engine.skip_to_preloaded(&reference, audio_quality);
+            if !promoted && let Some(work) = work.as_deref_mut() {
+                self.prime(entry, work, true);
+                let meta = work.meta.get(&reference).copied().unwrap_or_default();
+                self.engine.set_track_meta(&reference, meta);
+            }
             if !promoted {
                 self.engine.load(
                     &reference,
@@ -1713,11 +1729,42 @@ impl Player {
         self.preload(Some(&next), work);
     }
 
+    /// The row the machine names just began (a load, a restart, a seek, a
+    /// retry): its next row must have a voice queued, or be getting one.
+    /// `nz-player` announces `PreloadNext` only when the next row CHANGES, and a
+    /// restart (or a preload refused while the row opened) drops the voice
+    /// without changing it — the end of the title then opened the next one cold:
+    /// no crossfade, a gap, and a slow « Suivant ». Asked at most once per
+    /// start, and never while the same preload is still opening.
+    fn ensure_preload(&self, work: &mut Work) {
+        let next = {
+            let machine = self.lock();
+            machine.state.next_entry().cloned()
+        };
+        let Some(next) = next else { return };
+        let Some(reference) = next.reference() else {
+            return;
+        };
+        if self.engine.preloaded_id().as_deref() == Some(reference)
+            || self.engine.preloading_id().as_deref() == Some(reference)
+        {
+            return;
+        }
+        tracing::debug!(id = %reference, "the next row's voice was lost: preloading it again");
+        self.preload(Some(&next), work);
+    }
+
     /// Fills the engine's second voice, once its bounds are known (a voice built
     /// before they land plays the silence the trim exists to remove — D6's own
     /// measured rule).
     fn preload(&self, next: Option<&Entry>, work: &mut Work) {
         let Some(entry) = next else {
+            // No next row any more (« Vider la file », the last row): the voice
+            // queued for the row that WAS next must go, or the mixer hands over
+            // to it — fades it in, with the crossfade — at the end of this one.
+            if self.engine.preloaded_id().is_some() || self.engine.preloading_id().is_some() {
+                self.engine.clear_next();
+            }
             return;
         };
         let Some(reference) = entry.reference().map(str::to_owned) else {
@@ -1749,8 +1796,11 @@ impl Player {
         let Some(reference) = entry.reference().map(str::to_owned) else {
             return;
         };
+        // A row with no catalogue length (0) has NO length, not one of 0 s: the
+        // engine fades a voice out `fade.seconds` before its length, so `0` made
+        // the end-of-track fade due the moment the next row's voice landed.
         work.meta.entry(reference.clone()).or_default().duration_s =
-            Some(f64::from(entry.duration));
+            (entry.duration > 0).then(|| f64::from(entry.duration));
         work.meta.entry(reference.clone()).or_default().podcast = entry.is_podcast();
 
         let Ok(api) = self.core.api() else {
@@ -2099,6 +2149,31 @@ impl Player {
         }
     }
 
+    /// Drops the voices of the row (or queue) a command just left, and every
+    /// event they could still send. With « Adoucir les changements manuels »
+    /// on and something AUDIBLE, the voice playing fades out over the skip
+    /// overlap and the row that opens next rises under it
+    /// (`Player.svelte#startSkipCrossfade`) — it used to be cut dead whatever
+    /// the setting, then silence until the stream opened. Otherwise it is cut,
+    /// as before. `soften` is the setting, read under the caller's own lock
+    /// (a transport command takes exactly one).
+    fn drop_voices(&self, soften: bool) {
+        self.stop_generation
+            .store(self.engine.max_generation(), Ordering::SeqCst);
+        if soften && self.engine.is_playing() {
+            self.engine.fade_out_current();
+        } else {
+            self.engine.stop_current();
+        }
+    }
+
+    /// « Adoucir les changements manuels » is on (and heard: it needs the
+    /// crossfade's own switch, as on the web).
+    fn softens(&self) -> bool {
+        let machine = self.lock();
+        machine.audio.crossfade_s > 0.0 && machine.audio.skip_fade_s > 0.0
+    }
+
     /// `play_rows`, shuffled by the player (`stores.js#shufflePlay`).
     fn shuffle_rows_play(&self, rows: Vec<Entry>, context: Context, now: u64, work: &mut Work) {
         let effects = {
@@ -2109,9 +2184,7 @@ impl Player {
                 .state
                 .apply(nz_player::Command::shuffle_play(rows, Some(context)), now)
         };
-        self.stop_generation
-            .store(self.engine.max_generation(), Ordering::SeqCst);
-        self.engine.stop_current();
+        self.drop_voices(self.softens());
         self.perform(effects, now, Some(work));
     }
 
@@ -2136,9 +2209,7 @@ impl Player {
         // BEFORE the new rows open, or its end/its preloaded neighbour start is
         // read against the new queue and advances it (measured: five rows eaten
         // in 0.2 s when a restored queue was replaced by a playlist).
-        self.stop_generation
-            .store(self.engine.max_generation(), Ordering::SeqCst);
-        self.engine.stop_current();
+        self.drop_voices(self.softens());
         self.perform(effects, now, Some(work));
     }
 
@@ -2347,6 +2418,8 @@ impl Player {
                     machine.state.track_ended(now)
                 };
                 self.perform_advance(effects, id, now, work);
+            } else {
+                self.ensure_preload(work);
             }
             self.emit_change();
             return;
@@ -2770,10 +2843,14 @@ impl Player {
         self.engine.set_mono(audio.mono);
         self.engine.set_balance(audio.balance);
         self.engine.set_speed(audio.speed);
+        // The whole block, the skip fade included: `..Default::default()` here
+        // sent `on_skip: false` whatever the person chose, so « Adoucir les
+        // changements manuels » never reached the mixer.
         self.engine.set_fade(nz_audio::FadeSettings {
             enabled: audio.crossfade_s > 0.0,
             seconds: f64::from(audio.crossfade_s),
-            ..Default::default()
+            on_skip: audio.skip_fade_s > 0.0,
+            skip_seconds: f64::from(audio.skip_fade_s),
         });
         self.engine.set_volume(volume);
         self.engine.set_mute(muted);

@@ -39,7 +39,16 @@ class FakeRemoteService(
     var status: RemoteStatus = statusOf()
     var now: RemoteNow = nowOf()
     var grant: RemoteGrant? = null
-    private var listener: RemoteListener? = null
+    /** The listeners Rust would hold right now: a model that leaks one shows here. */
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<RemoteListener>()
+    val liveListeners: Int get() = listeners.size
+
+    /** Which threads called `subscribe`, `cachedLinks`, `levels`, `durations`, `now`. */
+    val readThreads = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    private fun onThread(call: String) {
+        readThreads += "$call@${Thread.currentThread().name}"
+    }
 
     val cached = mutableListOf<RemoteLink>()
 
@@ -56,6 +65,7 @@ class FakeRemoteService(
     override fun queue(): ListHandle = error("un ListeHandle ne se fabrique pas sur la JVM")
 
     override fun cachedLinks(): List<RemoteLink> {
+        onThread("cachedLinks")
         record("cachedLinks")
         return cached.toList()
     }
@@ -145,13 +155,17 @@ class FakeRemoteService(
 
     override fun hostedBefore(): Boolean = hosting
 
-    override fun levels(): List<RemoteLevel> = listOf(
+    override fun levels(): List<RemoteLevel> = onThread("levels").let { levelList }
+
+    private val levelList = listOf(
         RemoteLevel("queue", "File d'attente", "Lecture, pause, titre suivant, position, volume.", "File"),
         RemoteLevel("read", "Lecture seule", "Toute l'app sans rien modifier.", "Lecture seule"),
         RemoteLevel("full", "Complet", "Tout sauf l'administration.", "Complet"),
     )
 
-    override fun durations(): List<RemoteDuration> = listOf(
+    override fun durations(): List<RemoteDuration> = onThread("durations").let { durationList }
+
+    private val durationList = listOf(
         RemoteDuration("1h", "1 heure"),
         RemoteDuration("1d", "1 jour"),
         RemoteDuration("7d", "7 jours"),
@@ -161,8 +175,10 @@ class FakeRemoteService(
     override fun localSettings(): RemoteLocalSettings =
         RemoteLocalSettings("encre", "bars", false, "FLAC")
 
-    override fun subscribe(listener: RemoteListener) {
-        this.listener = listener
+    override fun subscribe(listener: RemoteListener): RemoteSubscription {
+        onThread("subscribe")
+        listeners += listener
+        return RemoteSubscription { listeners.remove(listener) }
     }
 
     /** Make this service a LOAN, as `/api/me` would report one. */
@@ -174,11 +190,11 @@ class FakeRemoteService(
     /** What Rust pushes: a controller arrived, a command was acked, a loan ended. */
     fun push(status: RemoteStatus) {
         this.status = status
-        listener?.onStatus(status)
+        listeners.forEach { it.onStatus(status) }
     }
 
     fun endLoan(restored: String?) {
-        listener?.onEnded(restored)
+        listeners.forEach { it.onEnded(restored) }
     }
 
     companion object {

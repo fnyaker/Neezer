@@ -14,6 +14,7 @@
 //! | [`Core::subscribe_podcast`] | `Podcasts.svelte#onSubmit` + `lib/actions.js#subscribeToPodcast` |
 //! | [`Core::unsubscribe_podcast`] | `Show.svelte#unsubscribe` |
 //! | [`Core::show`] / [`Core::show_more`] | `Show.svelte#load` / `#loadMoreEpisodes` (cursor, 50 a page) |
+//! | [`Core::show_status`] | `Show.svelte#pollArchive` (merged into the held pages, never replacing them) |
 //! | [`Core::auto_archive`] | `Show.svelte#toggleAuto` |
 //! | [`Core::set_show_transcribe`] | `Show.svelte#toggleShowTranscribe`/`#setShowLanguage` |
 //! | [`Core::set_episode_transcription`] | `Show.svelte#startOne`/`#startBatch`/`#stopTranscript`, `TranscriptPanel`'s start/stop/delete |
@@ -56,6 +57,7 @@
 
 mod chapters;
 mod markers;
+mod pages;
 mod store;
 #[cfg(test)]
 mod testing;
@@ -196,7 +198,7 @@ impl Core {
         let answer = wire::unsubscribe(&api, id).await;
         self.note_podcasts_traffic(&api, before);
         answer?;
-        store::forget(self, store::SHOW, id);
+        pages::forget(self, id);
         // One re-read: the server decides whether the row survived (an archived
         // show stays listed with `subscribed: false`).
         self.podcasts().await?;
@@ -209,9 +211,8 @@ impl Core {
     /// cursor of the next page — disk only, no request. This is what a warm open
     /// paints, including the pages read on an earlier visit.
     pub fn cached_show(&self, id: &str) -> Option<ShowPage> {
-        let body = store::read(self, store::SHOW, id)?;
-        let page: ShowPage = serde_json::from_str(&body).ok()?;
-        Some(self.with_positions(page))
+        let page = pages::read(self, id)?;
+        Some(self.with_positions(ShowPage::clone(&page)))
     }
 
     /// `GET /api/podcast/<id>?limit=50` — the show's first page, plus its markers
@@ -264,16 +265,60 @@ impl Core {
 
     /// The episodes `start..start+count` this device holds, for the rows a
     /// windowed list is about to draw. No request: the page(s) are already in.
+    ///
+    /// Called on every viewport report while the list scrolls, so it costs the
+    /// rows it answers and nothing more: the parsed page is the one kept in
+    /// memory (`pages.rs`, 0 disk reads while the file is unchanged), and only
+    /// the answered rows are cloned and given their resume position.
     pub fn episode_cards(&self, id: &str, start: u32, count: u32) -> Vec<EpisodeCard> {
-        let Some(page) = self.cached_show(id) else {
+        let Some(page) = pages::read(self, id) else {
             return Vec::new();
         };
-        let start = start as usize;
-        page.episodes
-            .into_iter()
-            .skip(start)
-            .take(count.min(EPISODE_PAGE_MAX) as usize)
+        let start = (start as usize).min(page.episodes.len());
+        let end = start
+            .saturating_add(count.min(EPISODE_PAGE_MAX) as usize)
+            .min(page.episodes.len());
+        let slice = &page.episodes[start..end];
+        if slice.is_empty() {
+            return Vec::new();
+        }
+        let positions = self.positions();
+        slice
+            .iter()
+            .map(|episode| {
+                let mut card = episode.clone();
+                card.position = resume_position(&positions, &card.id);
+                card
+            })
             .collect()
+    }
+
+    /// `GET /api/podcast/<id>?limit=50` WITHOUT the markers — what the archive
+    /// poll reads while the server archives (`Show.svelte#pollArchive`).
+    ///
+    /// Unlike [`Core::show`], it never replaces what the device holds: the
+    /// header is the fresh one, the rows of the first page that the device
+    /// already has are updated IN PLACE (an episode just archived says so), and
+    /// every further page and the cursor stay. A poll that stored the first page
+    /// alone cut a 150-row list to 50 behind the screen's back: the rows past 50
+    /// drew skeletons forever and « Charger plus » fetched page 2 again
+    /// (`a_poll_never_cuts_the_pages_the_device_holds`). New episodes are left
+    /// for the next open, so no index moves under a scrolling list.
+    ///
+    /// One request (the old poll, `show`, cost two: the page and the markers).
+    pub async fn show_status(&self, id: &str) -> Result<ShowCard, CoreError> {
+        let api = self.podcasts_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::fetch_show(&api, id, EPISODE_PAGE, None).await;
+        self.note_podcasts_traffic(&api, before);
+        let fresh = build_page(self, &answer?);
+        let header = fresh.show.clone();
+        let merged = match pages::read(self, &fresh.show.id) {
+            Some(held) => merge_status(ShowPage::clone(&held), fresh),
+            None => fresh,
+        };
+        pages::write(self, &merged);
+        Ok(header)
     }
 
     /// `POST /api/podcast/<id>/auto_archive` — archive this show's new episodes
@@ -499,10 +544,7 @@ impl Core {
     fn with_positions(&self, mut page: ShowPage) -> ShowPage {
         let positions = self.positions();
         for episode in &mut page.episodes {
-            episode.position = positions
-                .get(&episode.id)
-                .filter(|position| position.finished || position.seconds >= 8)
-                .cloned();
+            episode.position = resume_position(&positions, &episode.id);
         }
         page
     }
@@ -1023,9 +1065,34 @@ fn write_shows(core: &Core, shows: &[ShowCard]) {
 }
 
 fn store_page(core: &Core, page: &ShowPage) {
-    if let Ok(body) = serde_json::to_string(page) {
-        let _ = store::write(core, store::SHOW, &page.show.id, &body);
+    pages::write(core, page);
+}
+
+/// The position a row draws: one worth resuming, or a finished episode.
+fn resume_position(positions: &BTreeMap<String, Position>, episode: &str) -> Option<Position> {
+    positions
+        .get(episode)
+        .filter(|position| position.finished || position.seconds >= 8)
+        .cloned()
+}
+
+/// The archive poll's merge: the fresh header, the first page's rows updated
+/// where the device already holds them, everything else (further pages, the
+/// cursor, the order) as it was.
+fn merge_status(mut held: ShowPage, fresh: ShowPage) -> ShowPage {
+    let at: std::collections::HashMap<String, usize> = held
+        .episodes
+        .iter()
+        .enumerate()
+        .map(|(index, episode)| (episode.id.clone(), index))
+        .collect();
+    for episode in fresh.episodes {
+        if let Some(&index) = at.get(&episode.id) {
+            held.episodes[index] = episode;
+        }
     }
+    held.show = fresh.show;
+    held
 }
 
 fn write_progress(core: &Core, progress: &StoredProgress) {
@@ -1086,9 +1153,14 @@ fn build_page(core: &Core, answer: &nz_model::PodcastPage) -> ShowPage {
     let show_title = show.title.clone();
     let channel_id = show.id.clone();
     let markers = markers::all(core);
+    // One row per id, whatever the server sent: a list keyed by episode id
+    // must never hold the same id twice (the show page's LazyColumn crashes
+    // on a duplicate key).
+    let mut seen = std::collections::HashSet::new();
     let episodes = answer
         .episodes
         .iter()
+        .filter(|episode| seen.insert(episode.id.to_string()))
         .map(|episode| episode_card(episode, &show_title, &channel_id, &markers))
         .collect();
     ShowPage {

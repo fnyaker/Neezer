@@ -24,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 class DownloadsModelTest {
     private val port = FakeOfflinePort()
 
+    /** How many times the model told the open windows to re-read their rows. */
+    private var nudges = 0
+
     private fun model(): Pair<DownloadsModel, MutableList<Triple<String, String?, (() -> Unit)?>>> {
         val toasts = mutableListOf<Triple<String, String?, (() -> Unit)?>>()
         val model = DownloadsModel(
@@ -33,8 +36,90 @@ class DownloadsModelTest {
             freeSpace = { 8L * 1024 * 1024 * 1024 },
             toast = { text, label, run -> toasts += Triple(text, label, run) },
             causeText = { error -> error.message ?: error::class.java.simpleName },
+            rowsChanged = { nudges += 1 },
         )
         return model to toasts
+    }
+
+    /**
+     * Fix 8 of the 2026-12-03 audit: the download button stuck at « 0 / 200 ».
+     * The worker published the set COMPLETE (200 / 200, every file already on
+     * the device) while `addSet` was still answering; `add` then wrote its
+     * add-time row (0 / 200) over it, and the worker had nothing more to
+     * publish. The listener's newer copy must win. Old code: done = 0.
+     */
+    @Test
+    fun a_set_the_listener_published_complete_before_add_returned_stays_complete() {
+        val (model, _) = model()
+        model.start()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        port.addGate = gate
+        model.add("playlist:42", "", "Nuit", "")
+
+        // The worker is faster than the answer: complete, version 0 -> 5.
+        port.publish(offlineState(version = 5uL, done = 200u, failed = 0u, running = false))
+        gate.complete(Unit) // addSet answers its add-time row: 0 / 200, running
+
+        val set = requireNotNull(model.state.value.set("playlist:42"))
+        assertEquals("the button reads the worker's 200, not the add-time 0", 200, set.done.toInt())
+        assertEquals(200, set.total.toInt())
+        assertFalse("nothing is left to fetch", set.running)
+        assertTrue(model.state.value.pending.isEmpty())
+    }
+
+    /** Without a newer publish, the add's answer still paints (the optimistic row). */
+    @Test
+    fun with_no_newer_publish_the_adds_answer_paints() {
+        port.stateFlow.value = offlineState(version = 3uL)
+        val (model, _) = model()
+        model.start()
+        model.add("album:7", "", "Album", "")
+        val set = requireNotNull(model.state.value.set("album:7"))
+        assertEquals("the add's own row: 0 of 200", 0, set.done.toInt())
+        assertTrue(set.running)
+    }
+
+    /**
+     * Fix 8, second half: `subscribed` was set BEFORE the subscribe, so a first
+     * one that failed (the core not bound yet) meant no live progress for the
+     * whole process. Now the next `start()` (the next button that mounts)
+     * subscribes again: 2 subscribe calls, then the worker's publishes paint.
+     * Old code: 1 call, and the publish below never reached the model.
+     */
+    @Test
+    fun a_failed_first_subscribe_is_tried_again_on_the_next_start() {
+        port.failSubscribe = IllegalStateException("les téléchargements ne sont pas reliés")
+        val (model, _) = model()
+        model.start()
+        assertEquals(1, port.calls.count { it == "subscribe" })
+        assertNotNull("the cause is shown", model.state.value.failure)
+
+        port.failSubscribe = null
+        model.start()
+        model.start() // a third mount must not subscribe a second listener
+        assertEquals("one retry, then once is enough", 2, port.calls.count { it == "subscribe" })
+        port.publish(offlineState(version = 9uL))
+        assertEquals("live progress reaches the model", 9uL, model.state.value.version)
+        assertNull(model.state.value.failure)
+    }
+
+    /**
+     * Fix 7's Kotlin half: when the core says its kept set moved
+     * (`downloaded_version`), the open windows re-read their rows — once per
+     * move, never for a publish that only moved a byte count.
+     */
+    @Test
+    fun the_open_rows_are_reread_only_when_the_kept_set_moved() {
+        val (model, _) = model()
+        model.start()
+        assertEquals("version 0 at subscribe: nothing to re-read", 0, nudges)
+        port.publish(offlineState(version = 4uL, downloadedVersion = 1uL))
+        assertEquals(1, nudges)
+        port.publish(offlineState(version = 5uL, downloadedVersion = 1uL))
+        assertEquals("a progress tick is not a landed title", 1, nudges)
+        port.publish(offlineState(version = 6uL, downloadedVersion = 2uL))
+        assertEquals(2, nudges)
+        assertEquals(2uL, model.state.value.downloadedVersion)
     }
 
     /** The subscription's first value IS the screen: one `state()`, then events. */

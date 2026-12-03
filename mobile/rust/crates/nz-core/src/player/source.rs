@@ -200,9 +200,7 @@ impl StreamOpener for ServerOpener {
     fn local(&self, id: &str, quality: nz_audio::Quality) -> Option<PathBuf> {
         let cache = self.core.cache();
         let track = nz_model::TrackId::new(id);
-        if let Some(owner) = self.core.me().map(|me| me.user.id.to_string())
-            && let Ok(Some((path, _quality))) = cache.downloads().local(&owner, &track)
-        {
+        if let Some(path) = downloaded(&self.core, id) {
             return Some(path);
         }
         cache
@@ -215,6 +213,43 @@ impl StreamOpener for ServerOpener {
     fn shutdown(&self) {
         ServerOpener::shutdown(self);
     }
+}
+
+/// The person's download of the row `id`, if there is one.
+///
+/// A list row is named by its server UUID (the `id` every queue entry and
+/// stream request carries), while a SET download (« Télécharger » on an album,
+/// a playlist) is stored under the title's stream id (`offline/sets.rs`,
+/// `Resolved::push`). Looked up by the UUID alone, a title downloaded with its
+/// album was never found: it streamed — a slow start and the data the download
+/// was meant to save. The set's aliases (`offline.alias.<context>`, `[stream id,
+/// row id]` pairs) name the stream id; they are read only after the direct
+/// lookup missed, one `kv` row per downloaded set.
+pub(crate) fn downloaded(core: &crate::core::Core, id: &str) -> Option<PathBuf> {
+    let cache = core.cache();
+    let owner = core.me().map(|me| me.user.id.to_string())?;
+    let downloads = cache.downloads();
+    let find = |track: &str| {
+        downloads
+            .local(&owner, &nz_model::TrackId::new(track))
+            .ok()
+            .flatten()
+            .map(|(path, _quality)| path)
+    };
+    if let Some(path) = find(id) {
+        return Some(path);
+    }
+    let kv = cache.kv();
+    let contexts = kv
+        .get::<Vec<String>>(crate::offline::KEY_SETS)
+        .unwrap_or_default();
+    contexts.iter().find_map(|context| {
+        kv.get::<Vec<(String, String)>>(&format!("{}{context}", crate::offline::KEY_ALIAS_PREFIX))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(stream, row)| row == id && stream != id)
+            .and_then(|(stream, _)| find(&stream))
+    })
 }
 
 /// A body read synchronously by the decoder, and the only place a stream's

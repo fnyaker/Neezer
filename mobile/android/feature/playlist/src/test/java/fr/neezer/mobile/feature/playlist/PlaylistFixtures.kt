@@ -329,7 +329,43 @@ class FakePlaylistService(
     val likes = mutableListOf<Pair<String, Boolean>>()
     var likeFails = false
 
+    /**
+     * Holds every WRITE request until a test completes it: the request is in
+     * flight, and the test leaves the page under it.
+     */
+    var writeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    /**
+     * The server's version of the list. With it set, a write sent from an older
+     * read is a `409` — the core's own check (`playlist_save_*` send the version
+     * they hold, the server compares) — and the core then re-reads (resync).
+     */
+    var serverVersion: UInt? = null
+
+    /** The version the core holds: what the last full read answered. */
+    var heldVersion: UInt? = null
+        private set
+
+    /** How many write requests got past [writeGate], i.e. reached the server. */
+    var landed = 0
+        private set
+
+    /** How many writes the server refused as stale. */
+    var staleConflicts = 0
+        private set
+
+    private fun conflictOf(): uniffi.nz_ffi.PlaylistConflict? {
+        writeConflict?.let { return it }
+        val server = serverVersion ?: return null
+        if (heldVersion == server) return null
+        staleConflicts += 1
+        heldVersion = server
+        return uniffi.nz_ffi.PlaylistConflict.CONTENT
+    }
+
     override suspend fun setLiked(key: String, liked: Boolean) {
+        writeGate?.await()
+        landed += 1
         likes += key to liked
         if (likeFails) error("hors ligne")
     }
@@ -354,7 +390,7 @@ class FakePlaylistService(
     override suspend fun playlist(id: String): PlaylistPage {
         note("playlist")
         failure?.let { throw it }
-        return page ?: error("no page")
+        return (page ?: error("no page")).also { heldVersion = it.meta.version }
     }
 
     override suspend fun recommendations(id: String, limit: Int): uniffi.nz_ffi.PlaylistRecommendations {
@@ -375,10 +411,12 @@ class FakePlaylistService(
 
     override suspend fun saveOrder(id: String): PlaylistReordered {
         note("saveOrder")
+        writeGate?.await()
+        landed += 1
         orderSaves += 1
         writeFailure?.let { throw it }
         val rows = page?.rows ?: FakeRows(emptyList())
-        return PlaylistReordered(rows, version = 2L, conflict = writeConflict)
+        return PlaylistReordered(rows, version = 2L, conflict = conflictOf())
     }
 
     override suspend fun rows(id: String): PlaylistRows? {
@@ -396,10 +434,12 @@ class FakePlaylistService(
 
     override suspend fun saveAppend(id: String): PlaylistWritten {
         note("saveAppend")
+        writeGate?.await()
+        landed += 1
         writeFailure?.let { throw it }
         return PlaylistWritten(
             page = page?.copy(meta = PlaylistFixtures.meta(version = 3u)) ?: error("no page"),
-            conflict = writeConflict,
+            conflict = conflictOf(),
         )
     }
 
@@ -414,12 +454,16 @@ class FakePlaylistService(
 
     override suspend fun saveCut(id: String, indexes: List<Int>): PlaylistWritten {
         note("saveCut")
+        writeGate?.await()
+        landed += 1
         writeFailure?.let { throw it }
-        return PlaylistWritten(page ?: error("no page"), conflict = writeConflict)
+        return PlaylistWritten(page ?: error("no page"), conflict = conflictOf())
     }
 
     override suspend fun edit(id: String, title: String?, description: String?): PlaylistWritten {
         note("edit:${title.orEmpty()}")
+        writeGate?.await()
+        landed += 1
         writeFailure?.let { throw it }
         val current = page ?: error("no page")
         // The server's page now carries the new name (the model adopts it).
@@ -430,7 +474,7 @@ class FakePlaylistService(
             ),
         )
         page = renamed
-        return PlaylistWritten(renamed, conflict = writeConflict)
+        return PlaylistWritten(renamed, conflict = conflictOf())
     }
 
     override suspend fun delete(id: String) {

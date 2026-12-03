@@ -45,6 +45,9 @@ enum class SearchTab { All, Tracks, Artists, Albums, Playlists }
  *   « Réessayer », under the same list (rule 3).
  * - **The radio plays from what is on screen** (`searchAsRadio`): the first title
  *   before any request, and the player's own refill tops the queue up.
+ * - **The device's terms are a disk read/write** (the core's SQLite kv): never on
+ *   the main thread. They run on [io], one after the other ([kv]), so a read
+ *   started before a write never paints over it.
  *
  * The numbers the lot is held to: a settled query = 2 requests cold, 0 blocking
  * warm (the kept copy), and « daft punk » typed fast = 2 requests (`onQuery` nine
@@ -114,11 +117,9 @@ class SearchModel(
         data class Failed(val failure: SearchFallback) : YoutubeUi
     }
 
-    private val _state = MutableStateFlow(
-        State(
-            recent = runCatching { service.recentSearches() }.getOrDefault(emptyList()),
-        ),
-    )
+    // « Récents » are read by `start()`, on `io`: building the model costs no
+    // disk read on the main thread.
+    private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
     /** The debounced read (the list and, after it, the fallback). */
@@ -126,6 +127,22 @@ class SearchModel(
 
     /** The fallback's own beat, armed by an answer. */
     private var youtubeJob: Job? = null
+
+    /** The last of the device-term reads/writes: the next one runs after it. */
+    private var kvJob: Job? = null
+
+    /**
+     * A read or write of the device's terms, on [io] and in call order (each
+     * waits for the previous one), so « Effacer » after a pending read is never
+     * undone by that read landing late.
+     */
+    private fun kv(block: suspend () -> Unit) {
+        val previous = kvJob
+        kvJob = scope.launch {
+            previous?.join()
+            block()
+        }
+    }
 
     /**
      * Reads the screen's first answer: the kept copy of the term the shell handed
@@ -135,13 +152,18 @@ class SearchModel(
         // What the SESSION already knows, before any search: the device's terms,
         // whether the shows exist for this account, and whether the fallback can
         // be asked at all. Read once, so nothing on the screen appears and then
-        // vanishes under the first answer.
-        _state.update {
-            it.copy(
-                recent = runCatching { service.recentSearches() }.getOrDefault(emptyList()),
-                showsAvailable = runCatching { service.isAdmin() }.getOrDefault(false),
-                youtubeAvailable = runCatching { service.youtubeAvailable() }.getOrDefault(false),
-            )
+        // vanishes under the first answer. Disk and the core's locks: on `io`.
+        kv {
+            val known = withContext(io) {
+                Triple(
+                    runCatching { service.recentSearches() }.getOrDefault(emptyList()),
+                    runCatching { service.isAdmin() }.getOrDefault(false),
+                    runCatching { service.youtubeAvailable() }.getOrDefault(false),
+                )
+            }
+            _state.update {
+                it.copy(recent = known.first, showsAvailable = known.second, youtubeAvailable = known.third)
+            }
         }
         val initial = term?.trim().orEmpty()
         if (initial.length >= service.minTerm) {
@@ -193,8 +215,13 @@ class SearchModel(
         if (term.length < service.minTerm || _state.value.importOffer != null) return
         val current = _state.value
         val already = current.answer?.takeIf { it.term == term && !current.stale }
-        runCatching { service.noteSearch(term) }
-        _state.update { it.copy(recent = runCatching { service.recentSearches() }.getOrDefault(emptyList())) }
+        kv {
+            val recent = withContext(io) {
+                runCatching { service.noteSearch(term) }
+                runCatching { service.recentSearches() }.getOrNull()
+            }
+            if (recent != null) _state.update { it.copy(recent = recent) }
+        }
         if (already != null) {
             if (current.youtube !is YoutubeUi.Waiting && !already.youtubeAnswered) {
                 armFallback(term, already)
@@ -220,14 +247,19 @@ class SearchModel(
         val state = _state.value
         val searched = state.searchedTerm
         if (searched != null && searched == state.term) {
-            runCatching { service.noteSearch(searched) }
+            kv { withContext(io) { runCatching { service.noteSearch(searched) } } }
         }
     }
 
     /** « Effacer » — the device forgets them (one write, no request). */
     fun clearRecent() {
-        runCatching { service.clearRecentSearches() }
+        // The chips go at once; the write follows on `io`, and a read still in
+        // flight cannot bring them back (it ran before, `kv` keeps the order).
         _state.update { it.copy(recent = emptyList()) }
+        kv {
+            withContext(io) { runCatching { service.clearRecentSearches() } }
+            _state.update { it.copy(recent = emptyList()) }
+        }
     }
 
     /**
@@ -492,10 +524,12 @@ class SearchModel(
     }
 
     /** One answer on screen; the fallback's standing comes with it. */
-    private fun paint(answer: SearchAnswer, stale: Boolean) {
-        // Read OUTSIDE the update: its lambda may run twice, and an FFI call is
-        // not something to repeat for a state change.
-        val admin = runCatching { service.isAdmin() }.getOrDefault(false)
+    private suspend fun paint(answer: SearchAnswer, stale: Boolean) {
+        // Read OUTSIDE the update (its lambda may run twice, and an FFI call is
+        // not something to repeat for a state change), on `io`, and only while
+        // the session has not already said the shows exist.
+        val admin = _state.value.showsAvailable ||
+            withContext(io) { runCatching { service.isAdmin() }.getOrDefault(false) }
         _state.update {
             it.copy(
                 answer = answer,

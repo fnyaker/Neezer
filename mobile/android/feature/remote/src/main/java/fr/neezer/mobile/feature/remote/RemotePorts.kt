@@ -123,7 +123,20 @@ interface RemoteService {
 
     fun localSettings(): RemoteLocalSettings
 
-    fun subscribe(listener: RemoteListener)
+    /**
+     * Registers [listener] (called on Rust's thread, on every CHANGE). Blocking:
+     * call it off Main. The answer REMOVES it from Rust again — a model closes it
+     * when its screen goes away.
+     */
+    fun subscribe(listener: RemoteListener): RemoteSubscription
+}
+
+/**
+ * One model's listener in Rust. [close] removes it there (`RemoteApi.unsubscribe`);
+ * closing twice is a no-op.
+ */
+fun interface RemoteSubscription {
+    fun close()
 }
 
 /**
@@ -205,8 +218,11 @@ object NzRemoteService : RemoteService {
     override fun localSettings(): RemoteLocalSettings =
         ((NzBridge.core?.remote()) ?: throw Unavailable()).localSettings()
 
-    override fun subscribe(listener: RemoteListener) {
-        (NzBridge.core?.remote() ?: throw Unavailable()).subscribe(listener)
+    override fun subscribe(listener: RemoteListener): RemoteSubscription {
+        val api = NzBridge.core?.remote() ?: throw Unavailable()
+        val id = api.subscribe(listener)
+        val open = java.util.concurrent.atomic.AtomicBoolean(true)
+        return RemoteSubscription { if (open.compareAndSet(true, false)) api.unsubscribe(id) }
     }
 }
 

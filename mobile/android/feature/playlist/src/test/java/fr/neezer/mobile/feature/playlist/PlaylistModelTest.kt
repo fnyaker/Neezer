@@ -40,6 +40,11 @@ class PlaylistModelTest {
         val scope = kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.test.StandardTestDispatcher(test.testScheduler),
         )
+
+        /** The process's write scope, stood in for: the same scheduler, its own life. */
+        val writes = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.test.StandardTestDispatcher(test.testScheduler),
+        )
         val service = FakePlaylistService()
         val player = FakePlayer()
         val sharer = FakeSharer()
@@ -56,10 +61,13 @@ class PlaylistModelTest {
                 toasts += text
                 retryValue = retry
             },
+            writeScope = writes,
+            changedElsewhere = { 0L },
         )
 
         fun close() {
             scope.cancel()
+            writes.cancel()
         }
     }
 

@@ -382,8 +382,11 @@ class SearchModelTest {
         assertEquals(1, bench.service.searches)
         assertEquals("Air", bench.service.terms.single())
         bench.model.clearRecent()
+        // The chips go at once; the write itself runs on `io` (audit 17).
         assertTrue(bench.model.state.value.recent.isEmpty())
+        advanceUntilIdle()
         assertTrue(bench.service.recents.isEmpty())
+        assertTrue(bench.model.state.value.recent.isEmpty())
     }
 
     /** Leaving remembers what was really searched, and only that. */
@@ -392,6 +395,7 @@ class SearchModelTest {
         bench.model.onQuery("daft punk")
         advanceUntilIdle()
         bench.model.leave()
+        advanceUntilIdle()
         assertEquals(listOf("daft punk"), bench.service.recents)
 
         // A word the box still holds but nobody searched is not remembered
@@ -399,6 +403,7 @@ class SearchModelTest {
         bench.service.recents.clear()
         bench.model.onQuery("ka")
         bench.model.leave()
+        advanceUntilIdle()
         assertTrue(bench.service.recents.isEmpty())
     }
 
@@ -421,5 +426,108 @@ class SearchModelTest {
         advanceUntilIdle()
         assertFalse(bench.model.state.value.radioBusy)
         assertTrue(bench.toasts.isNotEmpty())
+    }
+
+    /** An `io` that knows whether a call runs inside it. */
+    private class IoProbe(private val delegate: kotlinx.coroutines.CoroutineDispatcher) :
+        kotlinx.coroutines.CoroutineDispatcher() {
+        override fun isDispatchNeeded(context: kotlin.coroutines.CoroutineContext): Boolean = true
+
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+            delegate.dispatch(context, Runnable {
+                inside.set(true)
+                try {
+                    block.run()
+                } finally {
+                    inside.set(false)
+                }
+            })
+        }
+
+        companion object {
+            val inside: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
+        }
+    }
+
+    /** The device-term calls (the core's SQLite kv), each noted on or off `io`. */
+    private class ProbedTerms(val inner: FakeSearchService = FakeSearchService()) : SearchService by inner {
+        val offIo = mutableListOf<String>()
+        var onIo = 0
+
+        private fun note(what: String) {
+            if (IoProbe.inside.get()) onIo++ else offIo += what
+        }
+
+        override fun recentSearches(): List<String> {
+            note("recentSearches")
+            return inner.recentSearches()
+        }
+
+        override fun noteSearch(term: String) {
+            note("noteSearch")
+            inner.noteSearch(term)
+        }
+
+        override fun clearRecentSearches() {
+            note("clearRecentSearches")
+            inner.clearRecentSearches()
+        }
+
+        override fun isAdmin(): Boolean {
+            note("isAdmin")
+            return inner.isAdmin()
+        }
+
+        override fun youtubeAvailable(): Boolean {
+            note("youtubeAvailable")
+            return inner.youtubeAvailable()
+        }
+    }
+
+    /**
+     * Audit 17: building the model, `start`, Enter, leaving and « Effacer » touch
+     * the device's terms (a SQLite read or write in the core) on `io`, never on
+     * the caller's (main) thread — and in call order, so a read started before
+     * « Effacer » never brings the chips back. Measured on the old code: 8 calls
+     * on the caller's thread (recentSearches at construction, recentSearches +
+     * isAdmin + youtubeAvailable in start, noteSearch + recentSearches on Enter,
+     * noteSearch on leave, clearRecentSearches), 0 on io; here 0 on the caller's
+     * thread and 7 on io (construction no longer reads at all).
+     */
+    @Test
+    fun theDeviceTermsAreReadAndWrittenOnIo() = runTest {
+        val service = ProbedTerms()
+        service.inner.recents = mutableListOf("Air", "Daft Punk")
+        val model = SearchModel(
+            service = service,
+            player = FakeSearchPlayer(),
+            scope = this,
+            io = IoProbe(StandardTestDispatcher(testScheduler)),
+            toast = {},
+        )
+        assertEquals("building the model reads nothing", emptyList<String>(), service.offIo)
+
+        model.start(null)
+        assertEquals(emptyList<String>(), service.offIo)
+        advanceUntilIdle()
+        assertEquals(listOf("Air", "Daft Punk"), model.state.value.recent)
+
+        model.onQuery("daft punk")
+        model.submit()
+        advanceUntilIdle()
+        // The fake folds case like the core: « Daft Punk » becomes the new term.
+        assertEquals(listOf("daft punk", "Air"), model.state.value.recent)
+
+        model.leave()
+        model.clearRecent()
+        assertTrue("the chips go at once", model.state.value.recent.isEmpty())
+        advanceUntilIdle()
+        assertTrue(service.inner.recents.isEmpty())
+        assertTrue(model.state.value.recent.isEmpty())
+        assertEquals(emptyList<String>(), service.offIo)
+        // 7 term reads and writes, plus the two answers' « may this account see
+        // the shows? » (a member: asked again per answer, on io — it was read on
+        // the main thread before: `[isAdmin, isAdmin]` off io).
+        assertEquals(9, service.onIo)
     }
 }

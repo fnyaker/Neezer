@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.remote
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,6 +30,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 fun RemoteHostNotice(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val model = remember(scope) { RemoteModel(NzRemoteService, scope) }
+    DisposableEffect(model) { onDispose { model.dispose() } }
     val state by model.state.collectAsState()
 
     LaunchedEffect(model) { model.resumeHostAtStart() }

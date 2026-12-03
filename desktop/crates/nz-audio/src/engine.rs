@@ -208,6 +208,16 @@ struct Inner {
     /// Bumped by every `load`/`seek`: a loader whose mark is stale installs
     /// nothing.
     load_gen: AtomicU64,
+    /// Bumped by everything that changes WHICH ROW is current — a load, a
+    /// promotion, a stop, a fade-out, a dropped next — and NOT by a seek. A
+    /// preload is tied to it: a seek inside the row it follows neither cancels
+    /// it nor wipes the voice it built (it did: `land_seek` sent
+    /// `InstallNext(None)` and the app never asked again, so the end of a title
+    /// the person had scrubbed opened the next one cold — no crossfade, a gap).
+    row_gen: AtomicU64,
+    /// The preload still OPENING (`preload_next` asked, not installed or failed
+    /// yet), so the app can tell "being built" from "lost" (`preloading_id`).
+    preloading: Mutex<Option<(String, u64)>>,
     gen_seq: AtomicU64,
     playing: AtomicBool,
     stopped: Arc<AtomicBool>,
@@ -414,6 +424,8 @@ impl Engine {
                 state: Mutex::new(State { current: None }),
                 preloaded,
                 load_gen: AtomicU64::new(0),
+                row_gen: AtomicU64::new(0),
+                preloading: Mutex::new(None),
                 gen_seq: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -486,6 +498,8 @@ impl Engine {
                 state: Mutex::new(State { current: None }),
                 preloaded,
                 load_gen: AtomicU64::new(0),
+                row_gen: AtomicU64::new(0),
+                preloading: Mutex::new(None),
                 gen_seq: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -506,6 +520,7 @@ impl Engine {
     pub fn load(&self, id: &str, quality: Quality, start: Option<f64>) {
         let inner = Arc::clone(&self.inner);
         let mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let row = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let id = id.to_string();
         let loading = Arc::clone(&inner);
         inner.spawn_loader(format!("nz-load-{mark}"), move || {
@@ -520,7 +535,7 @@ impl Engine {
                 return;
             }
             match guarded_build(&loading, &id, quality, start, Lane::User, true, &wanted) {
-                Ok(built) => loading.install_current(mark, &id, quality, built),
+                Ok(built) => loading.install_current(mark, &id, quality, built, Some(row)),
                 // A load SUPERSEDED by a later one (the person tapped another
                 // track while this one was still opening) is not a failure:
                 // nothing is wrong with this track, it is simply not wanted any
@@ -546,8 +561,47 @@ impl Engine {
     /// to); the player calls it for a command that replaces the queue or the row
     /// (before the transport resumes the old voice) and again in `play_rows`.
     pub fn stop_current(&self) {
+        self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
         self.inner.clear_preloaded();
         self.inner.send(MixerCmd::InstallCurrent(None));
+    }
+
+    /// [`Engine::stop_current`] for a MANUAL change with « Adoucir les
+    /// changements manuels » on (`fade.onSkip`): the voice playing fades out
+    /// over `fade.skipSeconds` from the next buffer instead of being cut dead,
+    /// and the voice the next `load` installs rises over the same length under
+    /// it — `Player.svelte#startSkipCrossfade`'s overlap, for a row that was not
+    /// preloaded. The preloaded next voice is dropped (it belonged to the row
+    /// left behind) and, as with a stop, no `Started`/`Ended` is emitted for the
+    /// voice fading out: it is no longer the mixer's current one. Without the
+    /// setting (or for an episode) the mixer cuts as [`Engine::stop_current`].
+    pub fn fade_out_current(&self) {
+        self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
+        // The fading voice belongs to the MIXER now (it stops it when its ramp
+        // ends, or when anything drops it): the next load must not stop its
+        // decoder, or the ramp starves after the half second its ring holds.
+        let _ = self
+            .inner
+            .state
+            .lock()
+            .expect("engine state poisoned")
+            .current
+            .take();
+        let mut slot = self.inner.preloaded.lock().expect("preloaded poisoned");
+        slot.take();
+        self.inner.send(MixerCmd::FadeOutCurrent);
+    }
+
+    /// Drop the queued next voice: the queue has no next row any more (« Vider
+    /// la file », the last row reached). Without this the mixer kept the removed
+    /// row queued and handed over to it — faded it in, with the crossfade on —
+    /// at the end of the title.
+    pub fn clear_next(&self) {
+        self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
+        let mut slot = self.inner.preloaded.lock().expect("preloaded poisoned");
+        if slot.take().is_some() {
+            self.inner.send(MixerCmd::InstallNext(None));
+        }
     }
 
     /// The highest voice generation this engine has allocated. A caller that
@@ -562,32 +616,53 @@ impl Engine {
     /// the handover is a ring the mixer already has.
     pub fn preload_next(&self, id: &str, quality: Quality) {
         let inner = Arc::clone(&self.inner);
-        let mark = inner.load_gen.load(Ordering::SeqCst);
+        // The ROW generation, not the load one: a seek in the row this follows
+        // must not cancel it (see `row_gen`).
+        let mark = inner.row_gen.load(Ordering::SeqCst);
         let id = id.to_string();
+        *inner.preloading.lock().expect("preloading poisoned") = Some((id.clone(), mark));
         let loading = Arc::clone(&inner);
         inner.spawn_loader(format!("nz-preload-{id}"), move || {
-            if loading.stopped.load(Ordering::Relaxed)
-                || mark != loading.load_gen.load(Ordering::SeqCst)
-            {
-                return;
-            }
             let wanted = || {
                 !loading.stopped.load(Ordering::Relaxed)
-                    && mark == loading.load_gen.load(Ordering::SeqCst)
+                    && mark == loading.row_gen.load(Ordering::SeqCst)
             };
-            match guarded_build(&loading, &id, quality, None, Lane::Prefetch, false, &wanted) {
-                Ok(built) => loading.install_next(mark, &id, quality, built),
-                // A prefetch that fails is not a verdict about the track: the
-                // app can try again when it becomes current (rule 3, *A failure
-                // to reach a provider is never a verdict*). It is silent when the
-                // engine is closing, and when a newer load made this one moot.
-                Err(e) => {
-                    if mark == loading.load_gen.load(Ordering::SeqCst) {
-                        loading.fail(Some(&id), e);
+            if wanted() {
+                match guarded_build(&loading, &id, quality, None, Lane::Prefetch, false, &wanted) {
+                    Ok(built) => loading.install_next(mark, &id, quality, built),
+                    // A prefetch that fails is not a verdict about the track:
+                    // the app can try again when it becomes current (rule 3, *A
+                    // failure to reach a provider is never a verdict*). It is
+                    // silent when the engine is closing, and when a newer load
+                    // made this one moot.
+                    Err(e) => {
+                        if mark == loading.row_gen.load(Ordering::SeqCst) {
+                            loading.fail(Some(&id), e);
+                        }
                     }
                 }
             }
+            let mut pending = loading.preloading.lock().expect("preloading poisoned");
+            if pending
+                .as_ref()
+                .is_some_and(|(asked, at)| *asked == id && *at == mark)
+            {
+                *pending = None;
+            }
         });
+    }
+
+    /// The id of the preload still being OPENED (asked, neither installed nor
+    /// failed yet), while the row it follows is still the current one.
+    pub fn preloading_id(&self) -> Option<String> {
+        let mark = self.inner.row_gen.load(Ordering::SeqCst);
+        self.inner
+            .preloading
+            .lock()
+            .expect("preloading poisoned")
+            .as_ref()
+            .filter(|(_, at)| *at == mark)
+            .map(|(id, _)| id.clone())
     }
 
     /// The id of the voice the last `preload_next` queued, while it is still
@@ -620,13 +695,17 @@ impl Engine {
         // over the promoted voice (`install_current` only drops a stale mark),
         // so the speaker played the old row while the queue named this one.
         self.inner.load_gen.fetch_add(1, Ordering::SeqCst);
+        self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
         {
+            // The voice left behind is NOT stopped here: the mixer keeps it as
+            // its outgoing voice for the skip's ramp and stops it when the ramp
+            // ends. Stopping its decoder now starved that ramp after the half
+            // second its ring held (measured: a 1 s « Adoucir les changements
+            // manuels » heard for 0.52 s).
             let mut state = self.inner.state.lock().expect("engine state poisoned");
-            if let Some(old) = state.current.replace(Slot {
+            state.current = Some(Slot {
                 status: Arc::clone(&preloaded.status),
-            }) {
-                old.status.stop();
-            }
+            });
         }
         self.inner.send(MixerCmd::PromoteNext {
             generation: preloaded.generation,
@@ -1120,7 +1199,19 @@ impl Inner {
         });
     }
 
-    fn install_current(&self, mark: u64, id: &str, quality: Quality, built: Built) {
+    /// `row` is the load's own row generation: a preloaded voice ASKED before
+    /// it belongs to the row this load replaces and is wiped, one asked after
+    /// it (the `PreloadNext` that follows the `Load`, which may land FIRST when
+    /// it reads the play cache while this opens the network) is kept. `None` is
+    /// a seek: the same row, whose next voice stays.
+    fn install_current(
+        &self,
+        mark: u64,
+        id: &str,
+        quality: Quality,
+        built: Built,
+        row: Option<u64>,
+    ) {
         if self.stopped.load(Ordering::Relaxed) || mark != self.load_gen.load(Ordering::SeqCst) {
             built.stop();
             return;
@@ -1148,10 +1239,12 @@ impl Inner {
         // wiped from it while its record survived, and the skip that promoted
         // that record changed nothing in the mixer (the queue named the row, the
         // speaker kept the old one).
-        {
+        if let Some(row) = row {
             let mut slot = self.preloaded.lock().expect("preloaded poisoned");
-            self.send(MixerCmd::InstallNext(None));
-            slot.take();
+            if slot.as_ref().is_none_or(|pending| pending.mark < row) {
+                self.send(MixerCmd::InstallNext(None));
+                slot.take();
+            }
         }
         self.send(MixerCmd::InstallCurrent(Some(built.consumer)));
         if self.playing.load(Ordering::SeqCst) {
@@ -1163,7 +1256,7 @@ impl Inner {
         // The check, the mixer command and the record are ONE step under the
         // record's lock (see `install_current`).
         let mut slot = self.preloaded.lock().expect("preloaded poisoned");
-        if self.stopped.load(Ordering::Relaxed) || mark != self.load_gen.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::Relaxed) || mark != self.row_gen.load(Ordering::SeqCst) {
             built.stop();
             return;
         }
@@ -1187,6 +1280,7 @@ impl Inner {
             quality,
             generation: built.generation,
             status: Arc::clone(&built.status),
+            mark,
         });
     }
 
@@ -1195,7 +1289,8 @@ impl Inner {
     /// (`docs/agents/playback.md`, *A transport action always wins*).
     fn land_seek(&self, mark: u64, id: &str, quality: Quality, built: Built) {
         let position_s = built.position_s;
-        self.install_current(mark, id, quality, built);
+        // A seek stays in the row: its preloaded next voice is still the next.
+        self.install_current(mark, id, quality, built, None);
         let deadline = Instant::now() + Duration::from_millis(500);
         while (self.shared.clock.base() - position_s).abs() > 0.001 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));

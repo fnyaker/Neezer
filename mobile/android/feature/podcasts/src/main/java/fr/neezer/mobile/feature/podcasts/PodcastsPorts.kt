@@ -59,6 +59,12 @@ interface PodcastService {
     /** The next cursor's page, appended to what the device holds. */
     suspend fun showMore(id: String): ShowPageData
 
+    /**
+     * The archive poll: the show's fresh header, one request. The rows and the
+     * cursor the device holds stay (never cut back to the first page).
+     */
+    suspend fun showStatus(id: String): ShowData
+
     /** The episodes `start..start+count` of the loaded page. No request. */
     suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData>
 
@@ -149,6 +155,8 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
     override suspend fun show(id: String): ShowPageData = screens.podcastShow(id)
 
     override suspend fun showMore(id: String): ShowPageData = screens.podcastShowMore(id)
+
+    override suspend fun showStatus(id: String): ShowData = screens.podcastShowStatus(id)
 
     override suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData> =
         screens.podcastEpisodeCards(id, start.coerceAtLeast(0).c, count.coerceAtLeast(0).c)

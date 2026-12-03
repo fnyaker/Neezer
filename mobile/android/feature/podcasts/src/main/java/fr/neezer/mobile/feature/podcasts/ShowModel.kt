@@ -1,9 +1,12 @@
 package fr.neezer.mobile.feature.podcasts
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.ChaptersData
 import uniffi.nz_ffi.EpisodeData
 import uniffi.nz_ffi.EpisodeMarkerData
@@ -37,6 +41,13 @@ import uniffi.nz_ffi.TranscriptSearchData
  * - **the transcription job** — started optimistically, then polled until it
  *   settles (`pollTranscript`), and the archive switch polled while its count
  *   moves (`watchArchive`, the SPA's 6 s and its five-stall stop).
+ *
+ * Every call into the core runs on [io], never on the caller's thread: a sync
+ * FFI call reads the disk, and UniFFI polls an async one on the thread that
+ * awaits it (JSON parsed and the store written on Main while the list scrolls,
+ * audit 2026-12-03, finding 5). Every WRITE runs on [writes], which outlives
+ * the screen: leaving the page right after « Archiver » no longer cancels the
+ * request half-way (finding 3).
  */
 class ShowModel(
     private val service: PodcastService,
@@ -48,6 +59,10 @@ class ShowModel(
     private val archivePollMs: Long = 6_000,
     /** The transcript poll's period (`TRANSCRIPT_POLL_MS`). */
     private val transcriptPollMs: Long = 10_000,
+    /** Where every core call runs; a test passes its own dispatcher. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Where a write runs, so it finishes after the page is left. */
+    private val writes: CoroutineScope = NzWrites.scope,
 ) {
     /** Everything the show page draws. */
     data class State(
@@ -62,8 +77,17 @@ class ShowModel(
         val loaded: Int = 0,
         /** The cursor of the next page, `null` on the last one. */
         val next: String? = null,
-        /** The drawn rows of the visible window, by absolute index. */
+        /**
+         * The drawn rows of the visible window, by absolute index — rows of the
+         * list [epoch] names, never of a list it replaced.
+         */
         val cards: Map<Int, EpisodeData> = emptyMap(),
+        /**
+         * Bumps when a page REPLACES the list (the copy, then the fresh read):
+         * an index means another episode afterwards, so the cards of the old
+         * list are dropped and a fetch started on it lands nowhere.
+         */
+        val epoch: Long = 0,
         val loadingMore: Boolean = false,
         val moreFailure: String? = null,
         /** The archive switch is in flight. */
@@ -148,6 +172,23 @@ class ShowModel(
             get() = searchBusy || searchQuery.isNotEmpty() || cards.values.any { it.transcript?.ready == true }
 
         val isSearching: Boolean get() = searchQuery.trim().isNotEmpty()
+
+        /**
+         * The list's key for row [index], unique whatever [cards] holds: the
+         * episode id for the first row that holds it, the index otherwise. A
+         * LazyColumn crashes on a duplicate key, and an id held at two indices
+         * (a list that shifted under its cards) used to be exactly that.
+         */
+        fun rowKey(index: Int): String {
+            val card = cards[index] ?: return "s:$index"
+            return if (firstIndex[card.id] == index) "e:${card.id}" else "d:$index"
+        }
+
+        private val firstIndex: Map<String, Int> by lazy {
+            val out = HashMap<String, Int>(cards.size)
+            cards.keys.sorted().forEach { at -> out.putIfAbsent(cards.getValue(at).id, at) }
+            out
+        }
     }
 
     private val _state = MutableStateFlow(State())
@@ -160,21 +201,29 @@ class ShowModel(
     private var transcribeWatchJob: Job? = null
     private var stalled = 0
 
+    /** The rows the viewport last reported, re-read when a page replaces the list. */
+    private var lastWindow: IntRange? = null
+
+    /** One core call, on [io]. */
+    private suspend fun <T> core(block: suspend PodcastService.() -> T): T =
+        withContext(io) { service.block() }
+
     /** Opens the show: the copy first, then the first page (2 requests). */
     fun load(id: String) {
         if (_state.value.id == id && loadJob?.isActive == true) return
         loadJob?.cancel()
         archiveJob?.cancel()
         transcribeWatchJob?.cancel()
-        _state.value = State(id = id)
+        lastWindow = null
+        _state.value = State(id = id, epoch = _state.value.epoch + 1)
         loadJob = scope.launch {
             screenFlow(
-                cached = { service.cachedShow(id) },
-                fresh = { service.show(id) },
+                cached = { core { cachedShow(id) } },
+                fresh = { core { show(id) } },
             ).collect { value ->
                 when (value) {
                     is ScreenState.Loading -> _state.update { it.copy(loading = true) }
-                    is ScreenState.Ready -> apply(value.data, stale = value.stale)
+                    is ScreenState.Ready -> replace(value.data, stale = value.stale)
                     is ScreenState.Failed -> _state.update {
                         it.copy(
                             loading = false,
@@ -193,14 +242,50 @@ class ShowModel(
         if (id.isNotEmpty()) load(id)
     }
 
-    /** The page (or a further page) landed. */
-    private fun apply(page: uniffi.nz_ffi.ShowPageData, stale: Boolean) {
+    /**
+     * A page that REPLACES the list landed (the device's copy, then the fresh
+     * read). Its index 0 may be another episode than the old list's (one
+     * published since): the old cards are dropped, not kept beside a shifted
+     * list. The rows the viewport shows are read from the NEW list first (one
+     * in-memory call) and land in the same state as the page, so the screen
+     * never paints a skeleton frame nor a stale row.
+     *
+     * Measured (`a fresh page with a new episode on top shifts every row`):
+     * before, 12 of 21 drawn rows were the copy's episode one index off and
+     * one id was held at two indices (the LazyColumn's duplicate-key crash);
+     * now 0 and 0.
+     */
+    private suspend fun replace(page: uniffi.nz_ffi.ShowPageData, stale: Boolean) {
+        val id = _state.value.id
+        val loaded = page.loaded.toInt()
+        val window = lastWindow?.let { range ->
+            val first = range.first.coerceIn(0, (loaded - 1).coerceAtLeast(0))
+            first..range.last.coerceIn(first, (loaded - 1).coerceAtLeast(first))
+        }
+        val fetched = if (window != null && loaded > 0) {
+            runCatching { core { episodeCards(id, window.first, window.last - window.first + 1) } }
+                .getOrNull()
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+        val markers = markersOf(fetched)
+        val cards = HashMap<Int, EpisodeData>(fetched.size)
+        if (window != null) {
+            fetched.forEachIndexed { offset, card ->
+                cards[window.first + offset] = card.copy(markers = markers[card.id] ?: card.markers)
+            }
+        }
+        if (_state.value.id != id) return
         _state.update { current ->
             current.copy(
                 show = page.show,
                 handle = page.episodes,
-                loaded = page.loaded.toInt(),
+                loaded = loaded,
                 next = page.next,
+                cards = cards,
+                epoch = current.epoch + 1,
+                markers = current.markers + markers,
                 loading = false,
                 failure = null,
                 stale = stale,
@@ -210,6 +295,28 @@ class ShowModel(
             )
         }
         if (!stale) startWatching()
+    }
+
+    /**
+     * A further page landed: it APPENDS to the list, so every index held so
+     * far still names the same episode and the cards stay.
+     */
+    private fun append(page: uniffi.nz_ffi.ShowPageData) {
+        _state.update { current ->
+            current.copy(
+                show = page.show,
+                handle = page.episodes,
+                loaded = page.loaded.toInt(),
+                next = page.next,
+                loading = false,
+                failure = null,
+                stale = false,
+                loadingMore = false,
+                moreFailure = null,
+                version = current.version + 1,
+            )
+        }
+        startWatching()
     }
 
     /** The SPA's `pollArchive`/`watchTranscript` start: a job still running. */
@@ -235,15 +342,20 @@ class ShowModel(
     fun onVisible(first: Int, last: Int, scrolling: Boolean) {
         val state = _state.value
         if (state.loaded == 0) return
-        val start = first.coerceAtLeast(0)
+        val start = first.coerceIn(0, state.loaded - 1)
         val end = last.coerceIn(start, state.loaded - 1)
+        lastWindow = start..end
         val missing = (start..end).any { state.cards[it] == null }
         if (missing) {
+            val epoch = state.epoch
             scope.launch {
-                val cards = service.episodeCards(state.id, start, end - start + 1)
+                val cards = core { episodeCards(state.id, start, end - start + 1) }
                 if (cards.isEmpty()) return@launch
                 val markers = markersOf(cards)
                 _state.update { current ->
+                    // Read on a list that was replaced meanwhile: these indices
+                    // name other episodes now.
+                    if (current.epoch != epoch || current.id != state.id) return@update current
                     val next = HashMap(current.cards)
                     cards.forEachIndexed { offset, card ->
                         val at = start + offset
@@ -269,8 +381,8 @@ class ShowModel(
         _state.update { it.copy(loadingMore = true, moreFailure = null) }
         moreJob = scope.launch {
             try {
-                val page = service.showMore(state.id)
-                apply(page, stale = false)
+                val page = core { showMore(state.id) }
+                append(page)
             } catch (error: Throwable) {
                 _state.update {
                     it.copy(
@@ -303,9 +415,9 @@ class ShowModel(
                 version = it.version + 1,
             )
         }
-        scope.launch {
+        writes.launch {
             try {
-                val answer = service.autoArchive(state.id, on)
+                val answer = core { autoArchive(state.id, on) }
                 _state.update {
                     it.copy(
                         show = it.show?.copy(
@@ -341,8 +453,15 @@ class ShowModel(
     }
 
     /**
-     * One archive poll: re-read the show, and stop as soon as it is complete,
-     * the switch is off, or five polls moved nothing (`STALL_POLLS`).
+     * One archive poll: the show's status (ONE request, `showStatus`), and stop
+     * as soon as it is complete, the switch is off, or five polls moved nothing
+     * (`STALL_POLLS`).
+     *
+     * It used to re-read the show with `show()`, which made the core store the
+     * first page ALONE: past 50 rows the list drew skeletons forever and
+     * « Charger plus » read page 2 again (finding 6). The status keeps the
+     * device's rows and cursor; when the count moved, the rows held are re-read
+     * so an episode just archived says so.
      */
     suspend fun pollArchiveOnce() {
         val state = _state.value
@@ -352,18 +471,25 @@ class ShowModel(
             return
         }
         val before = show.archivedCount
-        val fresh = runCatching { service.show(state.id) }.getOrNull()
+        val fresh = try {
+            core { showStatus(state.id) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            null
+        }
         if (fresh != null) {
-            val reachable = reachable(fresh.show, state.cards)
-            val moved = fresh.show.archivedCount > before
+            val reachable = reachable(fresh, state.cards)
+            val moved = fresh.archivedCount > before
             stalled = if (moved) 0 else stalled + 1
             _state.update {
                 it.copy(
-                    show = fresh.show,
-                    archiving = fresh.show.archivedCount.toInt() < reachable && stalled < STALL_POLLS,
+                    show = fresh,
+                    archiving = fresh.archivedCount.toInt() < reachable && stalled < STALL_POLLS,
                     version = it.version + 1,
                 )
             }
+            if (moved) refreshRows()
         } else {
             stalled += 1
             if (stalled >= STALL_POLLS) _state.update { it.copy(archiving = false) }
@@ -392,7 +518,7 @@ class ShowModel(
         _state.update { it.copy(transcribeFailure = null) }
         scope.launch {
             try {
-                val settings = service.transcribeSettings(probe = force)
+                val settings = core { transcribeSettings(probe = force) }
                 _state.update {
                     it.copy(
                         transcribeSettings = settings,
@@ -402,7 +528,7 @@ class ShowModel(
                     )
                 }
             } catch (error: Throwable) {
-                val supported = service.transcriptionSupported()
+                val supported = runCatching { core { transcriptionSupported() } }.getOrNull()
                 _state.update {
                     it.copy(
                         transcribeFailure = NzErrors.text(error),
@@ -436,14 +562,16 @@ class ShowModel(
                 version = it.version + 1,
             )
         }
-        scope.launch {
+        writes.launch {
             try {
-                val answer = service.setShowTranscribe(
-                    state.id,
-                    auto = on,
-                    backlog = if (on) state.backlog else null,
-                    language = null,
-                )
+                val answer = core {
+                    setShowTranscribe(
+                        state.id,
+                        auto = on,
+                        backlog = if (on) state.backlog else null,
+                        language = null,
+                    )
+                }
                 val queued = answer.queued.toInt()
                 val skipped = answer.skipped.toInt()
                 _state.update {
@@ -483,14 +611,16 @@ class ShowModel(
         _state.update {
             it.copy(show = show.copy(transcribeLanguage = code), version = it.version + 1)
         }
-        scope.launch {
+        writes.launch {
             try {
-                val answer = service.setShowTranscribe(
-                    state.id,
-                    auto = null,
-                    backlog = null,
-                    language = code,
-                )
+                val answer = core {
+                    setShowTranscribe(
+                        state.id,
+                        auto = null,
+                        backlog = null,
+                        language = code,
+                    )
+                }
                 _state.update {
                     it.copy(show = answer.show ?: it.show, version = it.version + 1)
                 }
@@ -510,9 +640,9 @@ class ShowModel(
     fun startOne(episodeId: String) {
         val before = _state.value.cards.values.firstOrNull { it.id == episodeId }?.transcript
         _state.update { setTranscript(it, episodeId, QUEUED) }
-        scope.launch {
+        writes.launch {
             try {
-                service.startTranscript(episodeId, language = null, force = false)
+                core { startTranscript(episodeId, language = null, force = false) }
                 refreshEpisode(episodeId)
             } catch (error: Throwable) {
                 _state.update { setTranscript(it, episodeId, before) }
@@ -539,13 +669,13 @@ class ShowModel(
             wanted.forEach { next = setTranscript(next, it.id, QUEUED) }
             next.copy(version = next.version + 1)
         }
-        scope.launch {
+        writes.launch {
             var accepted = 0
             var skipped = 0
             var cause: String? = null
             for (episode in wanted) {
                 try {
-                    service.startTranscript(episode.id, language = null, force = false)
+                    core { startTranscript(episode.id, language = null, force = false) }
                     accepted += 1
                 } catch (error: Throwable) {
                     val already = error is uniffi.nz_ffi.NzException.Conflict &&
@@ -582,9 +712,9 @@ class ShowModel(
 
     /** `stopTranscript`: the server keeps what it wrote (`done_ms`). */
     fun stopTranscript(episodeId: String) {
-        scope.launch {
+        writes.launch {
             try {
-                service.stopTranscript(episodeId)
+                core { stopTranscript(episodeId) }
                 _state.update { setTranscript(it, episodeId, STOPPED) }
                 refreshEpisode(episodeId)
             } catch (error: Throwable) {
@@ -597,9 +727,9 @@ class ShowModel(
 
     /** A forced restart, for the panel's menu (`force: true`, a language). */
     fun restartTranscript(episodeId: String, language: String) {
-        scope.launch {
+        writes.launch {
             try {
-                service.startTranscript(episodeId, language, force = true)
+                core { startTranscript(episodeId, language, force = true) }
                 _state.update { setTranscript(it, episodeId, QUEUED) }
             } catch (error: Throwable) {
                 _state.update {
@@ -611,9 +741,9 @@ class ShowModel(
 
     /** `removeTranscript`: the server's text and this device's pages. */
     fun deleteTranscript(episodeId: String) {
-        scope.launch {
+        writes.launch {
             try {
-                service.deleteTranscript(episodeId)
+                core { deleteTranscript(episodeId) }
                 _state.update { setTranscript(it, episodeId, null) }
             } catch (error: Throwable) {
                 _state.update {
@@ -629,7 +759,7 @@ class ShowModel(
      */
     suspend fun pollTranscript(episodeId: String) {
         val page = runCatching {
-            service.transcript(episodeId, limit = 1, offset = 0, at = null, q = null)
+            core { transcript(episodeId, limit = 1, offset = 0, at = null, q = null) }
         }.getOrNull() ?: return
         _state.update { current ->
             val card = current.cards.values.firstOrNull { it.id == episodeId }
@@ -722,7 +852,7 @@ class ShowModel(
     private suspend fun runSearch(term: String) {
         _state.update { it.copy(searchBusy = true, searchFailure = null, version = it.version + 1) }
         try {
-            val answer = service.showSearch(_state.value.id, term, SHOW_SEARCH_LIMIT)
+            val answer = core { showSearch(_state.value.id, term, SHOW_SEARCH_LIMIT) }
             if (_state.value.searchQuery.trim() != term) return
             _state.update {
                 it.copy(
@@ -765,14 +895,14 @@ class ShowModel(
             )
         }
         scope.launch {
-            val cached = runCatching { service.cachedChapters(episodeId) }.getOrNull()
+            val cached = runCatching { core { cachedChapters(episodeId) } }.getOrNull()
             if (cached != null) {
                 _state.update {
                     it.copy(chapters = it.chapters + (episodeId to cached), version = it.version + 1)
                 }
             }
             try {
-                val fresh = service.chapters(episodeId)
+                val fresh = core { chapters(episodeId) }
                 _state.update {
                     it.copy(
                         chapters = it.chapters + (episodeId to fresh),
@@ -811,7 +941,7 @@ class ShowModel(
         scope.launch {
             val state = _state.value
             val card = state.cards.values.firstOrNull { it.id == episodeId }
-                ?: runCatching { service.episodeCards(state.id, 0, state.loaded) }
+                ?: runCatching { core { episodeCards(state.id, 0, state.loaded) } }
                     .getOrNull()
                     ?.firstOrNull { it.id == episodeId }
             if (card == null) {
@@ -837,9 +967,9 @@ class ShowModel(
     /** `addMarkerAt`: the chip appears first; a refusal removes it and says why. */
     fun addMarker(episodeId: String, seconds: Double, label: String? = null) {
         val positionMs = (seconds.coerceAtLeast(0.0) * 1000).toInt()
-        scope.launch {
+        writes.launch {
             try {
-                val marker = service.addMarker(episodeId, positionMs, label)
+                val marker = core { addMarker(episodeId, positionMs, label) }
                 _state.update { current ->
                     val list = (current.markers[episodeId] ?: current.cards.values
                         .firstOrNull { it.id == episodeId }?.markers ?: emptyList()) + marker
@@ -881,9 +1011,9 @@ class ShowModel(
                 version = current.version + 1,
             )
         }
-        scope.launch {
+        writes.launch {
             try {
-                service.removeMarker(marker.id)
+                core { removeMarker(marker.id) }
                 _state.update {
                     it.copy(message = "Marqueur supprimé", version = it.version + 1)
                 }
@@ -910,16 +1040,17 @@ class ShowModel(
     fun play(index: Int) {
         val state = _state.value
         val card = state.cards[index] ?: return
-        val snapshot = player.snapshot()
-        val current = snapshot?.current
-        if (current != null && current.key == card.id) {
-            player.toggle()
-            return
-        }
         scope.launch {
-            val episodes = service.episodeCards(state.id, 0, state.loaded.coerceAtLeast(index + 1))
-            if (episodes.isEmpty()) return@launch
-            player.play(episodes.map { it.row }, index, state.id)
+            withContext(io) {
+                val current = player.snapshot()?.current
+                if (current != null && current.key == card.id) {
+                    player.toggle()
+                    return@withContext
+                }
+                val episodes = service.episodeCards(state.id, 0, state.loaded.coerceAtLeast(index + 1))
+                if (episodes.isEmpty()) return@withContext
+                player.play(episodes.map { it.row }, index, state.id)
+            }
         }
     }
 
@@ -934,16 +1065,17 @@ class ShowModel(
         val index = indexOf(state, episodeId)
         if (index < 0) return
         val card = state.cards[index] ?: return
-        val snapshot = player.snapshot()
-        if (snapshot?.current?.key == card.id) {
-            player.seek(seconds)
-            return
-        }
         scope.launch {
-            val episodes = service.episodeCards(state.id, 0, state.loaded.coerceAtLeast(index + 1))
-            if (episodes.isEmpty()) return@launch
-            player.play(episodes.map { it.row }, index, state.id)
-            if (seconds > 0) player.seek(seconds)
+            withContext(io) {
+                if (player.snapshot()?.current?.key == card.id) {
+                    player.seek(seconds)
+                    return@withContext
+                }
+                val episodes = service.episodeCards(state.id, 0, state.loaded.coerceAtLeast(index + 1))
+                if (episodes.isEmpty()) return@withContext
+                player.play(episodes.map { it.row }, index, state.id)
+                if (seconds > 0) player.seek(seconds)
+            }
         }
     }
 
@@ -970,7 +1102,7 @@ class ShowModel(
         _state.update { it.copy(unsubscribing = true, message = null, version = it.version + 1) }
         scope.launch {
             try {
-                service.unsubscribe(state.id)
+                core { unsubscribe(state.id) }
                 _state.update {
                     it.copy(unsubscribing = false, confirmUnsubscribe = false, version = it.version + 1)
                 }
@@ -1014,9 +1146,10 @@ class ShowModel(
         val state = _state.value
         if (state.loaded == 0) return
         val cards = runCatching {
-            service.episodeCards(state.id, 0, minOf(state.loaded, ROWS_TO_REFRESH))
+            core { episodeCards(state.id, 0, minOf(state.loaded, ROWS_TO_REFRESH)) }
         }.getOrNull() ?: return
         _state.update { current ->
+            if (current.epoch != state.epoch || current.id != state.id) return@update current
             val next = HashMap(current.cards)
             cards.forEachIndexed { at, card -> next[at] = card }
             current.copy(cards = next, version = current.version + 1)
@@ -1027,9 +1160,10 @@ class ShowModel(
         val state = _state.value
         val index = indexOf(state, episodeId)
         if (index < 0) return
-        val card = runCatching { service.episodeCards(state.id, index, 1) }.getOrNull()?.firstOrNull()
+        val card = runCatching { core { episodeCards(state.id, index, 1) } }.getOrNull()?.firstOrNull()
             ?: return
         _state.update {
+            if (it.epoch != state.epoch || it.id != state.id) return@update it
             it.copy(cards = it.cards + (index to card), version = it.version + 1)
         }
     }
@@ -1038,7 +1172,7 @@ class ShowModel(
     private suspend fun markersOf(cards: List<EpisodeData>): Map<String, List<EpisodeMarkerData>> {
         val out = HashMap<String, List<EpisodeMarkerData>>()
         for (card in cards) {
-            val markers = runCatching { service.episodeMarkers(card.id) }.getOrNull()
+            val markers = runCatching { core { episodeMarkers(card.id) } }.getOrNull()
             if (!markers.isNullOrEmpty()) out[card.id] = markers
         }
         return out

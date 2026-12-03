@@ -5,13 +5,16 @@ import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.ShowData
 
 /**
@@ -28,12 +31,18 @@ import uniffi.nz_ffi.ShowData
  * network replaces it: a warm open costs **0 blocking requests**, and a dead
  * link keeps the copy with its « Hors ligne · version mémorisée » note
  * ([ScreenState.Ready.stale]).
+ *
+ * Every call into the core runs on [io]: the copy is a disk read, and UniFFI
+ * polls an async call on the thread that awaits it (audit 2026-12-03,
+ * finding 5).
  */
 class PodcastsModel(
     private val service: PodcastService,
     private val scope: CoroutineScope,
     /** The SPA's debounce; a test passes 0 and drives the search itself. */
     private val debounceMs: Long = 300,
+    /** Where every core call runs; a test passes its own dispatcher. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /** Everything the screen draws, in one immutable value. */
     data class State(
@@ -71,6 +80,10 @@ class PodcastsModel(
     private var loadJob: Job? = null
     private var searchJob: Job? = null
 
+    /** One core call, on [io]. */
+    private suspend fun <T> core(block: suspend PodcastService.() -> T): T =
+        withContext(io) { service.block() }
+
     /** The Podcasts shelf as it was when the shows were last read; null before. */
     @Volatile private var seen: Long? = null
 
@@ -81,8 +94,8 @@ class PodcastsModel(
         loadJob = scope.launch {
             _state.update { it.copy(loading = true, failure = null) }
             screenFlow(
-                cached = { service.cachedShows() },
-                fresh = { service.shows() },
+                cached = { core { cachedShows() } },
+                fresh = { core { shows() } },
             ).collect { value ->
                 when (value) {
                     is ScreenState.Loading -> _state.update { it.copy(loading = true) }
@@ -181,7 +194,7 @@ class PodcastsModel(
         }
         scope.launch {
             try {
-                val card = service.subscribe(url)
+                val card = core { subscribe(url) }
                 _state.update {
                     it.copy(
                         subscribing = null,
@@ -214,7 +227,7 @@ class PodcastsModel(
     private suspend fun reloadAfterSubscribe() {
         // This read covers every change made so far, this tab's own included.
         seen = NzLibrary.version(NzShelf.Podcasts)
-        runCatching { service.shows() }.onSuccess { shows ->
+        runCatching { core { shows() } }.onSuccess { shows ->
             _state.update { it.copy(shows = shows, stale = false) }
         }
     }
@@ -241,7 +254,7 @@ class PodcastsModel(
             it.copy(searching = true, searchFailure = null, version = it.version + 1)
         }
         try {
-            val results = service.search(term)
+            val results = core { search(term) }
             // An answer for a term the person has typed past is DROPPED: the
             // SPA's own `seq` guard, and why two keystrokes never flicker.
             if (_state.value.trimmedQuery != term) return

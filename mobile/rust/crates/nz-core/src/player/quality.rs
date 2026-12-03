@@ -175,6 +175,13 @@ pub struct AudioSettings {
     pub quality: Quality,
     /// Seconds of overlap between two tracks. 0 is gapless, not "no handover".
     pub crossfade_s: f32,
+    /// Seconds a MANUAL change overlaps (« Adoucir les changements manuels »,
+    /// `fade.onSkip` + `fade.skipSeconds`), 0 when the switch is off. Only heard
+    /// while `crossfade_s > 0`, exactly as the web player's `crossfadeEnabled`
+    /// gates `crossfadeOnSkip`. A row stored before the field existed reads the
+    /// SPA's default (on, 1.5 s).
+    #[serde(default = "default_skip_fade_s")]
+    pub skip_fade_s: f32,
     pub trim_silence: bool,
     /// The level below which the edges count as silence, dBFS (`fade.trimDb`).
     /// A value stored before the slider existed reads the server's default.
@@ -197,6 +204,7 @@ impl Default for AudioSettings {
         Self {
             quality: Quality::Auto,
             crossfade_s: 0.0,
+            skip_fade_s: default_skip_fade_s(),
             trim_silence: false,
             trim_db: default_trim_db(),
             normalization: Normalization::Off,
@@ -258,7 +266,16 @@ impl AudioSettings {
         }
         self.bass_db = self.bass_db.clamp(0.0, 15.0);
         self.balance = self.balance.clamp(-1.0, 1.0);
-        self.crossfade_s = self.crossfade_s.clamp(0.0, MAX_CROSSFADE_S);
+        self.crossfade_s = if self.crossfade_s.is_finite() {
+            self.crossfade_s.clamp(0.0, MAX_CROSSFADE_S)
+        } else {
+            0.0
+        };
+        self.skip_fade_s = if self.skip_fade_s.is_finite() {
+            self.skip_fade_s.clamp(0.0, MAX_SKIP_FADE_S)
+        } else {
+            0.0
+        };
         self.speed = nz_audio::clamp_speed(self.speed);
         self.trim_db = if self.trim_db.is_finite() {
             self.trim_db
@@ -274,6 +291,14 @@ impl AudioSettings {
 fn default_trim_db() -> f32 {
     super::TRIM_DB as f32
 }
+
+/// `stores.js#crossfadeSkipSeconds`'s default.
+fn default_skip_fade_s() -> f32 {
+    1.5
+}
+
+/// `Player.svelte#skipFadeSeconds`: a skip overlaps 5 s at most.
+pub const MAX_SKIP_FADE_S: f32 = 5.0;
 
 /// A crossfade longer than this is not a crossfade, it is two songs at once.
 pub const MAX_CROSSFADE_S: f32 = 12.0;

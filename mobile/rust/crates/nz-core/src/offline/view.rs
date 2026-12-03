@@ -161,6 +161,9 @@ pub struct OfflineState {
     /// Every published id, for a row's « téléchargé » flag and the
     /// "only downloaded" filter: a set, so a 4 000-row list is O(1) per row.
     pub downloaded: std::sync::Arc<std::collections::HashSet<String>>,
+    /// Moves each time `downloaded` (with its row aliases) changed: what tells
+    /// a screen to re-read the rows it shows, never a byte counter.
+    pub downloaded_version: u64,
 }
 
 /// The labels of every download, by track id. Rebuilt from the per-set blobs at

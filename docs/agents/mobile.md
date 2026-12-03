@@ -9660,3 +9660,75 @@ animations off sans le mode éco ».
   « Animations de l'interface » (`ui.motionOff`, réglage local, migré) coupe le mouvement et garde le
   verre, le fond et le visualiseur. Le mode éco l'emporte (l'interrupteur est grisé). Le web fait la
   même chose avec `data-still` (transitions.md).
+
+## L'audit du backend natif : écritures, listeners, polls (2026-12-03)
+
+« J'ai vraiment des soucis de mise à jour de l'UI ou de chargement dans l'app native. » Les causes,
+avec la règle que chacune laisse :
+
+- **Une écriture tourne sur `NzWrites.scope`, jamais sur le scope de l'écran.** Un menu qui se
+  ferme, une page quittée 400 ms après un retrait annulaient l'appel en plein vol, souvent APRÈS
+  que le cœur avait changé sa copie locale : la visite suivante peignait un état que le serveur
+  n'avait jamais reçu. Les modèles prennent un paramètre `writes` (un test passe le sien). Seule
+  une écriture qui navigue à la fin (se désabonner) reste sur l'écran.
+- **Un appel UniFFI asynchrone passe quand même par `withContext(io)`** : UniFFI le sonde sur le
+  thread appelant, donc sur Main s'il est lancé de là (`ShowModel`, `PodcastsModel`, `RemoteModel`
+  ouvraient l'écran avec 4 lectures sur Main ; le test les compte : 0 sur 4).
+- **Un listener Rust s'abonne avec un id et se retire à `dispose()`** (`party::sinks::Sinks`).
+  Les listes Rust ne faisaient que grandir : chaque `RemoteButton` dessiné ajoutait un listener
+  pour la vie du processus, et la fête n'avait qu'une place, prise par le dernier abonné (la
+  feuille de l'hôte devenait sourde dès qu'un invité ouvrait). 1 000 cycles laissent 0 listener.
+  Un état écrit depuis un callback Rust passe par `_state.update` : `value = value.copy()` perdait
+  978 tapes sur 2 000 face à un push concurrent ; avec `update`, 0.
+- **Une liste indexée remet à zéro sa table index → ligne quand une page REMPLACE la liste**
+  (copie puis réseau). `ShowModel` gardait les épisodes de la copie : 12 lignes fausses sur 21
+  quand un épisode neuf décale tout. Chaque lecture de lignes porte une `epoch` et est jetée si la
+  liste a changé entre-temps ; la clé de ligne est `rowKey` (unique même pour un id en double),
+  jamais l'id seul (crash « duplicate key »).
+- **Un poll ne réécrit jamais une première page par-dessus les pages ajoutées.** Le poll
+  d'archivage d'une émission appelait `show(id)`, qui stocke la page 1 seule : 150 lignes
+  retombaient à 50. `show_status` fusionne l'en-tête et les lignes de la page 1 déjà tenues
+  (1 requête au lieu de 2, 150 lignes gardées).
+- **Un chemin chaud garde sa copie parsée en mémoire, vérifiée par `stat`** (`podcasts/pages.rs`) :
+  40 fenêtres de défilement sur 2 000 épisodes lisaient le fichier 40 fois, 0 maintenant.
+- **Un poll de travail survit à une lecture ratée** (`admin/JobPoll.kt`, `pollJob`). Avant, une
+  coupure finissait la boucle et la carte restait sur « en cours » pour toujours (et toastait
+  même « terminé »). Maintenant la carte garde ses chiffres, dit la cause, et relit après un
+  recul borné : 1,5 / 3 / 6 / 12 / 24 / 30 s, soit 5 lectures en 60 s de lien mort contre 40.
+  Un modèle qui lance un poll sur le scope de test l'attache à `backgroundScope` : sinon
+  l'attente finale de `runTest` avance le temps virtuel sans fin (OutOfMemoryError mesuré).
+- **Un poll de travail démarre sur la réponse FRAÎCHE de sa carte**, jamais sur la copie (un
+  `running` vieux de plusieurs heures) ni avant les lectures (à froid, il n'était jamais lancé).
+- **Une page modifiée ailleurs se relit au retour** : `NzLibrary.playlistChanged(id)` (le « + »
+  du lecteur, un menu de titre) ; la page ouverte compare le tampon au retour au lieu d'écrire
+  par-dessus une version qu'elle n'a plus (409, puis l'édition défaite).
+- **Une étagère se fenêtre comme toute longue liste** : « Sorties » ne dessinait que les 64
+  lignes lues d'abord ; la fenêtre est reconstruite sur `wake` (recherche ou tri), amorcée avec
+  la page déjà lue (0 appel au premier dessin).
+
+### La transition adoucie et le préchargement natifs (2026-12-03)
+
+« La transition adoucie ne marche pas du tout en natif, le préchargement non plus ou alors c'est
+anormalement lent. » Mesuré au banc loopback (fenêtres de Hann de 40 ms, 440 Hz sortant, 610 Hz
+entrant) :
+
+- **« Adoucir les changements manuels » n'atteignait jamais le moteur** : `AudioSettings` n'avait
+  pas de champ pour lui, `apply_audio` envoyait `on_skip: false`, et le mixeur coupait toujours en
+  60 ms. Il vit dans `AudioSettings.skip_fade_s` ; les valeurs `fade.*` du `kv` (le web, la
+  migration) sont appliquées à l'ouverture. Un « Suivant » à 1 s de fondu : 2 → 25 fenêtres où
+  l'ancien titre s'entend.
+- **Une voix sortante appartient au mixeur** : le moteur n'arrête jamais son décodeur (sa rampe
+  s'affamait après les 0,5 s de son tampon). Un pas vers une ligne non préchargée (Précédent,
+  saut) fait fondre l'ancien titre au lieu de le couper net (0 → 24 fenêtres).
+- **Un préchargement est lié à la LIGNE, pas au chargement** (`row_gen`) : un seek le perdait
+  (2 ouvertures du titre suivant, 0 fondu → 1 ouverture, 23 fenêtres), un préchargement
+  arrivé avant son chargement était effacé, un redémarrage de la ligne le perdait.
+  `ensure_preload` le reconstruit après chaque `Started`.
+- **« Suivant » vers la ligne préchargée ne demande rien au réseau** : la promotion passe avant
+  `prime` (1 requête `/api/audio/edges` par saut → 0).
+- **Un téléchargement se cherche par UUID, puis par l'alias de son ensemble**
+  (`offline.alias.<contexte>`) : les titres téléchargés avec une playlist étaient relus en
+  streaming (1 requête `/api/stream/<uuid>` → 0), et le préchauffeur les re-téléchargeait.
+- **Un test de fondu enchaîné a besoin des vraies durées** : des lignes annoncées à 200 s pour un
+  fichier de 3 s ne fondent jamais (`the_crossfade_is_equal_power` mesurait une jointure sans
+  blanc ; maintenant 0,15 dB d'écart au pire).

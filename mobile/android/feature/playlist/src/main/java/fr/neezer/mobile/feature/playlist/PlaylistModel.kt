@@ -1,21 +1,26 @@
 package fr.neezer.mobile.feature.playlist
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistConflict
@@ -54,6 +59,15 @@ sealed interface RecsUi {
  *   half moved, the screen says so, and the person drags again from the truth.
  * - **The sort and the search project the list in Rust** (`appcore`'s fold), and
  *   the drag is only offered in the natural order — the SPA's rule.
+ * - **A write outlives the page** ([writeScope], the process's): a removal, a
+ *   drag still in its 400 ms, a heart or a rename tapped just before « retour »
+ *   still reaches the server. They ran on the page's own scope, cancelled in
+ *   the same disposal that flushed them (audit 2026-12-03, finding 3).
+ * - **A change made elsewhere is read before the next edit**: the track menu's
+ *   « Ajouter à une playlist » bumps [NzLibrary.playlistVersion]; the page
+ *   re-reads its rows and version on resume, when the stamp moves, and before
+ *   its next write — never a `409` and an undone edit for a stale version
+ *   (finding 11).
  */
 class PlaylistModel(
     private val service: PlaylistService,
@@ -66,6 +80,14 @@ class PlaylistModel(
     },
     /** The probe's clock; a test hands in its virtual one. */
     private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * Where the writes run: the process's scope, so leaving the page never
+     * cancels one mid-flight. A test hands in its own (no `Dispatchers.Main`
+     * on a plain JVM).
+     */
+    private val writeScope: CoroutineScope = NzWrites.scope,
+    /** How many times another surface changed playlist `id` ([NzLibrary.playlistVersion]). */
+    private val changedElsewhere: (String) -> Long = NzLibrary::playlistVersion,
 ) {
     data class State(
         val id: String = "",
@@ -168,25 +190,36 @@ class PlaylistModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    /** One writer, in the person's own order: two index-based writes never race. */
-    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    /**
+     * One writer, in the person's own order: two index-based writes never race.
+     * A fair lock taken on [writeScope] — not a consumer loop on the page's
+     * scope, which died with the page and took the queued writes with it, and
+     * not a loop on the process's scope, which would outlive every page.
+     */
+    private val lane = Mutex()
 
     private var loadJob: Job? = null
     private var orderJob: Job? = null
     private var recsJob: Job? = null
     private var addJob: Job? = null
 
-    init {
-        scope.launch {
-            for (write in writes) write()
-        }
-    }
+    /**
+     * A drag moved the rows and its `PUT` is not sent yet. Leaving the page or
+     * « Terminé » sends the order only then: without it every exit sent the
+     * whole order (4 000 ids, a `403` toast on a read-only list) — which only
+     * went unnoticed because the page's dying scope cancelled it.
+     */
+    private var orderPending = false
+
+    /** [changedElsewhere] when the rows on screen were last read from the server. */
+    private var seenElsewhere = 0L
 
     /** The screen opened on [id]. */
     fun start(id: String) {
         if (id.isEmpty()) return
         if (id == _state.value.id && _state.value.page != null) return
         _state.value = State(id = id)
+        seenElsewhere = changedElsewhere(id)
         load()
     }
 
@@ -200,6 +233,8 @@ class PlaylistModel(
         val id = _state.value.id
         if (id.isEmpty()) return
         loadJob?.cancel()
+        // Taken BEFORE the read: a change made while it flies is seen next time.
+        val stamp = changedElsewhere(id)
         loadJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedPlaylist(id) } },
@@ -212,7 +247,10 @@ class PlaylistModel(
 
                     is ScreenState.Ready -> {
                         paint(answer.data, stale = answer.stale)
-                        if (!answer.stale) loadRecommendations()
+                        if (!answer.stale) {
+                            seenElsewhere = stamp
+                            loadRecommendations()
+                        }
                     }
 
                     is ScreenState.Failed -> _state.update {
@@ -312,6 +350,65 @@ class PlaylistModel(
         load()
     }
 
+    // -- a change made elsewhere (NzLibrary.playlistVersion) ---------------------
+
+    /**
+     * The page is visible again (resume), or the library moved while it was
+     * (the track menu's « Ajouter à une playlist » under a sheet): when another
+     * surface changed THIS playlist, its rows and version are read again (one
+     * request) — never under a drag about to be sent or a save in flight, whose
+     * answers own the rows; the next edit catches up first then ([freshen]).
+     */
+    fun checkElsewhere() {
+        val state = _state.value
+        if (state.id.isEmpty() || state.page == null || state.gone) return
+        if (changedElsewhere(state.id) == seenElsewhere) return
+        if (loadJob?.isActive == true || busy()) return
+        load()
+    }
+
+    private fun busy(): Boolean = inflight > 0 || orderPending || orderJob?.isActive == true
+
+    /**
+     * Before an edit: if another surface changed this playlist since its rows
+     * were read, read them again first, so the write carries the server's
+     * version instead of earning a `409` that undoes it. `true` when the rows
+     * on screen were replaced (an index the person tapped must be found again).
+     * A failed read changes nothing: the write goes as before, and the core's
+     * own `409` path still answers the truth.
+     */
+    private suspend fun freshen(id: String): Boolean {
+        // Two taps in a row share ONE read, and both find their rows after it.
+        freshening?.takeIf { it.isActive }?.let { return it.await() }
+        val stamp = changedElsewhere(id)
+        if (stamp == seenElsewhere || busy()) return false
+        loadJob?.cancel()
+        val read = writeScope.async {
+            val page = try {
+                withContext(io) { service.playlist(id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@async false
+            }
+            seenElsewhere = stamp
+            paint(page, stale = false)
+            true
+        }
+        freshening = read
+        return read.await()
+    }
+
+    private var freshening: Deferred<Boolean>? = null
+
+    /** The key of the row the person sees at [index], to find it again after [freshen]. */
+    private fun keyAt(index: Int): String? =
+        _state.value.rows?.source?.window(index, 1)?.firstOrNull()?.key
+
+    /** Where the row [key] is now, or -1. */
+    private fun indexOf(key: String?): Int =
+        if (key == null) -1 else _state.value.rows?.indexOfKey(key) ?: -1
+
     // -- the band ---------------------------------------------------------------
 
     fun openMeta() {
@@ -344,9 +441,24 @@ class PlaylistModel(
         _state.update {
             it.copy(editingMeta = false, title = title, description = description)
         }
+        writeScope.launch {
+            // The PATCH carries the version too: read a change made elsewhere
+            // first, then show the new name again (the read repainted the band).
+            if (freshen(state.id)) _state.update { it.copy(title = title, description = description) }
+            enqueueMeta(state.id, title, description, previousTitle, previousDescription)
+        }
+    }
+
+    private fun enqueueMeta(
+        id: String,
+        title: String,
+        description: String,
+        previousTitle: String,
+        previousDescription: String,
+    ) {
         enqueue {
             try {
-                val write = withContext(io) { service.edit(state.id, title, description) }
+                val write = withContext(io) { service.edit(id, title, description) }
                 adopt(write.page)
                 if (write.conflict != null) conflicted(write.conflict)
             } catch (e: CancellationException) {
@@ -399,24 +511,36 @@ class PlaylistModel(
     fun move(from: Int, to: Int) {
         val state = _state.value
         if (!state.manualView || !state.editable || from == to) return
-        scope.launch {
-            val order = runCatching { withContext(io) { service.move(state.id, from, to) } }
+        val fromKey = keyAt(from)
+        val toKey = keyAt(to)
+        writeScope.launch {
+            var source = from
+            var target = to
+            if (freshen(state.id)) {
+                // The rows were read again: the same two rows, where they are now.
+                source = indexOf(fromKey)
+                target = indexOf(toKey)
+                if (source < 0 || target < 0 || source == target) return@launch
+            }
+            val order = runCatching { withContext(io) { service.move(state.id, source, target) } }
                 .getOrNull() ?: return@launch
             _state.update { it.copy(rows = order.rows, wake = it.wake + 1) }
+            orderPending = true
             armOrderSave()
         }
     }
 
-    /** Sends the pending order now (leaving edit mode, closing the screen). */
+    /** Sends the pending order now (leaving edit mode, closing the screen) — if a drag left one. */
     fun flushOrder() {
         orderJob?.cancel()
         orderJob = null
-        enqueue { saveOrder() }
+        if (orderPending) enqueue { saveOrder() }
     }
 
     private fun armOrderSave() {
         orderJob?.cancel()
-        orderJob = scope.launch {
+        // The process's scope: a drag let go 100 ms before « retour » is still sent.
+        orderJob = writeScope.launch {
             delay(ORDER_DEBOUNCE_MS)
             enqueue { saveOrder() }
         }
@@ -424,7 +548,8 @@ class PlaylistModel(
 
     private suspend fun saveOrder() {
         val state = _state.value
-        if (state.id.isEmpty() || state.rows == null) return
+        if (!orderPending || state.id.isEmpty() || state.rows == null) return
+        orderPending = false
         try {
             val answer = withContext(io) { service.saveOrder(state.id) }
             _state.update {
@@ -443,7 +568,10 @@ class PlaylistModel(
             // The core never replays a reorder: it answers the order it holds, and
             // the person drags again from the truth.
             refreshRows()
-            toast("L'ordre n'a pas été enregistré : ${NzErrors.text(e)}") { flushOrder() }
+            toast("L'ordre n'a pas été enregistré : ${NzErrors.text(e)}") {
+                orderPending = true
+                flushOrder()
+            }
         }
     }
 
@@ -451,11 +579,18 @@ class PlaylistModel(
     fun removeAt(index: Int) {
         val state = _state.value
         if (!state.editable || index < 0) return
-        scope.launch {
-            val order = runCatching { withContext(io) { service.cut(state.id, listOf(index)) } }
+        val key = keyAt(index)
+        writeScope.launch {
+            var at = index
+            if (freshen(state.id)) {
+                // The rows were read again: the row the person tapped, where it is now.
+                at = indexOf(key)
+                if (at < 0) return@launch
+            }
+            val order = runCatching { withContext(io) { service.cut(state.id, listOf(at)) } }
                 .getOrNull() ?: return@launch
             _state.update { it.copy(rows = order.rows, wake = it.wake + 1) }
-            enqueue { saveCut(index) }
+            enqueue { saveCut(at) }
         }
     }
 
@@ -477,7 +612,8 @@ class PlaylistModel(
     fun addTracks(tracks: List<TrackRow>) {
         val state = _state.value
         if (!state.editable || tracks.isEmpty()) return
-        scope.launch {
+        writeScope.launch {
+            freshen(state.id)
             val order = runCatching { withContext(io) { service.append(state.id, tracks) } }
                 .getOrNull()
             if (order == null) {
@@ -557,7 +693,8 @@ class PlaylistModel(
                 },
             )
         }
-        scope.launch {
+        writeScope.launch {
+            freshen(state.id)
             val order = runCatching { withContext(io) { service.append(state.id, listOf(track)) } }
                 .getOrNull()
             _state.update { it.copy(pendingRecs = it.pendingRecs - track.key) }
@@ -595,7 +732,8 @@ class PlaylistModel(
         if (state.recsBusy || recs !is RecsUi.Ready || recs.tracks.isEmpty()) return
         val batch = recs.tracks
         _state.update { it.copy(recsBusy = true) }
-        scope.launch {
+        writeScope.launch {
+            freshen(state.id)
             val order = runCatching { withContext(io) { service.append(state.id, batch) } }
                 .getOrNull()
             _state.update { it.copy(recsBusy = false) }
@@ -674,7 +812,7 @@ class PlaylistModel(
         }
         if (sheet.busy.isNotEmpty() || !sheet.canManage) return
         _state.update { it.copy(members = sheet.copy(busy = "invite", error = null)) }
-        scope.launch {
+        writeScope.launch {
             val answer = members { service.invite(state.id, name, sheet.newRole) }
             if (answer != null && !answer.denied) {
                 _state.update {
@@ -694,7 +832,7 @@ class PlaylistModel(
         val sheet = state.members ?: return
         if (sheet.busy.isNotEmpty() || !sheet.canManage) return
         _state.update { it.copy(members = sheet.copy(busy = "member:${member.id}", error = null)) }
-        scope.launch { members { service.setRole(state.id, member.id, role) } }
+        writeScope.launch { members { service.setRole(state.id, member.id, role) } }
     }
 
     fun removeMember(member: PlaylistMember) {
@@ -702,7 +840,7 @@ class PlaylistModel(
         val sheet = state.members ?: return
         if (sheet.busy.isNotEmpty() || !sheet.canManage) return
         _state.update { it.copy(members = sheet.copy(busy = "member:${member.id}", error = null)) }
-        scope.launch { members { service.removeMember(state.id, member.id) } }
+        writeScope.launch { members { service.removeMember(state.id, member.id) } }
     }
 
     /** « Quitter la playlist » — the owner cannot (the server answers `409`). */
@@ -713,7 +851,7 @@ class PlaylistModel(
         }
         val state = _state.value
         _state.update { it.copy(confirm = null) }
-        scope.launch {
+        writeScope.launch {
             try {
                 withContext(io) { service.leave(state.id) }
                 toast("Vous avez quitté la playlist", null)
@@ -738,7 +876,7 @@ class PlaylistModel(
         }
         val state = _state.value
         _state.update { it.copy(confirm = null) }
-        scope.launch {
+        writeScope.launch {
             try {
                 withContext(io) { service.delete(state.id) }
                 _state.update { it.copy(gone = true) }
@@ -924,7 +1062,7 @@ class PlaylistModel(
         _state.update { it.copy(likedOverride = it.likedOverride + (row.key to next)) }
         // Every heart of this title (the player, the other lists) follows now.
         fr.neezer.mobile.bridge.NzLikes.touch(row.key, next)
-        scope.launch {
+        writeScope.launch {
             try {
                 withContext(io) { service.setLiked(row.key, next) }
             } catch (e: CancellationException) {
@@ -1024,16 +1162,16 @@ class PlaylistModel(
         }
     }
 
+    /** Queues [write] behind the ones already asked, on [writeScope]: it finishes even if the page is gone. */
     private fun enqueue(write: suspend () -> Unit) {
         inflight++
-        val sent = writes.trySend {
+        writeScope.launch {
             try {
-                write()
+                lane.withLock { write() }
             } finally {
                 inflight--
             }
         }
-        if (sent.isFailure) inflight--
     }
 
     /** The membership calls' common tail: adopt the answer, or say why. */
@@ -1091,7 +1229,10 @@ class PlaylistModel(
         }
     }
 
-    /** The screen is going away: the order in the drag is sent, the polls stop. */
+    /**
+     * The screen is going away: the order in the drag is sent (on [writeScope],
+     * so it outlives the page), the polls stop.
+     */
     fun leaveScreen() {
         stopProbing()
         flushOrder()

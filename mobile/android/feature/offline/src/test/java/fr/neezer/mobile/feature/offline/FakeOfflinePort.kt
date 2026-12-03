@@ -32,6 +32,7 @@ class FakeOfflinePort : OfflinePort {
     var failQuality: Throwable? = null
     var failCap: Throwable? = null
     var failClear: Throwable? = null
+    var failSubscribe: Throwable? = null
 
     var added: SetProgress? = null
     var playCache = 0L
@@ -138,6 +139,7 @@ class FakeOfflinePort : OfflinePort {
 
     override suspend fun subscribe(listener: OfflineListener) {
         calls += "subscribe"
+        failSubscribe?.let { throw it }
         this.listener = listener
         listener.onProgress(stateFlow.value)
     }
@@ -156,6 +158,7 @@ fun offlineState(
     failed: UInt = 6u,
     running: Boolean = false,
     onlyDownloaded: Boolean = true,
+    downloadedVersion: ULong = 0uL,
 ): OfflineState = OfflineState(
     version = version,
     state = if (running) "Téléchargement en cours" else "À jour",
@@ -183,6 +186,7 @@ fun offlineState(
         freeBytes = 0uL,
     ),
     note = null,
+    downloadedVersion = downloadedVersion,
 )
 
 fun emptyState(): OfflineState = OfflineState(

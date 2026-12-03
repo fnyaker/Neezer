@@ -23,7 +23,7 @@ class PodcastsModelTest {
     fun `a warm open paints the copy before any request`() = runTest {
         val service = FakePodcastService()
         service.cachedShowsAnswer = listOf(show("show-1", "Les Histoires"))
-        val model = PodcastsModel(service, this, debounceMs = 300)
+        val model = PodcastsModel(service, this, debounceMs = 300, io = testIo())
 
         model.start()
         runCurrent()
@@ -42,7 +42,7 @@ class PodcastsModelTest {
         val service = FakePodcastService()
         service.cachedShowsAnswer = listOf(show("show-1", "Les Histoires"))
         service.failShows = java.io.IOException("le téléphone est hors ligne")
-        val model = PodcastsModel(service, this)
+        val model = PodcastsModel(service, this, io = testIo())
 
         model.start()
         runCurrent()
@@ -57,7 +57,7 @@ class PodcastsModelTest {
     fun `no link and no copy is a cause with a retry, never a spinner`() = runTest {
         val service = FakePodcastService()
         service.failShows = java.io.IOException("le téléphone est hors ligne")
-        val model = PodcastsModel(service, this)
+        val model = PodcastsModel(service, this, io = testIo())
 
         model.start()
         runCurrent()
@@ -75,7 +75,7 @@ class PodcastsModelTest {
     @Test
     fun `the search waits three hundred milliseconds and asks once`() = runTest {
         val service = FakePodcastService()
-        val model = PodcastsModel(service, this, debounceMs = 300)
+        val model = PodcastsModel(service, this, debounceMs = 300, io = testIo())
         model.start()
         runCurrent()
         service.calls.clear()
@@ -100,7 +100,7 @@ class PodcastsModelTest {
     fun `an answer for a term the person typed past is dropped`() = runTest {
         val service = FakePodcastService()
         service.searchDelayAnswer = { listOf(show("deezer-old", "Vieux")) }
-        val model = PodcastsModel(service, this, debounceMs = 0)
+        val model = PodcastsModel(service, this, debounceMs = 0, io = testIo())
         model.setQuery("histoire")
         runCurrent()
         // The person types on: the answer that lands describes the old term.
@@ -115,7 +115,7 @@ class PodcastsModelTest {
     @Test
     fun `a catalogue card subscribes by its provider id and opens the show`() = runTest {
         val service = FakePodcastService()
-        val model = PodcastsModel(service, this)
+        val model = PodcastsModel(service, this, io = testIo())
         model.start()
         runCurrent()
 
@@ -132,7 +132,7 @@ class PodcastsModelTest {
     fun `a refused subscribe names the cause and opens nothing`() = runTest {
         val service = FakePodcastService()
         service.failSubscribe = java.io.IOException("refus du serveur")
-        val model = PodcastsModel(service, this)
+        val model = PodcastsModel(service, this, io = testIo())
         model.start()
         runCurrent()
 
@@ -147,7 +147,7 @@ class PodcastsModelTest {
     @Test
     fun `a pasted deezer link is submitted and a plain word is not`() = runTest {
         val service = FakePodcastService()
-        val model = PodcastsModel(service, this)
+        val model = PodcastsModel(service, this, io = testIo())
         model.start()
         runCurrent()
 
@@ -166,7 +166,7 @@ class PodcastsModelTest {
     fun `the search's failure names its cause and can be retried`() = runTest {
         val service = FakePodcastService()
         service.failSearch = java.io.IOException("délai dépassé")
-        val model = PodcastsModel(service, this, debounceMs = 0)
+        val model = PodcastsModel(service, this, debounceMs = 0, io = testIo())
         model.setQuery("histoires")
         runCurrent()
 

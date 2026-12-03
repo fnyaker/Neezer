@@ -675,3 +675,128 @@ async fn a_transcripts_export_without_a_known_format_or_a_season_sends_nothing()
     assert!(matches!(refused, Err(CoreError::Invalid { .. })));
     assert_eq!(server.count(), 0);
 }
+
+/// Finding 6 of the 2026-12-03 audit: the archive poll re-read the show with
+/// `show()`, which STORED the first page alone. A person who had scrolled to
+/// 150 rows kept `loaded = 150` on screen while the device's copy held 50: the
+/// rows past 50 drew skeletons forever and « Charger plus » fetched page 2
+/// again. The poll now reads the status and MERGES it.
+///
+/// Measured (the same test with `show_status` calling `show`, the old poll):
+/// old 50 rows and cursor `offset:50` after one poll, 2 requests; new 150 rows,
+/// cursor `offset:150`, 1 request.
+#[tokio::test]
+async fn a_poll_never_cuts_the_pages_the_device_holds() {
+    let (server, _dir, core) = configured("poll-merge").await;
+    core.show(BIG_SHOW).await.expect("the first page");
+    core.show_more(BIG_SHOW).await.expect("page 2");
+    core.show_more(BIG_SHOW).await.expect("page 3");
+    assert_eq!(
+        core.cached_show(BIG_SHOW).expect("copy").episodes.len(),
+        150
+    );
+
+    server.forget();
+    let header = core.show_status(BIG_SHOW).await.expect("the poll");
+    assert_eq!(header.title, "Les Histoires");
+    assert_eq!(header.archived_count, 8, "the header is the fresh one");
+    assert_eq!(server.count(), 1, "one request, no markers (old poll: 2)");
+
+    let held = core.cached_show(BIG_SHOW).expect("copy");
+    assert_eq!(held.episodes.len(), 150, "old: 50 — the poll cut the list");
+    assert_eq!(
+        held.next.as_deref(),
+        Some("offset:150"),
+        "old: offset:50 — « Charger plus » read page 2 again"
+    );
+    let window = core.episode_cards(BIG_SHOW, 140, 10);
+    assert_eq!(window.len(), 10, "old: 0 — skeletons forever past row 50");
+    assert_eq!(window[0].id, held.episodes[140].id);
+
+    // The next page continues where the list stopped, with no duplicate.
+    server.forget();
+    let page = core.show_more(BIG_SHOW).await.expect("page 4");
+    assert_eq!(page.episodes.len(), 200);
+    let ids: std::collections::HashSet<&str> = page
+        .episodes
+        .iter()
+        .map(|episode| episode.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 200, "no episode twice");
+    assert_eq!(server.count(), 1);
+}
+
+/// A poll before any copy keeps the page it read (nothing to merge into), so
+/// the next open still paints from disk.
+#[tokio::test]
+async fn a_poll_without_a_copy_keeps_the_first_page() {
+    let (_server, _dir, core) = configured("poll-cold").await;
+    core.show_status(BIG_SHOW).await.expect("the poll");
+    let held = core.cached_show(BIG_SHOW).expect("copy");
+    assert_eq!(held.episodes.len(), PAGE);
+    assert_eq!(held.next.as_deref(), Some("offset:50"));
+}
+
+/// Finding 5 of the 2026-12-03 audit: `episode_cards` — called on every
+/// viewport report while the list scrolls — read the stored show from disk and
+/// deserialised it WHOLE each time (2 000 episodes for 12 rows). The parsed page
+/// is now kept in memory and checked against the file with one `stat`.
+///
+/// Measured (the same test with `pages::read` bypassing its memory): old 40
+/// disk reads of the show for 40 windows; new 0. A file changed behind the
+/// module's back is read again (1), and a removed one answers nothing.
+#[tokio::test]
+async fn a_scrolled_show_reads_its_copy_from_disk_once() {
+    let (_server, _dir, core) = configured("scroll-reads").await;
+    core.show(BIG_SHOW).await.expect("the first page");
+    for _ in 0..39 {
+        core.show_more(BIG_SHOW).await.expect("the next page");
+    }
+    let reads = store::reads(store::SHOW);
+    for window in 0..40u32 {
+        let cards = core.episode_cards(BIG_SHOW, window * 50, 12);
+        assert_eq!(cards.len(), 12);
+        assert_eq!(cards[0].id, format!("ep-{:05}", window * 50));
+    }
+    assert_eq!(
+        store::reads(store::SHOW) - reads,
+        0,
+        "old: 40 — one whole-show read per viewport report"
+    );
+
+    // The resume position is still the live one (it is not frozen in memory).
+    let mut mirror: BTreeMap<String, EpisodeProgress> = BTreeMap::new();
+    mirror.insert(
+        "ep-00100".to_owned(),
+        EpisodeProgress {
+            t: 600.0,
+            d: 3_600.0,
+            at: 1_794_960_000_000,
+            done: false,
+        },
+    );
+    core.cache()
+        .kv()
+        .set(KEY_PROGRESS, &mirror)
+        .expect("mirror");
+    let card = &core.episode_cards(BIG_SHOW, 100, 1)[0];
+    assert_eq!(
+        card.position.as_ref().map(|position| position.seconds),
+        Some(600)
+    );
+
+    // A file rewritten behind this module's back is read again, once.
+    let path = store::path_of(&core, store::SHOW, BIG_SHOW);
+    let mut page = core.cached_show(BIG_SHOW).expect("copy");
+    page.episodes.truncate(3);
+    std::fs::write(&path, serde_json::to_string(&page).expect("json")).expect("rewritten");
+    let reads = store::reads(store::SHOW);
+    assert_eq!(core.episode_cards(BIG_SHOW, 0, 64).len(), 3);
+    assert_eq!(core.episode_cards(BIG_SHOW, 0, 64).len(), 3);
+    assert_eq!(store::reads(store::SHOW) - reads, 1, "the new file, once");
+
+    // And a removed one answers nothing rather than a ghost from memory.
+    std::fs::remove_file(&path).expect("removed");
+    assert!(core.episode_cards(BIG_SHOW, 0, 64).is_empty());
+    assert!(core.cached_show(BIG_SHOW).is_none());
+}

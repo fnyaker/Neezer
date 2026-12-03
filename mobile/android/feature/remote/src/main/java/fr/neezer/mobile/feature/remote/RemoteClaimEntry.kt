@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,6 +50,7 @@ fun RemoteClaimEntry(
 ) {
     val scope = rememberCoroutineScope()
     val model = remember(token) { RemoteModel(NzRemoteService, scope) }
+    DisposableEffect(model) { onDispose { model.dispose() } }
     val state by model.state.collectAsState()
 
     LaunchedEffect(token) { model.claim(token) }

@@ -886,3 +886,56 @@ fn a_queue_link_refuses_an_edit_before_it_touches_the_view() {
         assert_eq!(remote.traffic(), before, "rien n'est parti");
     });
 }
+
+/// A status sink that counts what it heard.
+struct Heard(std::sync::atomic::AtomicUsize);
+
+impl super::StatusSink for Heard {
+    fn status(&self, _status: &super::StatusView) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// **Audit finding 16: the listener list is bounded.** Each remote button, host
+/// notice and claim screen subscribes once per MODEL, and a model is built every
+/// time the player sheet opens. The list used to only grow (`Vec::push`, no way
+/// out): 1 000 sheet openings left 1 000 listeners in Rust, each holding a dead
+/// Kotlin model, and every change was pushed to all of them. With an id per
+/// subscription and `unsubscribe` on dispose, 1 000 cycles leave 0 and the list
+/// never holds more than the one live model; a status reaches only the
+/// listeners still subscribed.
+#[test]
+fn a_thousand_subscribe_unsubscribe_cycles_leave_no_listener() {
+    let _bench = bench();
+    let dir = TempDir::new("listeners");
+    let core = Arc::new(dir.core("téléphone"));
+    let remote = service(&core);
+    assert_eq!(remote.listener_count(), 0);
+
+    let mut peak = 0;
+    for _ in 0..1_000 {
+        let id = remote.subscribe(Arc::new(Heard(Default::default())));
+        peak = peak.max(remote.listener_count());
+        assert!(remote.unsubscribe(id));
+    }
+    assert_eq!(remote.listener_count(), 0, "1 000 cycles, 0 listeners left");
+    assert_eq!(peak, 1, "never more than the one live model");
+    assert!(!remote.unsubscribe(1), "a removed id stays removed");
+
+    // Two screens subscribe, one goes away: the next status reaches the one
+    // still on screen, and the gone one hears nothing.
+    let gone = Arc::new(Heard(Default::default()));
+    let kept = Arc::new(Heard(Default::default()));
+    let gone_id = remote.subscribe(gone.clone());
+    remote.subscribe(kept.clone());
+    assert!(remote.unsubscribe(gone_id));
+    remote.run_tick();
+    let count = |heard: &Heard| heard.0.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(count(&gone), 0, "an unsubscribed screen hears nothing");
+    assert_eq!(
+        count(&kept),
+        1,
+        "the screen still subscribed hears the status once"
+    );
+    assert_eq!(remote.listener_count(), 1);
+}

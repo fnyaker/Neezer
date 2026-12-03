@@ -13,6 +13,7 @@ fn audio() -> AudioSettings {
     AudioSettings {
         quality: Quality::Opus320,
         crossfade_s: 0.0,
+        skip_fade_s: 1.5,
         trim_silence: false,
         trim_db: -45.0,
         normalization: Normalization::Off,

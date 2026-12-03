@@ -53,6 +53,7 @@
 
 mod guest;
 mod host;
+pub(crate) mod sinks;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -99,7 +100,7 @@ struct Inner {
     guest: Mutex<Option<Guest>>,
     /// What a screen paints: a clone under a mutex, with a version per change.
     view: Mutex<PartyView>,
-    listeners: Mutex<Vec<Arc<dyn PartySink>>>,
+    listeners: sinks::Sinks<dyn PartySink>,
     stop: Arc<AtomicBool>,
     version: AtomicU64,
     pulse: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -134,7 +135,7 @@ pub fn attach(core: &Arc<Core>, player: Option<Arc<Player>>) -> Arc<Party> {
             host: Mutex::new(None),
             guest: Mutex::new(None),
             view: Mutex::new(PartyView::default()),
-            listeners: Mutex::new(Vec::new()),
+            listeners: sinks::Sinks::new(),
             stop: Arc::new(AtomicBool::new(false)),
             version: AtomicU64::new(1),
             pulse: Mutex::new(None),
@@ -221,8 +222,23 @@ impl Party {
         self.inner.version.load(Ordering::Acquire)
     }
 
-    pub fn subscribe(&self, sink: Arc<dyn PartySink>) {
-        lock(&self.inner.listeners).push(sink);
+    /// Registers `sink` for every later change and answers its id, which
+    /// [`Party::unsubscribe`] takes to drop it again: a screen that goes away
+    /// takes its listener with it instead of leaving it here for the life of the
+    /// process (audit finding 16).
+    pub fn subscribe(&self, sink: Arc<dyn PartySink>) -> u64 {
+        self.inner.listeners.add(sink)
+    }
+
+    /// Drops the listener [`Party::subscribe`] answered `id` for. `false` when
+    /// there was none (already removed): idempotent.
+    pub fn unsubscribe(&self, id: u64) -> bool {
+        self.inner.listeners.remove(id)
+    }
+
+    /// How many listeners are registered: what the tests bound.
+    pub fn listener_count(&self) -> usize {
+        self.inner.listeners.len()
     }
 
     /// The three values the listener owns.
@@ -464,7 +480,7 @@ impl Party {
         self.leave_guest();
         self.stop_host();
         self.join_pulse();
-        lock(&self.inner.listeners).clear();
+        self.inner.listeners.clear();
         let runtime = self.inner.runtime.get().cloned();
         if let Some(runtime) = runtime {
             // The guest's clock tasks and poll loop live on it: `leave_guest`
@@ -610,8 +626,7 @@ impl Party {
             current.version = version;
             current.clone()
         };
-        let listeners: Vec<Arc<dyn PartySink>> = lock(&self.inner.listeners).clone();
-        for listener in listeners {
+        for listener in self.inner.listeners.snapshot() {
             listener.changed(&view);
         }
     }
@@ -632,8 +647,7 @@ impl Party {
             current.version = version;
             current.clone()
         };
-        let listeners: Vec<Arc<dyn PartySink>> = lock(&self.inner.listeners).clone();
-        for listener in listeners {
+        for listener in self.inner.listeners.snapshot() {
             listener.changed(&view);
         }
     }

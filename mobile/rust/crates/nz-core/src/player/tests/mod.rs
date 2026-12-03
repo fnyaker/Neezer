@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 mod audio;
+mod fade;
 mod preload;
 mod rules;
 mod sync;

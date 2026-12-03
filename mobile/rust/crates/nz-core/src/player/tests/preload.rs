@@ -430,3 +430,61 @@ fn next_is_audible_at_once_on_a_slow_link() {
         player.shutdown();
     }
 }
+
+/// **A title downloaded with its album plays from the device.** A list row is
+/// named by its server UUID, a set download is stored under the title's stream
+/// id (`offline/sets.rs`): the player looked the download up by the UUID only,
+/// missed it, and STREAMED the title (a slow start on a bad link, the data the
+/// download was meant to save). The set's alias (`offline.alias.<context>`)
+/// names the stream id. Old code: 1 `/api/stream/<uuid>` request; new: 0.
+#[test]
+fn a_title_downloaded_with_its_set_plays_from_the_device() {
+    let dir = TempDir::new("set-download-alias");
+    let bench = Bench::start();
+    let row = "0b8f3c2e-5a1d-4e7b-9c3f-2d6a8e1b4c7f";
+    let file = Fixture::Tone440.write(dir.path());
+    bench.track(row, &file);
+    let (core, player) = core_and_player(&dir, bench.base());
+    // The set download, as the offline worker stores it: under the stream id.
+    let owner = core.me().expect("signed in").user.id.to_string();
+    let stream = nz_model::TrackId::new("3135556");
+    let downloads = core.cache().downloads();
+    let partial = downloads
+        .reserve(&owner, &stream, nz_api::Quality::Flac)
+        .expect("a reservation");
+    std::fs::copy(&file, &partial).expect("the bytes");
+    let bytes = std::fs::metadata(&partial).unwrap().len();
+    downloads
+        .complete(&owner, &stream, bytes)
+        .expect("a finished download");
+    let kv = core.cache().kv();
+    kv.set(crate::offline::KEY_SETS, &vec!["album:302127".to_owned()])
+        .unwrap();
+    kv.set(
+        &format!("{}album:302127", crate::offline::KEY_ALIAS_PREFIX),
+        &vec![("3135556".to_owned(), row.to_owned())],
+    )
+    .unwrap();
+
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of(row, 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 10.0, 0.2);
+    let streamed = bench
+        .recorded()
+        .iter()
+        .filter(|request| request.target() == format!("/api/stream/{row}"))
+        .count();
+    println!("a title downloaded with its album: {streamed} stream request(s)");
+    assert_eq!(
+        streamed, 0,
+        "the downloaded title was streamed: its set stores it under the stream id"
+    );
+    player.shutdown();
+}

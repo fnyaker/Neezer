@@ -4,6 +4,7 @@ import android.os.StatFs
 import androidx.compose.runtime.Stable
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.designsystem.NzListRows
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,6 +53,12 @@ class DownloadsModel(
         NzToasts.show(text, label, run)
     },
     private val causeText: (Throwable) -> String = { NzErrors.text(it) },
+    /**
+     * The device's kept set moved and Rust already patched every open list:
+     * the windows on screen re-read their pages (`NzListRows`), so a row says
+     * « disponible hors-ligne » the moment its file lands. Runs on [scope].
+     */
+    private val rowsChanged: () -> Unit = { NzListRows.changed() },
 ) {
     /** What one screen draws. `version` is the worker's own counter. */
     data class State(
@@ -61,6 +68,8 @@ class DownloadsModel(
         /** What is shown is the device's copy (offline, or a refresh failed). */
         val stale: Boolean = false,
         val version: ULong = 0u,
+        /** The core's `downloaded_version`: moves when a title landed or went. */
+        val downloadedVersion: ULong = 0u,
         /** The worker's sentence: « Téléchargement en cours », « En pause »… */
         val worker: String = "",
         val paused: Boolean = false,
@@ -93,12 +102,25 @@ class DownloadsModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** `true` only once a subscribe ANSWERED: a failed one is tried again. */
+    @Volatile
     private var subscribed = false
 
-    /** Subscribe once, then paint: the listener's first value IS the state. */
+    /** A subscribe is in flight: a second composable mounting waits for it. */
+    @Volatile
+    private var subscribing = false
+
+    /**
+     * Subscribe once, then paint: the listener's first value IS the state.
+     *
+     * [subscribed] is set only after the core accepted the listener. It was set
+     * BEFORE (audit 2026-12-03, fix 8): a first subscribe that failed (the core
+     * not bound yet) left the process with no live progress for good, and every
+     * download button frozen on its first count.
+     */
     fun start() {
-        if (subscribed) return
-        subscribed = true
+        if (subscribed || subscribing) return
+        subscribing = true
         scope.launch {
             try {
                 withContext(io) {
@@ -115,6 +137,7 @@ class DownloadsModel(
                         }
                     })
                 }
+                subscribed = true
                 attached.value = true
                 refresh()
             } catch (e: CancellationException) {
@@ -123,6 +146,8 @@ class DownloadsModel(
                 _state.update {
                     it.copy(loading = false, failure = causeText(e))
                 }
+            } finally {
+                subscribing = false
             }
         }
     }
@@ -159,6 +184,7 @@ class DownloadsModel(
                 failure = null,
                 stale = false,
                 version = state.version,
+                downloadedVersion = state.downloadedVersion,
                 worker = state.state,
                 paused = state.paused,
                 sets = state.sets,
@@ -173,6 +199,12 @@ class DownloadsModel(
         // without the person leaving and coming back.
         if (previous.version != state.version && _state.value.handle != null) {
             openDownloads()
+        }
+        // A title landed or went: Rust patched the open lists before it
+        // published, so the rows on screen are re-read (on the main thread —
+        // this runs on a Rust one).
+        if (previous.downloadedVersion != state.downloadedVersion) {
+            scope.launch { rowsChanged() }
         }
     }
 
@@ -220,13 +252,24 @@ class DownloadsModel(
     fun add(context: String, quality: String = "", title: String = "", artist: String = "") {
         if (_state.value.isPending(context)) return
         _state.update { it.copy(pending = it.pending + context) }
+        val asked = _state.value.version
         scope.launch {
             try {
                 val set = withContext(io) { port.addSet(context, quality, title, artist) }
                 _state.update { state ->
+                    // The add's answer is what the worker knew WHEN it queued.
+                    // The listener may already have published newer (a set
+                    // whose files were all on the device is complete before
+                    // `addSet` returns), and the worker publishes nothing more
+                    // after that: overwriting it froze the button on « 0 / N »
+                    // (audit 2026-12-03, fix 8). A copy published since the
+                    // click, or one further along, wins.
+                    val published = state.sets.firstOrNull { it.context == context }
+                    val keep = published != null &&
+                        (state.version != asked || published.done > set.done)
                     state.copy(
                         pending = state.pending - context,
-                        sets = state.sets.filterNot { it.context == context } + set,
+                        sets = if (keep) state.sets else state.sets.filterNot { it.context == context } + set,
                     )
                 }
                 toast("« ${set.title.ifEmpty { context }} » ajouté aux téléchargements", null, null)

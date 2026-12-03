@@ -850,11 +850,20 @@ impl RemoteApi {
         Ok(service()?.local_settings().into())
     }
 
-    /// Registers a listener: a status is pushed on every CHANGE (a controller
-    /// arrived, a tap was acked, the loan ended), never on a timer.
-    pub fn subscribe(&self, listener: Box<dyn RemoteListener>) -> Result<(), NzError> {
-        service()?.subscribe(Arc::new(Sink(Arc::from(listener))));
-        Ok(())
+    /// Registers a listener and answers its id: a status is pushed on every
+    /// CHANGE (a controller arrived, a tap was acked, the loan ended), never on a
+    /// timer. The screen hands the id back to [`RemoteApi::unsubscribe`] when it
+    /// goes away (audit finding 16: the list used to only grow).
+    pub fn subscribe(&self, listener: Box<dyn RemoteListener>) -> Result<u64, NzError> {
+        Ok(service()?.subscribe(Arc::new(Sink(Arc::from(listener)))))
+    }
+
+    /// Drops the listener [`RemoteApi::subscribe`] answered `id` for — really
+    /// removed from the core's list. Idempotent, and a no-op before attach.
+    pub fn unsubscribe(&self, id: u64) {
+        if let Ok(service) = service() {
+            service.unsubscribe(id);
+        }
     }
 }
 

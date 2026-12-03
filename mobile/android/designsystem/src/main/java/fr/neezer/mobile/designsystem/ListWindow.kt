@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.TrackRow
+import java.lang.ref.WeakReference
 
 /**
  * Where a list's rows come from: `len()` and a page of at most [pageSize] rows.
@@ -76,6 +77,7 @@ class ListWindow(
 ) {
     init {
         require(pageSize > 0) { "pageSize must be positive" }
+        NzListRows.register(this)
     }
 
     /** The list's length as the source last reported it. */
@@ -93,6 +95,10 @@ class ListWindow(
 
     /** How many `window()` CALLS the acceptance allows for one fling. */
     val requestsForFling: Int get() = requests
+
+    /** How many `window()` calls [refreshLoaded] made (kept apart from [requests]). */
+    var refreshes: Int = 0
+        private set
 
     private var previousFirst: Int? = null
 
@@ -157,6 +163,31 @@ class ListWindow(
         loadedPages[page] = Unit
     }
 
+    /**
+     * Re-reads the pages this window HOLDS (never one it does not): Rust patched
+     * its rows in place (a download landed or went, `NzListRows.changed`), and
+     * a page already painted would otherwise keep its old copy until scrolled
+     * away. Only rows that differ are written, so a row that did not move does
+     * not recompose. Answers how many `window()` calls it made — one per page
+     * in memory (two on an open screen), no network: the rows are Rust's.
+     */
+    fun refreshLoaded(): Int {
+        var calls = 0
+        for (page in loadedPages.keys.sorted()) {
+            val start = page * pageSize
+            val count = minOf(pageSize, len - start)
+            if (count <= 0) continue
+            val fresh = source.window(start, count)
+            calls += 1
+            refreshes += 1
+            fresh.forEachIndexed { offset, row ->
+                val index = start + offset
+                if (rows[index] != row) rows[index] = row
+            }
+        }
+        return calls
+    }
+
     private fun evictAround(page: Int) {
         val keep = (page - KeepPages)..(page + KeepPages)
         val drop = loadedPages.keys.filter { it !in keep }
@@ -194,4 +225,51 @@ class ListWindow(
 fun rememberListWindow(handle: ListHandle, pageSize: Int = 64): ListWindow {
     val source = remember(handle) { handle.asRowSource() }
     return remember(source, pageSize) { ListWindow(source, pageSize) }
+}
+
+/**
+ * The windows on screen, told when Rust patched rows in place.
+ *
+ * `nz-core` patches every open list itself (`lists::Registry::set_downloaded`:
+ * a title that landed on the device says « disponible hors-ligne » in each list
+ * that shows it), but a [ListWindow] keeps the pages it already fetched, so a
+ * row on screen would keep its old copy. [changed] makes every live window
+ * re-read the pages it holds — the hearts have `NzLikes`; this is the same
+ * nudge for flags Rust owns, and it reaches every window however it was built
+ * (`rememberListWindow`, a feature's own `ListWindow(source)`), because a
+ * window registers itself.
+ *
+ * WEAK references: a screen that dropped its window is not kept alive here.
+ */
+object NzListRows {
+    private val windows = ArrayList<WeakReference<ListWindow>>()
+
+    internal fun register(window: ListWindow) {
+        synchronized(windows) {
+            windows.removeAll { it.get() == null }
+            windows += WeakReference(window)
+        }
+    }
+
+    /**
+     * Rows changed in Rust: every live window re-reads its pages. Call it on the
+     * MAIN thread (it writes Compose state and reads the handles, as a scroll
+     * does). Answers how many `window()` calls it cost, for a test's count.
+     */
+    fun changed(): Int {
+        val live = synchronized(windows) {
+            windows.removeAll { it.get() == null }
+            windows.mapNotNull { it.get() }
+        }
+        // One window whose handle is gone (a destroyed UniFFI object) must not
+        // stop the others: its rows stay as they were, which is what a scroll
+        // would have shown too.
+        return live.sumOf { window -> runCatching { window.refreshLoaded() }.getOrDefault(0) }
+    }
+
+    /** How many windows are still alive (a test's count). */
+    fun live(): Int = synchronized(windows) {
+        windows.removeAll { it.get() == null }
+        windows.size
+    }
 }

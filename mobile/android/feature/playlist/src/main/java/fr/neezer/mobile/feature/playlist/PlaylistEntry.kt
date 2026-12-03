@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
@@ -74,11 +75,18 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
 
     LaunchedEffect(model, id) { model.start(id) }
     // The live probe (`Playlist.svelte#probe`): while the page is visible only.
+    // Back in front, a change another surface made to THIS playlist is read.
     LifecycleStartEffect(model) {
+        model.checkElsewhere()
         model.startProbing()
         onStopOrDispose { model.stopProbing() }
     }
-    // Leaving sends the order still in the drag, and stops the export's polls.
+    // The track menu's « Ajouter à une playlist » under its sheet moves the
+    // library (`NzLibrary.playlistChanged`): the page compares its own stamp.
+    val libraryMoved by NzLibrary.total.collectAsState()
+    LaunchedEffect(model, libraryMoved) { model.checkElsewhere() }
+    // Leaving sends the order still in the drag (on the process's write scope,
+    // so it outlives this page), and stops the export's polls.
     DisposableEffect(model) { onDispose { model.leaveScreen() } }
 
     val state by model.state.collectAsState()

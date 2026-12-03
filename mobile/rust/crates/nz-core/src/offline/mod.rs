@@ -46,7 +46,7 @@ mod view;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -71,6 +71,11 @@ pub const TAG_DOWNLOAD: &str = "downloads";
 pub const KEY_SETS: &str = "offline.sets";
 /// One set's titles, under `offline.set.<kind>:<id>`: one statement per set.
 pub const KEY_SET_PREFIX: &str = "offline.set.";
+/// One set's row aliases, under `offline.alias.<kind>:<id>`: `[stream id, row
+/// id]` pairs for the titles whose row UUID differs from their stream id. Its
+/// own key (not a field of the labels) so a store written by an older build
+/// reads unchanged: a missing blob is an empty list.
+pub const KEY_ALIAS_PREFIX: &str = "offline.alias.";
 
 /// The idle loop's period: a download that finishes is reported within a second,
 /// and an idle app costs one integer comparison every two (the same trade
@@ -103,6 +108,12 @@ struct Inner {
     /// One set's titles, by context. Kept in memory so the list, the failures'
     /// titles and the single-track rows never read SQLite on a frame.
     labels: Mutex<HashMap<String, QueuedSet>>,
+    /// One set's `(stream id, row id)` pairs, by context: what lets a list row
+    /// keyed by its UUID say « téléchargé » for a title stored by stream id.
+    aliases: Mutex<HashMap<String, Vec<(String, String)>>>,
+    /// Bumped each time the device's kept set changed (a download landed or
+    /// went): the Kotlin side re-reads the rows it shows when it moves.
+    downloaded_version: AtomicU64,
     /// The pointer of the `Api` the worker was last configured with: a login
     /// rebuilds the client, and a queued download must follow it.
     configured: Mutex<Option<usize>>,
@@ -172,12 +183,15 @@ impl Offline {
     pub fn start(core: Arc<Core>) -> Arc<Offline> {
         let worker = nz_offline::Offline::start(core.cache().clone());
         let labels = load_labels(core.cache());
+        let aliases = load_aliases(core.cache(), labels.keys());
         let labels = Mutex::new(labels);
         let inner = Arc::new(Inner {
             core,
             worker,
             listeners: Mutex::new(Vec::new()),
             labels,
+            aliases: Mutex::new(aliases),
+            downloaded_version: AtomicU64::new(0),
             configured: Mutex::new(None),
             meter: Mutex::new(LinkMeter::new()),
             cap: Mutex::new(None),
@@ -189,6 +203,9 @@ impl Offline {
         let offline = Arc::new(Offline {
             inner: Arc::clone(&inner),
         });
+        // What the store already holds marks the lists from the first frame,
+        // not from the loop's first tick two seconds later.
+        offline.sync_kept();
         let looped = Arc::clone(&inner);
         let spawned = std::thread::Builder::new()
             .name("nz-offline".to_owned())
@@ -331,7 +348,44 @@ impl Offline {
             },
             note: snapshot.note.clone(),
             downloaded: Arc::clone(&snapshot.downloaded),
+            downloaded_version: self.inner.downloaded_version.load(Ordering::Acquire),
         }
+    }
+
+    /// Every key a list row may carry for a title on the device: its stream
+    /// id, and the row ids it was queued under (a list keys a title by its
+    /// UUID when the server sent one). Memory only.
+    pub fn device_keys(&self) -> HashSet<String> {
+        let downloaded = Arc::clone(&self.inner.worker.snapshot().downloaded);
+        let mut keys: HashSet<String> = downloaded.iter().cloned().collect();
+        for pairs in lock(&self.inner.aliases).values() {
+            for (stream, row) in pairs {
+                if downloaded.contains(stream) {
+                    keys.insert(row.clone());
+                }
+            }
+        }
+        keys
+    }
+
+    /// Hands the device's kept set to the open lists (`lists::Registry`): a
+    /// list built after this says « téléchargé » at build time, one already
+    /// open is patched in place. Answers whether the set changed, which is
+    /// when `downloaded_version` moves and the Kotlin side re-reads its rows.
+    ///
+    /// Runs on the `nz-offline` thread (or once at start), never on a click's
+    /// path: a comparison when nothing changed, one pass per open list when
+    /// something did.
+    fn sync_kept(&self) -> bool {
+        let keys = self.device_keys();
+        let registry = self.inner.core.lists();
+        if *registry.downloaded() == keys {
+            return false;
+        }
+        let rows = registry.set_downloaded(keys);
+        let version = self.inner.downloaded_version.fetch_add(1, Ordering::AcqRel) + 1;
+        debug!(rows, version, "lignes « téléchargé » mises à jour");
+        true
     }
 
     /// One set's row, when the device knows it.
@@ -594,6 +648,20 @@ impl Offline {
             );
             save_labels(self.inner.core.cache(), &labels);
         }
+        {
+            let pairs: Vec<(String, String)> = resolved
+                .tracks
+                .iter()
+                .filter_map(|wanted| wanted.row.clone().map(|row| (wanted.id.clone(), row)))
+                .collect();
+            let mut aliases = lock(&self.inner.aliases);
+            save_alias(self.inner.core.cache(), &context, &pairs);
+            if pairs.is_empty() {
+                aliases.remove(&context);
+            } else {
+                aliases.insert(context.clone(), pairs);
+            }
+        }
         let choices = resolved
             .tracks
             .iter()
@@ -638,6 +706,8 @@ impl Offline {
             labels.remove(&context);
             save_labels(self.inner.core.cache(), &labels);
         }
+        lock(&self.inner.aliases).remove(&context);
+        save_alias(self.inner.core.cache(), &context, &[]);
         self.wake();
         Ok(())
     }
@@ -675,6 +745,13 @@ impl Offline {
             let mut labels = lock(&self.inner.labels);
             labels.clear();
             save_labels(self.inner.core.cache(), &labels);
+        }
+        {
+            let mut aliases = lock(&self.inner.aliases);
+            for context in aliases.keys() {
+                save_alias(self.inner.core.cache(), context, &[]);
+            }
+            aliases.clear();
         }
         self.wake();
         Ok(snapshot.downloaded.len())
@@ -892,6 +969,10 @@ fn run(inner: Arc<Inner>) {
             let offline = Offline {
                 inner: Arc::clone(&inner),
             };
+            // The open lists first, THEN the listener: when Kotlin sees
+            // `downloaded_version` move and re-reads its rows, Rust's rows
+            // already say it (fix 7 of the 2026-12-03 audit).
+            offline.sync_kept();
             let state = offline.state();
             offline.publish(&state);
             let failures: HashSet<String> = snapshot
@@ -936,6 +1017,38 @@ fn load_labels(cache: &nz_cache::Cache) -> HashMap<String, QueuedSet> {
         }
     }
     labels
+}
+
+/// The row aliases of every set the index names, read once at start. A store
+/// written before aliases existed has none: those titles match by stream id
+/// only until their set is queued again.
+fn load_aliases<'a>(
+    cache: &nz_cache::Cache,
+    contexts: impl Iterator<Item = &'a String>,
+) -> HashMap<String, Vec<(String, String)>> {
+    contexts
+        .filter_map(|context| {
+            let key = format!("{KEY_ALIAS_PREFIX}{context}");
+            cache
+                .kv()
+                .get::<Vec<(String, String)>>(&key)
+                .filter(|pairs| !pairs.is_empty())
+                .map(|pairs| (context.clone(), pairs))
+        })
+        .collect()
+}
+
+/// Persist one set's aliases (one statement), or drop them when there are none.
+fn save_alias(cache: &nz_cache::Cache, context: &str, pairs: &[(String, String)]) {
+    let key = format!("{KEY_ALIAS_PREFIX}{context}");
+    let saved = if pairs.is_empty() {
+        cache.kv().delete(&key).map(|_| ())
+    } else {
+        cache.kv().set(&key, &pairs)
+    };
+    if let Err(error) = saved {
+        warn!(context, %error, "alias des téléchargements non enregistrés");
+    }
 }
 
 /// Persist the labels: one statement per set, and the index.
