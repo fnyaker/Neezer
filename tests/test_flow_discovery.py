@@ -70,6 +70,9 @@ class _Clock:
 
 
 class _Day(_AppCase):
+    #: What releases.py stores since it reads the least known artists too.
+    DEEP = True
+
     def setUp(self):
         super().setUp()
         from neezer.deezer import library
@@ -143,22 +146,55 @@ class _Day(_AppCase):
             nbs = rng.sample(hard, 6) + rng.sample([o for o in loved_tracks if o.id != t.id], 6)
             for rank, nb in enumerate(nbs):
                 TrackNeighbor.create(track=t, neighbor=nb, score=0.9 - 0.01 * rank, rank=rank)
-        # Each loved artist: 20 related artists at the provider; 3 of them in
-        # the library (New*), the rest only in the catalogue, the first five's
-        # most played titles stored (what releases.py keeps today).
+        # Each loved artist: 20 related artists at the provider, the famous
+        # first (the provider's order: 3 M fans down to 150 k), four little
+        # known ones among them (2-9 k fans); 3 of the 20 in the library
+        # (New*), the rest only in the catalogue. What releases.py stores: the
+        # most played titles of the first five and (DEEP) of the five least
+        # known further down, the similar artists of the two least known
+        # (a second hop: 300 to 8 000 fans) and the titles of the three least
+        # known of those.
+        self.fans = {}
+        with_fans = hasattr(ArtistLink, "fans")
+
+        def link(src, ref, name, pos, fans):
+            self.fans[ref] = fans
+            extra = {"fans": fans} if with_fans else {}
+            ArtistLink.create(provider="deezer", artist_ref=src, other_ref=ref, other_name=name,
+                              score=round(1.0 - 0.6 * pos / 19, 4), pos=pos, **extra)
+
+        def top(ref, name):
+            for k in range(5):
+                ArtistTop.create(provider="deezer", ref=f"{ref}{k:02d}", artist_ref=ref,
+                                 artist_name=name, title=f"{name} hit {k}", duration=200, pos=k)
+
         for i, a in enumerate(self.loved):
+            rels = []
             for pos in range(20):
                 if pos in (2, 9, 15):
                     other = unheard[(i * 3 + pos) % 40][0]
                     ref, name = other.deezer_id, other.name
                 else:
                     ref, name = str(20000 + i * 100 + pos), f"Rel{i}-{pos}"
-                ArtistLink.create(provider="deezer", artist_ref=a.deezer_id, other_ref=ref,
-                                  other_name=name, score=round(1.0 - 0.6 * pos / 19, 4), pos=pos)
-                if pos < 5 and not name.startswith("New"):
-                    for k in range(5):
-                        ArtistTop.create(provider="deezer", ref=f"{ref}{k:02d}", artist_ref=ref,
-                                         artist_name=name, title=f"{name} hit {k}", duration=200, pos=k)
+                fans = (2_000 + 1_500 * (pos % 5)) if pos in (7, 11, 16, 18) else 3_000_000 // (pos + 1) ** 1.1
+                link(a.deezer_id, ref, name, pos, int(fans))
+                rels.append((ref, name, int(fans), pos))
+            remote = [r for r in rels if not r[1].startswith("New")]
+            chosen = [r for r in remote if r[3] < 5]
+            if self.DEEP:
+                chosen += sorted([r for r in remote if r[3] >= 5], key=lambda r: r[2])[:5]
+            for ref, name, _f, _p in chosen:
+                top(ref, name)
+            if self.DEEP:
+                for ref, name, _f, _p in sorted(remote, key=lambda r: r[2])[:2]:
+                    hop = []
+                    for pos in range(10):
+                        href, hname = f"{ref}h{pos}", f"Hop{ref}-{pos}"
+                        hfans = 300 + 800 * pos
+                        link(ref, href, hname, pos, hfans)
+                        hop.append((href, hname, hfans))
+                    for href, hname, _f in sorted(hop, key=lambda r: r[2])[:3]:
+                        top(href, hname)
         self.before = {e["track"] for e in events}
         self.heard_artists = {a for (a,) in Track.select(Track.artist).where(
             Track.id.in_(list(self.before))).tuples()}
@@ -216,6 +252,9 @@ class _Day(_AppCase):
             "new": sum(1 for c in out if c.artist not in self.heard_artists) / len(out),
             "artists": len(set(artists)),
             "catalogue": sum(1 for c in out if c.track is None) / len(out),
+            # an artist fewer than 10 000 people follow on the provider
+            "obscure": sum(1 for c in out if c.artist_ref and self.fans.get(c.artist_ref, 10**9) < 10_000)
+            / len(out),
         }
 
 
@@ -224,6 +263,7 @@ def mean(runs):
 
 
 class LongSessionTestCase(_Day):
+    DEEP = os.environ.get("NS_FLOW_DEEP", "1") == "1"
     def measure(self, level, seeds=3):
         return mean([self.day(level, seed=s) for s in range(seeds)])
 
@@ -240,6 +280,17 @@ class LongSessionTestCase(_Day):
         self.assertLessEqual(m["loops"], 0.02, m)   # 34 % before
         self.assertEqual(m["repeats"], 0, m)        # 26 before
         self.assertGreaterEqual(m["new"], 0.85, m)  # 66 % before
+
+    def test_aventure_reaches_the_little_known_artists(self):
+        # measured, share of picks by an artist under 10 000 fans: 0 % with
+        # the job's old data (the first five of each list) and the old
+        # distances; 62 % with the new data and the old distances (fans
+        # ignored, no second hop); 92 % now. The default level stays with
+        # the known names: 0 %.
+        m = self.day(0.8)
+        self.assertGreaterEqual(m["obscure"], 0.8, m)
+        self.assertGreaterEqual(m["artists"], 35, m)
+        self.assertLessEqual(self.day(discover.DEFAULT_LEVEL, picks=60)["obscure"], 0.15)
 
     def test_prudent_still_plays_what_the_person_loves(self):
         m = self.day(0.0, picks=60)
@@ -261,6 +312,6 @@ class LongSessionTestCase(_Day):
 
     @unittest.skipUnless(os.environ.get("NS_FLOW_DAY"), "prints the table; NS_FLOW_DAY=1")
     def test_print_the_table(self):
-        for level in (0.0, 0.25, 0.35, 0.5, 0.75, 0.8, 1.0):
+        for level in (0.0, 0.35, 0.5, 0.8, 1.0):
             m = self.measure(level)
             print(f"{level:4.2f} " + " ".join(f"{k} {v:6.3f}" for k, v in m.items()))

@@ -609,6 +609,7 @@ CREATE TABLE IF NOT EXISTS artist_link (
     score REAL NOT NULL,
     pos INTEGER NOT NULL,
     fetched DATETIME NOT NULL,
+    fans INTEGER,
     PRIMARY KEY (provider, artist_ref, other_ref)
 );
 CREATE INDEX IF NOT EXISTS index_artist_link_other ON artist_link(provider, other_ref);

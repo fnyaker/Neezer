@@ -120,7 +120,8 @@ class UpgradeFromThePreviousVersionTestCase(LanUpgradeCase):
         init_database(self.uri)
 
         self.assertEqual(Meta["schema_version"].value, SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, "20261125")
+        # every migration after the LAN lot ran too (20261124 and later)
+        self.assertGreaterEqual(SCHEMA_VERSION, "20261124")
         self.assertEqual(dbmod._missing_columns(), [])
         for table in LAN_TABLES:
             self.assertIn(table, self._tables())

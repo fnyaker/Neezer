@@ -32,8 +32,9 @@ where it comes from                        distance
 a favourite or much played title (known)   0
 an unplayed title of a loved artist        0.12
 a neighbour by sound (``track_neighbor``)  0.08 - 0.45
-an artist the provider lists as close      0.30 - 0.60
-its most played titles, not in the library 0.45 - 0.70
+an artist the provider lists as close      0.28 - 0.70 (less known: further)
+an artist close to one of those (2nd hop)  0.50 - 0.85
+their most played titles, not in library   + 0.10 (at most 0.97)
 the library's unplayed titles, by genre    0.45 - 0.95 (tree distance)
 the library's unplayed titles, no genre    0.75
 =========================================  ===========
@@ -113,6 +114,14 @@ SATIATION_PLAYS = 10.0
 SATIATION_SLOPE = 1.5
 #: Known titles: the best by affinity drawn from this many.
 KNOWN_POOL = 600
+#: Close artists (``link_distance``): how far the least known lies beyond the
+#: best known at the same place in the provider's list, the weight of a second
+#: hop, the step from an artist's library titles to its catalogue ones, and
+#: the obscurity of an artist whose fan count was never told.
+OBSCURE_STEP = 0.20
+HOP_WEIGHT = 0.7
+CATALOGUE_STEP = 0.10
+OBSCURE_UNKNOWN = 0.3
 #: The Flow's draw inside the band: low enough that the band decides, high
 #: enough that two refreshes differ.
 BAND_TEMPERATURE = 0.4
@@ -197,6 +206,7 @@ class Taste:
         self.history = listening.History()  # skips, last heard
         self.dislikes = dislikes.Dislikes()
         self.focus = None  # a style-scoped Flow: the stored spellings of its genres
+        self.links_memo = {}  # provider -> _links(), read once per profile
 
     def top_artists(self, n):
         return [a for a, _ in sorted(self.artists.items(), key=lambda p: -p[1])[:n]]
@@ -648,24 +658,68 @@ def _offer(pool, cand):
 
 
 def _links(taste, provider="deezer"):
-    """``[(other ref, name, picture, score, pos, source artist id)]`` of the
-    provider's close artists to the loved artists, one statement."""
+    """The provider's close artists to the loved artists, and the close
+    artists of THOSE (a second hop, stored by ``releases.py`` for the least
+    known of each list): ``(first, second)``, lists of ``(other ref, name,
+    picture, score, pos, source artist id, fans)``; a second-hop score is already
+    multiplied by the first hop's. Two statements (more past 500 refs), once
+    per profile: the titles, albums and artists of one screen share them."""
+    memo = taste.links_memo
+    if provider in memo:
+        return memo[provider]
+    memo[provider] = got = _read_links(taste, provider)
+    return got
+
+
+def _read_links(taste, provider):
     refs = {}
     for aid in taste.top_artists(60):
         ref = taste.artist_refs.get(aid)
         if ref:
             refs[ref] = aid
     if not refs:
-        return []
-    return [
-        (o, name, pic, score, pos, refs[a])
-        for a, o, name, pic, score, pos in ArtistLink.select(
-            ArtistLink.artist_ref, ArtistLink.other_ref, ArtistLink.other_name,
-            ArtistLink.other_picture, ArtistLink.score, ArtistLink.pos,
-        )
-        .where((ArtistLink.provider == provider) & ArtistLink.artist_ref.in_(list(refs)))
-        .tuples()
-    ]
+        return [], []
+
+    def rows(sources):
+        keys = list(sources)
+        for i in range(0, len(keys), 500):
+            yield from ArtistLink.select(
+                ArtistLink.artist_ref, ArtistLink.other_ref, ArtistLink.other_name,
+                ArtistLink.other_picture, ArtistLink.score, ArtistLink.pos, ArtistLink.fans,
+            ).where(
+                (ArtistLink.provider == provider) & ArtistLink.artist_ref.in_(keys[i : i + 500])
+            ).tuples()
+
+    first = []
+    via = {}
+    for a, o, name, pic, score, pos, fans in rows(refs):
+        first.append((o, name, pic, score, pos, refs[a], fans))
+        if o not in refs and (o not in via or score > via[o][0]):
+            via[o] = (score, refs[a])
+    second = []
+    if via:
+        near = {r[0] for r in first} | set(refs)
+        for a, o, name, pic, score, pos, fans in rows(via):
+            if o in near:
+                continue
+            s1, src = via[a]
+            second.append((o, name, pic, score * s1 * HOP_WEIGHT, pos, src, fans))
+    return first, second
+
+
+def obscurity(fans) -> float:
+    """0 for an artist a million people follow, 0.5 at ten thousand, 1 at a
+    hundred; ``OBSCURE_UNKNOWN`` when the provider did not say."""
+    if not fans or fans <= 0:
+        return OBSCURE_UNKNOWN
+    return min(1.0, max(0.0, (6.0 - math.log10(fans)) / 4.0))
+
+
+def link_distance(pos, fans, hop=1) -> float:
+    """The distance of a close artist from the taste: further down the
+    provider's list, less known, one hop further — each a step away."""
+    base, span = (0.28, 0.22) if hop == 1 else (0.50, 0.15)
+    return base + span * min(1.0, pos / 19.0) + OBSCURE_STEP * obscurity(fans)
 
 
 def track_candidates(user, taste, rng, with_catalog=True):
@@ -753,53 +807,58 @@ def track_candidates(user, taste, rng, with_catalog=True):
                               f"De {name}" if name else "Un artiste que vous aimez",
                               track=tid, artist=aid))
 
-    # The provider's close artists: their titles in the library, and their most
-    # played ones that are not.
-    links = _links(taste)
-    if links:
+    # The provider's close artists and theirs: their titles in the library,
+    # and their most played ones that are not. The less known an artist and
+    # the further away, the further its distance — what "Aventure" draws.
+    first, second = _links(taste)
+    if first or second:
         by_ref = {}
-        for o, name, pic, score, pos, src in links:
-            if ("deezer", o) in taste.muted:
-                continue
-            w = score * taste.artists.get(src, 0.0)
-            dist = 0.30 + 0.30 * min(1.0, pos / 19.0)
-            got = by_ref.get(o)
-            if got is None or dist < got[0]:
-                by_ref[o] = (dist, max(w, got[1] if got else 0.0), name, src)
-        local = {
-            str(dz): aid
-            for aid, dz in Artist.select(Artist.id, Artist.deezer_id)
-            .where(Artist.deezer_id.in_(list(by_ref)))
-            .tuples()
-        }
+        for hop, group in ((1, first), (2, second)):
+            for o, name, _pic, score, pos, src, fans in group:
+                if ("deezer", o) in taste.muted:
+                    continue
+                w = score * taste.artists.get(src, 0.0)
+                dist = link_distance(pos, fans, hop)
+                got = by_ref.get(o)
+                if got is None or dist < got[0]:
+                    src_name = names.get(src, "")
+                    why = (f"Proche de {src_name}" if hop == 1 else f"Dans la lignée de {src_name}").strip()
+                    by_ref[o] = (dist, max(w, got[1] if got else 0.0), name, src, why)
+        local = {}
+        keys = list(by_ref)
+        for i in range(0, len(keys), 500):
+            local.update({
+                str(dz): aid
+                for aid, dz in Artist.select(Artist.id, Artist.deezer_id)
+                .where(Artist.deezer_id.in_(keys[i : i + 500]))
+                .tuples()
+            })
         if local:
             back = {aid: ref for ref, aid in local.items()}
             for tid, aid in _sampled(fresh(
                 Track.select(Track.id, Track.artist).where(Track.artist.in_(list(back)))
             ), rng, 600, taste.played):
-                dist, w, _name, src = by_ref[back[aid]]
-                _offer(pool, Cand(tid, dist, w, f"Proche de {names.get(src, '')}".strip(),
-                                  track=tid, artist=aid))
+                dist, w, _name, src, why = by_ref[back[aid]]
+                _offer(pool, Cand(tid, dist, w, why, track=tid, artist=aid))
         if with_catalog:
-            for prov, ref, aref, aname, title, alref, altitle, cover, dur, pos in (
-                ArtistTop.select(
-                    ArtistTop.provider, ArtistTop.ref, ArtistTop.artist_ref, ArtistTop.artist_name,
-                    ArtistTop.title, ArtistTop.album_ref, ArtistTop.album_title, ArtistTop.cover,
-                    ArtistTop.duration, ArtistTop.pos,
-                )
-                .where((ArtistTop.provider == "deezer") & ArtistTop.artist_ref.in_(list(by_ref)))
-                .tuples()
-            ):
-                if aref in local:
-                    continue  # the library holds this artist: its own rows answer
-                dist, w, _name, src = by_ref[aref]
-                _offer(pool, Cand(
-                    f"{prov}:{ref}", min(0.75, dist + 0.15 + 0.02 * pos), w,
-                    f"Proche de {names.get(src, '')}".strip(),
-                    provider=prov, ref=ref, artist=aref, artist_ref=aref,
-                    info={"title": title, "artist": aname, "album_ref": alref,
-                          "album": altitle, "cover": cover, "duration": dur},
-                ))
+            remote = [r for r in keys if r not in local]
+            for i in range(0, len(remote), 500):
+                for prov, ref, aref, aname, title, alref, altitle, cover, dur, pos in (
+                    ArtistTop.select(
+                        ArtistTop.provider, ArtistTop.ref, ArtistTop.artist_ref, ArtistTop.artist_name,
+                        ArtistTop.title, ArtistTop.album_ref, ArtistTop.album_title, ArtistTop.cover,
+                        ArtistTop.duration, ArtistTop.pos,
+                    )
+                    .where((ArtistTop.provider == "deezer") & ArtistTop.artist_ref.in_(remote[i : i + 500]))
+                    .tuples()
+                ):
+                    dist, w, _name, src, why = by_ref[aref]
+                    _offer(pool, Cand(
+                        f"{prov}:{ref}", min(0.97, dist + CATALOGUE_STEP + 0.01 * pos), w, why,
+                        provider=prov, ref=ref, artist=aref, artist_ref=aref,
+                        info={"title": title, "artist": aname, "album_ref": alref,
+                              "album": altitle, "cover": cover, "duration": dur},
+                    ))
 
     # The library's unplayed titles, by how far their genre is from the taste.
     genres = taste.top_genres(6)
@@ -1422,13 +1481,13 @@ def album_candidates(user, taste, level, rng, n=12, pool=None):
         out.append((s * (0.7 + 0.6 * rng.random()), ("local", alid), why, dist))
     # Releases of the provider's close artists (never a favourite's: those are
     # the "Nouveautés" shelf), not in the library.
-    links = _links(taste)
+    links, _second = _links(taste)
     if links:
         by_ref = {}
-        for o, name, pic, score, pos, src in links:
+        for o, name, pic, score, pos, src, fans in links:
             if ("deezer", o) in taste.muted:
                 continue
-            dist = 0.35 + 0.30 * min(1.0, pos / 19.0)
+            dist = 0.07 + link_distance(pos, fans)
             if o not in by_ref or dist < by_ref[o][0]:
                 by_ref[o] = (dist, score * taste.artists.get(src, 0.0), taste.artist_names.get(src, ""))
         fav_refs = {taste.artist_refs.get(a) for a in taste.starred_artists}
@@ -1456,10 +1515,10 @@ def artist_candidates(user, taste, level, rng, n=12, pool=None):
     at their distance."""
     out = {}
     played_refs = {taste.artist_refs.get(a) for a in taste.artists}
-    for o, name, pic, score, pos, src in _links(taste):
+    for o, name, pic, score, pos, src, fans in _links(taste)[0]:
         if o in played_refs or ("deezer", o) in taste.muted:
             continue
-        dist = 0.30 + 0.35 * min(1.0, pos / 19.0)
+        dist = 0.02 + link_distance(pos, fans)
         w = score * taste.artists.get(src, 0.0)
         s = _fit(Cand("", dist, w, ""), level) * (0.35 + 0.65 * w)
         got = out.get(("deezer", o))
