@@ -42,7 +42,7 @@ fun PartyButton(
     modifier: Modifier = Modifier,
     /** A screen that already has a model (the full-screen player) hands it in. */
     model: PartyModel? = null,
-    /** What the intro card shows under the arguments: the player's own row. */
+    /** What the intro card shows: the player's own row. */
     current: PartyStateData? = null,
 ) {
     val context = LocalContext.current

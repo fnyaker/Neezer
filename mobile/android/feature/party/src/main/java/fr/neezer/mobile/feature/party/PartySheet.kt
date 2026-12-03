@@ -38,8 +38,8 @@ import uniffi.nz_ffi.PartyStateData
 /**
  * The HOST's sheet (lot MB20): `components/PartySheet.svelte`, ported to Sillon.
  *
- * Two faces, as the SPA has: the three arguments and « Démarrer la soirée » when
- * this device hosts nothing, then the link (a QR for the room, « Copier », the
+ * Two faces, as the SPA has: what plays and « Démarrer la soirée » when this
+ * device hosts nothing, then the link (a QR for the room, « Copier », the
  * system share sheet), who is listening with each guest's own sync figure, this
  * device's clock, and « Terminer la soirée » — which arms on the first press so
  * a phone in a pocket cannot end a party by accident.
@@ -88,15 +88,10 @@ fun PartySheet(
             }
             Column(Modifier.weight(1f)) {
                 Text(PartyCopy.TITLE, style = Sillon.type.title, color = colors.tx)
-                Text(
-                    text = if (state.hosting) {
-                        state.data?.audience ?: PartyCopy.SUBTITLE
-                    } else {
-                        PartyCopy.SUBTITLE
-                    },
-                    style = Sillon.type.labelSmall,
-                    color = colors.dim,
-                )
+                // The live line only: before a party exists the title says enough.
+                state.data?.audience?.takeIf { state.hosting }?.let { audience ->
+                    Text(audience, style = Sillon.type.labelSmall, color = colors.dim)
+                }
             }
             NzIconButton(
                 glyph = NzGlyph.Close,
@@ -118,9 +113,6 @@ private fun IntroBody(model: PartyModel, current: PartyStateData?) {
     val colors = Sillon.colors
     val state by model.state.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
-        Point(NzGlyph.Link, PartyCopy.POINT_LINK)
-        Point(NzGlyph.Users, PartyCopy.POINT_ROOM)
-        Point(NzGlyph.Music, PartyCopy.POINT_HAND)
         current?.track?.let { track ->
             Row(
                 modifier = Modifier
@@ -185,7 +177,7 @@ private fun HostBody(model: PartyModel, data: PartyStateData?) {
             val qr = @Composable { PartyQr(link = link, size = if (narrow) 148.dp else 120.dp) }
             val column = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                    Text(PartyCopy.SCAN, style = Sillon.type.labelSmall, color = colors.dim)
+                    Text(PartyCopy.LINK_LABEL, style = Sillon.type.labelSmall, color = colors.dim)
                     Text(
                         text = link.removePrefix("https://").removePrefix("http://"),
                         style = Sillon.type.mono,
@@ -307,19 +299,6 @@ private fun HostBody(model: PartyModel, data: PartyStateData?) {
 
 /** How many members the sheet lists before a `+ n`: the pane must stay scrollable-free. */
 const val NzPartyRows = 8
-
-@Composable
-private fun Point(glyph: NzGlyph, text: String) {
-    val colors = Sillon.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Icon(glyph = glyph, size = 20.dp, tint = colors.acText)
-        Text(text, style = Sillon.type.body, color = colors.tx)
-    }
-}
 
 @Composable
 private fun Note(text: String, warn: Boolean) {

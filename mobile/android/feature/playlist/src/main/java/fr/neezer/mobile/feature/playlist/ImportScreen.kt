@@ -396,11 +396,6 @@ private fun ImportBody(
                     color = Sillon.colors.tx,
                     modifier = Modifier.padding(top = NzSpacing.m),
                 )
-                Text(
-                    "Aucune version sûre de ces titres. Touchez-en un pour le chercher vous-même.",
-                    style = Sillon.type.labelSmall,
-                    color = Sillon.colors.dim,
-                )
             }
             items(missing, key = { "missing-${it.line.title}-${it.line.artists.joinToString()}" }) { item ->
                 ImportRow(item, streamable = false, onSearch = onSearch)

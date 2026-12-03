@@ -237,7 +237,7 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
         onClear = model::clearQuery,
     )
     if (state.query.trim().length == 1) {
-        AdminHint("Saisissez au moins 2 caractères pour filtrer.")
+        AdminHint("2 caractères minimum.")
     }
 
     AdminChips(
@@ -290,7 +290,7 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
         Text(text = state.rangeLine(), style = Sillon.type.bodySmall, color = colors.dim)
     }
     if (state.capped) {
-        AdminHint("${AdminCopy.MAX_ROWS} comptes chargés. Affinez la recherche pour trouver les autres.")
+        AdminHint("${AdminCopy.MAX_ROWS} comptes chargés.")
     }
 }
 
@@ -299,28 +299,24 @@ private fun EmptyAccounts(model: AdminModel, state: AdminModel.State) {
     when {
         state.filter == AccountFilter.Invited && state.term.isNotEmpty() -> EmptyState(
             title = "Aucune invitation ne correspond.",
-            body = "Essayez un autre nom ou retirez la recherche.",
             actionLabel = "Effacer les filtres",
             onAction = model::clearFilters,
             glyph = NzGlyph.PersonAdd,
         )
         state.filter == AccountFilter.Invited -> EmptyState(
             title = "Aucune invitation en attente.",
-            body = "Un lien d'invitation crée un compte membre, une seule fois.",
             actionLabel = "Inviter quelqu'un",
             onAction = { model.openInvite() },
             glyph = NzGlyph.PersonAdd,
         )
         state.hasFilters -> EmptyState(
             title = "Aucun compte ne correspond.",
-            body = "Essayez un autre nom ou retirez les filtres.",
             actionLabel = "Effacer les filtres",
             onAction = model::clearFilters,
             glyph = NzGlyph.Users,
         )
         else -> EmptyState(
             title = "Aucun compte pour l'instant.",
-            body = "Invitez la première personne : le lien crée un compte membre, une seule fois.",
             actionLabel = "Inviter quelqu'un",
             onAction = { model.openInvite() },
             glyph = NzGlyph.PersonAdd,
@@ -543,29 +539,19 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
         }
 
         if (me) {
-            AdminHint("Vous ne pouvez pas modifier votre propre compte ici. Demandez à un autre administrateur.")
+            AdminHint("Compte personnel : non modifiable ici.")
         }
         state.userDetail.failure?.let { AdminHint(it, warn = true) }
         state.actionError?.let { AdminError(it) }
 
         AdminActionRow(
             title = if (user.admin) "Retirer les droits d'administrateur" else "Nommer administrateur",
-            description = if (user.admin) {
-                "Garde le compte, perd les réglages du serveur et les comptes."
-            } else {
-                "Accès aux réglages du serveur et à tous les comptes."
-            },
             glyph = NzGlyph.Shield,
             enabled = !me && !state.busy,
             onClick = { model.setRole(user, !user.admin) },
         )
         AdminActionRow(
             title = if (user.disabled) "Réactiver le compte" else "Désactiver le compte",
-            description = if (user.disabled) {
-                "La personne pourra se reconnecter."
-            } else {
-                "Déconnecte la personne partout. Ses données restent."
-            },
             glyph = if (user.disabled) NzGlyph.Refresh else NzGlyph.MinusCircle,
             enabled = !me && !state.busy,
             onClick = { model.setDisabled(user, !user.disabled) },
@@ -573,7 +559,7 @@ private fun UserSheet(model: AdminModel, state: AdminModel.State, user: AdminUse
         AdminSubtitle("Zone dangereuse")
         AdminActionRow(
             title = "Supprimer le compte",
-            description = "Définitif. Ses playlists et son historique partent ; l'audio archivé reste.",
+            description = "Suppression définitive.",
             glyph = NzGlyph.Trash,
             enabled = !me && !state.busy,
             danger = true,
@@ -594,16 +580,16 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
     AdminCard(
         title = if (issued != null) "Lien d'invitation créé" else if (source != null) "Renvoyer l'invitation" else "Inviter quelqu'un",
         subtitle = when {
-            issued != null -> "Ce lien ne sera plus affiché. Il ne sert qu'à un compte."
-            source != null -> "L'ancien lien sera révoqué immédiatement. Seul le nouveau fonctionnera."
-            else -> "Le lien crée un compte membre. Il ne sert qu'une fois."
+            issued != null -> "Lien affiché une seule fois."
+            source != null -> "L'ancien lien sera révoqué."
+            else -> "Usage unique, un seul compte."
         },
     ) {
         if (issued != null) {
             androidx.compose.foundation.text.selection.SelectionContainer {
                 Text(text = issued, style = Sillon.type.mono, color = colors.tx)
             }
-            AdminHint("Copiez ce lien maintenant : il ne sera plus affiché.", warn = true)
+            AdminHint("Copiez ce lien maintenant.", warn = true)
             AdminActions {
                 NzButton(
                     text = "Copier le lien",
@@ -767,7 +753,7 @@ private fun ArchiveCard(model: AdminModel, state: AdminModel.State) {
                     detail = "${status.archived} archivé(s)" +
                         (if (status.unavailable > 0u) " · ${status.unavailable} indisponible(s)" else ""),
                 )
-                AdminHint("Vous pouvez fermer l'application, le serveur continue.")
+                AdminHint("Le serveur continue.")
             } else {
                 AdminActions {
                     AdminCopy.ARCHIVE_SCOPES.forEach { (scope, label) ->
@@ -869,10 +855,10 @@ private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
             )
         }
         val found = enrich.found.sumOf { it.count.toInt() }
-        AdminHint(
-            when {
-                !enrich.enabled -> "Désactivé dans la configuration ([enrich] enabled)."
-                enrich.tried > 0u -> buildString {
+        when {
+            !enrich.enabled -> AdminHint("Désactivé dans la configuration ([enrich] enabled).")
+            enrich.tried > 0u -> AdminHint(
+                buildString {
                     append("$found titre(s) complété(s)")
                     if (enrich.found.isNotEmpty()) {
                         append(" (")
@@ -880,12 +866,8 @@ private fun EnrichBody(model: AdminModel, enrich: AdminEnrich) {
                         append(")")
                     }
                     append(", ${enrich.untried} pas encore essayé(s).")
-                }
-                else -> "Un titre archivé ou téléversé est complété tout seul, à une requête par seconde."
-            },
-        )
-        if (!enrich.acoustid) {
-            AdminHint("L'empreinte sonore (AcoustID) demande l'outil fpcalc et une clé.", warn = true)
+                },
+            )
         }
     }
     enrich.error?.let { AdminHint(it, warn = true) }
@@ -925,15 +907,9 @@ private fun CreditsBody(model: AdminModel, credits: AdminCredits) {
                 kind = NzButtonKind.Secondary,
             )
         }
-        AdminHint(
-            if (credits.tracks > 0u) {
-                "${credits.tracks} titre(s) ont leurs crédits." +
-                    (if (credits.completed) " La bibliothèque archivée avant a été complétée."
-                    else " La bibliothèque archivée avant sera complétée au prochain démarrage.")
-            } else {
-                "Compositeur, auteur, producteur : conservés pour le lecteur, jamais pendant la lecture."
-            },
-        )
+        if (credits.tracks > 0u) {
+            AdminHint("${credits.tracks} titre(s) avec crédits")
+        }
     }
     credits.error?.let { AdminHint(it, warn = true) }
     JobFailuresBlock(credits.failures, "crédits")
@@ -953,10 +929,7 @@ private fun RulesCard(model: AdminModel, state: AdminModel.State) {
 @Composable
 private fun RulesBody(model: AdminModel, rules: AdminRules) {
     if (!rules.archiveLibrary) {
-        AdminHint(
-            "L'archivage est désactivé côté serveur (archive_library) : ces règles sont sans effet.",
-            warn = true,
-        )
+        AdminHint("Archivage désactivé côté serveur.", warn = true)
     }
     rules.events.forEach { event ->
         AdminSwitchRow(
@@ -966,7 +939,6 @@ private fun RulesBody(model: AdminModel, rules: AdminRules) {
         )
     }
     AdminSubtitle("Artiste mis en favori")
-    AdminHint("Une discographie complète peut représenter des dizaines de Go. Limitez-la si le disque est petit.")
     AdminChips(
         options = rules.artistScopes.map { it to (AdminCopy.SCOPE_LABELS[it] ?: it) },
         selected = rules.rules.artistScope,
@@ -1363,14 +1335,8 @@ private fun AutomatchBody(model: AdminModel, status: uniffi.nz_ffi.AdminAutomatc
 private fun TranscribeCard(model: AdminModel, state: AdminModel.State) {
     val section = state.transcribe
     val settings = section.data
-    val onWorkers = settings?.destination == "workers"
     AdminCard(
         title = "Transcription des podcasts",
-        subtitle = if (onWorkers) {
-            "Le texte est produit sur l'ordinateur enrôlé, à partir des fichiers archivés du serveur. Aucun audio n'est envoyé à un tiers. Rien n'est transcrit automatiquement : chaque épisode se demande depuis sa page."
-        } else {
-            "Le texte est produit sur ce serveur, à partir des fichiers archivés. Aucun audio n'est envoyé à un tiers. Rien n'est transcrit automatiquement : chaque épisode se demande depuis sa page."
-        },
     ) {
         settings?.let { TranscribeBody(model, it, section.loading) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("transcribe") }) }
@@ -1421,13 +1387,13 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         selected = settings.dailyMinutes.toString(),
         onSelect = { minutes -> model.saveTranscribe("daily_minutes", minutes) },
     )
-    AdminHint("0 = illimité. La transcription s'arrête d'elle-même au budget.")
+    AdminHint("0 = illimité.")
     AdminSubtitle("Recherche dans les transcriptions")
     AdminHint(
         if (settings.searchSegments > 0uL) {
-            "${settings.searchSegments} segments parcourus au plus."
+            "${settings.searchSegments} segments au plus."
         } else {
-            "Toute la bibliothèque transcrite."
+            "Toute la bibliothèque."
         },
     )
     settings.engineName?.let { name ->
@@ -1448,7 +1414,7 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         AdminHint("${settings.threads} fils de calcul sur ce serveur.")
     }
     if (settings.workersEnrolled > 0u && settings.workersOnline == 0u) {
-        AdminHint("L'ordinateur enrôlé est hors ligne : la file attend son retour.", warn = true)
+        AdminHint("Appareil enrôlé hors ligne.", warn = true)
     }
     if (settings.runningNow > 0u || settings.queued > 0u) {
         AdminHint("File : ${settings.runningNow} en cours, ${settings.queued} en attente.")

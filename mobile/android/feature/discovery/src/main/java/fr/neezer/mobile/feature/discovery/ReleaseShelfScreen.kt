@@ -154,11 +154,6 @@ fun ReleaseShelfScreen(
                     item(key = "empty") {
                         EmptyState(
                             title = "Rien par ici pour l'instant",
-                            body = if (page.key == "artists") {
-                                DiscoveryCopy.SHELF_EMPTY_ARTISTS
-                            } else {
-                                DiscoveryCopy.SHELF_EMPTY_DISCOVERY
-                            },
                             glyph = NzGlyph.Sparkles,
                             actionLabel = "Voir les nouveautés",
                             onAction = actions.openReleases,
@@ -224,7 +219,6 @@ private fun Banner(page: ShelfPage, back: () -> Unit, stale: Boolean) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(page.description, style = type.bodySmall, color = colors.dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 if (stale) {
                     Text(DiscoveryCopy.OFFLINE_KEPT, style = type.label, color = colors.dim)
                 }

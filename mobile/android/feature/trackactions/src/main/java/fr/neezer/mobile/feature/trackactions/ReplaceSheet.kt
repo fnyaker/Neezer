@@ -92,8 +92,7 @@ fun ReplaceSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = REPLACE_MARKER, style = Sillon.type.titleSmall, color = colors.tx)
                     Text(
-                        text = "« ${state.row.title} » n'est plus lisible. Choisissez un " +
-                            "remplaçant : il prendra sa place partout où il apparaît.",
+                        text = "« ${state.row.title} » n'est plus lisible.",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                         maxLines = 3,
@@ -118,7 +117,7 @@ fun ReplaceSheet(
                     replace.candidates.isEmpty() -> ReplaceState(
                         text = "Aucun titre proche trouvé" +
                             (if (replace.query.isNotBlank()) " pour « ${replace.query} »" else "") +
-                            ". Essayez une autre recherche.",
+                            ".",
                     )
                     else -> Column(
                         // The sheet holds at most thirty candidates, so a plain
@@ -147,11 +146,11 @@ fun ReplaceSheet(
             when {
                 replace.fallbacksLoading -> ReplaceState("Recherche sur les sources de secours…")
                 replace.fallbacksFailed -> ReplaceState(
-                    "Les sources de secours n'ont pas répondu. Réessayez plus tard.",
+                    "Les sources de secours n'ont pas répondu.",
                 )
                 replace.fallbackAuto != null -> ReplaceState(
                     "Rien sur la source principale : les titres les plus proches de " +
-                        "${replace.fallbackAuto} ont été ajoutés, archivés à la première écoute.",
+                        "${replace.fallbackAuto} ont été ajoutés.",
                 )
                 !replace.fallbacksAsked -> NzButton(
                     text = "Chercher aussi ailleurs",
@@ -187,16 +186,13 @@ fun ReplaceSheet(
                     )
                 }
             }
-            Text(
-                text = if (replace.confirming) {
-                    "Le titre disparaîtra de vos playlists et de vos favoris. Le serveur " +
-                        "vérifie d'abord qu'il est bien introuvable des deux côtés."
-                } else {
-                    "Ce titre n'existe plus ni sur le fournisseur ni sur le disque."
-                },
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
+            if (replace.confirming) {
+                Text(
+                    text = "Suppression définitive, partout.",
+                    style = Sillon.type.bodySmall,
+                    color = colors.dim,
+                )
+            }
         }
     }
 }

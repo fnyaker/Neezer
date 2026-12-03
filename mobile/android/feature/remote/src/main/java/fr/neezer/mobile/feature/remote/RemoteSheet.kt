@@ -158,15 +158,13 @@ private fun SheetHeader(live: Int, onClose: () -> Unit) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Contrôle à distance", style = Sillon.type.title, color = colors.tx)
-            Text(
-                text = when {
-                    live == 1 -> "1 appareil pilote ce lecteur"
-                    live > 1 -> "$live appareils pilotent ce lecteur"
-                    else -> "Confiez ce lecteur à quelqu'un : il le pilote depuis son téléphone, avec la même app."
-                },
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
+            if (live > 0) {
+                Text(
+                    text = if (live == 1) "1 appareil pilote ce lecteur" else "$live appareils pilotent ce lecteur",
+                    style = Sillon.type.bodySmall,
+                    color = colors.dim,
+                )
+            }
         }
         NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = onClose)
     }
@@ -312,7 +310,7 @@ private fun NewLinkSection(model: RemoteModel, state: RemoteModel.State) {
         NzLabelField(
             value = state.label,
             onValueChange = model::setLabel,
-            placeholder = "Prénom, pour s'y retrouver (facultatif)",
+            placeholder = "Prénom (facultatif)",
         )
         NzButton(
             text = if (state.creating) "Création…" else "Créer le lien",
@@ -376,7 +374,7 @@ private fun LinksSection(model: RemoteModel, state: RemoteModel.State) {
                 color = colors.dim,
             )
             state.links.isEmpty() -> Text(
-                "Aucun lien sur ce lecteur. Celui que vous créez apparaît ici, avec qui s'en sert.",
+                "Aucun lien sur ce lecteur.",
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
             )

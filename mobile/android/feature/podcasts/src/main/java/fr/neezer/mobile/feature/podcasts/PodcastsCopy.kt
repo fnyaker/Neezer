@@ -88,7 +88,7 @@ object PodcastsCopy {
     /** What a refused start says (`transcribeError`). */
     fun transcribeCause(code: String?): String = when (code) {
         "too_long" -> "L'épisode dépasse la durée maximale de transcription."
-        "not_archived" -> "L'épisode doit d'abord être archivé sur le serveur."
+        "not_archived" -> "Épisode non archivé."
         "no_duration" -> "La durée de l'épisode est inconnue ; impossible de la borner."
         "queue_full" -> "La file de transcription est pleine."
         "already_running" -> "Cet épisode est déjà en cours de transcription."
@@ -158,19 +158,11 @@ object PodcastsCopy {
     /** « Aucun abonnement pour l'instant. » — the empty grid. */
     const val NO_SUBSCRIPTION = "Aucun abonnement pour l'instant."
 
-    /** The hint under the empty grid, for an administrator who can add one. */
-    const val NO_SUBSCRIPTION_HINT = "Cherchez un podcast ci-dessus pour vous abonner."
-
     /** « Aucun épisode disponible. » */
     const val NO_EPISODE = "Aucun épisode disponible."
 
     /** « Aucun podcast pour « x ». » */
     fun noSearchResult(query: String): String = "Aucun podcast pour « $query »."
-
-    /** « Ce podcast n'existe plus sur Deezer. … » — a local show's note. */
-    const val LOCAL_NOTE =
-        "Ce podcast n'existe plus sur Deezer. Tout ce qui a été archivé reste ici, jouable et " +
-            "téléchargeable comme avant — c'est désormais un podcast local."
 
     /** The chip that says the provider cannot serve an episode any more. */
     const val UNAVAILABLE = "non archivé"
@@ -190,14 +182,8 @@ object PodcastsCopy {
     /** « Hors ligne · version mémorisée » — the screen standard's note. */
     const val STALE = "Hors ligne · version mémorisée"
 
-    /** The transcription panel's description of what happens where. */
-    const val TRANSCRIPT_LOCAL =
-        "Le texte est produit sur ce serveur à partir du fichier archivé. Rien n'est envoyé à un tiers."
-
-    /** « Un épisode d'une heure demande souvent plus d'une heure de calcul… » */
-    const val TRANSCRIPT_SLOW =
-        "Un épisode d'une heure demande souvent plus d'une heure de calcul ; le serveur continue " +
-            "si vous fermez cet écran."
+    /** « Le serveur continue si vous fermez. » — under a transcription that is queued or about to be. */
+    const val SERVER_CONTINUES = "Le serveur continue si vous fermez."
 
     /** `format.js#duration`: `m:ss`, or `h:mm:ss` past the hour. */
     fun duration(seconds: Int): String {

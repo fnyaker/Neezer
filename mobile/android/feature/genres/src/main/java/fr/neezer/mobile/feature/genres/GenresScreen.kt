@@ -836,13 +836,8 @@ private fun ModelTab(model: GenresModel, state: GenresModel.State) {
 }
 
 @Composable
-private fun SectionTitle(text: String, body: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Text(text, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        if (body != null) {
-            Text(body, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-        }
-    }
+private fun SectionTitle(text: String) {
+    Text(text, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
 }
 
 @Composable
@@ -903,7 +898,7 @@ private fun ModelStateCard(model: GenresModel, state: GenresModel.State) {
 private fun ReadinessCard(state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            SectionTitle(GenresCopy.READY_TITLE, GenresCopy.READY_BODY)
+            SectionTitle(GenresCopy.READY_TITLE)
             val ready = state.readiness.take(12)
             ready.forEach { (name, count) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -939,7 +934,7 @@ private fun ReadinessCard(state: GenresModel.State) {
 private fun TrainingCard(model: GenresModel, state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth().testTag("genre-training")) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            SectionTitle(GenresCopy.TRAIN_MODES, GenresCopy.modeDescription(state.mode))
+            SectionTitle(GenresCopy.TRAIN_MODES)
             listOf(
                 listOf("auto" to GenresCopy.MODE_AUTO, "linear" to GenresCopy.MODE_LINEAR),
                 listOf("deep" to GenresCopy.MODE_DEEP, "deep2" to GenresCopy.MODE_DEEP2),
@@ -962,7 +957,6 @@ private fun TrainingCard(model: GenresModel, state: GenresModel.State) {
                     label = GenresCopy.SELF_TRAIN,
                 )
             }
-            Text(GenresCopy.SELF_TRAIN_BODY, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
             val training = state.training
             if (training.running) {
                 Text(
@@ -1107,7 +1101,7 @@ private fun CleanupCard(sentences: List<String>) {
 private fun MeasureCard(model: GenresModel, state: GenresModel.State) {
     NzCard(modifier = Modifier.fillMaxWidth().testTag("genre-measure")) {
         Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            SectionTitle(GenresCopy.MEASURE, GenresCopy.MEASURE_BODY)
+            SectionTitle(GenresCopy.MEASURE)
             val construction = state.model.data?.construction
             if (construction != null) {
                 Text(

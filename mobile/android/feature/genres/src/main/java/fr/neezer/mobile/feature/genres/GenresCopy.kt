@@ -100,19 +100,12 @@ internal object GenresCopy {
     const val TRAIN_AGAIN = "Réentraîner"
     const val TRAIN_NEED = "Il faut au moins deux genres de cinq titres étiquetés."
     const val SELF_TRAIN = "Apprendre aussi des titres non étiquetés"
-    const val SELF_TRAIN_BODY =
-        "Le modèle étiquette lui-même les titres dont il est sûr et s'en sert ; la " +
-            "seconde tête ne part que si elle fait mieux sur des titres qu'elle n'a pas vus."
     const val READY_TITLE = "Avant d'entraîner"
-    const val READY_BODY = "Titres étiquetés par genre. Cinq au minimum pour être appris."
     const val HEALTH = "Verdict"
     const val PER_CLASS = "Par genre"
     const val CONFUSIONS = "Confusions"
     const val CLEANUP = "Ce qui a été écarté"
     const val MEASURE = "Mesurer les titres étiquetés"
-    const val MEASURE_BODY =
-        "La mesure locale décode chaque titre archivé et n'envoie que des nombres : " +
-            "le serveur décide. Reprend où elle s'est arrêtée."
     const val MEASURE_STOP = "Arrêter la mesure"
     const val CONSTRUCTION = "Construction"
     const val TRAIN_MODES = "Capacité"
@@ -120,14 +113,6 @@ internal object GenresCopy {
     const val MODE_LINEAR = "Rapide"
     const val MODE_DEEP = "Approfondi"
     const val MODE_DEEP2 = "Maximum"
-
-    fun modeDescription(mode: String) = when (mode) {
-        MODE_LINEAR -> "Tête linéaire. Une seconde. Le bon choix par défaut."
-        MODE_DEEP -> "Réseau 256, une couche cachée. Quelques secondes."
-        MODE_DEEP2 -> "Réseau 2×512, deux couches cachées. Plusieurs minutes."
-        else -> "Tête linéaire, et un réseau seulement s'il fait mieux sur des " +
-            "titres qu'il n'a pas vus."
-    }
 
     fun balanced(percent: Int) = "$percent % sur des titres qu'il n'a pas vus"
     fun examples(count: Int) = countLabel(count, "exemple", "exemples")

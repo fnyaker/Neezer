@@ -64,7 +64,7 @@ class RecapModel(
         /** The device's copy is what is shown (offline, or a refresh failed). */
         val stale: Boolean = false,
         val failure: Failure? = null,
-        /** No year at all: « Ton récap apparaîtra quand tu auras écouté… ». */
+        /** No year at all: « Pas encore de récap ». */
         val noYears: Boolean = false,
         /** The share overlay is open. */
         val sharing: Boolean = false,

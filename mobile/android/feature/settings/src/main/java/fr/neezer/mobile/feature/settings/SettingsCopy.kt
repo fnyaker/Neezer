@@ -194,17 +194,6 @@ fun accountStatus(account: AccountData, nowMillis: Long = System.currentTimeMill
     }
 }
 
-/** `MyAccounts.svelte#useLine`: what a personal Deezer account is also used for. */
-fun accountUse(account: AccountData): String {
-    if (account.provider != "deezer" || account.server) return ""
-    if (account.status == "auth" || account.status == "broken") return ""
-    return if (account.lossless == false) {
-        "Vos recherches et vos pages Deezer passent par ce compte. Sans FLAC (offre gratuite), la musique est récupérée par un autre compte."
-    } else {
-        "Vos recherches, vos pages et votre musique Deezer passent par ce compte."
-    }
-}
-
 // -- the local settings --------------------------------------------------------
 
 /**

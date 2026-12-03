@@ -678,16 +678,11 @@ private fun ServiceTab(export: ExportUi, actions: ExportActions) {
                 )
             } else {
                 Text(
-                    "Aucun compte relié. Reliez Spotify ou YouTube Music dans Réglages → Sources.",
+                    "Aucun compte relié.",
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                 )
             }
-            Text(
-                "Pour Apple Music, Tidal… : l'onglet Liste exporte un CSV à importer sur TuneMyMusic ou Soundiiz.",
-                style = Sillon.type.labelSmall,
-                color = colors.dim,
-            )
             if (export.linkable) {
                 Spacer(Modifier.height(NzSpacing.xxs))
             }
@@ -708,7 +703,7 @@ private fun LinkTab(export: ExportUi, actions: ExportActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
         Text(
-            "Toute personne avec ce lien peut voir la playlist et écouter les titres déjà archivés. Rien n'est modifiable.",
+            "Lecture seule, sans compte.",
             style = Sillon.type.bodySmall,
             color = colors.dim,
         )

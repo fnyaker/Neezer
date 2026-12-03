@@ -198,11 +198,7 @@ fun PodcastsScreen(
                         PODCASTS_SEARCH -> SearchResults(state, actions)
                         PODCASTS_EMPTY -> EmptyState(
                             title = "Aucun abonnement",
-                            body = if (isAdmin) {
-                                "${PodcastsCopy.NO_SUBSCRIPTION} ${PodcastsCopy.NO_SUBSCRIPTION_HINT}"
-                            } else {
-                                PodcastsCopy.NO_SUBSCRIPTION
-                            },
+                            body = PodcastsCopy.NO_SUBSCRIPTION,
                             glyph = NzGlyph.Mic,
                         )
                         else -> ShowGrid(

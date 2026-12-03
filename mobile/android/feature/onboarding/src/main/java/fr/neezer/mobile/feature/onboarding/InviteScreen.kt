@@ -217,7 +217,7 @@ private fun Invalid(accountName: String?, onOpenApp: () -> Unit) {
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            "Demande un nouveau lien à la personne qui t'a invitée.",
+            "Demande un nouveau lien.",
             style = Sillon.type.body.copy(color = colors.dim),
         )
         NzButton(
@@ -275,8 +275,7 @@ private fun AlreadySignedIn(state: InviteModel.State, actions: InviteActions) {
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            "Tu es connecté en tant que ${state.accountName}. Créer un compte ici te déconnectera " +
-                "de celui-ci.",
+            "Connecté en tant que ${state.accountName}. Cela te déconnectera.",
             style = Sillon.type.body.copy(color = colors.dim),
         )
         if (state.leaveError.isNotEmpty()) {
@@ -317,10 +316,6 @@ private fun Form(
                 style = Sillon.type.displaySmall.copy(color = colors.tx),
                 modifier = Modifier.semantics { heading() },
             )
-            Text(
-                "Crée ton compte. Ce lien ne fonctionne qu'une fois.",
-                style = Sillon.type.body.copy(color = colors.dim),
-            )
             if (feedback.expiry.isNotEmpty()) {
                 Text(
                     feedback.expiry,
@@ -333,8 +328,6 @@ private fun Form(
             placeholder = "elodie",
             value = state.username,
             onValue = actions.username,
-            hint = "${feedback.rules.minUsername} à ${feedback.rules.maxUsername} caractères : " +
-                "a–z, 0–9, point, tiret, tiret bas.",
             error = if (feedback.usernameError.isNotEmpty()) feedback.usernameError else "",
             keyboardType = KeyboardType.Ascii,
         )
@@ -344,7 +337,6 @@ private fun Form(
             placeholder = "",
             value = state.confirm,
             onValue = actions.confirm,
-            hint = "",
             masked = !state.showPassword,
             error = feedback.confirmError,
         )
@@ -490,11 +482,6 @@ private fun PasswordField(
                 }
             }
         }
-        Text(
-            "${feedback.rules.minPassword} caractères minimum, ${feedback.rules.maxPassword} au plus. " +
-                "Une phrase de passe fait très bien l'affaire.",
-            style = Sillon.type.bodySmall.copy(color = colors.dim),
-        )
         if (feedback.passwordError.isNotEmpty()) {
             AlertText(feedback.passwordError)
         }

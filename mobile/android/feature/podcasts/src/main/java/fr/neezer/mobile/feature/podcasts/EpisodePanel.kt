@@ -938,25 +938,20 @@ private fun TranscriptBlock(
             state.status == "none" -> {
                 if (!episode.archived) {
                     Text(
-                        text = "L'épisode doit d'abord être archivé sur le serveur.",
+                        text = "Épisode non archivé.",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
                 } else if (!admin) {
                     Text(
-                        text = "Aucune transcription pour cet épisode.",
+                        text = "Aucune transcription.",
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
                 } else {
                     Text("Transcrire cet épisode", style = Sillon.type.label, color = colors.tx)
                     Text(
-                        text = PodcastsCopy.TRANSCRIPT_LOCAL,
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                    Text(
-                        text = PodcastsCopy.TRANSCRIPT_SLOW,
+                        text = PodcastsCopy.SERVER_CONTINUES,
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
@@ -970,7 +965,7 @@ private fun TranscriptBlock(
             state.status == "queued" -> {
                 Text("En attente de transcription…", style = Sillon.type.label, color = colors.tx)
                 Text(
-                    text = "La file avance ; le serveur continue si vous fermez cet écran.",
+                    text = PodcastsCopy.SERVER_CONTINUES,
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                 )

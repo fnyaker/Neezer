@@ -402,10 +402,6 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
         if (status.isNotBlank()) {
             Text(status, style = Sillon.type.bodySmall, color = colors.dim)
         }
-        val use = accountUse(account)
-        if (use.isNotBlank()) {
-            Text(use, style = Sillon.type.bodySmall, color = colors.dim)
-        }
         val progress = importProgress(account)
         if (progress != null) {
             Text(progress.text, style = Sillon.type.bodySmall, color = colors.tx)
@@ -1325,4 +1321,15 @@ internal fun subjectsLabel(subjects: List<String>, access: uniffi.nz_ffi.AccessD
 
 /** The clock, read once per composition of a card (never a ticking state). */
 @Composable
-private fun clockNow(): Long = remember { System.currentTimeMillis() }
+private fun clockNow(): Long = remember { SettingsClock.now() }
+
+/**
+ * The wall clock the cards read, fixable by the goldens: « Dernier import il y a
+ * 16 j » otherwise reads « 17 j » the next day (`HomeGreeting.fixedHour`'s rule).
+ */
+internal object SettingsClock {
+    @Volatile
+    var fixedMillis: Long? = null
+
+    fun now(): Long = fixedMillis ?: System.currentTimeMillis()
+}

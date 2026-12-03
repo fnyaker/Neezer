@@ -9052,9 +9052,21 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
 13. **Une feuille sans pochette à givrer repose sur le fond de la page.** Le verre de feuille est à
     93 % et Compose ne sait pas flouter ce qui est derrière un nœud : sans fond, les lignes sous le voile
     transparaissaient en texte fantôme (« Choisir ce qui est importé » sur « Mes comptes », visible
-    dans le golden `settings-choisir-import`, pris par `captureScreen`). Les feuilles en ligne des
-    autres goldens ne le montrent pas (même pixel avant et après) : `SheetGroundTest` lit le même pixel
+    dans le golden `settings-choisir-import`, pris par `captureScreen`, et dans 13 autres : tri et
+    export de la Bibliothèque, feuilles de playlist et de podcast). `SheetGroundTest` lit le même pixel
     de la feuille sur une page blanche puis noire, animations actives (8 niveaux d'écart avant, 0 après).
+    Comparer deux goldens en RGB : `ImageChops.difference(...).getbbox()` sur du RGBA ne lit que
+    l'alpha, toujours égal, et a fait croire qu'aucun golden ne bougeait.
+14. **Pas de ligne d'aide en natif non plus (#471, D4).** Le web a retiré ses paragraphes d'aide le
+    2026-11-27 ; 96 phrases étaient restées dans le natif (15 modules, et trois dans le cœur Rust :
+    sorties « en cours de lecture », fin de soirée). Restent le libellé, la donnée, l'erreur, la raison
+    d'un contrôle désactivé, la confirmation d'une action irréversible. Pour trouver un reste :
+    `git show e9c234ba -- webapp/src` donne chaque phrase retirée, à chercher dans `mobile/android`.
+15. **Une capture ne dépend pas du jour non plus.** « Dernier import il y a 16 j » lit l'horloge :
+    `SettingsClock.fixedMillis` la fige dans les goldens de Réglages (comme `HomeGreeting.fixedHour`).
+16. **Attendre un modèle qui lit sur un vrai thread d'E/S, c'est attendre en temps réel.** 50 × 100 ms
+    d'horloge virtuelle ne suffisaient pas sous une suite chargée (`deezerArlAt360`, deux échecs) :
+    `awaitText` finit par un `waitUntil` borné à 10 s.
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

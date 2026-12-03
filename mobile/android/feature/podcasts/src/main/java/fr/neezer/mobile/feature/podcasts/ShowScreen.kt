@@ -398,13 +398,6 @@ private fun ShowBody(
                         )
                     }
                 }
-                if (show.local) {
-                    Text(
-                        text = PodcastsCopy.LOCAL_NOTE,
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                }
                 if (show.description.isNotBlank()) {
                     ExpandableText(show.description)
                 }
@@ -683,11 +676,6 @@ private fun TranscriptionCard(
                     color = colors.dim,
                 )
             }
-            Text(
-                text = PodcastsCopy.TRANSCRIPT_LOCAL,
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
             when {
                 settings == null && state.transcribeFailure != null -> {
                     Text(
@@ -1036,8 +1024,7 @@ internal fun UnsubscribeDialog(title: String, onConfirm: () -> Unit, onDismiss: 
         title = { Text("Se désabonner de ce podcast ?", style = Sillon.type.titleSmall) },
         text = {
             Text(
-                "« $title » quittera la liste des abonnements. Ce qui est déjà archivé reste " +
-                    "sur le serveur et jouable.",
+                "« $title » quittera la liste des abonnements.",
                 style = Sillon.type.body,
                 color = colors.dim,
             )

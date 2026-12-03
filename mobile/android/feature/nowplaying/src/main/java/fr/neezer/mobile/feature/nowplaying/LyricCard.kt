@@ -195,7 +195,7 @@ fun LyricCardSheet(
 
         if (lyricsState != null && lyricsState.lines.isNotEmpty()) {
             Text(
-                text = "Choisissez une à trois lignes (${lyricsState.selected.size}/3)",
+                text = "Une à trois lignes (${lyricsState.selected.size}/3)",
                 style = Sillon.type.labelMono,
                 color = colors.dim,
             )

@@ -145,12 +145,12 @@ fun PartyGuestScreen(
                     PARTY_MISSING -> Dead(
                         glyph = NzGlyph.Party,
                         title = "Cette soirée n'existe plus",
-                        body = "Le lien a expiré, ou l'hôte l'a arrêtée. Demandez-lui un nouveau lien.",
+                        body = "Lien expiré ou soirée arrêtée.",
                     )
                     PARTY_ENDED -> Dead(
                         glyph = NzGlyph.Party,
                         title = "La soirée est terminée",
-                        body = "L'hôte l'a arrêtée. Merci d'avoir écouté.",
+                        body = "L'hôte l'a arrêtée.",
                     )
                     PARTY_LEFT -> Dead(
                         glyph = NzGlyph.Party,
@@ -436,7 +436,6 @@ private fun TrimCard(model: PartyGuestModel, data: PartyStateData?, trimMs: Int)
     NzCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text(PartyCopy.TRIM_LABEL, style = Sillon.type.label, color = colors.tx)
-            Text(PartyCopy.TRIM_HELP, style = Sillon.type.labelSmall, color = colors.dim)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),

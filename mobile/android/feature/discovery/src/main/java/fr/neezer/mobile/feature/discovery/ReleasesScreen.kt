@@ -92,7 +92,7 @@ fun ReleasesScreen(
     // Encre. One provider per screen fixes the whole tree.
     CompositionLocalProvider(LocalContentColor provides colors.tx) {
     // The feed's phase replaces in place (M7): skeleton → shelves, failure →
-    // retry, the empty note. The page's lead and bar are part of the ready
+    // retry, the empty note. The page's bar is part of the ready
     // phase, so they enter with it.
     NzSwap(
         targetState = releasesPhase(state),
@@ -111,7 +111,6 @@ fun ReleasesScreen(
         DISCOVERY_EMPTY -> Box(Modifier.padding(NzSpacing.l)) {
             EmptyState(
                 title = DiscoveryCopy.NOTHING_NEW_TITLE,
-                body = DiscoveryCopy.NOTHING_NEW_BODY,
                 glyph = NzGlyph.Sparkles,
                 actionLabel = "Explorer",
                 onAction = { actions.openShelf("discovery") },
@@ -130,21 +129,13 @@ fun ReleasesScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
             ) {
-                item(key = "lead") {
-                    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                if (state.stale) {
+                    item(key = "stale") {
                         Text(
-                            DiscoveryCopy.RELEASES_LEAD,
-                            style = type.body,
+                            DiscoveryCopy.OFFLINE_KEPT,
+                            style = type.label,
                             color = colors.dim,
-                            modifier = Modifier.semantics { heading() },
                         )
-                        if (state.stale) {
-                            Text(
-                                DiscoveryCopy.OFFLINE_KEPT,
-                                style = type.label,
-                                color = colors.dim,
-                            )
-                        }
                     }
                 }
                 item(key = "bar") {
@@ -180,16 +171,13 @@ fun ReleasesScreen(
                     }
                 }
                 if (state.showAll) {
-                    item(key = "all-hint") {
-                        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                            Text(DiscoveryCopy.ALL_RELEASES_HINT, style = type.bodySmall, color = colors.dim)
-                            if (data.pendingLabel.isNotEmpty()) {
-                                Text(
-                                    data.pendingLabel,
-                                    style = type.bodySmall,
-                                    color = colors.dim,
-                                )
-                            }
+                    if (data.pendingLabel.isNotEmpty()) {
+                        item(key = "all-pending") {
+                            Text(
+                                data.pendingLabel,
+                                style = type.bodySmall,
+                                color = colors.dim,
+                            )
                         }
                     }
                     items(state.groups, key = { "group-${it.release.key}" }) { group ->
@@ -285,7 +273,6 @@ private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit) {
                         style = type.title,
                         modifier = Modifier.semantics { heading() },
                     )
-                    Text(shelf.subtitle, style = type.bodySmall, color = colors.dim, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(count, style = type.mono, color = colors.dim)
                 }
             }

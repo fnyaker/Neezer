@@ -68,7 +68,7 @@ class PartyModel(
         /** A party exists on this device (hosted or joined). */
         val hosting: Boolean = false,
     ) {
-        /** Whether the sheet shows the live side instead of its three arguments. */
+        /** Whether the sheet shows the live side instead of its intro. */
         val live: Boolean get() = hosting
     }
 

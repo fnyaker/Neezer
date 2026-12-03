@@ -244,14 +244,10 @@ fun searchBlocks(state: SearchModel.State, topTracks: Int): List<SearchBlock> {
         if (state.scope == SearchScope.PODCASTS) {
             if (answer.transcripts.isEmpty()) {
                 blocks += SearchBlock.Note("Rien pour « $term » dans les podcasts.")
-                blocks += SearchBlock.Note(
-                    "La recherche porte sur les titres des émissions et sur le texte des " +
-                        "épisodes déjà transcrits.",
-                )
             } else {
                 blocks += SearchBlock.Note(summaryOf(answer))
                 if (answer.transcriptMore) {
-                    blocks += SearchBlock.Note("20 passages affichés — la recherche s'arrête là.")
+                    blocks += SearchBlock.Note("20 passages affichés.")
                 }
                 for (index in answer.transcripts.indices) blocks += SearchBlock.Passage(index)
             }
@@ -544,7 +540,7 @@ private fun Header(state: SearchModel.State, actions: SearchActions) {
         SearchField(
             value = state.query,
             placeholder = if (state.scope == SearchScope.LIBRARY) {
-                "Titres, artistes, albums, podcasts…"
+                "Rechercher"
             } else {
                 "Rechercher dans les podcasts…"
             },

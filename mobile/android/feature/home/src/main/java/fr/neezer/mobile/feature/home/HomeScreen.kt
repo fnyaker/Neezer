@@ -1267,8 +1267,6 @@ private fun EmptyHome(state: HomeModel.State, actions: HomeActions) {
     if (failures >= 3u) {
         EmptyState(
             title = "L'accueil n'a pas pu se charger",
-            body = "Le serveur n'a pas répondu. Ta musique reste sur l'appareil : la bibliothèque " +
-                "et tes téléchargements s'ouvrent normalement.",
             actionLabel = "Réessayer",
             onAction = { actions.retry() },
             glyph = NzGlyph.Server,
@@ -1276,8 +1274,6 @@ private fun EmptyHome(state: HomeModel.State, actions: HomeActions) {
     } else {
         EmptyState(
             title = "Ta bibliothèque est vide pour l'instant",
-            body = "Cherche un titre ou un artiste et lance la lecture. Ajoute des artistes à tes " +
-                "favoris pour voir ici leurs nouveautés.",
             actionLabel = "Explorer",
             onAction = { actions.openSearch() },
             glyph = NzGlyph.Compass,

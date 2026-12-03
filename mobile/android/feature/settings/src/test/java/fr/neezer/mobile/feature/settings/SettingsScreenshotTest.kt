@@ -40,6 +40,17 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w360dp-h900dp-xhdpi")
 class SettingsGoldenTest {
 
+    @org.junit.Before
+    fun fixTheClock() {
+        // The day these goldens were drawn: « Dernier import il y a 16 j ».
+        SettingsClock.fixedMillis = java.time.Instant.parse("2026-12-03T12:00:00Z").toEpochMilli()
+    }
+
+    @org.junit.After
+    fun freeTheClock() {
+        SettingsClock.fixedMillis = null
+    }
+
     @get:Rule
     val rule = ScreenGoldenRule()
 
@@ -314,6 +325,13 @@ class SettingsGoldenTest {
                 .fetchSemanticsNodes().isNotEmpty()
             if (drawn) return
             rule.composeRule.mainClock.advanceTimeBy(100)
+        }
+        // The model reads its fakes on a real IO thread: under a loaded full run
+        // 5 s of the virtual clock passed before it landed (deezerArlAt360 failed
+        // twice that way). Wait for the EVENT in real time too, bounded.
+        rule.composeRule.waitUntil(timeoutMillis = 10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            rule.composeRule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         rule.composeRule.onNodeWithText(text, useUnmergedTree = true).assertExists()
     }

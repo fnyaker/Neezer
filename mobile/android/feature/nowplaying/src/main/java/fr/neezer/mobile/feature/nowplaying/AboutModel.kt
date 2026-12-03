@@ -57,7 +57,7 @@ class AboutModel(
     ) {
         val hasCredits: Boolean get() = credits?.let { !it.empty } == true
 
-        /** Nothing at all to show: « Rien à afficher pour ce titre ». */
+        /** Nothing at all to show: « Rien à afficher. ». */
         val empty: Boolean get() = !hasCredits && similar.isEmpty() && !loading && !similarFailed
     }
 
