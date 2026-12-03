@@ -67,6 +67,23 @@ object NzLibrary {
     /** How many times [shelf] changed in this process. */
     fun version(shelf: NzShelf): Long = counters[shelf] ?: 0L
 
+    private val playlists = ConcurrentHashMap<String, Long>()
+
+    /**
+     * The playlist [id]'s titles changed from ANOTHER surface (the player's
+     * « + », a track menu): an open page of it re-reads on resume instead of
+     * writing over a version it no longer has (a 409, then the edit undone).
+     * Also moves the Playlists shelf.
+     */
+    fun playlistChanged(id: String) {
+        if (id.isEmpty()) return
+        playlists.merge(id, 1L, Long::plus)
+        changed(NzShelf.Playlists)
+    }
+
+    /** How many times the playlist [id] changed from another surface in this process. */
+    fun playlistVersion(id: String): Long = playlists[id] ?: 0L
+
     /** Signed out: the next account's tabs start clean. */
     fun reset() {
         NzShelf.entries.forEach { changed(it) }
