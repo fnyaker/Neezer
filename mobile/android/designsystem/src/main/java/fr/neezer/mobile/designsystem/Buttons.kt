@@ -164,6 +164,10 @@ fun NzButton(
  * An icon-only control: 48 × 48 dp of target, one glyph of 20, and a
  * `contentDescription` that is NOT optional — an unlabelled icon control is a
  * bug (`webapp.md` §10).
+ *
+ * [outlined] is `app.css .btn-icon`: a 44 dp disc on `--s1` with a `--ln`
+ * hairline (the page's heart, tag, ⋯ and sort); a [selected] one takes its
+ * ink's colour on the ring too (`.btn-icon.on`, `.btn-icon.rev`).
  */
 @Composable
 fun NzIconButton(
@@ -175,6 +179,7 @@ fun NzIconButton(
     tint: Color? = null,
     enabled: Boolean = true,
     selected: Boolean = false,
+    outlined: Boolean = false,
 ) {
     val motion = Sillon.motion
     val colors = Sillon.colors
@@ -187,7 +192,8 @@ fun NzIconButton(
     )
     val ink = when {
         !enabled -> colors.dim
-        selected -> colors.acText
+        // A caller's own ink wins over the accent (the heart's `--hrt`).
+        selected -> tint ?: colors.acText
         else -> tint ?: colors.tx
     }
     androidx.compose.foundation.layout.Box(
@@ -204,7 +210,20 @@ fun NzIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph = glyph, size = size, tint = ink, contentDescription = contentDescription)
+        if (outlined) {
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(colors.s1)
+                    .border(1.dp, if (selected && enabled) ink else colors.ln, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(glyph = glyph, size = size, tint = ink, contentDescription = contentDescription)
+            }
+        } else {
+            Icon(glyph = glyph, size = size, tint = ink, contentDescription = contentDescription)
+        }
     }
 }
 

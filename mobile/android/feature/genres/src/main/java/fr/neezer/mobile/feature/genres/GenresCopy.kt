@@ -19,7 +19,7 @@ internal object GenresCopy {
     val TABS = listOf(TAB_TAG, TAB_LIBRARY, TAB_TREE, TAB_MODEL)
 
     // -- l'étiquetage --------------------------------------------------------
-    const val TITLE = "Genres"
+    const val TITLE = "Studio de genres"
     const val LOADING = "Chargement du studio…"
     const val NO_CANDIDATES = "Plus rien à étiqueter"
     const val NO_CANDIDATES_BODY =

@@ -106,12 +106,14 @@ fun ReleasesScreen(
         DISCOVERY_LOADING -> SkeletonList(Modifier.testTag(DISCOVERY_LOADING_TAG))
         DISCOVERY_FAILED -> {
             val failed = state.screen as? ScreenState.Failed
-            Box(Modifier.padding(NzSpacing.l)) {
+            Column(Modifier.padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.m)) {
+                ReleasesTitle()
                 LoadFailed(cause = failed?.cause.orEmpty(), onRetry = { failed?.retry?.invoke() })
             }
         }
 
-        DISCOVERY_EMPTY -> Box(Modifier.padding(NzSpacing.l)) {
+        DISCOVERY_EMPTY -> Column(Modifier.padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.m)) {
+            ReleasesTitle()
             EmptyState(
                 title = DiscoveryCopy.NOTHING_NEW_TITLE,
                 glyph = NzGlyph.Sparkles,
@@ -132,6 +134,7 @@ fun ReleasesScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
             ) {
+                item(key = "title") { ReleasesTitle() }
                 if (state.stale) {
                     item(key = "stale") {
                         Text(
@@ -519,4 +522,15 @@ private fun SkeletonList(modifier: Modifier) {
             )
         }
     }
+}
+
+/** `Releases.svelte`'s `.headline`: the page's title (`.page-title`, 32 px on a phone). */
+@Composable
+private fun ReleasesTitle() {
+    Text(
+        "Nouveautés",
+        style = Sillon.type.displaySmall,
+        color = Sillon.colors.tx,
+        modifier = Modifier.semantics { heading() },
+    )
 }

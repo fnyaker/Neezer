@@ -104,6 +104,14 @@ fun RecapScreen(
             .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.s),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
+        // `Recap.svelte`'s `.head`: the page's title; a phone hides the period
+        // line and the heading's « Partager » (the one under the deck stays).
+        Text(
+            "Récap",
+            style = type.displaySmall,
+            color = colors.tx,
+            modifier = Modifier.semantics { heading() },
+        )
         // The story's PAGE changes phase (no year, a failure, the skeleton, the
         // empty year, the deck) with one in-place swap (M7). The card change
         // inside the deck is the story's own pager, untouched.

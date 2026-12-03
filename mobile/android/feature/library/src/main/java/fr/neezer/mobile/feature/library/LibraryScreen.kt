@@ -443,6 +443,7 @@ private fun LibraryHead(
                 glyph = NzGlyph.Link,
                 contentDescription = "Importer une playlist partagée",
                 onClick = onImport,
+                outlined = true,
             )
             // `disabled={uploading || $syncing}`: the strip below says why.
             NzIconButton(
@@ -450,6 +451,7 @@ private fun LibraryHead(
                 contentDescription = "Ajouter à la bibliothèque",
                 onClick = onAdd,
                 enabled = !busy,
+                outlined = true,
             )
         }
         if (state.counts.isNotEmpty()) {

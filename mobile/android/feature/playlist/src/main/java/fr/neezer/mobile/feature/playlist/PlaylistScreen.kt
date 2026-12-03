@@ -414,10 +414,14 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 enabled = state.manualView || state.editing,
             )
         } else if (actions.toggleFavorite != null) {
+            val favorite = state.page?.meta?.isFavorite == true
+            // `.btn-icon.on`: the filled heart in `--hrt`, its ring too.
             NzIconButton(
-                glyph = NzGlyph.Heart,
-                contentDescription = "Ajouter aux favoris",
-                selected = state.page?.meta?.isFavorite == true,
+                glyph = if (favorite) NzGlyph.HeartFilled else NzGlyph.Heart,
+                contentDescription = if (favorite) "Retirer des favoris" else "Ajouter aux favoris",
+                selected = favorite,
+                tint = if (favorite) Sillon.colors.hrt else null,
+                outlined = true,
                 onClick = actions.toggleFavorite,
             )
         }
@@ -443,6 +447,7 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
             glyph = NzGlyph.More,
             contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
             onClick = actions.openMore,
+            outlined = true,
         )
     }
 }
@@ -810,6 +815,7 @@ private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
                 glyph = NzGlyph.Sort,
                 contentDescription = if (state.descending) "Ordre croissant" else "Ordre décroissant",
                 selected = state.descending,
+                outlined = true,
                 onClick = actions.direction,
             )
         }

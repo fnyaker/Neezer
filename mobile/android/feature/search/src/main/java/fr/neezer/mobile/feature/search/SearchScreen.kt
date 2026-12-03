@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -513,7 +514,13 @@ private fun Block(
 private fun Header(state: SearchModel.State, actions: SearchActions) {
     val colors = Sillon.colors
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Text(text = "Explorer", style = Sillon.type.title, color = colors.tx)
+        // `.page-title`: 32 px on a phone.
+        Text(
+            text = "Explorer",
+            style = Sillon.type.displaySmall,
+            color = colors.tx,
+            modifier = Modifier.semantics { heading() },
+        )
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()

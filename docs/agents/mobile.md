@@ -9578,3 +9578,10 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   et le bouton secondaire natifs posaient `s1`/`s2`, ce qui alourdissait chaque rangée de filtres.
   Une puce fait 44 dp dans sa cible de 48 (`.chip` 36 px, 44 sous un doigt), 16 dp de marge.
 - **Un titre de section fait 22 sp sur un téléphone** (`h2`, `.section-title` sous 640 px), pas 24.
+- **Une page a son titre de page** (`.page-title`, 32 px sur un téléphone) : Explorer, Nouveautés et
+  Récap le portent en `displaySmall`, marqués `heading()` ; le studio s'appelle « Studio de genres »
+  comme le web. Podcasts n'en a pas : c'est un onglet de la Bibliothèque, comme sur le web.
+- **`.btn-icon` est un disque cerclé**, pas un glyphe nu : `NzIconButton(outlined = true)` pose 44 dp
+  de `s1` avec un liseré `ln` dans la cible de 48 (cœur, étiquette, ⋯ et tri des pages, en-tête de la
+  Bibliothèque). Choisi, l'anneau prend l'encre du glyphe (`.btn-icon.on`, `.rev`). Une encre passée
+  par l'appelant l'emporte maintenant sur l'accent : le cœur d'un album aimé était jaune, pas `--hrt`.

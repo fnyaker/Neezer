@@ -307,7 +307,7 @@ private fun ArtistBand(
 /** The tag of both entity pages (`Album.svelte`'s `btn-icon` « tag »). */
 @Composable
 internal fun TagGenreButton(label: String, onClick: () -> Unit) {
-    NzIconButton(glyph = NzGlyph.Tag, contentDescription = label, onClick = onClick)
+    NzIconButton(glyph = NzGlyph.Tag, contentDescription = label, onClick = onClick, outlined = true)
 }
 
 /**
@@ -329,6 +329,7 @@ internal fun HeartButton(favorite: Boolean, followed: Boolean, onClick: () -> Un
         onClick = onClick,
         selected = favorite,
         tint = if (favorite) colors.hrt else null,
+        outlined = true,
     )
 }
 
