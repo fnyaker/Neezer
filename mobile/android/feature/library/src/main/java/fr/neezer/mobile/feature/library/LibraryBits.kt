@@ -1,8 +1,12 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +56,8 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.NzTrackNumber
+import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.asRowSource
 import fr.neezer.mobile.designsystem.nzPaneEnter
@@ -647,7 +653,15 @@ internal fun LazyListScope.trackRows(
     onAdd: ((TrackRow) -> Unit)? = null,
     onLike: ((TrackRow) -> Unit)? = null,
     likedOverride: Map<String, Boolean> = emptyMap(),
+    numbered: Boolean = false,
 ) {
+    if (numbered) {
+        // `TrackList.svelte`'s headings on a phone: « # » over the numbers,
+        // « Titre » over the names, a hairline under both.
+        item(key = "heads", contentType = "heads") {
+            NzTrackListHeads(if (pane == null) Modifier else Modifier.nzPaneEnter(pane))
+        }
+    }
     items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
         val row = window.rowAt(index)
         val enter = if (pane == null) Modifier else Modifier.nzPaneEnter(pane)
@@ -669,6 +683,7 @@ internal fun LazyListScope.trackRows(
                 onAdd = onAdd?.let { add -> { add(row) } },
                 liked = likedOverride[row.key] ?: row.liked,
                 onLike = onLike?.let { like -> { like(row) } },
+                number = if (numbered) index + 1 else null,
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),
             )
         }
@@ -700,20 +715,40 @@ internal fun LibraryTrackRow(
     onAdd: (() -> Unit)? = null,
     liked: Boolean = false,
     onLike: (() -> Unit)? = null,
+    number: Int? = null,
 ) {
     val colors = Sillon.colors
+    // The web's row on a phone (`TrackRow.svelte`, max-width 640px): when it
+    // carries its own heart and « + », the menu has no column and a long press
+    // opens it — the 360 dp row then keeps room for the names. TalkBack reads
+    // the long press as the row's « Plus d'actions » action.
+    val ownActions = onAdd != null && onLike != null
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
         Row(
             modifier = rowModifier
                 .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = onMore,
+                    onLongClickLabel = "Plus d'actions pour ${row.title}",
+                )
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            horizontalArrangement = Arrangement.spacedBy(if (ownActions) 8.dp else NzSpacing.m),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            if (number != null) {
+                // `.play` with a number (`TrackRow.svelte`): the position in mono,
+                // or the accent triangle on the playing row (a shape, not only a
+                // colour) — then the sleeve carries no overlay.
+                NzTrackNumber(number = number, playing = playing)
+            }
+            Box(
+                modifier = if (ownActions) Modifier.padding(end = 4.dp) else Modifier,
+                contentAlignment = Alignment.Center,
+            ) {
                 CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-                if (playing) {
+                if (playing && number == null) {
                     Box(
                         modifier = Modifier
                             .size(24.dp)
@@ -750,11 +785,12 @@ internal fun LibraryTrackRow(
             }
             if (onLike != null) {
                 // The web's `.fav`: one tap to like or unlike, the glyph flips at once.
+                // `.fav`: dim at rest, the heart's own ink (`--hrt`) once liked.
                 NzIconButton(
                     glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
                     contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
                     onClick = onLike,
-                    selected = liked,
+                    tint = if (liked) colors.hrt else colors.dim,
                 )
             }
             if (onAdd != null) {
@@ -765,6 +801,7 @@ internal fun LibraryTrackRow(
                     glyph = NzGlyph.Plus,
                     contentDescription = "Ajouter ${row.title} à une playlist",
                     onClick = onAdd,
+                    tint = colors.dim,
                 )
             } else {
                 Text(
@@ -773,11 +810,13 @@ internal fun LibraryTrackRow(
                     color = colors.dim,
                 )
             }
-            NzIconButton(
-                glyph = NzGlyph.MoreVertical,
-                contentDescription = "Plus d'actions pour ${row.title}",
-                onClick = onMore,
-            )
+            if (!ownActions) {
+                NzIconButton(
+                    glyph = NzGlyph.MoreVertical,
+                    contentDescription = "Plus d'actions pour ${row.title}",
+                    onClick = onMore,
+                )
+            }
         }
     }
 }

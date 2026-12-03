@@ -40,7 +40,8 @@ class PlaylistGoldenTest {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     PlaylistScreen(
                         state = twentyRows(),
-                        actions = PlaylistActions(),
+                        // The app hands every row its heart and « + » (`PlaylistEntry`).
+                        actions = PlaylistActions(add = {}, like = {}),
                         wide = false,
                     )
                 }

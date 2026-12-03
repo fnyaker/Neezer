@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -373,19 +374,24 @@ private fun SettingsPane(
                     bottom = NzSpacing.xs,
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            // `.sub-head` on a phone: the back circle and the 32 px title share
+            // one line, 8 px apart (`Settings.svelte`, max-width 899px).
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (onBack != null) {
                 NzIconButton(
                     glyph = NzGlyph.ChevronLeft,
                     contentDescription = "Retour aux réglages",
                     onClick = onBack,
+                    size = 22.dp,
+                    tint = colors.dim,
                 )
             }
             Text(
                 text = categoryOf(section)?.label ?: "Réglages",
-                style = Sillon.type.titleSmall,
+                style = Sillon.type.displaySmall,
                 color = colors.tx,
+                modifier = Modifier.semantics { heading() },
             )
         }
         Box(Modifier.padding(horizontal = NzSpacing.pageX)) {

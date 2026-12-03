@@ -75,8 +75,10 @@ class ScrollBenchmark {
             // `FrameTimingMetric` fails with "Observed no renderthread slices in
             // trace" (measured on emulator-5660, 2026-11-24; a skeleton that is
             // still shimmering made it pass or fail with timing alone). The row's
-            // own ⋯ is the marker every long list draws.
-            val rows = device.wait(Until.findObject(By.descStartsWith("Plus d'actions pour")), 5_000)
+            // own ⋯ is the marker of a long list — or, on a favourite row that
+            // carries its heart and « + » (the menu is then a long press, as on
+            // the web's phone row), its « + ».
+            val rows = device.wait(Until.findObject(By.desc(ROW_MARKER)), 5_000)
             assumeTrue(
                 "$tab has no rows (no bench library): nothing to fling, so nothing to time",
                 rows != null,
@@ -87,3 +89,6 @@ class ScrollBenchmark {
         repeat(8) { BenchTarget.fling(this, up = false) }
     }
 }
+
+/** A track row on screen: its ⋯, or the « + » of a row whose menu is a long press. */
+private val ROW_MARKER = java.util.regex.Pattern.compile("^(Plus d'actions pour|Ajouter .+ à une playlist).*")

@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.entity
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.NzTrackNumber
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
 import uniffi.nz_ffi.AlbumCardData
@@ -323,37 +325,34 @@ internal fun EntityTrackRow(
     onAdd: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
+    // The web's phone row: with its own heart and « + », the menu is a long
+    // press (TalkBack reads it as the row's action) and the grid gap is 8 dp,
+    // so a 360 dp row keeps room for the names.
+    val ownActions = onAdd != null
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
         Row(
             modifier = rowModifier
                 .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = onMore,
+                    onLongClickLabel = "Plus d'actions pour ${row.title}",
+                )
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            horizontalArrangement = Arrangement.spacedBy(if (ownActions) 8.dp else NzSpacing.m),
         ) {
             if (number != null) {
-                Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
-                    if (playing) {
-                        Icon(
-                            glyph = NzGlyph.Play,
-                            size = 14.dp,
-                            tint = colors.acText,
-                            contentDescription = "En lecture",
-                        )
-                    } else {
-                        Text(
-                            text = number.toString(),
-                            style = Sillon.type.mono,
-                            color = colors.dim,
-                        )
-                    }
-                }
+                NzTrackNumber(number = number, playing = playing)
             }
             if (showCover) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = if (ownActions) Modifier.padding(end = 4.dp) else Modifier,
+                    contentAlignment = Alignment.Center,
+                ) {
                     CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-                    if (playing) {
+                    if (playing && number == null) {
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
@@ -399,6 +398,7 @@ internal fun EntityTrackRow(
                     glyph = NzGlyph.Plus,
                     contentDescription = "Ajouter ${row.title} à une playlist",
                     onClick = onAdd,
+                    tint = colors.dim,
                 )
             } else {
                 Text(
@@ -407,11 +407,13 @@ internal fun EntityTrackRow(
                     color = colors.dim,
                 )
             }
-            NzIconButton(
-                glyph = NzGlyph.MoreVertical,
-                contentDescription = "Plus d'actions pour ${row.title}",
-                onClick = onMore,
-            )
+            if (!ownActions) {
+                NzIconButton(
+                    glyph = NzGlyph.MoreVertical,
+                    contentDescription = "Plus d'actions pour ${row.title}",
+                    onClick = onMore,
+                )
+            }
         }
     }
 }

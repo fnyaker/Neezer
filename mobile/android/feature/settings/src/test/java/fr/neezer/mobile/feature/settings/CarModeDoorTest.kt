@@ -81,7 +81,7 @@ class CarModeDoorTest {
     fun theCarModeCardOffersItsDoor() {
         render()
         rule.onNodeWithText("Mode voiture").performScrollTo().assertIsDisplayed()
-        rule.onNode(hasText("Ouvrir les réglages du mode voiture") and hasClickAction())
+        rule.onNode(hasText("Ouvrir les réglages") and hasClickAction())
             .performScrollTo()
             .assertIsDisplayed()
     }

@@ -126,7 +126,8 @@ internal fun PlaybackSection(model: SettingsModel, state: SettingsModel.State) {
         title = "Mode voiture",
     ) {
         NzButton(
-            text = "Ouvrir les réglages du mode voiture",
+            // The card already says « Mode voiture »: the full web label was cut at 130 % (360 dp).
+            text = "Ouvrir les réglages",
             onClick = {
                 if (DevicePrompts.shouldAskNotifications(ctx)) {
                     notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)

@@ -520,6 +520,17 @@ the platform decoder.
   colour), motion from the design system's tokens with the eco/reduced guard ([transitions.md](transitions.md));
   a screen names a **state**, never a duration — `designsystem/Transition.kt` (`NzSwap`, `NzAppear`,
   `NzGlyphSwap`, `motion.itemSpecs()`), see *Le téléphone* there.
+- **A track row is the web's PHONE row** (`TrackRow.svelte`, `max-width: 640px`): number (44 dp,
+  `NzTrackNumber`) on a numbered list, sleeve, names, then the heart (dim, `hrt` once liked) and « + »;
+  no duration, and **no ⋮ when the row carries its heart and « + »** — the menu is a long press
+  (`combinedClickable`, `onLongClickLabel` « Plus d'actions pour … » for TalkBack), the grid gap 8 dp.
+  Measured at 360 dp: number + heart + « + » + ⋮ at 16 dp gaps left the names ~36 dp (« L'hom… »);
+  without the ⋮ at 8 dp, 128 dp. A numbered list (favourites, playlist, album, artist) draws
+  `NzTrackListHeads` (« # » / « TITRE », `labelMono`, hairline) above its rows. A golden of a list
+  renders the APP's wiring (`add = {}`, `like = {}`), or it pictures a row nobody sees (lot D2).
+- **The mini card is the web's phone card** (`PlayerBar.svelte`): 12 dp from each edge, 16 dp corners,
+  `glassBg2` + 1 dp `glassBorder`, title 14 sp/600, a 44 dp play disc on `btn`, then « Suivant »; the
+  2 dp line is inset 10 dp on a `ln` track; nothing playing = no transport at all.
 
 ### iOS later (not planned in detail)
 

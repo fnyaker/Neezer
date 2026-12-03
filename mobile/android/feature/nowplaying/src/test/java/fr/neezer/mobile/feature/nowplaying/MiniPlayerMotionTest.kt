@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.LocalNzCoverLoader
@@ -180,6 +181,9 @@ class MiniPlayerMotionTest {
         setBar(NzMotionLevel.Off)
 
         rule.composeRule.onNodeWithText("Rien en lecture").assertExists()
+        // `.player.empty .controls { display: none }`: no transport that would do nothing.
+        rule.composeRule.onNodeWithContentDescription("Lecture", useUnmergedTree = true).assertDoesNotExist()
+        rule.composeRule.onNodeWithContentDescription("Suivant", useUnmergedTree = true).assertDoesNotExist()
         assertEquals("the empty bar is 64 + 4 + 8 dp", barHeightDp, heightOf(MINI_BAR_TAG), 1f)
         val emptyTop = rule.composeRule.onNodeWithTag(MINI_BAR_TAG).getUnclippedBoundsInRoot().top.value
         val aboveBottom = rule.composeRule.onNodeWithTag(ABOVE_TAG).getUnclippedBoundsInRoot().bottom.value
@@ -201,6 +205,38 @@ class MiniPlayerMotionTest {
             rule.composeRule.onNodeWithTag(ABOVE_TAG).getUnclippedBoundsInRoot().bottom.value,
             0.5f,
         )
+    }
+
+    /**
+     * The playing card is the SPA's phone card (`PlayerBar.svelte`, max-width
+     * 640px): the sleeve, the title on 600, the play/pause disc on the button
+     * ink, then « Suivant » — the two controls the web keeps on a phone.
+     */
+    @Test
+    fun thePlayingCardCarriesPlayAndNextLikeTheWeb() {
+        reset(playing(title = "Le chant des sirènes"))
+        setBar(NzMotionLevel.Off)
+
+        val pause = rule.composeRule.onNodeWithContentDescription("Pause", useUnmergedTree = true)
+        val next = rule.composeRule.onNodeWithContentDescription("Suivant", useUnmergedTree = true)
+        pause.assertExists()
+        next.assertExists()
+        val pauseBox = pause.getUnclippedBoundsInRoot()
+        val nextBox = next.getUnclippedBoundsInRoot()
+        assertTrue("« Suivant » sits after play/pause", nextBox.left.value >= pauseBox.right.value - 0.5f)
+        rule.capture("nowplaying-mini-lecture-360dp-f1.0.png")
+    }
+
+    @Test
+    fun nextAnswersForItselfAndDoesNotOpenThePlayer() {
+        reset(playing())
+        var opened = 0
+        rule.setContent(fontScale = 1f) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) { MiniPlayer(onClick = { opened++ }) }
+        }
+        rule.composeRule.onNodeWithContentDescription("Suivant").performClick()
+        rule.composeRule.waitForIdle()
+        assertEquals("« Suivant » answers for itself, it does not open the player", 0, opened)
     }
 
     @Test

@@ -10,6 +10,7 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.TrackRow
@@ -50,7 +51,8 @@ fun RowHeart(
         glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
         contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
         onClick = { toggle() },
-        selected = liked,
+        // `.fav`: dim at rest, the heart's own ink (`--hrt`) once liked.
+        tint = if (liked) Sillon.colors.hrt else Sillon.colors.dim,
     )
 }
 

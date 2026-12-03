@@ -80,7 +80,8 @@ class EntityGoldenTest {
     private fun render(
         state: ArtistModel.State,
         fontScale: Float = 1f,
-        content: @Composable () -> Unit = { ArtistScreen(state = state, actions = ArtistActions()) },
+        // The app hands every row its « + » (`ArtistEntry`), and the heart with it.
+        content: @Composable () -> Unit = { ArtistScreen(state = state, actions = ArtistActions(add = {})) },
     ) {
         rule.setContent(fontScale) {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
