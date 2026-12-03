@@ -9283,3 +9283,15 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   différait que de **587 px**, et la vérification passait (`changed:false`). Un texte qui change se
   tient par une assertion sur le texte (`onNodeWithText`), le golden ne tient que la mise en page ;
   après un changement de copie, réenregistrer les goldens qui la montrent et les regarder.
+- **Un seul exporteur pour tout ZIP que l'application enregistre.** `ArchiveExporter.start(target, fmt,
+  to, fetch)` : l'audio d'une liste comme les transcriptions d'une émission passent par le même
+  brouillon privé, la même progression, la même copie SAF, le même toast avec sa cause, et un seul
+  ZIP à la fois (la voie `Bulk`). Le « Réessayer » relance CE téléchargement (test
+  `aFetchOfItsOwnTakesTheSamePathAndItsRetryRepeatsIt`).
+- **« Exporter les transcriptions »** (`TranscriptExportSheet.svelte`, au pied de la carte
+  Transcription, quel que soit l'état du moteur) : les saisons sont lues **1** fois à l'ouverture
+  (`/podcast/<id>/transcripts/seasons`), puis le ZIP fait **1** requête
+  (`/transcripts/export?season=&fmt=`, voie `Bulk`). Une saison sans rien de prêt ne peut être ni
+  choisie ni gardée (repli sur l'émission entière, sinon sur la première saison prête, comme le web).
+  Un format inconnu ou une saison vide ne partent pas (test Rust
+  `a_transcripts_export_without_a_known_format_or_a_season_sends_nothing`).

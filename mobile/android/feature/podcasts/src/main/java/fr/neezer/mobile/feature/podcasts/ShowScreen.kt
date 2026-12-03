@@ -112,6 +112,7 @@ fun ShowEntry(
     val sheetOpen = state.sheet != null
     val snapshot by rememberPlayerState(player, sheetOpen)
     val export = rememberStandaloneExport()
+    val transcripts = rememberTranscriptExport()
     val position by rememberPosition(
         player = player,
         active = sheetOpen && snapshot?.current?.key == state.sheet,
@@ -155,6 +156,9 @@ fun ShowEntry(
             export = export?.let { host ->
                 { state.show?.let { show -> host.open(ExportTarget.podcast(show.id, show.title)) } }
             },
+            exportTranscripts = transcripts?.let { host ->
+                { state.show?.let { show -> host.open(show.id, show.title) } }
+            },
         ),
         isAdmin = isAdmin,
         currentKey = snapshot?.current?.key,
@@ -192,6 +196,7 @@ fun ShowEntry(
         )
     }
     export?.Sheet()
+    transcripts?.Sheet()
 }
 
 /**
@@ -250,6 +255,8 @@ data class ShowActions(
     val openMenu: (uniffi.nz_ffi.EpisodeData) -> Unit = {},
     /** « Exporter »: the show's episodes in one ZIP (`Show.svelte`'s `openExport("podcast")`). */
     val export: (() -> Unit)? = null,
+    /** « Exporter les transcriptions » (`openTranscriptExport`), at the foot of the card. */
+    val exportTranscripts: (() -> Unit)? = null,
 )
 
 /** The show page itself: a pure function of the model's state. */
@@ -791,6 +798,16 @@ private fun TranscriptionCard(
                         color = colors.dim,
                     )
                 }
+            }
+            // Outside the states above, as in `Show.svelte`: the texts already
+            // written can be exported whatever the engine says today.
+            actions.exportTranscripts?.let { open ->
+                NzButton(
+                    text = "Exporter les transcriptions",
+                    onClick = open,
+                    kind = NzButtonKind.Ghost,
+                    glyph = NzGlyph.Download,
+                )
             }
         }
     }

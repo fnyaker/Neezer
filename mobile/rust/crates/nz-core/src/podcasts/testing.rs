@@ -31,6 +31,9 @@ pub const BIG_SHOW: &str = "5ef08406-6ef3-4adf-835b-c9e9927ba70e";
 /// The id of one archived episode of the big show.
 pub const EPISODE: &str = "31254005-fa75-4784-805b-e3ade4d7a65a";
 
+/// The body the fake answers for a show's transcript ZIP.
+pub const TRANSCRIPTS_ZIP: &[u8] = b"PK\x03\x04 transcripts of Les Histoires";
+
 /// One request the server was offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -343,6 +346,22 @@ fn episode_answer(method: &str, route: &str, query: &str, body: &str) -> (u16, V
 }
 
 fn show_answer(method: &str, route: &str, path: &str, _body: &str) -> (u16, Vec<u8>) {
+    // `transcribe.py#show_transcript_seasons`: two seasons, one with nothing
+    // ready, and one the server names without a key (it cannot be asked for).
+    if route.ends_with("/transcripts/seasons") {
+        return (
+            200,
+            br#"{"seasons":[{"key":"s1","label":"Saison 1","episodes":10,"transcribed":4},
+                {"key":"s2","label":"Saison 2","episodes":6,"transcribed":0},
+                {"key":"","label":"Hors-serie","episodes":2,"transcribed":1}],
+                "all":{"episodes":18,"transcribed":5}}"#
+                .to_vec(),
+        );
+    }
+    // The ZIP itself: its bytes do not matter to the client, its size does.
+    if route.ends_with("/transcripts/export") {
+        return (200, TRANSCRIPTS_ZIP.to_vec());
+    }
     if route.ends_with("/transcript/search") {
         return (200, transcript_search_body(path).into_bytes());
     }
@@ -658,6 +677,11 @@ impl TempDir {
     }
 
     /// A core over this directory, built the way `NzBridge.install` builds it.
+    /// A file under this directory (its parent is created by whoever writes it).
+    pub fn file(&self, name: &str) -> std::path::PathBuf {
+        self.path.join(name)
+    }
+
     pub fn core(&self) -> Core {
         Core::new(crate::core::CoreConfig {
             data_dir: self.path.join("data"),

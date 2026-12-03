@@ -480,9 +480,12 @@ private fun AudioTab(export: ExportUi, actions: ExportActions, archive: ArchiveJ
     }
 }
 
-/** The running export of this list: where it is, and « Annuler ». */
+/**
+ * The running ZIP export: where it is, and « Annuler » — the Audio tab's, and
+ * the show's transcript export's (one exporter, one line).
+ */
 @Composable
-private fun ArchiveProgress(job: ArchiveJob, onCancel: () -> Unit) {
+fun ArchiveProgress(job: ArchiveJob, onCancel: () -> Unit) {
     val colors = Sillon.colors
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = NzMinTouchTarget),
@@ -716,8 +719,9 @@ internal fun expiryLabel(expires: String?): String {
     return "Expire le $formatted"
 }
 
+/** One choice of an export sheet (a format, a season): the label, its detail, a tick. */
 @Composable
-private fun ChoiceRow(
+fun ChoiceRow(
     label: String,
     detail: String,
     selected: Boolean,

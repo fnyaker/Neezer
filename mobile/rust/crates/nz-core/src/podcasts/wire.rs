@@ -372,3 +372,67 @@ impl Core {
         }
     }
 }
+
+// --- the show's transcript export --------------------------------------------
+
+/// `GET /api/podcast/<id>/transcripts/seasons` — `{"seasons": […], "all": {…}}`
+/// (`transcribe.py#show_transcript_seasons`), every field tolerant: a season
+/// the server names without a count is a season with nothing ready.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct RawSeasons {
+    #[serde(default)]
+    pub seasons: Vec<RawSeason>,
+    #[serde(default)]
+    pub all: RawSeasonCount,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct RawSeason {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub episodes: u32,
+    #[serde(default)]
+    pub transcribed: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub(super) struct RawSeasonCount {
+    #[serde(default)]
+    pub episodes: u32,
+    #[serde(default)]
+    pub transcribed: u32,
+}
+
+pub(super) async fn transcript_seasons(
+    api: &Api,
+    channel_id: &str,
+) -> Result<RawSeasons, CoreError> {
+    let path = format!("/podcast/{}/transcripts/seasons", encode_path(channel_id));
+    Ok(api.get::<RawSeasons>(Lane::User, &path).await?.value)
+}
+
+/// `GET /api/podcast/<id>/transcripts/export?season=&fmt=` into `destination`,
+/// on the `Bulk` lane: a ZIP the person keeps, never what they are listening to
+/// (rule 1). The body lands in `<destination>.part` and is renamed whole.
+pub(super) async fn download_transcripts(
+    api: &Api,
+    channel_id: &str,
+    season: &str,
+    fmt: &str,
+    destination: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<u64, CoreError> {
+    let path = format!(
+        "/podcast/{}/transcripts/export?season={}&fmt={}",
+        encode_path(channel_id),
+        encode_path(season),
+        encode_path(fmt)
+    );
+    let report = api
+        .download_to(Lane::Bulk, &path, destination, |_done, _total| {}, cancel)
+        .await?;
+    Ok(report.bytes)
+}

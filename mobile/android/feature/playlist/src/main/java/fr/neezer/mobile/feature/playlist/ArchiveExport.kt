@@ -152,10 +152,19 @@ class ArchiveExporter(
      * Exports [target] in [fmt] into the document [to]. Refused (`false`) while
      * another export runs: one Bulk export at a time.
      */
-    fun start(service: ExportService, target: ExportTarget, fmt: String, to: String): Boolean {
+    fun start(service: ExportService, target: ExportTarget, fmt: String, to: String): Boolean =
+        start(target, fmt, to) { path -> service.exportArchive(target.kind, target.id, fmt, path) }
+
+    /**
+     * Exports through [fetch] — the core writing a ZIP into the path it is
+     * handed — into the document [to]: the same scratch, progress, copy and
+     * cleanup for every ZIP the app saves (a list's audio, a show's
+     * transcripts). Refused (`false`) while another export runs.
+     */
+    fun start(target: ExportTarget, fmt: String, to: String, fetch: suspend (String) -> ULong): Boolean {
         val pending = ArchiveJob(target = target, fmt = fmt, fileName = archiveFileName(target.title))
         if (!_state.compareAndSet(null, pending)) return false
-        job = scope.launch { run(service, pending, to) }
+        job = scope.launch { run(fetch, pending, to) }
         return true
     }
 
@@ -164,7 +173,7 @@ class ArchiveExporter(
         job?.cancel()
     }
 
-    private suspend fun run(service: ExportService, pending: ArchiveJob, to: String) {
+    private suspend fun run(fetch: suspend (String) -> ULong, pending: ArchiveJob, to: String) {
         var path: String? = null
         try {
             val scratchPath = withContext(io) {
@@ -182,9 +191,7 @@ class ArchiveExporter(
                     }
                 }
                 try {
-                    withContext(io) {
-                        service.exportArchive(pending.target.kind, pending.target.id, pending.fmt, scratchPath)
-                    }
+                    withContext(io) { fetch(scratchPath) }
                 } finally {
                     poll.cancel()
                 }
@@ -204,7 +211,7 @@ class ArchiveExporter(
             throw e
         } catch (e: Exception) {
             toast("Le ZIP n'a pas pu être enregistré : ${NzErrors.text(e)}") {
-                start(service, pending.target, pending.fmt, to)
+                start(pending.target, pending.fmt, to, fetch)
             }
         } finally {
             path?.let { scratchPath ->

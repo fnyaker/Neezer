@@ -142,6 +142,44 @@ class ArchiveExporterTest {
         }
     }
 
+    /**
+     * Any ZIP the core writes goes the same way: a show's transcripts through a
+     * fetch of their own, into the same scratch, then the document, then the
+     * toast — and the retry repeats THAT fetch, not a list's audio.
+     */
+    @Test
+    fun aFetchOfItsOwnTakesTheSamePathAndItsRetryRepeatsIt() = runTest {
+        val h = Harness(this)
+        try {
+            val asked = mutableListOf<String>()
+            var fail = true
+            val target = ExportTarget(kind = "transcripts", id = "7", title = "Les Histoires — Saison 1")
+            assertTrue(
+                h.exporter.start(target, "s1:srt", "content://docs/Histoires.zip") { path ->
+                    asked += path
+                    if (fail) throw IOException("hors ligne")
+                    File(path).writeBytes(ByteArray(CHUNK) { 7 })
+                    CHUNK.toULong()
+                },
+            )
+            advanceUntilIdle()
+            assertEquals(1, asked.size)
+            assertTrue(asked.single().startsWith(scratchDir.absolutePath))
+            assertEquals(listOf("Le ZIP n'a pas pu être enregistré : hors ligne"), h.toasts)
+            assertTrue("a list's audio was never asked for", h.core.calls.isEmpty())
+
+            fail = false
+            h.retry!!.invoke()
+            advanceUntilIdle()
+            assertEquals(2, asked.size)
+            assertEquals(CHUNK, h.destination.file("content://docs/Histoires.zip").readBytes().size)
+            assertEquals("Histoires.zip enregistré", h.toasts.last())
+            assertEquals(emptyList<String>(), scratchLeft())
+        } finally {
+            h.close()
+        }
+    }
+
     @Test
     fun theProgressLineReadsThePartFileEveryHalfSecond() = runTest {
         val h = Harness(this, chunks = 4)

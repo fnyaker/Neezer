@@ -603,3 +603,75 @@ async fn a_server_without_the_transcription_routes_is_a_doubt_not_a_failure() {
 /// Keeps one server and one directory alive for the compile-time use above.
 #[allow(dead_code)]
 fn _keep(_: (PodcastServer, TempDir)) {}
+
+/// « Exporter les transcriptions » (`TranscriptExportSheet.svelte`): the
+/// seasons are **1** request, a keyless season is dropped (it cannot be asked
+/// for), and the ZIP is **1** more request whose query names the season and the
+/// format, landing whole at the destination (no `.part` left behind).
+#[tokio::test]
+async fn a_show_s_transcripts_export_reads_the_seasons_once_then_one_zip() {
+    let (server, dir, core) = configured("transcripts-export").await;
+    server.forget();
+    let seasons = core
+        .transcript_seasons(BIG_SHOW)
+        .await
+        .expect("the seasons");
+    assert_eq!(server.count(), 1, "one request for the seasons");
+    assert_eq!((seasons.episodes, seasons.transcribed), (18, 5));
+    assert_eq!(
+        seasons.seasons,
+        vec![
+            TranscriptSeason {
+                key: "s1".to_owned(),
+                label: "Saison 1".to_owned(),
+                episodes: 10,
+                transcribed: 4,
+            },
+            TranscriptSeason {
+                key: "s2".to_owned(),
+                label: "Saison 2".to_owned(),
+                episodes: 6,
+                transcribed: 0,
+            },
+        ],
+    );
+
+    server.forget();
+    let destination = dir.file("exports/transcripts.zip");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bytes = core
+        .export_transcripts(BIG_SHOW, "s1", "srt", destination.clone(), cancel)
+        .await
+        .expect("the ZIP");
+    assert_eq!(server.count(), 1, "one request for the ZIP");
+    let hit = server.hits().remove(0);
+    assert_eq!(
+        hit.route(),
+        format!("/api/podcast/{BIG_SHOW}/transcripts/export")
+    );
+    assert_eq!(hit.query("season").as_deref(), Some("s1"));
+    assert_eq!(hit.query("fmt").as_deref(), Some("srt"));
+    assert_eq!(bytes, super::testing::TRANSCRIPTS_ZIP.len() as u64);
+    assert_eq!(
+        std::fs::read(&destination).expect("the file"),
+        super::testing::TRANSCRIPTS_ZIP
+    );
+    assert!(!destination.with_extension("zip.part").exists());
+}
+
+/// A format the server does not write, or no season, never leaves the device.
+#[tokio::test]
+async fn a_transcripts_export_without_a_known_format_or_a_season_sends_nothing() {
+    let (server, dir, core) = configured("transcripts-refused").await;
+    server.forget();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refused = core
+        .export_transcripts(BIG_SHOW, "all", "pdf", dir.file("a.zip"), cancel.clone())
+        .await;
+    assert!(matches!(refused, Err(CoreError::Invalid { .. })));
+    let refused = core
+        .export_transcripts(BIG_SHOW, " ", "txt", dir.file("b.zip"), cancel)
+        .await;
+    assert!(matches!(refused, Err(CoreError::Invalid { .. })));
+    assert_eq!(server.count(), 0);
+}
