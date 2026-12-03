@@ -289,7 +289,7 @@ internal fun SortSheet(
                     .fillMaxWidth()
                     .heightIn(min = NzMinTouchTarget)
                     .clip(RoundedCornerShape(NzRadius.field))
-                    .background(if (chosen) colors.s1 else Color.Transparent)
+                    .background(if (chosen) colors.s2 else Color.Transparent)
                     .clickable(role = Role.RadioButton) { onPick(option) }
                     .semantics { selected = chosen }
                     .padding(horizontal = NzSpacing.m),
