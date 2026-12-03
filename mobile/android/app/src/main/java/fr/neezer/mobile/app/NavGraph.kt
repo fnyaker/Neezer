@@ -193,9 +193,23 @@ fun NzApp(graph: AppGraph) {
             { track, dismiss -> GenreTagHost(track = track, onDismiss = dismiss) }
         TrackActions.creditsSheet = credits
         TrackActions.genreSheet = genre
+        // The player's « À propos » on an episode: the podcasts module's panel.
+        val episode: @Composable (String, String?, fr.neezer.mobile.bridge.NzNavigator, () -> Unit) -> Unit =
+            { id, channel, navigator, close ->
+                fr.neezer.mobile.feature.podcasts.PlayerEpisodePanel(
+                    episodeId = id,
+                    channelId = channel,
+                    nav = navigator,
+                    onDismiss = close,
+                )
+            }
+        fr.neezer.mobile.feature.nowplaying.NowPlayingDoors.episodePanel = episode
         onDispose {
             if (TrackActions.creditsSheet === credits) TrackActions.creditsSheet = null
             if (TrackActions.genreSheet === genre) TrackActions.genreSheet = null
+            if (fr.neezer.mobile.feature.nowplaying.NowPlayingDoors.episodePanel === episode) {
+                fr.neezer.mobile.feature.nowplaying.NowPlayingDoors.episodePanel = null
+            }
         }
     }
 

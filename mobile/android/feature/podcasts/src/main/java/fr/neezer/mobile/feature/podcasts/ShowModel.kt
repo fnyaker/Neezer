@@ -807,7 +807,7 @@ class ShowModel(
      * holds for this show (a disk read, no request); one it does not hold says
      * so instead of opening an empty panel.
      */
-    fun openRequested(episodeId: String) {
+    fun openRequested(episodeId: String, transcript: Boolean = true) {
         scope.launch {
             val state = _state.value
             val card = state.cards.values.firstOrNull { it.id == episodeId }
@@ -825,7 +825,7 @@ class ShowModel(
                 it.copy(
                     sheet = episodeId,
                     sheetCard = card,
-                    sheetTranscript = true,
+                    sheetTranscript = transcript,
                     version = it.version + 1,
                 )
             }

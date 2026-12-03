@@ -55,3 +55,20 @@ object NowPlayingState {
         pane = Pane.Queue
     }
 }
+
+/**
+ * The player's doors to sheets of modules it cannot depend on, installed by the
+ * shell (as `TrackActions.creditsSheet` is).
+ */
+object NowPlayingDoors {
+    /**
+     * « À propos » for an EPISODE (`PodcastEpisodePanel`): chapters, transcript,
+     * description. `null` until the shell installs it; the music panel stands in.
+     */
+    var episodePanel: (@androidx.compose.runtime.Composable (
+        episodeId: String,
+        channelId: String?,
+        nav: fr.neezer.mobile.bridge.NzNavigator,
+        onClose: () -> Unit,
+    ) -> Unit)? by androidx.compose.runtime.mutableStateOf(null)
+}

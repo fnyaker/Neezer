@@ -9109,6 +9109,14 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     dans la file », « Créer » (pas « Créer et ajouter »), désactivé sur une file vide. Chaque ligne
     à venir a son « + » (le sélecteur tout de suite). Un champ de NOM n'a pas de loupe : le
     formulaire de création réutilisait le champ de recherche et la portait.
+22. **« À propos » d'un épisode, c'est le panneau de l'épisode** (`MobileNowPlaying.svelte` ouvre
+    `PodcastEpisodePanel` pour un épisode). Le lecteur ne dépend pas du module podcasts : le shell
+    pose une porte (`NowPlayingDoors.episodePanel`, comme `TrackActions.creditsSheet`), et
+    `AboutPane` la prend pour un épisode, la fiche titre sinon. Le panneau charge l'émission (UNE
+    page, `channelId`, sinon `albumId`) puis s'ouvre sur l'épisode, onglet Chapitres et non
+    Transcription (`openRequested(id, transcript = false)`). Un chapitre touché pendant que CET
+    épisode joue fait `seek` — jamais `play`, qui relançait la file au début de l'épisode
+    (`PlayerEpisodePanelTest`). Squelette pendant le chargement, la cause si l'émission ne se lit pas.
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

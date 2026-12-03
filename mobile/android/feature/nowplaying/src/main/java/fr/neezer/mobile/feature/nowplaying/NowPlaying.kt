@@ -512,11 +512,11 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
                     lyrics?.openCard()
                 },
             )
-            Pane.About -> AboutSheet(
+            Pane.About -> AboutPane(
+                now = now,
                 about = about,
                 player = playerPort,
                 nav = nav,
-                track = now,
                 onClose = { NowPlayingState.closePane() },
             )
             Pane.Card -> {
@@ -1028,4 +1028,25 @@ private object NoService : NowPlayingService {
         info = uniffi.nz_ffi.CreditsInfoData(null, null, null, null, null),
         empty = true,
     )
+}
+
+/**
+ * « À propos »: an episode's is its panel (`PodcastEpisodePanel` — chapters,
+ * transcript, description), through the shell's door; a title's is the credits,
+ * the artist and what sounds alike ([AboutSheet]).
+ */
+@Composable
+internal fun AboutPane(
+    now: uniffi.nz_ffi.NowPlaying?,
+    about: AboutModel?,
+    player: PlayerPort,
+    nav: NzNavigator,
+    onClose: () -> Unit,
+) {
+    val episodePanel = NowPlayingDoors.episodePanel
+    if (now != null && now.isEpisode && episodePanel != null) {
+        episodePanel(now.key, now.channelId ?: now.albumId?.takeIf { it.isNotBlank() }, nav, onClose)
+    } else {
+        AboutSheet(about = about, player = player, nav = nav, track = now, onClose = onClose)
+    }
 }

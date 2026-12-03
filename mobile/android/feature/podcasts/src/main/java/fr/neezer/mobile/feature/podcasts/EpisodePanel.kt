@@ -102,15 +102,26 @@ fun EpisodePanelSheet(
     onDeleteTranscript: () -> Unit,
     onOpenShow: (String) -> Unit,
     onDismiss: () -> Unit,
+    /** The episode is being read (the player's door): a skeleton, not « pas chargé ». */
+    loading: Boolean = false,
+    /** Why there is no episode to show, when the caller knows. */
+    absent: String? = null,
 ) {
     NzSheet(visible = true, onDismiss = onDismiss) {
         if (episode == null) {
             Box(Modifier.padding(NzSpacing.xl)) {
-                Text(
-                    text = "Cet épisode n'est pas chargé.",
-                    style = Sillon.type.body,
-                    color = Sillon.colors.dim,
-                )
+                if (loading) {
+                    fr.neezer.mobile.designsystem.Skeleton(
+                        kind = fr.neezer.mobile.designsystem.NzSkeletonKind.List,
+                        count = 4,
+                    )
+                } else {
+                    Text(
+                        text = absent ?: "Cet épisode n'est pas chargé.",
+                        style = Sillon.type.body,
+                        color = Sillon.colors.dim,
+                    )
+                }
             }
             return@NzSheet
         }
