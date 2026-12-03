@@ -91,6 +91,8 @@ pub struct MenuContext {
     pub genre_tag: bool,
     /// The podcast markers are on this device (MB13).
     pub markers: bool,
+    /// The owner of the player this phone drives, during a remote-control loan.
+    pub loan_owner: Option<String>,
 }
 
 impl From<MenuContext> for core::MenuContext {
@@ -126,6 +128,7 @@ impl From<MenuContext> for core::MenuContext {
             offline: ctx.offline,
             genre_tag: ctx.genre_tag,
             markers: ctx.markers,
+            loan_owner: ctx.loan_owner,
         }
     }
 }
@@ -156,20 +159,41 @@ impl From<core::LastPlaylist> for LastPlaylist {
 pub enum MenuAction {
     PlayNext,
     AddToQueue,
-    RemoveFromQueue { key: String },
-    AddToLastPlaylist { playlist_id: String, title: String },
+    /// Next on the player this phone drives (a remote-control loan).
+    LoanPlayNext,
+    /// At the end of the queue of the player this phone drives.
+    LoanAddToQueue,
+    RemoveFromQueue {
+        key: String,
+    },
+    AddToLastPlaylist {
+        playlist_id: String,
+        title: String,
+    },
     OpenPlaylistPicker,
     OpenReplace,
-    Download { quality: Option<String> },
+    Download {
+        quality: Option<String>,
+    },
     Undownload,
     Share,
     StartRadio,
-    Favorite { on: bool },
-    Dislike { on: bool },
+    Favorite {
+        on: bool,
+    },
+    Dislike {
+        on: bool,
+    },
     OpenCredits,
-    GoToArtist { id: String },
-    GoToAlbum { id: String },
-    OpenPodcast { id: String },
+    GoToArtist {
+        id: String,
+    },
+    GoToAlbum {
+        id: String,
+    },
+    OpenPodcast {
+        id: String,
+    },
     MarkPosition,
     TagGenre,
 }
@@ -179,6 +203,8 @@ impl From<core::MenuAction> for MenuAction {
         match action {
             core::MenuAction::PlayNext => MenuAction::PlayNext,
             core::MenuAction::AddToQueue => MenuAction::AddToQueue,
+            core::MenuAction::LoanPlayNext => MenuAction::LoanPlayNext,
+            core::MenuAction::LoanAddToQueue => MenuAction::LoanAddToQueue,
             core::MenuAction::RemoveFromQueue { key } => MenuAction::RemoveFromQueue { key },
             core::MenuAction::AddToLastPlaylist { playlist_id, title } => {
                 MenuAction::AddToLastPlaylist { playlist_id, title }
@@ -697,6 +723,7 @@ mod tests {
             offline: false,
             genre_tag: false,
             markers: false,
+            loan_owner: None,
         }
     }
 

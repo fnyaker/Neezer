@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.remote
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzLoan
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -354,9 +355,55 @@ class RemoteModel(
     }
 
     private fun startLoan() {
+        _state.value.grant?.let(::openLoanDoor)
         scope.launch {
             runCatching { withContext(io) { service.startLoan() } }
             refreshControl()
+        }
+    }
+
+    /**
+     * The rest of the app's door to the owner's queue ([NzLoan]): the track
+     * menu's « Lire ensuite sur le lecteur de … » lands here. A `queue` link
+     * only plays and pauses (`commands.js#OPS`), so it opens no door — the menu
+     * then offers nothing the owner's server would refuse.
+     */
+    private fun openLoanDoor(grant: RemoteGrantFi) {
+        if (grant.level == "queue" || grant.owner.isBlank()) {
+            NzLoan.close()
+            return
+        }
+        NzLoan.open(grant.owner) { tracks, next ->
+            edit(if (next) RemoteCommand.PlayNext(tracks) else RemoteCommand.Add(tracks))
+        }
+    }
+
+    /** « Retirer » on a row of the owner's queue (by index AND key, in the core). */
+    fun removeAt(index: Int) = edit(RemoteCommand.Remove(index.toUInt()))
+
+    /** A row dragged to another upcoming slot of the owner's queue. */
+    fun moveRow(from: Int, to: Int) = edit(RemoteCommand.Move(from.toUInt(), to.toUInt()))
+
+    /** « Vider la file »: what comes after the owner's playing title. */
+    fun clearUpcoming() = edit(RemoteCommand.Clear, done = "File vidée")
+
+    /**
+     * One edit of the owner's queue. Unlike the transport ([send]), an edit is
+     * never dropped because another command is on its way: two « Retirer » in a
+     * row are two rows. Optimistic in the core; a refusal says why, with
+     * « Réessayer ».
+     */
+    private fun edit(command: RemoteCommand, done: String? = null) {
+        scope.launch {
+            try {
+                withContext(io) { service.send(command) }
+                done?.let { toast(it, null) }
+                refreshControl()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(NzErrors.text(e)) { edit(command, done) }
+            }
         }
     }
 
@@ -441,6 +488,7 @@ class RemoteModel(
     /** « Quitter » — the loan ends here, and the account comes back. */
     fun leave() {
         scope.launch {
+            NzLoan.close()
             val restored = runCatching { withContext(io) { service.leave() } }.getOrNull()
             _state.update {
                 it.copy(claim = ClaimPhase.Idle, control = null, rows = null, ended = restored ?: "")
@@ -464,6 +512,7 @@ class RemoteModel(
                 }
 
                 override fun onEnded(restored: String?) {
+                    NzLoan.close()
                     _state.update {
                         it.copy(
                             status = it.status?.copy(phase = RemotePhase.ENDED),

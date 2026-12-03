@@ -4924,6 +4924,23 @@ above it says whose player it drives.
   connecté » lost its last word at 360 dp; the sheet's link metadata and the banner's line now take
   two lines with an ellipsis.
 
+- **The owner's queue is the phone's OWN editor, and an edit names its row** (gap 11, 2026-12-03).
+  `QueueEditorList` (`designsystem`) is the one editor the now-playing sheet and the loan screen
+  share, as `QueueList.svelte` is on the web; a `queue` link gets it read-only (`editable = false`,
+  `commands.js#OPS`: transport only). The loan's rows come ONLY from server reads, so after an edit
+  the screen still shows the old order until the next read: `Transport::wire` therefore sends every
+  remove/move/jump with the row's `key` (`remove_named`, `MoveArgs.id`), and the host
+  (`PlayerState::resolve`) acts on THAT row — measured in
+  `queue_edits_from_this_phone_reach_the_desktop_named_by_their_row`: Move 3→1 then Remove(1) removes
+  Bravo by key, not the Charlie a bare index would hit. An index the view does not hold is refused
+  with **0 requests**. Edits are never dropped while another command flies (two « Retirer » = two
+  rows), unlike the transport's one-at-a-time.
+- **« Lire ensuite sur le lecteur de Léa » is a menu entry, never a rebound player.** During an
+  editing loan the track and episode menus add it (and « Ajouter à la file de Léa ») AFTER the phone's
+  own entries; `NzLoan` (`bridge`) is the door `RemoteModel` opens on a non-`queue` grant and closes
+  on leave or end. A door closed under the menu says « Le contrôle du lecteur de Léa est terminé »
+  instead of falling back to the phone's queue.
+
 **Measured** (this machine; loopback server speaking `remote.py`'s routes, `NZ_PYTHON` unset for
 CI's sake, the desktop's own `nz-remote::host` + `nz_player` as the controlled player):
 

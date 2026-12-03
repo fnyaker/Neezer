@@ -435,6 +435,33 @@ class TrackActionsModelTest {
         assertEquals(0, harness.service.candidateQueries.size)
     }
 
+    /// During a remote-control loan, « Lire ensuite sur le lecteur de Léa » and
+    /// « Ajouter à la file de Léa » go to the OWNER's queue through the loan's
+    /// door, never the phone's own player; a loan that ended says so.
+    @Test
+    fun the_loan_entries_fill_the_owners_queue_not_the_phones() {
+        val sent = mutableListOf<Pair<String, Boolean>>()
+        fr.neezer.mobile.bridge.NzLoan.open("Léa") { tracks, next -> sent += tracks.single().key to next }
+        try {
+            val harness = Harness()
+            assertEquals("Léa", harness.model.mergedContext().loanOwner)
+            harness.model.run(MenuAction.LoanPlayNext)
+            harness.model.run(MenuAction.LoanAddToQueue)
+            assertEquals(listOf(TrackActionsFixtures.KEY to true, TrackActionsFixtures.KEY to false), sent)
+            assertTrue("the phone's own queue is untouched", harness.player.next.isEmpty() && harness.player.queued.isEmpty())
+            assertEquals(
+                listOf("Lira ensuite « ${TrackActionsFixtures.row().title} » chez Léa", "Ajouté à la file de Léa"),
+                harness.toasts.texts(),
+            )
+            fr.neezer.mobile.bridge.NzLoan.close()
+            harness.model.run(MenuAction.LoanPlayNext)
+            assertEquals(2, sent.size)
+            assertEquals("Le contrôle du lecteur de Léa est terminé", harness.toasts.texts().last())
+        } finally {
+            fr.neezer.mobile.bridge.NzLoan.close()
+        }
+    }
+
     /// A queue row is removed BY KEY at its own index, so a playhead that moved
     /// under an open menu cannot remove the wrong row.
     @Test

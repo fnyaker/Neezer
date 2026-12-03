@@ -243,6 +243,7 @@ class TrackActionsModel(
             offline = context.offline,
             genreTag = context.genreTag && genreDoor,
             markers = context.markers,
+            loanOwner = context.loanOwner,
         )
     }
 
@@ -280,6 +281,20 @@ class TrackActionsModel(
             is MenuAction.AddToQueue -> {
                 player.addToQueue(row)
                 toast("Ajouté à la file", null, null)
+                close()
+            }
+            is MenuAction.LoanPlayNext, is MenuAction.LoanAddToQueue -> {
+                val next = action is MenuAction.LoanPlayNext
+                val owner = context.loanOwner.orEmpty()
+                if (fr.neezer.mobile.bridge.NzLoan.send(listOf(row), next)) {
+                    toast(
+                        if (next) "Lira ensuite « ${row.title} » chez $owner" else "Ajouté à la file de $owner",
+                        null,
+                        null,
+                    )
+                } else {
+                    toast("Le contrôle du lecteur de $owner est terminé", null, null)
+                }
                 close()
             }
             is MenuAction.RemoveFromQueue -> {

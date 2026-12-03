@@ -320,7 +320,7 @@ fn playable(id: &str) -> bool {
 }
 
 /// A queue row as the entry the wire's fingerprint and body are built from.
-fn entry_of(row: &Row) -> nz_player::Entry {
+pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
     let id = if playable(&row.id) {
         row.id.clone()
     } else {

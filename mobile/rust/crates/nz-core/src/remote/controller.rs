@@ -178,9 +178,20 @@ impl Loan {
                 feature: "remote:loan".to_owned(),
             });
         };
+        let refusal = match &transport {
+            Transport::Add(_) | Transport::PlayNext(_) => {
+                "Aucun de ces titres ne peut être envoyé à ce lecteur."
+            }
+            _ => "Ce titre n'est plus dans la file de ce lecteur.",
+        };
+        let Some(wire) = transport.wire(&self.queue()) else {
+            return Err(CoreError::Invalid {
+                detail: refusal.to_owned(),
+            });
+        };
         let now = controller::now_ms().max(0) as u64;
         let mut view = lock(&self.view);
-        match controller.submit(&mut view, transport.wire(), now) {
+        match controller.submit(&mut view, wire, now) {
             Sent::Sent => Ok(()),
             // The refusal is a French sentence from the crate's own table: the UI
             // shows it and nothing changed.
@@ -349,7 +360,7 @@ fn row_of(entry: &nz_player::Entry) -> Row {
 /// `commands.js#commandFor`'s table is the SPA's; this is what the "Contrôle
 /// distant" screen offers, and it names no op that table does not have. What a
 /// level refuses is the crate's to say (`Grant::allows`), never this file's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Transport {
     Play,
     Pause,
@@ -366,25 +377,78 @@ pub enum Transport {
     Mute,
     Shuffle,
     Repeat,
+    /// « Retirer de la file » on a row of the owner's queue.
+    Remove(u32),
+    /// A row moved (« Lire ensuite » moves it right after the playing one).
+    Move {
+        from: u32,
+        to: u32,
+    },
+    /// « Vider la suite »: everything after the playing row.
+    Clear,
+    /// « Ajouter à la file de … »: titles at the end of the owner's queue.
+    Add(Vec<Row>),
+    /// « Lire ensuite sur … »: titles right after the owner's playing one.
+    PlayNext(Vec<Row>),
 }
 
 impl Transport {
-    /// The wire command this button means.
-    pub fn wire(self) -> WireCommand {
-        match self {
+    /// The wire command this button means, against the owner's queue as this
+    /// screen last read it, or `None` when it means nothing to send (a row that
+    /// is no longer there, a list with nothing the server could name —
+    /// `commandFor` returns `null` for both).
+    ///
+    /// A row is named by its index AND its key (`commands.js#resolveIndex`):
+    /// between this screen reading the queue and the command landing, the owner
+    /// may have moved it (a Flow top-up, their own edit), and a jump to the wrong
+    /// title is worse than none.
+    pub fn wire(self, queue: &[Row]) -> Option<WireCommand> {
+        let named = |i: u32| -> Option<String> {
+            queue
+                .get(i as usize)
+                .map(|row| row.key.clone())
+                .filter(|key| !key.is_empty())
+        };
+        Some(match self {
             Transport::Play => WireCommand::play(),
             Transport::Pause => WireCommand::pause(),
             Transport::Toggle => WireCommand::toggle(),
             Transport::Next => WireCommand::next(),
             Transport::Prev => WireCommand::prev(),
             Transport::Seek(s) => WireCommand::seek(s.max(0.0)),
-            Transport::Jump(index) => WireCommand::jump(index as usize),
+            Transport::Jump(index) => match named(index) {
+                Some(key) => WireCommand::jump_named(index as usize, key),
+                None => WireCommand::jump(index as usize),
+            },
             Transport::Volume(v) => WireCommand::set_volume(v.clamp(0.0, 1.0)),
             Transport::Mute => WireCommand::toggle_mute(),
             Transport::Shuffle => WireCommand::toggle_shuffle(),
             Transport::Repeat => WireCommand::cycle_repeat(),
-        }
+            Transport::Remove(index) => WireCommand::remove_named(index as usize, named(index)?),
+            Transport::Move { from, to } => WireCommand::Move {
+                args: nz_player::MoveArgs {
+                    i: i64::from(from),
+                    id: Some(named(from)?),
+                    to: i64::from(to),
+                },
+            },
+            Transport::Clear => WireCommand::clear_upcoming(),
+            Transport::Add(rows) => WireCommand::add_to_queue(entries(&rows)?),
+            Transport::PlayNext(rows) => WireCommand::play_next(entries(&rows)?),
+        })
     }
+}
+
+/// The titles a list sends, as `commands.js` packs them: only what can stand in
+/// a URL path segment (the server drops any other), at most `MAX_ADD` of them.
+fn entries(rows: &[Row]) -> Option<Vec<nz_player::Entry>> {
+    let out = rows
+        .iter()
+        .map(super::host::entry_of)
+        .filter(nz_player::Entry::is_playable)
+        .take(nz_player::MAX_ADD)
+        .collect::<Vec<_>>();
+    (!out.is_empty()).then_some(out)
 }
 
 /// The phase a banner prints as one word, for the Kotlin side's own copy test.

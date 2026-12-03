@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,7 +23,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,6 +45,8 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.QueueEditorActions
+import fr.neezer.mobile.designsystem.QueueEditorList
 import fr.neezer.mobile.designsystem.Sillon
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -325,10 +324,20 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
         shown = (x / width).coerceIn(0f, 1f).toDouble()
         onVolume(shown)
     }
+    // The glyph lines up with the seek bar's left edge (it sat 16 dp in at 360 dp):
+    // the whole row starts VOLUME_OVERHANG to the left, into the card's padding,
+    // so the mute button keeps its full 48 dp. It used to overhang the volume bar
+    // instead, and Compose gives the bar — drawn above it — the overlap: 42 dp
+    // of touch target left (ATF's TouchTargetSizeCheck, measured at 360 dp).
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().layout { measurable, constraints ->
+            val extra = VOLUME_OVERHANG.roundToPx()
+            val placeable = measurable.measure(
+                constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra),
+            )
+            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+        },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
         NzIconButton(
             glyph = if (silent) NzGlyph.Mute else NzGlyph.Volume,
@@ -336,13 +345,6 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
             onClick = onMute,
             size = 18.dp,
             tint = colors.dim,
-            // The glyph lines up with the seek bar's left edge (it sat 16 dp in at
-            // 360 dp); the 48 dp touch target overhangs the card's padding.
-            modifier = Modifier.layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val width = VOLUME_ICON_SLOT.roundToPx()
-                layout(width, placeable.height) { placeable.place((width - placeable.width) / 2, 0) }
-            },
         )
         Box(
             modifier = Modifier
@@ -381,7 +383,7 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
             "${(shown * 100).roundToInt()} %",
             style = Sillon.type.mono,
             color = colors.dim,
-            modifier = Modifier.widthIn(min = 44.dp),
+            modifier = Modifier.padding(start = NzSpacing.s).widthIn(min = 44.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.End,
         )
     }
@@ -468,12 +470,17 @@ fun formatTime(seconds: Double): String {
     return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
 }
 
-/** What the mute glyph takes in the row: its 18 dp and a hair. */
-private val VOLUME_ICON_SLOT = 20.dp
+/** How far the mute button's 48 dp reach left of its 18 dp glyph. */
+private val VOLUME_OVERHANG = 15.dp
 
-/** How many rows a phone shows at once (the design system's own `VisibleRows`). */
-private const val QUEUE_VISIBLE = 10
-
+/**
+ * The owner's queue: the SAME editor as this phone's own queue
+ * ([QueueEditorList], `QueueList.svelte` on the web, which the SPA's controller
+ * shares by rebinding its store). A tap jumps the owner's player there; the ✕,
+ * the grip and « Vider la file » edit the owner's queue — each row named by its
+ * index AND its key in the core, so a queue that moved under the finger never
+ * loses the wrong title. A `queue` link only plays and pauses: no edit control.
+ */
 @Composable
 private fun OwnerQueue(
     model: RemoteModel,
@@ -491,76 +498,19 @@ private fun OwnerQueue(
         )
         return
     }
-    val window = remember(rows.source) {
-        fr.neezer.mobile.designsystem.ListWindow(rows.source)
-    }
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(window, listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
-            .collect { (first, scrolling) ->
-                window.onVisible(first, first + QUEUE_VISIBLE, scrolling)
-            }
-    }
-    LazyColumn(
-        state = listState,
+    val control = state.control
+    QueueEditorList(
+        source = rows.source,
+        version = control?.queueVersion ?: 0L,
+        index = control?.index ?: -1,
+        len = control?.len ?: rows.source.len(),
+        actions = QueueEditorActions(
+            pick = { index, _ -> model.send(RemoteCommand.Jump(index.toUInt())) },
+            remove = { index, _ -> model.removeAt(index) },
+            move = model::moveRow,
+            clear = model::clearUpcoming,
+        ),
+        editable = (state.grant ?: state.status?.grant)?.level?.let { it != "queue" } ?: false,
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        items(count = window.len) { index ->
-            val row = window.rowAt(index)
-            OwnerQueueRow(
-                index = index,
-                title = row?.title ?: "…",
-                artists = row?.artists.orEmpty(),
-                duration = (row?.durationS ?: 0u).toInt(),
-                playing = state.control != null && (state.control!!.index == index),
-                onClick = { model.send(RemoteCommand.Jump(index.toUInt())) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun OwnerQueueRow(
-    index: Int,
-    title: String,
-    artists: String,
-    duration: Int,
-    playing: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = Sillon.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = NzMinTouchTarget)
-            .background(
-                if (playing) colors.s2 else colors.bg,
-                RoundedCornerShape(NzRadius.chip),
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs)
-            .semantics { contentDescription = "Aller à $title" },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-    ) {
-        Text(
-            text = "${index + 1}",
-            style = Sillon.type.mono,
-            color = if (playing) colors.acText else colors.dim,
-        )
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = Sillon.type.body,
-                color = if (playing) colors.acText else colors.tx,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (artists.isNotBlank()) {
-                Text(artists, style = Sillon.type.bodySmall, color = colors.dim, maxLines = 1)
-            }
-        }
-        Text(formatTime(duration.toDouble()), style = Sillon.type.mono, color = colors.dim)
-    }
+    )
 }

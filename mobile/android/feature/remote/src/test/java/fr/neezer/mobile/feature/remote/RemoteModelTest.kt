@@ -327,6 +327,77 @@ class RemoteModelTest {
         assertTrue(toasts.any { it.first.contains("friend") })
     }
 
+    /**
+     * The owner's queue, edited from this phone (`QueueList.svelte`'s ✕, grip and
+     * « Vider la file », which the SPA's controller sends as `remove`/`move`/
+     * `clear`): each edit is one command, and two « Retirer » in a row are TWO —
+     * an edit is never dropped because another is on its way.
+     */
+    @Test
+    fun queue_edits_are_one_command_each_and_never_dropped() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.grant = FakeRemoteService.grant("full")
+        service.now = FakeRemoteService.nowOf()
+        val (model, toasts) = model(service)
+        model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+        runCurrent()
+        service.sent.clear()
+        model.removeAt(3)
+        model.removeAt(2)
+        model.moveRow(4, 2)
+        model.clearUpcoming()
+        runCurrent()
+        assertEquals(
+            listOf(
+                RemoteCommand.Remove(3u),
+                RemoteCommand.Remove(2u),
+                RemoteCommand.Move(4u, 2u),
+                RemoteCommand.Clear,
+            ),
+            service.sent,
+        )
+        assertTrue(toasts.any { it.first == "File vidée" })
+    }
+
+    /**
+     * The track menu's door to the owner's queue ([fr.neezer.mobile.bridge.NzLoan]):
+     * open while a link that may edit is live, sending `play_next`/`add`; never
+     * for a `queue` link (play and pause only); closed when the loan ends.
+     */
+    @Test
+    fun the_loan_door_opens_for_an_editing_link_and_closes_on_leave() = runTest(dispatcher) {
+        val loan = fr.neezer.mobile.bridge.NzLoan
+        loan.close()
+        val service = FakeRemoteService()
+        service.grant = FakeRemoteService.grant("full", owner = "Léa")
+        service.now = FakeRemoteService.nowOf()
+        val (model, _) = model(service)
+        model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+        runCurrent()
+        assertEquals("Léa", loan.owner)
+        service.sent.clear()
+        val row = FakeRemoteService.nowOf().track!!
+        assertTrue(loan.send(listOf(row), next = true))
+        assertTrue(loan.send(listOf(row), next = false))
+        runCurrent()
+        assertEquals(
+            listOf(RemoteCommand.PlayNext(listOf(row)), RemoteCommand.Add(listOf(row))),
+            service.sent,
+        )
+        model.leave()
+        runCurrent()
+        assertNull(loan.owner)
+        assertFalse(loan.send(listOf(row), next = true))
+
+        val queueOnly = FakeRemoteService()
+        queueOnly.grant = FakeRemoteService.grant("queue", owner = "Léa")
+        queueOnly.now = FakeRemoteService.nowOf()
+        val (other, _) = model(queueOnly)
+        other.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+        runCurrent()
+        assertNull(loan.owner)
+    }
+
     /** The invite text is what « Partager » hands out, URL included. */
     @Test
     fun the_invite_text_names_the_level_and_carries_the_link() = runTest(dispatcher) {

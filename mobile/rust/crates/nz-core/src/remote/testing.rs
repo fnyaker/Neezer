@@ -1194,7 +1194,7 @@ impl HostPlayer for FakePlayer {
     }
 }
 
-fn row_of(entry: &Entry, position: u32) -> Row {
+pub(crate) fn row_of(entry: &Entry, position: u32) -> Row {
     let artists = entry
         .artists
         .iter()

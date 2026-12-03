@@ -715,3 +715,174 @@ fn wait_until(within: Duration, mut check: impl FnMut() -> bool) -> bool {
     }
     check()
 }
+
+/// **Remove, move, play next, clear: the owner's queue edited from this phone.**
+///
+/// The web's controller sends every queue edit (`commands.js#commandFor`); the
+/// phone's loan screen now does too. Each row is named by its index AND its key,
+/// so the desktop's own host half (`PlayerState::resolve`) runs it on the row the
+/// person saw. A row that is gone sends NOTHING (0 requests) and says why; a
+/// `queue` link refuses an edit before it touches the view.
+#[test]
+fn queue_edits_from_this_phone_reach_the_desktop_named_by_their_row() {
+    rt().block_on(queue_edits_from_this_phone_reach_the_desktop_named_by_their_row_async());
+}
+
+async fn queue_edits_from_this_phone_reach_the_desktop_named_by_their_row_async() {
+    let _bench = bench();
+    let fake = FakeServer::start();
+    let dir = TempDir::new("edits");
+    let core = phone(&fake, &dir, "friend").await;
+    let link = fake.create_link("read", "deskdev1", "Salon", None);
+    let remote = service(&core);
+    remote.attach_player(FakePlayer::with_queue(&[("own", "Mine")]));
+    remote.claim(&link.token).await.expect("the claim");
+    remote.open_loan().await.expect("the loan");
+
+    let owner = client(&fake, "owner").await;
+    let entry = |id: &str, title: &str| {
+        let mut entry = nz_player::Entry::new(id);
+        entry.title = title.to_owned();
+        entry.duration = 40;
+        entry
+    };
+    let mut player = nz_player::PlayerState::new();
+    player.apply(
+        Command::play_queue(
+            vec![
+                entry("a1", "Alpha"),
+                entry("b2", "Bravo"),
+                entry("c3", "Charlie"),
+                entry("d4", "Delta"),
+            ],
+            0,
+            None,
+        ),
+        0,
+    );
+    let mut session = Session::new("deskdev1", host::page_id());
+    let first: Value = owner
+        .get::<Value>(Lane::User, &session.poll_path())
+        .await
+        .expect("a poll")
+        .value;
+    session.absorb_poll(&first);
+    publish(&owner, &session, &player).await;
+    remote.step_loan().await.expect("une lecture");
+    assert_eq!(
+        remote.queue_rows().len(),
+        4,
+        "la file du bureau est arrivée"
+    );
+
+    // A row that is not there: nothing leaves, and the sentence says why.
+    let before = remote.traffic();
+    let gone = remote.send(Transport::Remove(9)).await;
+    assert!(
+        matches!(&gone, Err(crate::core::CoreError::Invalid { detail }) if detail.contains("plus dans la file")),
+        "{gone:?}"
+    );
+    assert_eq!(
+        remote.traffic(),
+        before,
+        "0 requête pour une ligne disparue"
+    );
+
+    // « Lire ensuite » on Delta (a move to right after the playing row), then
+    // « Retirer » on Bravo, then a title from this phone's catalogue played next.
+    remote
+        .send(Transport::Move { from: 3, to: 1 })
+        .await
+        .expect("le déplacement part");
+    // The screen still draws the queue it last READ (Bravo at row 1), while the
+    // owner's is already [Alpha, Delta, Bravo, …]: the key, not the index, is
+    // what makes the desktop remove Bravo and not Delta.
+    remote
+        .send(Transport::Remove(1))
+        .await
+        .expect("le retrait part");
+    let mut catalogue = remote.queue_rows()[0].clone();
+    catalogue.key = "e5".to_owned();
+    catalogue.id = "e5".to_owned();
+    catalogue.title = "Echo".to_owned();
+    remote
+        .send(Transport::PlayNext(vec![catalogue]))
+        .await
+        .expect("« Lire ensuite » part");
+
+    let answer: Value = owner
+        .get::<Value>(Lane::User, &session.poll_path())
+        .await
+        .expect("a poll")
+        .value;
+    let polled = session.absorb_poll(&answer);
+    let mut ops = Vec::new();
+    for pending in &polled.commands {
+        if let host::Pending::Command(command) = pending {
+            ops.push(command.op());
+            player.apply(command.clone(), 0);
+        }
+    }
+    assert_eq!(
+        ops,
+        vec!["move", "remove", "play_next"],
+        "trois commandes, dans l'ordre"
+    );
+    let titles = player
+        .queue()
+        .iter()
+        .map(|entry| entry.title.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        titles,
+        vec!["Alpha", "Echo", "Delta", "Charlie"],
+        "Delta après Alpha, Bravo retiré, Echo ensuite"
+    );
+
+    // « Vider la suite »: only what comes after the playing row goes.
+    publish(&owner, &session, &player).await;
+    remote.step_loan().await.expect("une lecture");
+    remote.send(Transport::Clear).await.expect("vider part");
+    let answer: Value = owner
+        .get::<Value>(Lane::User, &session.poll_path())
+        .await
+        .expect("a poll")
+        .value;
+    for pending in &session.absorb_poll(&answer).commands {
+        if let host::Pending::Command(command) = pending {
+            player.apply(command.clone(), 0);
+        }
+    }
+    assert_eq!(
+        player.queue().len(),
+        1,
+        "la suite est vide, le titre en cours reste"
+    );
+}
+
+/// A `queue` link plays and pauses; it does not edit the owner's queue, and the
+/// refusal leaves this screen's view as it was (the crate's own sentence).
+#[test]
+fn a_queue_link_refuses_an_edit_before_it_touches_the_view() {
+    rt().block_on(async {
+        let _bench = bench();
+        let fake = FakeServer::start();
+        let dir = TempDir::new("edits-refused");
+        let core = phone(&fake, &dir, "friend").await;
+        let link = fake.create_link("queue", "deskdev1", "Salon", None);
+        let remote = service(&core);
+        remote.attach_player(FakePlayer::with_queue(&[("own", "Mine")]));
+        remote.claim(&link.token).await.expect("the claim");
+        remote.open_loan().await.expect("the loan");
+        let mut echo = nz_player::Entry::new("e5");
+        echo.title = "Echo".to_owned();
+        let row = super::testing::row_of(&echo, 0);
+        let before = remote.traffic();
+        let refused = remote.send(Transport::Add(vec![row])).await;
+        assert!(
+            matches!(refused, Err(crate::core::CoreError::Invalid { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(remote.traffic(), before, "rien n'est parti");
+    });
+}
