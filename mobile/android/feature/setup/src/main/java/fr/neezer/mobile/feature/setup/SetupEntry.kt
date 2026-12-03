@@ -134,11 +134,6 @@ fun SetupEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             NzCard {
                 Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
                     Text("Adresse du serveur", style = Sillon.type.titleSmall)
-                    Text(
-                        "Le serveur Neezer qui héberge ta musique. Sur un réseau local, " +
-                            "laisse la vérification active si ton serveur a un vrai certificat.",
-                        style = Sillon.type.bodySmall,
-                    )
                     NzField(
                         value = server.host,
                         onValueChange = setup::onHost,
@@ -300,11 +295,6 @@ private fun LoginForm(model: LoginModel, nav: NzNavigator) {
                 onClick = submit,
                 enabled = state.canSubmit,
                 glyph = NzGlyph.User,
-            )
-            Text(
-                "La session reste ouverte sur cet appareil : tu ne seras pas redemandé à " +
-                    "chaque lancement.",
-                style = Sillon.type.bodySmall,
             )
         }
     }
@@ -535,12 +525,6 @@ fun DeezerAccountCard(modifier: Modifier = Modifier) {
     NzCard(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Text("Compte Deezer", style = Sillon.type.titleSmall)
-            Text(
-                "La connexion se fait sur la page de Deezer, dans un écran dédié : le mot de " +
-                    "passe ne passe ni par l'application ni par le serveur, seul le jeton de " +
-                    "session est transmis à ton serveur.",
-                style = Sillon.type.bodySmall,
-            )
             cause?.let { Text(it, style = Sillon.type.bodySmall, color = Sillon.colors.hrt) }
             linked?.let { Text(it, style = Sillon.type.bodySmall) }
             NzButton(

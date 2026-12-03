@@ -65,12 +65,6 @@ fun UpdateCard(modifier: Modifier = Modifier) {
     NzCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
             Text("Mise à jour", style = Sillon.type.titleSmall)
-            Text(
-                "L'application se met à jour depuis ce serveur, sur son propre canal. " +
-                    "Android demande confirmation avant d'installer.",
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-            )
             NzButton(
                 text = "Vérifier les mises à jour",
                 onClick = { updater?.start() },

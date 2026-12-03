@@ -4,12 +4,14 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -62,8 +64,15 @@ class AccountDoorsTest {
         model.open("account")
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
+                // A scrolled COLUMN, as the page lays it out: in a bare `Box` the
+                // cards stacked on top of each other, and the Deezer card's button
+                // lay over « Changer de serveur » once its paragraph went.
                 Box(Modifier.fillMaxSize()) {
-                    AccountSection(model, model.state, nav)
+                    androidx.compose.foundation.layout.Column(
+                        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        AccountSection(model, model.state, nav)
+                    }
                 }
             }
         }
@@ -75,7 +84,7 @@ class AccountDoorsTest {
     fun accountOffersBothDoors() {
         render(RecordingNavigator())
         rule.onNode(hasText("Déconnexion") and hasClickAction()).assertIsDisplayed()
-        rule.onNode(hasText("Changer de serveur") and hasClickAction()).assertIsDisplayed()
+        rule.onNode(hasText("Changer de serveur") and hasClickAction()).performScrollTo().assertIsDisplayed()
     }
 
     /** Se déconnecter (après confirmation) atterrit sur la connexion, une fois. */
@@ -95,7 +104,7 @@ class AccountDoorsTest {
     fun changingTheServerOpensSetup() {
         val nav = RecordingNavigator()
         render(nav)
-        rule.onNode(hasText("Changer de serveur") and hasClickAction()).performClick()
+        rule.onNode(hasText("Changer de serveur") and hasClickAction()).performScrollTo().performClick()
         settle()
         assertEquals(1, nav.setups)
         assertEquals(0, nav.logins)
