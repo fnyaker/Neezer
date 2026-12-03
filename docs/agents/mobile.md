@@ -9064,9 +9064,12 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     `git show e9c234ba -- webapp/src` donne chaque phrase retirée, à chercher dans `mobile/android`.
 15. **Une capture ne dépend pas du jour non plus.** « Dernier import il y a 16 j » lit l'horloge :
     `SettingsClock.fixedMillis` la fige dans les goldens de Réglages (comme `HomeGreeting.fixedHour`).
-16. **Attendre un modèle qui lit sur un vrai thread d'E/S, c'est attendre en temps réel.** 50 × 100 ms
-    d'horloge virtuelle ne suffisaient pas sous une suite chargée (`deezerArlAt360`, deux échecs) :
-    `awaitText` finit par un `waitUntil` borné à 10 s.
+16. **Un faux appelé depuis de vrais threads d'E/S doit être sûr entre threads.** `deezerArlAt360`
+    rougissait en CI : le modèle lit sources, comptes et accès en parallèle sur `Dispatchers.IO`, et
+    le journal `calls` du faux était une `ArrayList` ; deux `add` concurrents qui la font grandir
+    lèvent, `screenFlow` en fait une carte « Mes comptes » en échec. Attendre plus (10 s réels) n'y
+    changeait rien. `calls` est une `CopyOnWriteArrayList`, et `awaitText` dit ce qui EST affiché
+    quand le texte n'arrive pas.
 17. **Une cible de 48 dp ne tient pas dans une ligne de 24 dp.** Le « ⋯ » d'un épisode prenait la
     hauteur de la ligne de titre (`Modifier.layout`) en croyant garder 48 dp au doigt : un tap 20 dp
     sous le glyphe n'ouvrait rien, et TalkBack voyait 23 dp (ATF `TouchTargetSizeCheck`). Une cible

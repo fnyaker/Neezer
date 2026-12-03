@@ -4,7 +4,6 @@ import fr.neezer.mobile.bridge.NzErrors
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 import java.util.Locale
 import uniffi.nz_ffi.AdminInviteRow
 import uniffi.nz_ffi.AdminServerCard
@@ -213,7 +212,10 @@ object AdminCopy {
     private val DATE: DateTimeFormatter =
         DateTimeFormatter.ofPattern("d MMM yyyy", Locale.FRENCH)
     private val DATETIME: DateTimeFormatter =
-        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withLocale(Locale.FRENCH)
+        // The SPA's « 17 nov. 2026 à 09:30 » (`dateStyle: "medium", timeStyle:
+        // "short"`, comma made « à »), spelled out: the localized MEDIUM style
+        // printed seconds, and its date/time separator differs between runtimes.
+        DateTimeFormatter.ofPattern("d MMM yyyy 'à' HH:mm", Locale.FRENCH)
     private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.FRENCH)
 
     /**
@@ -245,9 +247,7 @@ object AdminCopy {
 
     fun absoluteTime(iso: String?): String {
         val when_ = at(iso) ?: return "—"
-        // `DATETIME.format(...).replace(",", " à")` : la SPA écrit « 17 nov. 2026
-        // à 09:30 », et `FormatStyle.MEDIUM` met une virgule.
-        return DATETIME.format(when_).replace(",", " à")
+        return DATETIME.format(when_)
     }
 
     fun clockTime(iso: String?): String = at(iso)?.format(CLOCK) ?: "—"

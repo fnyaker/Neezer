@@ -329,11 +329,20 @@ class SettingsGoldenTest {
         // The model reads its fakes on a real IO thread: under a loaded full run
         // 5 s of the virtual clock passed before it landed (deezerArlAt360 failed
         // twice that way). Wait for the EVENT in real time too, bounded.
-        rule.composeRule.waitUntil(timeoutMillis = 10_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            rule.composeRule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        val landed = runCatching {
+            rule.composeRule.waitUntil(timeoutMillis = 10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                rule.composeRule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        }.isSuccess
+        if (!landed) {
+            // Say what IS drawn: a card stuck on « Réessayer » is a different bug
+            // from one that never left « Chargement… ».
+            val drawn = rule.composeRule.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .flatMap { node -> node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().map { it.text } }
+            throw AssertionError("« $text » never drawn; on screen: $drawn")
         }
-        rule.composeRule.onNodeWithText(text, useUnmergedTree = true).assertExists()
     }
 
     private fun render(section: String?, fontScale: Float = 1f, service: FakeSettingsService = FakeSettingsService()) {

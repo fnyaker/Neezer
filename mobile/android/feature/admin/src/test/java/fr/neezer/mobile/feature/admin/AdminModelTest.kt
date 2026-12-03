@@ -243,6 +243,37 @@ class AdminModelTest {
         assertTrue(toasts.contains("Invitation révoquée"))
     }
 
+    /**
+     * Une invitation touchée ouvre SA fiche (`openDetail`), sans requête ; son
+     * « Révoquer » demande d'abord (il révoquait au toucher) ; le lien créé sur
+     * cet écran se recopie, puis disparaît avec l'invitation révoquée.
+     */
+    @Test
+    fun an_invitation_opens_its_sheet_and_revoking_asks_first() = runTest {
+        val service = FakeAdminService()
+        val model = model(service)
+        model.open(AdminModel.SECTION_USERS)
+        val old = model.state.invites.first()
+        service.calls.clear()
+
+        model.openInviteDetail(old)
+        assertEquals(AdminModel.Sheet.InviteDetail(old), model.state.sheet)
+        assertEquals("no link minted here", null, model.state.links[old.id])
+        assertEquals(emptyList<String>(), service.calls)
+
+        model.askRevoke(old)
+        val sheet = model.state.sheet
+        assertTrue(sheet is AdminModel.Sheet.Confirm && sheet.action == ConfirmAction.Revoke)
+        assertEquals("asking sends nothing", emptyList<String>(), service.calls)
+        assertEquals(1, model.state.invites.size)
+
+        model.createInvite("Sacha", AdminCopy.INVITE_DEFAULT_TTL)
+        assertEquals(AdminFixtures.issued().url, model.state.links["i-new"])
+        val fresh = model.state.invites.first { it.id == "i-new" }
+        model.confirmRevoke(fresh)
+        assertEquals(null, model.state.links["i-new"])
+    }
+
     /** Sans copie, la cause est nommée et « Réessayer » refait UNE tentative. */
     @Test
     fun without_a_copy_the_cause_is_named_and_retry_asks_again() = runTest {

@@ -157,6 +157,7 @@ private fun UsersPage(model: AdminModel, state: AdminModel.State) {
         if (sheet != null || openUser != null) {
             when (sheet) {
                 is AdminModel.Sheet.Invite -> InviteSheet(model, state, sheet.source)
+                is AdminModel.Sheet.InviteDetail -> InviteDetailSheet(model, state, sheet.invite)
                 is AdminModel.Sheet.Confirm -> ConfirmSheet(model, state, sheet)
                 null -> state.rows.users().firstOrNull { it.id == openUser }?.let { UserSheet(model, state, it) }
             }
@@ -367,7 +368,7 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
                     isAdmin = false,
                     isMe = false,
                     isInvite = true,
-                    onClick = { model.openInvite(invite) },
+                    onClick = { model.openInviteDetail(invite) },
                 )
             }
         }
@@ -636,12 +637,66 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
             if (source != null) {
                 NzButton(
                     text = "Révoquer",
-                    onClick = { model.confirmRevoke(source) },
+                    // Asked first, as the SPA's inline « Révoquer l'invitation ? »:
+                    // it used to revoke on the tap.
+                    onClick = { model.askRevoke(source) },
                     kind = NzButtonKind.Secondary,
                     enabled = !state.busy,
                 )
             }
         }
+    }
+}
+
+/**
+ * A pending invitation (`AdminUsers.svelte`'s detail, `kind === "invite"`): who
+ * made it and when it lapses, then « Copier le lien » — or « Lien non
+ * disponible » when it was not minted on this screen — « Renvoyer
+ * l'invitation », and « Révoquer » under « Zone dangereuse », asked first.
+ */
+@Composable
+private fun InviteDetailSheet(model: AdminModel, state: AdminModel.State, invite: AdminInviteRow) {
+    val context = LocalContext.current
+    val link = state.links[invite.id]
+    AdminCard(
+        title = AdminCopy.inviteName(invite),
+        subtitle = "Membre · " + AdminCopy.inviteStateLabel(invite, model.now()),
+        onClose = model::closeSheet,
+    ) {
+        InviteFact("Créée par", invite.createdBy ?: "—")
+        InviteFact("Créée le", AdminCopy.absoluteTime(invite.created))
+        InviteFact(
+            "Expire le",
+            AdminCopy.absoluteTime(invite.expires) + " (" + AdminCopy.expiryLabel(invite.expires, model.now()) + ")",
+        )
+        state.actionError?.let { AdminError(it) }
+        if (link != null) {
+            AdminActionRow(
+                title = "Copier le lien",
+                glyph = NzGlyph.Copy,
+                onClick = {
+                    copyToClipboard(context, link)
+                    model.notify("Lien copié")
+                },
+            )
+        } else {
+            AdminActionRow(title = "Lien non disponible", glyph = NzGlyph.Link, onClick = {}, enabled = false)
+        }
+        AdminActionRow(
+            title = "Renvoyer l'invitation",
+            glyph = NzGlyph.Refresh,
+            enabled = !state.busy,
+            onClick = { model.openInvite(invite) },
+        )
+        AdminSubtitle("Zone dangereuse")
+        AdminActionRow(
+            title = "Révoquer l'invitation",
+            description = "Lien révoqué immédiatement.",
+            glyph = NzGlyph.MinusCircle,
+            enabled = !state.busy,
+            danger = true,
+            onClick = { model.askRevoke(invite) },
+        )
     }
 }
 

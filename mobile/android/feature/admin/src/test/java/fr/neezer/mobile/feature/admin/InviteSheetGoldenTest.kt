@@ -87,4 +87,37 @@ class InviteSheetGoldenTest {
         assertEquals(1, c.onAllNodesWithText("Durée de validité").fetchSemanticsNodes().size)
         rule.capture("admin-inviter-360dp-f1.0.png")
     }
+
+    /** A pending invitation tapped: facts, the link unavailable, renew, revoke. */
+    @Test
+    fun anInvitationSheetAt360() {
+        val model = AdminModel(
+            service = FakeAdminService(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = {},
+            clock = {
+                java.time.LocalDateTime.parse("2099-11-17T09:00:00")
+                    .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            },
+        )
+        model.open(AdminModel.SECTION_USERS)
+        model.openInviteDetail(AdminFixtures.invite())
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg).padding(NzSpacing.m)) {
+                    AdminPage(section = AdminModel.SECTION_USERS, model = model)
+                }
+            }
+        }
+        val c = rule.composeRule
+        c.waitForIdle()
+        assertEquals(1, c.onAllNodesWithText("Lien non disponible").fetchSemanticsNodes().size)
+        // The web's `timeStyle: "short"`, and the model's clock (a fixed day).
+        assertEquals(1, c.onAllNodesWithText("23 nov. 2099 à 09:00 (expire dans 6 j)").fetchSemanticsNodes().size)
+        assertEquals(0, c.onAllNodesWithText("09:00:00", substring = true).fetchSemanticsNodes().size)
+        assertEquals(1, c.onAllNodesWithText("Renvoyer l'invitation").fetchSemanticsNodes().size)
+        assertEquals(1, c.onAllNodesWithText("Révoquer l'invitation").fetchSemanticsNodes().size)
+        rule.capture("admin-invitation-360dp-f1.0.png")
+    }
 }

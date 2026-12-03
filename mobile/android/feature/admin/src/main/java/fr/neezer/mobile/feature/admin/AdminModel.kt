@@ -84,6 +84,9 @@ class AdminModel(
         /** *Inviter quelqu'un* / *Renvoyer l'invitation*. */
         data class Invite(val source: AdminInviteRow? = null) : Sheet
 
+        /** A pending invitation tapped in the table: its facts, then its actions. */
+        data class InviteDetail(val invite: AdminInviteRow) : Sheet
+
         /** The destructive confirmation, with the account's name to type. */
         data class Confirm(val action: ConfirmAction, val user: AdminUserRow) : Sheet
     }
@@ -135,6 +138,12 @@ class AdminModel(
         /** The freshly minted link, which exists only in this answer. */
         val issuedUrl: String? = null,
         val issuedToken: String? = null,
+        /**
+         * The links minted on THIS screen, by invitation id (`AdminUsers.svelte`'s
+         * `links`): the server keeps only a hash, so « Copier le lien » exists
+         * for those alone, « Lien non disponible » for the others.
+         */
+        val links: Map<String, String> = emptyMap(),
         val actionError: String? = null,
         /** One write is in flight: a second tap on the same control is ignored. */
         val busy: Boolean = false,
@@ -613,7 +622,7 @@ class AdminModel(
             val answer = withContext(io) { runCatching { service.revokeInvite(invite.id) } }
             answer.fold(
                 onSuccess = {
-                    state = state.copy(busy = false, sheet = null)
+                    state = state.copy(busy = false, sheet = null, links = state.links - invite.id)
                     toast("Invitation révoquée")
                 },
                 onFailure = { error ->
@@ -636,6 +645,14 @@ class AdminModel(
     }
 
     // --- the invitation sheet ------------------------------------------------
+
+    /** The model's clock, for the labels a sheet derives from it (« expire dans 6 j »). */
+    fun now(): Long = clock()
+
+    /** A row of « Invitations en attente » is tapped: its sheet (`openDetail`). */
+    fun openInviteDetail(invite: AdminInviteRow) {
+        state = state.copy(sheet = Sheet.InviteDetail(invite), actionError = null, issuedUrl = null)
+    }
 
     fun openInvite(source: AdminInviteRow? = null) {
         state = state.copy(sheet = Sheet.Invite(source), actionError = null, issuedUrl = null)
@@ -663,6 +680,7 @@ class AdminModel(
                         busy = false,
                         issuedUrl = issued.url,
                         issuedToken = issued.token,
+                        links = state.links - (source?.id ?: "") + (issued.invite.id to issued.url),
                         invites = listOf(issued.invite) + invites,
                         invitesLoaded = true,
                         rows = state.rows.users().map { AccountRow.User(it) } +

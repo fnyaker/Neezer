@@ -222,7 +222,11 @@ class FakeSettingsService(
     var deezer: DeezerStatusData? = SettingsFixtures.deezerStatus(),
 ) : SettingsService {
     /** What was asked, by route — the acceptance counts these. */
-    val calls = mutableListOf<String>()
+    // Thread-safe: the screen's model reads its sources, accounts and access on
+    // REAL IO threads at once (`Dispatchers.IO`), and an `ArrayList.add` racing
+    // another while it grows throws — which `screenFlow` turned into a failed
+    // « Mes comptes » card (`deezerArlAt360`, red in CI three times).
+    val calls: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
 
     /** Failure to raise for one call, by route (`"sources"`, `"set"`, …). */
     val failures = mutableMapOf<String, Throwable>()
@@ -234,7 +238,7 @@ class FakeSettingsService(
     var readGate: CompletableDeferred<Unit>? = null
 
     /** The values written, in order, for a test that reads what travelled. */
-    val writes = mutableListOf<Pair<String, String>>()
+    val writes: MutableList<Pair<String, String>> = java.util.concurrent.CopyOnWriteArrayList()
 
     private fun record(route: String) {
         calls.add(route)
