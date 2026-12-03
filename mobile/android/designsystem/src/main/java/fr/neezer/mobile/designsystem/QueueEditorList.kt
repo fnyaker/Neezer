@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +28,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -137,7 +137,8 @@ fun QueueEditorList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "À suivre · $upcoming titre${if (upcoming > 1) "s" else ""}",
+                    // `.qcount`: mono 11 px, 500, 0.08em, UPPERCASE.
+                    text = "À suivre · $upcoming titre${if (upcoming > 1) "s" else ""}".uppercase(java.util.Locale.FRENCH),
                     style = Sillon.type.labelMono,
                     color = colors.dim,
                     modifier = Modifier.weight(1f),
@@ -153,12 +154,13 @@ fun QueueEditorList(
             val saveAll = actions.saveAll
             if (editable && saveAll != null) {
                 // Sillon §7: what is left of the queue is a list one keeps.
+                // `.qsave`: the header's accent action, the panel's whole width.
                 NzButton(
                     text = "Enregistrer en playlist",
-                    kind = NzButtonKind.Secondary,
+                    kind = NzButtonKind.Primary,
                     onClick = saveAll,
                     glyph = NzGlyph.Plus,
-                    modifier = Modifier.padding(bottom = NzSpacing.s),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = NzSpacing.s),
                 )
             }
         }
@@ -302,6 +304,11 @@ internal fun QueueRow(
                 translationY = shiftRows * QUEUE_ROW_HEIGHT.toPx() + dragY
             }
             .clip(RoundedCornerShape(NzRadius.field))
+            // `.qitem.now`: the playing row is told by its tinted ground and its
+            // weight, never by the accent as text (lemon on Papier is unreadable);
+            // `.qitem.past` fades to half.
+            .then(if (playing) Modifier.background(colors.ac.copy(alpha = 0.10f)) else Modifier)
+            .then(if (past) Modifier.alpha(0.5f) else Modifier)
             .combinedClickable(
                 role = Role.Button,
                 onClick = onPick,
@@ -311,32 +318,25 @@ internal fun QueueRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
-            if (playing) {
-                Box(
-                    Modifier.size(22.dp).clip(CircleShape).background(colors.bg.copy(alpha = 0.72f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(glyph = NzGlyph.Play, size = 12.dp, tint = colors.acText, contentDescription = null)
-                }
-            }
-        }
+        CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
         Column(Modifier.weight(1f)) {
             Text(
                 text = row.title,
-                style = Sillon.type.body,
-                color = when {
-                    playing -> colors.acText
-                    past -> colors.dim
-                    else -> colors.tx
-                },
+                // `.qt`: 600, 700 on the playing row.
+                style = Sillon.type.rowTitle.copy(
+                    fontWeight = if (playing) {
+                        androidx.compose.ui.text.font.FontWeight.W700
+                    } else {
+                        androidx.compose.ui.text.font.FontWeight.W600
+                    },
+                ),
+                color = colors.tx,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = row.artists,
-                style = Sillon.type.bodySmall,
+                style = Sillon.type.rowSub,
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

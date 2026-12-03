@@ -9601,3 +9601,4 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   actionGlyph = …)`. Le cadre a besoin de la marge de page : dans la Bibliothèque, un état vide sans
   cadre n'en avait pas besoin et touchait les bords une fois cadré (vu à la capture) ; il prend
   `side` comme les squelettes.
+- **D9 — la file comme le web (`QueueList.svelte`).** Compteur en capitales mono, « Enregistrer en playlist » en bouton plein pleine largeur, ligne en cours sur fond `ac` 10 % et titre 700, titres passés à 0,5 d'opacité, plus de pastille lecture sur la pochette, fermeture par ⌄ (le web ferme le panneau vers le bas). La feuille prend 86 % de la hauteur pour qu'une file de 4 000 titres en montre au moins six d'un coup. Mesuré : 201 tests JVM, 2 goldens (`nowplaying-file`, `remote-file-modifiable`).

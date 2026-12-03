@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.nowplaying
 
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Text
@@ -12,7 +13,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
@@ -45,13 +45,16 @@ fun QueueSheet(
                 color = colors.tx,
                 modifier = Modifier.weight(1f),
             )
+            // `QueuePanel.svelte`: a ⌄ that lowers the panel, not a ×.
             NzIconButton(
-                glyph = NzGlyph.Close,
+                glyph = NzGlyph.ChevronDown,
                 contentDescription = "Fermer la file d'attente",
                 onClick = onClose,
             )
         }
-        QueueEditor(state = state, model = model, nav = nav, modifier = Modifier.heightIn(max = 520.dp))
+        // The web's panel takes the screen's height: 4 000 titles want room,
+        // not a 520 dp window.
+        QueueEditor(state = state, model = model, nav = nav, modifier = Modifier.fillMaxHeight(0.86f))
     }
 }
 
