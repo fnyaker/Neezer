@@ -123,7 +123,7 @@ fun RemoteButton(
                     },
                     onShare = { text -> context.shareText(text) },
                     onCopy = { text -> context.copyText(text) },
-                    selfName = "Ce téléphone",
+                    selfName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android",
                 )
             }
         }

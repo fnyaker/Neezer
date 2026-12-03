@@ -36,6 +36,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -194,39 +213,48 @@ internal fun adminUsersPhase(state: AdminModel.State): String = when {
 @Composable
 private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String) {
     val colors = Sillon.colors
-    // The SPA's head, re-flowed for a phone: the two actions on their own
-    // line (a count line squeezed beside them wrapped mid-phrase), then what
-    // the list is and when it was refreshed, full width.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NzButton(
-            text = "Inviter",
-            onClick = { model.openInvite() },
-            glyph = NzGlyph.PersonAdd,
-        )
-        NzIconButton(
-            glyph = NzGlyph.Refresh,
-            contentDescription = "Rafraîchir la liste",
-            onClick = model::refresh,
-            enabled = !state.usersLoading,
-        )
-    }
-    if (state.usersFailure == null) {
-        Text(
-            text = state.countLine(),
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
-    }
-    state.refreshedAt?.let { at ->
-        Text(
-            text = "Actualisé à " + AdminCopy.clockTimeOf(at),
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
+    // `.admin-head` under 640 px: a column — the count line first (mono
+    // capitals, « · Actualisé à … » in plain case after it), then the two
+    // actions pushed to the end.
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (state.usersFailure == null) {
+            val count = state.countLine().uppercase(java.util.Locale.FRENCH)
+            val fresh = state.refreshedAt?.let { " · Actualisé à " + AdminCopy.clockTimeOf(it) }
+            Text(
+                text = buildAnnotatedString {
+                    append(count)
+                    if (fresh != null) {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = Sillon.type.bodySmall.fontFamily,
+                                letterSpacing = 0.sp,
+                                color = colors.dim.copy(alpha = 0.8f),
+                            ),
+                        ) { append(fresh) }
+                    }
+                },
+                style = Sillon.type.labelMono.copy(lineHeight = 16.5.sp),
+                color = colors.dim,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NzButton(
+                text = "Inviter",
+                onClick = { model.openInvite() },
+                glyph = NzGlyph.PersonAdd,
+            )
+            NzIconButton(
+                glyph = NzGlyph.Refresh,
+                contentDescription = "Rafraîchir la liste",
+                onClick = model::refresh,
+                enabled = !state.usersLoading,
+            )
+        }
     }
 
     if (state.usersStale) AdminStaleNote()
@@ -241,20 +269,7 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
         AdminHint("2 caractères minimum.")
     }
 
-    AdminChips(
-        options = AdminCopy.FILTERS.map { it.id to it.label },
-        selected = state.filter.id,
-        onSelect = { model.setFilter(AccountFilter.of(it)) },
-    )
-    if (state.hasFilters) {
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(
-                text = "Effacer les filtres",
-                onClick = model::clearFilters,
-                kind = NzButtonKind.Secondary,
-            )
-        }
-    }
+    AccountFilters(state = state, onSelect = model::setFilter, onClear = model::clearFilters)
 
     state.actionError?.let { AdminError(it) }
 
@@ -278,7 +293,7 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(text = state.rangeLine(), style = Sillon.type.bodySmall, color = colors.dim)
+            Text(text = state.rangeLine().uppercase(java.util.Locale.FRENCH), style = Sillon.type.labelMono, color = colors.dim)
             Spacer(Modifier.weight(1f))
             NzButton(
                 text = if (state.moreLoading) "Chargement…" else "Charger plus",
@@ -288,7 +303,7 @@ private fun UsersBody(model: AdminModel, state: AdminModel.State, phase: String)
             )
         }
     } else if (state.visible.isNotEmpty()) {
-        Text(text = state.rangeLine(), style = Sillon.type.bodySmall, color = colors.dim)
+        Text(text = state.rangeLine().uppercase(java.util.Locale.FRENCH), style = Sillon.type.labelMono, color = colors.dim)
     }
     if (state.capped) {
         AdminHint("${AdminCopy.MAX_ROWS} comptes chargés.")
@@ -325,7 +340,88 @@ private fun EmptyAccounts(model: AdminModel, state: AdminModel.State) {
     }
 }
 
-/** The table: the accounts, then the pending invitations under their own line. */
+/**
+ * `.filters`: one scrolling line of outlined pills (13/600, dim), the chosen one
+ * on the accent, each with its count in mono at 72 % when it is KNOWN (`null`
+ * until every account is loaded — a guess is not a count), and « Effacer les
+ * filtres » as an underlined accent link at the end of the line.
+ */
+@Composable
+private fun AccountFilters(
+    state: AdminModel.State,
+    onSelect: (AccountFilter) -> Unit,
+    onClear: () -> Unit,
+) {
+    val colors = Sillon.colors
+    val pill = RoundedCornerShape(NzRadius.pill)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp)
+            .horizontalScroll(rememberScrollState())
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AdminCopy.FILTERS.forEach { item ->
+            val filter = item
+            val on = state.filter == filter
+            val count = state.chipCount(filter)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clip(pill)
+                    .background(if (on) colors.ac else Color.Transparent, pill)
+                    .border(1.dp, if (on) colors.ac else colors.ln, pill)
+                    .selectable(selected = on, role = Role.RadioButton) { onSelect(filter) }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val ink = if (on) colors.onac else colors.dim
+                Text(
+                    item.label,
+                    style = Sillon.type.label.copy(fontSize = 13.sp, fontWeight = if (on) FontWeight.W700 else FontWeight.W600),
+                    color = ink,
+                    maxLines = 1,
+                )
+                if (count != null) {
+                    Text(
+                        count.toString(),
+                        style = Sillon.type.mono.copy(fontSize = 11.sp),
+                        color = ink.copy(alpha = 0.72f),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (state.hasFilters && state.visible.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clickable(role = Role.Button, onClick = onClear)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Effacer les filtres",
+                    style = Sillon.type.label.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.W600,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    color = colors.acText,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * `.cards`: no box around the list — a hairline above it and one under each
+ * card, the accounts first, then « INVITATIONS EN ATTENTE » on its own line.
+ */
 @Composable
 private fun AccountTable(model: AdminModel, state: AdminModel.State) {
     val colors = Sillon.colors
@@ -336,16 +432,18 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(NzRadius.card))
-            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.card))
-            .background(colors.s1),
+            .padding(top = 10.dp)
+            .hairline(colors.ln, top = true),
     ) {
         state.visibleUsers.forEach { user ->
             AccountRowItem(
                 name = user.name,
-                subtitle = "${AdminCopy.roleLabel(user)} · ${AdminCopy.stateLabel(user)}",
+                role = AdminCopy.roleLabel(user),
+                admin = user.admin,
+                stateText = AdminCopy.stateLabel(user),
+                stateGlyph = if (user.disabled) NzGlyph.MinusCircle else NzGlyph.Check,
+                stateStrong = !user.disabled,
                 detail = "Dernière connexion : " + AdminCopy.lastSeenLabel(user),
-                isAdmin = user.admin,
                 isMe = user.name == state.adminName,
                 isInvite = false,
                 onClick = { model.openUser(user) },
@@ -357,15 +455,28 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
                     text = "INVITATIONS EN ATTENTE",
                     style = Sillon.type.labelMono,
                     color = colors.dim,
-                    modifier = Modifier.padding(horizontal = NzSpacing.m, vertical = NzSpacing.s),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .hairline(colors.ln, top = false)
+                        .padding(12.dp),
                 )
             }
             state.visibleInvites.forEach { invite ->
+                val key = AdminCopy.inviteKey(invite)
                 AccountRowItem(
                     name = AdminCopy.inviteName(invite),
-                    subtitle = "Membre · " + AdminCopy.inviteStateLabel(invite),
-                    detail = AdminCopy.lastSeenLabel(invite),
-                    isAdmin = false,
+                    role = "Membre",
+                    admin = false,
+                    stateText = AdminCopy.inviteStateLabel(invite),
+                    stateGlyph = when (key) {
+                        "invite" -> NzGlyph.Link
+                        "expired" -> NzGlyph.Timer
+                        "revoked" -> NzGlyph.MinusCircle
+                        else -> NzGlyph.Check
+                    },
+                    stateStrong = false,
+                    detail = "Invitation créée " + AdminCopy.relativeTime(invite.created) +
+                        " · " + AdminCopy.lastSeenLabel(invite),
                     isMe = false,
                     isInvite = true,
                     onClick = { model.openInviteDetail(invite) },
@@ -375,58 +486,107 @@ private fun AccountTable(model: AdminModel, state: AdminModel.State) {
     }
 }
 
-/** One line of the table: a groove avatar, the name, the role, the state. */
+/** A 1 dp line along the top or the bottom edge, drawn behind the content. */
+private fun Modifier.hairline(color: Color, top: Boolean): Modifier = drawBehind {
+    val h = 1.dp.toPx()
+    val y = if (top) 0f else size.height - h
+    drawRect(color, topLeft = Offset(0f, y), size = Size(size.width, h))
+}
+
+/**
+ * One `.row-card`: the groove avatar (40), the name in the display face with
+ * « VOUS » in a bordered mono pill and the chevron at the end, the role (the
+ * shield and the ink for an admin) beside the state with its glyph, then the
+ * last connection — 88 dp tall, a hairline under it.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountRowItem(
     name: String,
-    subtitle: String,
+    role: String,
+    admin: Boolean,
+    stateText: String,
+    stateGlyph: NzGlyph,
+    stateStrong: Boolean,
     detail: String,
-    isAdmin: Boolean,
     isMe: Boolean,
     isInvite: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = Sillon.colors
+    val small = Sillon.type.bodySmall.copy(fontSize = 13.sp, lineHeight = 17.sp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = 88.dp)
+            .hairline(colors.ln, top = false)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s)
-            .semantics {
+            .padding(horizontal = 12.dp, vertical = 14.dp)
+            .semantics(mergeDescendants = true) {
                 contentDescription = if (isInvite) "Ouvrir l'invitation $name" else "Ouvrir le compte de $name"
             },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Avatar(name = name, sizeDp = 40.dp)
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 Text(
                     text = name,
-                    style = Sillon.type.label,
+                    style = Sillon.type.title.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.W600,
+                        letterSpacing = (-0.01).em,
+                    ),
                     color = colors.tx,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (isMe) {
-                    Text(text = "VOUS", style = Sillon.type.labelMono, color = colors.dim)
+                    Text(
+                        text = "VOUS",
+                        style = Sillon.type.mono.copy(fontSize = 10.sp, lineHeight = 12.sp, letterSpacing = 0.04.em),
+                        color = colors.dim,
+                        modifier = Modifier
+                            .border(1.dp, colors.ln, RoundedCornerShape(NzRadius.pill))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
                 }
+                }
+                Icon(glyph = NzGlyph.ChevronRight, size = 17.dp, tint = colors.dim)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                if (isAdmin) Icon(glyph = NzGlyph.Shield, size = 13.dp, tint = colors.acText)
-                Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim, maxLines = 1)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (admin) Icon(glyph = NzGlyph.Shield, size = 13.dp, tint = colors.tx)
+                    Text(
+                        role,
+                        style = if (admin) small.copy(fontWeight = FontWeight.W600) else small,
+                        color = if (admin) colors.tx else colors.dim,
+                        maxLines = 1,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val ink = if (stateStrong) colors.tx else colors.dim
+                    Icon(glyph = stateGlyph, size = 14.dp, tint = ink)
+                    Text(stateText, style = small, color = ink, maxLines = 1)
+                }
             }
             Text(
                 text = detail,
-                style = Sillon.type.bodySmall,
+                style = Sillon.type.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.5.sp),
                 color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
-        Icon(glyph = NzGlyph.ChevronRight, size = 18.dp, tint = colors.dim)
     }
 }
 
@@ -444,7 +604,7 @@ private fun AdminSearchField(
         value = value,
         onValueChange = onValue,
         singleLine = true,
-        textStyle = Sillon.type.body.copy(color = colors.tx),
+        textStyle = Sillon.type.body.copy(fontSize = 14.sp, color = colors.tx),
         cursorBrush = SolidColor(colors.acText),
         modifier = Modifier
             .fillMaxWidth()
@@ -473,7 +633,7 @@ private fun AdminSearchField(
                     if (value.isEmpty()) {
                         Text(
                             text = "Rechercher un nom…",
-                            style = Sillon.type.body,
+                            style = Sillon.type.body.copy(fontSize = 14.sp),
                             color = colors.dim,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

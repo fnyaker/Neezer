@@ -44,6 +44,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import fr.neezer.mobile.designsystem.NzMinTouchTarget
+import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.Icon
@@ -105,27 +115,7 @@ fun GenresPage(nav: NzNavigator?, model: GenresModel, modifier: Modifier = Modif
     val state = model.state
     Column(modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
         NzTopBar(title = GenresCopy.TITLE, onBack = nav?.let { back -> { back.back() } })
-        // A scrollable row of chips, not `NzSegmented`: four French tab labels on
-        // 360 dp made every one of them wrap ("Étiquet / age", "Biblioth / èque") —
-        // a pill that breaks its own label is a bug (rule 5, measured).
-        androidx.compose.foundation.lazy.LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = NzSpacing.s),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                horizontal = NzSpacing.pageX,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-        ) {
-            items(count = GenresCopy.TABS.size) { index ->
-                val tab = GenresCopy.TABS[index]
-                NzChip(
-                    text = tab,
-                    onClick = { model.selectTab(tab) },
-                    selected = state.tab == tab,
-                )
-            }
-        }
+        StudioTabs(selected = state.tab, labelled = state.labelled, onSelect = model::selectTab)
         Box(modifier = Modifier.fillMaxSize()) {
             // The tab's body, swapped in place: a fade and 4 dp, never a pop (M7),
             // and nothing at eco (X0's preset).
@@ -167,7 +157,6 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
         )
         page.data != null && page.data.rows.isEmpty() -> EmptyState(
             title = GenresCopy.NO_CANDIDATES,
-            body = GenresCopy.NO_CANDIDATES_BODY,
             glyph = NzGlyph.Check,
             actionLabel = GenresCopy.RETRY,
             onAction = { model.loadCandidates() },
@@ -222,19 +211,108 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
     }
 }
 
+/**
+ * `.sortbar`: two small outlined pills (12.5 px, 0.72 opacity), the chosen one in
+ * the accent — an order switch, quieter than the tabs above it.
+ */
 @Composable
 private fun SortRow(model: GenresModel, state: GenresModel.State) {
-    Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        NzChip(
-            text = GenresCopy.SORT_PLAYS,
-            onClick = { model.setSort(GenresModel.SORT_PLAYS) },
-            selected = state.sort == GenresModel.SORT_PLAYS,
+    Row(
+        modifier = Modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SortPill(GenresCopy.SORT_PLAYS, state.sort == GenresModel.SORT_PLAYS) { model.setSort(GenresModel.SORT_PLAYS) }
+        SortPill(GenresCopy.SORT_ACTIVE, state.sort == GenresModel.SORT_ACTIVE) { model.setSort(GenresModel.SORT_ACTIVE) }
+    }
+}
+
+@Composable
+private fun SortPill(text: String, on: Boolean, onClick: () -> Unit) {
+    val colors = Sillon.colors
+    val pill = RoundedCornerShape(NzRadius.pill)
+    // The 48 dp target around a pill drawn at the SPA's 28 dp.
+    Box(
+        modifier = Modifier
+            .heightIn(min = NzMinTouchTarget)
+            .selectable(selected = on, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = Sillon.type.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+            color = if (on) colors.acText else colors.tx.copy(alpha = 0.72f),
+            maxLines = 1,
+            modifier = Modifier
+                .border(1.dp, if (on) colors.acText else colors.ln, pill)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         )
-        NzChip(
-            text = GenresCopy.SORT_ACTIVE,
-            onClick = { model.setSort(GenresModel.SORT_ACTIVE) },
-            selected = state.sort == GenresModel.SORT_ACTIVE,
+    }
+}
+
+/**
+ * `.tabs`: underlined words on a hairline, not chips — the colour and the 2 dp
+ * accent bar ARE the indicator. The order is the SPA's (Bibliothèque, Arbre,
+ * Étiquetage, Modèle) and « Étiquetage » carries its count in a pill.
+ */
+@Composable
+private fun StudioTabs(selected: String, labelled: Int, onSelect: (String) -> Unit) {
+    val colors = Sillon.colors
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 14.dp),
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = NzSpacing.pageX)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.ln),
         )
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = NzSpacing.pageX)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            GenresCopy.TABS.forEach { tab ->
+                val on = tab == selected
+                val bar = colors.ac
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = NzMinTouchTarget)
+                        .selectable(selected = on, role = Role.Tab) { onSelect(tab) }
+                        .drawBehind {
+                            if (on) {
+                                val h = 2.dp.toPx()
+                                drawRect(bar, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = tab,
+                        style = Sillon.type.body.copy(fontSize = 14.7.sp, fontWeight = FontWeight.W600),
+                        color = if (on) colors.tx else colors.dim,
+                        maxLines = 1,
+                    )
+                    if (tab == GenresCopy.TAB_TAG && labelled > 0) {
+                        Text(
+                            text = labelled.toString(),
+                            style = Sillon.type.labelSmall.copy(fontSize = 11.8.sp, fontWeight = FontWeight.W700),
+                            color = colors.tx,
+                            modifier = Modifier
+                                .background(colors.s2, RoundedCornerShape(NzRadius.pill))
+                                .padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -292,11 +370,6 @@ private fun PicksCard(model: GenresModel, state: GenresModel.State) {
             modifier = Modifier.padding(NzSpacing.m),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
-            Text(
-                text = if (state.query.isEmpty()) GenresCopy.RANKED_HINT else GenresCopy.SEARCH_HINT,
-                style = Sillon.type.labelSmall,
-                color = Sillon.colors.dim,
-            )
             val rows = if (state.query.isEmpty()) state.picks else state.ranked.take(24)
             rows.forEach { tag ->
                 PickRow(tag = tag, enabled = !state.busy) { model.label(tag) }
@@ -392,7 +465,6 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Text(GenresCopy.LIBRARY_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-        Text(GenresCopy.LIBRARY_BODY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
         Row(
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             verticalAlignment = Alignment.CenterVertically,
@@ -425,7 +497,6 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
         NzCard(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 Text(GenresCopy.EMBED, style = Sillon.type.label, color = Sillon.colors.tx)
-                Text(GenresCopy.EMBED_BODY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
                 val embed = state.model.data?.embed
                 if (embed != null) {
                     val label = buildString {
@@ -592,7 +663,6 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
             verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         ) {
             Text(GenresCopy.TREE_TITLE, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
-            Text(GenresCopy.TREE_BODY, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
             GenreSearchField(
                 query = state.treeQuery,
                 onQuery = { model.setTreeQuery(it) },
@@ -639,7 +709,6 @@ internal fun TreeList(model: GenresModel, state: GenresModel.State) {
     if (rows == null || rows.len() == 0) {
         EmptyState(
             title = GenresCopy.TREE_TITLE,
-            body = GenresCopy.NO_CANDIDATES_BODY,
             glyph = NzGlyph.Sort,
             modifier = Modifier.padding(NzSpacing.pageX),
         )

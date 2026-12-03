@@ -16,17 +16,14 @@ internal object GenresCopy {
     const val TAB_TREE = "Arbre"
     const val TAB_MODEL = "Modèle"
 
-    val TABS = listOf(TAB_TAG, TAB_LIBRARY, TAB_TREE, TAB_MODEL)
+    val TABS = listOf(TAB_LIBRARY, TAB_TREE, TAB_TAG, TAB_MODEL)
 
     // -- l'étiquetage --------------------------------------------------------
     const val TITLE = "Studio de genres"
     const val LOADING = "Chargement du studio…"
-    const val NO_CANDIDATES = "Plus rien à étiqueter"
-    const val NO_CANDIDATES_BODY =
-        "Tout ce qui a un genre est étiqueté. Étiqueter un titre depuis sa fiche en ajoute ici."
+    const val NO_CANDIDATES = "Plus rien à étiqueter pour l'instant."
     const val SORT_PLAYS = "Les plus écoutés"
-    const val SORT_ACTIVE = "Les moins sûrs"
-    const val RANKED_HINT = "Les neuf genres les plus probables pour ce titre."
+    const val SORT_ACTIVE = "Là où le modèle hésite"
     const val SEARCH_HINT = "Chercher un genre"
     const val UNDO = "Annuler"
     const val SKIP = "Passer"
@@ -43,18 +40,12 @@ internal object GenresCopy {
 
     // -- la bibliothèque -----------------------------------------------------
     const val LIBRARY_TITLE = "Votre vocabulaire"
-    const val LIBRARY_BODY =
-        "Le studio a semé les genres du moteur. Ajoutez les vôtres : un genre " +
-            "s'étiquette, il ne se tape pas."
     const val NEW_TAG = "Nouveau genre"
     const val EDIT_TAG = "Renommer"
     const val DELETE_TAG = "Supprimer"
     const val DEFAULTS = "Genres du moteur"
     const val EMBED = "Calculer les empreintes"
     const val EMBED_FORCE = "Recalculer tout"
-    const val EMBED_BODY =
-        "Chaque titre archivé sans empreinte est décodé une fois. C'est le travail " +
-            "long du studio : il cède la place à ce que vous écoutez."
     const val EMBED_RUNNING = "Calcul des empreintes"
     const val EMBED_DONE = "Empreintes à jour"
     const val EMBED_FAILURES = "Échecs"
@@ -66,10 +57,7 @@ internal object GenresCopy {
     const val NO_TAG_NAME = "Un genre a besoin d'un nom"
 
     // -- l'arbre ------------------------------------------------------------
-    const val TREE_TITLE = "Qui est sous qui"
-    const val TREE_BODY =
-        "Un genre peut être sous plusieurs parents. Chaque écriture renvoie l'arbre " +
-            "entier : l'écran peint la réponse du serveur, jamais sa supposition."
+    const val TREE_TITLE = "Arbre des genres"
     const val TREE_SEARCH = "Chercher dans l'arbre"
     const val TREE_UNDO = "Annuler"
     const val TREE_RESET = "Arbre d'origine"
@@ -85,9 +73,7 @@ internal object GenresCopy {
 
     // -- le modèle ----------------------------------------------------------
     const val MODEL_TITLE = "Le modèle"
-    const val MODEL_NONE =
-        "Aucun modèle : le serveur classe avec ses règles et vos étiquettes. " +
-            "Entraînez-en un ci-dessous."
+    const val MODEL_NONE = "Aucun modèle actif."
     const val MODEL_READY = "en service"
     const val MODEL_UNUSABLE = "illisible par le serveur : il l'ignore"
     const val MODEL_SEND = "Envoyer au serveur"

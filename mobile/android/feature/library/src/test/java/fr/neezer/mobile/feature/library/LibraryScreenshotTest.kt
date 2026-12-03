@@ -35,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.nz_ffi.LibraryTree
 
 /**
  * The library list, rendered and VERIFIED: a 60-character title and a long
@@ -357,6 +358,25 @@ class LibraryGoldenTest {
         ),
         unavailablePlaces = listOf("Voyage, Été", "", "Route, Dimanche matin, Cuisine", ""),
     )
+
+    /**
+     * No playlist and no folder: the empty card offers « Nouvelle playlist » (the
+     * web's button), and the tap opens the same sheet as the « + » menu. Fails
+     * on the old screen (a title and nothing to do).
+     */
+    @Test
+    fun noPlaylistOffersToCreateOne() {
+        val empty = favoritesState().copy(
+            leaf = LibraryLeaf.Playlists,
+            tree = ScreenState.Ready(LibraryTree(folders = emptyList(), playlists = emptyList(), sections = emptyList())),
+        )
+        render(empty) { LibraryScreen(state = empty, actions = LibraryActions()) }
+        rule.composeRule.onNodeWithText("Aucune playlist").assertExists()
+        rule.composeRule.onNodeWithText("Nouvelle playlist").performClick()
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("Créer").assertExists()
+        rule.capture("library-playlists-vide-360dp-f1.0.png")
+    }
 
     private fun render(
         state: LibraryModel.State,

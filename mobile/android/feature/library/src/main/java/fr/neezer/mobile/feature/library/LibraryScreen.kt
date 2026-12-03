@@ -290,7 +290,9 @@ fun LibraryScreen(
                 }
                 when (state.leaf) {
                     LibraryLeaf.History -> historyItems?.invoke(this)
-                    else -> leaf(state, actions, columns, playingKey, listWindow, openSectionMenu, pane, specs)
+                    else -> leaf(state, actions, columns, playingKey, listWindow, openSectionMenu, pane, specs) {
+                        newPlaylistSheet = true
+                    }
                 }
             }
 
@@ -684,6 +686,7 @@ private fun LazyListScope.leaf(
     onSectionMenu: (SectionView) -> Unit,
     pane: NzPaneEnter,
     specs: NzItemSpecs,
+    onNewPlaylist: () -> Unit,
 ) {
     val side = Modifier.nzPaneEnter(pane).padding(horizontal = NzSpacing.pageX)
     when (state.leaf) {
@@ -832,7 +835,7 @@ private fun LazyListScope.leaf(
                 }
             }
         }
-        LibraryLeaf.Playlists -> playlists(state, actions, columns, onSectionMenu, pane)
+        LibraryLeaf.Playlists -> playlists(state, actions, columns, onSectionMenu, pane, onNewPlaylist)
         LibraryLeaf.Local -> {
             val failure = state.failure
             val rows = state.localRows
@@ -995,6 +998,7 @@ private fun LazyListScope.playlists(
     columns: Int,
     onSectionMenu: (SectionView) -> Unit,
     pane: NzPaneEnter,
+    onNewPlaylist: () -> Unit,
 ) {
     val failure = state.failure
     val tree = state.treeData
@@ -1013,11 +1017,16 @@ private fun LazyListScope.playlists(
         }
         state.organizing -> organizer(state, actions, pane)
         tree.playlists.isEmpty() && tree.folders.isEmpty() -> item(key = "empty") {
+            // `Library.svelte`'s empty playlists: the rings, the title and the way
+            // out — « Nouvelle playlist », the same sheet as the « + » menu's.
             EmptyState(
                 title = "Aucune playlist",
                 glyph = NzGlyph.Library,
                 modifier = side,
                 framed = true,
+                actionLabel = "Nouvelle playlist",
+                actionGlyph = NzGlyph.Plus,
+                onAction = onNewPlaylist,
             )
         }
         else -> {

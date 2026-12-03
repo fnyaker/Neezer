@@ -228,6 +228,9 @@ class RemoteModel(
 
     fun dismissInvite() = _state.update { it.copy(invite = null) }
 
+    /** A listed link's share square: its invite card again (`invite = l` in the SPA). */
+    fun showInvite(row: RemoteLinkRow) = _state.update { it.copy(invite = row) }
+
     /** « Couper » on one link: the session it opened ends on its next request. */
     fun cut(id: String) {
         scope.launch {
