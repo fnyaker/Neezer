@@ -642,7 +642,37 @@ else
     # parallel; only the device work is serialised, because there is one device.
     # Only OUR device: a connected task otherwise installs and runs on every
     # emulator adb sees, including another lot's.
-    ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"
+    #
+    # BUILD FIRST, THEN DRIVE THE DEVICE. With the connected tasks alone, Gradle
+    # compiled the next modules (Kotlin daemon, D8, packaging) WHILE a suite ran:
+    # three runs in a row on PR #501 (264cb5cf, 454a28e2, e0e16b65) lost the
+    # emulator at the same point — `:feature:nowplaying`, « Expected 8 tests,
+    # received 3 », then `device 'emulator-5580' not found` — while
+    # `:feature:party` packaged and `:feature:trackactions` compiled beside it, on
+    # a 16 GB runner that also holds a 3 GB guest, a 4 GB Gradle heap and the
+    # Kotlin daemon. Every test APK is built before the first install, and the
+    # Kotlin daemon (the largest JVM left once the build is done) is stopped
+    # before the suites run: no compilation competes with a device under test.
+    build_tasks=()
+    for module in "${test_modules[@]}"; do
+        build_tasks+=("$module:assembleDebugAndroidTest")
+    done
+    step "build the test APKs (no device work yet)"
+    nz_gradle_android "${build_tasks[@]}" "${gradle_args[@]}"
+    pkill -f 'KotlinCompileDaemon' 2>/dev/null || true
+    printf 'memory_before_suites_mb=%s\n' "$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
+
+    step "instrumented suites"
+    if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"; then
+        # What a lost device leaves behind: the machine's memory, the kernel's
+        # OOM verdict if there was one, and the emulator's own last words.
+        note "instrumented suites failed: the machine and the emulator, as they are now"
+        free -m || true
+        sudo -n dmesg 2>/dev/null | grep -iE 'out of memory|killed process|oom' | tail -n 10 || true
+        tail -n 30 "${NEEZER_EMU_STATE:-$HOME/.cache/neezer-emu}/$port.log" 2>/dev/null || true
+        adb_dev get-state 2>&1 || true
+        exit 1
+    fi
 fi
 
 fi # phase != smoke
