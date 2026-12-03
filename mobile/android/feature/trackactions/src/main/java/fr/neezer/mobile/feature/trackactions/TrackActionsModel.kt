@@ -66,6 +66,8 @@ class TrackActionsModel(
     /** Whether the shell installed the credits sheet's door (MB7's component). */
     private val creditsDoor: Boolean = false,
     private val closeHost: () -> Unit = {},
+    /** One title's download (`track:<id>`), the same queue as an album's. */
+    private val downloads: TrackDownloads = NoTrackDownloads,
     /**
      * The row this opening is about. The menu is built in the constructor, so the
      * sheet's very first frame is the menu — not a title with no entries.
@@ -314,13 +316,54 @@ class TrackActionsModel(
                 close()
                 nav.go(AppLink.Podcast(action.id))
             }
-            is MenuAction.Download, is MenuAction.Undownload,
+            is MenuAction.Download -> download(action.quality)
+            is MenuAction.Undownload -> undownload()
             is MenuAction.MarkPosition, is MenuAction.TagGenre,
             -> {
                 // Gated off until its lot lands (MB15, MB13, MB18): a button
                 // that does nothing is a bug, so saying so is the honest path.
                 toast("Cette action arrivera dans une prochaine version", null, null)
                 close()
+            }
+        }
+    }
+
+    // -- one title's download --------------------------------------------------
+
+    /**
+     * `lib/actions.js#downloadTrackTo`: « Téléchargement de « X »… » at once, the
+     * set queued in the background (`Bulk`: it waits on what is playing). The
+     * progress and a failure's cause are the downloads' own (their listener and
+     * Réglages → Téléchargements); a refused queueing says why here, with
+     * « Réessayer ».
+     */
+    fun download(quality: String?) {
+        val row = _state.value.row
+        close()
+        toast("Téléchargement de « ${row.title} »…", null, null)
+        scope.launch {
+            try {
+                withContext(io) { downloads.download(row, quality.orEmpty()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Téléchargement refusé : ${causeText(e)}", "Réessayer") { download(quality) }
+            }
+        }
+    }
+
+    /** `lib/actions.js#undownloadTrack`: the file off the device, then « Téléchargement retiré ». */
+    fun undownload() {
+        val row = _state.value.row
+        close()
+        scope.launch {
+            try {
+                withContext(io) { downloads.remove(row.id) }
+                toast("Téléchargement retiré", null, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Retrait impossible : ${causeText(e)}", "Réessayer") { undownload() }
             }
         }
     }

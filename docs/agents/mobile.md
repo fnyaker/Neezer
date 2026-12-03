@@ -9216,3 +9216,10 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   prochain titre au lieu de réutiliser la coupe de l'ancien seuil (`the_silence_bounds_are_asked_at_
   the_chosen_threshold` : `-60` puis `-70`, deux requêtes). Une ligne `player.audio` d'avant le
   curseur n'a pas `trim_db` : serde lit −45 (`an_audio_row_without_a_threshold_reads_the_default`).
+- **Un drapeau de menu se lit à la source, pas chez chaque appelant.** `offline`, `genreTag` et
+  `markers` du `TrackActionsContext` valaient `false` partout : « Télécharger » n'apparaissait
+  jamais, et l'action répondait « Cette action arrivera dans une prochaine version ». L'hôte du menu
+  décide maintenant `offline` (le cœur l'ôte en télécommande) et demande `downloaded` au magasin
+  (`is_downloaded`, 0 requête), donc une ligne dessinée avant la fin du téléchargement lit quand même
+  « Retirer le téléchargement ». Un titre part en set `track:<id>` sur la voie `Bulk`, comme le
+  `DownloadButton` d'un album (rule 1).

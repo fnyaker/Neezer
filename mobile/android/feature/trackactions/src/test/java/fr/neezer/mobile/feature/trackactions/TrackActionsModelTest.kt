@@ -296,8 +296,24 @@ class TrackActionsModelTest {
         fun texts(): List<String> = entries.map { it.text }
     }
 
+    private class FakeDownloads : TrackDownloads {
+        val queued = mutableListOf<Pair<String, String>>()
+        val removed = mutableListOf<String>()
+        var failure: Exception? = null
+        override fun isDownloaded(id: String): Boolean = false
+        override suspend fun download(row: TrackRow, quality: String) {
+            failure?.let { throw it }
+            queued += row.id to quality
+        }
+        override suspend fun remove(id: String) {
+            failure?.let { throw it }
+            removed += id
+        }
+    }
+
     private class Harness(
         val service: FakeService = FakeService(),
+        val downloads: FakeDownloads = FakeDownloads(),
         val player: FakePlayer = FakePlayer(),
         val nav: RecordingNav = RecordingNav(),
         val sharer: RecordingSharer = RecordingSharer(),
@@ -325,6 +341,7 @@ class TrackActionsModelTest {
                 closed++
                 closeHost()
             },
+            downloads = downloads,
         )
 
         init {
@@ -439,6 +456,43 @@ class TrackActionsModelTest {
             ),
             harness.nav.visited,
         )
+    }
+
+    /// « Télécharger » queues the title's own `track:` set at the rung asked (an
+    /// empty one is the settings' rung), says so at once and closes; « Retirer le
+    /// téléchargement » takes it back. Before, both toasted « Cette action
+    /// arrivera dans une prochaine version ».
+    @Test
+    fun the_download_entries_queue_and_take_back_the_title() {
+        val harness = Harness()
+        harness.model.run(MenuAction.Download(quality = null))
+        harness.model.run(MenuAction.Download(quality = "FLAC"))
+        assertEquals(
+            listOf(TrackActionsFixtures.row().id to "", TrackActionsFixtures.row().id to "FLAC"),
+            harness.downloads.queued,
+        )
+        assertTrue(harness.toasts.texts().all { it.startsWith("Téléchargement de « ") })
+        assertEquals(2, harness.closed)
+
+        harness.model.run(MenuAction.Undownload)
+        assertEquals(listOf(TrackActionsFixtures.row().id), harness.downloads.removed)
+        assertEquals("Téléchargement retiré", harness.toasts.last().text)
+        assertTrue(harness.toasts.texts().none { it.contains("prochaine version") })
+    }
+
+    /// A refused queueing names its cause and offers the same call again.
+    @Test
+    fun a_refused_download_says_why_and_retries() {
+        val harness = Harness()
+        harness.downloads.failure = IllegalStateException("aucune session")
+        harness.model.run(MenuAction.Download(quality = null))
+        val last = harness.toasts.last()
+        assertEquals("Téléchargement refusé : aucune session", last.text)
+        assertEquals("Réessayer", last.action)
+
+        harness.downloads.failure = null
+        last.run!!.invoke()
+        assertEquals(1, harness.downloads.queued.size)
     }
 
     /// "Voir les crédits" sets the subject MB7's sheet draws; without its door the

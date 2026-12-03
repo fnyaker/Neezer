@@ -144,6 +144,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val sharer = remember(context) { AndroidSharer(context) }
     val scope = rememberCoroutineScope()
+    val downloads = remember(core) { core?.let(::NzTrackDownloads) ?: NoTrackDownloads }
     val creditsSheet = TrackActions.creditsSheet
     val credits = remember(creditsSheet) { creditsSheet != null }
 
@@ -167,19 +168,25 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 canKeep = request.context.canKeep,
                 canBrowse = request.context.canBrowse,
                 remote = request.context.remote,
-                downloaded = request.context.downloaded,
+                // Asked of the store, not of each caller: a row drawn before its
+                // download finished still reads « Retirer le téléchargement ».
+                downloaded = request.context.downloaded || request.row.downloaded ||
+                    downloads.isDownloaded(request.row.id),
                 episode = request.context.episode,
                 episodePlaying = request.context.episodePlaying,
                 channelId = request.context.channelId,
                 // The credits door is the shell's: hidden until it is installed.
                 credits = credits,
-                offline = request.context.offline,
+                // Device-local, so every account may download (`trackmenu.js`);
+                // the core leaves it off a remote control.
+                offline = request.context.offline || downloads !== NoTrackDownloads,
                 genreTag = request.context.genreTag,
                 markers = request.context.markers,
             ),
             scope = scope,
             creditsDoor = credits,
             closeHost = TrackActions::close,
+            downloads = downloads,
             initialRow = request.row,
         )
     }
