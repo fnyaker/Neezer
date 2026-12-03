@@ -270,6 +270,101 @@ impl Core {
             .unwrap_or(false))
     }
 
+    // --- the LAN exchange, server side (admin) -----------------------------
+
+    /// `GET /api/lan/settings` + `GET /api/lan/status` — the administrator's
+    /// « Serveur » card of « Appareils et amis » (`LanSettings.svelte`): the
+    /// switch, the lifetime of a device credential, and the key that signs
+    /// them. Two requests; nothing kept on the device (an admin's settings are
+    /// the server's, read while the card is open).
+    pub async fn lan_server(&self) -> Result<LanServerView, CoreError> {
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let settings = api.lan_settings().await;
+        let status = match &settings {
+            Ok(_) => api.lan_status().await.ok(),
+            Err(_) => None,
+        };
+        self.note_settings_traffic(&api, before);
+        Ok(lan_server_view(&settings?, status.as_ref(), None))
+    }
+
+    /// `PUT /api/lan/settings` with the ONE field that changed (the web's
+    /// `saveSettings({enabled})` / `({credential_days})`): the other is never
+    /// sent from a stale copy. The lifetime is 7–90 days; outside, nothing is
+    /// sent.
+    pub async fn save_lan_server(
+        &self,
+        enabled: Option<bool>,
+        credential_days: Option<u32>,
+    ) -> Result<LanServerView, CoreError> {
+        let mut body = serde_json::Map::new();
+        if let Some(on) = enabled {
+            body.insert("enabled".to_owned(), Value::Bool(on));
+        }
+        if let Some(days) = credential_days {
+            if !(LAN_DAYS_MIN..=LAN_DAYS_MAX).contains(&days) {
+                return Err(CoreError::Invalid {
+                    detail: format!("Entre {LAN_DAYS_MIN} et {LAN_DAYS_MAX} jours."),
+                });
+            }
+            body.insert("credential_days".to_owned(), Value::from(days));
+        }
+        if body.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "Rien à enregistrer.".to_owned(),
+            });
+        }
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let saved = api
+            .send::<Value, nz_model::LanServerSettings>(
+                Lane::User,
+                Method::PUT,
+                "/lan/settings",
+                Some(&Value::Object(body)),
+            )
+            .await;
+        self.note_settings_traffic(&api, before);
+        let saved = saved?.ok_or_else(|| CoreError::Invalid {
+            detail: "Le serveur n'a rien répondu.".to_owned(),
+        })?;
+        Ok(lan_server_view(&saved, None, None))
+    }
+
+    /// `POST /api/lan/rotate` — a new server key signs the device credentials
+    /// from now on (the previous one stays valid 90 days), then the status is
+    /// read again for the key now in service. Never retried: a replay would
+    /// rotate twice.
+    pub async fn rotate_lan_key(&self) -> Result<LanServerView, CoreError> {
+        let api = self.settings_api()?;
+        let before = wire::totals(&api);
+        let rotated = api
+            .send::<Value, Value>(
+                Lane::User,
+                Method::POST,
+                "/lan/rotate",
+                Some(&serde_json::json!({})),
+            )
+            .await;
+        let rotated = match rotated {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.note_settings_traffic(&api, before);
+                return Err(error.into());
+            }
+        };
+        let settings = api.lan_settings().await;
+        let status = api.lan_status().await.ok();
+        self.note_settings_traffic(&api, before);
+        let kid = rotated
+            .as_ref()
+            .and_then(|answer| answer.get("kid"))
+            .and_then(Value::as_str)
+            .map(short_kid);
+        Ok(lan_server_view(&settings?, status.as_ref(), kid))
+    }
+
     /// The accounts after a write, and the device's copy refreshed with them.
     async fn refresh_accounts(&self, api: &Api) -> Result<MyAccounts, CoreError> {
         let accounts = wire::fetch_accounts(api).await?;
@@ -734,6 +829,43 @@ fn artist_line(track: &Track) -> String {
     track.artist.name.trim().to_owned()
 }
 
+/// `lan.js#CREDENTIAL_DAYS_MIN/MAX`: a device credential lives 7 to 90 days.
+pub const LAN_DAYS_MIN: u32 = 7;
+pub const LAN_DAYS_MAX: u32 = 90;
+
+/// The administrator's LAN card, screen-shaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanServerView {
+    pub enabled: bool,
+    pub credential_days: u32,
+    /// The key in service, `n° 56475aa7` (`lan.js#keyLabel`); `None` when the
+    /// status could not be read.
+    pub key: Option<String>,
+    /// After a renewal: the new key's label.
+    pub rotated: Option<String>,
+}
+
+fn short_kid(kid: &str) -> String {
+    format!("n° {}", kid.chars().take(8).collect::<String>())
+}
+
+fn lan_server_view(
+    settings: &nz_model::LanServerSettings,
+    status: Option<&nz_model::LanStatus>,
+    rotated: Option<String>,
+) -> LanServerView {
+    LanServerView {
+        enabled: settings.enabled,
+        credential_days: settings.credential_days,
+        key: status
+            .and_then(|status| status.keys.first())
+            .map(|key| key.kid.as_str())
+            .filter(|kid| !kid.is_empty())
+            .map(short_kid),
+        rotated,
+    }
+}
+
 /// `libraryimport.MAX_ITEMS`: the server refuses a longer list in one request.
 const MAX_PICKED: usize = 20_000;
 
@@ -1006,6 +1138,50 @@ mod tests {
         assert_eq!(server.count(), 1);
         let body = std::fs::read_to_string(wire::snapshot_path_for_test(&core)).unwrap_or_default();
         assert!(!body.contains("Justice"), "a listing is not kept: {body}");
+    }
+
+    /// The administrator's LAN card: opening it is 2 reads; a switch sends
+    /// ONLY `enabled`; a lifetime outside 7–90 days costs 0 requests; a renewal
+    /// is one POST, then the settings and the status read back.
+    #[tokio::test]
+    async fn the_lan_server_card_sends_one_field_and_a_renewal_once() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let card = core.lan_server().await.expect("the card");
+        assert_eq!(
+            server.routes(),
+            vec!["GET /api/lan/settings", "GET /api/lan/status"]
+        );
+        assert!(card.enabled);
+        assert_eq!(card.credential_days, 30);
+        assert_eq!(card.key.as_deref(), Some("n° 56475aa7"));
+
+        server.forget();
+        core.save_lan_server(Some(false), None)
+            .await
+            .expect("switched");
+        assert_eq!(
+            server.last_body_of("PUT", "/api/lan/settings").as_deref(),
+            Some(r#"{"enabled":false}"#)
+        );
+        let refused = core
+            .save_lan_server(None, Some(120))
+            .await
+            .expect_err("too long");
+        assert!(matches!(refused, CoreError::Invalid { .. }), "{refused:?}");
+        assert_eq!(server.count(), 1);
+
+        server.forget();
+        let renewed = core.rotate_lan_key().await.expect("renewed");
+        assert_eq!(
+            server.routes(),
+            vec![
+                "POST /api/lan/rotate",
+                "GET /api/lan/settings",
+                "GET /api/lan/status"
+            ]
+        );
+        assert_eq!(renewed.rotated.as_deref(), Some("n° 9f00d1e2"));
     }
 
     /// "Je n'aime pas" crosses as rows the shared list draws, each marked

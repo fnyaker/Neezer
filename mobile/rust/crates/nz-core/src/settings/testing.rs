@@ -333,6 +333,12 @@ fn answer_for(method: &str, route: &str) -> (u16, String, Vec<u8>) {
         ("GET", "/api/deezer/status") => DEEZER_STATUS,
         ("GET", "/api/me/dislikes") => DISLIKES,
         ("POST", "/api/dislike") => r#"{"ok":true}"#,
+        ("GET", "/api/lan/settings") => r#"{"enabled":true,"credential_days":30}"#,
+        ("PUT", "/api/lan/settings") => r#"{"enabled":false,"credential_days":30}"#,
+        ("GET", "/api/lan/status") => {
+            r#"{"enabled":true,"subject":"ab","keys":[{"kid":"56475aa7c0ffee00","pub":"00"}],"credential_days":30}"#
+        }
+        ("POST", "/api/lan/rotate") => r#"{"kid":"9f00d1e2aabbccdd"}"#,
         ("GET", "/api/me/accounts/acc-1/library/artists") => ACCOUNT_ARTISTS,
         ("PUT", "/api/me/accounts/acc-1/library/artists") => r#"{"on":true,"imported":true}"#,
         _ if route.starts_with("/api/me/accounts/") => ACCOUNTS,

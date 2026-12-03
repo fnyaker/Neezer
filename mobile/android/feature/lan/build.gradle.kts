@@ -22,6 +22,8 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    // T3: verifying goldens (see :testkit) — the administrator's « Serveur » card.
+    id("io.github.takahirom.roborazzi")
 }
 
 android {
@@ -85,6 +87,8 @@ dependencies {
     // screenshots need real measure/layout and real pixels, so they run on
     // Robolectric with its NATIVE graphics backend (MB1's recipe).
     testImplementation(libs.junit)
+    testImplementation(project(":testkit"))
+    testImplementation(libs.roborazzi)
     testImplementation("org.robolectric:robolectric:4.18")
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.test.ext:junit:1.3.0")
@@ -109,6 +113,12 @@ dependencies {
 // `docs/agents/screenshots/lan/LN14/` (the acceptance asks for them there).
 val repoRoot = rootProject.layout.projectDirectory.dir("../..")
 
+// T3: the ONE committed golden root (see :feature:playlist for why the plugin
+// keeps its own output directory).
+val goldenRoot = rootProject.layout.projectDirectory.dir("screenshots")
+
 tasks.withType<Test>().configureEach {
     systemProperty("nz.repoRoot", repoRoot.asFile.absolutePath)
+    systemProperty("nz.goldens", goldenRoot.asFile.absolutePath)
+    inputs.dir(goldenRoot)
 }

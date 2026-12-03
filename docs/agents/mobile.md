@@ -9323,6 +9323,17 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   pas une seconde, et un refus remet la case avec la cause. « Filtrer » ignore accents et casse. La
   liste n'est jamais gardée sur l'appareil (elle est au compte). Les lignes d'aide du pied (« Décoché :
   plus suivi… ») ne sont pas reprises (règle 5).
+- **La carte « Serveur » de l'échange passe par la session, pas par le nœud.** Un administrateur
+  doit pouvoir RALLUMER l'échange depuis un téléphone dont le nœud ne démarre pas tant qu'il est
+  coupé (le serveur répond alors comme un serveur sans la fonction : `Unsupported`) ; la page garde
+  donc, pour lui, « Échange entre appareils désactivé » et l'interrupteur
+  (`aSwitchedOffServerKeepsTheAdministratorsSwitch`). `PUT /api/lan/settings` n'envoie QUE le champ
+  qui change (`{"enabled":false}`), jamais l'autre depuis une copie ; une durée hors 7–90 jours coûte
+  0 requête ; « Renouveler la clé » = 1 `POST` derrière un second toucher, puis réglages et statut
+  relus (3 requêtes, `the_lan_server_card_sends_one_field_and_a_renewal_once`). Une réponse sans
+  ligne de clé garde la clé déjà affichée. Lignes d'aide de la page retirées (règle 5) : l'intro
+  « Vos appareils… sur ce Wi-Fi », l'aide sous « Qualités tolérées », le paragraphe avant
+  l'autorisation réseau.
 - **Une feuille dans sa propre fenêtre se capture à l'écran, et se referme avant la fin du test.**
   `NzSheetWindow` est un `Dialog` : `capture()` (la racine de la composition) en trouve deux, et le
   contrôle d'accessibilité de fin de test aussi. `ScreenGoldenRule.captureScreen` prend toutes les

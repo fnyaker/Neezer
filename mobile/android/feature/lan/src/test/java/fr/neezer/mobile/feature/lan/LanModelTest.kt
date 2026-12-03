@@ -328,4 +328,55 @@ class LanModelTest {
         assertEquals(1, playlists.freshReads)
         assertEquals(listOf("Route", "Nuit"), model.state.value.playlistChoices.map { it.title })
     }
+
+    /**
+     * The administrator's « Serveur » card: read only for an administrator (0
+     * request otherwise); the switch moves at once and comes back with the
+     * cause when refused; a lifetime outside 7–90 says so with 0 request and the
+     * same value sends nothing; « Renouveler la clé » is one POST behind a second
+     * tap, and the new key stays on the card.
+     */
+    @Test
+    fun theServerCardIsTheAdministratorsOneWriteEach() = runTest {
+        val member = FakeLanPort()
+        model(member)
+        assertEquals(0, member.calls.count { it == "serverSettings" })
+
+        val port = FakeLanPort().apply { admin = true }
+        val model = model(port)
+        assertEquals(1, port.calls.count { it == "serverSettings" })
+        assertEquals("30", model.state.value.daysDraft)
+
+        port.failServerWrite = IllegalStateException("Réservé aux administrateurs.")
+        model.toggleServer()
+        runCurrent()
+        val back = (model.state.value.server as ScreenState.Ready).data
+        assertTrue("a refusal puts the switch back", back.enabled)
+        assertEquals("Réservé aux administrateurs.", model.state.value.serverError)
+        port.failServerWrite = null
+        model.state.value.serverAgain!!.invoke()
+        runCurrent()
+        assertEquals(false, (model.state.value.server as ScreenState.Ready).data.enabled)
+        assertEquals("the key line survives an answer without it", "n° 56475aa7", (model.state.value.server as ScreenState.Ready).data.key)
+
+        model.setDaysDraft("120")
+        model.saveDays()
+        assertEquals("Entre 7 et 90 jours.", model.state.value.daysError)
+        model.setDaysDraft("30")
+        model.saveDays()
+        assertEquals(0, port.calls.count { it.startsWith("setCredentialDays") })
+        model.setDaysDraft("45")
+        model.saveDays()
+        runCurrent()
+        assertEquals(listOf("setCredentialDays:45"), port.calls.filter { it.startsWith("setCredentialDays") })
+
+        model.askRenew(true)
+        assertTrue(model.state.value.confirmingRenew)
+        model.renewKey()
+        model.renewKey()
+        runCurrent()
+        assertEquals(1, port.calls.count { it == "rotateKey" })
+        assertEquals("n° 9f00d1e2", (model.state.value.server as ScreenState.Ready).data.rotated)
+        assertEquals(false, model.state.value.confirmingRenew)
+    }
 }

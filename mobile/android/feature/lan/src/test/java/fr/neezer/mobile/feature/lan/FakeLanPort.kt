@@ -8,6 +8,7 @@ import uniffi.nz_ffi.LanFriendsFfi
 import uniffi.nz_ffi.LanListener
 import uniffi.nz_ffi.LanPeerFfi
 import uniffi.nz_ffi.LanPlaylistFfi
+import uniffi.nz_ffi.LanServerFfi
 import uniffi.nz_ffi.LanSettingsFfi
 import uniffi.nz_ffi.LanSnapshotFfi
 import uniffi.nz_ffi.LanStateFfi
@@ -136,6 +137,41 @@ class FakeLanPort(
     }
 
     override fun memoryBytes(): Long = memoryBytes
+
+    // -- the administrator's « Serveur » card ------------------------------
+    var admin = false
+    var serverValue = LanServerFfi(enabled = true, credentialDays = 30u, key = "n° 56475aa7", rotated = null)
+    var failServer: Throwable? = null
+    var failServerWrite: Throwable? = null
+
+    override fun isAdmin(): Boolean = admin
+
+    override suspend fun serverSettings(): LanServerFfi {
+        calls += "serverSettings"
+        failServer?.let { throw it }
+        return serverValue
+    }
+
+    override suspend fun setServerEnabled(on: Boolean): LanServerFfi {
+        calls += "setServerEnabled:$on"
+        failServerWrite?.let { throw it }
+        serverValue = serverValue.copy(enabled = on)
+        return serverValue.copy(key = null)
+    }
+
+    override suspend fun setCredentialDays(days: Int): LanServerFfi {
+        calls += "setCredentialDays:$days"
+        failServerWrite?.let { throw it }
+        serverValue = serverValue.copy(credentialDays = days.toUInt())
+        return serverValue.copy(key = null)
+    }
+
+    override suspend fun rotateKey(): LanServerFfi {
+        calls += "rotateKey"
+        failServerWrite?.let { throw it }
+        serverValue = serverValue.copy(key = "n° 9f00d1e2", rotated = "n° 9f00d1e2")
+        return serverValue
+    }
 }
 
 /** The playlists a friend's picker offers, without `/api/me/playlists`. */

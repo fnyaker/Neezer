@@ -29,15 +29,14 @@ val TOLERATED_CHOICES: List<Pair<String, String>> = listOf(
     "OPUS_64" to "Opus 64",
 )
 
-/** The note's explanation, verbatim: what the list is FOR (rule 6: say it). */
-const val TOLERATED_HINT =
-    "Utilisées quand un appareil proche a le titre et que le serveur est joignable. " +
-        "Sans serveur, la qualité de l'appareil est toujours acceptée."
-
 /** The hotel line the person must read when nothing answers (rule 3). */
 const val NO_PEER_HINT =
     "Aucun appareil trouvé. Sur un Wi-Fi d'hôtel, les appareils sont souvent isolés : " +
         "partagez la connexion du téléphone."
+
+/** `lan.js#CREDENTIAL_DAYS_MIN/MAX`: a device credential lives 7 to 90 days. */
+const val DAYS_MIN = 7
+const val DAYS_MAX = 90
 
 /** How many seconds without a peer before the hotel line appears. */
 const val NO_PEER_HINT_AFTER_MS: Long = 10_000

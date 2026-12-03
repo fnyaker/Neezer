@@ -363,6 +363,11 @@ private class FakeLan(
     override suspend fun setFriendScope(userId: String, all: Boolean, playlists: List<String>) = Unit
     override suspend fun removeFriend(userId: String) = Unit
     override fun memoryBytes(): Long = 1_024
+    override fun isAdmin(): Boolean = false
+    override suspend fun serverSettings(): uniffi.nz_ffi.LanServerFfi = error("not an administrator")
+    override suspend fun setServerEnabled(on: Boolean): uniffi.nz_ffi.LanServerFfi = error("not an administrator")
+    override suspend fun setCredentialDays(days: Int): uniffi.nz_ffi.LanServerFfi = error("not an administrator")
+    override suspend fun rotateKey(): uniffi.nz_ffi.LanServerFfi = error("not an administrator")
 }
 
 /** The measured window of the CPU test: the interval itself, not a settling wait. */

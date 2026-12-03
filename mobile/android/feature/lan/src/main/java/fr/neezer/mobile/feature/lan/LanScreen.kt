@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,11 +90,16 @@ fun LanSettingsSection(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
         val snapshot = state.snapshot
         if (snapshot != null && snapshot.state == LanStateFfi.Unsupported) {
+            // Switched off by an administrator, or an older server: the node
+            // stays off either way. An administrator keeps the switch that
+            // turns it back on (`LanSettings.svelte` « Réactivable dans
+            // « Serveur » »).
+            val server = (state.server as? ScreenState.Ready)?.data
             LanCard(
-                title = "Échange entre appareils",
-                subtitle = "Ce serveur ne propose pas l'échange entre appareils proches. " +
-                    "Rien n'est activé sur ce téléphone, et rien ne changera tant qu'il n'aura pas été mis à jour.",
+                title = if (server?.enabled == false) "Échange entre appareils désactivé" else "Échange entre appareils",
+                subtitle = if (server?.enabled == false) "" else stateText(LanStateFfi.Unsupported),
             ) {}
+            if (state.server != null) ServerCard(host, state)
             return@Column
         }
         val settings = state.settings
@@ -112,6 +119,7 @@ fun LanSettingsSection(
             FriendsCard(host, state)
             AdvancedCard(host, state, settings, snapshot)
         }
+        if (state.server != null) ServerCard(host, state)
         state.notice?.let { cause ->
             CauseLine(cause = cause, onDismiss = host::dismissNotice)
         }
@@ -144,11 +152,6 @@ internal fun LanSettingsScreenBody(nav: NzNavigator) {
             .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.l),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
-        Text(
-            text = "Vos appareils et vos amis de confiance sur ce Wi-Fi.",
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-        )
         LanSettingsSection()
     }
 }
@@ -190,7 +193,6 @@ private fun ExchangeCard(host: LanModel, settings: LanSettingsFfi, snapshot: Lan
                 )
             }
         }
-        Text(text = TOLERATED_HINT, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
     }
 }
 
@@ -556,6 +558,80 @@ private fun AdvancedCard(
     }
 }
 
+/**
+ * The administrator's « Serveur » card (`LanSettings.svelte`): the server-wide
+ * switch, the lifetime of a device credential (7–90 days, sent when the field
+ * is left), the key in service, and its renewal behind a second tap.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ServerCard(host: LanModel, state: LanModel.State) {
+    val colors = Sillon.colors
+    LanCard(title = "Serveur") {
+        state.serverError?.let { cause -> CauseLine(cause = cause, onRetry = state.serverAgain) }
+        when (val server = state.server) {
+            is ScreenState.Loading, null -> Text("Chargement…", style = Sillon.type.bodySmall, color = colors.dim)
+            is ScreenState.Failed -> CauseLine(cause = server.cause, onRetry = server.retry)
+            is ScreenState.Ready -> {
+                val data = server.data
+                SwitchLine(
+                    label = "Échanger entre les appareils de ce serveur",
+                    checked = data.enabled,
+                    onChange = { host.toggleServer() },
+                    tag = "lan-server-enabled",
+                )
+                Text("Durée de validité d'une clé d'appareil", style = Sillon.type.label, color = colors.tx)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    LanTextField(
+                        value = state.daysDraft,
+                        onValue = host::setDaysDraft,
+                        label = "Durée de validité en jours",
+                        modifier = Modifier
+                            .width(96.dp)
+                            .onFocusChanged { if (!it.isFocused) host.saveDays() },
+                        numeric = true,
+                        onSubmit = host::saveDays,
+                    )
+                    Text("jours", style = Sillon.type.body, color = colors.dim)
+                }
+                state.daysError?.let { Text(it, style = Sillon.type.bodySmall, color = fr.neezer.mobile.designsystem.nzDangerInk()) }
+                data.key?.let { key ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                        Icon(glyph = NzGlyph.Shield, size = 14.dp, tint = colors.dim)
+                        Text("Clé du serveur $key", style = Sillon.type.bodySmall, color = colors.dim)
+                    }
+                }
+                data.rotated?.let { label ->
+                    Text("Nouvelle clé du serveur $label, déjà en service.", style = Sillon.type.bodySmall, color = colors.tx)
+                }
+                if (state.confirmingRenew) {
+                    Text("Ancienne clé valable 90 jours.", style = Sillon.type.bodySmall, color = colors.dim)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                    ) {
+                        NzButton(
+                            text = if (state.rotating) "Renouvellement…" else "Confirmer le renouvellement",
+                            onClick = host::renewKey,
+                            kind = NzButtonKind.Danger,
+                            enabled = !state.rotating,
+                        )
+                        NzButton(text = "Annuler", onClick = { host.askRenew(false) }, kind = NzButtonKind.Ghost)
+                    }
+                } else {
+                    NzButton(
+                        text = if (state.rotating) "Renouvellement…" else "Renouveler la clé",
+                        onClick = { host.askRenew(true) },
+                        kind = NzButtonKind.Secondary,
+                        glyph = NzGlyph.Refresh,
+                        enabled = !state.rotating,
+                    )
+                }
+            }
+        }
+    }
+}
+
 // -- the small pieces --------------------------------------------------------
 
 @Composable
@@ -599,12 +675,6 @@ private fun LocalNetworkPermissionLine(enabled: Boolean) {
     }
     if (granted) return
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Text(
-            text = "Android doit autoriser l'accès au réseau local pour que les appareils se voient. " +
-                "Rien n'est demandé au démarrage : seulement quand vous activez l'échange.",
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
-        )
         NzButton(
             text = "Autoriser l'accès au réseau local",
             onClick = { if (enabled) launcher.launch(permission) },

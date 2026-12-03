@@ -465,6 +465,13 @@ if ! scroll_to_text "Mode voiture" 8; then
     verdict 0
     fail_screen "no « Mode voiture » card in Apparence"
 fi
+# `scroll_to_text` stops as soon as the card's TITLE enters the window, which
+# can leave its button under the mini player and the tab bar: both are drawn
+# over the pane and neither hides a node from the dump, so `tap_text` taps them
+# instead (CI 59cb88e6: the pane stayed on Apparence with the mini player's
+# title on screen, « Déclenchement » never came). The card is the pane's last:
+# one more swipe settles it at its end, where its bottom padding clears them.
+ui_swipe_up
 # The button asks for POST_NOTIFICATIONS (API 33+) and opens the Activity in the
 # same click: the permission dialog would cover the Activity and the dump would
 # describe the dialog. `ci-emulator.sh` installs with `-g`, but `pm clear` in the
