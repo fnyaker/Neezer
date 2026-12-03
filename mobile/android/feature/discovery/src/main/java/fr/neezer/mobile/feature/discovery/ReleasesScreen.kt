@@ -119,6 +119,8 @@ fun ReleasesScreen(
                 glyph = NzGlyph.Sparkles,
                 actionLabel = "Explorer",
                 onAction = { actions.openShelf("discovery") },
+                framed = true,
+                actionGlyph = NzGlyph.Search,
             )
         }
 

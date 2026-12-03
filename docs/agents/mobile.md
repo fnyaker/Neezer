@@ -9594,3 +9594,10 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   « Lancer le Flow » 48 dp à 15/700, anneaux r 170…50 centrés à (largeur − 90 dp, 110 dp). Les
   sections sont à 28 dp (`.home` sous 640 px), la barre reste à 32 dp du bloc. Deux « Tout afficher »
   sur la page : celui des nouveautés porte `HOME_RELEASES_ALL_TAG` pour son test.
+- **Un état vide de liste est un cadre, pas une icône (D8).** `Library.svelte` et `Releases.svelte`
+  posent `.empty` : un cadre en pointillés `--ln` (40 × 18 px sur un téléphone), trois anneaux de
+  64 px (r 28/18/6, `--dim` à 80 %) au lieu d'un glyphe, un titre de 20 px et le bouton avec SON glyphe
+  (loupe pour « Explorer », flèche pour « Importer des fichiers »). `EmptyState(framed = true,
+  actionGlyph = …)`. Le cadre a besoin de la marge de page : dans la Bibliothèque, un état vide sans
+  cadre n'en avait pas besoin et touchait les bords une fois cadré (vu à la capture) ; il prend
+  `side` comme les squelettes.

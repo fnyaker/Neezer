@@ -716,7 +716,9 @@ private fun LazyListScope.leaf(
                         glyph = NzGlyph.Heart,
                         actionLabel = "Explorer",
                         onAction = actions.openSearch,
-                        modifier = Modifier.nzPaneEnter(pane),
+                        modifier = side,
+                        framed = true,
+                        actionGlyph = NzGlyph.Search,
                     )
                 }
                 window != null -> trackRows(
@@ -761,7 +763,9 @@ private fun LazyListScope.leaf(
                         glyph = NzGlyph.User,
                         actionLabel = if (state.artistQuery.isBlank()) "Explorer" else null,
                         onAction = if (state.artistQuery.isBlank()) actions.openSearch else null,
-                        modifier = Modifier.nzPaneEnter(pane),
+                        modifier = side,
+                        framed = true,
+                        actionGlyph = NzGlyph.Search,
                     )
                 }
                 else -> gridItems(key = "artists", rows = artists, columns = columns, pane = pane) { artist ->
@@ -804,7 +808,9 @@ private fun LazyListScope.leaf(
                         glyph = NzGlyph.Disc,
                         actionLabel = "Parcourir les albums",
                         onAction = actions.openSearch,
-                        modifier = Modifier.nzPaneEnter(pane),
+                        modifier = side,
+                        framed = true,
+                        actionGlyph = NzGlyph.Search,
                     )
                 }
                 else -> gridItems(key = "albums", rows = albums, columns = columns, pane = pane) { album ->
@@ -850,7 +856,9 @@ private fun LazyListScope.leaf(
                         // the person may keep files, « Explorer » otherwise.
                         actionLabel = if (actions.importFiles != null) "Importer des fichiers" else "Explorer",
                         onAction = actions.importFiles ?: actions.openSearch,
-                        modifier = Modifier.nzPaneEnter(pane),
+                        modifier = side,
+                        framed = true,
+                        actionGlyph = if (actions.importFiles != null) NzGlyph.Upload else NzGlyph.Search,
                     )
                 }
                 window != null -> trackRows(
@@ -888,7 +896,9 @@ private fun LazyListScope.leaf(
                         glyph = NzGlyph.Download,
                         actionLabel = "Explorer",
                         onAction = actions.openSearch,
-                        modifier = Modifier.nzPaneEnter(pane),
+                        modifier = side,
+                        framed = true,
+                        actionGlyph = NzGlyph.Search,
                     )
                 }
                 window != null -> trackRows(
@@ -926,7 +936,9 @@ private fun LazyListScope.leaf(
                         glyph = NzGlyph.Check,
                         actionLabel = "Écouter mes favoris",
                         onAction = { actions.selectLeaf(LibraryLeaf.Favorites) },
-                        modifier = Modifier.nzPaneEnter(pane),
+                        modifier = side,
+                        framed = true,
+                        actionGlyph = NzGlyph.Play,
                     )
                 }
                 window != null -> deadRows(
@@ -957,6 +969,8 @@ private fun LazyListScope.leaf(
                     EmptyState(
                         title = "Aucun pour l'instant",
                         glyph = NzGlyph.ThumbsDown,
+                        framed = true,
+                        modifier = side,
                     )
                 }
                 else -> item(key = "dislikes") {
@@ -1002,7 +1016,8 @@ private fun LazyListScope.playlists(
             EmptyState(
                 title = "Aucune playlist",
                 glyph = NzGlyph.Library,
-                modifier = Modifier.nzPaneEnter(pane),
+                modifier = side,
+                framed = true,
             )
         }
         else -> {
