@@ -9055,7 +9055,12 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   vers la couleur du nouveau titre (320 ms). Rien en éco.
 - **Le Flow se pilote depuis le lecteur** (`FlowSteer`, le `flow-steer` du web) : genres et
   diversité, « Moins comme ça », « Plus comme ça », énergie. Il ne lit que l'état du Flow sur
-  l'appareil ; les genres sont demandés à l'ouverture du panneau, une fois.
+  l'appareil ; les genres sont demandés à l'ouverture du panneau, une fois. **Sa visibilité et
+  « Choix du titre suivant… » viennent du LECTEUR** (`contextKind == "flow"`, `index >= len - 1`),
+  jamais du `live`/`waiting` du modèle : ceux-là sont lus dans la file sauvegardée, une fois, et un
+  Flow lancé juste avant d'ouvrir le lecteur n'y était pas encore — la rangée restait cachée toute la
+  session (signalé le 2026-12-03). Le natif choisit le suivant dès qu'un titre devient le dernier
+  (`should_ask_more` → `NeedMore` → `extend` → `PreloadNext`) : le web fait désormais pareil.
 - **Banc réel** : `NZ_LIVE_URL=http://127.0.0.1:18431 cargo test -p nz-core --test live -- --ignored`
   lit chaque écran (podcasts d'abord) contre un vrai serveur (`tools/perf_api.py --serve --podcasts`).
 - **Podcasts est un monde de Biblio, pas un cinquième onglet** (`Library.svelte` / `LibraryNav.svelte`

@@ -3309,7 +3309,7 @@
       try {
         const more = (await nextBatch(s)).filter((t) => trackKey(t) !== trackKey(cur));
         if (more.length) {
-          player.autoExtend(more);
+          appendAndMove(cur, s.index, more);
           return;
         }
       } catch {
@@ -3329,19 +3329,36 @@
   // dropped. The initial 0 is ignored (only a change fires).
   let lastAtEndSeq = $player.atEndSeq;
   let endContinuationBusy = false;
+  // An answer to "what comes after `cur`" lands only where it was asked: the
+  // person (or another refill) may have moved on while it travelled. Appended
+  // blindly with autoExtend, a second answer moved the queue on AGAIN — one
+  // tap on « Suivant » skipped two titles in the Flow (measured T1 → T3).
+  function appendAndMove(cur, index, more) {
+    const now = get(player);
+    if (now.index !== index || trackKey(now.queue[now.index]) !== trackKey(cur)) return;
+    if (now.index < now.queue.length - 1) {
+      // Something else queued a next meanwhile: play it, append nothing.
+      player.next();
+      return;
+    }
+    player.autoExtend(more);
+  }
   async function continueAfterEnd() {
     if (endContinuationBusy) return;
     endContinuationBusy = true;
     try {
       const s = get(player);
       const cur = s.queue[s.index];
+      const flow = !!(s.context && s.context.kind === "flow");
       if (s.autoplay && cur) {
         let timedOut = false;
+        // The Flow has no list to fall back on: its one request gets a mobile
+        // link's time (the reserve normally answers before any of this).
         const timeout = new Promise((resolve) =>
           setTimeout(() => {
             timedOut = true;
             resolve(null);
-          }, 3000)
+          }, flow ? 10000 : 3000)
         );
         const more = await Promise.race([
           nextBatch(s)
@@ -3350,9 +3367,16 @@
           timeout,
         ]);
         if (!timedOut && more && more.length) {
-          player.autoExtend(more);
+          appendAndMove(cur, s.index, more);
           return;
         }
+      }
+      if (flow) {
+        toasts.push("Le Flow ne répond pas", "error", 6000, {
+          label: "Réessayer",
+          run: () => player.skipNext(),
+        });
+        return;
       }
       toasts.push("Fin de la file", "info", 6000, {
         label: "Relancer",
@@ -3478,8 +3502,8 @@
   // Re-check the buffer each time the playing track changes.
   $: if ($current) ensureUpcoming();
 
-  // The Flow's next title is chosen PICK_AHEAD seconds before the transition
-  // (the crossfade counted), or at once when the page may not wake in time.
+  // The Flow's next title is chosen as soon as the playing one is the last
+  // (lib/flow.js#tick), so it is queued and preloaded before any "suivant".
   $: if ($player.context && $player.context.kind === "flow") {
     const s = $player;
     const fade = get(crossfadeEnabled) ? +get(crossfadeSeconds) || 0 : 0;

@@ -1,5 +1,6 @@
-// The Flow one title at a time (lib/flow.js): the next title is chosen late,
-// with what the session said, and a "suivant" never waits on the network.
+// The Flow one title at a time (lib/flow.js): the next title is queued as soon
+// as a title starts (so it preloads), re-chosen when the session says
+// something, and a "suivant" never waits on the network.
 //
 // Counts, not times: each test says how many /api/flow/next requests an
 // action costs and what they carried.
@@ -44,50 +45,84 @@ async function started(energy = null) {
   await settle();
 }
 
-test("starting asks once for two titles: the first plays, the second is held back", async () => {
+test("starting asks once for three titles: one plays, one is queued, one is held back", async () => {
   await started(0.7);
   assert.equal(asked.length, 1);
-  assert.equal(asked[0].n, 2);
+  assert.equal(asked[0].n, 3);
   assert.equal(asked[0].energy, 0.7);
-  assert.equal(ids().length, 1);
+  assert.equal(ids().length, 2, "the next is queued at once, so it preloads");
   assert.equal(get(player).context.kind, "flow");
   assert.ok(flow._state().reserve);
 });
 
-test("the next title is chosen only PICK_AHEAD seconds before the end, once", async () => {
+test("the next title is chosen as soon as the playing one is the last, once", async () => {
   await started();
+  player.next();
   const s = () => get(player);
-  flow.tick(s(), { remaining: 120, background: false });
-  flow.tick(s(), { remaining: 40, background: false });
+  assert.equal(s().index, s().queue.length - 1);
+  const before = asked.length;
+  flow.tick(s(), { remaining: 180, background: false });
+  flow.tick(s(), { remaining: 179.8, background: false });
+  flow.tick(s(), { remaining: 179.5, background: false });
   await settle();
-  assert.equal(asked.length, 1, "nothing asked a minute before the end");
-  flow.tick(s(), { remaining: 19.5, background: false });
-  flow.tick(s(), { remaining: 19.2, background: false });
   await settle();
-  await settle();
-  assert.equal(asked.length, 2, "one choice, not one per position update");
-  assert.equal(asked[1].n, 1);
-  assert.equal(ids().length, 2);
+  assert.equal(asked.length, before + 1, "one choice, not one per position update");
+  assert.equal(asked[asked.length - 1].n, 2, "the next and a reserve, in one request");
+  assert.equal(s().index, s().queue.length - 2, "a next is queued minutes before the end");
   flow.tick(s(), { remaining: 10, background: false });
   await settle();
-  assert.equal(asked.length, 2, "a next already chosen is not asked again");
+  assert.equal(asked.length, before + 1, "a next already chosen is not asked again");
 });
 
-test("a hidden page chooses at once: the app's player needs the next named", async () => {
+test("a failed choice is tried once more near the end, not on every update", async () => {
   await started();
-  flow.tick(get(player), { remaining: 180, background: true });
+  fail = true;
+  player.next();
+  player.next(); // the reserve is spent: a failure has nothing to fall back on
+  assert.equal(flow._state().reserve, null);
+  const before = asked.length;
+  const s = () => get(player);
+  for (let i = 0; i < 6; i++) flow.tick(s(), { remaining: 150 - i, background: false });
   await settle();
   await settle();
-  assert.equal(ids().length, 2);
+  for (let i = 0; i < 4; i++) flow.tick(s(), { remaining: 150 - i, background: false });
+  await settle();
+  assert.equal(asked.length, before + 1, "one try while the title has time");
+  flow.tick(s(), { remaining: 19, background: false });
+  flow.tick(s(), { remaining: 18, background: false });
+  await settle();
+  await settle();
+  assert.equal(asked.length, before + 2, "one more try before the queue runs out");
+  fail = false;
 });
 
-test("'suivant' before the choice plays the reserve at once, with no request", async () => {
+test("'suivant' faster than the choice plays the reserve at once, with no request", async () => {
   await started();
+  player.next(); // onto the queued second title: now the last
   const reserve = flow._state().reserve.deezer_id;
   const before = asked.length;
   player.next();
   assert.equal(get(player).queue[get(player).index].deezer_id, reserve);
   assert.equal(asked.length, before, "nothing waited on the network");
+});
+
+test("with no reserve, 'suivant' at the end asks nothing itself (the player's continuation asks once)", async () => {
+  await started();
+  player.next();
+  player.next(); // the reserve is spent
+  assert.equal(flow._state().reserve, null);
+  const s0 = get(player);
+  const before = asked.length;
+  const r = player.skipNext();
+  await settle();
+  await settle();
+  assert.equal(r.moved, false);
+  assert.equal(get(player).index, s0.index, "the tap does not move on by itself");
+  assert.equal(asked.length, before, "no request beside the player's own");
+  // The player's continuation (Player.svelte#continueAfterEnd) then asks once:
+  const more = await flow.nextNow();
+  assert.equal(more.length, 1);
+  assert.equal(asked.length, before + 1);
 });
 
 test("what was heard and the buttons go with the next choice", async () => {
@@ -96,7 +131,6 @@ test("what was heard and the buttons go with the next choice", async () => {
   flow.noteHeard(first, 7);
   flow.moreLikeThis();
   flow.nudgeEnergy(1);
-  flow.tick(get(player), { remaining: 5, background: false });
   await settle();
   await settle();
   const last = asked[asked.length - 1];
@@ -109,9 +143,6 @@ test("what was heard and the buttons go with the next choice", async () => {
 
 test("feedback after the choice chooses the next again", async () => {
   await started();
-  flow.tick(get(player), { remaining: 5, background: false });
-  await settle();
-  await settle();
   const chosen = ids()[1];
   flow.nudgeEnergy(-1);
   await settle();
@@ -133,11 +164,13 @@ test("a failed choice falls back on the reserve", async () => {
   await started();
   const reserve = flow._state().reserve.deezer_id;
   fail = true;
+  player.next();
   flow.tick(get(player), { remaining: 3, background: false });
   await settle();
   await settle();
   await settle();
-  assert.equal(ids()[1], reserve);
+  assert.equal(ids()[2], reserve);
+  fail = false;
 });
 
 test("nudges stop at the ends, and the names are the server's", async () => {

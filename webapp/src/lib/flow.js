@@ -3,22 +3,30 @@
 // The server used to answer the Flow with forty titles, and what the person
 // then did reached only the next forty. Now (design and sources:
 // /mnt/project-files/algos/flow-personnalise.md, neezer/discover.py
-// #flow_next) the queue holds the playing title and AT MOST the next one, and
-// that next one is chosen about PICK_AHEAD seconds before the end of the
-// playing title — after everything the session said: what was heard and for
-// how long, "plus / moins comme ça", the energy notch. Then it is preloaded
-// like any next track.
+// #flow_next) the queue holds the playing title and AT MOST the next one.
 //
-// Three cases keep the music going without waiting on the network:
-//  - a "suivant" before the choice: a RESERVE title, asked a few seconds into
-//    each track and held off the queue, plays at once (stores.js
-//    #setQueueEndHook);
-//  - a hidden page (locked phone): its timers are throttled to once a minute,
-//    so the next title is chosen as soon as the track starts — the app's own
-//    player needs it named to go on (docs/agents/android.md);
+// The next one is chosen AS SOON AS a title starts, never late: a "suivant"
+// must find it queued and its audio already preloaded (Player.svelte's
+// prefetch follows the queue's next row), which a choice made PICK_AHEAD
+// seconds before the end could not give — for most of every title nothing
+// followed, and a skip waited on /flow/next, then on the first bytes
+// (reported 2026-12-03: « le flow devrait toujours avoir le titre prochain
+// chargé »). What the session says (heard, "plus / moins comme ça", the energy
+// notch, the discovery level) re-chooses that queued next at once
+// (feedbackChanged → replaceUpcoming), so steering is not lost by choosing
+// early. Spotify's and YouTube Music's endless radios keep their next row
+// filled the same way.
+//
+// Two cases keep the music going without waiting on the network:
+//  - a "suivant" faster than the choice: a RESERVE title, asked with each
+//    choice and held off the queue, plays at once (stores.js
+//    #setQueueEndHook). With no reserve either, the player's own end-of-queue
+//    continuation asks once (Player.svelte#continueAfterEnd → nextNow) — the
+//    hook never asks beside it: two answers each moved the queue on, and one
+//    tap skipped two titles (measured: T1 → T3 → T5).
 //  - the choice fails: the reserve is queued instead.
 //
-// One request per title (two with the reserve), a few hundred bytes each.
+// One request per title, a few hundred bytes.
 
 import { derived, get, writable } from "svelte/store";
 import { api } from "./api.js";
@@ -26,10 +34,8 @@ import { player, setQueueEndHook, toasts } from "./stores.js";
 import { trackKey, trackRef } from "./trackkey.js";
 import { discoveryLevel } from "./discovery.js";
 
-// Seconds before the end of the playing title the next one is chosen.
-export const PICK_AHEAD = 20;
-// The reserve is asked this long into a track (its own buffering first).
-const RESERVE_DELAY = 6000;
+// How many titles one choice asks: the next to queue, and a reserve.
+const PICK_N = 2;
 const KEY = "flow.session";
 const HEARD_MAX = 40;
 const PRESSES_MAX = 20;
@@ -250,20 +256,21 @@ async function ask(n) {
   return (r && r.tracks) || [];
 }
 
-// Start a Flow: one request, the first title plays, the second is the reserve.
+// Start a Flow: one request — the first title plays, the second is queued
+// (so it preloads and a "suivant" finds it), the third is the reserve.
 export async function startFlow(energy = get(startEnergy)) {
   const sess = { sid: newSid(), energy: energy ?? null, styles: get(startStyles), heard: [], more: [], less: [] };
   flowSession.set(sess);
   reserve = null;
   gen++;
-  const r = await api.flowPick({ ...body(sess, 2), exclude: [] });
+  const r = await api.flowPick({ ...body(sess, 3), exclude: [] });
   const tracks = (r && r.tracks) || [];
   if (!tracks.length) {
     toasts.push("Rien à proposer pour l'instant", "info");
     return false;
   }
-  player.playQueue(tracks.slice(0, 1), 0, { kind: "flow", id: sess.sid });
-  reserve = tracks[1] || null;
+  player.playQueue(tracks.slice(0, 2), 0, { kind: "flow", id: sess.sid });
+  reserve = tracks[2] || null;
   return true;
 }
 
@@ -282,10 +289,12 @@ async function pickNext({ replace = false } = {}) {
   const myGen = gen;
   picking = (async () => {
     try {
-      const got = await ask(1);
+      const got = await ask(PICK_N);
       if (myGen !== gen || !isFlow()) return false;
       const t = got[0];
       if (!t) throw new Error("empty");
+      // The second title is the reserve: a skip faster than the next choice.
+      if (got[1]) reserve = got[1];
       const s = get(player);
       if (trackKey(s.queue[s.index]) !== trackKey(cur)) return false; // moved on meanwhile
       if (replace) player.replaceUpcoming([t]);
@@ -347,56 +356,36 @@ export async function prefetchAhead(n = 10) {
   return picking;
 }
 
-function askReserve() {
-  clearTimeout(reserveTimer);
-  reserveTimer = setTimeout(async () => {
-    if (!isFlow() || !session()) return;
-    const myGen = gen;
-    try {
-      const got = await ask(1);
-      if (myGen === gen) reserve = got[0] || null;
-    } catch {
-      /* the next choice asks again */
-    }
-  }, RESERVE_DELAY);
-}
-
-// Called by the player on every position update and track change:
-// `remaining` is the seconds left before the transition (the crossfade
-// counted), `background` true when the page cannot be trusted to wake in time.
-let lastKey = null;
-export function tick(s, { remaining, background }) {
+// Called by the player on every position update and track change: as soon as
+// the playing title is the last one, the next is chosen (one request; a choice
+// already in flight is not doubled). `remaining` (seconds before the
+// transition, the crossfade counted) only buys a failed choice ONE more try
+// near the end, before the queue would run out.
+// ONE attempt per playing title: the player calls this ~4 times a second, and
+// a choice that failed (offline, a 500) must not turn into a request per
+// position update; the next title, or a press of the controls, tries again.
+let triedFor = null;
+const LAST_TRY = 20; // seconds before the end
+export function tick(s, { remaining } = {}) {
   if (!isFlow(s) || s.index < 0 || !session()) return;
-  const cur = s.queue[s.index];
-  const key = trackKey(cur);
-  if (key !== lastKey) {
-    lastKey = key;
-    if (!reserve || s.queue.some((t) => trackKey(t) === trackKey(reserve))) {
-      reserve = null;
-      askReserve();
-    }
-  }
   if (s.index < s.queue.length - 1 || picking) return;
-  if (background || (Number.isFinite(remaining) && remaining <= PICK_AHEAD)) pickNext();
+  const late = Number.isFinite(remaining) && remaining <= LAST_TRY;
+  const key = `${trackKey(s.queue[s.index])}#${s.index}${late ? ":end" : ""}`;
+  if (key === triedFor) return;
+  triedFor = key;
+  pickNext();
 }
 
 // "Suivant" with nothing chosen yet: the reserve, at once (stores.js calls
-// this from player.next()).
+// this from player.next()). Without one it returns nothing and asks NOTHING:
+// the player's end-of-queue continuation asks once (Player.svelte
+// #continueAfterEnd → nextNow); a second request here made two answers that
+// each moved the queue on.
 setQueueEndHook((s) => {
   if (!isFlow(s)) return null;
   const t = reserve;
   reserve = null;
-  if (t) {
-    askReserve();
-    return t;
-  }
-  // No reserve yet: choose now, and play it as soon as it is here.
-  ask(1)
-    .then((got) => {
-      if (got[0] && isFlow()) player.autoExtend([got[0]]);
-    })
-    .catch(() => toasts.push("Le Flow ne répond pas, réessayez", "error"));
-  return null;
+  return t || null;
 });
 
 // The track the controls act on, and its energy as the server measured it.
@@ -411,8 +400,7 @@ function feedbackChanged() {
   picking = null;
   const s = get(player);
   // A next already chosen was chosen before this: choose again.
-  if (s.index < s.queue.length - 1) pickNext({ replace: true });
-  askReserve();
+  pickNext({ replace: s.index < s.queue.length - 1 });
 }
 
 export function moreLikeThis() {
@@ -447,7 +435,6 @@ export async function lessLikeThis() {
     player.next();
   } else if (s.index < s.queue.length - 1) player.next();
   toasts.push("Moins de titres comme celui-ci");
-  askReserve();
 }
 
 // One notch up or down. From "Libre", the step is taken from the playing

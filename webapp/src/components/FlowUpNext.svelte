@@ -1,6 +1,7 @@
 <script>
   // Under the queue while the Flow plays and nothing follows yet: the next
-  // title is not missing, it is chosen late on purpose (lib/flow.js).
+  // title is being chosen (lib/flow.js asks as soon as a title starts, so this
+  // shows for the length of one request, or when that request failed).
   import { player } from "../lib/stores.js";
   import { flowLive } from "../lib/flow.js";
   import { swap } from "../lib/motion.js";
@@ -10,7 +11,7 @@
 {#if $flowLive && $player.index === $player.queue.length - 1}
   <p class="upnext" in:swap>
     <Icon name="sparkles" size={16} />
-    <span>Suivant choisi en fin de lecture.</span>
+    <span>Choix du titre suivant…</span>
   </p>
 {/if}
 
