@@ -7953,7 +7953,7 @@ appel FFI ajouté : `grep -n "NzCore\|nz_ffi" DevicePrompts.kt` est vide). `Devi
 (Robolectric) ajoute 3 tests : API 32 → jamais de demande, API 34 → une demande puis plus jamais,
 API 34 + permission déjà accordée → aucune demande. `CarModeDoorTest` (Robolectric,
 `w360dp-h800dp-xhdpi`) compose la vraie `PlaybackSection` et trouve « Mode voiture » +
-« Ouvrir les réglages du mode voiture », cliquable. `grep -rn "POST_NOTIFICATIONS" mobile/android
+« Ouvrir les réglages » (raccourci le 2026-12-03 : coupé à 130 %), cliquable. `grep -rn "POST_NOTIFICATIONS" mobile/android
 --include=*.kt` rend la garde de `DevicePrompts`, les deux `launch(...)` et la garde existante de
 `CarModeService.kt:183`. Les captures d'émulateur (demande système API 35, refus avec sa phrase) ne
 sont PAS produites : l'image du worker n'a ni JDK ni SDK Android ni émulateur — le dialogue système
@@ -8019,6 +8019,11 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   (`html[data-eco]`). Poser `nzGlass` AVANT le `clip` du nœud, sinon le clip mange l'ombre.
   Paliers : `Card` (NzCard, cartes de recherche), `Float` (mini-carte), `Sheet` (NzSheet, épais 93 %
   car Compose ne floute pas ce qui est derrière), `Thick`.
+- **Un libellé visible est un contrat des scripts d'émulateur.** `release-journey.sh` et
+  `ci-emulator.sh` tapent par TEXTE EXACT (`tap_text` compare `text="…"` entier) : raccourcir
+  « Ouvrir les réglages du mode voiture » en « Ouvrir les réglages » a cassé le smoke de release
+  (`door=Mode voiture opened=0`), alors que tous les tests JVM passaient. Avant de renommer un
+  bouton : `grep -rn "<ancien libellé>" mobile/tools`.
 - **Une ligne de liste ne peint pas de fond.** `SwipeRow` peignait `colors.bg` sous CHAQUE ligne
   pour cacher son indice « File d'attente » : les listes faisaient un aplat opaque par-dessus la
   pochette. L'indice est désormais coupé à la bande révélée (`clipRect(right = offset)`), la ligne
