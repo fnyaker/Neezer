@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.remote
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,9 +63,9 @@ import uniffi.nz_ffi.RemoteLevel
  *
  * - **no QR code**: the phone shares the link through the system sheet (the SPA's
  *   other half of the same button), and a QR is a library this lot may not add;
- * - **the level blurb sits under its name in ONE column at 360 dp** and in two at
- *   600 dp — the SPA's two-column grid squeezed the blurbs to three words on a
- *   phone (measured in its own screenshot).
+ * - **the levels sit in ONE column at 360 dp** and in two at 600 dp. A level is
+ *   its name and glyph (the SPA dropped the blurbs in #471); TalkBack still reads
+ *   the blurb with the name.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -334,7 +336,9 @@ private fun LevelCard(
     val ink = if (selected) colors.onac else colors.tx
     Row(
         modifier = modifier
+            .clip(shape)
             .background(surface, shape)
+            .border(1.dp, if (selected) colors.ac else colors.ln, shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(NzSpacing.m)
             .semantics { contentDescription = "${level.label} : ${level.blurb}" },
@@ -344,7 +348,6 @@ private fun LevelCard(
         Icon(levelGlyph(level.id), size = 18.dp, tint = if (selected) colors.onac else colors.ac)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(level.label, style = Sillon.type.label, color = ink)
-            Text(level.blurb, style = Sillon.type.bodySmall, color = if (selected) colors.onac else colors.dim)
         }
         if (selected) {
             Icon(NzGlyph.Check, size = 14.dp, tint = colors.onac)

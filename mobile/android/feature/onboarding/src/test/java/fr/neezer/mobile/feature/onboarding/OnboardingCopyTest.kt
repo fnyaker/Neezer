@@ -17,15 +17,11 @@ import uniffi.nz_ffi.ImportState
  */
 class OnboardingCopyTest {
     @Test
-    fun the_counts_and_the_hints_are_the_pages() {
+    fun the_counts_are_the_pages() {
         assertEquals("0 artiste", OnboardingCopy.artistCount(0))
         assertEquals("1 artiste", OnboardingCopy.artistCount(1))
         assertEquals("3 artistes", OnboardingCopy.artistCount(3))
         assertEquals("1\u202f200 artistes", OnboardingCopy.artistCount(1200))
-        assertEquals("Choisissez-en au moins un.", OnboardingCopy.progressHint(0))
-        assertEquals("Encore 2 pour un bon départ.", OnboardingCopy.progressHint(1))
-        assertEquals("C'est un bon départ.", OnboardingCopy.progressHint(3))
-        assertEquals("Vous pouvez continuer ou terminer.", OnboardingCopy.progressHint(5))
     }
 
     @Test

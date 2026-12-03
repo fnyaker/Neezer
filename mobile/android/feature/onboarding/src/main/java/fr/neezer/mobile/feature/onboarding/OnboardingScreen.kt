@@ -337,10 +337,6 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
                     style = Sillon.type.title.copy(color = colors.tx),
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(
-                    text = "Choisissez-en au moins un.",
-                    style = Sillon.type.body.copy(color = colors.dim),
-                )
                 SearchField(
                     value = state.query,
                     onValue = actions.query,
@@ -475,14 +471,6 @@ private fun ProgressRow(state: OnboardingModel.State) {
                 style = Sillon.type.labelSmall.copy(color = colors.tx),
             )
         }
-        Text(
-            OnboardingCopy.progressHint(state.liked),
-            style = Sillon.type.bodySmall.copy(color = colors.dim),
-            modifier = Modifier.semantics {
-                stateDescription = "${OnboardingCopy.artistCount(state.liked)}. " +
-                    OnboardingCopy.progressHint(state.liked)
-            },
-        )
     }
 }
 
