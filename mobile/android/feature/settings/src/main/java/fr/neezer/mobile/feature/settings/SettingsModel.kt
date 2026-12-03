@@ -298,7 +298,13 @@ class SettingsModel(
      */
     private suspend fun admin() {
         if (state.deezer == null) {
-            state = state.copy(deezer = withContext(io) { runCatching { service.cachedDeezerStatus() }.getOrNull() })
+            // The answer is read FIRST, then the state is copied as it is NOW. Written
+            // `state = state.copy(deezer = withContext(io) { … })`, `state` was read
+            // BEFORE the call suspended and that old copy was written back, erasing
+            // what landed meanwhile: « Mes comptes » stayed on « Chargement… ». Every
+            // write of this model that awaits a call follows this rule.
+            val answered = withContext(io) { runCatching { service.cachedDeezerStatus() }.getOrNull() }
+            state = state.copy(deezer = answered)
         }
         var settings: ServerSettingsData? = null
         // The flow ends by itself on a settled answer (the fresh one, or the
@@ -338,7 +344,8 @@ class SettingsModel(
         state = state.copy(sources = before.previews(order))
         serverWrite {
             try {
-                state = state.copy(sources = Section(service.saveSourcesOrder(order)))
+                val answered = Section(service.saveSourcesOrder(order))
+                state = state.copy(sources = answered)
             } catch (e: Exception) {
                 state = state.copy(sources = before)
                 throw e
@@ -353,7 +360,8 @@ class SettingsModel(
                 sources = Section(before.copy(sources = before.sources.map { if (it.id == id) it.copy(enabled = on) else it })),
             )
         }
-        state = state.copy(sources = Section(service.setSourceEnabled(id, on)))
+        val answered = Section(service.setSourceEnabled(id, on))
+        state = state.copy(sources = answered)
     }
 
     /** `SourceOrder.svelte#byBestQuality`: the fallbacks, best quality first. */
@@ -385,7 +393,8 @@ class SettingsModel(
     }
 
     fun importNow(account: AccountData) = serverWrite {
-        state = state.copy(accounts = Section(service.importAccount(account.id, account.kinds)))
+        val answered = Section(service.importAccount(account.id, account.kinds))
+        state = state.copy(accounts = answered)
         pollImports()
     }
 
@@ -432,7 +441,8 @@ class SettingsModel(
                 ),
             )
         }
-        state = state.copy(accounts = Section(service.setDefaultAccount(id)))
+        val answered = Section(service.setDefaultAccount(id))
+        state = state.copy(accounts = answered)
     }
 
     fun toggleAccountAuto(account: AccountData, kind: String) = serverWrite {
@@ -451,7 +461,8 @@ class SettingsModel(
                 ),
             )
         }
-        state = state.copy(accounts = Section(service.setAccountAuto(account.id, listOf(kind), next)))
+        val answered = Section(service.setAccountAuto(account.id, listOf(kind), next))
+        state = state.copy(accounts = answered)
     }
 
     /** « Choisir les artistes… »: the sheet over this account's listing. */
@@ -476,7 +487,8 @@ class SettingsModel(
     }
 
     fun unlinkAccount(account: AccountData) = serverWrite {
-        state = state.copy(accounts = Section(service.unlinkAccount(account.id)))
+        val answered = Section(service.unlinkAccount(account.id))
+        state = state.copy(accounts = answered)
     }
 
     /** `MyAccounts.svelte#link`: the ARL is verified by the server before it is stored. */
@@ -524,7 +536,8 @@ class SettingsModel(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@serverWrite
         val id = service.createGroup(trimmed)
-        state = state.copy(access = Section(service.access()))
+        val answered = Section(service.access())
+        state = state.copy(access = answered)
         onCreated(id)
     }
 
@@ -561,7 +574,8 @@ class SettingsModel(
 
     fun deleteGroup(id: String) = serverWrite {
         service.deleteGroup(id)
-        state = state.copy(access = Section(service.access()))
+        val answered = Section(service.access())
+        state = state.copy(access = answered)
     }
 
     // --- the export services ------------------------------------------------
@@ -621,12 +635,14 @@ class SettingsModel(
     }
 
     fun disconnectService(id: String, name: String) = serverWrite {
-        state = state.copy(services = Section(service.disconnectService(id)))
+        val answered = Section(service.disconnectService(id))
+        state = state.copy(services = answered)
         toast("$name délié")
     }
 
     fun saveSpotifyApp(clientId: String) = serverWrite {
-        state = state.copy(services = Section(service.setSpotifyApp(clientId.trim())))
+        val answered = Section(service.setSpotifyApp(clientId.trim()))
+        state = state.copy(services = answered)
         toast(if (clientId.isBlank()) "Spotify désactivé" else "Application Spotify enregistrée")
     }
 
@@ -738,7 +754,8 @@ class SettingsModel(
             toast("Collez d'abord un ARL")
             return@serverWrite
         }
-        state = state.copy(server = service.saveDeezerArl(arl.trim()))
+        val answered = service.saveDeezerArl(arl.trim())
+        state = state.copy(server = answered)
         toast("ARL Deezer enregistré et vérifié")
         refreshDeezer(force = true)
     }
@@ -749,13 +766,15 @@ class SettingsModel(
      */
     fun saveDeezerLogin(arl: String) = serverWrite {
         if (arl.isBlank()) return@serverWrite
-        state = state.copy(server = service.saveDeezerArl(arl.trim()))
+        val answered = service.saveDeezerArl(arl.trim())
+        state = state.copy(server = answered)
         toast("Compte Deezer connecté")
         refreshDeezer(force = true)
     }
 
     fun clearDeezerArl() = serverWrite {
-        state = state.copy(server = service.clearDeezerArl())
+        val answered = service.clearDeezerArl()
+        state = state.copy(server = answered)
         toast("ARL personnalisé supprimé")
         refreshDeezer(force = true)
     }
@@ -818,7 +837,8 @@ class SettingsModel(
         state = state.copy(releasesSaving = true, releases = state.releases?.let { applyReleases(it, change) })
         scope.launch {
             try {
-                state = state.copy(releases = withContext(io) { port.save(change) })
+                val answered = withContext(io) { port.save(change) }
+                state = state.copy(releases = answered)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -9697,6 +9697,12 @@ avec la règle que chacune laisse :
   recul borné : 1,5 / 3 / 6 / 12 / 24 / 30 s, soit 5 lectures en 60 s de lien mort contre 40.
   Un modèle qui lance un poll sur le scope de test l'attache à `backgroundScope` : sinon
   l'attente finale de `runTest` avance le temps virtuel sans fin (OutOfMemoryError mesuré).
+- **Une écriture d'état lit sa réponse D'ABORD, puis copie l'état** : `state = state.copy(x =
+  service.call())` lit `state` avant que l'appel suspende et réécrit cette vieille copie au retour,
+  effaçant ce qui a atterri entre-temps. Dans les Réglages, la lecture du statut Deezer de l'admin
+  effaçait la réponse de « Mes comptes », restée sur « Chargement… » (3 captures en échec sous
+  charge, 0 après) ; le même motif était dans 15 écritures de ce modèle. Toujours
+  `val answered = service.call()` puis `state = state.copy(x = answered)`.
 - **Un poll de travail démarre sur la réponse FRAÎCHE de sa carte**, jamais sur la copie (un
   `running` vieux de plusieurs heures) ni avant les lectures (à froid, il n'était jamais lancé).
 - **Une page modifiée ailleurs se relit au retour** : `NzLibrary.playlistChanged(id)` (le « + »
