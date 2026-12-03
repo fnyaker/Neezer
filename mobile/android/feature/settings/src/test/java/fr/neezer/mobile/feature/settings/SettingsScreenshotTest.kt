@@ -331,7 +331,11 @@ class SettingsGoldenTest {
         // twice that way). Wait for the EVENT in real time too, bounded.
         val landed = runCatching {
             rule.composeRule.waitUntil(timeoutMillis = 10_000) {
+                // The continuation is posted to the main looper, and the state
+                // it writes recomposes only on a FRAME: idle the one, advance
+                // the other, or a load that landed late is never drawn.
                 shadowOf(Looper.getMainLooper()).idle()
+                rule.composeRule.mainClock.advanceTimeByFrame()
                 rule.composeRule.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
         }.isSuccess
@@ -340,7 +344,7 @@ class SettingsGoldenTest {
             // from one that never left « Chargement… ».
             val drawn = rule.composeRule.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true)
                 .fetchSemanticsNodes()
-                .flatMap { node -> node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().map { it.text } }
+                .flatMap { node -> node.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }.orEmpty().map { it.text } }
             throw AssertionError("« $text » never drawn; on screen: $drawn")
         }
     }
