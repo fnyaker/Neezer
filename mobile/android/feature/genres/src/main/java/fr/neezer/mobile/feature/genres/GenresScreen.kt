@@ -101,7 +101,7 @@ fun GenresEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
 @Composable
 fun GenresPage(nav: NzNavigator?, model: GenresModel, modifier: Modifier = Modifier) {
     val state = model.state
-    Column(modifier = modifier.fillMaxSize().background(Sillon.colors.bg)) {
+    Column(modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
         NzTopBar(title = GenresCopy.TITLE, onBack = nav?.let { back -> { back.back() } })
         // A scrollable row of chips, not `NzSegmented`: four French tab labels on
         // 360 dp made every one of them wrap ("Étiquet / age", "Biblioth / èque") —
@@ -711,7 +711,7 @@ private fun TreeRow(row: TrackRow, model: GenresModel, enabled: Boolean) {
             modifier = Modifier
                 .fillMaxWidth()
                 .sizeIn(minHeight = 48.dp)
-                .background(colors.bg)
+                .background(fr.neezer.mobile.designsystem.nzPageGround())
                 .clickable(enabled = branch, role = Role.Button) { model.toggleRow(row.key) }
                 .padding(
                     start = NzSpacing.pageX + (row.position.toInt() * 14).dp,

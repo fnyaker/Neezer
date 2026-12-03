@@ -111,7 +111,7 @@ fun PartyGuestScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(colors.bg)) {
+    Column(modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
         NzTopBar(
             title = PartyCopy.TITLE,
             onBack = { nav.back() },

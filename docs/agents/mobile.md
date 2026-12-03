@@ -7965,6 +7965,17 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   pochette il peint la rainure du titre (`nzGrooveBitmap`, le MÊME dessin que `CoverImage` depuis
   `nzPaintGroove`). C'est la seule voie sur tous les niveaux d'API — voir la section *JF* pour les
   raisons (le `Modifier.blur` 120 dp de P1 ignorait `blur` sous API 31 et coûtait 775 ms de p95).
+- **Le fond de TOUTE l'app est la même pochette** (`ShellBackdrop`, le `GlobalBackdrop.svelte` du
+  web, 2026-12-03 : « il manque le fond de l'app adaptatif selon pochette floue et liquid glass ») :
+  `ShellFrame` peint l'aplat du thème, puis `PlayerBackdrop(shell = true)` (même champ 96 px, même
+  fondu de 600 ms, saturation 1,3 du web) sous le voile du web (88 / 86 / 91 % du fond, une
+  vignette), puis les écrans. **Rien en éco**, rien sans titre. Les écrans peignent
+  `nzPageGround()` : transparent sous le `LocalNzPageGround` que fournit le cadre, l'aplat du thème
+  partout ailleurs — les captures de référence (qui photographient l'écran SEUL) et le contrôle de
+  contraste d'ATF voient donc le même composite qu'avant. Retirer l'aplat à la racine aurait rendu
+  toutes les captures transparentes. Le verre (`glassBg` 64 %, `glassBgStrong` 93 %) existait
+  déjà ; c'est le sol opaque de chaque page qui en faisait des aplats gris. Le rail large passe en
+  `glassBg` (la barre latérale du web) ; la barre d'onglets reste `s1`, comme `MobileNav.svelte`.
 - **La colonne dans les barres.** `statusBarsPadding()` puis `navigationBarsPadding()` avant les
   4 dp du lot (M5). Et `CoverImage(url, sizeDp = size)` (M12) : la pochette se dessine à la taille
   de sa case, plus dans une boîte 420 dp rognée en haut à gauche.

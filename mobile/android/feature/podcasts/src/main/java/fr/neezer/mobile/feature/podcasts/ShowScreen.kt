@@ -231,7 +231,7 @@ fun ShowScreen(
         modifier
             .fillMaxSize()
             .semantics { contentDescription = SHOW_MARKER }
-            .background(colors.bg),
+            .background(fr.neezer.mobile.designsystem.nzPageGround()),
     ) {
         when {
             state.loading && state.show == null -> {

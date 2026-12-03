@@ -216,7 +216,7 @@ fun LibraryScreen(
             // own page filling the rest — a column, not the music LazyColumn,
             // because the shows scroll themselves (a lazy list in a lazy list
             // is the crash `docs/agents/mobile.md` records).
-            androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(colors.bg)) {
+            androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
                 LibraryHead(
                     state,
                     onAdd = { addMenu = true },
@@ -230,7 +230,7 @@ fun LibraryScreen(
             }
             return@BoxWithConstraints
         }
-        Box(Modifier.fillMaxSize().background(colors.bg)) {
+        Box(Modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().testTag(LIBRARY_LIST_TAG),

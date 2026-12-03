@@ -1,5 +1,6 @@
 package fr.neezer.mobile.app
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -334,34 +335,43 @@ internal fun ShellFrame(
     content: @Composable () -> Unit,
     overlay: @Composable () -> Unit,
 ) {
-    Box(Modifier.fillMaxSize()) {
-        if (wide) {
-            Row(Modifier.fillMaxSize()) {
-                rail()
-                Column(Modifier.fillMaxSize()) {
-                    // M6 : « quelqu'un pilote ce lecteur » se voit depuis N'IMPORTE
-                    // quel écran, en haut de la colonne de contenu sur large.
-                    RemoteHostNotice(Modifier.fillMaxWidth())
-                    Box(Modifier.fillMaxSize()) { content() }
+    // The shell's ground: the theme's flat colour, then the playing sleeve
+    // blurred over it (`GlobalBackdrop.svelte`) — every page below is
+    // transparent, so its glass cards and bars show the cover through.
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        fr.neezer.mobile.feature.nowplaying.ShellBackdrop()
+        androidx.compose.runtime.CompositionLocalProvider(
+            fr.neezer.mobile.designsystem.LocalNzPageGround provides androidx.compose.ui.graphics.Color.Transparent,
+        ) {
+            if (wide) {
+                Row(Modifier.fillMaxSize()) {
+                    rail()
+                    Column(Modifier.fillMaxSize()) {
+                        // M6 : « quelqu'un pilote ce lecteur » se voit depuis N'IMPORTE
+                        // quel écran, en haut de la colonne de contenu sur large.
+                        RemoteHostNotice(Modifier.fillMaxWidth())
+                        Box(Modifier.fillMaxSize()) { content() }
+                    }
                 }
-            }
-        } else {
-            Scaffold(
-                // L1 : plus de bandeau. The default insets hand the status bar to
-                // the content, so no screen needs `statusBarsPadding()` of its own
-                // and nothing is drawn over the page — the bar the top used to hold
-                // is gone, its two words live on: « Retour » is the detail row
-                // below, « Réglages » is the bar's fifth item.
-                contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
-                bottomBar = bottomBar,
-                containerColor = MaterialTheme.colorScheme.background,
-            ) { padding ->
-                // `padding` ET `consumeWindowInsets` : la KDoc de Scaffold demande
-                // les deux, et sans la seconde un écran qui appelle
-                // `statusBarsPadding()` (le lecteur) compte l'inset deux fois.
-                Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                    backRow()
-                    Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+            } else {
+                Scaffold(
+                    // L1 : plus de bandeau. The default insets hand the status bar to
+                    // the content, so no screen needs `statusBarsPadding()` of its own
+                    // and nothing is drawn over the page — the bar the top used to hold
+                    // is gone, its two words live on: « Retour » is the detail row
+                    // below, « Réglages » is the bar's fifth item.
+                    contentWindowInsets = ScaffoldDefaults.contentWindowInsets,
+                    bottomBar = bottomBar,
+                    // Transparent: the ground is the shell's (above), not a flat page.
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                ) { padding ->
+                    // `padding` ET `consumeWindowInsets` : la KDoc de Scaffold demande
+                    // les deux, et sans la seconde un écran qui appelle
+                    // `statusBarsPadding()` (le lecteur) compte l'inset deux fois.
+                    Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                        backRow()
+                        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+                    }
                 }
             }
         }
@@ -377,7 +387,9 @@ internal fun ShellFrame(
 @Composable
 private fun WideShell(nav: NavHostController, destination: NavDestination?) {
     val selected = selectedIndexOf(destination)
-    NavigationRail {
+    // The SPA's sidebar is glass over the shell's ground (`--glass-bg`): the
+    // rail's default opaque surface hid the sleeve on a wide window.
+    NavigationRail(containerColor = fr.neezer.mobile.designsystem.Sillon.colors.glassBg) {
         TAB_ITEMS.forEachIndexed { index, item ->
             NavigationRailItem(
                 selected = selected == index,

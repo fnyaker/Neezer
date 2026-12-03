@@ -198,7 +198,7 @@ fun ArtistScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().background(colors.bg).testTag(ARTIST_LIST_TAG),
+            modifier = Modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround()).testTag(ARTIST_LIST_TAG),
             contentPadding = PaddingValues(bottom = NzSpacing.pageBottom),
         ) {
             item(key = "band") {

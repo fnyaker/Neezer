@@ -99,7 +99,7 @@ fun SettingsEntry(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.bg),
+            .background(fr.neezer.mobile.designsystem.nzPageGround()),
     ) {
         val wide = maxWidth >= 900.dp
         val state = model?.state
