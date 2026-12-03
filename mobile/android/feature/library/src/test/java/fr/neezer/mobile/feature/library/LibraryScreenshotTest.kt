@@ -1,6 +1,11 @@
 package fr.neezer.mobile.feature.library
 
 import androidx.compose.foundation.background
+import fr.neezer.mobile.designsystem.NZ_TRACK_HEADS_TAG
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -71,8 +76,35 @@ class LibraryGoldenTest {
     fun longTitlesAt412At130Percent() = shot(412, 1.3f)
 
     private fun shot(width: Int, scale: Float) {
-        render(longTitlesState(), scale)
+        // The app's wiring: every favourite row carries its heart and its « + »
+        // (`LibraryEntry` hands both), so the golden draws what a person sees.
+        render(longTitlesState(), scale) {
+            LibraryScreen(state = longTitlesState(), actions = LibraryActions(add = {}, like = {}))
+        }
         rule.capture("library-bibliotheque-liste-${width}dp-f$scale.png")
+    }
+
+    /**
+     * « Titres » is the web's `<TrackList numbered headers />`: « # » over the
+     * numbers, « TITRE » over the names, row 1 numbered 1, and the heart of a
+     * favourite in the heart's ink. Fails on the old screen (no headings, no
+     * numbers).
+     */
+    @Test
+    fun theFavouritesAreNumberedUnderTheirHeadings() {
+        render(favoritesState()) {
+            LibraryScreen(state = favoritesState(), actions = LibraryActions(add = {}, like = {}))
+        }
+        rule.composeRule.onNodeWithTag(NZ_TRACK_HEADS_TAG).assertExists()
+        rule.composeRule.onNodeWithText("1", useUnmergedTree = true).assertExists()
+        rule.composeRule.onAllNodesWithContentDescription("Retirer Ouverture 0 des favoris").assertCountEquals(1)
+        val heads = rule.composeRule.onNodeWithTag(NZ_TRACK_HEADS_TAG).getUnclippedBoundsInRoot()
+        val one = rule.composeRule.onNodeWithText("1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("the headings sit above row 1", heads.bottom.value <= one.top.value + 0.5f)
+        val title = rule.composeRule.onNodeWithText("TITRE", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val name = rule.composeRule.onNodeWithText("Ouverture 0", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        // 8 + 44 + 8 dp: « TITRE » starts over the sleeve, 40 + 12 dp before the name.
+        assertEquals("« TITRE » starts over the sleeve", name.left.value - 52f, title.left.value, 1f)
     }
 
     /**

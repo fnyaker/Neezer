@@ -302,8 +302,9 @@ class NowPlayingDeviceTest {
      *
      * The bar's room is reserved from the first frame (`PlayerBar.svelte`'s
      * `--mini-h`): before anything plays it is the same 64 dp card, with the
-     * groove as its cover, « Rien en lecture » and a disabled transport — so the
-     * first « Lire » does not shift the screen under the finger.
+     * groove as its cover and « Rien en lecture », WITHOUT a transport that would
+     * do nothing (`.player.empty .controls`) — so the first « Lire » does not
+     * shift the screen under the finger.
      *
      * This test proves the COLD picture on the real tree: the feed holds a
      * snapshot with no title, the bar is composed, and the event waited on is the
@@ -352,8 +353,8 @@ class NowPlayingDeviceTest {
         }
         rule.onNodeWithTag(MINI_BAR_TAG).assertExists()
         assertEquals(
-            "the empty bar's transport is drawn once (and disabled)",
-            1,
+            "the empty bar draws no transport, as the SPA's empty card",
+            0,
             rule.onAllNodesWithContentDescription("Lecture").fetchSemanticsNodes().size,
         )
     }

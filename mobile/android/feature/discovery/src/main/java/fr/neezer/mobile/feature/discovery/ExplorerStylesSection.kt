@@ -31,6 +31,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -54,7 +55,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.Sillon
-import fr.neezer.mobile.designsystem.nzGrooveFor
+import fr.neezer.mobile.designsystem.nzGroove
 import kotlinx.coroutines.delay
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.StationRowData
@@ -157,7 +158,7 @@ fun ExplorerPreview(
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
         CompositionLocalProvider(LocalContentColor provides Sillon.colors.tx) {
-        ExplorerHead(hasTiles = state.tiles.isNotEmpty(), onAllStations = onAllStations)
+        ExplorerHead(onAllStations = onAllStations)
         // The tile phase replaces in place (M7): the skeleton, the cause, the
         // empty note and the grid. The head stays outside (it is the section's
         // title, always painted).
@@ -226,24 +227,31 @@ private fun stationsPhase(state: ExplorerModel.State): String = when (val rows =
 internal const val EXPLORER_LOADING_TAG = "styles-chargement"
 
 @Composable
-private fun ExplorerHead(hasTiles: Boolean, onAllStations: () -> Unit) {
-    val colors = Sillon.colors
-    // The page's `.head` wraps: a title and its lead, then the door on a line of
-    // its own when there is no room — side by side, a 360 dp screen broke
-    // « Parcourir par style » across two lines (the first capture).
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+private fun ExplorerHead(onAllStations: () -> Unit) {
+    // The page's `.head`: ONE wrapping row, the section title then the bordered
+    // door (`btn-ghost btn-sm`), space between, the door dropping under the title
+    // when there is no room (« Parcourir par style » at 24 sp + the door is wider
+    // than 360 dp). No lead line under the title: the screen is clear without it
+    // (rule 5), and the web has none.
+    androidx.compose.foundation.layout.FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
         Text(
             DiscoveryCopy.EXPLORER_TITLE,
-            style = Sillon.type.titleSmall,
-            modifier = Modifier.semantics { heading() },
+            style = Sillon.type.title,
+            color = Sillon.colors.tx,
+            modifier = Modifier
+                .align(Alignment.CenterVertically)
+                .padding(end = NzSpacing.m)
+                .semantics { heading() },
         )
-        if (hasTiles) {
-            Text(DiscoveryCopy.EXPLORER_LEAD, style = Sillon.type.bodySmall, color = colors.dim)
-        }
         NzButton(
             text = DiscoveryCopy.ALL_STATIONS,
             glyph = NzGlyph.Radio,
-            kind = NzButtonKind.Ghost,
+            kind = NzButtonKind.Secondary,
             onClick = onAllStations,
         )
     }
@@ -266,7 +274,6 @@ private fun TileGrid(
         state.tiles.chunked(2).forEach { pair ->
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                 pair.forEach { tile ->
-                    val (top, bottom) = nzGrooveFor(tile.name)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -274,20 +281,15 @@ private fun TileGrid(
                             .clip(RoundedCornerShape(18.dp))
                             .background(colors.s1),
                     ) {
+                        // `.art`: the style's groove over the top of the card
+                        // (`grooveBackground(name)`), the caption's band below.
                         Box(
                             Modifier
                                 .fillMaxSize()
                                 .padding(bottom = 54.dp)
-                                .background(top),
+                                .clipToBounds()
+                                .nzGroove(tile.name),
                         )
-                        Box(Modifier.fillMaxSize().padding(bottom = 54.dp)) {
-                            Box(
-                                Modifier
-                                    .size(96.dp)
-                                    .align(Alignment.Center)
-                                    .background(bottom, CircleShape),
-                            )
-                        }
                         Column(
                             modifier = Modifier.align(Alignment.BottomStart).padding(NzSpacing.s),
                         ) {

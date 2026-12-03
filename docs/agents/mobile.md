@@ -520,6 +520,17 @@ the platform decoder.
   colour), motion from the design system's tokens with the eco/reduced guard ([transitions.md](transitions.md));
   a screen names a **state**, never a duration — `designsystem/Transition.kt` (`NzSwap`, `NzAppear`,
   `NzGlyphSwap`, `motion.itemSpecs()`), see *Le téléphone* there.
+- **A track row is the web's PHONE row** (`TrackRow.svelte`, `max-width: 640px`): number (44 dp,
+  `NzTrackNumber`) on a numbered list, sleeve, names, then the heart (dim, `hrt` once liked) and « + »;
+  no duration, and **no ⋮ when the row carries its heart and « + »** — the menu is a long press
+  (`combinedClickable`, `onLongClickLabel` « Plus d'actions pour … » for TalkBack), the grid gap 8 dp.
+  Measured at 360 dp: number + heart + « + » + ⋮ at 16 dp gaps left the names ~36 dp (« L'hom… »);
+  without the ⋮ at 8 dp, 128 dp. A numbered list (favourites, playlist, album, artist) draws
+  `NzTrackListHeads` (« # » / « TITRE », `labelMono`, hairline) above its rows. A golden of a list
+  renders the APP's wiring (`add = {}`, `like = {}`), or it pictures a row nobody sees (lot D2).
+- **The mini card is the web's phone card** (`PlayerBar.svelte`): 12 dp from each edge, 16 dp corners,
+  `glassBg2` + 1 dp `glassBorder`, title 14 sp/600, a 44 dp play disc on `btn`, then « Suivant »; the
+  2 dp line is inset 10 dp on a `ln` track; nothing playing = no transport at all.
 
 ### iOS later (not planned in detail)
 
@@ -622,6 +633,15 @@ is [testing.md](testing.md#ci-tests-what-ships).
   car mode's policies, the updater's checks — the old `android/` tests move with their classes).
 - **Kotlin, device**: instrumented tests and Macrobenchmark on the emulator (below). Compose UI
   tests use `createAndroidComposeRule` with semantics, never screen coordinates.
+
+**The JVM goldens run in a cloud container without the NDK.** `-PskipRust` skips the Rust build and
+`--offline` uses the Gradle cache; the one dependency the proxy refuses (`org.rustls:rustls-platform-verifier`,
+served from github.com) is copied from `~/.gradle/caches/modules-2/files-2.1/org.rustls/` into a file
+Maven repo that an init script OUTSIDE the repo adds first (`beforeSettings { it.dependencyResolutionManagement
+.repositories.maven { url = uri("file:///…/m2"); content { includeGroup("org.rustls") } } }`), then
+`gradle --offline -I <init> -PskipRust :feature:<m>:recordRoborazziDebug --tests '*GoldenTest*'` records and
+`-Proborazzi.test.verify=true :feature:<m>:testDebugUnitTest` verifies, ~1 min per module warm. A screen
+change is LOOKED at that way before it is pushed (lot D1, 2026-12-03: Apparence, Import, Explorer).
 
 **The bench answers a gain, so the normalisation can be measured.** `Bench::gains(id, Some(lufs))`
 serves what `/api/gains` would answer for that id (`None` = measured as absent, answered `null`); it
@@ -7933,7 +7953,7 @@ appel FFI ajouté : `grep -n "NzCore\|nz_ffi" DevicePrompts.kt` est vide). `Devi
 (Robolectric) ajoute 3 tests : API 32 → jamais de demande, API 34 → une demande puis plus jamais,
 API 34 + permission déjà accordée → aucune demande. `CarModeDoorTest` (Robolectric,
 `w360dp-h800dp-xhdpi`) compose la vraie `PlaybackSection` et trouve « Mode voiture » +
-« Ouvrir les réglages du mode voiture », cliquable. `grep -rn "POST_NOTIFICATIONS" mobile/android
+« Ouvrir les réglages » (raccourci le 2026-12-03 : coupé à 130 %), cliquable. `grep -rn "POST_NOTIFICATIONS" mobile/android
 --include=*.kt` rend la garde de `DevicePrompts`, les deux `launch(...)` et la garde existante de
 `CarModeService.kt:183`. Les captures d'émulateur (demande système API 35, refus avec sa phrase) ne
 sont PAS produites : l'image du worker n'a ni JDK ni SDK Android ni émulateur — le dialogue système
@@ -7975,7 +7995,40 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   contraste d'ATF voient donc le même composite qu'avant. Retirer l'aplat à la racine aurait rendu
   toutes les captures transparentes. Le verre (`glassBg` 64 %, `glassBgStrong` 93 %) existait
   déjà ; c'est le sol opaque de chaque page qui en faisait des aplats gris. Le rail large passe en
-  `glassBg` (la barre latérale du web) ; la barre d'onglets reste `s1`, comme `MobileNav.svelte`.
+  `glassBg` (la barre latérale du web) ; la barre d'onglets aussi (`glassBg`, filet `glassBorder`) :
+  `MobileNav.svelte` peint `var(--s1)`, mais `app.css` réaliase `.mobilenav { --s1: --glass-bg;
+  --ln: --glass-border }` — lire le composant seul avait laissé la barre opaque.
+- **Le verre liquide est `Modifier.nzGlass(shape, tier)`** (`designsystem/Glass.kt`, 2026-12-03 :
+  « le web a … du liquidglass aux éléments, il faut le même en natif »). C'est la recette de
+  `.card` / `.glass-N`, pas une bibliothèque : remplissage du palier (64 / 78 / 93 %), **liseré**
+  1 dp en haut (`--glass-beam-x` : max à 12 %, rien à 62 %, reprise à 86 %), **rebord** 1 dp en bas
+  (`--glass-rim-x`), filet 1 dp `glassBorder`, et l'ombre deux couches du web (contact 0 1 1 +
+  ambiante 0 10 26 ; flottant 0 1 2 + 0 18 44) **dessinée hors de la forme seulement**, comme un
+  `box-shadow` CSS : sous un verre à 64 %, une ombre noircit le verre (mesuré, `GlassTest` : centre
+  d'une carte à **43/255 au lieu de 63** quand l'ombre passe dessous). **L'ombre est analytique** :
+  un rectangle flouté par une gaussienne est séparable (`Px(x)·Py(y)`, deux marches `erf`), donc deux
+  dégradés linéaires multipliés (`ComposeShader`), peints sur les bandes autour de la surface et les
+  copeaux de ses coins arrondis — ni flou, ni bitmap, ni clip (E. Wallace, « Fast Rounded Rectangle
+  Shadows » ; le flou analytique de rectangle arrondi de Skia). **0,185 ms** par carte pleine
+  largeur (JVM). Le premier essai, `DropShadowPainter` de Compose, floute par `BlurMaskFilter` à
+  chaque dessin : à 26–44 dp, le GPU logiciel de l'émulateur a cessé de répondre sur le premier
+  écran de cartes (**trois jobs émulateur perdus**, adb « device not found ») ; un bitmap flouté sur
+  le CPU coûtait encore **7–12 ms** par taille. Pas de lentille (réfraction), comme le web. Pas de
+  dépendance (Haze, Kyant0/AndroidLiquidGlass : RenderEffect API 31+, AGSL 33+, minSdk 26). **Éco** :
+  `s1` opaque, `ln`, ni liseré, ni rebord, ni ombre
+  (`html[data-eco]`). Poser `nzGlass` AVANT le `clip` du nœud, sinon le clip mange l'ombre.
+  Paliers : `Card` (NzCard, cartes de recherche), `Float` (mini-carte), `Sheet` (NzSheet, épais 93 %
+  car Compose ne floute pas ce qui est derrière), `Thick`.
+- **Un libellé visible est un contrat des scripts d'émulateur.** `release-journey.sh` et
+  `ci-emulator.sh` tapent par TEXTE EXACT (`tap_text` compare `text="…"` entier) : raccourcir
+  « Ouvrir les réglages du mode voiture » en « Ouvrir les réglages » a cassé le smoke de release
+  (`door=Mode voiture opened=0`), alors que tous les tests JVM passaient. Avant de renommer un
+  bouton : `grep -rn "<ancien libellé>" mobile/tools`.
+- **Une ligne de liste ne peint pas de fond.** `SwipeRow` peignait `colors.bg` sous CHAQUE ligne
+  pour cacher son indice « File d'attente » : les listes faisaient un aplat opaque par-dessus la
+  pochette. L'indice est désormais coupé à la bande révélée (`clipRect(right = offset)`), la ligne
+  est transparente. Une ligne qui écrit son propre geste de glissement (l'ancienne étagère des
+  sorties : décalage jamais appliqué, fond opaque, glissement à gauche avalé) passe par `SwipeRow`.
 - **La colonne dans les barres.** `statusBarsPadding()` puis `navigationBarsPadding()` avant les
   4 dp du lot (M5). Et `CoverImage(url, sizeDp = size)` (M12) : la pochette se dessine à la taille
   de sa case, plus dans une boîte 420 dp rognée en haut à gauche.

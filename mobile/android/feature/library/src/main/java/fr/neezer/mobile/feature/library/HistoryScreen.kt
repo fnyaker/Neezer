@@ -249,11 +249,6 @@ fun rememberHistoryItems(
                         HistoryFilter.Skip -> "Aucun saut dans l'historique"
                         HistoryFilter.All -> "Aucune écoute pour l'instant"
                     },
-                    body = if (state.filter == HistoryFilter.All) {
-                        "Lance un titre : ce que tu écoutes et ce que tu passes apparaîtra ici, jour par jour."
-                    } else {
-                        "Change de filtre pour revoir tout ton historique."
-                    },
                     glyph = NzGlyph.Timer,
                     actionLabel = if (state.filter == HistoryFilter.All) "Explorer" else "Voir tout l'historique",
                     onAction = if (state.filter == HistoryFilter.All) {

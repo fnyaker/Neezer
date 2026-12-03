@@ -76,6 +76,25 @@ class SettingsGoldenTest {
     @Config(sdk = [35], qualifiers = "w412dp-h900dp-xhdpi", fontScale = 1.3f)
     fun playbackAt412At130Percent() = shotPlayback(412, 1.3f)
 
+    @Test
+    fun appearanceAt360() = shotAppearance(360, 1.0f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w412dp-h900dp-xhdpi")
+    fun appearanceAt412() = shotAppearance(412, 1.0f)
+
+    private fun shotAppearance(width: Int, scale: Float) {
+        render(section = "appearance", fontScale = scale)
+        // The web's card: no title above the themes, no sentence under the
+        // colour (rule 5) — the badge and the preview say what is in force.
+        for (line in APPEARANCE_HELP_LINES) {
+            rule.composeRule.onNodeWithText(line, substring = true).assertDoesNotExist()
+        }
+        rule.composeRule.onNodeWithText("CHOISI").assertExists()
+        rule.composeRule.onNodeWithText("THÈME").assertExists()
+        rule.capture("settings-apparence-${width}dp-f$scale.png")
+    }
+
     private fun shotMenu(width: Int, scale: Float) {
         render(section = null, fontScale = scale)
         // Une ligne d'aide sous un libellé est du « texte inutile » (C5, décision
@@ -124,6 +143,14 @@ class SettingsGoldenTest {
             "Ordre des sources, vos comptes, et qui peut s'en servir",
             "Votre compte, l'export vers d'autres services",
             "Recharger l'application, journal de diagnostic",
+        )
+
+        /** Ce que l'ancienne page Apparence ajoutait au web. */
+        val APPEARANCE_HELP_LINES = listOf(
+            "Ambiance",
+            "Aucune couleur personnalisée",
+            "Contraste vérifié",
+            "Mémorisée pour Encre et Papier",
         )
 
         /** Celles de « Lecture & son », la page que le juge photographie. */

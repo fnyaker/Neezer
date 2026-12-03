@@ -578,21 +578,7 @@ private fun LeafTools(
                 }
                 state.usage?.let { usage -> QuotaBar(usage) }
             }
-            LibraryLeaf.Unavailable -> {
-                Text(
-                    text = "Ces titres ne peuvent plus être lus. Un remplaçant prend leur place dans toutes les playlists et les favoris.",
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                )
-            }
-            LibraryLeaf.Dislikes -> {
-                Text(
-                    text = "Ils ne reviennent plus dans le Flow, les radios et les mixes. « Retirer » les réhabilite.",
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                )
-            }
-            LibraryLeaf.History -> Unit
+            LibraryLeaf.Unavailable, LibraryLeaf.Dislikes, LibraryLeaf.History -> Unit
         }
         Spacer(Modifier.height(NzSpacing.xxs))
     }
@@ -637,7 +623,6 @@ private fun LazyListScope.leaf(
                 rows.len() == 0 -> item(key = "empty") {
                     EmptyState(
                         title = "Rien ici pour l'instant",
-                        body = "Touche le cœur d'un titre pour le garder ici.",
                         glyph = NzGlyph.Heart,
                         actionLabel = "Explorer",
                         onAction = actions.openSearch,
@@ -655,6 +640,8 @@ private fun LazyListScope.leaf(
                     onAdd = actions.add,
                     onLike = actions.like,
                     likedOverride = state.likedOverride,
+                    // `<TrackList … numbered headers />` on the web's « Titres ».
+                    numbered = true,
                 )
             }
         }
@@ -679,12 +666,7 @@ private fun LazyListScope.leaf(
                         title = if (state.artistQuery.isBlank()) {
                             "Aucun artiste suivi"
                         } else {
-                            "Aucun artiste ne correspond"
-                        },
-                        body = if (state.artistQuery.isBlank()) {
-                            "Ouvre la page d'un artiste et touche le cœur pour le suivre : ses nouveautés arriveront sur l'accueil."
-                        } else {
-                            "Aucun artiste ne correspond à « ${state.artistQuery} »."
+                            "Aucun artiste ne correspond à « ${state.artistQuery} »"
                         },
                         glyph = NzGlyph.User,
                         actionLabel = if (state.artistQuery.isBlank()) "Explorer" else null,
@@ -719,7 +701,6 @@ private fun LazyListScope.leaf(
                 albums.isEmpty() -> item(key = "empty") {
                     EmptyState(
                         title = "Aucun album gardé",
-                        body = "Touche le cœur sur la page d'un album pour le garder ici.",
                         glyph = NzGlyph.Disc,
                         actionLabel = "Parcourir les albums",
                         onAction = actions.openSearch,
@@ -750,7 +731,6 @@ private fun LazyListScope.leaf(
                 rows.len() == 0 -> item(key = "empty") {
                     EmptyState(
                         title = "Aucun fichier à toi",
-                        body = "Tes propres fichiers apparaissent ici dès que le serveur les a importés.",
                         glyph = NzGlyph.Upload,
                         actionLabel = "Explorer",
                         onAction = actions.openSearch,
@@ -789,7 +769,6 @@ private fun LazyListScope.leaf(
                 rows.len() == 0 -> item(key = "empty") {
                     EmptyState(
                         title = "Aucun titre indisponible",
-                        body = "Quand un fournisseur retire un titre, il apparaît ici pour qu'un remplaçant prenne sa place.",
                         glyph = NzGlyph.Check,
                         actionLabel = "Écouter mes favoris",
                         onAction = { actions.selectLeaf(LibraryLeaf.Favorites) },
@@ -828,7 +807,6 @@ private fun LazyListScope.leaf(
                 rows.len() == 0 -> item(key = "empty") {
                     EmptyState(
                         title = "Aucun pour l'instant",
-                        body = "Touche « Je n'aime pas » dans le menu d'un titre pour le retirer du Flow et des radios.",
                         glyph = NzGlyph.ThumbsDown,
                     )
                 }
@@ -874,7 +852,6 @@ private fun LazyListScope.playlists(
         tree.playlists.isEmpty() && tree.folders.isEmpty() -> item(key = "empty") {
             EmptyState(
                 title = "Aucune playlist",
-                body = "Une playlist pour un moment, une humeur, une route : elle se crée depuis la recherche.",
                 glyph = NzGlyph.Library,
                 modifier = Modifier.nzPaneEnter(pane),
             )
@@ -907,7 +884,7 @@ private fun LazyListScope.playlists(
                 if (section.rows.isEmpty()) {
                     item(key = "e:${section.key}") {
                         Text(
-                            text = "Ce dossier est vide. Déplacez-y une playlist depuis son menu.",
+                            text = "Aucune playlist dans ce dossier.",
                             style = Sillon.type.bodySmall,
                             color = Sillon.colors.dim,
                             modifier = Modifier

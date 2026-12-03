@@ -6,6 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -156,6 +161,15 @@ internal fun DrawScope.nzPaintGroove(a: Color, b: Color) {
         drawCircle(color = b, radius = radius + step * 0.9f, center = Offset(cx, cy), style = Stroke(step * 0.15f))
         radius += step
     }
+}
+
+/**
+ * The groove painted behind any surface (`grooveBackground(seed)` as a CSS
+ * background): a style tile's art, the same rings a cover-less sleeve shows.
+ */
+fun Modifier.nzGroove(seed: String?): Modifier {
+    val (a, b) = nzGrooveFor(seed)
+    return drawBehind { nzPaintGroove(a, b) }
 }
 
 /**
@@ -404,4 +418,68 @@ fun TrackRowView(
 fun nzDuration(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+}
+
+/** A numbered list's first column: the web's 44 px `--play-col` under a finger. */
+val NzTrackNumberCol = 44.dp
+
+/** Tag of a numbered list's headings, for goldens and their assertions. */
+const val NZ_TRACK_HEADS_TAG = "track-list-heads"
+
+/**
+ * The headings of a numbered list (`TrackList.svelte`'s `.heads` on a phone):
+ * « # » centred over the numbers, « TITRE » over the sleeve and the names, in
+ * `labelMono` (11 sp, 0.08 em), dim, a hairline under them. Album, quality and
+ * duration have no column at this width, so no heading either. Decorative for
+ * TalkBack (the web's `aria-hidden`): each row already says what it is.
+ *
+ * It lines up with a row drawn on the web's phone grid: 8 dp of side padding,
+ * the 44 dp number column, an 8 dp gap, then the sleeve.
+ */
+@Composable
+fun NzTrackListHeads(modifier: Modifier = Modifier) {
+    val colors = Sillon.colors
+    val style = Sillon.type.labelMono
+    Column(modifier.fillMaxWidth().testTag(NZ_TRACK_HEADS_TAG).clearAndSetSemantics { }) {
+        Row(
+            modifier = Modifier.padding(start = NzSpacing.s, end = NzSpacing.s, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(NzTrackNumberCol), contentAlignment = Alignment.Center) {
+                Text("#", style = style, color = colors.dim)
+            }
+            Text("TITRE", style = style, color = colors.dim)
+        }
+        Box(
+            Modifier
+                .padding(horizontal = NzSpacing.s)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(colors.ln),
+        )
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+/**
+ * A numbered row's first cell (`TrackRow.svelte`'s `.play`): the position in
+ * mono 13 sp, dim — or, on the playing row, the accent triangle (a shape, not
+ * only a colour; DESIGN §6). The sleeve then carries no overlay.
+ */
+@Composable
+fun NzTrackNumber(number: Int, playing: Boolean, modifier: Modifier = Modifier) {
+    val colors = Sillon.colors
+    Box(modifier.width(NzTrackNumberCol), contentAlignment = Alignment.Center) {
+        if (playing) {
+            Icon(glyph = NzGlyph.Play, size = 13.dp, tint = colors.acText, contentDescription = "En lecture")
+        } else {
+            Text(
+                text = number.toString(),
+                style = Sillon.type.mono.copy(fontSize = 13.sp),
+                color = colors.dim,
+                maxLines = 1,
+            )
+        }
+    }
 }

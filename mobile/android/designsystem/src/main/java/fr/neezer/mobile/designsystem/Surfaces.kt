@@ -134,7 +134,9 @@ fun NzSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.glassBgStrong)
+                        // Tier 3's light: the beam along its top edge, the rim,
+                        // the hairline (its shadow would fall off the screen).
+                        .nzGlass(shape, NzGlassTier.Sheet, shadow = false)
                         .navigationBarsPadding()
                         .padding(NzSpacing.l),
                     verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -226,8 +228,9 @@ fun NzCard(
     val shape = RoundedCornerShape(NzRadius.card)
     Box(
         modifier = modifier
+            // The finish first: the clip below would cut its shadow off.
+            .nzGlass(shape, NzGlassTier.Card)
             .clip(shape)
-            .background(colors.glassBg)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)

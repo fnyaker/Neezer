@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.playlist
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +60,8 @@ import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.NzTrackNumber
+import fr.neezer.mobile.designsystem.NzTrackListHeads
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzPaneEnter
@@ -468,13 +471,6 @@ private fun Tracks(
                     if (state.readOnlyNote) ReadOnlyNote(state)
                 }
                 if (state.editable) Toolbar(state, actions)
-                if (state.editing) {
-                    Text(
-                        text = "Glissez pour réordonner.",
-                        style = Sillon.type.labelSmall,
-                        color = colors.dim,
-                    )
-                }
             }
         }
         if (state.trackCount == 0) {
@@ -492,7 +488,6 @@ private fun Tracks(
                 } else {
                     EmptyState(
                         title = "Cette playlist est vide",
-                        body = "Ajoutez des titres pour commencer.",
                         modifier = enter,
                         actionLabel = if (state.editable) "Ajouter des titres" else null,
                         onAction = if (state.editable) actions.addTracks else null,
@@ -500,6 +495,10 @@ private fun Tracks(
                     )
                 }
             }
+        }
+        if (state.trackCount > 0 && !state.editing) {
+            // `<TrackList … numbered headers />` on the web's playlist page.
+            item(key = "heads", contentType = "heads") { NzTrackListHeads(enter) }
         }
         items(count = state.trackCount, key = { index -> window.itemKey(index) }) { index ->
             val row = window.rowAt(index)
@@ -532,6 +531,7 @@ private fun Tracks(
                     liked = state.likedOverride[row.key] ?: row.liked,
                     onLike = actions.like?.let { like -> { like(row) } },
                     onAdd = actions.add?.let { add -> { add(row) } },
+                    number = index + 1,
                 )
             }
         }
@@ -578,18 +578,35 @@ private fun PlaylistRow(
     liked: Boolean = false,
     onLike: (() -> Unit)? = null,
     onAdd: (() -> Unit)? = null,
+    number: Int? = null,
 ) {
     val colors = Sillon.colors
+    // The web's phone row: with its own heart and « + », the menu is a long
+    // press (TalkBack reads it as the row's action) and the grid gap is 8 dp,
+    // so a 360 dp row keeps room for the names.
+    val ownActions = onAdd != null && onLike != null
     SwipeRow(onQueue = onSwipeQueue, modifier = modifier) { rowModifier ->
         Row(
             modifier = rowModifier
                 .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = onMore,
+                    onLongClickLabel = "Plus d'actions pour ${row.title}",
+                )
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            horizontalArrangement = Arrangement.spacedBy(if (ownActions) 8.dp else NzSpacing.m),
         ) {
-            CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
+            if (number != null) NzTrackNumber(number = number, playing = false)
+            // `.titles`: 12 dp between the sleeve and the names.
+            CoverImage(
+                url = row.cover,
+                sizeDp = 40.dp,
+                seed = row.id,
+                modifier = if (ownActions) Modifier.padding(end = 4.dp) else Modifier,
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
@@ -612,11 +629,12 @@ private fun PlaylistRow(
             // The web's row on a phone (`TrackRow.svelte`): the heart and the
             // « + » where the duration stood.
             if (onLike != null) {
+                // `.fav`: dim at rest, the heart's own ink (`--hrt`) once liked.
                 NzIconButton(
                     glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
                     contentDescription = if (liked) "Retirer ${row.title} des favoris" else "Ajouter ${row.title} aux favoris",
                     onClick = onLike,
-                    selected = liked,
+                    tint = if (liked) colors.hrt else colors.dim,
                 )
             }
             if (onAdd != null) {
@@ -624,15 +642,18 @@ private fun PlaylistRow(
                     glyph = NzGlyph.Plus,
                     contentDescription = "Ajouter ${row.title} à une playlist",
                     onClick = onAdd,
+                    tint = colors.dim,
                 )
             } else {
                 Text(nzDuration(row.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)
             }
-            NzIconButton(
-                glyph = NzGlyph.MoreVertical,
-                contentDescription = "Plus d'actions pour ${row.title}",
-                onClick = onMore,
-            )
+            if (!ownActions) {
+                NzIconButton(
+                    glyph = NzGlyph.MoreVertical,
+                    contentDescription = "Plus d'actions pour ${row.title}",
+                    onClick = onMore,
+                )
+            }
         }
     }
 }

@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -70,9 +72,10 @@ import fr.neezer.mobile.designsystem.asRowSource
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzMotionLevel
-import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.nowplaying.NowPlayingState.Pane
 import fr.neezer.mobile.feature.party.PartyButton
@@ -140,7 +143,7 @@ private const val MINI_READ_MS = 250L
 fun MiniPlayer(
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {},
-    shape: Shape = RoundedCornerShape(NzRadius.card),
+    shape: Shape = RoundedCornerShape(MINI_RADIUS_DP.dp),
 ) {
     val model = rememberNowPlaying()
     val state by model.state.collectAsState()
@@ -171,14 +174,17 @@ fun MiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .testTag(MINI_BAR_TAG)
-            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+            // The SPA's phone card: 12 px from each edge, 8 px of air over the bar.
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(NzSpacing.miniPlayer)
-                .clip(shape)
-                .background(colors.glassBg),
+                // Tier 2, the SPA's floating card: beam, rim, hairline and the
+                // heavier shadow, drawn before the clip that would cut it.
+                .nzGlass(shape, NzGlassTier.Float)
+                .clip(shape),
         ) {
             Row(
                 modifier = Modifier
@@ -200,9 +206,10 @@ fun MiniPlayer(
                     .semantics {
                         contentDescription = "Ouvrir le lecteur plein écran"
                     }
-                    .padding(horizontal = NzSpacing.m),
+                    // `.player` on a phone: padding 0 8 px 0 10 px, 10 px between the sleeve and the names.
+                    .padding(start = 10.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 // Outside the swap: a sleeve keeps its node (and Coil's painter)
                 // across a track change, so the player never flashes a groove.
@@ -219,14 +226,19 @@ fun MiniPlayer(
                         Column {
                             Text(
                                 text = now?.title ?: "Rien en lecture",
-                                style = Sillon.type.body,
-                                color = colors.tx,
+                                // `.t`: 14 px, 600 on a phone; the empty words stay regular and dim (`.ph`).
+                                style = Sillon.type.body.copy(
+                                    fontSize = 14.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = if (now == null) FontWeight.Normal else FontWeight.SemiBold,
+                                ),
+                                color = if (now == null) colors.dim else colors.tx,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = if (now == null) "" else playbackLine(state),
-                                style = Sillon.type.bodySmall,
+                            if (now != null) Text(
+                                text = playbackLine(state),
+                                style = Sillon.type.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                                 color = if (state.snapshot?.state == PlayState.BUFFERING) colors.acText else colors.dim,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -234,12 +246,17 @@ fun MiniPlayer(
                         }
                     }
                 }
-                GlyphIconButton(
-                    glyph = if (state.wantsPlay) NzGlyph.Pause else NzGlyph.Play,
-                    contentDescription = if (state.wantsPlay) "Pause" else "Lecture",
-                    onClick = { model.toggle() },
-                    enabled = now != null,
-                )
+                // Nothing playing: the card keeps its shape and its words, without
+                // a transport that would do nothing (`.player.empty .controls`).
+                if (now != null) {
+                    MiniPlayButton(wantsPlay = state.wantsPlay, onClick = { model.toggle() })
+                    GlyphIconButton(
+                        glyph = NzGlyph.Next,
+                        contentDescription = "Suivant",
+                        onClick = { model.next() },
+                        size = 22.dp,
+                    )
+                }
             }
             // The card's own 2 dp line along its bottom edge: played on the
             // accent, the rest on the hairline — the SPA's `.mini-progress`. It
@@ -252,6 +269,53 @@ fun MiniPlayer(
         }
     }
 }
+
+/**
+ * The mini card's play/pause: the SPA's `.pp`, a 44 dp disc on the button ink
+ * (`--btn` / `--onbtn`), its glyph swapping on the state the press flipped.
+ * The disc fills the 48 dp target's centre, so the finger room stays.
+ */
+@Composable
+private fun MiniPlayButton(wantsPlay: Boolean, onClick: () -> Unit) {
+    val colors = Sillon.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = Sillon.motion.displace(),
+        label = "nz-mini-play-press",
+    )
+    Box(
+        modifier = Modifier
+            .sizeIn(minWidth = NzMinTouchTarget, minHeight = NzMinTouchTarget)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .scale(scale)
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(colors.btn),
+            contentAlignment = Alignment.Center,
+        ) {
+            NzGlyphSwap(
+                glyph = if (wantsPlay) NzGlyph.Pause else NzGlyph.Play,
+                contentDescription = if (wantsPlay) "Pause" else "Lecture",
+                size = 18.dp,
+                tint = colors.onbtn,
+            )
+        }
+    }
+}
+
+/** The card's corner: `border-radius: 16px` on the SPA's phone card. */
+internal const val MINI_RADIUS_DP = 16
 
 /** How far a pull up on the mini bar opens the player, counted after the touch slop (~8 dp). */
 internal const val MINI_OPEN_DP = 16
@@ -330,12 +394,23 @@ private fun MiniProgress(model: NowPlayingModel, durationS: Double, modifier: Mo
     } else {
         0f
     }
+    // `.mini-progress`: 10 dp in from each side, the rest of the track on the
+    // hairline, rounded on its top corners only. The position, never animated.
     Box(
         modifier = modifier
-            .fillMaxWidth(progress)
+            .padding(horizontal = 10.dp)
+            .fillMaxWidth()
             .height(2.dp)
-            .background(Sillon.colors.acMark),
-    )
+            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+            .background(Sillon.colors.ln),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(progress)
+                .height(2.dp)
+                .background(Sillon.colors.acMark),
+        )
+    }
 }
 
 /**

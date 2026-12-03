@@ -464,10 +464,13 @@ fi
 # sign-in can drop a runtime grant; granting it here restores the installer's
 # state and changes nothing the journey is meant to prove.
 adb_dev shell pm grant "$ui_package" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-if ! tap_text "Ouvrir les réglages du mode voiture"; then
+# The card's title says « Mode voiture », so its button says only « Ouvrir les
+# réglages » (it was cut at 130 % with the longer label); `tap_text` matches the
+# WHOLE text, and no other node of this pane carries those words.
+if ! tap_text "Ouvrir les réglages"; then
     printf 'door=Mode voiture opened=0 expected="%s"\n' "$expected_needle"
     verdict 0
-    fail_screen "no « Ouvrir les réglages du mode voiture » button"
+    fail_screen "no « Ouvrir les réglages » button in the Mode voiture card"
 fi
 if await_text "$expected_needle" 15; then
     printf 'door=Mode voiture opened=1\n'
@@ -486,7 +489,7 @@ shot 07-mode-voiture
 # titles names it — the car card just tapped, or the quality card at the top if
 # the scroll state was rebuilt; neither exists on the car Activity.
 adb_dev shell input keyevent KEYCODE_BACK >/dev/null
-if ! await_text "Ouvrir les réglages du mode voiture" 6 &&
+if ! await_text "Ouvrir les réglages" 6 &&
     ! await_text "Qualité demandée au serveur" 10; then
     verdict 0
     fail_screen "BACK from the car settings did not return to Lecture & son"

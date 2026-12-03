@@ -72,7 +72,9 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
+import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.discovery.ExplorerStylesSection
@@ -708,13 +710,9 @@ private fun Landing(state: SearchModel.State, actions: SearchActions) {
                     )
                 }
             }
-        } else {
-            Text(
-                text = "Cherche un titre, un artiste, un album ou un podcast.",
-                style = Sillon.type.body,
-                color = colors.dim,
-            )
         }
+        // No help sentence when there is nothing recent: the field says what it
+        // does (rule 5), and the web's empty page has none either.
     }
 }
 
@@ -989,8 +987,8 @@ private fun EntityCard(
     val colors = Sillon.colors
     Column(
         modifier = modifier
+            .nzGlass(RoundedCornerShape(NzRadius.card), NzGlassTier.Card)
             .clip(RoundedCornerShape(NzRadius.card))
-            .background(colors.glassBg)
             .clickable(role = Role.Button) { actions.openEntity(row.kind, row.id) }
             .padding(NzSpacing.s),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),

@@ -2,7 +2,6 @@ package fr.neezer.mobile.feature.discovery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -46,6 +44,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
 import uniffi.nz_ffi.TrackRow
 
@@ -292,32 +291,15 @@ private fun ShelfRowView(
 ) {
     val colors = Sillon.colors
     val type = Sillon.type
-    val queueLabel = "Lire ensuite"
-    Box(Modifier.fillMaxWidth()) {
-        Text(
-            queueLabel,
-            style = type.label,
-            color = colors.acText,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = NzSpacing.l),
-        )
+    // The design system's one swipe (`SwipeRow`): the row follows the finger,
+    // the strip it uncovers says « Lire ensuite », a leftward drag stays the
+    // pager's, and the row is transparent over the cover ground. The shelf's own
+    // copy never moved the row (its offset was a local) and painted it on the
+    // flat theme ground.
+    SwipeRow(onQueue = onSwipeQueue) { rowModifier ->
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = rowModifier
                 .heightIn(min = 56.dp)
-                .background(colors.bg)
-                .pointerInput(row.key) {
-                    var offset = 0f
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (offset > 72.dp.toPx()) onSwipeQueue()
-                            offset = 0f
-                        },
-                        onDragCancel = { offset = 0f },
-                    ) { change, amount ->
-                        offset = (offset + amount).coerceIn(0f, size.width.toFloat() * 0.75f)
-                        change.consume()
-                    }
-                }
                 .clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,

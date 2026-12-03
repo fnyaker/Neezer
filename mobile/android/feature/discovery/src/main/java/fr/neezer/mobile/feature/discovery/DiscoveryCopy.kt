@@ -32,7 +32,6 @@ object DiscoveryCopy {
         "Le lien est peut-être incomplet, ou l'année est hors de l'historique de ce serveur."
     const val RÉCAP_NO_YEARS = "Ton récap apparaîtra quand tu auras écouté quelques titres."
     const val EXPLORER_TITLE = "Parcourir par style"
-    const val EXPLORER_LEAD = "Vos styles les plus écoutés"
     const val ALL_STATIONS = "Toutes les stations"
     const val STATIONS_EMPTY = "Aucun style analysé ne correspond à votre bibliothèque."
     const val STYLE_HINT =
