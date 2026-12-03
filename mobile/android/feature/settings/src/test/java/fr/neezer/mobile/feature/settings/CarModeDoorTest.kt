@@ -69,7 +69,7 @@ class CarModeDoorTest {
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
                 ) {
-                    PlaybackSection(model, model.state)
+                    AppearanceSection(model, model.state)
                 }
             }
         }

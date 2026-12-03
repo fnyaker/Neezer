@@ -460,7 +460,7 @@ fi
 # home's first cover) both passed them. `release-journey.sh` drives the SAME
 # release APK as a person does first: « Vérifier le certificat » on against a
 # Let's Encrypt chain, a sign-in over HTTPS to `tools/perf_api.py --serve`, the
-# home with real covers, then the eight doors of the app including
+# home with real covers, then the nine doors of the app including
 # « Réglages → Mode voiture » (the owner's crash on the minified build). It needs
 # the server's Python packages (the workflow installs them); measured on v1.6.5
 # and v1.6.6 it fails at the sign-in, and on the car fix's parent at the car

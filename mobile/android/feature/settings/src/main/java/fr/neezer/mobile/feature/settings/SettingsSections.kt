@@ -110,6 +110,14 @@ internal fun PlaybackSection(model: SettingsModel, state: SettingsModel.State) {
     // MB12's own module, its own ten faders and its meter: hosted, never copied.
     AudioFxSections()
 
+}
+
+/**
+ * « Mode voiture », under « Apparence » as `Settings.svelte` places it (it sat
+ * at the end of « Lecture & son », eight swipes under the equaliser).
+ */
+@Composable
+internal fun CarModeCard() {
     // Le mode voiture n'avait AUCUNE porte depuis Réglages sur le téléphone : il
     // fallait la tuile des réglages rapides ou le panneau lui-même (audit §9).
     // `CarModeService.openSettings` est la seule porte — elle masque le panneau
@@ -163,6 +171,7 @@ internal fun AppearanceSection(model: SettingsModel, state: SettingsModel.State)
             AccentPicker(model, settings)
         }
     }
+    CarModeCard()
 }
 
 /**
