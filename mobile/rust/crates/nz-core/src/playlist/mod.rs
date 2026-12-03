@@ -301,6 +301,18 @@ pub struct MembersWrite {
     pub denied: bool,
 }
 
+/// `GET /api/playlist/<id>/version`: what changed on the server since the page
+/// was read (`Playlist.svelte#probe`). Never a cached copy: a probe that answered
+/// from the disk would hide the very change it looks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionProbe {
+    pub version: u32,
+    pub members_version: u32,
+    pub nb_tracks: u32,
+    pub last_edited_by: Option<String>,
+    pub last_edited_at: Option<String>,
+}
+
 /// The public read-only link of one playlist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareLink {
@@ -1314,6 +1326,13 @@ impl Core {
         finish_members(self, id, &state, answer).await
     }
 
+    /// `GET /api/playlist/<id>/version` — the live probe of a shared list
+    /// (`Playlist.svelte#probe`): a few bytes, on the background lane so a
+    /// tapped track never waits behind it, and never served from the disk.
+    pub async fn playlist_version(&self, id: &str) -> Result<VersionProbe, CoreError> {
+        wire::read_version(self, id).await.map_err(cause_of)
+    }
+
     /// `GET /api/playlist/<id>/share` — the live public link, if any.
     pub async fn playlist_share(&self, id: &str) -> Result<Option<ShareLink>, CoreError> {
         wire::read_share(self, id).await.map_err(cause_of)
@@ -1792,6 +1811,31 @@ mod tests {
         assert!(denied.denied);
         assert!(!denied.can_edit);
         assert!(!denied.can_manage);
+    }
+
+    /// The live probe (`Playlist.svelte#probe`): one small read per call, the
+    /// server's versions and who edited last, and a bump seen on the next call
+    /// (never an answer kept from the first).
+    #[tokio::test]
+    async fn the_version_probe_is_one_read_and_sees_a_bump() {
+        let server = PlaylistServer::start(6);
+        let core = server.core("probe").await;
+        core.playlist(server.id()).await.expect("the page");
+        let probe_path = format!("{}/version", server.path());
+
+        let first = core.playlist_version(server.id()).await.expect("probe");
+        assert_eq!(first.version, 1);
+        assert_eq!(first.members_version, 1);
+        assert_eq!(first.nb_tracks, 6);
+        assert_eq!(first.last_edited_by.as_deref(), Some("bench"));
+        assert_eq!(server.gets(&probe_path), 1);
+
+        server.bump_version();
+        server.bump_members();
+        let second = core.playlist_version(server.id()).await.expect("probe");
+        assert_eq!(second.version, 2);
+        assert_eq!(second.members_version, 2);
+        assert_eq!(server.gets(&probe_path), 2, "one request per probe");
     }
 
     /// The public link: read, mint, revoke — and the public page itself, whose

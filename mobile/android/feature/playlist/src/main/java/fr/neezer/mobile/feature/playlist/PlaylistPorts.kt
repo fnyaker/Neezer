@@ -19,6 +19,7 @@ import uniffi.nz_ffi.PlaylistRole
 import uniffi.nz_ffi.PlaylistServices
 import uniffi.nz_ffi.PlaylistShareLink
 import uniffi.nz_ffi.PlaylistSharedData
+import uniffi.nz_ffi.PlaylistVersionProbe
 import uniffi.nz_ffi.PlaylistWrite
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
@@ -210,6 +211,12 @@ interface PlaylistService : ExportService {
 
     suspend fun members(id: String): PlaylistMembersWrite
 
+    /**
+     * `GET …/version`, the live probe (`Playlist.svelte#probe`); `null` from a
+     * double that does not model it.
+     */
+    suspend fun version(id: String): PlaylistVersionProbe? = null
+
     suspend fun invite(id: String, username: String, role: PlaylistRole): PlaylistMembersWrite
 
     suspend fun setRole(id: String, userId: String, role: PlaylistRole): PlaylistMembersWrite
@@ -279,6 +286,8 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
     override suspend fun leave(id: String) = screens.playlistLeave(id)
 
     override suspend fun members(id: String): PlaylistMembersWrite = screens.playlistMembers(id)
+
+    override suspend fun version(id: String): PlaylistVersionProbe = screens.playlistVersion(id)
 
     override suspend fun invite(id: String, username: String, role: PlaylistRole): PlaylistMembersWrite =
         screens.playlistInvite(id, username, role)

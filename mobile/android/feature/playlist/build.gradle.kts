@@ -71,6 +71,9 @@ dependencies {
     // « Épingler pour la voiture »: this device's car pins (`CarPrefs`), the
     // native side of the SPA's `carPin`.
     implementation(project(":car"))
+    // `LifecycleStartEffect`: the live probe of a shared list runs while the
+    // page is visible, never with the app in the background.
+    implementation(libs.androidx.lifecycle.runtime.compose)
 
     // --- JVM tests -----------------------------------------------------------
     // `PlaylistModelTest` is plain Kotlin over the screen's ports (a fake 4 000-row

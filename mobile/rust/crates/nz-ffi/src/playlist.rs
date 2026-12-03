@@ -242,6 +242,28 @@ pub struct PlaylistMembersWrite {
     pub denied: bool,
 }
 
+/// What changed on the server since the page was read (`/playlist/<id>/version`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct PlaylistVersionProbe {
+    pub version: u32,
+    pub members_version: u32,
+    pub nb_tracks: u32,
+    pub last_edited_by: Option<String>,
+    pub last_edited_at: Option<String>,
+}
+
+impl From<core::VersionProbe> for PlaylistVersionProbe {
+    fn from(probe: core::VersionProbe) -> Self {
+        PlaylistVersionProbe {
+            version: probe.version,
+            members_version: probe.members_version,
+            nb_tracks: probe.nb_tracks,
+            last_edited_by: probe.last_edited_by,
+            last_edited_at: probe.last_edited_at,
+        }
+    }
+}
+
 /// The public read-only link of one playlist.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct PlaylistShareLink {
@@ -734,6 +756,17 @@ impl Screens {
             .await
             .map_err(NzError::from)?;
         Ok(answer.into())
+    }
+
+    /// The live probe of a list somebody else is on too: one small read on the
+    /// background lane, never a cached copy (`Playlist.svelte#probe`).
+    pub async fn playlist_version(&self, id: String) -> Result<PlaylistVersionProbe, NzError> {
+        let probe = self
+            .core()
+            .playlist_version(&id)
+            .await
+            .map_err(NzError::from)?;
+        Ok(probe.into())
     }
 
     /// The live public link, if the owner made one.

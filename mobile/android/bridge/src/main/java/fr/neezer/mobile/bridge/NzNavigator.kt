@@ -45,6 +45,13 @@ interface NzNavigator {
     fun openGenres() {}
 
     /**
+     * L'onglet Bibliothèque sur un de ses sous-onglets (`"playlists"`…) — le
+     * lien « Dossier · … » d'une playlist (`Playlist.svelte`,
+     * `href="#/library/playlists"`). Par DÉFAUT et sans effet, comme [openViz].
+     */
+    fun openLibrary(tab: String? = null) {}
+
+    /**
      * L'arrivée sur l'accueil APRÈS une connexion : les écrans de préparation
      * sortent de la pile, sinon « retour » depuis l'accueil ramène sur le
      * formulaire de connexion.

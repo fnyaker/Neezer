@@ -64,6 +64,8 @@ class PlaylistModel(
     private val toast: (String, (() -> Unit)?) -> Unit = { text, retry ->
         NzToasts.show(text, if (retry != null) "Réessayer" else null, retry)
     },
+    /** The probe's clock; a test hands in its virtual one. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     data class State(
         val id: String = "",
@@ -105,6 +107,12 @@ class PlaylistModel(
         val more: Boolean = false,
         /** The one destructive act waiting for its confirmation. */
         val confirm: Confirm? = null,
+        /**
+         * The live probe saw a change this page has not loaded, while it was
+         * being edited (`Playlist.svelte`'s `stale`): « Modifiée par … —
+         * actualiser ». `""` when the server named nobody.
+         */
+        val changedBy: String? = null,
     ) {
         val editable: Boolean get() = page?.editable == true
         val canManage: Boolean get() = page?.canManage == true
@@ -228,9 +236,80 @@ class PlaylistModel(
                 title = null,
                 description = null,
                 editing = it.editing && page.editable,
+                changedBy = null,
             )
         }
         applyProjection()
+    }
+
+    // -- the live probe (`Playlist.svelte#probe`) ---------------------------------
+
+    private var probeJob: Job? = null
+    private var probing = false
+    private var lastProbeAt = 0L
+    private var inflight = 0
+
+    /**
+     * The page is on screen: a list somebody else is on too is probed every
+     * [PROBE_EVERY_MS] (one `GET …/version` on the background lane), and at
+     * once on coming back if the last probe is [PROBE_FOCUS_AGE_MS] old. A solo
+     * list cannot move under the person: nothing is sent for it.
+     */
+    fun startProbing() {
+        if (probeJob?.isActive == true) return
+        probeJob = scope.launch {
+            if (lastProbeAt != 0L && now() - lastProbeAt >= PROBE_FOCUS_AGE_MS) probe()
+            if (lastProbeAt == 0L) lastProbeAt = now()
+            while (true) {
+                delay(PROBE_EVERY_MS)
+                probe()
+            }
+        }
+    }
+
+    /** The page left the screen (the app went to the background): no probe. */
+    fun stopProbing() {
+        probeJob?.cancel()
+        probeJob = null
+    }
+
+    private fun now(): Long = clock()
+
+    private suspend fun probe() {
+        val state = _state.value
+        val page = state.page ?: return
+        if (!state.collaborative || state.gone || probing || state.id.isEmpty()) return
+        // Never under a save in flight or a drag about to be sent.
+        if (inflight > 0 || orderJob?.isActive == true) return
+        probing = true
+        try {
+            val answer = withContext(io) { service.version(state.id) } ?: return
+            lastProbeAt = now()
+            val membersMoved = answer.membersVersion != page.meta.membersVersion
+            val contentMoved = answer.version != page.meta.version
+            val busy = inflight > 0 || orderJob?.isActive == true
+            if (membersMoved && !busy) enqueue { members { service.members(state.id) } }
+            if (contentMoved) {
+                if (_state.value.editing || busy) {
+                    _state.update { it.copy(changedBy = answer.lastEditedBy.orEmpty()) }
+                } else {
+                    load()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastProbeAt = now()
+            if (e is NzException.Server && e.status.toInt() == 404) _state.update { it.copy(gone = true) }
+        } finally {
+            probing = false
+        }
+    }
+
+    /** « … — actualiser »: the truth now, unless a write is still on its way. */
+    fun refreshChanged() {
+        if (_state.value.changedBy == null || inflight > 0) return
+        load()
     }
 
     // -- the band ---------------------------------------------------------------
@@ -942,7 +1021,15 @@ class PlaylistModel(
     }
 
     private fun enqueue(write: suspend () -> Unit) {
-        writes.trySend(write)
+        inflight++
+        val sent = writes.trySend {
+            try {
+                write()
+            } finally {
+                inflight--
+            }
+        }
+        if (sent.isFailure) inflight--
     }
 
     /** The membership calls' common tail: adopt the answer, or say why. */
@@ -1002,6 +1089,7 @@ class PlaylistModel(
 
     /** The screen is going away: the order in the drag is sent, the polls stop. */
     fun leaveScreen() {
+        stopProbing()
         flushOrder()
         exporter.stop()
         loadJob?.cancel()
@@ -1012,6 +1100,10 @@ class PlaylistModel(
     companion object {
         /** `Playlist.svelte`'s coalescing window for a burst of drags. */
         const val ORDER_DEBOUNCE_MS = 400L
+
+        /** `Playlist.svelte`'s `PROBE_EVERY` and `PROBE_FOCUS_AGE`. */
+        const val PROBE_EVERY_MS = 30_000L
+        const val PROBE_FOCUS_AGE_MS = 10_000L
 
         /** The export job's poll period (`ExportSheet.svelte`: 800 ms). */
         const val POLL_MS = ExportController.POLL_MS

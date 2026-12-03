@@ -9306,3 +9306,18 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   `CarPrefs` (la porte unique du plafond de 24) et devient « Retirer de la voiture » une fois
   épinglée — l'écran voiture natif bascule déjà ainsi. Le glyphe d'« Exporter » est `Archive`, celui
   du web (`PlaylistFolderModelTest`, `PlaylistFolderSheetTest`, 13 tests).
+- **Sonde de version d'une liste partagée** (`Playlist.svelte#probe`, `probeDecision`) : seulement
+  si quelqu'un d'autre est sur la liste, seulement page visible (`LifecycleStartEffect`) — **1**
+  `GET …/version` toutes les **30 s**, et tout de suite au retour si la dernière a **≥ 10 s**. Elle
+  passe par la voie `Bulk` (un titre tapé n'attend jamais derrière) et lit des OCTETS, jamais le
+  `get` typé : celui-ci répond du disque quand le lien tombe, et une version en cache cacherait le
+  changement même qu'on cherche. Contenu changé : relecture tout de suite, ou, si la liste est en
+  édition ou qu'une écriture part, la pastille « Modifiée par … — actualiser ». Membres changés :
+  **1** relecture des membres seule. 404 : la page part. Les tests sur horloge virtuelle doivent
+  ANNULER la boucle avant la fin de `runTest`, qui vide l'horloge et tournerait sans fin (mesuré :
+  la suite a dépassé 590 s avant ce `finally`). En-tête : « Modifié par … · 18 nov. à 10:00 »
+  (`editMoment`), « Dossier · … » vers Bibliothèque → Playlists (`NzNavigator.openLibrary`), et la
+  note des titres privés dans Collaborateurs. Le ⋯ était réservé à qui gère la liste : un
+  éditeur ou un lecteur n'avait ni Exporter ni Collaborateurs. Il est maintenant pour tous, comme
+  sur le web (`PlaylistProbeTest` 8, `PlaylistLiveGoldenTest` 2, test Rust
+  `the_version_probe_is_one_read_and_sees_a_bump`).

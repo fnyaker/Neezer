@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.feature.genres.GenreBulkHost
 import fr.neezer.mobile.bridge.NzNavigator
@@ -72,6 +73,11 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(model, id) { model.start(id) }
+    // The live probe (`Playlist.svelte#probe`): while the page is visible only.
+    LifecycleStartEffect(model) {
+        model.startProbing()
+        onStopOrDispose { model.stopProbing() }
+    }
     // Leaving sends the order still in the drag, and stops the export's polls.
     DisposableEffect(model) { onDispose { model.leaveScreen() } }
 
@@ -186,6 +192,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             retryRecommendations = model::retryRecommendations,
             staleRefresh = model::refresh,
             leavePlaylist = { model.leave(false) },
+            refreshChanged = model::refreshChanged,
+            folder = folderState?.currentName,
+            openFolder = { nav.openLibrary("playlists") },
         ),
         modifier = modifier,
     )

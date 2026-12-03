@@ -206,6 +206,11 @@ data class PlaylistActions(
     val toggleFavorite: (() -> Unit)? = null,
     val staleRefresh: () -> Unit = {},
     val leavePlaylist: () -> Unit = {},
+    /** « Modifiée par … — actualiser » (the live probe's pill). */
+    val refreshChanged: () -> Unit = {},
+    /** The folder the person filed it in (`myFolder`), and its link to the library. */
+    val folder: String? = null,
+    val openFolder: () -> Unit = {},
 )
 
 @Composable
@@ -283,11 +288,33 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
                 Icon(glyph = NzGlyph.Edit, size = 13.dp, tint = colors.dim, contentDescription = null)
+                val moment = state.lastEditedAt?.let(::editMoment).orEmpty()
                 Text(
-                    text = "Modifié par $editedBy",
+                    text = if (moment.isEmpty()) "Modifié par $editedBy" else "Modifié par $editedBy · $moment",
                     style = Sillon.type.mono,
                     color = colors.dim,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        actions.folder?.let { folder ->
+            Row(
+                modifier = Modifier
+                    .heightIn(min = NzMinTouchTarget)
+                    .clip(RoundedCornerShape(NzRadius.chip))
+                    .clickable(role = Role.Button, onClick = actions.openFolder)
+                    .padding(end = NzSpacing.s),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            ) {
+                Icon(glyph = NzGlyph.Folder, size = 14.dp, tint = colors.acText, contentDescription = null)
+                Text(
+                    text = "Dossier · $folder",
+                    style = Sillon.type.labelSmall,
+                    color = colors.acText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -393,6 +420,14 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 onClick = actions.toggleFavorite,
             )
         }
+        state.changedBy?.let { by ->
+            NzButton(
+                text = if (by.isNotEmpty()) "Modifiée par $by — actualiser" else "La playlist a changé — actualiser",
+                onClick = actions.refreshChanged,
+                glyph = NzGlyph.Refresh,
+                kind = NzButtonKind.Ghost,
+            )
+        }
         if (state.role == PlaylistRole.EDITOR || state.role == PlaylistRole.VIEWER) {
             NzButton(
                 text = "Quitter",
@@ -401,13 +436,13 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
                 kind = NzButtonKind.Ghost,
             )
         }
-        if (state.canManage) {
-            NzIconButton(
-                glyph = NzGlyph.More,
-                contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
-                onClick = actions.openMore,
-            )
-        }
+        // Every member reaches the ⋯ (`menuItems.length`: « Exporter » and
+        // « Collaborateurs » are a viewer's too); it held a manager's only.
+        NzIconButton(
+            glyph = NzGlyph.More,
+            contentDescription = "Plus d'actions : exporter, collaborateurs, renommer, supprimer",
+            onClick = actions.openMore,
+        )
     }
 }
 
@@ -931,4 +966,21 @@ private fun ListWindow.itemKey(index: Int): String {
     var rank = 0
     for ((other, value) in rows) if (other < index && value.key == row.key) rank += 1
     return if (rank == 0) row.key else "${row.key}#$rank"
+}
+
+/**
+ * `Playlist.svelte#editMoment`: « aujourd'hui à 14:02 », else « 18 nov. à
+ * 10:00 ». A stamp without an offset is the device's local time, as
+ * `new Date(iso)` reads it; an unreadable one says nothing.
+ */
+internal fun editMoment(iso: String, now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): String {
+    val zone = now.zone
+    val at = runCatching { java.time.OffsetDateTime.parse(iso).atZoneSameInstant(zone) }.getOrNull()
+        ?: runCatching { java.time.LocalDateTime.parse(iso).atZone(zone) }.getOrNull()
+        ?: return ""
+    val locale = java.util.Locale.FRANCE
+    val time = at.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", locale))
+    if (at.toLocalDate() == now.toLocalDate()) return "aujourd'hui à $time"
+    val day = at.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", locale))
+    return "$day à $time"
 }

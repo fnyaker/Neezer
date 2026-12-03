@@ -249,6 +249,24 @@ fun PlaylistMembersSheet(state: PlaylistModel.State, actions: PlaylistSheetActio
                 )
             }
         }
+        // `PlaylistMembersSheet.svelte`'s note: the titles only this person can
+        // play (their uploads) stay theirs on a shared list.
+        val private = state.page?.meta?.privateTracks?.toInt() ?: 0
+        if (private > 0) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
+                Icon(
+                    glyph = NzGlyph.Eye,
+                    size = 15.dp,
+                    tint = colors.dim,
+                    contentDescription = null,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(privateNote(private), style = Sillon.type.bodySmall, color = colors.dim)
+            }
+        }
         if (sheet.role == PlaylistRole.EDITOR || sheet.role == PlaylistRole.VIEWER) {
             NzButton(
                 text = "Quitter la playlist",
@@ -951,3 +969,11 @@ fun AddTracksSheet(
         }
     }
 }
+
+/** « 1 titre privé ne sera pas visible par les autres. » — the web's own agreement. */
+internal fun privateNote(count: Int): String =
+    if (count > 1) {
+        "$count titres privés ne seront pas visibles par les autres."
+    } else {
+        "$count titre privé ne sera pas visible par les autres."
+    }
