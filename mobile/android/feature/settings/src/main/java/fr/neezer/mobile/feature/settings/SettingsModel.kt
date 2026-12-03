@@ -23,6 +23,7 @@ import uniffi.nz_ffi.DeezerStatusData
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.ReleaseSettingsChange
 import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.SharedLinkData
 import uniffi.nz_ffi.ServerSettingsData
 import uniffi.nz_ffi.ServicesData
 import uniffi.nz_ffi.SettingsData
@@ -74,6 +75,8 @@ class SettingsModel(
     private val discovery: DiscoveryPrefs? = AppSettings.discovery(),
     /** The administrator's releases check; `null` without a core. */
     private val releasesAdmin: ReleasesAdmin? = AppSettings.releases(),
+    /** « Liens partagés »; `null` without a core. */
+    private val sharedLinks: SharedLinks? = AppSettings.sharedLinks(),
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -119,6 +122,10 @@ class SettingsModel(
         val releases: ReleaseSettingsData? = null,
         /** A releases setting is being written: its controls wait (`relSaving`). */
         val releasesSaving: Boolean = false,
+        /** « Liens partagés » (`SharedLinks.svelte`): the list, or why it is not here. */
+        val links: Section<List<SharedLinkData>> = Section(),
+        /** The link « Révoquer » is cutting (`busy`): its buttons wait. */
+        val revoking: String? = null,
         /**
          * `/api/me`'s `user.admin`, read from the SESSION — no request.
          *
@@ -150,6 +157,7 @@ class SettingsModel(
     private var job: Job? = null
     private var discoveryJob: Job? = null
     private var releasesPoll: Job? = null
+    private var linksJob: Job? = null
 
     /** The device's own settings, before any section asks for anything. */
     fun start() {
@@ -190,6 +198,7 @@ class SettingsModel(
             "sources" -> loadSources()
             "account" -> {
                 loadServices()
+                loadSharedLinks()
                 state = state.copy(versions = service.versions())
             }
             "discovery" -> {
@@ -470,6 +479,51 @@ class SettingsModel(
                 cached = { withContext(io) { service.cachedServices() } },
                 fresh = { withContext(io) { service.services() } },
             ).collect { screen -> state = state.copy(services = screen.asSection()) }
+        }
+    }
+
+    // --- Liens partagés ------------------------------------------------------
+
+    /** Without a core there is no list to load: the card is not drawn. */
+    val canListSharedLinks: Boolean get() = sharedLinks != null
+
+    /** `SharedLinks.svelte#load`: one request, the list or its cause (rule 3). */
+    fun loadSharedLinks() {
+        val port = sharedLinks ?: return
+        linksJob?.cancel()
+        state = state.copy(links = state.links.copy(loading = true, failure = null))
+        linksJob = scope.launch {
+            state = try {
+                state.copy(links = Section(data = withContext(io) { port.list() }))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.copy(links = Section(data = state.links.data, stale = state.links.data != null, failure = NzErrors.text(e)))
+            }
+        }
+    }
+
+    /**
+     * « Révoquer », after its confirmation: the row goes once the SERVER has
+     * cut the link — a public page that still answers must not look revoked.
+     */
+    fun revokeSharedLink(id: String) {
+        val port = sharedLinks ?: return
+        if (state.revoking != null) return
+        state = state.copy(revoking = id)
+        scope.launch {
+            try {
+                withContext(io) { port.revoke(id) }
+                val left = state.links.data.orEmpty().filterNot { it.id == id }
+                state = state.copy(links = state.links.copy(data = left))
+                toast("Lien révoqué")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Révocation impossible : ${NzErrors.text(e)}")
+            } finally {
+                state = state.copy(revoking = null)
+            }
         }
     }
 

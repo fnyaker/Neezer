@@ -838,6 +838,7 @@ internal fun AccountSection(
             )
         }
     }
+    if (model.canListSharedLinks) SharedLinksCard(model, state)
     SettingsCard(
         title = "Serveur",
     ) {

@@ -9189,3 +9189,24 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   maintenant 503 `ffmpeg-missing` avec sa cause. La position de la session se lit EXTRAPOLÉE
   (`updated` + `speed`, comme l'interface système) : `dumpsys` imprime la position du dernier
   changement d'état, immobile pendant une lecture.
+
+## Réglages D3 : ce que les cartes de la parité ont appris (2026-12-03)
+
+- **Une commande, une clé.** `PUT /api/releases/settings` (et tout réglage serveur qui accepte un
+  sous-ensemble) reçoit un `ReleaseSettingsChange` partiel : seuls les champs posés partent, comme
+  `Settings.svelte#saveReleases`. L'ancien `save_release_settings(on, every, window)` écrasait
+  `listened` et `close` qu'il ne connaissait pas. L'écran affiche la réponse bornée du serveur.
+- **Un champ numérique envoie une fois.** La valeur part quand le champ perd le focus ; « OK » ne
+  fait que lâcher le focus. Envoyer aussi sur « OK » faisait deux `PUT` (attrapé par
+  `ReleasesCardsTest.aFieldSendsItsOneKeyOnDone`).
+- **Un sondage vit avec sa page.** « Vérifier maintenant » lit le statut toutes les 2 s tant que
+  `running`, et `open()` annule ce travail en quittant la page : 1 check + 3 lectures pour une passe
+  qui répond « en cours » deux fois, 0 après.
+- **Une golden attend un ÉVÉNEMENT.** `groupsAt360` capturait parfois « Mes comptes » encore sur
+  « Chargement… » (une carte au-dessus, tout décalé) : `awaitText("Relier un compte")` avant de
+  défiler, borné à 50 tours de boucle. Trois passes `--rerun-tasks` identiques.
+- **Une ligne de liste à 360 dp :** deux icônes côte à côte (48 dp chacune) laissaient 140 dp au
+  texte et coupaient « Expire le 3 janvier 2027 ». Quand la ligne fait déjà trois lignes, les icônes
+  s'empilent dans une colonne de 48 dp, et chaque information a sa propre ligne avec ellipse
+  (`SharedLinksSection.kt`). Une révocation retire la ligne APRÈS la réponse du serveur : un lien
+  public qui répond encore ne doit pas avoir l'air coupé.

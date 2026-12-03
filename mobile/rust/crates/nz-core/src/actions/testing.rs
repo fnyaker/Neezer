@@ -331,6 +331,15 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
             ok(r#"{"link":{"id":"track-share","token":"track-token",
                 "url":"/t/track-token","created":"2026-11-18T10:00:00","expires":null}}"#)
         }
+        ("GET", "/api/track-shares") => ok(r#"{"links":[{"id":"9f1c","token":"abc","url":"/t/abc",
+                "created":"2026-11-30T10:00:00","expires":"2027-01-03T10:00:00",
+                "last_used":"2026-12-01T08:00:00",
+                "track":{"id":"3000168","title":"Été","artist":"Les Voisins",
+                "album":"Le matin","cover":"/api/cover/3000168"}},
+               {"id":"77aa","token":"def","url":"/t/def","created":"2026-11-01T10:00:00",
+                "expires":null,"last_used":null,
+                "track":{"id":"3000169","title":"Hiver","artist":null,"album":null,"cover":null}}]}"#),
+        ("DELETE", route) if route.starts_with("/api/track-shares/") => ok(r#"{"revoked":1}"#),
         ("GET", route) if route.ends_with("/share") => ok(r#"{"link":null}"#),
         ("POST", route) if route.ends_with("/share") => ok(
             r#"{"link":{"token":"tok-1","url":"/shared/playlist/tok-1","created":"2026-11-18T10:00:00"}}"#,

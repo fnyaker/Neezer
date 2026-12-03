@@ -125,6 +125,10 @@ class SettingsGoldenTest {
             )
         }
         render(section = "sources", service = service)
+        // « Mes comptes » loads on its own flow: the capture waits for it (an
+        // EVENT — its « Relier un compte » — never a duration). One run in a few
+        // caught it on « Chargement… », which moved every card below.
+        awaitText("Relier un compte")
         rule.composeRule.onNodeWithText("Groupes", useUnmergedTree = true).performScrollTo()
         rule.composeRule.onAllNodesWithText("Membres")[0].performScrollTo().performClick()
         rule.composeRule.waitForIdle()
@@ -175,6 +179,17 @@ class SettingsGoldenTest {
             rule.composeRule.onNodeWithText(line).assertDoesNotExist()
         }
         rule.capture("settings-lecture-${width}dp-f$scale.png")
+    }
+
+    /** Lets the model's flows land until [text] is drawn (bounded: 50 turns). */
+    private fun awaitText(text: String) {
+        repeat(50) {
+            shadowOf(Looper.getMainLooper()).idle()
+            rule.composeRule.waitForIdle()
+            if (rule.composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()) return
+            rule.composeRule.mainClock.advanceTimeBy(100)
+        }
+        rule.composeRule.onNodeWithText(text).assertExists()
     }
 
     private fun render(section: String?, fontScale: Float = 1f, service: FakeSettingsService = FakeSettingsService()) {

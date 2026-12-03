@@ -44,6 +44,7 @@
 
 mod lanes;
 mod menu;
+mod shares;
 mod store;
 mod wire;
 
@@ -61,6 +62,7 @@ pub use menu::{
     DL_QUALITIES, LastPlaylist, MenuAction, MenuContext, MenuEntry, MenuItem, MenuPerson, Surface,
     build,
 };
+pub use shares::{SharedLink, expiry_label, listened_label};
 
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
@@ -514,6 +516,36 @@ impl Core {
             origin.trim_end_matches('/'),
             wire::seg(reference_of(id))
         ))
+    }
+
+    /// `GET /api/track-shares` — « Liens partagés »: every live link this
+    /// account holds, newest first, each made whole against the server's origin.
+    pub async fn shared_links(&self) -> Result<Vec<SharedLink>, CoreError> {
+        let origin = self.origin().ok_or_else(|| CoreError::Invalid {
+            detail: "Aucun serveur n'est configuré".to_owned(),
+        })?;
+        let origin = origin.as_str().to_owned();
+        let answer = self
+            .spend(|api| async move { Ok(api.track_shares().await?) })
+            .await?;
+        Ok(answer
+            .links
+            .into_iter()
+            .map(|entry| shares::row(&origin, entry))
+            .collect())
+    }
+
+    /// `DELETE /api/track-shares/<id>` — « Révoquer »: the public page stops
+    /// answering at once (the server stamps `revoked`).
+    pub async fn revoke_shared_link(&self, id: &str) -> Result<(), CoreError> {
+        let id = id.trim().to_owned();
+        if id.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "lien inconnu".to_owned(),
+            });
+        }
+        self.spend(|api| async move { Ok(api.revoke_track_share(&id).await?) })
+            .await
     }
 
     /// The per-account playlist list, as choices, with the last one marked.
@@ -1110,6 +1142,31 @@ mod tests {
         assert!(episode.ends_with("/api/share/file/66666666-6666-4666-8666-666666666666"));
         assert_eq!(server.count(), 0);
         assert_eq!(server.accepted(), 0);
+    }
+
+    /// « Liens partagés »: ONE request lists every live link, each made whole
+    /// and worded as the web words it; « Révoquer » is one DELETE of that id.
+    #[tokio::test]
+    async fn the_shared_links_list_in_one_request_and_revoke_in_one() {
+        let (server, _dir, core) = testing::configured().await;
+        let links = core.shared_links().await.expect("the links");
+        assert_eq!(server.routes(), ["GET /api/track-shares"]);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].url, format!("{}/t/abc", server.base()));
+        assert_eq!(links[0].title, "Été");
+        assert_eq!(links[0].cover.as_deref(), Some("/api/cover/3000168"));
+        assert_eq!(links[0].expiry, "Expire le 3 janvier 2027");
+        assert_eq!(links[0].listened, "Écouté le 1 déc.");
+        assert_eq!(links[1].artist, "");
+        assert_eq!(links[1].expiry, "Sans expiration");
+        assert_eq!(links[1].listened, "Pas encore écouté");
+
+        server.forget();
+        core.revoke_shared_link("9f1c").await.expect("revoked");
+        assert_eq!(server.routes(), ["DELETE /api/track-shares/9f1c"]);
+        server.forget();
+        assert!(core.revoke_shared_link("  ").await.is_err());
+        assert_eq!(server.count(), 0, "an empty id sends nothing");
     }
 
     /// The row key's id part is the reference a request names (the SPA's

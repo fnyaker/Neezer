@@ -9,6 +9,7 @@ import fr.neezer.mobile.designsystem.NzThemeKind
 import uniffi.nz_ffi.AccessData
 import uniffi.nz_ffi.ReleaseSettingsChange
 import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.SharedLinkData
 import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.DeezerStatusData
@@ -202,6 +203,11 @@ object AppSettings {
         NzBridge.core?.screens()?.let(::NzDiscoveryPrefs)
     }.getOrNull()
 
+    /** « Liens partagés »: this account's public track links. */
+    fun sharedLinks(): SharedLinks? = runCatching {
+        NzBridge.core?.screens()?.let(::NzSharedLinks)
+    }.getOrNull()
+
     /** The administrator's releases check (« Nouveautés », « Sources de découverte »). */
     fun releases(): ReleasesAdmin? = runCatching {
         NzBridge.core?.screens()?.let(::NzReleasesAdmin)
@@ -225,6 +231,25 @@ interface ReleasesAdmin {
 
     /** `POST /api/releases/check`: the server's worker runs it, this answers at once. */
     suspend fun check(): ReleaseSettingsData
+}
+
+/**
+ * `/api/track-shares` (`SharedLinks.svelte`): every live public link this
+ * account holds, and « Révoquer ». A link is a capability — one track, no
+ * account — so cutting it is the owner's own action, from here.
+ */
+interface SharedLinks {
+    /** `GET /api/track-shares`, newest first. */
+    suspend fun list(): List<SharedLinkData>
+
+    /** `DELETE /api/track-shares/<id>`. */
+    suspend fun revoke(id: String)
+}
+
+class NzSharedLinks(private val screens: uniffi.nz_ffi.Screens) : SharedLinks {
+    override suspend fun list(): List<SharedLinkData> = screens.sharedLinks()
+
+    override suspend fun revoke(id: String) = screens.revokeSharedLink(id)
 }
 
 class NzReleasesAdmin(private val screens: uniffi.nz_ffi.Screens) : ReleasesAdmin {

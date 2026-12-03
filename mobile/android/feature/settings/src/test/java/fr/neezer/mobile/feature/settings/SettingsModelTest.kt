@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.ReleaseSettingsChange
 import uniffi.nz_ffi.ReleaseSettingsData
+import uniffi.nz_ffi.SharedLinkData
 
 /**
  * Réglages' rules, on the JVM: the counts (what a section asks), the four states
@@ -48,6 +49,7 @@ class SettingsModelTest {
         playback: PlaybackAudio? = null,
         discovery: DiscoveryPrefs? = null,
         releases: ReleasesAdmin? = null,
+        links: SharedLinks? = null,
     ): SettingsModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher)
@@ -62,7 +64,25 @@ class SettingsModelTest {
             playback = playback,
             discovery = discovery,
             releasesAdmin = releases,
+            sharedLinks = links,
         )
+    }
+
+    /** `/api/track-shares`: the rows, each request, and a refusal on demand. */
+    private class FakeLinks(var rows: List<SharedLinkData> = listOf(sharedLink("a"), sharedLink("b"))) : SharedLinks {
+        val calls = mutableListOf<String>()
+        var failList = false
+        var refuseRevoke = false
+        override suspend fun list(): List<SharedLinkData> {
+            calls += "list"
+            if (failList) error("hors ligne")
+            return rows
+        }
+        override suspend fun revoke(id: String) {
+            calls += "revoke $id"
+            if (refuseRevoke) error("404 not found")
+            rows = rows.filterNot { it.id == id }
+        }
     }
 
     /** `/api/releases/settings`: the kept copy, each request, and the server's clamp. */
@@ -657,6 +677,49 @@ class SettingsModelTest {
         advanceTimeBy(10 * SettingsModel.RELEASES_POLL_MS)
         assertEquals(listOf("check"), releases.calls)
     }
+
+    // --- Liens partagés -------------------------------------------------------
+
+    /** Opening « Compte » lists the links in ONE request. */
+    @Test
+    fun the_account_page_lists_the_shared_links_in_one_request() = runTest {
+        val links = FakeLinks()
+        val model = model(FakeSettingsService(), links = links)
+        model.open("account")
+        assertEquals(listOf("list"), links.calls)
+        assertEquals(listOf("a", "b"), model.state.links.data?.map { it.id })
+    }
+
+    /** A list that cannot load names its cause, and « Réessayer » asks again. */
+    @Test
+    fun a_shared_links_failure_names_its_cause_and_retries() = runTest {
+        val links = FakeLinks().apply { failList = true }
+        val model = model(FakeSettingsService(), links = links)
+        model.open("account")
+        assertNotNull(model.state.links.failure)
+        links.failList = false
+        model.loadSharedLinks()
+        assertNull(model.state.links.failure)
+        assertEquals(2, model.state.links.data?.size)
+    }
+
+    /** The row goes once the server cut the link; a refusal keeps it, with its cause. */
+    @Test
+    fun revoking_removes_the_row_only_once_the_server_cut_it() = runTest {
+        val links = FakeLinks()
+        val toasts = mutableListOf<String>()
+        val model = model(FakeSettingsService(), toasts, links = links)
+        model.open("account")
+        model.revokeSharedLink("a")
+        assertEquals(listOf("b"), model.state.links.data?.map { it.id })
+        assertEquals("Lien révoqué", toasts.last())
+        assertNull(model.state.revoking)
+
+        links.refuseRevoke = true
+        model.revokeSharedLink("b")
+        assertEquals(listOf("b"), model.state.links.data?.map { it.id })
+        assertTrue(toasts.last().startsWith("Révocation impossible"))
+    }
 }
 
 /** A releases status as `neezer/releases.py#status` answers it. */
@@ -686,3 +749,16 @@ internal fun releasesData(
     foundLastfm = 5u,
     extError = extError,
 )
+
+/** One row of « Liens partagés ». */
+internal fun sharedLink(id: String, title: String = "Titre $id", artist: String = "Les Voisins du dessus"): SharedLinkData =
+    SharedLinkData(
+        id = id,
+        url = "https://neezer.example/t/$id",
+        title = title,
+        artist = artist,
+        cover = null,
+        trackId = "track-$id",
+        expiry = "Expire le 3 janvier 2027",
+        listened = "Écouté le 1 déc.",
+    )

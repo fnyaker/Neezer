@@ -620,6 +620,55 @@ impl Screens {
             .await
             .map_err(NzError::from)
     }
+
+    /// `GET /api/track-shares` — « Liens partagés », newest first.
+    pub async fn shared_links(&self) -> Result<Vec<SharedLinkData>, NzError> {
+        self.core()
+            .shared_links()
+            .await
+            .map(|links| links.into_iter().map(Into::into).collect())
+            .map_err(NzError::from)
+    }
+
+    /// `DELETE /api/track-shares/<id>` — « Révoquer ».
+    pub async fn revoke_shared_link(&self, id: String) -> Result<(), NzError> {
+        self.core()
+            .revoke_shared_link(&id)
+            .await
+            .map_err(NzError::from)
+    }
+}
+
+/// One row of « Liens partagés » (`SharedLinks.svelte`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SharedLinkData {
+    pub id: String,
+    /// The public page, whole: what « Copier le lien » copies.
+    pub url: String,
+    pub title: String,
+    pub artist: String,
+    /// A server path (`/api/cover/<id>`).
+    pub cover: Option<String>,
+    pub track_id: String,
+    /// « Expire le 3 janvier 2027 », « Sans expiration ».
+    pub expiry: String,
+    /// « Écouté le 1 déc. », « Pas encore écouté ».
+    pub listened: String,
+}
+
+impl From<core::SharedLink> for SharedLinkData {
+    fn from(link: core::SharedLink) -> Self {
+        SharedLinkData {
+            id: link.id,
+            url: link.url,
+            title: link.title,
+            artist: link.artist,
+            cover: link.cover,
+            track_id: link.track_id,
+            expiry: link.expiry,
+            listened: link.listened,
+        }
+    }
 }
 
 #[cfg(test)]
