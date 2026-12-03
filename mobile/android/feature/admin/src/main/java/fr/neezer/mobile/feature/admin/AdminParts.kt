@@ -70,14 +70,23 @@ internal fun AdminCard(
     title: String,
     subtitle: String? = null,
     modifier: Modifier = Modifier,
+    /** A sheet's « Fermer », in the header beside the title (`InviteSheet.svelte`). */
+    onClose: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val colors = Sillon.colors
     NzCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Text(text = title, style = Sillon.type.label, color = colors.tx)
-            if (subtitle != null) {
-                Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim)
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    Text(text = title, style = Sillon.type.label, color = colors.tx)
+                    if (subtitle != null) {
+                        Text(text = subtitle, style = Sillon.type.bodySmall, color = colors.dim)
+                    }
+                }
+                if (onClose != null) {
+                    NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = onClose)
+                }
             }
             content()
         }

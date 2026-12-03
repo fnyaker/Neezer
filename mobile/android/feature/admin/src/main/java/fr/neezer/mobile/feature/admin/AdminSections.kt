@@ -584,6 +584,7 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
             source != null -> "L'ancien lien sera révoqué."
             else -> "Usage unique, un seul compte."
         },
+        onClose = if (issued != null) null else model::closeSheet,
     ) {
         if (issued != null) {
             androidx.compose.foundation.text.selection.SelectionContainer {
@@ -604,37 +605,26 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
             return@AdminCard
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = if (source != null) "Pour qui" else "Pour qui ? (facultatif)",
-                    style = Sillon.type.labelSmall,
-                    color = colors.dim,
-                )
-            }
-            NzIconButton(glyph = NzGlyph.Close, contentDescription = "Fermer", onClick = model::closeSheet)
-        }
         if (source != null) {
-            Text(text = source.note ?: "Sans note", style = Sillon.type.body, color = colors.tx)
+            // The SPA's `dl.facts`: who it is for, and the validity the new link
+            // KEEPS — nothing to choose, so no chips.
+            InviteFact("Pour qui", source.note ?: "Sans note")
+            InviteFact("Durée", AdminCopy.inviteDuration(source))
         } else {
             AdminField(
-                label = "Note, pour vous y retrouver",
+                label = "Pour qui ? (facultatif)",
                 value = note,
                 onValue = { if (it.length <= 64) note = it },
                 numeric = false,
                 hint = "${note.length}/64",
             )
+            AdminSubtitle("Durée de validité")
+            AdminChips(
+                options = AdminCopy.INVITE_DURATIONS.map { it.first.toString() to it.second },
+                selected = ttl.toString(),
+                onSelect = { id -> ttl = id.toUInt() },
+            )
         }
-        AdminSubtitle("Durée de validité")
-        AdminChips(
-            options = AdminCopy.INVITE_DURATIONS.map { it.first.toString() to it.second },
-            selected = if (source != null) source.id else ttl.toString(),
-            onSelect = { id -> if (source == null) ttl = id.toUInt() },
-        )
         state.actionError?.let { AdminError(it) }
         AdminActions {
             NzButton(
@@ -652,6 +642,15 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
                 )
             }
         }
+    }
+}
+
+/** One `dt`/`dd` pair of the SPA's `dl.facts`. */
+@Composable
+private fun InviteFact(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(text = label, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
+        Text(text = value, style = Sillon.type.body, color = Sillon.colors.tx)
     }
 }
 

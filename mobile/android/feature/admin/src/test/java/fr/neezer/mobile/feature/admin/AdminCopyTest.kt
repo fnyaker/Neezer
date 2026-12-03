@@ -144,4 +144,17 @@ class AdminCopyTest {
         assertEquals("Sur ce serveur", AdminCopy.transcribeDestination("server", 0, 0))
         assertEquals("", AdminCopy.transcribeDestination(null, 0, 0))
     }
+
+    @Test
+    fun a_renewed_link_names_the_validity_it_keeps() {
+        // InviteSheet.svelte#sourceDuration: expires - created, clamped, named as a chip.
+        assertEquals("7 jours", AdminCopy.inviteDuration(AdminFixtures.invite(expires = "2099-11-23T09:00:00")))
+        assertEquals("1 heure", AdminCopy.inviteDuration(AdminFixtures.invite(expires = "2099-11-16T10:00:00")))
+        assertEquals("2 jours", AdminCopy.inviteDuration(AdminFixtures.invite(expires = "2099-11-18T09:00:00")))
+        // Clamped to 30 days, and to 1 hour when the dates are inverted.
+        assertEquals("30 jours", AdminCopy.inviteDuration(AdminFixtures.invite(expires = "2100-11-16T09:00:00")))
+        assertEquals("1 heure", AdminCopy.inviteDuration(AdminFixtures.invite(expires = "2099-11-15T09:00:00")))
+        // No dates: the default the sheet opens on.
+        assertEquals("7 jours", AdminCopy.inviteDuration(AdminFixtures.invite(expires = null)))
+    }
 }

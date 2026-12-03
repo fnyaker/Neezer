@@ -225,6 +225,21 @@ object AdminCopy {
         return runCatching { LocalDateTime.parse(iso.trim().removeSuffix("Z")) }.getOrNull()
     }
 
+    /**
+     * `InviteSheet.svelte#sourceDuration` — the validity a renewed link keeps:
+     * `expires - created`, clamped to 1 h..30 j, named like the chips when it is
+     * one of them, in days otherwise.
+     */
+    fun inviteDuration(invite: AdminInviteRow): String {
+        val start = at(invite.created)
+        val end = at(invite.expires)
+        val raw = if (start != null && end != null) java.time.Duration.between(start, end).seconds else 0L
+        val seconds = (if (raw == 0L) INVITE_DEFAULT_TTL.toLong() else raw).coerceIn(3_600L, 2_592_000L)
+        INVITE_DURATIONS.firstOrNull { it.first.toLong() == seconds }?.let { return it.second }
+        val days = Math.round(seconds / 86_400.0)
+        return "$days jour" + if (days > 1) "s" else ""
+    }
+
     fun shortDate(iso: String?): String =
         at(iso)?.toLocalDate()?.format(DATE) ?: "—"
 
