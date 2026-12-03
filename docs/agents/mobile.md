@@ -9166,6 +9166,21 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     réponse (règle 4), UNE écriture (`setEntityFavorite("album", …)`), un second toucher n'envoie
     rien ; un refus le vide et dit pourquoi. Enregistré, il reste allumé en accent : désactivé, il
     sortait gris, c'est-à-dire « pas en favori » (`ReleasesModelTest`, `discovery-nouveautes-360dp-f1.0.png`).
+28. **« Partager… » ouvre la feuille de partage du web** (`ShareSheet.svelte`) au lieu de poser le
+    lien à l'aveugle dans la feuille système : onglet « Lien » d'abord (UN `GET /track/<id>/share` à
+    l'ouverture, rien de créé ; « Partager le lien » crée au premier appui, UN `POST`, puis réutilise ;
+    « Révoquer ce lien » demande d'abord, puis UN `DELETE /track-shares/<id>`), « Fichier complet »
+    ensuite (Original / MP3 320 / AAC ; un épisode n'a ni page publique ni MP3 320). Le fichier passe
+    par `ShareFiles`, tenu par le PROCESSUS (règle 2) : fermer la feuille ne coupe pas un FLAC de
+    40 Mo, et la fin ou sa CAUSE arrive en toast. « Télécharger » demande où au SAF (`CreateDocument`
+    dont le type suit l'extension), écrit d'abord dans `files/shares/` (pas `cacheDir`, vidé sous
+    pression), copie, puis supprime le brouillon et son `.part` ; un échec retire le document vide.
+    « Partager » écrit sous son vrai nom dans `cache/shared/titles/` (ce qu'expose déjà le
+    FileProvider de `:feature:setup`) et donne la permission par `ClipData`. Le cœur télécharge sur la
+    voie `Bulk` (règle 1) et refuse un format inconnu sans requête (`download_share_file`). Les refus
+    disent les mots du web par statut (404, 409 « pas encore archivé », 429, 5xx). Pas de « Quiconque a
+    le lien peut l'écouter. » : ligne d'aide (règle 5). `NzChip` dit maintenant `selected` aux
+    lecteurs d'écran (`ShareSheetModelTest`, `ShareSheetScreenshotTest`, `partage-*-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

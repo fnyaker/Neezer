@@ -79,6 +79,7 @@ class TrackActionsModelTest {
         var failReplace: Exception? = null
         var failDelete: Exception? = null
         var failShare: Exception? = null
+        var shareCalls = 0
         var admin = false
         var lastPlaylist: uniffi.nz_ffi.LastPlaylist? = null
         val likes = mutableListOf<Pair<String, Boolean>>()
@@ -238,6 +239,7 @@ class TrackActionsModelTest {
         override suspend fun deleteUploads(keys: List<String>): MutationReport = deleteTracks(keys)
 
         override suspend fun shareLink(kind: String, id: String): String {
+            shareCalls++
             failShare?.let { throw it }
             // A title is the public page; an episode is still the archived file.
             return if (kind == "episode") {
@@ -810,30 +812,17 @@ class TrackActionsModelTest {
 
     // -- sharing ---------------------------------------------------------------
 
-    /// "Partager…" asks the core for the address and hands it to the platform's
-    /// own sheet — the link is the person's to send.
+    /// « Partager… » opens the share sheet (`ShareSheet.svelte`) and sends
+    /// nothing from the menu: the sheet reads the link itself, once.
     @Test
-    fun sharing_hands_the_core_link_to_the_platform() {
-        val harness = Harness()
-        harness.model.share()
-        assertEquals(1, harness.sharer.shared.size)
-        val (link, title) = harness.sharer.shared.single()
-        assertTrue(link.endsWith("/t/track-token"))
-        assertTrue(title.contains("Ouverture"))
-        assertEquals(1, harness.closed)
-    }
-
-    @Test
-    fun a_failed_share_offers_its_retry() {
+    fun sharing_opens_the_share_sheet_and_sends_nothing() {
         val service = FakeService()
-        service.failShare = TrackActionsFixtures.offline()
         val harness = Harness(service = service)
         harness.model.share()
+        assertEquals(TrackActionsModel.Sheet.Share, harness.model.state.value.sheet)
+        assertEquals(0, service.shareCalls)
         assertEquals(0, harness.sharer.shared.size)
-        assertEquals("Réessayer", harness.toasts.last().action)
-        service.failShare = null
-        harness.toasts.last().run?.invoke()
-        assertEquals(1, harness.sharer.shared.size)
+        assertEquals("the host stays open under the share sheet", 0, harness.closed)
     }
 
     // -- what the host does ----------------------------------------------------

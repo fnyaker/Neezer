@@ -663,6 +663,62 @@ impl Screens {
             .await
             .map_err(NzError::from)
     }
+
+    /// The share sheet's « Lien » tab: the title's live link, or `None` (one GET).
+    pub async fn track_share(&self, key: String) -> Result<Option<TrackShareData>, NzError> {
+        self.core()
+            .track_share(&key)
+            .await
+            .map(|link| link.map(Into::into))
+            .map_err(NzError::from)
+    }
+
+    /// « Partager le lien » with no link yet: mints it (one POST).
+    pub async fn create_track_share(&self, key: String) -> Result<TrackShareData, NzError> {
+        self.core()
+            .create_track_share(&key)
+            .await
+            .map(Into::into)
+            .map_err(NzError::from)
+    }
+
+    /// « Fichier complet »: the whole file, `fmt` `None` for the archive as it
+    /// is, written to `destination` on the `Bulk` lane. Answers the bytes.
+    pub async fn download_share_file(
+        &self,
+        key: String,
+        fmt: Option<String>,
+        destination: String,
+    ) -> Result<u64, NzError> {
+        self.core()
+            .download_share_file(&key, fmt.as_deref(), std::path::PathBuf::from(destination))
+            .await
+            .map_err(NzError::from)
+    }
+}
+
+/// The share sheet's live link (`ShareSheet.svelte`'s « Lien » tab).
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct TrackShareData {
+    /// What « Révoquer ce lien » sends.
+    pub id: String,
+    /// The public page, whole.
+    pub url: String,
+    /// « Expire le 3 janvier 2027 », « Sans expiration ».
+    pub expiry: String,
+    /// « Dernière écoute le 01/12/2026 », « Pas encore écouté ».
+    pub listened: String,
+}
+
+impl From<core::TrackShareView> for TrackShareData {
+    fn from(link: core::TrackShareView) -> Self {
+        TrackShareData {
+            id: link.id,
+            url: link.url,
+            expiry: link.expiry,
+            listened: link.listened,
+        }
+    }
 }
 
 /// One row of « Liens partagés » (`SharedLinks.svelte`).

@@ -1,0 +1,184 @@
+package fr.neezer.mobile.feature.trackactions
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.designsystem.NzToasts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+/** Where a shared file is written, copied and handed over: the disk and the system. */
+interface ShareFileSystem {
+    /** A fresh app-private path for a file to be SAVED (not `cacheDir`: emptied under pressure). */
+    fun scratch(): String
+
+    /** The path a file to be SENT takes (`cache/shared/<name>`, what the FileProvider exposes). */
+    fun outbox(name: String): String
+
+    /** Copies [from] into the document the person chose. */
+    fun copy(from: String, to: String)
+
+    /** Removes the empty document the picker created (the download failed). */
+    fun discard(to: String)
+
+    fun delete(path: String)
+
+    /** Hands [path] to the system's share sheet; `false` when nothing could take it. */
+    fun send(path: String, mime: String, title: String): Boolean
+}
+
+/**
+ * The share sheet's « Télécharger » and « Partager » of a whole file, owned by
+ * the PROCESS (rule 2): closing the sheet does not drop a 40 MB FLAC halfway,
+ * and the result — or its CAUSE — arrives as a toast wherever the person is.
+ *
+ * One job at a time: a second press while one runs is ignored (the footer says
+ * « Préparation… »). The core fetches on the `Bulk` lane, so the file yields to
+ * what is playing (rule 1).
+ */
+class ShareFileJobs(
+    private val scope: CoroutineScope,
+    private val fs: ShareFileSystem,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val toast: (String) -> Unit = { NzToasts.show(it) },
+    private val causeText: (Throwable) -> String = { NzErrors.text(it) },
+) {
+    /** The job running: which title, and whether it is a send. */
+    data class Running(val key: String, val send: Boolean, val fileName: String)
+
+    private val _state = MutableStateFlow<Running?>(null)
+    val state: StateFlow<Running?> = _state.asStateFlow()
+
+    /** Fetches the file, then copies it into [destination] (a SAF document). */
+    fun save(port: SharePort, key: String, fmt: String?, fileName: String, destination: String) {
+        if (_state.value != null) return
+        _state.value = Running(key, send = false, fileName = fileName)
+        toast("Téléchargement lancé")
+        scope.launch {
+            var scratch: String? = null
+            try {
+                val path = withContext(io) { fs.scratch() }.also { scratch = it }
+                withContext(io) {
+                    port.downloadFile(key, fmt, path)
+                    fs.copy(path, destination)
+                }
+                toast("« $fileName » enregistré")
+            } catch (e: CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + io) { runCatching { fs.discard(destination) } }
+                throw e
+            } catch (e: Exception) {
+                withContext(io) { runCatching { fs.discard(destination) } }
+                toast("Échec du téléchargement : ${failure(e)}")
+            } finally {
+                scratch?.let { path ->
+                    withContext(kotlinx.coroutines.NonCancellable + io) {
+                        runCatching { fs.delete(path) }
+                        runCatching { fs.delete("$path.part") }
+                    }
+                }
+                _state.value = null
+            }
+        }
+    }
+
+    /** Fetches the file under its own name, then hands it to the system's sheet. */
+    fun send(port: SharePort, key: String, fmt: String?, fileName: String, title: String) {
+        if (_state.value != null) return
+        _state.value = Running(key, send = true, fileName = fileName)
+        scope.launch {
+            try {
+                val path = withContext(io) { fs.outbox(fileName) }
+                withContext(io) { port.downloadFile(key, fmt, path) }
+                if (!fs.send(path, shareMime(fileName), title)) {
+                    toast("Aucune application ne peut recevoir ce fichier.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Échec du partage : ${failure(e)}")
+            } finally {
+                _state.value = null
+            }
+        }
+    }
+
+    private fun failure(e: Throwable): String = shareFailure(e)
+        ?: (e as? java.io.IOException)?.message?.takeIf { it.isNotBlank() }
+        ?: causeText(e)
+}
+
+/** The real disk: `files/shares` to save from, `cache/shared` to send from. */
+class AndroidShareFileSystem(context: Context) : ShareFileSystem {
+    private val app = context.applicationContext
+    private val saving = File(app.filesDir, "shares")
+    private val sending = File(app.cacheDir, "shared/titles")
+
+    override fun scratch(): String {
+        saving.mkdirs()
+        // What a killed process left behind: only one job runs at a time.
+        saving.listFiles()?.forEach { it.delete() }
+        return File(saving, UUID.randomUUID().toString()).path
+    }
+
+    override fun outbox(name: String): String {
+        sending.mkdirs()
+        // The last file sent is no longer needed once another is: the receiving
+        // app copied it when the person picked it.
+        sending.listFiles()?.forEach { it.delete() }
+        return File(sending, name).path
+    }
+
+    override fun copy(from: String, to: String) {
+        val output = app.contentResolver.openOutputStream(Uri.parse(to), "wt")
+            ?: throw java.io.IOException("le fichier choisi n'a pas pu être ouvert")
+        File(from).inputStream().use { input -> output.use { input.copyTo(it, 64 * 1024) } }
+    }
+
+    override fun discard(to: String) {
+        runCatching { android.provider.DocumentsContract.deleteDocument(app.contentResolver, Uri.parse(to)) }
+    }
+
+    override fun delete(path: String) {
+        File(path).delete()
+    }
+
+    override fun send(path: String, mime: String, title: String): Boolean {
+        val uri = runCatching {
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", File(path))
+        }.getOrNull() ?: return false
+        val send = Intent(Intent.ACTION_SEND)
+            .setType(mime)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // The grant travels with the chooser only through ClipData.
+        send.clipData = ClipData.newRawUri(File(path).name, uri)
+        val chooser = Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { app.startActivity(chooser) }.isSuccess
+    }
+}
+
+/** The process's one [ShareFileJobs] (the sheet comes and goes). */
+object ShareFiles {
+    @Volatile
+    private var shared: ShareFileJobs? = null
+
+    fun get(context: Context): ShareFileJobs = shared ?: synchronized(this) {
+        shared ?: ShareFileJobs(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            fs = AndroidShareFileSystem(context),
+        ).also { shared = it }
+    }
+}

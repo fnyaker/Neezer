@@ -62,7 +62,7 @@ pub use menu::{
     DL_QUALITIES, LastPlaylist, MenuAction, MenuContext, MenuEntry, MenuItem, MenuPerson, Surface,
     build,
 };
-pub use shares::{SharedLink, expiry_label, listened_label};
+pub use shares::{SharedLink, TrackShareView, expiry_label, last_listen_label, listened_label};
 
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
@@ -227,6 +227,10 @@ pub fn reference_of(key: &str) -> &str {
         _ => key,
     }
 }
+
+/// The formats `GET /api/share/file` transcodes to (`neezer/webui/share.py`'s
+/// `_FORMATS`); anything else is refused before a request leaves.
+const SHARE_FORMATS: [&str; 3] = ["mp3", "m4a", "flac"];
 
 /// The running counters of one tag, so a call can book what it spent.
 #[derive(Debug, Clone, Copy, Default)]
@@ -546,6 +550,86 @@ impl Core {
         }
         self.spend(|api| async move { Ok(api.revoke_track_share(&id).await?) })
             .await
+    }
+
+    /// The share sheet's « Lien » tab (`ShareSheet.svelte#loadLink`): the title's
+    /// live public link, or `None` — ONE `GET`, nothing minted.
+    pub async fn track_share(&self, key: &str) -> Result<Option<TrackShareView>, CoreError> {
+        let origin = self.share_origin()?;
+        let reference = reference_of(key).to_owned();
+        let answer = self
+            .spend(|api| async move { Ok(api.track_share(&reference).await?) })
+            .await?;
+        Ok(answer.link.and_then(|link| shares::view(&origin, link)))
+    }
+
+    /// « Partager le lien » with no link yet (`ShareSheet.svelte#createLink`):
+    /// ONE `POST` mints it (the server hands back the live one if it exists).
+    pub async fn create_track_share(&self, key: &str) -> Result<TrackShareView, CoreError> {
+        let origin = self.share_origin()?;
+        let reference = reference_of(key).to_owned();
+        let answer = self
+            .spend(|api| async move { Ok(api.create_track_share(&reference).await?) })
+            .await?;
+        answer
+            .link
+            .and_then(|link| shares::view(&origin, link))
+            .ok_or_else(|| CoreError::Invalid {
+                detail: "le serveur n'a pas rendu de lien de partage".to_owned(),
+            })
+    }
+
+    /// « Fichier complet » (`ShareSheet.svelte#download`/`#share`): `GET
+    /// /api/share/file/<id>?fmt=` into `destination`, on the `Bulk` lane — a
+    /// file to save or send is never what the person is listening to (rule 1).
+    /// `fmt` is `None` for the archive as it is (FLAC, or a podcast's MP3), or
+    /// one of the server's formats. Answers the bytes written.
+    pub async fn download_share_file(
+        &self,
+        key: &str,
+        fmt: Option<&str>,
+        destination: std::path::PathBuf,
+    ) -> Result<u64, CoreError> {
+        let fmt = fmt.map(str::trim).filter(|fmt| !fmt.is_empty());
+        if let Some(fmt) = fmt
+            && !SHARE_FORMATS.contains(&fmt)
+        {
+            return Err(CoreError::Invalid {
+                detail: format!("format inconnu : {fmt}"),
+            });
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| CoreError::Internal {
+                detail: format!("{} : {error}", parent.display()),
+            })?;
+        }
+        let mut path = format!("/share/file/{}", wire::seg(reference_of(key)));
+        if let Some(fmt) = fmt {
+            path.push_str("?fmt=");
+            path.push_str(fmt);
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        self.spend(|api| async move {
+            let report = api
+                .download_to(
+                    nz_api::Lane::Bulk,
+                    &path,
+                    &destination,
+                    |_done, _total| {},
+                    &cancel,
+                )
+                .await?;
+            Ok(report.bytes)
+        })
+        .await
+    }
+
+    fn share_origin(&self) -> Result<String, CoreError> {
+        self.origin()
+            .map(|origin| origin.as_str().to_owned())
+            .ok_or_else(|| CoreError::Invalid {
+                detail: "Aucun serveur n'est configuré".to_owned(),
+            })
     }
 
     /// The per-account playlist list, as choices, with the last one marked.
@@ -1142,6 +1226,53 @@ mod tests {
         assert!(episode.ends_with("/api/share/file/66666666-6666-4666-8666-666666666666"));
         assert_eq!(server.count(), 0);
         assert_eq!(server.accepted(), 0);
+    }
+
+    /// The share sheet reads the live link in ONE `GET` (no link: nothing is
+    /// minted), « Partager le lien » mints it in ONE `POST`, and « Fichier
+    /// complet » is one `GET` of the file route written to disk.
+    #[tokio::test]
+    async fn the_share_sheet_reads_mints_and_downloads_one_request_each() {
+        let (server, dir, core) = testing::configured().await;
+        assert_eq!(core.track_share("deezer:9001").await.expect("read"), None);
+        assert_eq!(server.routes(), ["GET /api/track/9001/share"]);
+
+        server.forget();
+        let link = core
+            .create_track_share("deezer:9001")
+            .await
+            .expect("minted");
+        assert_eq!(server.routes(), ["POST /api/track/9001/share"]);
+        assert_eq!(link.id, "track-share");
+        assert_eq!(link.url, format!("{}/t/track-token", server.base()));
+        assert_eq!(link.expiry, "Sans expiration");
+        assert_eq!(link.listened, "Pas encore écouté");
+
+        server.forget();
+        let file = dir.path().join("partage").join("titre.m4a");
+        let bytes = core
+            .download_share_file("deezer:9001", Some("m4a"), file.clone())
+            .await
+            .expect("the file");
+        assert_eq!(server.routes(), ["GET /api/share/file/9001"]);
+        let written = std::fs::read(&file).expect("written");
+        assert_eq!(bytes, written.len() as u64);
+        assert_eq!(written, b"/api/share/file/9001?fmt=m4a");
+
+        server.forget();
+        let original = dir.path().join("titre.flac");
+        core.download_share_file("deezer:9001", None, original.clone())
+            .await
+            .expect("the archive as it is");
+        assert_eq!(std::fs::read(&original).unwrap(), b"/api/share/file/9001");
+
+        server.forget();
+        assert!(
+            core.download_share_file("deezer:9001", Some("wav&x=1"), dir.path().join("x"))
+                .await
+                .is_err()
+        );
+        assert_eq!(server.count(), 0, "an unknown format sends nothing");
     }
 
     /// « Liens partagés »: ONE request lists every live link, each made whole

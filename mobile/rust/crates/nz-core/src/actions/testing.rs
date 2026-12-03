@@ -340,6 +340,12 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 "expires":null,"last_used":null,
                 "track":{"id":"3000169","title":"Hiver","artist":null,"album":null,"cover":null}}]}"#),
         ("DELETE", route) if route.starts_with("/api/track-shares/") => ok(r#"{"revoked":1}"#),
+        // The file route echoes what it was asked, so a test reads the query back.
+        ("GET", route) if route.starts_with("/api/share/file/") => (
+            200,
+            "Content-Type: application/octet-stream".to_owned(),
+            path.as_bytes().to_vec(),
+        ),
         ("GET", route) if route.ends_with("/share") => ok(r#"{"link":null}"#),
         ("POST", route) if route.ends_with("/share") => ok(
             r#"{"link":{"token":"tok-1","url":"/shared/playlist/tok-1","created":"2026-11-18T10:00:00"}}"#,
@@ -364,6 +370,10 @@ impl TempDir {
         std::fs::create_dir_all(path.join("data")).expect("data dir");
         std::fs::create_dir_all(path.join("cache")).expect("cache dir");
         TempDir { path }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     /// A core over this directory, built the way `NzBridge.install` builds it.

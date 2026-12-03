@@ -49,7 +49,8 @@ class TrackActionsModel(
     private val service: TrackActionsService,
     private val player: TrackActionPlayer,
     private val nav: NzNavigator,
-    private val sharer: TrackActionSharer,
+    /** The platform's share sheet, which the share sheet's « Partager le lien » hands to. */
+    val sharer: TrackActionSharer,
     private val context: MenuContext,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -79,7 +80,7 @@ class TrackActionsModel(
     private val genreDoor: Boolean = false,
 ) {
     /** Which sheet the one host is drawing. */
-    enum class Sheet { Menu, Picker, Replace }
+    enum class Sheet { Menu, Picker, Replace, Share }
 
     /** The picker's own state (`PlaylistPicker.svelte`). */
     data class Picker(
@@ -796,22 +797,13 @@ class TrackActionsModel(
 
     // -- sharing --------------------------------------------------------------
 
-    /** "Partager…": the link comes from the core, the sheet from the platform. */
+    /**
+     * « Partager… » opens the share sheet (`ShareSheet.svelte`): the public link
+     * first, the whole file second. Opening it sends nothing from here — the
+     * sheet reads the live link itself, once.
+     */
     fun share() {
-        val row = _state.value.row
-        close()
-        scope.launch {
-            try {
-                val link = withContext(io) {
-                    service.shareLink(if (row.source == "podcast") "episode" else "track", row.id)
-                }
-                sharer.share(link, "Partager « ${row.title} »")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("Impossible de partager : ${causeText(e)}", "Réessayer") { share() }
-            }
-        }
+        _state.update { it.copy(sheet = Sheet.Share, expanded = null) }
     }
 
     // -- a server job ---------------------------------------------------------

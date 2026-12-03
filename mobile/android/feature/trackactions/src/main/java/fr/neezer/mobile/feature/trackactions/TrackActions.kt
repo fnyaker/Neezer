@@ -1,8 +1,11 @@
 package fr.neezer.mobile.feature.trackactions
 
 import fr.neezer.mobile.designsystem.isDead
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -10,11 +13,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzToasts
+import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -287,6 +292,13 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onDismiss = if (request.picker) model::close else model::backToMenu,
             modifier = modifier,
         )
+        TrackActionsModel.Sheet.Share -> TrackShareHost(
+            row = state.row,
+            screens = screens,
+            sharer = model.sharer,
+            onClose = model::close,
+            modifier = modifier,
+        )
         TrackActionsModel.Sheet.Replace -> ReplaceSheet(
             state = state,
             onSearch = model::searchReplace,
@@ -299,6 +311,80 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
         )
     }
 }
+
+/**
+ * The share sheet over the real core: the link through `Screens`, the file
+ * through the process's [ShareFiles], « Télécharger » through the Storage Access
+ * Framework (the person picks where; no storage permission).
+ */
+@Composable
+private fun TrackShareHost(
+    row: TrackRow,
+    screens: Screens?,
+    sharer: TrackActionSharer,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val port = remember(screens) { screens?.let(::NzSharePort) } ?: return
+    val files = remember(context) { ShareFiles.get(context) }
+    val scope = rememberCoroutineScope()
+    val model = remember(row.id, port) {
+        ShareSheetModel(
+            row = row,
+            port = port,
+            files = files,
+            sharer = sharer,
+            copy = { text -> copyToClipboard(context, text) },
+            scope = scope,
+        )
+    }
+    val state by model.state.collectAsState()
+    val job by files.state.collectAsState()
+    val currentModel by rememberUpdatedState(model)
+    val saveAs = rememberLauncherForActivityResult(CreateShareDocument()) { uri ->
+        if (uri != null) currentModel.save(uri.toString())
+    }
+    val close = {
+        model.close()
+        onClose()
+    }
+    ShareSheet(
+        model = model,
+        state = state,
+        preparing = job != null,
+        actions = ShareSheetActions(
+            setMode = model::setMode,
+            setFormat = model::setFormat,
+            copy = model::copyLink,
+            shareLink = model::shareLink,
+            askRevoke = model::askRevoke,
+            cancelRevoke = model::cancelRevoke,
+            revoke = model::revoke,
+            download = {
+                try {
+                    saveAs.launch(model.fileName())
+                } catch (e: ActivityNotFoundException) {
+                    NzToasts.show("Aucune application ne peut enregistrer le fichier sur cet appareil.")
+                }
+            },
+            send = model::send,
+            dismiss = close,
+        ),
+        modifier = modifier,
+    )
+}
+
+/** `CreateDocument` whose MIME type follows the file's extension (FLAC, MP3, AAC). */
+private class CreateShareDocument : ActivityResultContracts.CreateDocument("audio/*") {
+    override fun createIntent(context: Context, input: String): Intent =
+        super.createIntent(context, input).setType(shareMime(input))
+}
+
+private fun copyToClipboard(context: Context, text: String): Boolean = runCatching {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Lien de partage", text))
+}.isSuccess
 
 /**
  * The platform's share sheet: what "Partager…" hands the address to.
