@@ -242,15 +242,10 @@ impl ReleasesData {
         if self.pending == 0 {
             return String::new();
         }
-        let plural = self.pending > 1;
         format!(
-            "{} sortie{} n'{} pas encore {} titre{} : le serveur {} lit en arrière-plan.",
+            "{} sortie{} en cours de lecture.",
             self.pending,
-            if plural { "s" } else { "" },
-            if plural { "ont" } else { "a" },
-            if plural { "leurs" } else { "son" },
-            if plural { "s" } else { "" },
-            if plural { "les" } else { "le" },
+            if self.pending > 1 { "s" } else { "" },
         )
     }
 
@@ -2140,10 +2135,7 @@ mod tests {
         assert_eq!(data.others.len(), 1);
         assert_eq!(data.others[0].key, "503");
         assert_eq!(data.release_total, 2);
-        assert_eq!(
-            data.pending_label(),
-            "1 sortie n'a pas encore son titre : le serveur le lit en arrière-plan."
-        );
+        assert_eq!(data.pending_label(), "1 sortie en cours de lecture.");
         assert_eq!(data.groups[0].tracks[0].release.as_deref(), Some("501"));
     }
 

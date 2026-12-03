@@ -273,10 +273,8 @@ impl PartyView {
     /// …and their sentence.
     pub fn phase_body(&self) -> Option<&'static str> {
         match self.phase {
-            Phase::Ended => Some("L'hôte l'a arrêtée. Merci d'avoir écouté."),
-            Phase::Missing => {
-                Some("Le lien a expiré, ou l'hôte l'a arrêtée. Demandez-lui un nouveau lien.")
-            }
+            Phase::Ended => Some("L'hôte l'a arrêtée."),
+            Phase::Missing => Some("Lien expiré ou soirée arrêtée."),
             Phase::Left => None,
             _ => None,
         }

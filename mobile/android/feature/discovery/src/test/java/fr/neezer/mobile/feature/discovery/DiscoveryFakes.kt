@@ -89,7 +89,7 @@ object DiscoveryFixtures {
             unseen = 2u,
             pending = 1u,
             freshLabel = "2 nouvelles sorties",
-            pendingLabel = "1 sortie n'a pas encore son titre : le serveur le lit en arrière-plan.",
+            pendingLabel = "1 sortie en cours de lecture.",
             shelves = listOf(
                 ReleaseShelfData(
                     key = "artists",
