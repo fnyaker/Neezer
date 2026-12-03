@@ -141,8 +141,7 @@ pub struct FxState {
     pub crossfade_on_skip: bool,
     pub crossfade_skip_s: f32,
     pub trim: bool,
-    /// The threshold the SERVER measures at, dBFS: the switch is this card's, the
-    /// threshold is not a device setting.
+    /// The silence threshold the server measures at, dBFS, −70…−25.
     pub trim_db: i32,
     /// `auto` | `direct` | `graph`.
     pub output: String,
@@ -400,6 +399,12 @@ impl PlayerApi {
         self.fx_with(|s| s.trim = on)
     }
 
+    /// The silence threshold in dBFS, clamped to the slider's −70…−25: the next
+    /// title's bounds are measured at it.
+    pub fn fx_set_trim_db(&self, db: f32) -> FxState {
+        self.fx_with(|s| s.trim_db = db)
+    }
+
     /// `auto` | `direct` | `graph` — the SPA's own three modes. The app's player
     /// always processes, so the mode is what the verdicts are judged against and
     /// what the card explains, not a second audio path.
@@ -636,6 +641,23 @@ mod tests {
         let state = player.fx_set_crossfade(false, 4.0);
         assert_eq!(state.crossfade_s, 4.0);
         assert_eq!(player.audio().crossfade_s, 0.0);
+        core.shutdown();
+    }
+
+    /// The silence slider reaches the player the edges are asked through.
+    #[test]
+    fn fx_set_trim_db_reaches_the_live_player() {
+        let core = test_core("trim-db-live");
+        let api = core.player();
+        let live = api.player().expect("the live player");
+        assert_eq!(live.audio().trim_db, -45.0);
+        let state = api.fx_set_trim_db(-58.0);
+        assert_eq!(state.trim_db, -58, "the card draws what it wrote");
+        assert_eq!(api.audio().trim_db, -58.0);
+        assert_eq!(live.audio().trim_db, -58.0, "the player asks at it");
+        // The slider's ends, whatever a caller sends.
+        assert_eq!(api.fx_set_trim_db(-5.0).trim_db, -25);
+        assert_eq!(api.fx_set_trim_db(f32::NAN).trim_db, -45);
         core.shutdown();
     }
 

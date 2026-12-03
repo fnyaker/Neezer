@@ -67,6 +67,12 @@ class AudioFxModelTest {
         model.setTrim(false)
         assertFalse(model.state!!.trim)
 
+        // Whole dB inside the web's −70…−25, whatever the thumb's fraction gave.
+        model.setTrimDb(-52.6f)
+        assertEquals(-53, model.state!!.trimDb)
+        model.setTrimDb(-90f)
+        assertEquals(-70, model.state!!.trimDb)
+
         model.setOutput("direct")
         assertEquals("direct", model.state!!.output)
     }

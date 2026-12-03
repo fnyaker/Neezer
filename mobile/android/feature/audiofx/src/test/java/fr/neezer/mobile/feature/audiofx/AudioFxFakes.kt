@@ -71,6 +71,7 @@ internal class FakeAudioFx(
     )
 
     override fun setTrim(on: Boolean) = apply("trim=$on", state.copy(trim = on))
+    override fun setTrimDb(db: Float) = apply("trimDb=$db", state.copy(trimDb = db.toInt()))
 
     override fun setOutput(mode: String) = apply("output=$mode", state.copy(output = mode))
 

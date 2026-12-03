@@ -9210,3 +9210,9 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   s'empilent dans une colonne de 48 dp, et chaque information a sa propre ligne avec ellipse
   (`SharedLinksSection.kt`). Une révocation retire la ligne APRÈS la réponse du serveur : un lien
   public qui répond encore ne doit pas avoir l'air coupé.
+- **Un seuil réglé est une clé de cache.** Le seuil de silence (`fade.trimDb`, −70…−25 dB, comme
+  `AudioEffects.svelte`) part dans `GET /audio/edges/<id>?db=` ; le lecteur garde les bornes par
+  `(titre, seuil)`, comme `knownEdges(key, threshold)` côté web, donc un curseur déplacé redemande au
+  prochain titre au lieu de réutiliser la coupe de l'ancien seuil (`the_silence_bounds_are_asked_at_
+  the_chosen_threshold` : `-60` puis `-70`, deux requêtes). Une ligne `player.audio` d'avant le
+  curseur n'a pas `trim_db` : serde lit −45 (`an_audio_row_without_a_threshold_reads_the_default`).

@@ -35,6 +35,9 @@ internal interface AudioFxBackend {
     fun setCrossfade(enabled: Boolean, seconds: Float): FxState
     fun setSkipFade(enabled: Boolean, seconds: Float): FxState
     fun setTrim(on: Boolean): FxState
+
+    /** The silence threshold, dBFS, −70…−25 (`fade.trimDb`). */
+    fun setTrimDb(db: Float): FxState
     fun setOutput(mode: String): FxState
 
     fun savePreset(name: String): FxPreset?
@@ -81,6 +84,8 @@ internal class PlayerAudioFx(private val player: PlayerApi) : AudioFxBackend {
     override fun setSkipFade(enabled: Boolean, seconds: Float): FxState =
         player.fxSetSkipFade(enabled, seconds)
     override fun setTrim(on: Boolean): FxState = player.fxSetTrim(on)
+
+    override fun setTrimDb(db: Float): FxState = player.fxSetTrimDb(db)
     override fun setOutput(mode: String): FxState = player.fxSetOutput(mode)
 
     override fun savePreset(name: String): FxPreset? = player.fxSavePreset(name)

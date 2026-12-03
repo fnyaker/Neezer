@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.NzDur
@@ -106,6 +107,35 @@ class AudioFxPhaseTest {
         rule.onNodeWithText(FxCopy.UPDATE).assertIsEnabled()
     }
 
+    /**
+     * « Seuil » (`AudioEffects.svelte`): the web's −70…−25 dB slider under
+     * « Tronquer les silences », dimmed and inert while the trim is off. The
+     * card used to print the server's −45 as a fixed line.
+     */
+    @Config(sdk = [34], qualifiers = "w360dp-h3000dp-xhdpi")
+    @Test
+    fun theSilenceThresholdIsASliderTheTrimSwitchGates() {
+        val backend = FakeAudioFx()
+        val model = AudioFxModel(backend)
+        model.start()
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) { AudioFxPanel(model) }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("\u221245 dB").assertExists()
+        rule.onNodeWithContentDescription(FxCopy.TRIM_THRESHOLD).assertIsEnabled()
+
+        model.setTrimDb(-60f)
+        rule.waitForIdle()
+        rule.onNodeWithText("\u221260 dB").assertExists()
+
+        model.setTrim(false)
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription(FxCopy.TRIM_THRESHOLD).assertIsNotEnabled()
+    }
+
     @Test
     fun noPresetMatchedIsACustomSetting() {
         val model = AudioFxModel(FakeAudioFx(state = FxFixtures.state(activePreset = null)))
@@ -187,6 +217,7 @@ class AudioFxPhaseTest {
             "non modifiable",
             "activez l'égaliseur",
             "Le serveur mesure les bords au seuil",
+            "Seuil serveur",
         )
     }
 }

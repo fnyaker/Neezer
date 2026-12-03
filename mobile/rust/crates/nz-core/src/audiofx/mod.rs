@@ -39,7 +39,7 @@ pub mod risk;
 use std::sync::Arc;
 
 use crate::core::Core;
-use crate::player::{AudioSettings, Player, TRIM_DB};
+use crate::player::{AudioSettings, Player, TRIM_DB, TRIM_DB_MAX, TRIM_DB_MIN};
 
 pub use meter::{
     BAND_CEIL_DB, BAND_FLOOR_DB, BANDS, CHANGE_HOLD_MS, EQ_FREQS, MeterFrame, MeterSession,
@@ -68,6 +68,7 @@ pub const KEY_FADE_SECONDS: &str = "fade.seconds";
 pub const KEY_FADE_ON_SKIP: &str = "fade.onSkip";
 pub const KEY_FADE_SKIP_SECONDS: &str = "fade.skipSeconds";
 pub const KEY_TRIM: &str = "fade.trim";
+pub const KEY_TRIM_DB: &str = "fade.trimDb";
 pub const KEY_OUTPUT: &str = "audio.output";
 pub const KEY_PRESETS: &str = "fx.presets";
 pub const KEY_VERDICTS: &str = "audio.glitchRoutes";
@@ -108,6 +109,8 @@ pub struct FxSettings {
     pub crossfade_skip_s: f32,
     /// `fade.trim` (the SPA's default is ON).
     pub trim: bool,
+    /// The silence threshold, dBFS, −70…−25 (`fade.trimDb`, default −45).
+    pub trim_db: f32,
     /// `auto` | `direct` | `graph` (`audio.output`).
     pub output: String,
 }
@@ -126,6 +129,7 @@ impl Default for FxSettings {
             crossfade_on_skip: true,
             crossfade_skip_s: 1.5,
             trim: true,
+            trim_db: TRIM_DB as f32,
             output: "auto".to_owned(),
         }
     }
@@ -166,6 +170,11 @@ impl FxSettings {
         ) {
             self.normalization = "off".to_owned();
         }
+        self.trim_db = if self.trim_db.is_finite() {
+            self.trim_db.round().clamp(TRIM_DB_MIN, TRIM_DB_MAX)
+        } else {
+            TRIM_DB as f32
+        };
         if !matches!(self.output.as_str(), "auto" | "direct" | "graph") {
             self.output = "auto".to_owned();
         }
@@ -208,6 +217,7 @@ impl FxSettings {
                 0.0
             },
             trim_silence: self.trim,
+            trim_db: self.trim_db,
             ..current.clone()
         }
     }
@@ -245,8 +255,8 @@ pub struct FxState {
     pub plan: Plan,
     /// The stored verdicts still on record, newest first.
     pub verdicts: Vec<Verdict>,
-    /// The trim threshold the SERVER measures at, dBFS (`TRIM_DB`): the switch
-    /// above is this card's, the threshold is the server's measurement.
+    /// The silence threshold the server is asked to measure at, dBFS (the
+    /// settings' own, whole dB).
     pub trim_db: i32,
 }
 
@@ -306,6 +316,10 @@ impl AudioFx {
             // The SPA's own default is ON (`stores.js#trimSilence`), so a device
             // that never chose reads ON, not the player's own quieter default.
             trim: kv.get::<bool>(KEY_TRIM).unwrap_or(true),
+            trim_db: kv
+                .get::<f64>(KEY_TRIM_DB)
+                .map(|v| v as f32)
+                .unwrap_or(audio.trim_db),
             output: kv
                 .get::<String>(KEY_OUTPUT)
                 .unwrap_or_else(|| "auto".to_owned()),
@@ -331,6 +345,7 @@ impl AudioFx {
         let _ = kv.set(KEY_FADE_ON_SKIP, &settings.crossfade_on_skip);
         let _ = kv.set(KEY_FADE_SKIP_SECONDS, &f64::from(settings.crossfade_skip_s));
         let _ = kv.set(KEY_TRIM, &settings.trim);
+        let _ = kv.set(KEY_TRIM_DB, &f64::from(settings.trim_db));
         let _ = kv.set(KEY_OUTPUT, &settings.output);
         // The player applies it to the engine's atomics at once and persists it
         // on its own worker: the next buffer carries the new curve.
@@ -342,6 +357,7 @@ impl AudioFx {
     /// The whole card's state, including the presets and the output's verdict.
     pub fn state(&self) -> FxState {
         let settings = self.settings();
+        let trim_db = settings.trim_db.round() as i32;
         let custom = self.custom_presets();
         let items = preset_items(&custom);
         let active = active_preset_id(&items, settings.chain());
@@ -365,7 +381,7 @@ impl AudioFx {
                 .into_iter()
                 .map(|(_, v)| v)
                 .collect(),
-            trim_db: TRIM_DB as i32,
+            trim_db,
         }
     }
 

@@ -148,6 +148,11 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
 
     fun setTrim(on: Boolean) = write("trim") { backend.setTrim(on) }
 
+    /** Whole dB inside the web's −70…−25: the next title is measured at it. */
+    fun setTrimDb(db: Float) = write("trimDb") {
+        backend.setTrimDb(kotlin.math.round(db).coerceIn(FxCopy.TRIM_DB_MIN, FxCopy.TRIM_DB_MAX))
+    }
+
     fun setOutput(mode: String) = write("output") { backend.setOutput(mode) }
 
     /** The preset chip. A built-in replaces the curve; one of mine restores all. */

@@ -68,8 +68,14 @@ internal object FxCopy {
     const val SKIP_DURATION = "Durée"
     const val TRIM = "Tronquer les silences"
 
-    /** The threshold is the SERVER's measurement, not a device setting. */
-    fun trimThreshold(db: Int) = "Seuil serveur · $db dBFS"
+    const val TRIM_THRESHOLD = "Seuil de silence"
+
+    /** `AudioEffects.svelte`'s slider: −70…−25 dB, one step a dB. */
+    const val TRIM_DB_MIN = -70f
+    const val TRIM_DB_MAX = -25f
+
+    /** « −45 dB », with the typographic minus. */
+    fun trimThreshold(db: Int) = if (db < 0) "\u2212${-db} dB" else "$db dB"
 
     fun reduceVolume(cut: String) = "Réduire le volume de $cut"
     fun volumeReduced(cut: String) = "Volume réduit de $cut"

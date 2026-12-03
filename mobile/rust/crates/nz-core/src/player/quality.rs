@@ -176,6 +176,10 @@ pub struct AudioSettings {
     /// Seconds of overlap between two tracks. 0 is gapless, not "no handover".
     pub crossfade_s: f32,
     pub trim_silence: bool,
+    /// The level below which the edges count as silence, dBFS (`fade.trimDb`).
+    /// A value stored before the slider existed reads the server's default.
+    #[serde(default = "default_trim_db")]
+    pub trim_db: f32,
     pub normalization: Normalization,
     /// The ten peaking bands, in dB (webapp's `AudioEffects`).
     pub eq_db: Vec<f32>,
@@ -194,6 +198,7 @@ impl Default for AudioSettings {
             quality: Quality::Auto,
             crossfade_s: 0.0,
             trim_silence: false,
+            trim_db: default_trim_db(),
             normalization: Normalization::Off,
             eq_db: vec![0.0; BANDS],
             eq_preset: None,
@@ -255,8 +260,19 @@ impl AudioSettings {
         self.balance = self.balance.clamp(-1.0, 1.0);
         self.crossfade_s = self.crossfade_s.clamp(0.0, MAX_CROSSFADE_S);
         self.speed = nz_audio::clamp_speed(self.speed);
+        self.trim_db = if self.trim_db.is_finite() {
+            self.trim_db
+                .round()
+                .clamp(super::TRIM_DB_MIN, super::TRIM_DB_MAX)
+        } else {
+            default_trim_db()
+        };
         self
     }
+}
+
+fn default_trim_db() -> f32 {
+    super::TRIM_DB as f32
 }
 
 /// A crossfade longer than this is not a crossfade, it is two songs at once.

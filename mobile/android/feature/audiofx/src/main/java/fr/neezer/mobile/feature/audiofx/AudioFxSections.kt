@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -528,10 +529,14 @@ private fun TransitionsCard(model: AudioFxModel, state: FxState) {
         )
         Spacer(Modifier.height(NzSpacing.m))
         FxSwitchRow(FxCopy.TRIM, state.trim, model::setTrim)
-        Text(
-            text = FxCopy.trimThreshold(state.trimDb),
-            style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
+        val span = FxCopy.TRIM_DB_MAX - FxCopy.TRIM_DB_MIN
+        FxSlider(
+            value = (state.trimDb - FxCopy.TRIM_DB_MIN) / span,
+            onChange = { fraction -> model.setTrimDb(FxCopy.TRIM_DB_MIN + fraction * span) },
+            label = FxCopy.TRIM_THRESHOLD,
+            valueText = FxCopy.trimThreshold(state.trimDb),
+            valueWidth = 104.dp,
+            enabled = state.trim,
         )
     }
 }
@@ -674,6 +679,7 @@ private fun FxSlider(
                 .semantics {
                     contentDescription = label
                     progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
+                    if (!enabled) disabled()
                 }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
