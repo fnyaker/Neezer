@@ -67,6 +67,8 @@ class SettingsModel(
      * JVM tests; `null` when the core did not start, and the screen says so.
      */
     private val playback: PlaybackAudio? = AppSettings.playback(),
+    /** The discovery level's store, shared with Accueil; `null` without a core. */
+    private val discovery: DiscoveryPrefs? = AppSettings.discovery(),
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -515,8 +517,9 @@ class SettingsModel(
         }
     }
 
-    /** The level lives in MB5's own store; the slider shows it before any save. */
-    private fun readDiscoveryLevel(): Double = state.discoveryLevel
+    /** The level lives in MB5's own store (Accueil's); read, never a request. */
+    private fun readDiscoveryLevel(): Double =
+        discovery?.let { runCatching { it.level() }.getOrNull() } ?: state.discoveryLevel
 
     /**
      * `lib/discovery.js#setDiscovery`: the value moves at once, and the write
@@ -529,9 +532,13 @@ class SettingsModel(
         discoveryJob = scope.launch {
             kotlinx.coroutines.delay(SETTLE_MS)
             val pending = state.discoveryPending ?: return@launch
-            val saved = withContext(io) { runCatching { service.set(key = "discover.level", value = pending.toString()) } }
-            if (saved.isFailure) toast(NzErrors.text(saved.exceptionOrNull()!!))
-            state = state.copy(discoveryPending = null)
+            val prefs = discovery
+            val saved = withContext(io) {
+                runCatching { prefs?.setLevel(pending) ?: error("Le lecteur n'a pas démarré.") }
+            }
+            saved.onSuccess { kept -> if (state.discoveryPending == pending) state = state.copy(discoveryLevel = kept) }
+            saved.onFailure { toast(NzErrors.text(it)) }
+            if (state.discoveryPending == pending) state = state.copy(discoveryPending = null)
         }
     }
 

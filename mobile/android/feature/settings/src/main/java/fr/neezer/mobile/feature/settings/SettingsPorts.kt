@@ -194,6 +194,31 @@ object AppSettings {
     fun playback(): PlaybackAudio? = runCatching {
         NzBridge.core?.player()?.let(::NzPlaybackAudio)
     }.getOrNull()
+
+    /** The discovery level's one owner (Accueil's Flow reads the same store). */
+    fun discovery(): DiscoveryPrefs? = runCatching {
+        NzBridge.core?.screens()?.let(::NzDiscoveryPrefs)
+    }.getOrNull()
+}
+
+/**
+ * Le niveau de découverte : the SAME store and the SAME `PUT /api/discover/prefs`
+ * as Accueil's slider (`nz-ffi/src/home.rs`). Réglages used to write a local
+ * key `discover.level` that the core refuses (it is not a device setting), and
+ * read back its own default, so the slider never saved and always showed 0.35.
+ */
+interface DiscoveryPrefs {
+    /** What the device holds now (no request). */
+    fun level(): Double
+
+    /** The device first, then ONE request; answers the level the server kept. */
+    suspend fun setLevel(level: Double): Double
+}
+
+class NzDiscoveryPrefs(private val screens: uniffi.nz_ffi.Screens) : DiscoveryPrefs {
+    override fun level(): Double = screens.discoveryLevel()
+
+    override suspend fun setLevel(level: Double): Double = screens.setDiscoveryLevel(level)
 }
 
 /**

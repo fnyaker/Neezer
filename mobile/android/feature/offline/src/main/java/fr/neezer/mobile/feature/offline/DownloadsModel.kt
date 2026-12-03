@@ -442,12 +442,18 @@ class DownloadsModel(
         val QUALITIES: List<Pair<String, String>> = listOf(
             "FLAC" to "Sans perte — lourd",
             "OPUS_320" to "Haute qualité (recommandé)",
+            "OPUS_256" to "Haute qualité",
+            "OPUS_192" to "Bon compromis",
             "OPUS_128" to "Standard, léger",
             "OPUS_64" to "Données réduites",
         )
 
-        /** `Settings.svelte#AHEAD_STEPS`: how many titles may be preloaded. */
-        val AHEAD_STEPS = listOf(1, 2, 3, 5, 10)
+        /**
+         * `Settings.svelte#AHEAD_STEPS`: every count 1…`PREFETCH_MAX` (10), the
+         * SPA's own targets. Five hand-picked steps left 4 and 6–9 unreachable
+         * from the device, so a count set on the web showed no selected chip.
+         */
+        val AHEAD_STEPS = (1..10).toList()
 
         /** `settings.svelte`'s five caps, in bytes and as they are read. */
         val CACHE_CAPS: List<Pair<Long, String>> = listOf(

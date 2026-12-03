@@ -44,6 +44,7 @@ class SettingsModelTest {
         service: FakeSettingsService,
         toasts: MutableList<String> = mutableListOf(),
         playback: PlaybackAudio? = null,
+        discovery: DiscoveryPrefs? = null,
     ): SettingsModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher)
@@ -56,7 +57,19 @@ class SettingsModelTest {
             // Explicitly the test's own port (or none): the default would reach
             // `AppSettings.playback()`, i.e. the core this JVM test does not have.
             playback = playback,
+            discovery = discovery,
         )
+    }
+
+    /** Accueil's store: what the device holds, and each request it sends. */
+    private class FakeDiscovery(var stored: Double, val kept: (Double) -> Double = { it }) : DiscoveryPrefs {
+        val writes = mutableListOf<Double>()
+        override fun level(): Double = stored
+        override suspend fun setLevel(level: Double): Double {
+            writes += level
+            stored = kept(level)
+            return stored
+        }
     }
 
     /**
@@ -267,23 +280,53 @@ class SettingsModelTest {
 
     /**
      * One drag of the discovery level is ONE write: the value moves at once, and
-     * the save waits for the hand to settle (450 ms, `lib/discovery.js`).
+     * the save waits for the hand to settle (450 ms, `lib/discovery.js`). It goes
+     * to Accueil's store (`PUT /api/discover/prefs`), never to a device key: the
+     * old code wrote `discover.level`, which the core refuses, so nothing saved.
      */
     @Test
     fun one_discovery_drag_saves_once() = runTest {
         val service = FakeSettingsService()
-        val model = model(service)
+        val discovery = FakeDiscovery(stored = 0.35)
+        val model = model(service, discovery = discovery)
         model.start()
 
         model.setDiscoveryLevel(0.2)
         model.setDiscoveryLevel(0.3)
         model.setDiscoveryLevel(0.55)
         assertEquals(0.55, model.state.discoveryLevel, 0.0001)
-        assertTrue("nothing saved yet", service.writes.isEmpty())
+        assertTrue("nothing saved yet", discovery.writes.isEmpty())
 
         advanceTimeBy(SettingsModel.SETTLE_MS + 1)
-        assertEquals("one write for the whole drag", 1, service.writes.size)
-        assertEquals("discover.level" to "0.55", service.writes.single())
+        assertEquals("one write for the whole drag", listOf(0.55), discovery.writes)
+        assertTrue("no device key written", service.writes.none { it.first == "discover.level" })
+        assertEquals(null, model.state.discoveryPending)
+    }
+
+    /** Opening Découverte shows the level the person set (on Accueil or here), not 0.35. */
+    @Test
+    fun opening_discovery_reads_the_stored_level() = runTest {
+        val discovery = FakeDiscovery(stored = 0.8)
+        val model = model(FakeSettingsService(), discovery = discovery)
+        model.open("discovery")
+        assertEquals(0.8, model.state.discoveryLevel, 0.0001)
+    }
+
+    /** The server's answer wins (it clamps); a refusal says why and keeps the hand's value. */
+    @Test
+    fun the_kept_level_is_adopted_and_a_failure_says_so() = runTest {
+        val toasts = mutableListOf<String>()
+        val discovery = FakeDiscovery(stored = 0.35, kept = { 0.9 })
+        val model = model(FakeSettingsService(), toasts = toasts, discovery = discovery)
+        model.setDiscoveryLevel(0.95)
+        advanceTimeBy(SettingsModel.SETTLE_MS + 1)
+        assertEquals(0.9, model.state.discoveryLevel, 0.0001)
+
+        val none = model(FakeSettingsService(), toasts = toasts, discovery = null)
+        none.setDiscoveryLevel(0.4)
+        advanceTimeBy(SettingsModel.SETTLE_MS + 1)
+        assertEquals(1, toasts.size)
+        assertEquals(0.4, none.state.discoveryLevel, 0.0001)
     }
 
     /** The prefetch count is 1…10, as the SPA's `setPrefetchCount` clamps it. */
