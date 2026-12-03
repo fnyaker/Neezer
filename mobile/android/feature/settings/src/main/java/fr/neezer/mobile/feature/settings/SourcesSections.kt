@@ -60,7 +60,7 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
-import fr.neezer.mobile.feature.setup.DeezerAccountCard
+import fr.neezer.mobile.feature.setup.rememberDeezerLogin
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.AccessAccountData
 import uniffi.nz_ffi.AccountData
@@ -457,12 +457,25 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
     }
 }
 
-/** The link form: an ARL pasted (the phone has no Deezer password path, MB4). */
+/**
+ * The link form (`MyAccounts.svelte#linkNative`, `#link`): the Deezer login
+ * screen first — its ARL is linked to THIS person, mode `browser` — and a pasted
+ * ARL below « ou coller un ARL », the administrator card's own layout.
+ */
 @Composable
 private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
     val colors = Sillon.colors
     var open by remember { mutableStateOf(false) }
     var arl by remember { mutableStateOf("") }
+    var signingIn by remember { mutableStateOf(false) }
+    val login = rememberDeezerLogin(
+        onArl = { got ->
+            signingIn = false
+            open = false
+            model.linkDeezer(got, mode = "browser")
+        },
+        onCancel = { signingIn = false },
+    )
     // The block's body appears IN FLOW on a tap (M7): the button gives way to the
     // form with 140 ms + 4 dp, and nothing at eco. No height walk (`collapse`):
     // the plan ships none, and the form is the only body here.
@@ -477,6 +490,19 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
         }
         NzAppear(visible = open) {
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                if ("deezer" in canLink) {
+                    NzButton(
+                        text = if (signingIn) "Connexion en cours…" else "Se connecter avec Deezer",
+                        onClick = {
+                            signingIn = true
+                            login()
+                        },
+                        enabled = !signingIn,
+                        glyph = NzGlyph.Link,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OrDivider("ou coller un ARL")
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                     Box(
                         modifier = Modifier
@@ -849,9 +875,6 @@ internal fun AccountSection(
             kind = NzButtonKind.Secondary,
         )
     }
-    // The voluntary Deezer link, moved here from the sign-in screen (v1.6.5
-    // asked for it before a person could reach their own server).
-    DeezerAccountCard()
     ServicesCard(model, state)
 }
 
@@ -860,8 +883,13 @@ internal fun AccountSection(
 private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
     val section = state.services
     val colors = Sillon.colors
-    var clientId by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    // Back from the consent page: one read of the services, only when one was
+    // opened from here (`services.js`'s `visibilitychange`).
+    androidx.lifecycle.compose.LifecycleResumeEffect(model) {
+        model.onResumed()
+        onPauseOrDispose {}
+    }
     // A consent URL the model produced: the platform's browser opens it, and the
     // app never sees a password (`ServicesSettings.svelte#linkSpotify`).
     androidx.compose.runtime.LaunchedEffect(model.pendingLink.toList()) {
@@ -915,55 +943,131 @@ private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
                         }
                     }
                 }
-                if (data.formats.isNotEmpty()) {
-                    Text(
-                        text = "Formats de liste : ${data.formats.joinToString(", ")}",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                }
                 // The operator's own Spotify app: only an administrator sets it.
-                if (state.access.data?.admin == true) {
-                    val current = data.services.firstOrNull { it.id == "spotify" }?.clientId.orEmpty()
-                    val value = clientId ?: current
-                    Text("Application Spotify (administrateur)", style = Sillon.type.label, color = colors.tx)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(NzMinTouchTarget)
-                                .background(colors.s2, RoundedCornerShape(NzRadius.field))
-                                .padding(horizontal = NzSpacing.m),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (value.isEmpty()) {
-                                Text("Identifiant client", style = Sillon.type.body, color = colors.dim)
-                            }
-                            BasicTextField(
-                                value = value,
-                                onValueChange = { clientId = it },
-                                singleLine = true,
-                                textStyle = Sillon.type.body.copy(color = colors.tx),
-                                cursorBrush = SolidColor(colors.acText),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .semantics { contentDescription = "Identifiant client Spotify" },
-                            )
-                        }
-                        NzButton(
-                            text = "Enregistrer",
-                            onClick = {
-                                model.saveSpotifyApp(value)
-                                clientId = null
-                            },
-                            enabled = !state.busy,
-                            kind = NzButtonKind.Secondary,
-                        )
-                    }
+                // `/api/services` sends `client_id` and `redirect_uri` to an
+                // administrator only, so the answer itself says who is asking:
+                // this page loads no `/access` (the check on `access.data` hid
+                // the block from an administrator who opened Compte first).
+                val spotify = data.services.firstOrNull { it.id == "spotify" }
+                if (spotify?.clientId != null && (state.admin || spotify.redirectUri != null)) {
+                    SpotifyAppBlock(model, state, spotify)
                 }
             }
         }
         }
+    }
+}
+
+/**
+ * « Application Spotify du serveur » (`ServicesSettings.svelte`): the redirect
+ * address to register, copied in one tap; « Adresse non enregistrée » when the
+ * server now answers elsewhere than the saved address; « Spotify exige https. »
+ * for a plain address that is not the loopback; the 32-character client id, saved
+ * only when it changed or the address moved.
+ */
+@Composable
+private fun SpotifyAppBlock(model: SettingsModel, state: SettingsModel.State, spotify: uniffi.nz_ffi.ServiceData) {
+    val colors = Sillon.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val current = spotify.clientId.orEmpty()
+    var clientId by remember(current) { mutableStateOf(current) }
+    val uri = spotify.redirectUri.orEmpty()
+    val moved = current.isNotEmpty() && !spotify.redirectHere.isNullOrEmpty() && spotify.redirectHere != uri
+    val plain = uri.startsWith("http://") && !uri.startsWith("http://127.")
+    Column(modifier = Modifier.padding(top = NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        Text("Application Spotify du serveur", style = Sillon.type.label, color = colors.tx)
+        if (uri.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.s2, RoundedCornerShape(NzRadius.field))
+                    .padding(start = NzSpacing.m),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = uri,
+                    style = Sillon.type.mono,
+                    color = colors.tx,
+                    modifier = Modifier.weight(1f).padding(vertical = NzSpacing.s),
+                )
+                fr.neezer.mobile.designsystem.NzIconButton(
+                    glyph = NzGlyph.Copy,
+                    contentDescription = "Copier l'URI",
+                    onClick = {
+                        val manager = context.getSystemService(android.content.ClipboardManager::class.java)
+                        if (manager == null) {
+                            fr.neezer.mobile.designsystem.NzToasts.show("Copie impossible — sélectionnez l'adresse")
+                        } else {
+                            manager.setPrimaryClip(android.content.ClipData.newPlainText("Spotify", uri))
+                            fr.neezer.mobile.designsystem.NzToasts.show("Copié")
+                        }
+                    },
+                    size = 16.dp,
+                )
+            }
+        }
+        if (moved) SpotifyWarning("Adresse non enregistrée : enregistrez à nouveau.")
+        if (plain) SpotifyWarning("Spotify exige https.")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(NzMinTouchTarget)
+                    .background(colors.s2, RoundedCornerShape(NzRadius.field))
+                    .padding(horizontal = NzSpacing.m),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (clientId.isEmpty()) {
+                    Text("Client ID (32 caractères)", style = Sillon.type.body, color = colors.dim, maxLines = 1)
+                }
+                BasicTextField(
+                    value = clientId,
+                    onValueChange = { clientId = it.take(SPOTIFY_CLIENT_ID_LENGTH) },
+                    singleLine = true,
+                    textStyle = Sillon.type.body.copy(color = colors.tx),
+                    cursorBrush = SolidColor(colors.acText),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Client ID Spotify" },
+                )
+            }
+            NzButton(
+                text = "Enregistrer",
+                onClick = { model.saveSpotifyApp(clientId) },
+                enabled = !state.busy && (clientId.trim() != current || moved),
+                kind = NzButtonKind.Secondary,
+            )
+        }
+    }
+}
+
+/** `ServicesSettings.svelte .warn`: the amber line, glyph on the first line. */
+@Composable
+private fun SpotifyWarning(text: String) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+        Icon(NzGlyph.Alert, size = 14.dp, tint = WARN, modifier = Modifier.padding(top = 3.dp))
+        Text(text, style = Sillon.type.bodySmall, color = WARN)
+    }
+}
+
+/** The web's `.warn` amber (`#f0b44c`): a caution, not the accent nor a failure. */
+private val WARN = androidx.compose.ui.graphics.Color(0xFFF0B44C)
+
+/** A Spotify client id is 32 hexadecimal characters (`services.py#spotify_app`). */
+private const val SPOTIFY_CLIENT_ID_LENGTH = 32
+
+/** « ou coller un ARL » (`Settings.svelte .or`): a hairline, the words, a hairline. */
+@Composable
+private fun OrDivider(text: String) {
+    val colors = Sillon.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = NzSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+    ) {
+        Box(Modifier.weight(1f).height(1.dp).background(colors.ln))
+        Text(text, style = Sillon.type.bodySmall, color = colors.dim)
+        Box(Modifier.weight(1f).height(1.dp).background(colors.ln))
     }
 }
 
@@ -985,6 +1089,14 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
     val card = state.server ?: return
     var draft by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    var signingIn by remember { mutableStateOf(false) }
+    val login = rememberDeezerLogin(
+        onArl = { got ->
+            signingIn = false
+            model.saveDeezerLogin(got)
+        },
+        onCancel = { signingIn = false },
+    )
     SettingsCard(
         title = "Compte Deezer (ARL)",
     ) {
@@ -993,7 +1105,7 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
             Text(
                 text = when {
                     state.deezerChecking -> "Vérification…"
-                    state.deezer?.ok == true -> "Connecté"
+                    state.deezer?.ok == true -> state.deezer?.account?.let { "Connecté — $it" } ?: "Connecté"
                     state.deezer?.reason == "arl" -> "ARL invalide ou expiré"
                     state.deezer?.reason == "network" -> "Deezer injoignable"
                     state.deezer?.reason == "disabled" -> "Proxy Deezer désactivé"
@@ -1020,6 +1132,17 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
             style = Sillon.type.bodySmall,
             color = colors.dim,
         )
+        NzButton(
+            text = if (signingIn) "Connexion en cours…" else "Se connecter avec Deezer",
+            onClick = {
+                signingIn = true
+                login()
+            },
+            enabled = !signingIn && !state.busy,
+            glyph = NzGlyph.Link,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OrDivider("ou coller un ARL")
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             Box(
                 modifier = Modifier

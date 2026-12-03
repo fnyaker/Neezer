@@ -149,6 +149,11 @@ pub struct ServiceView {
     pub account: Option<String>,
     pub file: bool,
     pub client_id: Option<String>,
+    /// Admin only: the address to register in the Spotify app.
+    pub redirect_uri: Option<String>,
+    /// Admin only: the address this server answers on now; differs from
+    /// `redirect_uri` when the server moved since the app was saved.
+    pub redirect_here: Option<String>,
 }
 
 /// `/api/services`, screen-shaped (the formats as their names).
@@ -346,6 +351,8 @@ pub fn service_view(service: &Service) -> ServiceView {
         account: service.account.clone(),
         file: service.file.unwrap_or(false),
         client_id: service.client_id.clone(),
+        redirect_uri: service.redirect_uri.clone(),
+        redirect_here: service.redirect_here.clone(),
     }
 }
 
@@ -463,6 +470,7 @@ pub struct DeezerStatusView {
     pub reason: Option<String>,
     pub message: Option<String>,
     pub admin: bool,
+    pub account: Option<String>,
 }
 
 /// `/api/deezer/status`, screen-shaped.
@@ -472,12 +480,36 @@ pub fn deezer_status_view(status: &DeezerStatus) -> DeezerStatusView {
         reason: status.reason.clone(),
         message: status.message.clone(),
         admin: status.admin,
+        account: status.account.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// « Connecté — Léa » and the Spotify redirect address reach the screen:
+    /// both views used to drop what the server sent (`account`, `redirect_uri`,
+    /// `redirect_here`), so the card could only say « Connecté » and an
+    /// administrator had no address to register.
+    #[test]
+    fn the_account_and_the_redirect_address_reach_the_screen() {
+        let status: DeezerStatus =
+            serde_json::from_str(r#"{"ok":true,"reason":null,"account":"Léa"}"#).expect("status");
+        assert_eq!(deezer_status_view(&status).account.as_deref(), Some("Léa"));
+        let older: DeezerStatus =
+            serde_json::from_str(r#"{"ok":false,"reason":"arl"}"#).expect("an older server");
+        assert_eq!(deezer_status_view(&older).account, None);
+
+        let service: Service = serde_json::from_str(
+            r#"{"id":"spotify","name":"Spotify","ready":true,"linked":false,"client_id":"abc",
+                "redirect_uri":"https://a.example/cb","redirect_here":"https://b.example/cb"}"#,
+        )
+        .expect("service");
+        let view = service_view(&service);
+        assert_eq!(view.redirect_uri.as_deref(), Some("https://a.example/cb"));
+        assert_eq!(view.redirect_here.as_deref(), Some("https://b.example/cb"));
+    }
 
     /// An import's report: the zeroes are not news, a missing key is `None`, and
     /// the running job keeps its own phase and counts.

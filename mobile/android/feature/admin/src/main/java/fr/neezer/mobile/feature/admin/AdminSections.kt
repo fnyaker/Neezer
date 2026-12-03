@@ -747,7 +747,9 @@ private fun ServerPage(model: AdminModel, state: AdminModel.State) {
         SimilarCard(model, state)
         AutomatchCard(model, state)
         TranscribeCard(model, state)
-        DeezerCard(model, state)
+        // No Deezer card here: the web's Serveur page has none. The ARL card
+        // (state, « Tester », the Deezer login, the pasted ARL) is Réglages →
+        // Sources', and a second, read-only copy here only said so in a help line.
     }
 }
 
@@ -1458,42 +1460,6 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         kind = NzButtonKind.Secondary,
         enabled = !probing,
     )
-}
-
-@Composable
-private fun DeezerCard(model: AdminModel, state: AdminModel.State) {
-    val section = state.server
-    AdminCard(
-        title = "Compte Deezer (ARL)",
-    ) {
-        section.data?.let { card ->
-            AdminPill(
-                text = when {
-                    state.deezerChecking -> "Vérification…"
-                    card.statusOk == true -> "Connecté"
-                    card.statusReason == "arl" -> "ARL invalide ou expiré"
-                    card.statusReason == "network" -> "Deezer injoignable"
-                    card.statusReason == "disabled" -> "Proxy Deezer désactivé"
-                    else -> "État inconnu"
-                },
-                ok = card.statusOk,
-            )
-            Text(
-                text = AdminCopy.arlLine(card),
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-            )
-            NzButton(
-                text = "Tester",
-                onClick = model::testDeezer,
-                glyph = NzGlyph.Refresh,
-                kind = NzButtonKind.Secondary,
-                enabled = !state.deezerChecking,
-            )
-            AdminHint("L'ARL se colle et se vérifie depuis Réglages → Sources, où il n'est jamais réaffiché.")
-        }
-        section.failure?.let { AdminCardFailure(it, { model.retryCard("server") }) }
-    }
 }
 
 @Composable

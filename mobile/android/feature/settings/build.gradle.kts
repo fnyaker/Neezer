@@ -70,6 +70,9 @@ dependencies {
     // Assistance hosts the app's own update card (MB4's `Updater`, the native
     // channel): the module that owns the updater exposes it, this one draws it.
     implementation(project(":feature:setup"))
+    // `LifecycleResumeEffect`: back from Spotify's consent page, the services
+    // are read once (`services.js`'s `visibilitychange`).
+    implementation(libs.androidx.lifecycle.runtime.compose)
     // LN14's « Appareils à proximité »: MB16's extension point ("one entry to
     // that table plus one branch that calls its own composable"), so the module
     // that owns the screen is a dependency of the module that hosts it.

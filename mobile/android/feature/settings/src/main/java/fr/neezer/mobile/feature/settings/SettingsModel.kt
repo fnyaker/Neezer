@@ -402,8 +402,16 @@ class SettingsModel(
             toast("Collez d'abord un ARL")
             return@serverWrite
         }
-        state = state.copy(accounts = Section(service.linkDeezer(arl.trim(), mode)))
-        toast("Compte Deezer relié")
+        val accounts = service.linkDeezer(arl.trim(), mode)
+        state = state.copy(accounts = Section(accounts))
+        val deezer = accounts.accounts.firstOrNull { it.provider == "deezer" }
+        toast(
+            if (deezer?.isDefault == true) {
+                "Compte Deezer relié : import de vos artistes et titres aimés"
+            } else {
+                "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut"
+            },
+        )
     }
 
     // --- who may use what --------------------------------------------------
@@ -554,8 +562,8 @@ class SettingsModel(
         when (id) {
             "spotify" -> scope.launch {
                 val url = spotifyAuthorize() ?: return@launch
-                val answer = ServiceLink(url)
-                emitServiceLink(answer)
+                consentPending = id
+                emitServiceLink(ServiceLink(url))
             }
             "youtube" -> toast("YouTube Music se relie depuis la page Services du site : la session se colle en en-têtes de navigateur.")
             else -> toast("Ce service n'a pas de connexion depuis l'application.")
@@ -568,6 +576,25 @@ class SettingsModel(
     private fun emitServiceLink(link: ServiceLink) {
         pendingLink.clear()
         pendingLink.add(link)
+    }
+
+    /** The service whose consent page the browser holds, until the app is back. */
+    private var consentPending: String? = null
+
+    /**
+     * Back from the browser (`services.js`'s `visibilitychange`): ONE read of the
+     * services, and only when a consent page was opened from here — a resume
+     * without one costs nothing. « Compte Spotify relié » once the server says so.
+     */
+    fun onResumed() {
+        val id = consentPending ?: return
+        consentPending = null
+        scope.launch {
+            val fresh = withContext(io) { runCatching { service.services() } }.getOrNull() ?: return@launch
+            state = state.copy(services = Section(fresh))
+            val linked = fresh.services.firstOrNull { it.id == id }
+            if (linked?.linked == true) toast("Compte ${linked.name} relié")
+        }
     }
 
     // --- the server's own settings (admin) ---------------------------------
@@ -589,6 +616,17 @@ class SettingsModel(
         }
         state = state.copy(server = service.saveDeezerArl(arl.trim()))
         toast("ARL Deezer enregistré et vérifié")
+        refreshDeezer(force = true)
+    }
+
+    /**
+     * « Se connecter avec mon compte Deezer » (`Settings.svelte#arlNative`): the
+     * ARL the login screen handed back becomes the SERVER's, verified first.
+     */
+    fun saveDeezerLogin(arl: String) = serverWrite {
+        if (arl.isBlank()) return@serverWrite
+        state = state.copy(server = service.saveDeezerArl(arl.trim()))
+        toast("Compte Deezer connecté")
         refreshDeezer(force = true)
     }
 

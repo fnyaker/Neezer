@@ -9284,6 +9284,27 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
   la feuille. `genre_bulk_preview(tracks, artist, tag)` : les ids de la page (album, playlist, comme
   `data.tracks` du web) OU l'artiste ; les deux, ou aucun, ne partent pas (test
   `a_bulk_scope_is_tracks_or_an_artist_never_both`).
+- **Une écriture d'administrateur ne se met pas dans une carte que tout le monde voit.** `DeezerAccountCard`
+  (« Lier mon compte Deezer », dans Compte) postait l'ARL de la page de connexion à `POST /api/settings`,
+  l'ARL DU SERVEUR, réservé à l'administrateur : refusé pour tous les autres. La connexion Deezer est
+  maintenant une porte (`rememberDeezerLogin`) que chaque carte ouvre vers SA route : « Mes comptes »
+  relie le compte à la personne (`POST /api/me/accounts/deezer`, mode `browser`, comme
+  `MyAccounts.svelte#linkNative`), la carte ARL de l'administrateur en fait celui du serveur. La carte
+  Deezer en lecture seule de la page Serveur (un doublon avec une ligne d'aide, absent du web) est retirée.
+- **Ce que le serveur n'envoie qu'à l'administrateur dit qui demande.** Le bloc « Application Spotify du
+  serveur » testait `access.data?.admin`, que la page Compte ne charge pas : un administrateur qui
+  ouvrait Compte directement ne le voyait jamais. `/api/services` n'envoie `client_id` et `redirect_uri`
+  qu'à un administrateur, donc leur présence suffit (golden `settings-spotify-app-360dp`). L'adresse
+  se copie d'un toucher ; « Adresse non enregistrée » quand le serveur répond ailleurs que l'adresse
+  enregistrée, « Spotify exige https. » pour une adresse en clair hors boucle locale ; ambre `#f0b44c`
+  du web, pas l'accent.
+- **Le retour d'une page de consentement coûte une lecture, et seulement s'il y en a eu une.** Au
+  `ON_RESUME`, les services sont relus si « Relier » a ouvert le navigateur depuis l'écran (1 requête
+  après un consentement, 0 pour un simple retour) et « Compte Spotify relié » s'affiche quand le
+  serveur le dit
+  (`aResumeReadsTheServicesOnceAndOnlyAfterAConsentPage`).
+- **Un libellé coupé à 360 dp est un défaut, même copié du web.** « Se connecter avec mon compte
+  Deezer » perdait sa fin dans la carte (golden) : « Se connecter avec Deezer ».
 - **Un titre qui porte déjà le genre est coché et immobile, et n'est pas renvoyé** (`picked[key] =
   !r.disagree && !r.same`) ; l'aperçu est une `LazyColumn` (un artiste va jusqu'au plafond du serveur) ;
   une case vide se dessine dans l'encre atténuée, 1,5 dp (le liseré disparaissait sur le fond de la

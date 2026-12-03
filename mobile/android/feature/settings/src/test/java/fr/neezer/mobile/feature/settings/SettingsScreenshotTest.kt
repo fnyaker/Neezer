@@ -152,6 +152,55 @@ class SettingsGoldenTest {
         assertTrue("deleteGroup" in service.calls)
     }
 
+    /**
+     * « Application Spotify du serveur » for an administrator: the redirect
+     * address with its copy button, both warnings (the server moved since the app
+     * was saved; a plain address that is not the loopback), the 32-character id.
+     */
+    @Test
+    fun spotifyAppAt360() {
+        val service = FakeSettingsService().apply {
+            services = services.copy(
+                services = services.services.map {
+                    if (it.id != "spotify") it else it.copy(
+                        clientId = "0123456789abcdef0123456789abcdef",
+                        ready = true,
+                        redirectUri = "http://192.168.1.20:5722/api/services/spotify/callback",
+                        redirectHere = "http://neezer.local:5722/api/services/spotify/callback",
+                    )
+                },
+            )
+        }
+        render(section = "account", service = service)
+        awaitText("Application Spotify du serveur")
+        val c = rule.composeRule
+        c.onNodeWithText("Formats de liste", substring = true).assertDoesNotExist()
+        c.onNodeWithText("Adresse non enregistrée : enregistrez à nouveau.").assertExists()
+        c.onNodeWithText("Spotify exige https.").assertExists()
+        c.onNodeWithContentDescription("Copier l'URI").performScrollTo()
+        c.waitForIdle()
+        rule.capture("settings-spotify-app-360dp-f1.0.png")
+        // The address moved: « Enregistrer » saves the same id again.
+        c.onNodeWithText("Enregistrer").performClick()
+        c.waitForIdle()
+        assertTrue("setSpotifyApp" in service.calls)
+    }
+
+    /** The administrator's ARL card: « Connecté — Léa », the Deezer login, then the pasted ARL. */
+    @Test
+    fun deezerArlAt360() {
+        val service = FakeSettingsService().apply { deezer = deezer?.copy(account = "Léa") }
+        render(section = "sources", service = service)
+        awaitText("Relier un compte")
+        awaitText("Connecté — Léa")
+        val c = rule.composeRule
+        c.onNodeWithText("Compte Deezer (ARL)", useUnmergedTree = true).performScrollTo()
+        c.onNodeWithText("Se connecter avec Deezer").assertExists()
+        c.onNodeWithContentDescription("Coller le nouvel ARL").performScrollTo()
+        c.waitForIdle()
+        rule.capture("settings-deezer-arl-360dp-f1.0.png")
+    }
+
     private fun shotAppearance(width: Int, scale: Float) {
         render(section = "appearance", fontScale = scale)
         // The web's card: no title above the themes, no sentence under the

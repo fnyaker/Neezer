@@ -498,6 +498,12 @@ pub struct ServiceData {
     pub file: bool,
     /// Spotify's own app id, empty when unset.
     pub client_id: Option<String>,
+    /// Admin only: the address to register in the Spotify app.
+    #[uniffi(default = None)]
+    pub redirect_uri: Option<String>,
+    /// Admin only: where this server answers now (differs once it moved).
+    #[uniffi(default = None)]
+    pub redirect_here: Option<String>,
 }
 
 /// `/api/services` as *Services de streaming* draws it.
@@ -522,6 +528,8 @@ impl From<core_settings::ServicesView> for ServicesData {
                     account: service.account,
                     file: service.file,
                     client_id: service.client_id,
+                    redirect_uri: service.redirect_uri,
+                    redirect_here: service.redirect_here,
                 })
                 .collect(),
             formats: services.formats,
@@ -576,6 +584,9 @@ pub struct DeezerStatusData {
     /// The French sentence the server wrote, when it wrote one.
     pub message: Option<String>,
     pub admin: bool,
+    /// The Deezer account's name when `ok` (« Connecté — Léa »).
+    #[uniffi(default = None)]
+    pub account: Option<String>,
 }
 
 impl From<core_settings::DeezerStatusView> for DeezerStatusData {
@@ -585,6 +596,7 @@ impl From<core_settings::DeezerStatusView> for DeezerStatusData {
             reason: status.reason,
             message: status.message,
             admin: status.admin,
+            account: status.account,
         }
     }
 }

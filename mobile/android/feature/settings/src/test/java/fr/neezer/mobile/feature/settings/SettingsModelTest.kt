@@ -720,6 +720,61 @@ class SettingsModelTest {
         assertEquals(listOf("b"), model.state.links.data?.map { it.id })
         assertTrue(toasts.last().startsWith("Révocation impossible"))
     }
+
+    /**
+     * Back from Spotify's consent page (`services.js`'s `visibilitychange`): ONE
+     * read of the services, and only when a consent page was opened from here; a
+     * plain resume costs 0 requests. The server's « linked » is what says relié.
+     */
+    @Test
+    fun aResumeReadsTheServicesOnceAndOnlyAfterAConsentPage() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.onResumed()
+        assertEquals("a resume without a consent page asks nothing", 0, service.calls.count { it == "services" })
+
+        model.linkService("spotify")
+        assertEquals(listOf("https://accounts.spotify.com/authorize?x=1"), model.pendingLink.map { it.url })
+        service.services = service.services.copy(
+            services = service.services.services.map { if (it.id == "spotify") it.copy(linked = true, account = "léa") else it },
+        )
+        model.onResumed()
+        model.onResumed()
+        assertEquals(1, service.calls.count { it == "services" })
+        assertEquals(listOf("Compte Spotify relié"), toasts)
+        assertTrue(model.state.services.data!!.services.first { it.id == "spotify" }.linked)
+    }
+
+    /** `MyAccounts.svelte#link`: the toast says what the link starts, default or not. */
+    @Test
+    fun aDeezerLinkSaysWhetherItImports() = runTest {
+        val service = FakeSettingsService(accounts = SettingsFixtures.accounts(listOf(SettingsFixtures.account(isDefault = true))))
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.linkDeezer("arl-from-the-login", mode = "browser")
+        service.accounts = SettingsFixtures.accounts(listOf(SettingsFixtures.account(isDefault = false)))
+        model.linkDeezer("arl-2")
+        assertEquals(
+            listOf(
+                "Compte Deezer relié : import de vos artistes et titres aimés",
+                "Compte Deezer relié. Vos favoris restent synchronisés avec votre plateforme par défaut",
+            ),
+            toasts,
+        )
+        assertEquals(listOf("linkDeezer", "linkDeezer"), service.calls.filter { it == "linkDeezer" })
+    }
+
+    /** « Se connecter avec mon compte Deezer » on the admin card: the server's ARL, then a forced check. */
+    @Test
+    fun theAdminLoginBecomesTheServersArl() = runTest {
+        val service = FakeSettingsService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.saveDeezerLogin("arl-from-the-login")
+        assertEquals(listOf("saveDeezerArl", "deezerStatus"), service.calls.filter { it == "saveDeezerArl" || it == "deezerStatus" })
+        assertEquals(listOf("Compte Deezer connecté"), toasts)
+    }
 }
 
 /** A releases status as `neezer/releases.py#status` answers it. */
