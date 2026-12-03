@@ -7,6 +7,8 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzThemeKind
 import uniffi.nz_ffi.AccessData
+import uniffi.nz_ffi.ReleaseSettingsChange
+import uniffi.nz_ffi.ReleaseSettingsData
 import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.DeezerStatusData
@@ -199,6 +201,41 @@ object AppSettings {
     fun discovery(): DiscoveryPrefs? = runCatching {
         NzBridge.core?.screens()?.let(::NzDiscoveryPrefs)
     }.getOrNull()
+
+    /** The administrator's releases check (« Nouveautés », « Sources de découverte »). */
+    fun releases(): ReleasesAdmin? = runCatching {
+        NzBridge.core?.screens()?.let(::NzReleasesAdmin)
+    }.getOrNull()
+}
+
+/**
+ * `/api/releases/settings` (`neezer/releases.py`): how often the server looks for
+ * new releases, whom it watches, and the open services that find close artists.
+ * Admin routes: a member never opens them (the card is drawn for `admin` only).
+ */
+interface ReleasesAdmin {
+    /** The last answer, from the device: the card paints with no request. */
+    fun cached(): ReleaseSettingsData?
+
+    /** `GET /api/releases/settings`. */
+    suspend fun read(): ReleaseSettingsData
+
+    /** `PUT` of the fields set, then the server's own clamped answer. */
+    suspend fun save(change: ReleaseSettingsChange): ReleaseSettingsData
+
+    /** `POST /api/releases/check`: the server's worker runs it, this answers at once. */
+    suspend fun check(): ReleaseSettingsData
+}
+
+class NzReleasesAdmin(private val screens: uniffi.nz_ffi.Screens) : ReleasesAdmin {
+    override fun cached(): ReleaseSettingsData? = screens.cachedReleaseSettings()
+
+    override suspend fun read(): ReleaseSettingsData = screens.releaseSettings()
+
+    override suspend fun save(change: ReleaseSettingsChange): ReleaseSettingsData =
+        screens.saveReleaseSettings(change)
+
+    override suspend fun check(): ReleaseSettingsData = screens.checkReleases()
 }
 
 /**

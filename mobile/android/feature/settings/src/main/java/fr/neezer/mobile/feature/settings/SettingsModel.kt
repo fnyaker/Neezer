@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AccessData
@@ -20,6 +21,8 @@ import uniffi.nz_ffi.AccountData
 import uniffi.nz_ffi.AccountsData
 import uniffi.nz_ffi.DeezerStatusData
 import uniffi.nz_ffi.ListHandle
+import uniffi.nz_ffi.ReleaseSettingsChange
+import uniffi.nz_ffi.ReleaseSettingsData
 import uniffi.nz_ffi.ServerSettingsData
 import uniffi.nz_ffi.ServicesData
 import uniffi.nz_ffi.SettingsData
@@ -69,6 +72,8 @@ class SettingsModel(
     private val playback: PlaybackAudio? = AppSettings.playback(),
     /** The discovery level's store, shared with Accueil; `null` without a core. */
     private val discovery: DiscoveryPrefs? = AppSettings.discovery(),
+    /** The administrator's releases check; `null` without a core. */
+    private val releasesAdmin: ReleasesAdmin? = AppSettings.releases(),
 ) {
     /** One card's four states (rule 3): the copy, the fresh answer, the cause. */
     data class Section<T>(
@@ -108,6 +113,13 @@ class SettingsModel(
         /** One write is in flight; a second tap on the same control is ignored. */
         val busy: Boolean = false,
         /**
+         * « Nouveautés » and « Sources de découverte » (`Settings.svelte`'s `rel`):
+         * `null` hides both cards, as the web does when the read failed.
+         */
+        val releases: ReleaseSettingsData? = null,
+        /** A releases setting is being written: its controls wait (`relSaving`). */
+        val releasesSaving: Boolean = false,
+        /**
          * `/api/me`'s `user.admin`, read from the SESSION — no request.
          *
          * Why the menu needs it: on a phone the list is a ROUTE of its own, so
@@ -137,6 +149,7 @@ class SettingsModel(
 
     private var job: Job? = null
     private var discoveryJob: Job? = null
+    private var releasesPoll: Job? = null
 
     /** The device's own settings, before any section asks for anything. */
     fun start() {
@@ -152,7 +165,10 @@ class SettingsModel(
                     val restored = runCatching {
                         fr.neezer.mobile.feature.admin.AppAdmin.service()?.restoreSession()
                     }.getOrNull() == true
-                    if (restored) state = state.copy(sessionAdmin = true)
+                    if (restored) {
+                        state = state.copy(sessionAdmin = true)
+                        if (state.section == "discovery" && state.releases == null) loadReleases()
+                    }
                 }
             }
         }
@@ -166,6 +182,7 @@ class SettingsModel(
     fun open(section: String?) {
         if (state.section == section) return
         job?.cancel()
+        releasesPoll?.cancel()
         state = state.copy(section = section, versions = service.versions())
         if (section == null) return
         when (section) {
@@ -178,6 +195,7 @@ class SettingsModel(
             "discovery" -> {
                 loadDislikes()
                 state = state.copy(discoveryLevel = readDiscoveryLevel())
+                loadReleases()
             }
             "help" -> {
                 // A fresh look at the counters: the state survives a trip back to
@@ -553,6 +571,94 @@ class SettingsModel(
         }
     }
 
+    // --- Nouveautés, Sources de découverte (admin) --------------------------
+
+    /**
+     * `Settings.svelte#loadReleases`: the kept answer paints at once, then ONE
+     * read. A member asks nothing (the routes are the administrator's).
+     */
+    private fun loadReleases() {
+        val port = releasesAdmin ?: return
+        if (!state.admin) return
+        if (state.releases == null) {
+            state = state.copy(releases = runCatching { port.cached() }.getOrNull())
+        }
+        scope.launch {
+            runCatching { withContext(io) { port.read() } }
+                .onSuccess { state = state.copy(releases = it) }
+            // A failed read keeps the kept copy; with none the cards stay hidden,
+            // as the web's `rel = null`.
+        }
+    }
+
+    /**
+     * `Settings.svelte#saveReleases`: one control, one key. The switch moves
+     * at once (rule 4); the server's clamped answer then replaces it, and a
+     * refusal puts the server's own values back with « Réglage refusé ».
+     */
+    fun saveReleases(change: ReleaseSettingsChange) {
+        val port = releasesAdmin ?: return
+        if (state.releasesSaving) return
+        state = state.copy(releasesSaving = true, releases = state.releases?.let { applyReleases(it, change) })
+        scope.launch {
+            try {
+                state = state.copy(releases = withContext(io) { port.save(change) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Réglage refusé")
+                runCatching { withContext(io) { port.read() } }.onSuccess { state = state.copy(releases = it) }
+            } finally {
+                state = state.copy(releasesSaving = false)
+            }
+        }
+    }
+
+    /**
+     * « Enregistrer » the Last.fm key: 32 hexadecimal characters, checked here
+     * first as the web does (`saveLastfm`). Answers whether it was sent.
+     */
+    fun saveLastfmKey(typed: String): Boolean {
+        val key = typed.trim()
+        if (!LASTFM_KEY.matches(key)) {
+            toast("Une clé API Last.fm compte 32 caractères hexadécimaux")
+            return false
+        }
+        saveReleases(ReleaseSettingsChange(lastfmKey = key))
+        return true
+    }
+
+    /**
+     * « Vérifier maintenant »: the server's worker runs the pass (rule 2); the
+     * button says « Vérification… » at once and the card reads the status every
+     * [RELEASES_POLL_MS] until it ends, as `checkReleases` polls — only while
+     * this page is open.
+     */
+    fun checkReleases() {
+        val port = releasesAdmin ?: return
+        val now = state.releases ?: return
+        if (now.running) return
+        state = state.copy(releases = now.copy(running = true))
+        releasesPoll?.cancel()
+        releasesPoll = scope.launch {
+            val started = try {
+                withContext(io) { port.check() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = state.copy(releases = state.releases?.copy(running = false))
+                toast(NzErrors.text(e))
+                return@launch
+            }
+            state = state.copy(releases = started)
+            while (state.releases?.running == true) {
+                delay(RELEASES_POLL_MS)
+                val fresh = runCatching { withContext(io) { port.read() } }.getOrNull() ?: break
+                state = state.copy(releases = fresh)
+            }
+        }
+    }
+
     /** The level lives in MB5's own store (Accueil's); read, never a request. */
     private fun readDiscoveryLevel(): Double =
         discovery?.let { runCatching { it.level() }.getOrNull() } ?: state.discoveryLevel
@@ -721,8 +827,24 @@ class SettingsModel(
 
         /** `MyAccounts.svelte#schedule`: how often a running import is read. */
         const val IMPORT_POLL_MS = 1500L
+
+        /** `Settings.svelte#checkReleases`'s `setInterval(…, 2000)`. */
+        const val RELEASES_POLL_MS = 2000L
+
+        private val LASTFM_KEY = Regex("^[0-9a-fA-F]{32}$")
     }
 }
+
+/** What a releases change shows before the server answers (its clamp then wins). */
+internal fun applyReleases(data: ReleaseSettingsData, change: ReleaseSettingsChange): ReleaseSettingsData =
+    data.copy(
+        on = change.on ?: data.on,
+        every = change.every ?: data.every,
+        window = change.window ?: data.window,
+        close = change.close ?: data.close,
+        listened = change.listened ?: data.listened,
+        ext = change.ext ?: data.ext,
+    )
 
 /** A consent URL the platform's browser must open (Spotify's PKCE door). */
 data class ServiceLink(val url: String)

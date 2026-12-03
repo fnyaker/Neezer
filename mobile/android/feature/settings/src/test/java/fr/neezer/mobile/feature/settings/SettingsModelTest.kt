@@ -16,6 +16,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.nz_ffi.ReleaseSettingsChange
+import uniffi.nz_ffi.ReleaseSettingsData
 
 /**
  * Réglages' rules, on the JVM: the counts (what a section asks), the four states
@@ -45,6 +47,7 @@ class SettingsModelTest {
         toasts: MutableList<String> = mutableListOf(),
         playback: PlaybackAudio? = null,
         discovery: DiscoveryPrefs? = null,
+        releases: ReleasesAdmin? = null,
     ): SettingsModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher)
@@ -58,7 +61,45 @@ class SettingsModelTest {
             // `AppSettings.playback()`, i.e. the core this JVM test does not have.
             playback = playback,
             discovery = discovery,
+            releasesAdmin = releases,
         )
+    }
+
+    /** `/api/releases/settings`: the kept copy, each request, and the server's clamp. */
+    private class FakeReleases(
+        var kept: ReleaseSettingsData? = releasesData(),
+        var server: ReleaseSettingsData = releasesData(),
+    ) : ReleasesAdmin {
+        val calls = mutableListOf<String>()
+        val changes = mutableListOf<ReleaseSettingsChange>()
+        var refuse = false
+        /** How many reads still answer `running` after a check. */
+        var runningReads = 0
+
+        override fun cached(): ReleaseSettingsData? = kept
+
+        override suspend fun read(): ReleaseSettingsData {
+            calls += "read"
+            if (runningReads > 0) {
+                runningReads -= 1
+                return server.copy(running = true)
+            }
+            return server
+        }
+
+        override suspend fun save(change: ReleaseSettingsChange): ReleaseSettingsData {
+            calls += "save"
+            changes += change
+            if (refuse) error("400 invalid settings")
+            // The server's own clamp (`releases.BOUNDS`): `every` within 1..168.
+            server = applyReleases(server, change).let { it.copy(every = it.every.coerceIn(1u, 168u)) }
+            return server
+        }
+
+        override suspend fun check(): ReleaseSettingsData {
+            calls += "check"
+            return server.copy(running = true)
+        }
     }
 
     /** Accueil's store: what the device holds, and each request it sends. */
@@ -510,4 +551,138 @@ class SettingsModelTest {
         val found = model.state.categories.flatMap { it.second }
         assertEquals(listOf("discovery"), found.map { it.id })
     }
+
+    // --- Nouveautés, Sources de découverte (admin) ------------------------
+
+    /** An administrator's model with « Découverte » open: `/access` said admin. */
+    private fun TestScope.adminOnDiscovery(
+        releases: FakeReleases,
+        toasts: MutableList<String> = mutableListOf(),
+    ): SettingsModel {
+        val model = model(FakeSettingsService(), toasts, releases = releases)
+        model.open("sources")
+        assertTrue("the fake's /access says admin", model.state.admin)
+        model.open("discovery")
+        return model
+    }
+
+    /** The kept answer paints at once, then ONE read replaces it. */
+    @Test
+    fun the_releases_cards_paint_from_the_copy_then_read_once() = runTest {
+        val releases = FakeReleases(kept = releasesData(every = 6u), server = releasesData(every = 12u))
+        val model = adminOnDiscovery(releases)
+        assertEquals(listOf("read"), releases.calls)
+        assertEquals(12u, model.state.releases?.every)
+    }
+
+    /** A member asks nothing: the routes are the administrator's. */
+    @Test
+    fun a_member_never_asks_for_the_releases_settings() = runTest {
+        val releases = FakeReleases()
+        val model = model(FakeSettingsService(), releases = releases)
+        model.open("discovery")
+        assertEquals(emptyList<String>(), releases.calls)
+        assertNull(model.state.releases)
+    }
+
+    /** One control, one key; the server's clamp is what the card then shows. */
+    @Test
+    fun a_releases_field_sends_its_one_key_and_shows_the_servers_clamp() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        model.saveReleases(ReleaseSettingsChange(every = 500u))
+        assertEquals(listOf(ReleaseSettingsChange(every = 500u)), releases.changes)
+        assertEquals("the server clamps 500 h to 168 h", 168u, model.state.releases?.every)
+        assertEquals(false, model.state.releasesSaving)
+    }
+
+    /** The switch moves in the same call; a refusal puts the server's back. */
+    @Test
+    fun a_refused_releases_switch_rolls_back_with_reglage_refuse() = runTest {
+        val releases = FakeReleases().apply { refuse = true }
+        val toasts = mutableListOf<String>()
+        val model = adminOnDiscovery(releases, toasts)
+        releases.calls.clear()
+        model.saveReleases(ReleaseSettingsChange(ext = false))
+        assertEquals(listOf("Réglage refusé"), toasts)
+        assertEquals("save, then the server's own values", listOf("save", "read"), releases.calls)
+        assertEquals(true, model.state.releases?.ext)
+    }
+
+    /** A key that is not 32 hexadecimal characters is not sent. */
+    @Test
+    fun a_malformed_lastfm_key_is_refused_before_any_request() = runTest {
+        val releases = FakeReleases()
+        val toasts = mutableListOf<String>()
+        val model = adminOnDiscovery(releases, toasts)
+        assertEquals(false, model.saveLastfmKey("abc"))
+        assertEquals(listOf("Une clé API Last.fm compte 32 caractères hexadécimaux"), toasts)
+        assertTrue(releases.changes.isEmpty())
+        assertEquals(true, model.saveLastfmKey(" 0123456789abcdef0123456789ABCDEF "))
+        assertEquals("0123456789abcdef0123456789ABCDEF", releases.changes.single().lastfmKey)
+    }
+
+    /**
+     * « Vérifier maintenant » says « Vérification… » at once, then reads every
+     * 2 s while the server's worker runs, and stops when it ends. Counted: one
+     * check, then 3 reads for a pass that answers `running` twice.
+     */
+    @Test
+    fun checking_now_polls_every_two_seconds_until_the_pass_ends() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        releases.calls.clear()
+        releases.runningReads = 2
+        model.checkReleases()
+        assertEquals(true, model.state.releases?.running)
+        assertEquals(listOf("check"), releases.calls)
+        advanceTimeBy(SettingsModel.RELEASES_POLL_MS + 1)
+        assertEquals(listOf("check", "read"), releases.calls)
+        advanceTimeBy(2 * SettingsModel.RELEASES_POLL_MS + 1)
+        assertEquals(listOf("check", "read", "read", "read"), releases.calls)
+        assertEquals(false, model.state.releases?.running)
+        advanceTimeBy(10 * SettingsModel.RELEASES_POLL_MS)
+        assertEquals("no read once the pass ended", 4, releases.calls.size)
+    }
+
+    /** Leaving the page stops the reads (the web clears its interval on destroy). */
+    @Test
+    fun leaving_the_page_stops_the_releases_poll() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        releases.calls.clear()
+        releases.runningReads = 100
+        model.checkReleases()
+        model.open(null)
+        advanceTimeBy(10 * SettingsModel.RELEASES_POLL_MS)
+        assertEquals(listOf("check"), releases.calls)
+    }
 }
+
+/** A releases status as `neezer/releases.py#status` answers it. */
+internal fun releasesData(
+    every: UInt = 6u,
+    on: Boolean = true,
+    running: Boolean = false,
+    lastError: String = "",
+    extError: String = "",
+): ReleaseSettingsData = ReleaseSettingsData(
+    on = on,
+    every = every,
+    window = 14u,
+    close = 3u,
+    listened = 30u,
+    watched = 120u,
+    favourites = 4u,
+    links = 8u,
+    asked = 120u,
+    releases = 64u,
+    running = running,
+    lastRun = "2026-11-18T06:00:00",
+    lastError = lastError,
+    ext = true,
+    lastfm = false,
+    foundListenbrainz = 12u,
+    foundLastfm = 5u,
+    extError = extError,
+)

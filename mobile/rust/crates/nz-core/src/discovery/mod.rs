@@ -309,7 +309,11 @@ pub struct ReleaseShelfDetail {
 }
 
 /// What `/api/releases/settings` says (`neezer/releases.py#status`).
+///
+/// `#[serde(default)]`: a snapshot kept by an older app lacks the newer
+/// fields and must still read (rule 7); the next answer replaces it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ReleaseSettingsData {
     pub on: bool,
     /// Hours between two checks.
@@ -326,6 +330,57 @@ pub struct ReleaseSettingsData {
     pub running: bool,
     pub last_run: String,
     pub last_error: String,
+    /// « Artistes proches selon ListenBrainz et MusicBrainz ».
+    pub ext: bool,
+    /// A Last.fm key is stored on the server.
+    pub lastfm: bool,
+    /// Close artists found through ListenBrainz, then through Last.fm.
+    pub found_listenbrainz: u32,
+    pub found_lastfm: u32,
+    /// Why the open services last failed ("" when they did not).
+    pub ext_error: String,
+}
+
+/// One change to `/api/releases/settings`: only the fields set are sent, as
+/// `Settings.svelte#saveReleases` sends one key per control (the server
+/// clamps each and keeps the others).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReleaseSettingsChange {
+    pub on: Option<bool>,
+    pub every: Option<u32>,
+    pub window: Option<u32>,
+    pub close: Option<u32>,
+    pub listened: Option<u32>,
+    pub ext: Option<bool>,
+    /// 32 hexadecimal characters, or "" to forget the stored key.
+    pub lastfm_key: Option<String>,
+}
+
+impl ReleaseSettingsChange {
+    /// The request body: the fields set, nothing else.
+    pub fn body(&self) -> serde_json::Value {
+        let mut body = serde_json::Map::new();
+        if let Some(on) = self.on {
+            body.insert("on".into(), on.into());
+        }
+        for (key, value) in [
+            ("every", self.every),
+            ("window", self.window),
+            ("close", self.close),
+            ("listened", self.listened),
+        ] {
+            if let Some(value) = value {
+                body.insert(key.into(), value.into());
+            }
+        }
+        if let Some(ext) = self.ext {
+            body.insert("ext".into(), ext.into());
+        }
+        if let Some(key) = &self.lastfm_key {
+            body.insert("lastfm_key".into(), key.trim().into());
+        }
+        serde_json::Value::Object(body)
+    }
 }
 
 /// The years a Récap can open (`lib/recapyears.js`'s state).
@@ -672,13 +727,11 @@ impl Core {
     /// this crate, where the wire already lives.
     pub async fn save_release_settings(
         &self,
-        on: bool,
-        every: u32,
-        window: u32,
+        change: ReleaseSettingsChange,
     ) -> Result<ReleaseSettingsData, CoreError> {
         let api = wire::tagged(self)?;
         let before = wire::totals(&api);
-        let change = serde_json::json!({ "on": on, "every": every, "window": window });
+        let change = change.body();
         let answer = async {
             let status = wire::save_release_settings(&api, &change).await?;
             let data = ReleaseSettingsData::from_status(&status);
@@ -1488,6 +1541,11 @@ impl ReleaseSettingsData {
             running: status.running,
             last_run: status.last_run.clone().unwrap_or_default(),
             last_error: status.last_error.clone().unwrap_or_default(),
+            ext: status.ext,
+            lastfm: status.lastfm,
+            found_listenbrainz: status.found.listenbrainz,
+            found_lastfm: status.found.lastfm,
+            ext_error: status.ext_error.clone().unwrap_or_default(),
         }
     }
 }
@@ -2611,11 +2669,24 @@ mod lot_tests {
         assert!(settings.on);
         assert_eq!(settings.every, 6);
         assert_eq!(settings.watched, 120);
+        assert_eq!(settings.listened, 30);
+        assert_eq!(settings.close, 3);
+        // « Sources de découverte » reads from the same answer.
+        assert!(!settings.ext);
+        assert!(settings.lastfm);
+        assert_eq!(
+            (settings.found_listenbrainz, settings.found_lastfm),
+            (12, 5)
+        );
+        assert_eq!(settings.ext_error, "ListenBrainz ne répond pas");
 
         server.forget();
-        core.save_release_settings(true, 12, 14)
-            .await
-            .expect("saved");
+        core.save_release_settings(ReleaseSettingsChange {
+            listened: Some(40),
+            ..ReleaseSettingsChange::default()
+        })
+        .await
+        .expect("saved");
         assert_eq!(
             server.routes(),
             vec![
@@ -2623,6 +2694,34 @@ mod lot_tests {
                 "GET /api/releases/settings".to_owned()
             ],
             "the write, then the server's own clamped answer"
+        );
+        // One control, one key — the others are the server's to keep, as
+        // `Settings.svelte#saveReleases` sends them.
+        let body: serde_json::Value = serde_json::from_str(
+            &server
+                .last_body_of("PUT", "/api/releases/settings")
+                .expect("a body was sent"),
+        )
+        .expect("JSON");
+        assert_eq!(body, serde_json::json!({ "listened": 40 }));
+
+        server.forget();
+        core.save_release_settings(ReleaseSettingsChange {
+            lastfm_key: Some("  ".to_owned()),
+            ..ReleaseSettingsChange::default()
+        })
+        .await
+        .expect("forgotten");
+        let body: serde_json::Value = serde_json::from_str(
+            &server
+                .last_body_of("PUT", "/api/releases/settings")
+                .expect("a body was sent"),
+        )
+        .expect("JSON");
+        assert_eq!(
+            body,
+            serde_json::json!({ "lastfm_key": "" }),
+            "an emptied field forgets the key, as « Oublier la clé Last.fm »"
         );
 
         server.forget();

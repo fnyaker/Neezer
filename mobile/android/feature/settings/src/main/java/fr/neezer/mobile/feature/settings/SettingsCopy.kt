@@ -273,3 +273,33 @@ val DISCOVERY_STEPS: List<DiscoveryStep> = listOf(
 /** `discovery.js#stepOf`. */
 fun discoveryStepOf(level: Double): DiscoveryStep =
     DISCOVERY_STEPS.lastOrNull { level >= it.from } ?: DISCOVERY_STEPS.first()
+
+/** « Nouveautés »'s count line, word for word the web's. */
+fun releasesStats(rel: uniffi.nz_ffi.ReleaseSettingsData): String =
+    "${rel.watched} artistes suivis (dont ${rel.favourites} favoris) · ${rel.releases} sorties connues"
+
+/**
+ * `new Date(last_run).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })`:
+ * « 18/11/2026 06:00 » in the phone's zone; `null` before the first check or
+ * for a date that does not read.
+ */
+fun releasesLastRun(iso: String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String? {
+    if (iso.isBlank()) return null
+    val format = java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+    // A timestamp with its offset is moved to the phone's zone; a naive one is
+    // already the server's local time, as the browser reads it.
+    runCatching { return java.time.OffsetDateTime.parse(iso).atZoneSameInstant(zone).format(format) }
+    return runCatching { java.time.LocalDateTime.parse(iso).format(format) }.getOrNull()
+}
+
+/** « 12 artistes trouvés via ListenBrainz · 5 via Last.fm », or nothing found. */
+fun releasesFound(listenbrainz: UInt, lastfm: UInt): String? {
+    val parts = buildList {
+        if (listenbrainz > 0u) {
+            val s = if (listenbrainz > 1u) "s" else ""
+            add("$listenbrainz artiste$s trouvé$s via ListenBrainz")
+        }
+        if (lastfm > 0u) add("$lastfm via Last.fm")
+    }
+    return parts.joinToString(" · ").ifEmpty { null }
+}

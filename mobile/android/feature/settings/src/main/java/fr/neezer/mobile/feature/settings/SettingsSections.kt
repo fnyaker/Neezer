@@ -584,6 +584,7 @@ internal fun DiscoverySection(model: SettingsModel, state: SettingsModel.State) 
         }
     }
     DislikesCard(model, state)
+    if (state.admin) state.releases?.let { ReleasesCards(model, it, state.releasesSaving) }
 }
 
 /**

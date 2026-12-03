@@ -152,6 +152,15 @@ impl DiscoveryServer {
             .map(|hit| hit.body)
     }
 
+    /// The body of the last `method` request to `route`.
+    pub fn last_body_of(&self, method: &str, route: &str) -> Option<String> {
+        self.hits()
+            .into_iter()
+            .rev()
+            .find(|hit| hit.method == method && hit.route() == route)
+            .map(|hit| hit.body)
+    }
+
     /// Forgets what was counted, so a second measure is not the sum of both.
     pub fn forget(&self) {
         self.log
@@ -357,7 +366,9 @@ const RECO: &str = r#"{"level":0.4,"step":"Voisin","albums":[],"artists":[],"tra
 
 const SETTINGS: &str = r#"{"on":true,"every":6,"close":3,"window":14,"listened":30,
  "running":false,"watched":120,"favourites":4,"links":8,"asked":120,"releases":64,
- "last_run":"2026-11-18T06:00:00","last_error":null}"#;
+ "last_run":"2026-11-18T06:00:00","last_error":null,
+ "ext":false,"lastfm":true,"found":{"listenbrainz":12,"lastfm":5},
+ "ext_error":"ListenBrainz ne répond pas","ext_error_at":"2026-11-18T06:00:00"}"#;
 
 fn answer_for(method: &str, route: &str, _body: &str) -> (u16, String, Vec<u8>) {
     let json = "Content-Type: application/json";
