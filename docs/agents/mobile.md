@@ -3563,6 +3563,15 @@ panel, public page) plus the import job.
   service export is a job polled every 800 ms with its progress, its matched count, its missing
   titles with their artists and « Copier la liste » — a `relink` refreshes the accounts instead of
   pretending.
+- **The audio ZIP is a process job, not a screen's.** « Télécharger le ZIP » asks SAF
+  (`CreateDocument("application/zip")`, `<titre>.zip`); the core writes `filesDir/exports/<uuid>.zip`
+  (never `cacheDir`, which Android may empty mid-download) through `<path>.part`, whose size the sheet
+  reads every 500 ms (« 13 Mo reçus »); then a copy into the chosen document, and both temp files go on
+  success, failure and cancel. One export at a time (`ArchiveExports`, its own `SupervisorJob`), it
+  outlives the sheet; not resumed after the process dies (the next export sweeps the leftovers).
+  `ArchiveExporterTest`: 8 tests, 4 fail when the lock, the `.part` cleanup, the poll or the cause go.
+  The flow is target-generic (`ExportFlow.kt`, kind/id): the favourites use it (`favorites:me`, no
+  « Lien » tab), so `:feature:library` depends on `:feature:playlist` and `:feature:offline`.
 - **The import is a server job, with a cause per line.** `POST /api/import/playlist` answers an id,
   the screen polls it every 700 ms (`Import.svelte`'s own beat), stops as soon as the state is
   final, keeps the item list while a save's polls carry none, and shows « À vérifier » (matched but

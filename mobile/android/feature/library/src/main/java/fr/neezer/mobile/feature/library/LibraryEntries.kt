@@ -23,6 +23,7 @@ import fr.neezer.mobile.feature.playlist.ExportModel
 import fr.neezer.mobile.feature.playlist.ExportTarget
 import fr.neezer.mobile.feature.playlist.ExportUi
 import fr.neezer.mobile.feature.playlist.NZPlaylistService
+import fr.neezer.mobile.feature.playlist.rememberArchiveDownload
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
@@ -110,7 +111,16 @@ fun LibraryEntry(
     val state by model.state.collectAsState()
     val historyState by historyModel.state.collectAsState()
     val export by (exportModel?.state ?: NoExport).collectAsState()
-    val exportActions = remember(exportModel) { exportModel?.flow?.actions() ?: ExportActions() }
+    // « Télécharger le ZIP » des favoris: the picker, then the process's one
+    // exporter (it outlives this screen and the sheet).
+    val archiveService = remember(screens) { screens?.let(::NZPlaylistService) }
+    val archive = rememberArchiveDownload(archiveService) { exportModel?.state?.value }
+    val exportActions = remember(exportModel, archive.download, archive.cancel) {
+        (exportModel?.flow?.actions() ?: ExportActions()).copy(
+            downloadArchive = archive.download,
+            cancelArchive = archive.cancel,
+        )
+    }
 
     // The history leaf reads its own page the first time it opens (and only then).
     LaunchedEffect(state.leaf) {
@@ -131,6 +141,7 @@ fun LibraryEntry(
         podcasts = podcasts?.let { slot -> { slot(visible && world == LibraryWorld.Podcasts) } },
         export = export,
         exportActions = exportActions,
+        archive = archive.job,
         actions = LibraryActions(
             selectLeaf = { next ->
                 model.selectLeaf(next)

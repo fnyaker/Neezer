@@ -155,6 +155,42 @@ class LibraryGoldenTest {
         rule.capture("library-favoris-export-360dp-f1.3.png")
     }
 
+    /**
+     * « Télécharger le ZIP » running for the favourites: the chosen format kept,
+     * the rows still, one progress line (« 13 Mo reçus ») and « Annuler » — at
+     * 360 dp and 1.3, where the line and the button share one row.
+     */
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h900dp-xhdpi", fontScale = 1.3f)
+    fun theFavouritesZipRunningAt360At130Percent() {
+        val model = fr.neezer.mobile.feature.playlist.ExportModel(
+            service = FakeExportService(),
+            sharer = FakeSharer(),
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+            io = kotlinx.coroutines.Dispatchers.Unconfined,
+            toast = { _, _ -> },
+        )
+        model.open(fr.neezer.mobile.feature.playlist.ExportTarget.Favorites)
+        val export = model.state.value
+        val archive = fr.neezer.mobile.feature.playlist.ArchiveJob(
+            target = fr.neezer.mobile.feature.playlist.ExportTarget.Favorites,
+            fmt = "opus320",
+            fileName = "Favoris.zip",
+            bytes = 13L * 1024 * 1024,
+        )
+        render(favoritesState(), 1.3f) {
+            LibraryScreen(
+                state = favoritesState(),
+                actions = LibraryActions(add = {}, like = {}),
+                export = export,
+                exportActions = model.flow.actions(),
+                archive = archive,
+            )
+        }
+        rule.composeRule.waitForIdle()
+        rule.capture("library-favoris-export-zip-360dp-f1.3.png")
+    }
+
     private fun worldShot(world: LibraryWorld, name: String) {
         rule.setContent(1f) {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {

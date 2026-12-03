@@ -61,6 +61,9 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
+    // `rememberLauncherForActivityResult`: « Télécharger le ZIP » asks the
+    // Storage Access Framework where to save the archive (`ArchiveExport.kt`).
+    implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(project(":feature:offline"))
     implementation(project(":feature:trackactions"))

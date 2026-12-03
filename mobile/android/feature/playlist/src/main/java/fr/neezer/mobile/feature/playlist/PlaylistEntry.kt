@@ -73,6 +73,9 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
     DisposableEffect(model) { onDispose { model.leaveScreen() } }
 
     val state by model.state.collectAsState()
+    // « Télécharger le ZIP »: the picker, then the process's one exporter — it
+    // keeps running when this screen goes away.
+    val archive = rememberArchiveDownload(service) { model.state.value.export }
 
     // A playlist that is gone (deleted, access revoked) takes the person back to
     // the library, exactly as the SPA pushes `/library` (`#markGone`).
@@ -120,6 +123,8 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         createLink = model::createLink,
         shareLink = model::shareLink,
         revokeLink = { model.revokeLink(false) },
+        downloadArchive = archive.download,
+        cancelArchive = archive.cancel,
         renameTitle = model::onTitle,
         renameDescription = model::onDescription,
         saveRename = model::saveMeta,
@@ -173,7 +178,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
         PlaylistMembersSheet(state, sheetActions)
     }
     if (state.export != null) {
-        PlaylistExportSheet(state, sheetActions)
+        PlaylistExportSheet(state, sheetActions, archive.job)
     }
     PlaylistConfirmSheet(state, sheetActions)
 

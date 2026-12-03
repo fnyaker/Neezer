@@ -70,6 +70,7 @@ import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
 import fr.neezer.mobile.feature.playlist.ExportActions
 import fr.neezer.mobile.feature.playlist.ExportSheet
+import fr.neezer.mobile.feature.playlist.ArchiveJob
 import fr.neezer.mobile.feature.playlist.ExportUi
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
@@ -167,6 +168,8 @@ fun LibraryScreen(
     /** The favourites' export sheet, open (`ExportFlow.kt`'s state) or `null`. */
     export: ExportUi? = null,
     exportActions: ExportActions = ExportActions(),
+    /** The process's running audio export (`ArchiveExport.kt`), for the sheet's Audio tab. */
+    archive: ArchiveJob? = null,
 ) {
     val colors = Sillon.colors
     val listState = rememberLazyListState()
@@ -316,7 +319,7 @@ fun LibraryScreen(
                 )
             }
             if (export != null) {
-                ExportSheet(export = export, actions = exportActions)
+                ExportSheet(export = export, actions = exportActions, archive = archive)
             }
         }
     }
