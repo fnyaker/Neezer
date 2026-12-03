@@ -194,11 +194,14 @@ fun LibraryScreen(
     val favoritesWindow = if (favoritesRows != null) windowFor(favoritesRows) else null
     val localRows = state.localRows
     val localWindow = if (localRows != null) windowFor(localRows) else null
+    val downloadedRows = state.downloadedRows
+    val downloadedWindow = if (downloadedRows != null) windowFor(downloadedRows) else null
     val unavailableRows = state.unavailableRows
     val unavailableWindow = if (unavailableRows != null) windowFor(unavailableRows) else null
     val listWindow: ListWindow? = when (state.leaf) {
         LibraryLeaf.Favorites -> favoritesWindow
         LibraryLeaf.Local -> localWindow
+        LibraryLeaf.Downloaded -> downloadedWindow
         LibraryLeaf.Unavailable -> unavailableWindow
         LibraryLeaf.Dislikes -> null // a short card, drawn whole (`DislikedSection`)
         else -> null
@@ -376,6 +379,7 @@ private fun libraryPhase(state: LibraryModel.State): LibraryPhase = when (state.
         libraryPhase(tree, state.failure, tree != null && tree.playlists.isEmpty() && tree.folders.isEmpty())
     }
     LibraryLeaf.Local -> libraryPhase(state.localRows, state.failure, state.localRows?.len() == 0)
+    LibraryLeaf.Downloaded -> libraryPhase(state.downloadedRows, state.failure, state.downloadedRows?.len() == 0)
     LibraryLeaf.Unavailable -> libraryPhase(state.unavailableRows, state.failure, state.unavailableRows?.len() == 0)
     LibraryLeaf.Dislikes -> libraryPhase(state.dislikeRows, state.failure, state.dislikeRows?.len() == 0)
     // `HistoryScreen` owns this leaf's phases and its own pane; the library's is
@@ -622,6 +626,22 @@ private fun LeafTools(
                 }
                 state.usage?.let { usage -> QuotaBar(usage) }
             }
+            LibraryLeaf.Downloaded -> {
+                val count = state.downloadedRows?.len() ?: 0
+                if (count > 0) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NzButton(
+                            text = "Tout lire",
+                            onClick = { actions.playLeaf(LibraryLeaf.Downloaded) },
+                            glyph = NzGlyph.Play,
+                        )
+                        MonoLine("${plural(count, "titre", "titres")} · hors-ligne")
+                    }
+                }
+            }
             LibraryLeaf.Unavailable, LibraryLeaf.Dislikes, LibraryLeaf.History -> Unit
         }
         Spacer(Modifier.height(NzSpacing.xxs))
@@ -800,6 +820,44 @@ private fun LazyListScope.leaf(
                     EmptyState(
                         title = "Aucun fichier à toi",
                         glyph = NzGlyph.Upload,
+                        actionLabel = "Explorer",
+                        onAction = actions.openSearch,
+                        modifier = Modifier.nzPaneEnter(pane),
+                    )
+                }
+                window != null -> trackRows(
+                    window = window,
+                    playingKey = playingKey,
+                    onPlay = actions.playFrom,
+                    onMore = actions.more,
+                    onQueue = actions.queueNext,
+                    pane = pane,
+                    specs = specs,
+                    onAdd = actions.add,
+                    onLike = actions.like,
+                    likedOverride = state.likedOverride,
+                )
+            }
+        }
+        LibraryLeaf.Downloaded -> {
+            val failure = state.failure
+            val rows = state.downloadedRows
+            when {
+                failure != null && rows == null -> item(key = "fail") {
+                    LoadFailed(
+                        cause = failure.cause,
+                        onRetry = actions.retry,
+                        title = "Les téléchargements n'ont pas pu se lire",
+                        modifier = side,
+                    )
+                }
+                rows == null -> item(key = "skeleton") {
+                    Skeleton(kind = NzSkeletonKind.List, count = 6, modifier = side)
+                }
+                rows.len() == 0 -> item(key = "empty") {
+                    EmptyState(
+                        title = "Rien hors-ligne",
+                        glyph = NzGlyph.Download,
                         actionLabel = "Explorer",
                         onAction = actions.openSearch,
                         modifier = Modifier.nzPaneEnter(pane),

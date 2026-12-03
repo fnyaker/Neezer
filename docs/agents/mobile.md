@@ -9086,6 +9086,14 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     prend `uuid5(NS_ALBUM, deezer_id)`, comme `entity.js` : une pochette par album, pas deux.
     L'accueil relit la rangée (disque seul, zéro requête) à chaque retour et à chaque titre qui
     démarre (clé et lecture du `PlayerFeed`, passées par le shell).
+19. **« Téléchargés » se relit à chaque ouverture, jamais en cache.** La feuille de la bibliothèque
+    lit le magasin hors ligne (`OfflineDownloads.list()`, une poignée fenêtrée : 4 000 titres en
+    pages de 64), à chaque ouverture et quand le nombre de titres sur l'appareil change
+    (`DownloadsModel.state.storage.tracks`, l'équivalent de `$downloads` du web). Une relecture
+    garde la liste affichée (un téléchargement qui arrive ne fait jamais clignoter un squelette) ;
+    seule une première lecture ratée dit sa cause avec « Réessayer ». « Tout lire » joue sous le
+    contexte `downloads` du web. Le shell lit `Shell.kt` en texte (`ShellTabsTest`) : garder la
+    branche `Tab.Accueil -> HomeEntry(nav, visible = visible…` sur une ligne, un bloc la casse.
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.library
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -109,6 +111,20 @@ fun LibraryEntry(
     LoadWhenShown(visible && world == LibraryWorld.Music, leaf) { model.load(leaf) }
 
     val state by model.state.collectAsState()
+    // « Téléchargés » follows the downloads (`Library.svelte` re-reads on
+    // `$downloads`): the leaf re-reads the device's store when the number of
+    // titles on it changes — a download landing, one removed — and on each open.
+    val onDevice by remember {
+        fr.neezer.mobile.feature.offline.OfflineHost.model().state
+            .map { it.storage?.tracks }
+            .distinctUntilChanged()
+    }.collectAsState(initial = null)
+    LaunchedEffect(visible, state.leaf, onDevice) {
+        if (visible && state.leaf == LibraryLeaf.Downloaded) {
+            fr.neezer.mobile.feature.offline.OfflineHost.model().start()
+            model.refreshDownloaded()
+        }
+    }
     val historyState by historyModel.state.collectAsState()
     val export by (exportModel?.state ?: NoExport).collectAsState()
     // « Télécharger le ZIP » des favoris: the picker, then the process's one

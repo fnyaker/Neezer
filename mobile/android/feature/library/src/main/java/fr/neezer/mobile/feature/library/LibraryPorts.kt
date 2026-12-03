@@ -126,6 +126,13 @@ interface LibraryService {
 
     /** The ids only: every heart, and the car's counter. */
     suspend fun favoriteIds(): FavoriteIdsData
+
+    /**
+     * « Téléchargés »: the titles on this device (`Library.svelte#loadOffline`),
+     * read from the offline store. Disk only, so it is re-read whenever the leaf
+     * opens or a download lands, never cached.
+     */
+    suspend fun downloads(): LibraryRows = throw UnsupportedOperationException("Téléchargements indisponibles")
 }
 
 /** What the history route asks: its own pair, so the two screens load apart. */
@@ -141,7 +148,14 @@ interface HistoryService {
 }
 
 /** The one real implementation of [LibraryService]. */
-class NzLibraryService(private val screens: Screens) : LibraryService {
+class NzLibraryService(
+    private val screens: Screens,
+    private val offline: suspend () -> uniffi.nz_ffi.ListHandle = {
+        fr.neezer.mobile.feature.offline.OfflineDownloads.list()
+    },
+) : LibraryService {
+    override suspend fun downloads(): LibraryRows = HandleRows(offline())
+
     override suspend fun cachedTree(): LibraryTree? = screens.cachedLibraryPlaylists()
 
     override suspend fun tree(): LibraryTree = screens.libraryPlaylists()

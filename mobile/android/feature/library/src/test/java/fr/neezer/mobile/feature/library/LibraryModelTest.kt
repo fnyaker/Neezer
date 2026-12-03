@@ -217,6 +217,16 @@ class LibraryModelTest {
         }
 
         override suspend fun favoriteIds(): FavoriteIdsData = LibraryFixtures.favoriteIds()
+
+        var onDevice: LibraryRows = FakeRows(LibraryFixtures.rows(3))
+        var failDownloads: Exception? = null
+        var downloadCalls = 0
+
+        override suspend fun downloads(): LibraryRows {
+            downloadCalls++
+            failDownloads?.let { throw it }
+            return onDevice
+        }
     }
 
     private class FakePlayer : LibraryPlayer {
@@ -362,6 +372,55 @@ class LibraryModelTest {
         // Back to the favourites: the handle it already has, no second request.
         harness.model.selectLeaf(LibraryLeaf.Favorites)
         assertEquals(1, service.favoritesCalls)
+    }
+
+    /**
+     * « Téléchargés » (`Library.svelte`'s `downloaded` leaf): the device's store
+     * is read on EVERY open (it changes under the screen: a download lands, one
+     * is removed) and a re-read keeps the list it showed; « Tout lire » plays it
+     * under the SPA's `downloads` context; a store that cannot be read at first
+     * says why and « Réessayer » reads it again. Disk only: nothing else is asked.
+     */
+    @Test
+    fun theDownloadedLeafRereadsTheDeviceAndPlaysItAsDownloads() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service, leaf = LibraryLeaf.Downloaded).loaded()
+        assertEquals(1, service.downloadCalls)
+        assertEquals(0, service.favoritesCalls)
+        assertEquals(3, harness.state.downloadedRows?.len())
+
+        harness.model.playAll()
+        val play = harness.player.plays.single()
+        assertEquals(LibraryModel.CONTEXT_DOWNLOADS, play.contextKind)
+        assertEquals("downloads", play.contextKind)
+        assertEquals(0, play.start)
+        assertEquals(3, play.keys.size)
+
+        // A fourth title landed: the next open shows it.
+        service.onDevice = FakeRows(LibraryFixtures.rows(4))
+        harness.model.selectLeaf(LibraryLeaf.Favorites)
+        harness.model.selectLeaf(LibraryLeaf.Downloaded)
+        assertEquals(2, service.downloadCalls)
+        assertEquals(4, harness.state.downloadedRows?.len())
+
+        // A re-read that fails keeps what was shown, never a failure block.
+        service.failDownloads = IllegalStateException("disque occupé")
+        harness.model.refreshDownloaded()
+        assertNull(harness.state.failure)
+        assertEquals(4, harness.state.downloadedRows?.len())
+    }
+
+    @Test
+    fun anUnreadableDeviceStoreNamesItsCauseAndRetries() {
+        val service = FakeLibrary()
+        service.failDownloads = IllegalStateException("Les téléchargements ne sont pas disponibles")
+        val harness = Harness(service = service, leaf = LibraryLeaf.Downloaded).loaded()
+        assertEquals("Les téléchargements ne sont pas disponibles", harness.state.failure?.cause)
+
+        service.failDownloads = null
+        harness.model.retry()
+        assertNull(harness.state.failure)
+        assertEquals(3, harness.state.downloadedRows?.len())
     }
 
     /** A refusal with nothing to draw is a CAUSE, and « Réessayer » works. */

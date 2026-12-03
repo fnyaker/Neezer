@@ -5,6 +5,7 @@ import fr.neezer.mobile.designsystem.NZ_TRACK_HEADS_TAG
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -233,6 +234,37 @@ class LibraryGoldenTest {
             .performClick()
         rule.composeRule.waitForIdle()
         rule.capture("library-bibliotheque-tri-360dp-f1.0-$name.png")
+    }
+
+    /**
+     * « Téléchargés » (`Library.svelte`'s `downloaded` leaf): « Tout lire », the
+     * « 5 titres · hors-ligne » line and the rows. Fails on the old screen (no
+     * such leaf in the strip).
+     */
+    @Test
+    fun theDownloadedLeafAt360() {
+        val state = favoritesState().copy(
+            leaf = LibraryLeaf.Downloaded,
+            downloaded = ScreenState.Ready(FakeRows(LibraryFixtures.rows(5))),
+        )
+        render(state)
+        rule.composeRule.onNodeWithText("Tout lire").assertExists()
+        rule.composeRule.onNodeWithText("5 titres · hors-ligne").assertExists()
+        rule.capture("library-telecharges-360dp-f1.0.png")
+    }
+
+    /** Nothing on the device: « Rien hors-ligne », and « Explorer » to go find some. */
+    @Test
+    fun theDownloadedLeafEmptyAt360() {
+        val state = favoritesState().copy(
+            leaf = LibraryLeaf.Downloaded,
+            downloaded = ScreenState.Ready(FakeRows(emptyList())),
+        )
+        render(state)
+        rule.composeRule.onNodeWithText("Rien hors-ligne").assertExists()
+        rule.composeRule.onNodeWithText("Explorer").assertExists()
+        assertEquals(0, rule.composeRule.onAllNodesWithText("Tout lire").fetchSemanticsNodes().size)
+        rule.capture("library-telecharges-vide-360dp-f1.0.png")
     }
 
     private fun render(

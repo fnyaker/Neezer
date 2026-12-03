@@ -34,6 +34,9 @@ enum class LibraryLeaf(val id: String, val label: String) {
     Artists("artists", "Artistes"),
     Albums("albums", "Albums"),
     Playlists("playlists", "Playlists"),
+
+    /** The titles on this device (`Library.svelte`'s `downloaded` leaf). */
+    Downloaded("downloaded", "Téléchargés"),
     Local("local", "Mes fichiers"),
     Unavailable("gone", "Indisponibles"),
 
@@ -172,6 +175,7 @@ class LibraryModel(
         val container: String = CONTAINER_FOLDERS,
         val organizeStatus: String = "",
         val local: ScreenState<LibraryRows> = ScreenState.Loading,
+        val downloaded: ScreenState<LibraryRows> = ScreenState.Loading,
         /** The upload quota, loaded with « Mes fichiers » (its own request). */
         val usage: UploadUsageData? = null,
         val unavailable: ScreenState<LibraryRows> = ScreenState.Loading,
@@ -197,6 +201,8 @@ class LibraryModel(
 
         val localRows: LibraryRows? get() = (local as? ScreenState.Ready)?.data
 
+        val downloadedRows: LibraryRows? get() = (downloaded as? ScreenState.Ready)?.data
+
         val unavailableRows: LibraryRows? get() = (unavailable as? ScreenState.Ready)?.data
 
         val dislikeRows: LibraryRows? get() = (dislikes as? ScreenState.Ready)?.data
@@ -210,6 +216,7 @@ class LibraryModel(
             LibraryLeaf.Albums -> albums
             LibraryLeaf.Playlists -> tree
             LibraryLeaf.Local -> local
+            LibraryLeaf.Downloaded -> downloaded
             LibraryLeaf.Unavailable -> unavailable
             LibraryLeaf.Dislikes -> dislikes
             // The history leaf owns its own flow (`HistoryModel`).
@@ -353,6 +360,7 @@ class LibraryModel(
     private var albumsJob: Job? = null
     private var treeJob: Job? = null
     private var localJob: Job? = null
+    private var downloadedJob: Job? = null
     private var unavailableJob: Job? = null
     private var dislikesJob: Job? = null
     private var foldersProbe: Job? = null
@@ -382,6 +390,7 @@ class LibraryModel(
             LibraryLeaf.Albums -> loadAlbums()
             LibraryLeaf.Playlists -> loadTree()
             LibraryLeaf.Local -> loadLocal()
+            LibraryLeaf.Downloaded -> refreshDownloaded()
             LibraryLeaf.Unavailable -> loadUnavailable()
             LibraryLeaf.Dislikes -> loadDislikes()
         }
@@ -477,6 +486,7 @@ class LibraryModel(
     private fun rowsOf(leaf: LibraryLeaf): Pair<LibraryRows, String>? = when (leaf) {
         LibraryLeaf.Favorites -> _state.value.favoriteRows?.let { it to CONTEXT_FAVORITES }
         LibraryLeaf.Local -> _state.value.localRows?.let { it to CONTEXT_LOCAL }
+        LibraryLeaf.Downloaded -> _state.value.downloadedRows?.let { it to CONTEXT_DOWNLOADS }
         LibraryLeaf.Unavailable -> _state.value.unavailableRows?.let { it to CONTEXT_UNAVAILABLE }
         LibraryLeaf.Dislikes -> _state.value.dislikeRows?.let { it to CONTEXT_DISLIKES }
         else -> null
@@ -845,6 +855,27 @@ class LibraryModel(
         }
     }
 
+    /**
+     * « Téléchargés »: one read of the device's store. It runs on every open of
+     * the leaf and whenever the downloads change (`Library.svelte` re-reads on
+     * `$downloads`), and keeps what it showed while it reads, so a download that
+     * lands never blinks the list back to a skeleton. Nothing asks the network.
+     */
+    fun refreshDownloaded() {
+        if (downloadedJob?.isActive == true) return
+        downloadedJob = scope.launch {
+            val screen: ScreenState<LibraryRows> = try {
+                ScreenState.Ready(withContext(io) { service.downloads() })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (_state.value.downloadedRows != null) return@launch
+                ScreenState.Failed(failure.message ?: "Les téléchargements n'ont pas pu se lire") { refreshDownloaded() }
+            }
+            _state.update { it.copy(downloaded = screen) }
+        }
+    }
+
     private fun loadUnavailable() {
         if (unavailableJob?.isActive == true || _state.value.unavailableRows != null) return
         unavailableJob = scope.launch {
@@ -942,6 +973,9 @@ class LibraryModel(
         /** `Player.svelte`'s context kinds: what the queue's refill reads. */
         const val CONTEXT_FAVORITES = "favorites"
         const val CONTEXT_LOCAL = "local"
+
+        /** `{ kind: "downloads" }`, the SPA's context for this leaf's queue. */
+        const val CONTEXT_DOWNLOADS = "downloads"
         const val CONTEXT_UNAVAILABLE = "unavailable"
         const val CONTEXT_DISLIKES = "dislikes"
     }

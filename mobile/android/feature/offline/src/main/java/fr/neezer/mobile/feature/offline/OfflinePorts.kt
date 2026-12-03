@@ -214,3 +214,12 @@ fun splitContext(context: String): Pair<String, String> {
 class OfflineUnavailable : IllegalStateException(
     "Les téléchargements ne sont pas disponibles : le noyau n'a pas démarré",
 )
+
+/**
+ * The downloaded titles as a WINDOWED handle, for a screen outside this module
+ * (the library's « Téléchargés » leaf, `Library.svelte#loadOffline`). Disk only:
+ * the store is read, nothing asks the network.
+ */
+object OfflineDownloads {
+    suspend fun list(): ListHandle = (OfflineCore.api() ?: throw OfflineUnavailable()).downloads()
+}
