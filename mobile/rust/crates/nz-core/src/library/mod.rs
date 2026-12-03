@@ -1003,6 +1003,17 @@ impl Core {
         wire::parse_tracks("/unavailable", &body).ok()
     }
 
+    /// « dans {playlists} » of each dead row (`UnavailableList.svelte`), in the
+    /// rows' own order: the playlists the server named for it (only those the
+    /// person may open, `availability.py#_unavailable_entry`), joined with
+    /// « , »; empty for a row in none. Read from the copy [`Self::unavailable`]
+    /// kept — no request.
+    pub fn unavailable_places(&self) -> Vec<String> {
+        store::read(self, store::UNAVAILABLE, "")
+            .map(|body| wire::unavailable_places(&body))
+            .unwrap_or_default()
+    }
+
     /// `GET /api/unavailable` — the titles their provider no longer has, ONE
     /// request, asked when the leaf opens (never on the library's own load).
     pub async fn unavailable(&self) -> Result<Vec<Row>, CoreError> {

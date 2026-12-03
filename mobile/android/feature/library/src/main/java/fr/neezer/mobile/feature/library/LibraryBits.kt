@@ -860,7 +860,7 @@ internal fun LibraryTrackRow(
 
 /** What a page that has not landed yet draws: a row-shaped skeleton. */
 @Composable
-private fun SkeletonRow(modifier: Modifier = Modifier) {
+internal fun SkeletonRow(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()

@@ -218,6 +218,59 @@ class LibraryModelTest {
 
         override suspend fun favoriteIds(): FavoriteIdsData = LibraryFixtures.favoriteIds()
 
+        var places: List<String> = emptyList()
+        val deleteCalls = mutableListOf<List<String>>()
+        /** What the server keeps of each batch: key → reason; and what it cannot find. */
+        var keepOf: Map<String, String> = emptyMap()
+        var missingOf: Set<String> = emptySet()
+        private val jobs = mutableMapOf<String, List<String>>()
+
+        override suspend fun unavailablePlaces(): List<String> = places
+
+        override suspend fun deleteTracks(keys: List<String>): uniffi.nz_ffi.MutationReport {
+            deleteCalls += keys
+            val job = "job-${deleteCalls.size}"
+            jobs[job] = keys
+            return report(job = job, running = true, total = keys.size)
+        }
+
+        override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport {
+            val keys = jobs.getValue(job)
+            return report(
+                job = job,
+                running = false,
+                ok = true,
+                deleted = keys.filter { it !in keepOf && it !in missingOf },
+                kept = keys.filter { it in keepOf }.map { uniffi.nz_ffi.KeptTitle(it, keepOf.getValue(it)) },
+                missing = keys.filter { it in missingOf },
+                done = keys.size,
+                total = keys.size,
+            )
+        }
+
+        private fun report(
+            job: String,
+            running: Boolean,
+            ok: Boolean = true,
+            deleted: List<String> = emptyList(),
+            kept: List<uniffi.nz_ffi.KeptTitle> = emptyList(),
+            missing: List<String> = emptyList(),
+            done: Int = 0,
+            total: Int = 0,
+        ) = uniffi.nz_ffi.MutationReport(
+            job = job,
+            running = running,
+            ok = ok,
+            playlists = 0u,
+            favorites = 0u,
+            deleted = deleted,
+            kept = kept,
+            missing = missing,
+            done = done.toUInt(),
+            total = total.toUInt(),
+            error = null,
+        )
+
         var onDevice: LibraryRows = FakeRows(LibraryFixtures.rows(3))
         var failDownloads: Exception? = null
         var downloadCalls = 0
@@ -337,6 +390,73 @@ class LibraryModelTest {
         assertEquals("the other leaves are not opened", 0, service.artistCalls)
         assertEquals(0, service.treeCalls)
         assertTrue(harness.state.counts, harness.state.counts.startsWith("8000 titres"))
+    }
+
+    /**
+     * « Indisponibles » (`UnavailableList.svelte#deleteSelected`): « Tout
+     * sélectionner », a FIRST « Supprimer » only arms the button (no request),
+     * the second sends batches of 200 (450 rows = 3 requests, each job polled
+     * until it ends), then ONE read of the list. What the server keeps or cannot
+     * find has its cause, never a bare count; each row names its playlists.
+     */
+    @Test
+    fun deadRowsAreDeletedInBatchesOfTwoHundredAfterAConfirmation() {
+        val dead = LibraryFixtures.rows(450).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.places = List(450) { if (it == 0) "Voyage, Été" else "" }
+        service.keepOf = mapOf("k-401" to "archived")
+        service.missingOf = setOf("k-402")
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            deletePollMs = 0,
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        assertEquals("Voyage, Été", model.state.value.unavailablePlaces.first())
+
+        model.toggleAllDead()
+        assertEquals(450, model.state.value.deadSelected.size)
+        model.deleteDead()
+        assertTrue("the first tap arms it", model.state.value.deadConfirming)
+        assertEquals("and sends nothing", 0, service.deleteCalls.size)
+
+        service.freshUnavailable = FakeRows(dead.filter { it.key == "k-401" || it.key == "k-402" })
+        model.deleteDead()
+        assertEquals(listOf(200, 200, 50), service.deleteCalls.map { it.size })
+        assertEquals(null, model.state.value.deadProgress)
+        assertTrue(model.state.value.deadSelected.isEmpty())
+        assertEquals("the list is read again ONCE", 2, service.unavailableCalls)
+        assertEquals(2, model.state.value.unavailableRows?.len())
+        assertEquals(
+            listOf(
+                "448 titres retirés de la bibliothèque",
+                "1 titre conservé : archivé sur le serveur",
+                "1 titre non supprimé : Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard",
+            ),
+            toasts,
+        )
+
+        model.toggleDead("k-401")
+        model.toggleAllDead()
+        assertEquals("one ticked + the bar's box = every row", 2, model.state.value.deadSelected.size)
+        model.deleteDead()
+        model.cancelDeadDelete()
+        assertTrue(!model.state.value.deadConfirming)
+    }
+
+    /** With the provider off, the server cannot verify: the toast says so. */
+    @Test
+    fun aDeletionTheServerCannotVerifySaysWhy() {
+        val toasts = deletionToasts(0, listOf(uniffi.nz_ffi.KeptTitle("k", "no provider")), 1)
+        assertEquals(
+            listOf("2 titres non supprimés : le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"),
+            toasts,
+        )
     }
 
     /** A leaf reads once, the first time it opens — and never again. */

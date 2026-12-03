@@ -267,6 +267,44 @@ class LibraryGoldenTest {
         rule.capture("library-telecharges-vide-360dp-f1.0.png")
     }
 
+    /**
+     * « Indisponibles » (`UnavailableList.svelte` on a phone): the bar's box and
+     * count, each row's box, the dead mark, « artiste · durée · dans … » and
+     * « Remplacer ». Then two ticked and the button armed.
+     */
+    @Test
+    fun theUnavailableLeafAt360() {
+        render(deadState())
+        rule.composeRule.onNodeWithText("4 titres").assertExists()
+        rule.composeRule.onNodeWithText("Ascenseur · 3:00 · dans Voyage, Été").assertExists()
+        assertEquals(4, rule.composeRule.onAllNodesWithText("Remplacer").fetchSemanticsNodes().size)
+        rule.capture("library-indisponibles-360dp-f1.0.png")
+    }
+
+    @Test
+    fun theUnavailableLeafArmedAt360() {
+        render(deadState().copy(deadSelected = setOf("k-0", "k-2"), deadConfirming = true))
+        rule.composeRule.onNodeWithText("2 sélectionnés").assertDoesNotExist()
+        rule.composeRule.onNodeWithText("Supprimer 2 titres").assertExists()
+        rule.composeRule.onNodeWithText("Annuler").assertExists()
+        rule.capture("library-indisponibles-confirmer-360dp-f1.0.png")
+    }
+
+    private fun deadState() = favoritesState().copy(
+        leaf = LibraryLeaf.Unavailable,
+        unavailable = ScreenState.Ready(
+            FakeRows(
+                listOf(
+                    LibraryFixtures.row("Ouverture", 0),
+                    LibraryFixtures.row("Sinnerman", 1, "Nina Simone"),
+                    LibraryFixtures.row("Une chanson au titre bien trop long pour la ligne", 2),
+                    LibraryFixtures.row("Le matin", 3, "June"),
+                ).map { it.copy(unavailable = true) },
+            ),
+        ),
+        unavailablePlaces = listOf("Voyage, Été", "", "Route, Dimanche matin, Cuisine", ""),
+    )
+
     private fun render(
         state: LibraryModel.State,
         fontScale: Float = 1f,

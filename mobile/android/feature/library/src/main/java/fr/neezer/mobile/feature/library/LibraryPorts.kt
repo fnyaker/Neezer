@@ -124,6 +124,17 @@ interface LibraryService {
 
     suspend fun unavailable(): LibraryRows
 
+    /** « dans {playlists} » of each dead row, index `i` for row `i` (disk only). */
+    suspend fun unavailablePlaces(): List<String> = emptyList()
+
+    /** `POST /api/tracks/delete` — at most 200 keys; answers the server's job. */
+    suspend fun deleteTracks(keys: List<String>): uniffi.nz_ffi.MutationReport =
+        throw UnsupportedOperationException("Suppression indisponible")
+
+    /** `GET /api/replace/status/<job>` — the deletion's progress and its causes. */
+    suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport =
+        throw UnsupportedOperationException("Suppression indisponible")
+
     /** The ids only: every heart, and the car's counter. */
     suspend fun favoriteIds(): FavoriteIdsData
 
@@ -217,6 +228,13 @@ class NzLibraryService(
         screens.cachedUnavailable()?.let(::HandleRows)
 
     override suspend fun unavailable(): LibraryRows = HandleRows(screens.unavailable())
+
+    override suspend fun unavailablePlaces(): List<String> = screens.unavailablePlaces()
+
+    override suspend fun deleteTracks(keys: List<String>): uniffi.nz_ffi.MutationReport =
+        screens.deleteTracks(keys)
+
+    override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport = screens.deleteStatus(job)
 
     override suspend fun favoriteIds(): FavoriteIdsData = screens.favoriteIds()
 }

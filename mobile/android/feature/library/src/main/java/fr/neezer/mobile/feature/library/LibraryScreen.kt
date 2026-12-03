@@ -127,6 +127,8 @@ class LibraryActions(
     /** « Nouvelle playlist » de la feuille d'ajout. */
     val newPlaylist: (String) -> Unit = {},
     val removeDislike: (TrackRow) -> Unit = {},
+    /** « Indisponibles »: tick, delete, replace (`UnavailableList.svelte`). */
+    val dead: DeadActions = DeadActions(),
     /**
      * The history leaf's rows, as items of the library's own list
      * ([rememberHistoryItems]) — never a `HistoryScreen`, whose `LazyColumn` would
@@ -901,17 +903,12 @@ private fun LazyListScope.leaf(
                         modifier = Modifier.nzPaneEnter(pane),
                     )
                 }
-                window != null -> trackRows(
+                window != null -> deadRows(
                     window = window,
-                    playingKey = playingKey,
-                    onPlay = actions.playFrom,
-                    onMore = actions.more,
-                    onQueue = actions.queueNext,
+                    state = state,
+                    actions = actions.dead,
                     pane = pane,
                     specs = specs,
-                    onAdd = actions.add,
-                    onLike = actions.like,
-                    likedOverride = state.likedOverride,
                 )
             }
         }

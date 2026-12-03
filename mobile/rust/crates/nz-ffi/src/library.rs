@@ -585,6 +585,12 @@ impl Screens {
         Some(crate::lists::open_rows(self.core(), rows))
     }
 
+    /// « dans {playlists} » of each dead row, index `i` for row `i` (empty: in
+    /// none), from the copy the last [`Self::unavailable`] kept. No request.
+    pub fn unavailable_places(&self) -> Vec<String> {
+        self.core().unavailable_places()
+    }
+
     /// `GET /api/unavailable` — the titles their provider no longer has, ONE
     /// request, asked when the leaf opens. A row's replace sheet is MB10's.
     pub async fn unavailable(&self) -> Result<Arc<ListHandle>, NzError> {

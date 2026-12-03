@@ -201,6 +201,14 @@ fun LibraryEntry(
             openImport = { nav.go(AppLink.Import(url = "")) },
             newPlaylist = model::newPlaylist,
             removeDislike = model::removeDislike,
+            dead = DeadActions(
+                toggle = model::toggleDead,
+                toggleAll = model::toggleAllDead,
+                delete = model::deleteDead,
+                cancel = model::cancelDeadDelete,
+                replace = { row -> TrackActions.openReplace(row, nav) },
+                more = { row -> TrackActions.open(row, nav) },
+            ),
             historyItems = {
                 rememberHistoryItems(
                     state = historyState,

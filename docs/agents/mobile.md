@@ -9133,6 +9133,18 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     `unavailable && !downloaded`, comme le web). Le badge du web (13 px) n'est pas une cible pour un
     doigt : toucher une ligne MORTE ouvre « Remplacer le titre » (`TrackActions.tap`), elle ne peut
     pas jouer de toute façon (`RowTapTest`, `lignes-marques-360dp-f1.0.png`).
+25. **« Indisponibles » fait ce que fait le web** (`UnavailableList.svelte`) : case par ligne et
+    « tout sélectionner », « Supprimer » armé par un premier toucher puis envoyé par lots de 200
+    (`DELETE_CHUNK`, chaque tâche suivie jusqu'à sa fin), « dans {playlists} » lu par le cœur
+    (`Library.unavailable_places`, le même corps `UNAVAILABLE` sur disque, aucune requête de plus),
+    et « Remplacer » par ligne. Mesuré : 450 titres → 3 requêtes de suppression + 2 lectures de la
+    liste (`deadRowsAreDeletedInBatchesOfTwoHundred…`). Les trois messages du serveur (archivé,
+    encore lisible, aucun fournisseur) sont les toasts du web, jamais un simple compte. À 360 dp un
+    `NzButton` « Remplacer » mangeait un tiers de la ligne et coupait le titre à « Une chan… » : c'est
+    la pastille compacte du web (`.more`, 36 dp dans une cible de 48). Armée, la barre ne répète pas
+    « N sélectionnés » : le bouton rouge le dit déjà, et les trois ne tenaient pas (le compte tombait
+    à « 2 »). Toucher une ligne la coche, l'appui long ouvre son menu
+    (`library-indisponibles*-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 
