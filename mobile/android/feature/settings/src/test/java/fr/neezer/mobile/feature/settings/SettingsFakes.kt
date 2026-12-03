@@ -168,7 +168,7 @@ object SettingsFixtures {
                 allowed = listOf("search", "stream"),
                 anonymousGrants = emptyList(),
                 anonymousEditable = false,
-                features = listOf(FeatureData("search", "shared"), FeatureData("stream", "shared")),
+                features = listOf(FeatureData("search", "Recherche", "none", "shared"), FeatureData("stream", "Écoute", "account", "shared")),
             ),
         ),
     )

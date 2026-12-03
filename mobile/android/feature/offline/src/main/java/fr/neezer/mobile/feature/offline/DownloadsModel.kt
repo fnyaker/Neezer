@@ -279,6 +279,29 @@ class DownloadsModel(
         }
     }
 
+    /**
+     * « Tout effacer » (`Settings.svelte#wipe`): the page empties in the same
+     * frame (the sets and the facts go), the core takes the files off the click's
+     * path, and the list is re-read. A refusal puts everything back with its cause.
+     */
+    fun removeAll() {
+        val previous = _state.value
+        _state.update { state -> state.copy(sets = emptyList(), facts = emptyMap()) }
+        scope.launch {
+            try {
+                withContext(io) { port.removeAllDownloads() }
+                toast("Téléchargements supprimés", null, null)
+                openDownloads()
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { previous }
+                toast("Suppression impossible : ${causeText(e)}", "Réessayer") { removeAll() }
+            }
+        }
+    }
+
     /** Gives one failed title (a stream id) or one set (`kind:id`) another go. */
     fun retry(key: String) {
         scope.launch {

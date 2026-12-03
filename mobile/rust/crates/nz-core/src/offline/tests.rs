@@ -396,6 +396,56 @@ async fn a_playlist_download_queues_every_title_and_publishes_them() {
     offline.shutdown();
 }
 
+/// **« Tout effacer »** (`Settings.svelte#wipe`): a downloaded playlist and
+/// its titles all go — the set, the files, the labels — and the device reports
+/// zero titles and zero bytes, with no request to the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clearing_every_download_leaves_nothing_on_the_device() {
+    let scratch = Scratch::new("wipe");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["101", "102"], 8 * 1024),
+        playlist_json("42", "Nuit", &["101", "102"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let api = core.api().expect("a client");
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "42", "OPUS_320", "", "")
+        .await
+        .expect("the set is queued");
+    assert!(
+        wait_until(Duration::from_secs(30), || offline.state().storage.tracks
+            == 2)
+        .await,
+        "both titles are on the device first"
+    );
+    api.clear_stats();
+
+    let removed = offline.remove_all_downloads().await.expect("cleared");
+    assert_eq!(removed, 2, "it says how many titles were on the device");
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            let state = offline.state();
+            state.sets.is_empty() && state.storage.tracks == 0 && state.storage.downloads_bytes == 0
+        })
+        .await,
+        "nothing is left: {:?}",
+        offline.state().storage
+    );
+    assert!(offline.downloads().is_empty(), "the settings list is empty");
+    assert!(
+        load_labels(core.cache()).is_empty(),
+        "no label survives to a restart"
+    );
+    assert!(
+        api.stats().iter().all(|row| row.requests == 0),
+        "clearing is local: {:?}",
+        api.stats()
+    );
+    offline.shutdown();
+}
+
 /// **« Télécharger la liste » on the favourites** (lot D2b, the SPA's Favoris
 /// tab): `favorites:me` resolves through `GET /api/me/favorites` — ONE read for
 /// the whole list — and queues every title under the tab's own name.

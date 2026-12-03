@@ -89,6 +89,9 @@ interface OfflinePort {
 
     suspend fun removeDownload(key: String)
 
+    /** « Tout effacer »: every set and title off the device; how many titles were there. */
+    suspend fun removeAllDownloads(): Int
+
     suspend fun retry(key: String)
 
     suspend fun retryAll()
@@ -143,6 +146,8 @@ internal class FfiOfflinePort : OfflinePort {
     override suspend fun removeDownload(key: String) {
         api().removeDownload(key)
     }
+
+    override suspend fun removeAllDownloads(): Int = api().removeAllDownloads().toInt()
 
     override suspend fun retry(key: String) {
         api().retry(key)

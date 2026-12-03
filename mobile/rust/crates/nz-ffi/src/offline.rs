@@ -317,6 +317,16 @@ impl OfflineApi {
             .map_err(NzError::from)
     }
 
+    /// « Tout effacer »: every set and every downloaded title off the device.
+    /// Answers how many titles were there, for the toast.
+    pub async fn remove_all_downloads(&self) -> Result<u32, NzError> {
+        self.service()?
+            .remove_all_downloads()
+            .await
+            .map(|count| count.min(u32::MAX as usize) as u32)
+            .map_err(NzError::from)
+    }
+
     /// Retry ONE failed title (a stream id) or one whole set (`kind:id`), with
     /// its cause cleared. Answers `Invalid` when nothing under that key failed:
     /// a button that does nothing is a bug.

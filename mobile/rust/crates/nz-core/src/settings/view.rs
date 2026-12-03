@@ -87,6 +87,11 @@ pub struct PersonView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureView {
     pub id: String,
+    /// The server's French name (« Recherche », « Écoute »…); a server that
+    /// predates it sends none, and the screen falls back on the id.
+    pub label: String,
+    /// `none` or `account`: whether it needs an account (« sans compte »).
+    pub auth: String,
     pub scope: String,
 }
 
@@ -295,6 +300,8 @@ pub fn access_view(access: &Access) -> AccessView {
                     .iter()
                     .map(|feature| FeatureView {
                         id: feature.id.clone(),
+                        label: feature.label.clone(),
+                        auth: feature.auth.clone(),
                         scope: feature.scope.clone(),
                     })
                     .collect(),
@@ -531,11 +538,22 @@ mod tests {
             providers: vec![nz_model::AccessProvider {
                 id: "deezer".into(),
                 name: "Deezer".into(),
-                features: vec![nz_model::ProviderFeature {
-                    id: "search".into(),
-                    scope: "shared".into(),
-                    ..nz_model::ProviderFeature::default()
-                }],
+                features: vec![
+                    nz_model::ProviderFeature {
+                        id: "search".into(),
+                        label: "Recherche".into(),
+                        auth: "none".into(),
+                        scope: "shared".into(),
+                        ..nz_model::ProviderFeature::default()
+                    },
+                    nz_model::ProviderFeature {
+                        id: "stream".into(),
+                        label: "Écoute".into(),
+                        auth: "account".into(),
+                        scope: "shared".into(),
+                        ..nz_model::ProviderFeature::default()
+                    },
+                ],
                 ..nz_model::AccessProvider::default()
             }],
             ..Access::default()
@@ -543,6 +561,9 @@ mod tests {
         let view = access_view(&access);
         assert_eq!(view.groups[0].members[0].name, "Léo");
         assert_eq!(view.providers[0].features[0].scope, "shared");
+        // The server's French name crosses: the card shows « Recherche », not `search`.
+        assert_eq!(view.providers[0].features[0].label, "Recherche");
+        assert_eq!(view.providers[0].features[1].auth, "account");
         assert!(view.users.is_empty(), "a member lends nothing");
     }
 }

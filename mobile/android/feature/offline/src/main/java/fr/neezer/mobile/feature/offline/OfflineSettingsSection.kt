@@ -580,11 +580,40 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
                 color = colors.tx,
                 modifier = Modifier.weight(1f),
             )
+        }
+        // `Settings.svelte` (`.dl-head`): what is here, and « Tout effacer ».
+        // A second tap within 4 s confirms (« Tout supprimer ? »), as « Délier ? »
+        // and the groups' bin do — the web's own dialog asks the same question.
+        val tracks = (state.storage?.tracks ?: 0u).toInt()
+        var confirming by remember { mutableStateOf(false) }
+        LaunchedEffect(confirming) {
+            if (confirming) {
+                kotlinx.coroutines.delay(WIPE_CONFIRM_MS)
+                confirming = false
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "${state.storage?.tracks ?: 0u} · ${DownloadsModel.bytesLabel((state.storage?.downloadsBytes ?: 0uL).toLong())}",
+                "$tracks ${titles(tracks)} · ${DownloadsModel.bytesLabel((state.storage?.downloadsBytes ?: 0uL).toLong())}",
                 style = Sillon.type.mono,
                 color = colors.dim,
+                modifier = Modifier.weight(1f),
             )
+            if (tracks > 0) {
+                NzButton(
+                    text = if (confirming) "Tout supprimer ?" else "Tout effacer",
+                    onClick = {
+                        if (confirming) {
+                            confirming = false
+                            model.removeAll()
+                        } else {
+                            confirming = true
+                        }
+                    },
+                    kind = if (confirming) NzButtonKind.Danger else NzButtonKind.Ghost,
+                    glyph = if (confirming) null else NzGlyph.Trash,
+                )
+            }
         }
 
         NzSwap(targetState = downloadsPagePhase(state.failure, handle), label = "liste-telecharges") { phase ->
@@ -610,6 +639,9 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
         }
     }
 }
+
+/** `AccessSettings.svelte#removeGroup`'s window, the app's one for a second tap. */
+private const val WIPE_CONFIRM_MS = 4_000L
 
 internal const val OFFLINE_DOWNLOADS_FAILED = "echec"
 internal const val OFFLINE_DOWNLOADS_EMPTY = "vide"

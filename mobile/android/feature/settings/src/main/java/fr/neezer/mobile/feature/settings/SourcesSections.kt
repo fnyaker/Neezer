@@ -595,7 +595,7 @@ private fun ProviderBlock(
                                     provider = provider.id,
                                     account = account.id,
                                     feature = feature.id,
-                                    featureLabel = feature.id,
+                                    featureLabel = featureName(feature),
                                     subjects = subjects,
                                 ),
                             )
@@ -603,7 +603,21 @@ private fun ProviderBlock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                 ) {
-                    Text(feature.id, style = Sillon.type.body, color = colors.tx, modifier = Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        Text(featureName(feature), style = Sillon.type.body, color = colors.tx)
+                        // `.need` / `.need.acc`: whether it needs an account.
+                        if (feature.auth.isNotBlank()) {
+                            Text(
+                                text = if (feature.auth == "account") "compte" else "sans compte",
+                                style = Sillon.type.labelMono,
+                                color = if (feature.auth == "account") colors.acText else colors.dim,
+                            )
+                        }
+                    }
                     Text(
                         text = subjectsLabel(subjects, access),
                         style = Sillon.type.bodySmall,
@@ -679,8 +693,9 @@ private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
                         )
                     }
                     if (confirming == group.id) {
-                        DangerButton(
+                        NzButton(
                             text = "Supprimer ?",
+                            kind = NzButtonKind.Danger,
                             enabled = !model.state.busy,
                             onClick = {
                                 confirming = null
@@ -754,31 +769,6 @@ private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
                 kind = NzButtonKind.Primary,
             )
         }
-    }
-}
-
-/**
- * `.ghost-btn.danger`: the second tap of a deletion, in red — `#ff6b6b` as on the
- * web on a dark theme, a deeper red on Papier (`#ff6b6b` reads 2.8:1 on white).
- */
-@Composable
-private fun DangerButton(text: String, enabled: Boolean, onClick: () -> Unit) {
-    val ink = if (Sillon.colors.isDark) Color(0xFFFF6B6B) else Color(0xFFC62828)
-    Box(
-        modifier = Modifier
-            .heightIn(min = NzMinTouchTarget)
-            .clip(RoundedCornerShape(NzRadius.chip))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = Sillon.type.label,
-            color = ink,
-            modifier = Modifier
-                .border(1.dp, ink, RoundedCornerShape(NzRadius.chip))
-                .padding(horizontal = 15.dp, vertical = 8.dp),
-        )
     }
 }
 
@@ -1083,6 +1073,9 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
 // -- the grants' plumbing ------------------------------------------------------
 
 /** One feature of one account whose audience is being chosen. */
+/** The server's French name for a feature; an older server sends none, so the id. */
+internal fun featureName(feature: uniffi.nz_ffi.FeatureData): String = feature.label.ifBlank { feature.id }
+
 internal data class GrantTarget(
     val provider: String,
     val account: String,

@@ -43,9 +43,17 @@ import androidx.compose.ui.unit.dp
  *    `--btn` surface with `--onbtn` text, i.e. lemon on Encre and INK on Papier
  *    (the lemon is a highlighter there, never a button);
  *  * [Secondary] — a normal action beside it: `--s2` with the theme's ink;
- *  * [Ghost] — a tertiary action that must not compete: no surface at all.
+ *  * [Ghost] — a tertiary action that must not compete: no surface at all;
+ *  * [Danger] — the second tap of a destruction (« Supprimer ? », « Tout
+ *    supprimer ? »): `.ghost-btn.danger`, a red hairline and red ink — `#ff6b6b`
+ *    on a dark theme as on the web, `#c62828` on Papier (`#ff6b6b` reads 2.8:1
+ *    on white, `#c62828` 5.6:1).
  */
-enum class NzButtonKind { Primary, Secondary, Ghost }
+enum class NzButtonKind { Primary, Secondary, Ghost, Danger }
+
+/** [NzButtonKind.Danger]'s ink on this theme. */
+@Composable
+fun nzDangerInk(): Color = if (Sillon.colors.isDark) Color(0xFFFF6B6B) else Color(0xFFC62828)
 
 @Composable
 private fun nzButtonColors(kind: NzButtonKind): Pair<Color, Color> {
@@ -54,6 +62,7 @@ private fun nzButtonColors(kind: NzButtonKind): Pair<Color, Color> {
         NzButtonKind.Primary -> c.btn to c.onbtn
         NzButtonKind.Secondary -> c.s2 to c.tx
         NzButtonKind.Ghost -> Color.Transparent to c.tx
+        NzButtonKind.Danger -> Color.Transparent to nzDangerInk()
     }
 }
 
@@ -118,8 +127,11 @@ fun NzButton(
             .clip(RoundedCornerShape(NzRadius.pill))
             .background(fill)
             .then(
-                if (kind == NzButtonKind.Secondary) Modifier.border(1.dp, Sillon.colors.ln, RoundedCornerShape(NzRadius.pill))
-                else Modifier,
+                when (kind) {
+                    NzButtonKind.Secondary -> Modifier.border(1.dp, Sillon.colors.ln, RoundedCornerShape(NzRadius.pill))
+                    NzButtonKind.Danger -> Modifier.border(1.dp, if (enabled) ink else Sillon.colors.ln, RoundedCornerShape(NzRadius.pill))
+                    else -> Modifier
+                },
             )
             .clickable(
                 interactionSource = interaction,

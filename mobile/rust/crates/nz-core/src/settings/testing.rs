@@ -280,7 +280,7 @@ const ACCESS: &str = r#"{"me":"u-settings","admin":true,"groups":[
     {"id":"acc-1","mode":"server","label":"serveur","server":true,"owner":null,"mine":true,
      "editable":true,"grants":{"*":["search","stream"]}}],
    "allowed":["search","stream"],"anonymous":false,"anonymous_use":null,
-   "auth_modes":[],"features":[{"id":"search","scope":"shared"},{"id":"stream","scope":"shared"}]},
+   "auth_modes":[],"features":[{"id":"search","label":"Recherche","auth":"none","scope":"shared"},{"id":"stream","label":"Écoute","auth":"account","scope":"shared"}]},
   {"id":"youtube","name":"YouTube","role":"fallback","account":false,"accounts":[],
    "allowed":[],"anonymous":true,"anonymous_use":{"editable":true,"grants":{"*":["search"]}},
    "auth_modes":[],"features":[{"id":"search","scope":"shared"}]}]}"#;

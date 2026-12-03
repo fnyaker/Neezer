@@ -333,6 +333,11 @@ impl From<core_settings::AccountsView> for AccountsData {
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct FeatureData {
     pub id: String,
+    /// The server's French name (« Recherche »…), empty from an older server:
+    /// the card then shows the id, never a blank row.
+    pub label: String,
+    /// `none` or `account` — « sans compte » / « compte », as the web's tag.
+    pub auth: String,
     /// `shared` or `personal`.
     pub scope: String,
 }
@@ -458,6 +463,8 @@ impl From<core_settings::AccessView> for AccessData {
                         .into_iter()
                         .map(|feature| FeatureData {
                             id: feature.id,
+                            label: feature.label,
+                            auth: feature.auth,
                             scope: feature.scope,
                         })
                         .collect(),

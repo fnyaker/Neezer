@@ -658,6 +658,28 @@ impl Offline {
         Ok(())
     }
 
+    /// « Tout effacer » (`Settings.svelte#wipe`): every set taken back, then
+    /// every title still on the device — the same worker jobs as one bin, so
+    /// the files go off the click's path and the store stays the one writer.
+    /// Answers how many titles were on the device.
+    pub async fn remove_all_downloads(&self) -> Result<usize, CoreError> {
+        self.configure();
+        let snapshot = self.inner.worker.snapshot();
+        for set in &snapshot.sets {
+            self.inner.worker.remove_set(&set.kind, &set.ident);
+        }
+        for track in snapshot.downloaded.iter() {
+            self.inner.worker.drop_track(track);
+        }
+        {
+            let mut labels = lock(&self.inner.labels);
+            labels.clear();
+            save_labels(self.inner.core.cache(), &labels);
+        }
+        self.wake();
+        Ok(snapshot.downloaded.len())
+    }
+
     /// Give failures another chance: one title (`key` is a stream id) or one
     /// context (`kind:id`), with the cause cleared.
     pub async fn retry(&self, key: &str) -> Result<(), CoreError> {

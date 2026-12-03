@@ -149,6 +149,33 @@ class DownloadsModelTest {
         assertEquals("Réessayer", toasts.single().second)
     }
 
+    /** « Tout effacer »: one call to the core, a toast that says it, the sets gone. */
+    @Test
+    fun clearing_everything_is_one_call_and_says_so() {
+        port.stateFlow.value = offlineState()
+        val (model, toasts) = model()
+        model.start()
+
+        model.removeAll()
+        assertEquals(1, port.calls.count { it == "removeAllDownloads" })
+        assertTrue("no set by set, no title by title", port.calls.none { it.startsWith("removeSet") || it.startsWith("removeDownload") })
+        assertEquals("Téléchargements supprimés", toasts.first().first)
+    }
+
+    /** A refused « Tout effacer » puts every set back, with the cause and « Réessayer ». */
+    @Test
+    fun a_refused_clear_puts_everything_back() {
+        port.stateFlow.value = offlineState()
+        val (model, toasts) = model()
+        model.start()
+        port.failRemove = IllegalStateException("disque occupé")
+
+        model.removeAll()
+        assertEquals("playlist:42", model.state.value.set("playlist:42")?.context)
+        assertTrue(toasts.single().first.startsWith("Suppression impossible : disque occupé"))
+        assertEquals("Réessayer", toasts.single().second)
+    }
+
     /** The quality answers at once and rolls back with the cause. */
     @Test
     fun the_quality_answers_first_and_rolls_back_when_the_core_refuses_it() {
