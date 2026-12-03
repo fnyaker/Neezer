@@ -1,8 +1,11 @@
 package fr.neezer.mobile.feature.discovery
 
 import fr.neezer.mobile.bridge.ScreenState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -26,6 +29,10 @@ class ReleasesModelTest {
         service: FakeDiscoveryService = FakeDiscoveryService(),
         player: FakePlayPort = FakePlayPort(),
         toasts: Toasts = Toasts(),
+        /** The page's scope, when a test leaves the page (cancels it). */
+        page: CoroutineScope? = null,
+        /** What the model talks to, when a test wraps [service]. */
+        core: DiscoveryService = service,
     ): Triple<ReleasesModel, FakeDiscoveryService, FakePlayPort> {
         // UNCONFINED, and that is the point: a model's `launch` (a read, a
         // discovery) runs to completion EAGERLY, so a test never depends on how
@@ -35,9 +42,9 @@ class ReleasesModelTest {
         // `withContext` continuation had run.
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val model = ReleasesModel(
-            service = service,
+            service = core,
             player = player,
-            scope = CoroutineScope(dispatcher),
+            scope = page ?: CoroutineScope(dispatcher),
             // `Dispatchers.Unconfined`, NOT the test dispatcher: the model's
             // `io` seam exists so the app keeps FFI calls off the main thread,
             // and a `withContext` onto a TEST dispatcher is a task only
@@ -47,6 +54,8 @@ class ReleasesModelTest {
             // seconds. Unconfined runs the block inline, on every machine.
             io = Dispatchers.Unconfined,
             toast = toasts::record,
+            // The process's write scope (`NzWrites.scope`), stood in for.
+            writes = CoroutineScope(SupervisorJob() + dispatcher),
         )
         return Triple(model, service, player)
     }
@@ -160,6 +169,39 @@ class ReleasesModelTest {
         assertEquals("Le matin", service.favorited[0].title)
         assertEquals("Ascenseur", service.favorited[0].artist)
         assertTrue("501" in model.state.value.saved)
+    }
+
+    /**
+     * « Ajouter aux favoris », then « retour » while the request flies: the
+     * write still lands and says so (audit 2026-12-03, finding 3). Before: 0
+     * writes and no toast — the call ran on the page's scope, cancelled under
+     * the request after the core had flipped its copy.
+     */
+    @Test
+    fun aFavouriteInFlightWhenThePageGoesStillLands() = runTest {
+        val service = FakeDiscoveryService()
+        val gate = CompletableDeferred<Unit>()
+        val gated = object : DiscoveryService by service {
+            override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData) {
+                gate.await()
+                service.favoriteRelease(release)
+            }
+        }
+        val page = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        val toasts = Toasts()
+        val (model, _, _) = harness(service = service, toasts = toasts, page = page, core = gated)
+        model.load()
+        advanceUntilIdle()
+
+        model.favoriteGroup(model.state.value.groups.first { it.release.key == "501" })
+        advanceUntilIdle()
+        assertEquals("the request is in flight", 0, service.favorited.size)
+        page.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, service.favorited.size)
+        assertEquals(listOf("Ajouté à vos favoris"), toasts.said)
     }
 
     /** A refused write empties the heart again and says so. */

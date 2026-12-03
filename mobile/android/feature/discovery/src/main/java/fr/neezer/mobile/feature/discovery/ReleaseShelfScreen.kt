@@ -1,6 +1,14 @@
 package fr.neezer.mobile.feature.discovery
 
 import androidx.compose.foundation.background
+import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzRowSource
+import fr.neezer.mobile.designsystem.ListWindow
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
@@ -112,7 +119,19 @@ fun ReleaseShelfScreen(
 
         else -> {
             val page = (state.screen as? ScreenState.Ready)?.data ?: return@NzSwap
+            val window = rememberShelfWindow(page, state)
+            val listState = rememberLazyListState()
+            LaunchedEffect(window) {
+                snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+                    .collect { (first, scrolling) ->
+                        // The banner, the actions and the toolbar are the first
+                        // three items: row 0 is item 3.
+                        val row = (first - SHELF_HEAD_ITEMS).coerceAtLeast(0)
+                        window.onVisible(row, row + SHELF_VISIBLE_ROWS, scrolling)
+                    }
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = NzSpacing.xxl),
             ) {
@@ -138,7 +157,7 @@ fun ReleaseShelfScreen(
                 item(key = "toolbar") {
                     Toolbar(state, actions)
                 }
-                if (state.rows.isEmpty() && state.searching) {
+                if (state.rowCount == 0 && state.searching) {
                     item(key = "no-match") {
                         // The filtered empty appears in flow, enter only (M7).
                         NzAppear(visible = true) {
@@ -161,17 +180,33 @@ fun ReleaseShelfScreen(
                         )
                     }
                 }
-                items(state.rows, key = { "row-${it.key}" }) { row ->
-                    // The designsystem's `TrackRowView` is a FIXED 56 dp and its
-                    // two lines overlap at the 200 % scale (MB6's note, whose
-                    // search draws its own row for the same reason): this row is
-                    // `heightIn`, and it keeps the swipe that queues the title.
-                    ShelfRowView(
-                        row = row,
-                        onClick = { actions.playRow(row) },
-                        onMore = { actions.more(row) },
-                        onSwipeQueue = { actions.queueNext(row) },
-                    )
+                items(
+                    count = window.len,
+                    key = { index -> "row-$index" },
+                ) { index ->
+                    val row = window.rowAt(index)
+                    if (row == null) {
+                        // A page that has not landed yet: a skeleton, never a blank row.
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.xs)
+                                .clip(RoundedCornerShape(NzRadius.field))
+                                .background(colors.s1),
+                        )
+                    } else {
+                        // The designsystem's `TrackRowView` is a FIXED 56 dp and its
+                        // two lines overlap at the 200 % scale (MB6's note, whose
+                        // search draws its own row for the same reason): this row is
+                        // `heightIn`, and it keeps the swipe that queues the title.
+                        ShelfRowView(
+                            row = row,
+                            onClick = { actions.playRow(row) },
+                            onMore = { actions.more(row) },
+                            onSwipeQueue = { actions.queueNext(row) },
+                        )
+                    }
                 }
             }
         }
@@ -179,6 +214,35 @@ fun ReleaseShelfScreen(
     }
     }
 }
+
+/** The items above row 0: the banner, the actions, the toolbar. */
+private const val SHELF_HEAD_ITEMS = 3
+
+/** Rows a phone screen shows at once, for the window's viewport report. */
+private const val SHELF_VISIBLE_ROWS = 16
+
+/**
+ * The shelf's rows, windowed over the handle (rule 4): the list used to draw
+ * only the 64 rows the model read first, so a 400-title shelf ended at 64.
+ * Rebuilt on [ReleaseShelfModel.State.wake] (a search or a sort re-ordered the
+ * handle), and seeded with the page the model already holds, so the first frame
+ * costs no `window()` call and draws no skeleton.
+ */
+@Composable
+private fun rememberShelfWindow(page: ShelfPage, state: ReleaseShelfModel.State): ListWindow =
+    remember(page, state.wake) {
+        val rows = page.rows
+        ListWindow(
+            object : NzRowSource {
+                override fun len(): Int = rows.len()
+                override fun window(start: Int, count: Int): List<TrackRow> = rows.window(start, count)
+            },
+            ReleaseShelfModel.PAGE,
+        ).also { window ->
+            state.rows.take(window.len).forEachIndexed { index, row -> window.rows[index] = row }
+            if (state.rows.isNotEmpty()) window.loadedPages[0] = Unit
+        }
+    }
 
 /** The shelf's three phases, as the [NzSwap] target. */
 internal fun shelfPhase(state: ReleaseShelfModel.State): String = when (state.screen) {

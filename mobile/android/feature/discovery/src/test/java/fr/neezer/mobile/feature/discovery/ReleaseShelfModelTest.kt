@@ -1,7 +1,11 @@
 package fr.neezer.mobile.feature.discovery
 
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -148,11 +152,113 @@ class ReleaseShelfModelTest {
         assertEquals(1, player.queued.size)
     }
 
+    /**
+     * « Lire » and « Mélanger » queue the WHOLE shelf, and a row starts the
+     * whole shelf at itself — not the 64 rows the list drew first (audit
+     * 2026-12-03, finding 15). Before: 64 of 400, and a row past the window
+     * could not be the start.
+     */
+    @Test
+    fun playingQueuesTheWholeShelfNotTheFirstPage() = runTest {
+        val all = (0 until 400).map { DiscoveryFixtures.row("Titre $it", it) }
+        val service = FakeDiscoveryService(
+            page = DiscoveryFixtures.shelfPage().copy(trackCount = 400, rows = PlainRows(all)),
+        )
+        val player = FakePlayPort()
+        val (model, _) = harness(service = service, player = player)
+        model.load()
+        advanceUntilIdle()
+        assertEquals("the list draws one page", ReleaseShelfModel.PAGE, model.state.value.rows.size)
+        assertEquals(400, model.state.value.rowCount)
+
+        model.playAll()
+        advanceUntilIdle()
+        assertEquals(400, player.played[0].rows.size)
+        assertEquals(0, player.played[0].start)
+
+        model.shuffle()
+        advanceUntilIdle()
+        assertEquals(400, player.played[1].rows.size)
+
+        model.playRow(model.state.value.rows[10])
+        advanceUntilIdle()
+        assertEquals(400, player.played[2].rows.size)
+        assertEquals(10, player.played[2].start)
+
+        // In the order shown: the reversed shelf is queued reversed, whole.
+        model.reverse()
+        advanceUntilIdle()
+        model.playAll()
+        advanceUntilIdle()
+        assertEquals(400, player.played[3].rows.size)
+        assertEquals("Titre 399", player.played[3].rows.first().title)
+    }
+
+    /**
+     * A slow « v » that finishes AFTER « voisin »: the list shows « voisin »'s
+     * answer, never the older prefix's (audit 2026-12-03, finding 15).
+     *
+     * The FFI pool is [ManualPool]: the test runs its queued calls newest
+     * first, which is the order a real pool can finish them in. Before: two
+     * live re-projections on the one handle, the older filter ran last, and
+     * the list kept 2 rows (« Ouverture », « Voisin ») under « voisin ». Now:
+     * the older job is cancelled, the handle is taken in turn, 1 row.
+     */
+    @Test
+    fun aSlowerOlderSearchNeverPaintsOverTheNewerOne() {
+        val pool = ManualPool()
+        val page = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val model = ReleaseShelfModel(
+            kind = "artists",
+            service = FakeDiscoveryService(),
+            player = FakePlayPort(),
+            scope = page,
+            io = pool,
+        )
+        try {
+            model.load()
+            pool.drainNewestFirst()
+            assertEquals(3, model.state.value.rowCount)
+
+            model.search("v")
+            model.search("voisin")
+            pool.drainNewestFirst()
+
+            assertEquals("voisin", model.state.value.query)
+            assertEquals(listOf("Voisin"), model.state.value.rows.map { it.title })
+            assertEquals(1, model.state.value.rowCount)
+        } finally {
+            page.cancel()
+        }
+    }
+
     /** An unknown shelf is the first one, never a blank page (`ReleaseShelf.svelte#key`). */
     @Test
     fun anUnknownShelfFallsBackToTheFirst() {
         assertEquals("artists", shelfKindOrFirst("favorites"))
         assertEquals("artists", shelfKindOrFirst("artists"))
         assertEquals("discovery", shelfKindOrFirst("discovery"))
+    }
+}
+
+/**
+ * A dispatcher whose tasks wait in a queue until the test runs them, in the
+ * order it chooses: how a real `Dispatchers.IO` can finish two FFI calls in the
+ * other order, reproduced without a thread or a clock.
+ */
+private class ManualPool : CoroutineDispatcher() {
+    private val queue = ArrayDeque<Runnable>()
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        queue.addLast(block)
+    }
+
+    /** Runs the queued tasks newest first, and what they queue, until none is left. */
+    fun drainNewestFirst() {
+        var guard = 0
+        while (queue.isNotEmpty()) {
+            check(++guard < 10_000) { "the pool never drained" }
+            queue.removeAt(queue.lastIndex).run()
+        }
     }
 }

@@ -69,18 +69,18 @@ import uniffi.nz_ffi.StationRowData
  * server's own genre radio, the sheet is one POST then a poll every two seconds,
  * and "Toutes les stations" is one `/flow/styles` for the whole tree. The
  * screen paints the kept styles first, so a warm open costs nothing.
+ *
+ * The [model] belongs to whoever HOLDS the section: Recherche passes the one it
+ * keeps above its list ([rememberExplorerModel] in `SearchEntry`), because this
+ * section is a `LazyColumn` item — disposed when the landing gives way to an
+ * answer or scrolls out — and a model built here was rebuilt each time it came
+ * back (one `/explorer/styles` more, the sheet's answers lost).
  */
 @Composable
-fun ExplorerStylesSection(modifier: Modifier = Modifier) {
-    val core = NzBridge.core
-    val screens: Screens? = remember(core) { core?.screens() }
-    val service = remember(screens) { screens?.let(::NzDiscoveryService) }
-    val player = remember { DiscoveryPlayer.port() }
-    val scope = rememberCoroutineScope()
-    val model = remember(service, player, scope) {
-        service?.let { ExplorerModel(it, player, scope) }
-    }
-
+fun ExplorerStylesSection(
+    modifier: Modifier = Modifier,
+    model: ExplorerModel? = rememberExplorerModel(),
+) {
     if (model == null) {
         Column(modifier.fillMaxWidth()) {
             Text(
@@ -93,13 +93,15 @@ fun ExplorerStylesSection(modifier: Modifier = Modifier) {
         return
     }
 
-    LaunchedEffect(model) { model.load() }
+    LaunchedEffect(model) { model.show() }
     val state by model.state.collectAsState()
 
     // The poll and the busy countdown are the SCREEN's timers, never a core's
     // (docs/agents/mobile.md, "Hot reads"): a panel nobody looks at asks nothing.
-    LaunchedEffect(state.phase, state.polls, state.picked?.name, state.level) {
-        if (state.phase == ExplorerModel.Phase.Pending) {
+    // The beat starts when the last request has ANSWERED (`asking` false): on a
+    // slow link a GET is never sent behind one still in flight.
+    LaunchedEffect(state.phase, state.asking, state.polls, state.picked?.name, state.level) {
+        if (state.phase == ExplorerModel.Phase.Pending && !state.asking) {
             delay(state.pollMs)
             model.poll()
         }
@@ -139,6 +141,23 @@ fun ExplorerStylesSection(modifier: Modifier = Modifier) {
         ) {
             Box(Modifier.fillMaxSize()) { StationsSheet(model = model, state = state) }
         }
+    }
+}
+
+/**
+ * The Explorer model, built once for the composition that calls this — the
+ * screen that OWNS the section, not the list row that draws it. `null` when the
+ * app has no core.
+ */
+@Composable
+fun rememberExplorerModel(): ExplorerModel? {
+    val core = NzBridge.core
+    val screens: Screens? = remember(core) { core?.screens() }
+    val service = remember(screens) { screens?.let(::NzDiscoveryService) }
+    val player = remember { DiscoveryPlayer.port() }
+    val scope = rememberCoroutineScope()
+    return remember(service, player, scope) {
+        service?.let { ExplorerModel(it, player, scope) }
     }
 }
 
