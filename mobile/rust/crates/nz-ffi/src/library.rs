@@ -220,6 +220,24 @@ impl From<core::AlbumCard> for LibraryAlbum {
     }
 }
 
+/// What one `POST /api/upload` did (`Library.svelte#onFiles`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
+pub struct UploadOutcomeData {
+    pub imported: u32,
+    pub skipped: Vec<String>,
+    pub quota_exceeded: bool,
+}
+
+impl From<core::UploadOutcome> for UploadOutcomeData {
+    fn from(outcome: core::UploadOutcome) -> Self {
+        Self {
+            imported: outcome.imported,
+            skipped: outcome.skipped,
+            quota_exceeded: outcome.quota_exceeded,
+        }
+    }
+}
+
 /// `/api/upload/usage` — the quota bar.
 #[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Default)]
 pub struct UploadUsageData {
@@ -554,6 +572,33 @@ impl Screens {
             .upload_usage()
             .await
             .map(UploadUsageData::from)
+            .map_err(NzError::from)
+    }
+
+    /// `POST /api/upload` — one file on this device (a path in the app's
+    /// cache: the picker's `content://` is copied there first).
+    pub async fn upload_file(
+        &self,
+        path: String,
+        name: String,
+    ) -> Result<UploadOutcomeData, NzError> {
+        self.core()
+            .upload_file(&path, &name)
+            .await
+            .map(UploadOutcomeData::from)
+            .map_err(NzError::from)
+    }
+
+    /// `POST /api/sync` — « Synchroniser depuis Deezer » (admin).
+    pub async fn deezer_sync_start(&self) -> Result<(), NzError> {
+        self.core().deezer_sync_start().await.map_err(NzError::from)
+    }
+
+    /// `GET /api/sync/status` — is that sync still running?
+    pub async fn deezer_sync_running(&self) -> Result<bool, NzError> {
+        self.core()
+            .deezer_sync_running()
+            .await
             .map_err(NzError::from)
     }
 

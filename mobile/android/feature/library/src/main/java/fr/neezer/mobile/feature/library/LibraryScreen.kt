@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -126,6 +127,10 @@ class LibraryActions(
     val openImport: () -> Unit = {},
     /** « Nouvelle playlist » de la feuille d'ajout. */
     val newPlaylist: (String) -> Unit = {},
+    /** « Importer des fichiers audio » (the picker); `null` hides it. */
+    val importFiles: (() -> Unit)? = null,
+    /** « Synchroniser depuis Deezer » (an administrator's); `null` hides it. */
+    val syncDeezer: (() -> Unit)? = null,
     val removeDislike: (TrackRow) -> Unit = {},
     /** « Indisponibles »: tick, delete, replace (`UnavailableList.svelte`). */
     val dead: DeadActions = DeadActions(),
@@ -174,6 +179,8 @@ fun LibraryScreen(
     exportActions: ExportActions = ExportActions(),
     /** The process's running audio export (`ArchiveExport.kt`), for the sheet's Audio tab. */
     archive: ArchiveJob? = null,
+    /** The « + » menu's long actions running (`LibraryImports`), said under the head. */
+    imports: LibraryImports.State = LibraryImports.State(),
 ) {
     val colors = Sillon.colors
     val listState = rememberLazyListState()
@@ -239,6 +246,7 @@ fun LibraryScreen(
             androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
                 LibraryHead(
                     state,
+                    busy = imports.busy,
                     onAdd = { addMenu = true },
                     onImport = actions.openImport,
                     onSearch = actions.openSearch,
@@ -259,10 +267,14 @@ fun LibraryScreen(
                 item(key = "head") {
                     LibraryHead(
                         state,
+                        busy = imports.busy,
                         onAdd = { addMenu = true },
                         onImport = actions.openImport,
                         onSearch = actions.openSearch,
                     )
+                }
+                if (imports.busy) {
+                    item(key = "imports") { ImportStrip(imports) }
                 }
                 if (podcasts != null) {
                     item(key = "worlds") {
@@ -308,6 +320,8 @@ fun LibraryScreen(
                     onNewPlaylist = { addMenu = false; newPlaylistSheet = true },
                     onImport = { addMenu = false; actions.openImport() },
                     canFolders = state.foldersSupported != false,
+                    onImportFiles = actions.importFiles?.let { pick -> { addMenu = false; pick() } },
+                    onSyncDeezer = actions.syncDeezer?.let { sync -> { addMenu = false; sync() } },
                 )
             }
             if (newPlaylistSheet) {
@@ -400,6 +414,7 @@ private fun libraryPhase(data: Any?, failure: ScreenState.Failed?, empty: Boolea
 @Composable
 private fun LibraryHead(
     state: LibraryModel.State,
+    busy: Boolean = false,
     onAdd: () -> Unit,
     onImport: () -> Unit,
     onSearch: () -> Unit,
@@ -429,10 +444,12 @@ private fun LibraryHead(
                 contentDescription = "Importer une playlist partagée",
                 onClick = onImport,
             )
+            // `disabled={uploading || $syncing}`: the strip below says why.
             NzIconButton(
                 glyph = NzGlyph.Plus,
                 contentDescription = "Ajouter à la bibliothèque",
                 onClick = onAdd,
+                enabled = !busy,
             )
         }
         if (state.counts.isNotEmpty()) {
@@ -615,16 +632,21 @@ private fun LeafTools(
                 }
             }
             LibraryLeaf.Local -> if (state.localRows != null) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NzButton(
-                        text = "Tout lire",
-                        onClick = { actions.playLeaf(LibraryLeaf.Local) },
-                        glyph = NzGlyph.Play,
-                    )
-                    MonoLine(plural(state.localRows?.len() ?: 0, "fichier", "fichiers"))
+                // `{#if !local.length}` draws the empty state alone: « Tout lire »
+                // over « 0 fichier » played nothing.
+                val count = state.localRows?.len() ?: 0
+                if (count > 0) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NzButton(
+                            text = "Tout lire",
+                            onClick = { actions.playLeaf(LibraryLeaf.Local) },
+                            glyph = NzGlyph.Play,
+                        )
+                        MonoLine(plural(count, "fichier", "fichiers"))
+                    }
                 }
                 state.usage?.let { usage -> QuotaBar(usage) }
             }
@@ -822,8 +844,10 @@ private fun LazyListScope.leaf(
                     EmptyState(
                         title = "Aucun fichier à toi",
                         glyph = NzGlyph.Upload,
-                        actionLabel = "Explorer",
-                        onAction = actions.openSearch,
+                        // The web's empty state: « Importer des fichiers » where
+                        // the person may keep files, « Explorer » otherwise.
+                        actionLabel = if (actions.importFiles != null) "Importer des fichiers" else "Explorer",
+                        onAction = actions.importFiles ?: actions.openSearch,
                         modifier = Modifier.nzPaneEnter(pane),
                     )
                 }
@@ -1433,10 +1457,7 @@ private fun SectionSheet(
     }
 }
 
-/**
- * The one add menu (`Library.svelte#addMenu`, without the lots that own its
- * other items: upload is MB15's, the Deezer sync is MB16's).
- */
+/** The one add menu (`Library.svelte#addMenu`), in the web's order. */
 @Composable
 private fun AddSheet(
     onDismiss: () -> Unit,
@@ -1445,6 +1466,8 @@ private fun AddSheet(
     onNewPlaylist: () -> Unit,
     onImport: () -> Unit,
     canFolders: Boolean,
+    onImportFiles: (() -> Unit)? = null,
+    onSyncDeezer: (() -> Unit)? = null,
 ) {
     LibraryOverlay(title = "Ajouter à la bibliothèque", onDismiss = onDismiss) {
         NzButton(
@@ -1479,6 +1502,22 @@ private fun AddSheet(
             glyph = NzGlyph.Link,
             kind = NzButtonKind.Ghost,
         )
+        if (onImportFiles != null) {
+            NzButton(
+                text = "Importer des fichiers audio",
+                onClick = onImportFiles,
+                glyph = NzGlyph.Upload,
+                kind = NzButtonKind.Ghost,
+            )
+        }
+        if (onSyncDeezer != null) {
+            NzButton(
+                text = "Synchroniser depuis Deezer",
+                onClick = onSyncDeezer,
+                glyph = NzGlyph.Refresh,
+                kind = NzButtonKind.Ghost,
+            )
+        }
         NzButton(text = "Fermer", onClick = onDismiss, kind = NzButtonKind.Ghost)
     }
 }
@@ -1517,5 +1556,57 @@ internal fun LibraryOverlay(
     NzSheet(visible = true, onDismiss = onDismiss) {
         Text(text = title, style = Sillon.type.titleSmall, color = Sillon.colors.tx)
         content()
+    }
+}
+
+/**
+ * What the « + » menu's long work is doing (rule 2: it runs in the process and
+ * says so): « Import… 2 / 5 » over a bar, or « Synchronisation Deezer… ».
+ */
+@Composable
+private fun ImportStrip(imports: LibraryImports.State) {
+    val colors = Sillon.colors
+    val upload = imports.upload
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = NzSpacing.s, bottom = NzSpacing.xs)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = when {
+                upload != null -> "Import… ${upload.done} / ${upload.total}"
+                else -> "Synchronisation Deezer…"
+            },
+            style = Sillon.type.label,
+            color = colors.dim,
+            maxLines = 1,
+        )
+        if (upload != null) {
+            val fraction by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (upload.total > 0) upload.done.toFloat() / upload.total else 0f,
+                animationSpec = Sillon.motion.displace(),
+                label = "import-progress",
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                    .background(colors.s2),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .graphicsLayer {
+                            scaleX = fraction
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                        }
+                        .background(colors.ac),
+                )
+            }
+        }
     }
 }

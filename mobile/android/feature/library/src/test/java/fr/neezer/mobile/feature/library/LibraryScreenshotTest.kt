@@ -290,6 +290,59 @@ class LibraryGoldenTest {
         rule.capture("library-indisponibles-confirmer-360dp-f1.0.png")
     }
 
+    /**
+     * The « + » menu as the web's (`Library.svelte#addMenu`): « Importer des
+     * fichiers audio » and, for an administrator, « Synchroniser depuis Deezer ».
+     * Fails on the old sheet (neither item).
+     */
+    @Test
+    fun theAddMenuOfAnAdministratorAt360() {
+        render(favoritesState()) {
+            LibraryScreen(
+                state = favoritesState(),
+                actions = LibraryActions(importFiles = {}, syncDeezer = {}),
+            )
+        }
+        rule.composeRule.onNodeWithContentDescription("Ajouter à la bibliothèque").performClick()
+        rule.composeRule.onNodeWithText("Importer des fichiers audio").assertExists()
+        rule.composeRule.onNodeWithText("Synchroniser depuis Deezer").assertExists()
+        rule.capture("library-ajouter-admin-360dp-f1.0.png")
+    }
+
+    /** A person who is not an administrator has no sync to start. */
+    @Test
+    fun theAddMenuHidesTheSyncFromAPerson() {
+        render(favoritesState()) {
+            LibraryScreen(state = favoritesState(), actions = LibraryActions(importFiles = {}))
+        }
+        rule.composeRule.onNodeWithContentDescription("Ajouter à la bibliothèque").performClick()
+        rule.composeRule.onNodeWithText("Importer des fichiers audio").assertExists()
+        rule.composeRule.onNodeWithText("Synchroniser depuis Deezer").assertDoesNotExist()
+    }
+
+    /**
+     * An upload running (rule 2): « Import… 2 / 5 » over its bar under the head,
+     * and the « + » disabled; « Mes fichiers » empty offers the import itself.
+     */
+    @Test
+    fun anUploadSaysSoUnderTheHeadAt360() {
+        val state = favoritesState().copy(
+            leaf = LibraryLeaf.Local,
+            local = ScreenState.Ready(FakeRows(emptyList())),
+        )
+        render(state) {
+            LibraryScreen(
+                state = state,
+                actions = LibraryActions(importFiles = {}),
+                imports = LibraryImports.State(upload = LibraryImports.Upload(2, 5)),
+            )
+        }
+        rule.composeRule.onNodeWithText("Import… 2 / 5").assertExists()
+        rule.composeRule.onNodeWithText("Importer des fichiers").assertExists()
+        rule.composeRule.onNodeWithText("Tout lire").assertDoesNotExist()
+        rule.capture("library-import-en-cours-360dp-f1.0.png")
+    }
+
     private fun deadState() = favoritesState().copy(
         leaf = LibraryLeaf.Unavailable,
         unavailable = ScreenState.Ready(

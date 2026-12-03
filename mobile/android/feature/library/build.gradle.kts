@@ -80,6 +80,8 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
+    // The system picker of « Importer des fichiers audio » (`OpenMultipleDocuments`).
+    implementation(libs.androidx.activity.compose)
     implementation(libs.kotlinx.coroutines.android)
 
     // --- JVM tests -----------------------------------------------------------

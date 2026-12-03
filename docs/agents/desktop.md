@@ -980,6 +980,13 @@ Waves that can run in parallel (disjoint files):
   - **The two multipart routes are absent on purpose**: `POST /api/upload` and the genre extractor's
     model upload need `reqwest`'s `multipart` feature, which is not in `[workspace.dependencies]`.
     They land with the lots that own their screens (D14b, D16), together with that pin.
+    *Since then:* `POST /api/upload` IS in `nz-api`, as `Api::upload_file(path, name)` (the phone's
+    « Importer des fichiers audio », mobile.md NC4 bullet 26) — without the `multipart` feature,
+    which is in neither lockfile: the one-part form is written beside the file (head, the file
+    copied in chunks, tail) and sent with `Body::from(tokio::fs::File)` (the `stream` feature) and its
+    exact `Content-Length`, on the Bulk lane, deadline 16 KiB/s clamped to 1 min–2 h, never
+    retried. An in-memory form held a whole FLAC (30–100 MB) in RAM. The name's `"`/CR/LF become
+    `%22`/`%0D`/`%0A` as `FormData` does (werkzeug decodes them back). D14b can use it as is.
   - `Service Unavailable` from `_admit_by_priority` and the stream's `{"queued": true}` are the same
     status: the difference is the lane. A User-lane 503 is an ordinary `Http { 503 }` the GET may
     retry; a background one becomes `Busy { retry_after }` and is repeated once only.

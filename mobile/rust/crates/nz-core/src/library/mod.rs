@@ -483,6 +483,17 @@ pub struct UploadUsageRow {
     pub unlimited: bool,
 }
 
+/// What one `POST /api/upload` did (`Library.svelte#onFiles`'s three toasts).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UploadOutcome {
+    /// Files the server imported (`count`).
+    pub imported: u32,
+    /// Names it set aside: a format it does not read, or over the quota.
+    pub skipped: Vec<String>,
+    /// The quota stopped at least one of them.
+    pub quota_exceeded: bool,
+}
+
 impl UploadUsageRow {
     /// How full the bar is, 0…100 (`Library.svelte#usagePct`).
     pub fn percent(&self) -> f64 {
@@ -954,6 +965,46 @@ impl Core {
         .await;
         note_traffic(self, &api, before);
         answer
+    }
+
+    /// `POST /api/upload` — ONE audio file the person picked (`api.upload`).
+    ///
+    /// `path` is a file on this device (the app copies what the picker gave it
+    /// into its cache first: a `content://` address is not a path); the server
+    /// imports it on the spot as one of « Mes fichiers ». One file per call, so
+    /// the screen counts « 2 / 5 » and a failure costs one file. Sent on the
+    /// Bulk lane: it yields to what is playing (rule 1).
+    pub async fn upload_file(&self, path: &str, name: &str) -> Result<UploadOutcome, CoreError> {
+        let api = self.api()?;
+        let api = Arc::new(api.with_tag(TAG_LIBRARY));
+        let before = traffic(&api);
+        let answer = api.upload_file(std::path::Path::new(path), name).await;
+        note_traffic(self, &api, before);
+        let body = answer?;
+        // « Mes fichiers » and the quota changed: the copies on disk are stale.
+        store::forget(self, store::UPLOAD_USAGE, "");
+        Ok(wire::upload_outcome(&body))
+    }
+
+    /// `POST /api/sync` — « Synchroniser depuis Deezer » (admin): the server
+    /// starts its own background sync; [`Core::deezer_sync_running`] follows it.
+    pub async fn deezer_sync_start(&self) -> Result<(), CoreError> {
+        let api = self.api()?;
+        let api = Arc::new(api.with_tag(TAG_LIBRARY));
+        let before = traffic(&api);
+        let answer = api.sync().await;
+        note_traffic(self, &api, before);
+        answer.map(|_| ()).map_err(CoreError::from)
+    }
+
+    /// `GET /api/sync/status` — is the server's sync still running?
+    pub async fn deezer_sync_running(&self) -> Result<bool, CoreError> {
+        let api = self.api()?;
+        let api = Arc::new(api.with_tag(TAG_LIBRARY));
+        let before = traffic(&api);
+        let answer = api.sync_status().await;
+        note_traffic(self, &api, before);
+        answer.map(|status| status.running).map_err(CoreError::from)
     }
 
     /// The dislikes as this device last saw them.

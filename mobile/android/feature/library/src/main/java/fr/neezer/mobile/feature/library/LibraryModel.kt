@@ -414,13 +414,16 @@ class LibraryModel(
 
     // -- favourites ------------------------------------------------------------
 
-    private fun loadFavorites() {
-        if (favoritesJob?.isActive == true || _state.value.favoriteRows != null) return
+    private fun loadFavorites(force: Boolean = false) {
+        if (!force && (favoritesJob?.isActive == true || _state.value.favoriteRows != null)) return
+        favoritesJob?.cancel()
         favoritesJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedFavorites() } },
+                cached = { if (force) null else withContext(io) { service.cachedFavorites() } },
                 fresh = { withContext(io) { service.favorites() } },
             ).collect { screen ->
+                // A re-read keeps the rows on screen until the new list lands.
+                if (force && screen !is ScreenState.Ready) return@collect
                 _state.update { it.copy(favorites = screen) }
                 if (screen is ScreenState.Ready) {
                     applyFavoriteTools()
@@ -530,14 +533,38 @@ class LibraryModel(
 
     // -- playlists and folders -------------------------------------------------
 
-    private fun loadTree() {
-        if (treeJob?.isActive == true || _state.value.treeData != null) return
+    private fun loadTree(force: Boolean = false) {
+        if (!force && (treeJob?.isActive == true || _state.value.treeData != null)) return
+        treeJob?.cancel()
         treeJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedTree() } },
+                cached = { if (force) null else withContext(io) { service.cachedTree() } },
                 fresh = { withContext(io) { service.tree() } },
-            ).collect { screen -> _state.update { it.copy(tree = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready) return@collect
+                _state.update { it.copy(tree = screen) }
+            }
         }
+    }
+
+    /**
+     * An upload ended (`LibraryImports`): « Mes fichiers » and the quota are read
+     * again — the rows stay on screen until the new list lands — and the leaf
+     * opens, as the SPA's `choose("local")` does.
+     */
+    fun afterUpload() {
+        loadLocal(force = true)
+        selectLeaf(LibraryLeaf.Local)
+    }
+
+    /**
+     * A Deezer sync ended: what it can change — the favourites and the playlists
+     * — is read again, only where it was already loaded (a leaf nobody opened
+     * costs nothing; it reads fresh when it opens).
+     */
+    fun afterSync() {
+        if (_state.value.favoriteRows != null) loadFavorites(force = true)
+        if (_state.value.treeData != null) loadTree(force = true)
     }
 
     /**
@@ -849,17 +876,23 @@ class LibraryModel(
 
     // -- mes fichiers, indisponibles, je n'aime pas ----------------------------
 
-    private fun loadLocal() {
-        if (localJob?.isActive == true || _state.value.localRows != null) return
+    private fun loadLocal(force: Boolean = false) {
+        if (!force && (localJob?.isActive == true || _state.value.localRows != null)) return
+        localJob?.cancel()
         localJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedLocal() } },
+                cached = { if (force) null else withContext(io) { service.cachedLocal() } },
                 fresh = { withContext(io) { service.local() } },
-            ).collect { screen -> _state.update { it.copy(local = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready && _state.value.localRows != null) return@collect
+                _state.update { it.copy(local = screen) }
+            }
             // The quota bar is THIS leaf's own request, never the library's.
-            runCatching { withContext(io) { service.cachedUsage() } }
-                .getOrNull()
-                ?.let { usage -> _state.update { it.copy(usage = usage) } }
+            if (!force) {
+                runCatching { withContext(io) { service.cachedUsage() } }
+                    .getOrNull()
+                    ?.let { usage -> _state.update { it.copy(usage = usage) } }
+            }
             runCatching { withContext(io) { service.usage() } }
                 .onSuccess { usage -> _state.update { it.copy(usage = usage) } }
         }

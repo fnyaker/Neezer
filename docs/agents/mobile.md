@@ -9145,6 +9145,21 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     « N sélectionnés » : le bouton rouge le dit déjà, et les trois ne tenaient pas (le compte tombait
     à « 2 »). Toucher une ligne la coche, l'appui long ouvre son menu
     (`library-indisponibles*-360dp-f1.0.png`).
+26. **Le « + » de la Bibliothèque a tout le menu du web** (`Library.svelte#addMenu`) : « Importer des
+    fichiers audio » (le sélecteur système, `audio/*`, plusieurs) et, pour un administrateur,
+    « Synchroniser depuis Deezer ». Les deux appartiennent au PROCESSUS (`LibraryImportsHost`, le
+    modèle d'`ArchiveExports`) : quitter la Bibliothèque n'arrête ni un envoi ni le suivi d'une
+    synchro, et le bandeau « Import… 2 / 5 » (ou « Synchronisation Deezer… ») sous l'en-tête le dit à
+    chaque retour ; le « + » est grisé pendant ce temps, comme le web. Un `content://` n'est pas un
+    chemin : chaque fichier est copié dans `cacheDir/uploads` puis envoyé (`Api::upload_file`,
+    flux depuis le disque, voie Bulk) et supprimé, échec compris. UN fichier par requête : 5 fichiers
+    = 5 requêtes, un échec coûte un fichier et dit son nom et sa CAUSE (« « big.flac » : fichier trop
+    volumineux (limite du serveur) »), là où le web disait « Échec de l'import ». La synchro : 1
+    `POST /sync` puis 1 `GET /sync/status` toutes les 3 s — 9 s de synchro = 1 + 3 requêtes
+    (`LibraryImportsTest`). À la fin, « Mes fichiers » (et le quota) ou les favoris et les playlists
+    déjà chargés sont relus en gardant les lignes à l'écran. « Mes fichiers » vide n'affiche plus
+    « Tout lire · 0 fichier » au-dessus de l'état vide, et son bouton est « Importer des fichiers »
+    (`library-ajouter-admin-360dp-f1.0.png`, `library-import-en-cours-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

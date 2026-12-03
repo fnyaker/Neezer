@@ -396,6 +396,32 @@ pub(super) fn parse_tracks(path: &str, body: &str) -> Result<Vec<Row>, CoreError
     Ok(track_rows(&list.tracks, false))
 }
 
+/// `POST /api/upload`'s answer: `{count, imported, skipped, quota_exceeded?}`.
+/// A field the server left out is the SPA's default (`r.count` falsy, no
+/// skipped name, no quota hit).
+pub(super) fn upload_outcome(body: &serde_json::Value) -> super::UploadOutcome {
+    super::UploadOutcome {
+        imported: body
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(0, |count| count.min(u64::from(u32::MAX)) as u32),
+        skipped: body
+            .get("skipped")
+            .and_then(serde_json::Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        quota_exceeded: body
+            .get("quota_exceeded")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
 /// Each `/unavailable` track's playlists, in the rows' order (one entry per
 /// track, so index `i` is row `i`): their titles joined with « , ».
 pub(super) fn unavailable_places(body: &str) -> Vec<String> {
@@ -444,6 +470,28 @@ pub(super) fn parse_playlists(body: &str) -> Result<PlaylistList, CoreError> {
 mod tests {
     use super::*;
     use nz_model::{AlbumId, TrackAlbum, TrackArtist, TrackId};
+
+    #[test]
+    fn an_upload_answer_says_what_was_imported_and_what_was_set_aside() {
+        let quota = serde_json::json!({
+            "imported": [{}], "count": 1, "skipped": ["b.flac", "c.txt"],
+            "quota": 1073741824u64, "used": 1000, "quota_exceeded": true
+        });
+        assert_eq!(
+            upload_outcome(&quota),
+            super::super::UploadOutcome {
+                imported: 1,
+                skipped: vec!["b.flac".into(), "c.txt".into()],
+                quota_exceeded: true,
+            }
+        );
+        // An admin (no quota): the keys are simply absent.
+        let admin = serde_json::json!({"imported": [], "count": 0, "skipped": []});
+        assert_eq!(
+            upload_outcome(&admin),
+            super::super::UploadOutcome::default()
+        );
+    }
 
     #[test]
     fn each_dead_row_names_its_playlists_in_order() {

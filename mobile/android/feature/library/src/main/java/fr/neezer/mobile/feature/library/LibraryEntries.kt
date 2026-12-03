@@ -150,8 +150,44 @@ fun LibraryEntry(
         nav.go(AppLink.Playlist(id))
     }
 
+    // « Importer des fichiers audio » and « Synchroniser depuis Deezer »: the
+    // process's one runner (it outlives this screen), the system picker for the
+    // files (`<input type=file accept="audio/*" multiple>`), and a re-read of what
+    // a run changed when it ends — here or on a later visit.
+    val imports = remember { LibraryImportsHost.get() }
+    val importState by imports.state.collectAsState()
+    val importPort = remember(screens) { screens?.let(::NzImportPort) }
+    val staging = remember(context) { ContentStaging(context) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val port = importPort ?: return@rememberLauncherForActivityResult
+        imports.upload(port, staging, uris.map { it.toString() })
+    }
+    val pickFiles: () -> Unit = remember(picker) {
+        {
+            try {
+                picker.launch(arrayOf("audio/*"))
+            } catch (_: android.content.ActivityNotFoundException) {
+                fr.neezer.mobile.designsystem.NzToasts.show("Aucune application ne peut choisir de fichier sur cet appareil.")
+            }
+        }
+    }
+    val admin = remember(core) { runCatching { core?.settings()?.identity()?.admin == true }.getOrDefault(false) }
+    var seenChange by remember { mutableStateOf(importState.lastChange) }
+    LaunchedEffect(importState.lastChange) {
+        val change = importState.lastChange ?: return@LaunchedEffect
+        if (change == seenChange) return@LaunchedEffect
+        seenChange = change
+        when (change.first) {
+            LibraryImports.Change.Files -> model.afterUpload()
+            LibraryImports.Change.Account -> model.afterSync()
+        }
+    }
+
     LibraryScreen(
         state = state,
+        imports = importState,
         world = world,
         onWorld = { world = it },
         podcasts = podcasts?.let { slot -> { slot(visible && world == LibraryWorld.Podcasts) } },
@@ -200,6 +236,12 @@ fun LibraryEntry(
             openSearch = { nav.go(AppLink.Search(q = null)) },
             openImport = { nav.go(AppLink.Import(url = "")) },
             newPlaylist = model::newPlaylist,
+            importFiles = if (importPort != null) pickFiles else null,
+            syncDeezer = if (admin && importPort != null) {
+                { imports.syncDeezer(importPort) }
+            } else {
+                null
+            },
             removeDislike = model::removeDislike,
             dead = DeadActions(
                 toggle = model::toggleDead,
