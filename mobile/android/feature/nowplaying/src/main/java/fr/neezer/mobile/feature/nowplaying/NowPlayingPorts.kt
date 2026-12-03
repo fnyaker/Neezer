@@ -130,6 +130,9 @@ interface NowPlayingService {
     /** `GET /api/analysis/<id>` — the genre and tempo; an empty label while measured. */
     suspend fun trackStyle(key: String): uniffi.nz_ffi.TrackStyleData? = null
 
+    /** `POST /api/podcast/episode/<id>/markers` — one marker at [positionMs]. */
+    suspend fun addMarker(episodeId: String, positionMs: Int) {}
+
     /** The lines a lyric card can offer. */
     fun cardLines(lyrics: LyricsData): List<CardLineData>
 
@@ -176,6 +179,10 @@ class NzNowPlayingService(private val screens: Screens) : NowPlayingService {
     override suspend fun cachedLyrics(key: String): LyricsData? = screens.cachedLyrics(key)
 
     override suspend fun lyrics(key: String): LyricsData = screens.lyrics(key)
+
+    override suspend fun addMarker(episodeId: String, positionMs: Int) {
+        screens.podcastAddMarker(episodeId, positionMs.coerceAtLeast(0).toUInt(), null)
+    }
 
     override suspend fun similarTracks(key: String): NzRowSource? =
         screens.similarTracks(key).asRowSource()

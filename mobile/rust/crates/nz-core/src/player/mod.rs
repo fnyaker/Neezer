@@ -255,6 +255,8 @@ pub struct NowPlaying {
     /// `deezer` or `local` — what the source chip says.
     pub source: String,
     pub liked: bool,
+    /// An episode's show (`trackmenu.js`: « Ouvrir le podcast »).
+    pub channel_id: Option<String>,
 }
 
 impl NowPlaying {
@@ -298,6 +300,7 @@ impl NowPlaying {
                 "deezer".to_owned()
             },
             liked,
+            channel_id: entry.channel_id.clone().filter(|id| !id.is_empty()),
         }
     }
 }

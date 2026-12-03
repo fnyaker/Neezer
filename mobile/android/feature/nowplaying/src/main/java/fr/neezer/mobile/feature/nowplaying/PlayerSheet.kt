@@ -394,11 +394,16 @@ internal fun PlayerHeader(
                 fr.neezer.mobile.feature.trackactions.TrackActions.open(
                     row = nowPlayingRow(now),
                     nav = nav,
+                    // An episode playing here: the web's « Marquer cette position »
+                    // and « Ouvrir le podcast » (`trackmenu.js#episodeMenu`).
                     context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(
                         surface = "player",
                         index = state.index,
                         currentIndex = state.index,
                         episode = now.isEpisode,
+                        episodePlaying = now.isEpisode,
+                        channelId = now.channelId.takeIf { now.isEpisode },
+                        markPosition = if (now.isEpisode) model::markPosition else null,
                     ),
                 )
             },
@@ -439,12 +444,21 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                     Modifier
                 },
             )
+            // The web's `ArtistLine`: the name opens the artist's page.
+            val artistId = now?.artistId?.takeIf { it.isNotBlank() && !now.isEpisode }
             Text(
                 text = now?.artists ?: "",
                 style = Sillon.type.body.copy(fontSize = 15.sp),
                 color = colors.dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (artistId != null) {
+                    Modifier.clickable(role = Role.Button, onClickLabel = "Ouvrir l'artiste") {
+                        nav.go(uniffi.nz_ffi.AppLink.Artist(artistId))
+                    }
+                } else {
+                    Modifier
+                },
             )
         }
         // « Radio », one tap from the title (reported: too hard to find in the
@@ -680,7 +694,8 @@ private fun Doors(
                 contentDescription = "Ajouter à une playlist",
                 onClick = {
                     val now = state.current ?: return@Door
-                    fr.neezer.mobile.feature.trackactions.TrackActions.open(
+                    // `MobileNowPlaying.svelte`: the picker at once, not the menu.
+                    fr.neezer.mobile.feature.trackactions.TrackActions.openPicker(
                         row = nowPlayingRow(now),
                         nav = nav,
                         context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(

@@ -163,7 +163,15 @@ class FakeService(
     val speedChoices: List<Float> = listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f),
     var failLyrics: String? = null,
     var failSimilar: Boolean = false,
+    var failMarker: Exception? = null,
 ) : NowPlayingService {
+    val markers = mutableListOf<Pair<String, Int>>()
+
+    override suspend fun addMarker(episodeId: String, positionMs: Int) {
+        failMarker?.let { throw it }
+        markers += episodeId to positionMs
+    }
+
     var lyricCalls = 0
         private set
     var cachedCalls = 0

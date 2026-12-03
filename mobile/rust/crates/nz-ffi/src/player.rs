@@ -145,6 +145,10 @@ pub struct NowPlaying {
     /// `deezer` or `local`.
     pub source: String,
     pub liked: bool,
+    /// An episode's show, for « Ouvrir le podcast » from the player's menu.
+    /// Defaulted so the Kotlin constructors written before it stay valid.
+    #[uniffi(default = None)]
+    pub channel_id: Option<String>,
 }
 
 /// The whole player, pushed on every CHANGE and never on a timer.
@@ -913,6 +917,7 @@ fn snapshot_of(snapshot: core::Snapshot) -> PlayerSnapshot {
             quality: now.quality,
             source: now.source,
             liked: now.liked,
+            channel_id: now.channel_id,
         }),
         index: snapshot.index,
         len: snapshot.len,

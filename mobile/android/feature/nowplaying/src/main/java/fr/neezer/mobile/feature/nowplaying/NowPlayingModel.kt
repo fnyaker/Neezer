@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AudioSettings
 import uniffi.nz_ffi.NowPlaying
@@ -200,6 +202,37 @@ class NowPlayingModel(
         if (now.isEpisode || now.id.isBlank()) return false
         player.command(PlayerCommand.StartRadio(kind = "track", id = now.id), tapNs)
         return true
+    }
+
+    /**
+     * « Marquer cette position » from the player's ⋯ (`markers.js#addMarkerAt`):
+     * where the playhead is at the tap, whole seconds, one request, and the
+     * web's own toast — « Marqueur ajouté à 12:34 », or the cause.
+     */
+    fun markPosition() {
+        val now = _state.value.current ?: return
+        if (!now.isEpisode) return
+        val seconds = runCatching { player.position().positionS }.getOrNull()
+            ?: _position.value.positionS
+        val whole = seconds.coerceAtLeast(0.0).toInt()
+        scope.launch {
+            try {
+                withContext(io) { service.addMarker(now.id, whole * 1000) }
+                toast("Marqueur ajouté à ${markTime(whole)}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(NowPlayingCore.cause(e).ifBlank { "Échec de l'ajout du marqueur" })
+            }
+        }
+    }
+
+    /** `format.js#duration`: `m:ss`, and `h:mm:ss` past an hour (never « 92:15 »). */
+    internal fun markTime(seconds: Int): String {
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = (seconds % 60).toString().padStart(2, '0')
+        return if (h > 0) "$h:${m.toString().padStart(2, '0')}:$s" else "$m:$s"
     }
 
     /** A tap on the rail: the position moves NOW, the engine chases it. */
