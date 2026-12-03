@@ -2,8 +2,16 @@ package fr.neezer.mobile.feature.trackactions
 
 import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -47,6 +55,27 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
     genreTag = context.genreTag,
     markers = context.markPosition != null,
 )
+
+/**
+ * An `io` that runs its block inline but marks it: a call made under it ran "on
+ * io", one made without it ran on the caller's thread (the main thread, on a
+ * device).
+ */
+private object InlineIo : CoroutineDispatcher() {
+    val active: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
+
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = true
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        val was = active.get()
+        active.set(true)
+        try {
+            block.run()
+        } finally {
+            active.set(was)
+        }
+    }
+}
 
 class TrackActionsModelTest {
 
@@ -113,6 +142,15 @@ class TrackActionsModelTest {
         var fallbackAuto: String? = null
         var query = "Ascenseur Ouverture"
         var jobsLeft = 1
+        /** An add that waits for the test: the sheet can be dismissed meanwhile. */
+        var addGate: CompletableDeferred<Unit>? = null
+        /** A job status that waits for the test: the sheet closes meanwhile. */
+        var statusGate: CompletableDeferred<Unit>? = null
+        var jobOk = true
+        var jobError: String? = null
+        val deleteStatuses = mutableListOf<String>()
+        /** Whether each read of the picker's copy ran on the `io` dispatcher. */
+        val cachedOnIo = mutableListOf<Boolean>()
 
         override fun actor(): MenuActor = MenuActor(admin = admin, lastPlaylist = lastPlaylist)
 
@@ -123,6 +161,7 @@ class TrackActionsModelTest {
 
         override fun cachedPlaylists(): List<PlaylistChoice>? {
             cachedPlaylistCalls++
+            cachedOnIo += InlineIo.active.get() == true
             return cached
         }
 
@@ -137,6 +176,7 @@ class TrackActionsModelTest {
             title: String,
             keys: List<String>,
         ): Int {
+            addGate?.await()
             failAdd?.let { throw it }
             adds += Triple(playlistId, title, keys)
             return keys.size
@@ -210,11 +250,16 @@ class TrackActionsModelTest {
 
         override suspend fun replaceStatus(job: String): MutationReport {
             statuses += job
+            return status(job)
+        }
+
+        private suspend fun status(job: String): MutationReport {
+            statusGate?.await()
             jobsLeft--
             return MutationReport(
                 job = job,
                 running = jobsLeft > 0,
-                ok = true,
+                ok = jobOk,
                 playlists = 2u,
                 favorites = 1u,
                 deleted = emptyList(),
@@ -222,7 +267,7 @@ class TrackActionsModelTest {
                 missing = emptyList(),
                 done = 0u,
                 total = 0u,
-                error = null,
+                error = jobError,
             )
         }
 
@@ -244,7 +289,10 @@ class TrackActionsModelTest {
             )
         }
 
-        override suspend fun deleteStatus(job: String): MutationReport = replaceStatus(job)
+        override suspend fun deleteStatus(job: String): MutationReport {
+            deleteStatuses += job
+            return status(job)
+        }
 
         override suspend fun deleteUploads(keys: List<String>): MutationReport = deleteTracks(keys)
 
@@ -333,17 +381,30 @@ class TrackActionsModelTest {
         val creditsDoor: Boolean = true,
         val closeHost: () -> Unit = {},
         val genreDoor: Boolean = false,
+        val io: CoroutineDispatcher = Dispatchers.Unconfined,
     ) {
         val toasts = ToastLog()
         var closed = 0
+
+        /**
+         * The sheet's `rememberCoroutineScope()`. Like the real host, it is
+         * CANCELLED when the sheet closes: `TrackActionsHost` returns before its
+         * scope the next frame, and the scope dies with it.
+         */
+        val host = CoroutineScope(Job() + Dispatchers.Unconfined)
+
+        /** `NzWrites.scope`'s stand-in: it outlives every sheet. */
+        val writes = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
         val model = TrackActionsModel(
             service = service,
             player = player,
             nav = nav,
             sharer = sharer,
             context = menuContextOf(context),
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            io = Dispatchers.Unconfined,
+            scope = host,
+            io = io,
+            writes = writes,
             toast = { text, label, run -> toasts.entries += ToastLog.Entry(text, label, run) },
             // The real one is `NzErrors.text` → `nz_error_text`, which reads the
             // native library; a JVM test cannot load it, so the cause's sentence
@@ -352,6 +413,7 @@ class TrackActionsModelTest {
             creditsDoor = creditsDoor,
             closeHost = {
                 closed++
+                host.cancel()
                 closeHost()
             },
             downloads = downloads,
@@ -921,5 +983,170 @@ class TrackActionsModelTest {
     fun no_genre_door_means_no_entry() {
         val harness = Harness(context = TrackActionsContext(genreTag = true))
         assertEquals(false, harness.model.mergedContext().genreTag)
+    }
+
+    // -- a write outlives its sheet (audit 2026-12-03, finding 4) ----------------
+    //
+    // The harness's `host` scope is cancelled by `close()`, as the real host's
+    // `rememberCoroutineScope()` is the frame after. Every write used to run on
+    // it; each test below counts what the old code did next to the new count.
+
+    /// « Je n'aime pas » closes the sheet, THEN its toast offers « Annuler »: the
+    /// undo is tapped seconds later, with the sheet long gone.
+    @Test
+    fun the_dislike_undo_still_writes_once_the_sheet_is_gone() {
+        val harness = Harness()
+        harness.model.setDislike(true)
+        assertFalse("the sheet's scope died with it", harness.host.isActive)
+        val undo = harness.toasts.last()
+        assertEquals("Annuler", undo.action)
+        undo.run!!.invoke()
+        // Old: [true] — the undo launched on the dead sheet scope and never ran.
+        // New: [true, false].
+        assertEquals(listOf(true, false), harness.service.dislikes.map { it.second })
+        assertEquals("Ce titre peut de nouveau être proposé", harness.toasts.last().text)
+    }
+
+    /// A tick in the picker, then a swipe down before the server answers: the
+    /// add still lands and still says so.
+    @Test
+    fun a_tick_then_a_dismissed_picker_still_adds() {
+        val service = FakeService()
+        val gate = CompletableDeferred<Unit>()
+        service.addGate = gate
+        val harness = Harness(service = service)
+        harness.model.openPicker()
+        harness.model.addToPlaylist(TrackActionsFixtures.PLAYLIST_ID, "Route du soir")
+        harness.model.close()
+        assertFalse(harness.host.isActive)
+        gate.complete(Unit)
+        // Old: 0 adds, 0 toasts (the add was cancelled with the sheet). New: 1 and 1.
+        assertEquals(1, service.adds.size)
+        assertEquals(listOf("Ajouté à « Route du soir »"), harness.toasts.texts())
+    }
+
+    /// « Télécharger » closes the sheet FIRST: the queueing, and the « Réessayer »
+    /// of its refusal, run after it.
+    @Test
+    fun a_download_and_its_retry_run_after_the_sheet_closed() {
+        val harness = Harness()
+        harness.downloads.failure = IllegalStateException("aucune session")
+        harness.model.run(MenuAction.Download(quality = null))
+        assertFalse(harness.host.isActive)
+        val refused = harness.toasts.last()
+        // Old: no refusal toast at all (the launch came after the close: 1 toast,
+        // « Téléchargement de… »). New: 2, the second with « Réessayer ».
+        assertEquals(2, harness.toasts.entries.size)
+        assertEquals("Réessayer", refused.action)
+
+        harness.downloads.failure = null
+        refused.run!!.invoke()
+        // Old: 0 queued. New: 1.
+        assertEquals(1, harness.downloads.queued.size)
+
+        harness.model.run(MenuAction.Undownload)
+        // Old: 0 removed. New: 1.
+        assertEquals(listOf(TrackActionsFixtures.ID), harness.downloads.removed)
+    }
+
+    /// « Remplacer » closes the sheet while the server's job runs; the job is
+    /// still watched and still says what it changed (rule 2).
+    @Test
+    fun the_replacement_job_reports_after_the_sheet_closed() {
+        val service = FakeService()
+        val gate = CompletableDeferred<Unit>()
+        service.statusGate = gate
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.commitReplace(TrackActionsFixtures.candidate())
+        assertEquals(1, harness.closed)
+        assertFalse(harness.host.isActive)
+        gate.complete(Unit)
+        // Old: close() cancelled the watch → 1 toast (« Remplacement en cours… »).
+        // New: 2, the second naming what changed.
+        assertEquals(
+            listOf("Remplacement en cours…", "Mis à jour dans 2 playlists et favoris"),
+            harness.toasts.texts(),
+        )
+        assertEquals(listOf("job-replace"), service.statuses)
+    }
+
+    /// A deletion's job is read with the DELETION's status call, after the sheet
+    /// closed, and its end is said.
+    @Test
+    fun a_deletion_job_is_read_with_its_own_status_call() {
+        val service = FakeService()
+        val gate = CompletableDeferred<Unit>()
+        service.statusGate = gate
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.deleteTarget()
+        harness.model.deleteTarget()
+        assertFalse(harness.host.isActive)
+        gate.complete(Unit)
+        // Old: replaceStatus polled → statuses [job-delete], deleteStatuses [].
+        // New: deleteStatuses [job-delete], statuses [].
+        assertEquals(listOf("job-delete"), service.deleteStatuses)
+        assertTrue(service.statuses.isEmpty())
+        // Old: 1 toast (the watch was cancelled by close()). New: 2.
+        assertEquals("Mis à jour dans 2 playlists et favoris", harness.toasts.last().text)
+        assertEquals(2, harness.toasts.entries.size)
+    }
+
+    /// A job that failed on the server says its cause, not only that it failed.
+    @Test
+    fun a_failed_job_names_its_cause() {
+        val service = FakeService()
+        service.jobOk = false
+        service.jobError = "le serveur a redémarré"
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.commitReplace(TrackActionsFixtures.candidate())
+        // Old: « Le remplacement a échoué côté serveur » (no cause). New: with it.
+        assertEquals(
+            "Le remplacement a échoué côté serveur : le serveur a redémarré",
+            harness.toasts.last().text,
+        )
+    }
+
+    /// The picker's copy is a DISK read: it goes through `io`, not the caller's
+    /// thread (the main thread, on a device — audit finding 17).
+    @Test
+    fun the_pickers_copy_is_read_on_io() {
+        val service = FakeService()
+        service.cached = listOf(TrackActionsFixtures.choice(title = "Route du soir (copie)"))
+        val harness = Harness(service = service, io = InlineIo)
+        harness.model.openPicker()
+        // Old: [false] (read in openPicker on the caller's thread). New: [true].
+        assertEquals(listOf(true), service.cachedOnIo)
+        assertEquals(3, harness.model.state.value.picker?.lists?.size)
+    }
+
+    /// The menu's « Ajouter à « Route du soir » » (the last playlist used) adds
+    /// from the MENU, where no picker is open, then closes.
+    @Test
+    fun the_last_playlist_entry_adds_from_the_menu() {
+        val harness = Harness()
+        harness.model.run(MenuAction.AddToLastPlaylist(TrackActionsFixtures.PLAYLIST_ID, "Route du soir"))
+        // Old: 0 adds, 0 toasts (`picker == null` returned). New: 1 and 1.
+        assertEquals(listOf(Triple(TrackActionsFixtures.PLAYLIST_ID, "Route du soir", listOf(TrackActionsFixtures.KEY))), harness.service.adds)
+        assertEquals(listOf("Ajouté à « Route du soir »"), harness.toasts.texts())
+        assertEquals(1, harness.closed)
+    }
+
+    /// A write answering after its sheet closed closes THAT sheet only: the
+    /// person may have opened another title's menu meanwhile.
+    @Test
+    fun a_late_close_leaves_the_next_menu_open() {
+        val nav = RecordingNav()
+        TrackActions.open(TrackActionsFixtures.row(), nav)
+        val first = TrackActions.currentRequest()!!
+        TrackActions.open(TrackActionsFixtures.row(title = "Autre", key = "deezer:2", id = "2"), nav)
+        val second = TrackActions.currentRequest()!!
+        TrackActions.close(first)
+        // Old (`closeHost = TrackActions::close`): null. New: the second menu.
+        assertTrue(TrackActions.currentRequest() === second)
+        TrackActions.close(second)
+        assertNull(TrackActions.currentRequest())
     }
 }

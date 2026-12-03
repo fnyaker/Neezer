@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzToasts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRow
@@ -134,6 +136,15 @@ object TrackActions {
     }
 
     /**
+     * Closes [request]'s sheet only while it is still the one drawn. A write
+     * outlives its sheet (`NzWrites`) and closes it when it answers: by then the
+     * person may have opened another title's menu, which must stay open.
+     */
+    fun close(request: Request) {
+        if (current.value === request) current.value = null
+    }
+
+    /**
      * "Lire ensuite" — what a row's **swipe right** does (`webapp.md`: the row
      * follows the finger and a release past 72 dp queues it; `TrackRowView`'s
      * `onSwipeQueue` is the gesture, this is the verb every list passes it).
@@ -210,53 +221,65 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
         return
     }
 
-    val model = remember(request) {
-        TrackActionsModel(
-            service = service,
-            player = player,
-            nav = request.nav,
-            sharer = sharer,
-            context = menuContext(
-                surface = request.context.surface,
-                index = request.context.index,
-                currentIndex = request.context.currentIndex,
-                canKeep = request.context.canKeep,
-                canBrowse = request.context.canBrowse,
-                remote = request.context.remote,
-                // Asked of the store, not of each caller: a row drawn before its
-                // download finished still reads « Retirer le téléchargement ».
-                downloaded = request.context.downloaded || request.row.downloaded ||
-                    downloads.isDownloaded(request.row.id),
-                episode = request.context.episode,
-                episodePlaying = request.context.episodePlaying,
-                channelId = request.context.channelId,
-                // The credits door is the shell's: hidden until it is installed.
-                credits = credits,
-                // Device-local, so every account may download (`trackmenu.js`);
-                // the core leaves it off a remote control.
-                offline = request.context.offline || downloads !== NoTrackDownloads,
-                // The core still asks for an administrator (one library, one model).
-                genreTag = request.context.genreTag || genreDoor,
-                // Offered only with somewhere to put the mark.
-                markers = request.context.markPosition != null,
-            ),
-            scope = scope,
-            creditsDoor = credits,
-            closeHost = TrackActions::close,
-            downloads = downloads,
-            initialRow = request.row,
-            markPosition = request.context.markPosition,
-            genreDoor = genreDoor,
-        )
-    }
-    LaunchedEffect(model) {
-        val queue = request.queue
-        when {
-            queue != null -> model.openQueueSave(queue)
-            request.picker -> model.openPicker()
-            request.replace -> model.openReplace()
+    // Built on io, not in composition: the builder asks the core for the menu
+    // (`track_menu`, the hearts' set), the actor, the store's « téléchargé » and,
+    // for a « + », the picker's copy on disk — synchronous FFI that ran on the
+    // main thread in the frame of the long press (audit finding 17). The sheet
+    // draws once its menu exists, so its first frame is still the menu. Keyed on
+    // the request (not `produceState`, whose value outlives its key): a second
+    // long press never draws the first title's model for its own request.
+    val built = remember(request) { mutableStateOf<TrackActionsModel?>(null) }
+    LaunchedEffect(built) {
+        built.value = withContext(Dispatchers.IO) {
+            TrackActionsModel(
+                service = service,
+                player = player,
+                nav = request.nav,
+                sharer = sharer,
+                context = menuContext(
+                    surface = request.context.surface,
+                    index = request.context.index,
+                    currentIndex = request.context.currentIndex,
+                    canKeep = request.context.canKeep,
+                    canBrowse = request.context.canBrowse,
+                    remote = request.context.remote,
+                    // Asked of the store, not of each caller: a row drawn before its
+                    // download finished still reads « Retirer le téléchargement ».
+                    downloaded = request.context.downloaded || request.row.downloaded ||
+                        downloads.isDownloaded(request.row.id),
+                    episode = request.context.episode,
+                    episodePlaying = request.context.episodePlaying,
+                    channelId = request.context.channelId,
+                    // The credits door is the shell's: hidden until it is installed.
+                    credits = credits,
+                    // Device-local, so every account may download (`trackmenu.js`);
+                    // the core leaves it off a remote control.
+                    offline = request.context.offline || downloads !== NoTrackDownloads,
+                    // The core still asks for an administrator (one library, one model).
+                    genreTag = request.context.genreTag || genreDoor,
+                    // Offered only with somewhere to put the mark.
+                    markers = request.context.markPosition != null,
+                ),
+                scope = scope,
+                creditsDoor = credits,
+                // This opening's sheet only: a write answering later must not
+                // close the next title's menu.
+                closeHost = { TrackActions.close(request) },
+                downloads = downloads,
+                initialRow = request.row,
+                markPosition = request.context.markPosition,
+                genreDoor = genreDoor,
+            ).also { fresh ->
+                val queue = request.queue
+                when {
+                    queue != null -> fresh.openQueueSave(queue)
+                    request.picker -> fresh.openPicker()
+                    request.replace -> fresh.openReplace()
+                }
+            }
         }
     }
+    val model = built.value ?: return
     val state by model.state.collectAsState()
 
     val subject = state.credits

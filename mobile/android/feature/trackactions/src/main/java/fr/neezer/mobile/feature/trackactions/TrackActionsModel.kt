@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.trackactions
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLikes
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -20,6 +21,7 @@ import uniffi.nz_ffi.MenuAction
 import uniffi.nz_ffi.MenuEntry
 import uniffi.nz_ffi.MenuContext
 import uniffi.nz_ffi.MenuItem
+import uniffi.nz_ffi.MutationReport
 import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistChoice
 import uniffi.nz_ffi.ReplaceCandidate
@@ -53,8 +55,17 @@ class TrackActionsModel(
     /** The platform's share sheet, which the share sheet's « Partager le lien » hands to. */
     val sharer: TrackActionSharer,
     private val context: MenuContext,
+    /** The sheet's own scope: the READS that die with it (the picker's list, the candidates). */
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Where the WRITES run, and the server job they start is watched: a scope
+     * that outlives the sheet. On the sheet's scope a « Je n'aime pas » toast's
+     * « Annuler » ran on a dead scope, a tick in the picker followed by a swipe
+     * down cancelled the add mid-flight, and « Mis à jour dans 2 playlists »
+     * never came (audit 2026-12-03, finding 4).
+     */
+    private val writes: CoroutineScope = NzWrites.scope,
     private val toast: (String, String?, (() -> Unit)?) -> Unit = { text, label, run ->
         NzToasts.show(text, label, run)
     },
@@ -255,11 +266,14 @@ class TrackActionsModel(
         )
     }
 
-    /** Closes the whole host (Escape, the veil, or an entry that did its job). */
+    /**
+     * Closes the whole host (Escape, the veil, or an entry that did its job).
+     * The reads stop with it; a write and the job it started do not — they run
+     * on [writes] and still say what they did.
+     */
     fun close() {
         pickerJob?.cancel()
         replaceJob?.cancel()
-        jobWatch?.cancel()
         _state.update { it.copy(closed = true) }
         closeHost()
     }
@@ -384,7 +398,7 @@ class TrackActionsModel(
         val row = _state.value.row
         close()
         toast("Téléchargement de « ${row.title} »…", null, null)
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { downloads.download(row, quality.orEmpty()) }
             } catch (e: CancellationException) {
@@ -399,7 +413,7 @@ class TrackActionsModel(
     fun undownload() {
         val row = _state.value.row
         close()
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { downloads.remove(row.id) }
                 toast("Téléchargement retiré", null, null)
@@ -419,7 +433,7 @@ class TrackActionsModel(
         _state.update { it.copy(liked = on) }
         // Every heart of this title follows in the same frame (`stores.js#favorites`).
         NzLikes.touch(row.key, on)
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { if (on) service.like(row.key) else service.unlike(row.key) }
                 toast(if (on) "Ajouté aux favoris" else "Retiré des favoris", null, null)
@@ -446,7 +460,7 @@ class TrackActionsModel(
     fun setDislike(on: Boolean) {
         val row = _state.value.row
         _state.update { it.copy(disliked = on) }
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { if (on) service.dislike(row.key) else service.undislike(row.key) }
                 if (on) {
@@ -469,13 +483,7 @@ class TrackActionsModel(
     /** Opens the picker: the copy paints at once, the answer replaces it. */
     fun openPicker() {
         _state.update { it.copy(sheet = Sheet.Picker, picker = Picker()) }
-        val cached = runCatching { service.cachedPlaylists() }.getOrNull()
-        if (cached != null) {
-            _state.update { state ->
-                state.copy(picker = state.picker?.copy(lists = cached, stale = true))
-            }
-        }
-        loadPicker()
+        readPicker(withCopy = true)
     }
 
     /**
@@ -486,20 +494,32 @@ class TrackActionsModel(
         _state.update {
             it.copy(sheet = Sheet.Picker, picker = Picker(queue = keys.filter(String::isNotEmpty), creating = true))
         }
-        val cached = runCatching { service.cachedPlaylists() }.getOrNull()
-        if (cached != null) {
-            _state.update { state -> state.copy(picker = state.picker?.copy(lists = cached, stale = true)) }
-        }
-        loadPicker()
+        readPicker(withCopy = true)
     }
 
     /** `PlaylistPicker.svelte#loadList` — one request, or the copy kept with a cause. */
-    fun loadPicker() {
+    fun loadPicker() = readPicker(withCopy = false)
+
+    /**
+     * The device's copy first when [withCopy] (a disk read: on [io], never on
+     * the main thread — audit finding 17), then the one request.
+     */
+    private fun readPicker(withCopy: Boolean) {
         pickerJob?.cancel()
         _state.update { state ->
             state.copy(picker = (state.picker ?: Picker()).copy(error = null))
         }
         pickerJob = scope.launch {
+            if (withCopy) {
+                val cached = withContext(io) { runCatching { service.cachedPlaylists() }.getOrNull() }
+                if (cached != null) {
+                    _state.update { state ->
+                        val picker = state.picker
+                        if (picker == null || picker.lists != null) state
+                        else state.copy(picker = picker.copy(lists = cached, stale = true))
+                    }
+                }
+            }
             try {
                 val lists = withContext(io) { service.playlists() }
                 _state.update { state ->
@@ -539,15 +559,19 @@ class TrackActionsModel(
         _state.update { it.copy(picker = it.picker?.copy(name = name)) }
     }
 
-    /** A tick is the action: it adds NOW, and a refusal unticks. */
+    /**
+     * A tick is the action: it adds NOW, and a refusal unticks. Also the menu's
+     * « Ajouter à « X » » (the last playlist used), which has no picker: it used
+     * to return here and the entry did nothing.
+     */
     fun addToPlaylist(playlistId: String, title: String) {
         val picker = _state.value.picker
-        if (picker == null || picker.busy || picker.added.contains(playlistId)) return
+        if (picker != null && (picker.busy || picker.added.contains(playlistId))) return
         val key = _state.value.row.key
         _state.update { state ->
             state.copy(picker = state.picker?.copy(added = state.picker.added + playlistId))
         }
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.addToPlaylist(playlistId, title, listOf(key)) }
                 toast("Ajouté à « $title »", null, null)
@@ -581,7 +605,7 @@ class TrackActionsModel(
         }
         val key = _state.value.row.key
         _state.update { state -> state.copy(picker = state.picker?.copy(busy = true)) }
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.createPlaylist(name, listOf(key)) }
                 toast("Ajouté à « $name »", null, null)
@@ -604,7 +628,7 @@ class TrackActionsModel(
     private fun saveQueue(name: String, keys: List<String>) {
         if (keys.isEmpty()) return
         _state.update { state -> state.copy(picker = state.picker?.copy(busy = true)) }
-        scope.launch {
+        writes.launch {
             try {
                 withContext(io) { service.createPlaylist(name, keys) }
                 val count = "${keys.size} titre" + if (keys.size > 1) "s" else ""
@@ -720,7 +744,7 @@ class TrackActionsModel(
         if (current.busy) return
         val row = _state.value.row
         _state.update { it.copy(replace = current.copy(busy = true)) }
-        scope.launch {
+        writes.launch {
             try {
                 val report = withContext(io) { service.replace(row.key, candidate.id) }
                 val job = report.job
@@ -732,7 +756,7 @@ class TrackActionsModel(
                 // The rewrite touched playlists the person cannot see from here
                 // yet: say it started, then what it changed (rule 2).
                 toast("Remplacement en cours…", null, null)
-                watchJob(job, "Le remplacement a échoué côté serveur")
+                watchJob(job, "Le remplacement a échoué côté serveur", service::replaceStatus)
                 close()
             } catch (e: CancellationException) {
                 throw e
@@ -759,11 +783,13 @@ class TrackActionsModel(
         }
         val row = _state.value.row
         _state.update { it.copy(replace = current.copy(busy = true, confirming = false)) }
-        scope.launch {
+        writes.launch {
             try {
                 val report = withContext(io) { service.deleteTracks(listOf(row.key)) }
                 toast("« ${row.title} » retiré de la bibliothèque", null, null)
-                report.job?.let { watchJob(it, "La suppression a échoué côté serveur") }
+                // A deletion's job is read with ITS status call: the replacement's
+                // knows nothing of it (the audit's finding 4).
+                report.job?.let { watchJob(it, "La suppression a échoué côté serveur", service::deleteStatus) }
                 close()
             } catch (e: CancellationException) {
                 throw e
@@ -816,13 +842,14 @@ class TrackActionsModel(
     /**
      * Watches a rewrite's job until it ends, then says what it changed — or its
      * cause. Rule 2: a long job says where it is; nothing here is a bare count.
+     * It runs on [writes]: the sheet is closed by then, and [close] leaves it be.
      */
-    private fun watchJob(job: String, failure: String) {
+    private fun watchJob(job: String, failure: String, status: suspend (String) -> MutationReport) {
         jobWatch?.cancel()
-        jobWatch = scope.launch {
+        jobWatch = writes.launch {
             repeat(40) {
                 val report = try {
-                    withContext(io) { service.replaceStatus(job) }
+                    withContext(io) { status(job) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -838,7 +865,7 @@ class TrackActionsModel(
                         if (report.favorites > 0u) bits += "favoris"
                         if (bits.isNotEmpty()) toast("Mis à jour dans " + bits.joinToString(" et "), null, null)
                     } else {
-                        toast(failure, null, null)
+                        toast(report.error?.takeIf { it.isNotBlank() }?.let { "$failure : $it" } ?: failure, null, null)
                     }
                     return@launch
                 }

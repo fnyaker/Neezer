@@ -1,8 +1,12 @@
 package fr.neezer.mobile.feature.trackactions
 
 import fr.neezer.mobile.bridge.NzNavigator
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -41,7 +45,7 @@ class EntityActionsTest {
         val port = FakePort()
         val toasts = mutableListOf<String>()
         val nav = FakeNav()
-        val runner = EntityMenuRunner(port, CoroutineScope(Dispatchers.Unconfined), toasts::add)
+        val runner = newRunner(port, toasts)
 
         runner.run(EntityEntry.Play, album, nav)
         runner.run(EntityEntry.Open, album, nav)
@@ -61,12 +65,43 @@ class EntityActionsTest {
     fun aRefusalSaysWhy() {
         val port = FakePort(fail = true)
         val toasts = mutableListOf<String>()
-        val runner = EntityMenuRunner(port, CoroutineScope(Dispatchers.Unconfined), toasts::add)
+        val runner = newRunner(port, toasts)
         runner.run(EntityEntry.Download, album, FakeNav())
         runner.run(EntityEntry.Favorite, album, FakeNav())
         assertEquals(2, toasts.size)
         assertEquals(true, toasts[0].startsWith("Téléchargement impossible : "))
         assertEquals(true, toasts[1].startsWith("Échec de la mise à jour : "))
+    }
+
+    /// The card menu closes BEFORE its entry runs (`EntityActionsHost`'s
+    /// `onRun`), and the host leaves composition the next frame with its
+    /// `rememberCoroutineScope()`. The write must not be on that scope: the
+    /// runner's calls run on the process's writes scope and land after the
+    /// sheet's scope died (audit 2026-12-03, finding 1).
+    @Test
+    fun aCardWriteOutlivesTheClosedMenu() {
+        val gate = CompletableDeferred<Unit>()
+        val port = FakePort(gate = gate)
+        val toasts = mutableListOf<String>()
+        // What the host used to hand the runner: its own composition scope.
+        val sheet = CoroutineScope(Job() + Dispatchers.Unconfined)
+        val runner = newRunner(port, toasts)
+
+        EntityActions.open(album, FakeNav())
+        EntityActions.close()
+        runner.run(EntityEntry.Favorite, album, FakeNav())
+        runner.run(EntityEntry.Download, album, FakeNav())
+        runner.run(EntityEntry.Follow, artist, FakeNav())
+        sheet.cancel()
+        gate.complete(Unit)
+
+        // Old (runner on `sheet`): 0 calls, 0 toasts — each write cancelled
+        // mid-flight after the core had flipped its copy. New: 3 and 3.
+        // (Sets: the three waiters resume in the deferred's own order.)
+        assertEquals(3, port.calls.size)
+        assertEquals(setOf("favorite album:501", "download album:501", "favorite artist:27"), port.calls.toSet())
+        assertEquals(3, toasts.size)
+        assertEquals(setOf("Ajouté à vos favoris", "« Discovery » ajouté aux téléchargements", "Artiste suivi"), toasts.toSet())
     }
 
     @Test
@@ -88,7 +123,19 @@ class EntityActionsTest {
         assertNull(EntityActions.currentRequest())
     }
 
-    private class FakePort(private val fail: Boolean = false) : EntityActionsPort {
+    /** The runner as a test builds it: an Unconfined stand-in for `NzWrites.scope`. */
+    private fun newRunner(port: EntityActionsPort, toasts: MutableList<String>) = EntityMenuRunner(
+        port = port,
+        writes = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+        io = Dispatchers.Unconfined,
+        toast = { toasts += it },
+    )
+
+    private class FakePort(
+        private val fail: Boolean = false,
+        /** A call that waits for the test, so the menu's host can die meanwhile. */
+        private val gate: CompletableDeferred<Unit>? = null,
+    ) : EntityActionsPort {
         val calls = mutableListOf<String>()
 
         override fun play(kind: String, id: String) {
@@ -96,11 +143,13 @@ class EntityActionsTest {
         }
 
         override suspend fun download(target: EntityTarget) {
+            gate?.await()
             if (fail) error("hors ligne")
             calls += "download ${target.kind}:${target.id}"
         }
 
         override suspend fun favorite(target: EntityTarget) {
+            gate?.await()
             if (fail) error("hors ligne")
             calls += "favorite ${target.kind}:${target.id}"
         }

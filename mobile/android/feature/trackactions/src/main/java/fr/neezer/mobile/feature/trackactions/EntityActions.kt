@@ -17,7 +17,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -41,8 +41,11 @@ import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.Sillon
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.NzCore
 import uniffi.nz_ffi.PlayerCommand
@@ -125,19 +128,27 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
 /**
  * Runs one entry: each is ONE call, and its answer is a toast in the web's own
  * words (`actions.js`: « Ajouté à vos favoris », « Échec de la mise à jour »).
+ *
+ * The calls run on [writes], a scope that outlives the menu: the menu closes
+ * BEFORE the entry runs, and on the sheet's own scope « Télécharger », « Ajouter
+ * aux favoris » and « Suivre » were cancelled the next frame — after the core had
+ * flipped its stored copy, with no toast (audit 2026-12-03, finding 1). The FFI
+ * calls themselves go through [io]: UniFFI polls an async call on the calling
+ * thread.
  */
 class EntityMenuRunner(
     private val port: EntityActionsPort,
-    private val scope: CoroutineScope,
+    private val writes: CoroutineScope = NzWrites.scope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit,
 ) {
     fun run(entry: EntityEntry, target: EntityTarget, nav: NzNavigator) {
         when (entry) {
             EntityEntry.Play -> port.play(target.kind, target.id)
             EntityEntry.Open -> entityLink(target)?.let(nav::go)
-            EntityEntry.Download -> scope.launch {
+            EntityEntry.Download -> writes.launch {
                 try {
-                    port.download(target)
+                    withContext(io) { port.download(target) }
                     toast("« ${target.title} » ajouté aux téléchargements")
                 } catch (e: CancellationException) {
                     throw e
@@ -145,9 +156,9 @@ class EntityMenuRunner(
                     toast("Téléchargement impossible : ${NzErrors.text(e)}")
                 }
             }
-            EntityEntry.Favorite, EntityEntry.Follow -> scope.launch {
+            EntityEntry.Favorite, EntityEntry.Follow -> writes.launch {
                 try {
-                    port.favorite(target)
+                    withContext(io) { port.favorite(target) }
                     toast(if (entry == EntityEntry.Follow) "Artiste suivi" else "Ajouté à vos favoris")
                 } catch (e: CancellationException) {
                     throw e
@@ -200,9 +211,10 @@ object EntityActions {
 fun EntityActionsHost() {
     val request = EntityActions.currentRequest() ?: return
     val core = NzBridge.core ?: return
-    val scope = rememberCoroutineScope()
-    val runner = remember(core, scope) {
-        EntityMenuRunner(NzEntityActionsPort(core), scope) { NzToasts.show(it) }
+    // No `rememberCoroutineScope()` here: the host leaves composition the frame
+    // after `close()`, and its scope took the entry's write with it.
+    val runner = remember(core) {
+        EntityMenuRunner(NzEntityActionsPort(core)) { NzToasts.show(it) }
     }
     EntityMenuSheet(
         target = request.target,
