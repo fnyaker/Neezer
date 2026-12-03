@@ -240,7 +240,10 @@ private fun PlayerColumn(
             // transport, as on the web (genres, less/more like this, energy).
             if (state.snapshot?.contextKind == "flow" && liveReads) {
                 Spacer(Modifier.height(NzSpacing.xs))
-                fr.neezer.mobile.feature.home.FlowSteer(Modifier.fillMaxWidth())
+                fr.neezer.mobile.feature.home.FlowSteer(
+                    Modifier.fillMaxWidth(),
+                    waiting = state.index >= 0 && state.index >= state.len - 1,
+                )
             }
             // The thumb row belongs to the same centred block: the SPA's `.mid`
             // holds everything above the page's bottom edge, and a 360 dp phone

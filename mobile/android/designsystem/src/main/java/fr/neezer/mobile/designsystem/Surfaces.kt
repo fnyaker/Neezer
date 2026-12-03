@@ -240,3 +240,17 @@ fun NzCard(
         content()
     }
 }
+
+/**
+ * The ground a PAGE paints under itself. Inside the app's shell it is
+ * transparent: the shell paints the playing sleeve, blurred, behind every
+ * screen (`GlobalBackdrop.svelte`, the app's `ShellBackdrop`), and a page that
+ * covered it with the flat theme colour turned its glass cards into grey slabs.
+ * Anywhere else — a golden test, a screen hosted on its own — it is the theme's
+ * flat ground, as before, so the composite a contrast check measures is the same.
+ */
+val LocalNzPageGround = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.ui.graphics.Color?> { null }
+
+/** [LocalNzPageGround], or the theme's flat ground outside the shell. */
+@Composable
+fun nzPageGround(): androidx.compose.ui.graphics.Color = LocalNzPageGround.current ?: Sillon.colors.bg

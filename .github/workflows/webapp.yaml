@@ -137,3 +137,8 @@ jobs:
       # transport effect restarted the finished track and the next one played.
       - name: Player (sleep timer, podcast speed)
         run: node test/player/run.mjs
+      # One tap on « Suivant » in the Flow skipped two titles (the Flow's own
+      # end-of-queue request and the player's continuation both moved the
+      # queue), and nothing followed the playing title for most of each track.
+      - name: Flow on a phone (one tap, one title, next always queued)
+        run: node test/flow/run.mjs

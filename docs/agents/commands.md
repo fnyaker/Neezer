@@ -112,6 +112,7 @@ gh run download <run-id> --name mobile-journey-evidence --dir /tmp/judge-<n>   #
 gradle -p mobile/android :feature:nowplaying:recordRoborazziDebug -PskipRust   # re-record the T3 goldens committed under
                                                      # mobile/android/screenshots (verification is `-Proborazzi.test.verify=true`, what the `apk` job runs)
 cd webapp && node test/player/run.mjs                # the sleep timer and the podcast speed on the audio elements the browser really plays (a fake page clock)
+cd webapp && node test/flow/run.mjs                  # the Flow on a 390 px phone: one tap on « Suivant » moves ONE title, the strip's centre cover is the title playing, a next is always queued
 cd webapp && node test/output/run.mjs                # the audio path: routed by the full-screen player, the fault simulated (the element's clock 8% fast): convicted
                                                      # in one window, DIRECT on a fresh element and a fresh context, retried at a track change, forgotten when clean
 cd webapp && node test/explore/run.mjs [--phone]     # the Explore screen: front page, into a genre, play a chart, back (Deezer's answers put in by the test)

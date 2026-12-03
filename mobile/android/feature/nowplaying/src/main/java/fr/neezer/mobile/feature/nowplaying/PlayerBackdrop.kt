@@ -35,6 +35,10 @@ internal const val PLAYER_BACKDROP_TAG = "player-backdrop"
 /** The same field once it is the SLEEVE, not the title's groove. */
 internal const val PLAYER_BACKDROP_COVER_TAG = "player-backdrop-cover"
 
+/** The app's own ground ([ShellBackdrop]): the groove, then the sleeve. */
+const val SHELL_BACKDROP_TAG = "shell-backdrop"
+const val SHELL_BACKDROP_COVER_TAG = "shell-backdrop-cover"
+
 /**
  * La pochette du lecteur, floutée : ce que le SPA appelle son fond « liquid
  * glass » (`MobileNowPlaying.svelte:1415`, `backdrop.js`).
@@ -66,7 +70,7 @@ internal const val PLAYER_BACKDROP_COVER_TAG = "player-backdrop-cover"
  * sur un voile sombre elle ne fait que baisser la pochette claire.
  */
 @Composable
-internal fun PlayerBackdrop(cover: String?, seed: String?) {
+internal fun PlayerBackdrop(cover: String?, seed: String?, shell: Boolean = false) {
     val loader = LocalNzCoverLoader.current
     // The field and whether it is the SLEEVE (true) or the title's groove.
     val field by produceState<Pair<ImageBitmap, Boolean>?>(null, cover, seed) {
@@ -110,9 +114,9 @@ internal fun PlayerBackdrop(cover: String?, seed: String?) {
         }
     }
     Box(Modifier.fillMaxSize()) {
-        base?.let { layer -> BackdropField(layer, Modifier) }
-        top?.let { layer -> BackdropField(layer, Modifier.graphicsLayer { alpha = fade.value }) }
-        Box(
+        base?.let { layer -> BackdropField(layer, Modifier, shell) }
+        top?.let { layer -> BackdropField(layer, Modifier.graphicsLayer { alpha = fade.value }, shell) }
+        if (shell) ShellScrim() else Box(
             Modifier
                 .fillMaxSize()
                 .background(
@@ -126,23 +130,59 @@ internal fun PlayerBackdrop(cover: String?, seed: String?) {
     }
 }
 
+/**
+ * The shell's scrim — `GlobalBackdrop.svelte`'s `.gb-scrim`, the same numbers:
+ * 88 % / 86 % / 91 % of the theme's ground down the page, and a vignette that
+ * closes the edges toward ~95 %, so the reading area keeps `dim` above 4.5:1
+ * over a white sleeve while the centre reads as lit by the cover. It never
+ * changes with the track: the ground cannot flash between two sleeves.
+ */
+@Composable
+private fun ShellScrim() {
+    val bg = Sillon.colors.bg
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to bg.copy(alpha = 0.88f),
+                    0.55f to bg.copy(alpha = 0.86f),
+                    1f to bg.copy(alpha = 0.91f),
+                ),
+            )
+            .background(
+                Brush.radialGradient(
+                    0.32f to bg.copy(alpha = 0f),
+                    1f to bg.copy(alpha = 0.65f),
+                ),
+            ),
+    )
+}
+
 /** One blurred field — the sleeve or the title's groove. */
 @Composable
-private fun BackdropField(layer: Pair<ImageBitmap, Boolean>, modifier: Modifier) {
+private fun BackdropField(layer: Pair<ImageBitmap, Boolean>, modifier: Modifier, shell: Boolean = false) {
     val (bitmap, sleeve) = layer
     Image(
         bitmap = bitmap,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         colorFilter = ColorFilter.colorMatrix(
-            ColorMatrix().apply { setToSaturation(BACKDROP_SATURATION) },
+            ColorMatrix().apply { setToSaturation(if (shell) SHELL_SATURATION else BACKDROP_SATURATION) },
         ),
         modifier = modifier
             .fillMaxSize()
             // What a bench waits on: "the field is painted", an event, never a
             // sleep (rule: tests wait on events, not clocks) — and WHICH field:
             // the groove paints first, the sleeve after.
-            .testTag(if (sleeve) PLAYER_BACKDROP_COVER_TAG else PLAYER_BACKDROP_TAG),
+            .testTag(
+                when {
+                    shell && sleeve -> SHELL_BACKDROP_COVER_TAG
+                    shell -> SHELL_BACKDROP_TAG
+                    sleeve -> PLAYER_BACKDROP_COVER_TAG
+                    else -> PLAYER_BACKDROP_TAG
+                },
+            ),
     )
 }
 
@@ -153,3 +193,5 @@ private const val BACKDROP_FADE_MS = 600
 private const val BACKDROP_PX = 96
 /** Plus haut que le SPA (1,25) : le voile d'Encre est plus sombre. */
 private const val BACKDROP_SATURATION = 1.6f
+/** `GlobalBackdrop.svelte` : `saturate(1.3)` sous son voile de 86-91 %. */
+private const val SHELL_SATURATION = 1.3f

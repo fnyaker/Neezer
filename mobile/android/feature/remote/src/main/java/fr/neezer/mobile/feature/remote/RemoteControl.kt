@@ -104,7 +104,7 @@ internal fun RemoteControlContent(
 ) {
     val colors = Sillon.colors
     Box(
-        modifier = modifier.fillMaxSize().background(colors.bg),
+        modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround()),
         contentAlignment = Alignment.TopCenter,
     ) {
     Column(

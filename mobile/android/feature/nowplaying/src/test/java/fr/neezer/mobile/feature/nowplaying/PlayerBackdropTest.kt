@@ -163,6 +163,26 @@ class PlayerBackdropTest {
         )
     }
 
+    /**
+     * The app's own ground (`ShellBackdrop`, `GlobalBackdrop.svelte`): the SAME
+     * sleeve, under the web's scrim (88/86/91 % of the ground, a vignette). It
+     * must carry the cover's tint — the whole point: the pages' glass shows the
+     * sleeve through — and stay dark enough for the text the pages lay on it.
+     */
+    @Test
+    fun theShellGroundIsTheSleeveUnderTheWebsScrim() {
+        val image = composeBackdrop(assetLoader(), cover = "/api/cover/bench", shell = true)
+        val (xFrom, xTo) = sampleColumns(image)
+        val top = headline(image, xFrom, xTo, 0.10f)
+        val middle = headline(image, xFrom, xTo, 0.45f)
+        val bottom = headline(image, xFrom, xTo, 0.90f)
+        println("MEASURE shell ground: 10%=$top 45%=$middle 90%=$bottom")
+        assertTrue("le fond de l'app n'est plus l'aplat du thème, écart=${middle.distanceToBackground}", middle.distanceToBackground >= SHELL_MIN_TINT)
+        for (line in listOf(top, middle, bottom)) {
+            assertTrue("le voile garde le texte lisible, luminance=${line.luminance}", line.luminance <= SHELL_MAX_LUMA)
+        }
+    }
+
     /** Sans pochette : la rainure du titre, et elle n'est pas un aplat. */
     @Test
     fun theCoverlessBackdropPaintsItsGroove() {
@@ -255,12 +275,12 @@ class PlayerBackdropTest {
     }
 
     /** Compose le fond dans la boîte du lecteur et rend ses pixels. */
-    private fun composeBackdrop(loader: NzCoverLoader?, cover: String?): ImageBitmap {
+    private fun composeBackdrop(loader: NzCoverLoader?, cover: String?, shell: Boolean = false): ImageBitmap {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
                 CompositionLocalProvider(LocalNzCoverLoader provides loader) {
                     Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
-                        PlayerBackdrop(cover = cover, seed = "track-1")
+                        PlayerBackdrop(cover = cover, seed = "track-1", shell = shell)
                     }
                 }
             }
@@ -269,7 +289,15 @@ class PlayerBackdropTest {
         // « il est peint », jamais une horloge. La boucle est BORNÉE (10 s) et
         // ne teste qu'un fait ; `waitUntil` seul ne voit pas un travail fini sur
         // `Dispatchers.Default` (mesuré : « Condition still not satisfied »).
-        awaitBackdropPainted(if (loader != null && cover != null) PLAYER_BACKDROP_COVER_TAG else PLAYER_BACKDROP_TAG)
+        val sleeve = loader != null && cover != null
+        awaitBackdropPainted(
+            when {
+                shell && sleeve -> SHELL_BACKDROP_COVER_TAG
+                shell -> SHELL_BACKDROP_TAG
+                sleeve -> PLAYER_BACKDROP_COVER_TAG
+                else -> PLAYER_BACKDROP_TAG
+            },
+        )
         // `captureToImage()` attend un redraw de fenêtre que Robolectric ne fait
         // pas (« Condition still not satisfied after 2000 ms », mesuré) : on
         // dessine l'arbre de l'Activity dans un bitmap, ce que fait aussi le
@@ -399,3 +427,7 @@ class PlayerBackdropTest {
     private fun rgb(values: DoubleArray): String =
         values.joinToString(",") { "%.0f".format(it) }
 }
+
+/** Measured on the bench sleeve (`tests/assets/cover.jpg`), Encre: see the test's MEASURE line. */
+private const val SHELL_MIN_TINT = 4.0
+private const val SHELL_MAX_LUMA = 60

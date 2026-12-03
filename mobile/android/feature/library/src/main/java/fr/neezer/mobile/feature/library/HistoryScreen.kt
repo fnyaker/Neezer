@@ -132,7 +132,7 @@ fun HistoryScreen(
     Box(
         modifier
             .fillMaxSize()
-            .background(colors.bg)
+            .background(fr.neezer.mobile.designsystem.nzPageGround())
             .semantics { contentDescription = HISTORY_MARKER },
     ) {
         LazyColumn(

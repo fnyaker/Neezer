@@ -143,7 +143,7 @@ fun PodcastsScreen(
         modifier
             .fillMaxSize()
             .semantics { contentDescription = PODCASTS_MARKER }
-            .background(colors.bg),
+            .background(fr.neezer.mobile.designsystem.nzPageGround()),
     ) {
         Column(Modifier.fillMaxSize()) {
             if (isAdmin) {

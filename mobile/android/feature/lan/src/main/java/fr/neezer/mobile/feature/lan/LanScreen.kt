@@ -125,7 +125,7 @@ fun LanEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     androidx.compose.foundation.layout.Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Sillon.colors.bg)
+            .background(fr.neezer.mobile.designsystem.nzPageGround())
             .verticalScroll(rememberScrollState()),
     ) {
         LanSettingsScreenBody(nav)

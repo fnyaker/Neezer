@@ -1008,12 +1008,17 @@ main bundle **656 kB → 457 kB** (223 → 158 kB gzipped), CSS **128 kB → 85 
   which no CSP governs — confirms the bytes do not decode (`imagebytes.js#blobDecodes`); covers
   the old behaviour deleted are re-fetched in the background (`offline.js#repairMissingCovers`).
 
-**The Flow holds the playing title and AT MOST the next** (`lib/flow.js`): the next is chosen `PICK_AHEAD` (20) s
-before the transition, crossfade counted (`Player.svelte` calls `tick` on every position update), with what the
-session said (heard seconds, the `FlowControls.svelte` buttons, the notch); one request per title, a few hundred
-bytes. A reserve title asked 6 s into each track makes "suivant" instant and covers a failed pick; a hidden page
-picks at once (its timers are throttled, and the app's own player must know the next). A feedback press after the
-pick picks again (`replaceUpcoming`). `ensureUpcoming` leaves the Flow alone. A Flow queue saved by an older SPA (no
+**The Flow holds the playing title and AT MOST the next** (`lib/flow.js`), and that next is chosen AS SOON AS
+a title becomes the last one (`Player.svelte` calls `tick` on every position update; one attempt per title, one
+more 20 s before the end if it failed), so it is queued and its audio preloaded before any "suivant". It used to
+be chosen 20 s before the end: for most of every title nothing followed, a skip waited on `/flow/next` and then
+on the first bytes (reported 2026-12-03). One request per title (`n: 2`: the next and a reserve; a start asks
+`n: 3`, plays one, queues one), a few hundred bytes. A feedback press re-chooses the queued next at once
+(`replaceUpcoming`). "Suivant" faster than the choice plays the reserve; with no reserve the queue-end hook asks
+NOTHING — `continueAfterEnd` asks once (`nextNow`, 10 s budget for the Flow, « Le Flow ne répond pas » +
+Réessayer). Both used to ask, both answers moved the queue (`autoExtend`), and one tap skipped two titles
+(T1 → T3 → T5, `test/flow/run.mjs`); `appendAndMove` now drops an answer whose title is no longer the one
+playing. `ensureUpcoming` leaves the Flow alone. A Flow queue saved by an older SPA (no
 `context.id`) is adopted into a new session. The steering row costs the full-screen cover its height
 (`.main.steer .cover`; `test/fullscreen/run.mjs` sweeps 9 sizes WITH it).
 

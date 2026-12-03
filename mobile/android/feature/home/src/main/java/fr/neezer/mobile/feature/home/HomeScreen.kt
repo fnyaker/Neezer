@@ -1082,7 +1082,7 @@ internal fun FlowControls(state: HomeModel.State, actions: HomeActions) {
             ) {
                 Icon(glyph = NzGlyph.Sparkles, size = 16.dp, tint = colors.acText)
                 Text(
-                    "Le titre suivant est choisi ${PICK_AHEAD_S} s avant la fin, d'après ce que vous écoutez.",
+                    "Choix du titre suivant…",
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
                 )
@@ -1310,9 +1310,6 @@ internal const val HOME_TOPBAR_FLOW_TAG = "home-topbar-flow"
 
 /** The first skeleton, for the phase test: it exists only in the "vide" phase. */
 internal const val HOME_SKELETON_TAG = "home-skeleton"
-
-/** `flow.js#PICK_AHEAD`, in the sentence `FlowUpNext` writes. */
-private const val PICK_AHEAD_S = 20
 
 /** `Home.svelte#RECO_ROWS`: six rows, whatever the answer holds. */
 private const val RECO_ROWS = 6

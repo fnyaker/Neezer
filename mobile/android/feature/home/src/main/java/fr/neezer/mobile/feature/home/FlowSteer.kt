@@ -23,11 +23,21 @@ import fr.neezer.mobile.bridge.NzBridge
  * model reads only the device's Flow state ([HomeModel.loadFlow]: no home
  * request), and the genres are asked for when the picker opens.
  *
+ * Whether the row shows, and whether the next title is still being chosen, are
+ * the PLAYER's to say ([waiting], and the caller composes this only while the
+ * queue's context is the Flow): the model's own `live`/`waiting` are read from
+ * the queue saved on disk, once, when the row first composes — a Flow started
+ * a moment before the player opened was not saved yet, and the row stayed
+ * hidden for the whole session (reported 2026-12-03: « il manque des contrôles
+ * au flow dans l'app native »).
+ *
+ * @param waiting the playing title is the queue's last: the next is being chosen.
  * @param service the seam a JVM test uses; the app passes nothing.
  */
 @Composable
 fun FlowSteer(
     modifier: Modifier = Modifier,
+    waiting: Boolean = false,
     service: HomeService? = remember { NzBridge.core?.screens()?.let(::NzHomeService) },
     player: PlayerPort = remember { AppPlayer.api()?.let(::NzPlayerPort) ?: NoPlayer },
 ) {
@@ -37,7 +47,7 @@ fun FlowSteer(
     val state by model.state.collectAsState()
     Box(modifier) {
         FlowControls(
-            state = state,
+            state = state.copy(flow = state.flow?.copy(live = true, waiting = waiting)),
             actions = HomeActions(
                 pickStyle = model::pickStyle,
                 clearStyles = model::clearStyles,

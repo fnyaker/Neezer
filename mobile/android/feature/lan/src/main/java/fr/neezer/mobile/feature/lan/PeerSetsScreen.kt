@@ -125,7 +125,7 @@ fun PeerSetsSection(
 @Composable
 fun PeerSetsEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     androidx.compose.foundation.layout.Column(
-        modifier = modifier.fillMaxSize().background(Sillon.colors.bg),
+        modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround()),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
         Text(
