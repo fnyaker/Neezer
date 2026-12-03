@@ -9049,6 +9049,12 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     voit alors périmés. Formater avec `cargo fmt -p nz-core -p nz-ffi`.
 12. **Une capture ne dépend pas de l'heure.** Le héros parle selon l'heure ; les goldens de l'accueil la
     fixent (`HomeGreeting.fixedHour = 9`), sinon la CI du soir lisait « BONSOIR ».
+13. **Une feuille sans pochette à givrer repose sur le fond de la page.** Le verre de feuille est à
+    93 % et Compose ne sait pas flouter ce qui est derrière un nœud : sans fond, les lignes sous le voile
+    transparaissaient en texte fantôme (« Choisir ce qui est importé » sur « Mes comptes »). Les goldens
+    tournent en éco, où le verre est déjà le `--s1` opaque, et ne pouvaient pas le voir :
+    `SheetGroundTest` lit le même pixel de la feuille sur une page blanche puis noire, animations
+    actives (8 niveaux d'écart avant, 0 après).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 
