@@ -49,6 +49,7 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             playAll = model::playAll,
             playGroup = model::playGroup,
             toggleGroup = model::toggleGroup,
+            favoriteGroup = model::favoriteGroup,
             toggleAll = model::toggleAll,
             openShelf = { kind ->
                 model.seenOnShelf()

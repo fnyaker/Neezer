@@ -424,6 +424,15 @@ class FakeDiscoveryService(
         seenPosts++
     }
 
+    /** The releases put in the favourites, in order; [favoriteFailure] refuses them. */
+    val favorited = mutableListOf<uniffi.nz_ffi.ReleaseRowData>()
+    var favoriteFailure: (() -> Exception)? = null
+
+    override suspend fun favoriteRelease(release: uniffi.nz_ffi.ReleaseRowData) {
+        favorited += release
+        favoriteFailure?.let { throw it() }
+    }
+
     override fun releaseShelf(kind: String): ShelfPage? {
         shelfReads++
         return page

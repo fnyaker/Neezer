@@ -43,6 +43,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
@@ -61,6 +62,8 @@ data class ReleasesActions(
     val playGroup: (ReleaseGroupData) -> Unit = {},
     val playGroupAt: (ReleaseGroupData, Int) -> Unit = { _, _ -> },
     val toggleGroup: (String) -> Unit = {},
+    /** A release's heart (`Releases.svelte#favoriteGroup`); `null` hides it. */
+    val favoriteGroup: ((ReleaseGroupData) -> Unit)? = null,
     val toggleAll: () -> Unit = {},
     val openShelf: (String) -> Unit = {},
     val retry: () -> Unit = {},
@@ -187,6 +190,8 @@ fun ReleasesScreen(
                             rows = state.groupRows[group.release.key].orEmpty(),
                             onToggle = { actions.toggleGroup(group.release.key) },
                             onPlay = { actions.playGroup(group) },
+                            saved = group.release.key in state.saved,
+                            onFavorite = actions.favoriteGroup?.let { favorite -> { favorite(group) } },
                             onRow = { position -> actions.playGroupAt(group, position) },
                         )
                     }
@@ -343,6 +348,8 @@ private fun ReleaseGroupCard(
     onToggle: () -> Unit,
     onPlay: () -> Unit,
     onRow: (Int) -> Unit,
+    saved: Boolean = false,
+    onFavorite: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
     val type = Sillon.type
@@ -368,6 +375,19 @@ private fun ReleaseGroupCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             NzButton(text = "Lire", glyph = NzGlyph.Play, onClick = onPlay)
+            // `.fav` on a phone: the heart alone (three labelled pills do not fit
+            // one row), its words kept as the accessible name.
+            if (onFavorite != null) {
+                NzIconButton(
+                    glyph = if (saved) NzGlyph.HeartFilled else NzGlyph.Heart,
+                    contentDescription = if (saved) "Dans tes favoris" else "Ajouter aux favoris",
+                    // Saved, it stays lit in the accent (a disabled heart reads
+                    // grey, i.e. « not saved »); the model ignores a second tap.
+                    onClick = onFavorite,
+                    selected = saved,
+                    tint = if (saved) colors.acText else null,
+                )
+            }
             NzButton(
                 text = if (open) "Masquer" else "Les ${group.trackCount} titre${if (group.trackCount > 1u) "s" else ""}",
                 kind = NzButtonKind.Ghost,

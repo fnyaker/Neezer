@@ -9160,6 +9160,12 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     déjà chargés sont relus en gardant les lignes à l'écran. « Mes fichiers » vide n'affiche plus
     « Tout lire · 0 fichier » au-dessus de l'état vide, et son bouton est « Importer des fichiers »
     (`library-ajouter-admin-360dp-f1.0.png`, `library-import-en-cours-360dp-f1.0.png`).
+27. **Une sortie de « Toutes les sorties » se met en favori** (`Releases.svelte#favoriteGroup`) : le
+    cœur entre « Lire » et la disclosure, seul sur un téléphone comme le `.fav` du web, ses mots
+    (« Ajouter aux favoris » / « Dans tes favoris ») dans le nom accessible. Il se remplit AVANT la
+    réponse (règle 4), UNE écriture (`setEntityFavorite("album", …)`), un second toucher n'envoie
+    rien ; un refus le vide et dit pourquoi. Enregistré, il reste allumé en accent : désactivé, il
+    sortait gris, c'est-à-dire « pas en favori » (`ReleasesModelTest`, `discovery-nouveautes-360dp-f1.0.png`).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

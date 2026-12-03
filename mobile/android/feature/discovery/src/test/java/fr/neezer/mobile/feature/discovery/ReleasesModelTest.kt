@@ -139,6 +139,47 @@ class ReleasesModelTest {
         assertEquals("the rows stay in memory", rowsBefore + 1, service.groupReads)
     }
 
+    /**
+     * « Ajouter aux favoris » (`favoriteGroup`): the heart fills before the
+     * write lands, ONE write with the album's own facts, and a second tap on a
+     * saved release sends nothing (the web disables it).
+     */
+    @Test
+    fun aReleaseIsFavouritedOnceAndAtOnce() = runTest {
+        val (model, service, _) = harness()
+        model.load()
+        advanceUntilIdle()
+        val group = model.state.value.groups.first { it.release.key == "501" }
+
+        model.favoriteGroup(group)
+        assertTrue("501" in model.state.value.saved)
+        model.favoriteGroup(group)
+        advanceUntilIdle()
+
+        assertEquals(1, service.favorited.size)
+        assertEquals("Le matin", service.favorited[0].title)
+        assertEquals("Ascenseur", service.favorited[0].artist)
+        assertTrue("501" in model.state.value.saved)
+    }
+
+    /** A refused write empties the heart again and says so. */
+    @Test
+    fun aRefusedFavouriteEmptiesTheHeartAndSaysWhy() = runTest {
+        val service = FakeDiscoveryService().apply {
+            favoriteFailure = { IllegalStateException("hors ligne") }
+        }
+        val toasts = Toasts()
+        val (model, _, _) = harness(service = service, toasts = toasts)
+        model.load()
+        advanceUntilIdle()
+
+        model.favoriteGroup(model.state.value.groups.first { it.release.key == "501" })
+        advanceUntilIdle()
+
+        assertFalse("501" in model.state.value.saved)
+        assertTrue(toasts.said.toString(), toasts.said.contains("Échec de la mise à jour : hors ligne"))
+    }
+
     /** « Tout lire » queues the whole feed, and a group's « Lire » its own titles. */
     @Test
     fun playingQueuesTheFeedOrOneRelease() = runTest {

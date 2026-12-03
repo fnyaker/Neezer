@@ -64,8 +64,9 @@ class DiscoveryGoldenTest {
                                 showAll = true,
                                 opened = setOf("501"),
                                 groupRows = mapOf("501" to DiscoveryFixtures.rows().take(2)),
+                                saved = setOf("501"),
                             ),
-                            actions = ReleasesActions(),
+                            actions = ReleasesActions(favoriteGroup = {}),
                         )
                     }
                 }
