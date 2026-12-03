@@ -811,13 +811,26 @@ async fn a_stopped_engine_keeps_its_lease() {
         tokio::time::sleep(Duration::from_secs(15)).await;
         let beats = state.lock().expect("state").beats.len();
         let pid = std::fs::read_to_string(directory.join("pid")).expect("pid");
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).expect("stat");
-        // The state is the first field after the parenthesised command name.
-        let state_letter = stat
-            .split(')')
-            .nth(1)
-            .and_then(|tail| tail.trim_start().chars().next())
-            .unwrap_or('?');
+        let read_state = || {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).expect("stat");
+            // The state is the first field after the parenthesised command name.
+            stat.split(')')
+                .nth(1)
+                .and_then(|tail| tail.trim_start().chars().next())
+                .unwrap_or('?')
+        };
+        // `D` is a system call that cannot be interrupted (a slow disk on a busy
+        // runner): the pending SIGSTOP lands when it returns, and the letter
+        // turns to `T`. Read again on that event, bounded, never as a verdict
+        // (CI run 47113530482 read `D` once, on a runner under load).
+        let mut state_letter = read_state();
+        for _ in 0..50 {
+            if state_letter != 'D' {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            state_letter = read_state();
+        }
         std::fs::write(directory.join("go"), b"1").expect("go");
         halt.pause(false);
         (paused_at.elapsed(), beats, state_letter)

@@ -18,6 +18,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import fr.neezer.mobile.feature.trackactions.TrackActions
 import fr.neezer.mobile.feature.trackactions.TrackActionsHost
 import fr.neezer.mobile.feature.viz.VizEntry
 import kotlinx.serialization.Serializable
+import uniffi.nz_ffi.TrackRow
 
 /**
  * Every route of the inventory (docs/agents/mobile.md, MB0 "Contract"), written
@@ -179,12 +181,21 @@ fun NzApp(graph: AppGraph) {
 
     // The track menu's two doors to sheets of modules it cannot depend on
     // (`:feature:entity` and `:feature:genres` both depend on it): installed
-    // once, here, before any menu can open. Without them « Voir les crédits »
-    // and « Étiqueter le genre… » were hidden on every device (bughunt,
-    // 2026-12-03: no shell ever set them).
-    remember(graph) {
-        TrackActions.creditsSheet = { track, dismiss -> TrackCreditsHost(track = track, onDismiss = dismiss, nav = graph) }
-        TrackActions.genreSheet = { track, dismiss -> GenreTagHost(track = track, onDismiss = dismiss) }
+    // once, here, on the shell's first frame — before a person can tap a menu.
+    // Without them « Voir les crédits » and « Étiqueter le genre… » were hidden
+    // on every device (bughunt, 2026-12-03: no shell ever set them). A shell
+    // that goes away takes ITS doors with it, never a newer shell's.
+    DisposableEffect(graph) {
+        val credits: @Composable (TrackRow, () -> Unit) -> Unit =
+            { track, dismiss -> TrackCreditsHost(track = track, onDismiss = dismiss, nav = graph) }
+        val genre: @Composable (TrackRow, () -> Unit) -> Unit =
+            { track, dismiss -> GenreTagHost(track = track, onDismiss = dismiss) }
+        TrackActions.creditsSheet = credits
+        TrackActions.genreSheet = genre
+        onDispose {
+            if (TrackActions.creditsSheet === credits) TrackActions.creditsSheet = null
+            if (TrackActions.genreSheet === genre) TrackActions.genreSheet = null
+        }
     }
 
     val backStackEntry by nav.currentBackStackEntryAsState()
