@@ -348,6 +348,7 @@ class FakeSettingsService(
     }
 
     override suspend fun setGroupMembers(id: String, members: List<String>): List<PersonData> {
+        writeGate?.await()
         record("setGroupMembers")
         return members.map { PersonData(it, it) }
     }

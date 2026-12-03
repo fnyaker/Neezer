@@ -306,6 +306,42 @@ class SettingsModelTest {
     }
 
     /**
+     * A member chip turns in the same frame (`AccessSettings.svelte#toggleMember`,
+     * rule 4), the server's list replaces it, and a refusal puts the old members
+     * back with its cause.
+     */
+    @Test
+    fun a_member_chip_turns_at_once_and_a_refusal_puts_it_back() = runTest {
+        val service = FakeSettingsService()
+        val gate = CompletableDeferred<Unit>()
+        service.writeGate = gate
+        service.failures["setGroupMembers"] = IllegalStateException("groupe introuvable")
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.open("sources")
+        fun members() = model.state.access.data!!.groups.single().members.map { it.id }
+        assertEquals(listOf("u2"), members())
+
+        model.toggleGroupMember("g1", uniffi.nz_ffi.PersonData("u2", "Léo"))
+        assertEquals("out in the same frame", emptyList<String>(), members())
+
+        gate.complete(Unit)
+        assertEquals("the refusal puts Léo back", listOf("u2"), members())
+        assertTrue(toasts.single().contains("groupe introuvable"))
+    }
+
+    @Test
+    fun a_new_group_opens_on_its_members() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.open("sources")
+        var opened: String? = null
+        model.createGroup("  Bureau ") { opened = it }
+        assertEquals("g2", opened)
+        assertTrue("createGroup" in service.calls)
+    }
+
+    /**
      * « Classer les secours par qualité » sorts on Deezer's class then the bit
      * rate (`SourceOrder.svelte#better`). The old sort read the label: « FLAC »
      * first, then the labels backwards — « Opus 160 » above « MP3 320 ».

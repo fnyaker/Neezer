@@ -3,6 +3,9 @@ package fr.neezer.mobile.feature.settings
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.foundation.background
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -94,7 +97,10 @@ class SettingsPhaseTest {
         model.open("sources")
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
-                Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
+                // The page scrolls, as in SettingsEntry: the cards follow one
+                // another (NzSwap lays a phase out as a column), so the button is
+                // below the fold — reached by a scroll, as a thumb reaches it.
+                Box(Modifier.fillMaxSize().background(Sillon.colors.bg).verticalScroll(rememberScrollState())) {
                     SettingsSection("sources", model)
                 }
             }
@@ -102,12 +108,12 @@ class SettingsPhaseTest {
         rule.waitForIdle()
         rule.onNodeWithText("Relier un compte").assertExists()
 
-        rule.onNodeWithText("Relier un compte").performClick()
+        rule.onNodeWithText("Relier un compte").performScrollTo().performClick()
         rule.waitForIdle()
         // The body replaces the button IN FLOW, in the frame it was asked for.
         rule.onNodeWithText("Relier un compte").assertDoesNotExist()
         rule.onNodeWithText("Relier").assertExists()
-        rule.onNodeWithText("ARL de votre session Deezer — la clé", substring = true).assertExists()
+        rule.onNodeWithText("ARL de votre session Deezer").assertExists()
     }
 
     @Test

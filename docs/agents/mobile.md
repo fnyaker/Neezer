@@ -8254,6 +8254,13 @@ montée, `sizeTransform = null`).
    l'accueil, le récit, la grille + la note) a besoin d'une `Column` intérieure, sinon ils se
    superposent. Cette `Column` reprend le rythme de la `Column` extérieure : la géométrie est
    identique à l'image près (goldens T3 inchangés).
+   **Depuis le 2026-12-03 c'est `NzSwap` qui la pose** (`Column { content(state) }`) : la règle
+   laissée à chaque appelant avait été oubliée dans Réglages, et la page Sources entière (ordre,
+   comptes, accès) était un tas de mots superposés, en production, sans qu'aucun golden ne le voie —
+   la page n'en avait pas. `TransitionTest.nzSwapLaysAPhaseOutAsAColumn` le fige (0 dp au lieu de
+   40 dp sans la `Column`) ; aucun autre golden de l'app n'a bougé. Une page de Réglages sans golden
+   est une page que personne n'a regardée : `settings-sources-360dp` et `settings-groupes-360dp`
+   existent pour ça.
 3. **Une note « rien ici » qui est une phase n'a pas besoin d'un second `NzAppear`.** `AnimatedVisibility(visible = true)`
    ne joue rien à la première composition ; le fondu vient donc du `NzSwap` de la phase. `NzAppear`
    est réservé aux vrais bascules en flux (la note vide de l'accueil, le vide filtré d'une sortie),

@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.onNodeWithText
+import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollTo
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzMotionLevel
@@ -102,6 +106,41 @@ class SettingsGoldenTest {
         // Already best first: « Classer » has nothing to do, so it is not drawn.
         rule.composeRule.onNodeWithText("Classer les secours par qualité").assertDoesNotExist()
         rule.capture("settings-sources-360dp-f1.0.png")
+    }
+
+    /** « Groupes »: who is in each one, « Membres » opened, « Supprimer ? » armed. */
+    @Test
+    fun groupsAt360() {
+        val service = FakeSettingsService().apply {
+            access = access.copy(
+                users = listOf(
+                    uniffi.nz_ffi.PersonData("u2", "Léo"),
+                    uniffi.nz_ffi.PersonData("u3", "Camille"),
+                    uniffi.nz_ffi.PersonData("u4", "Inès"),
+                ),
+                groups = listOf(
+                    uniffi.nz_ffi.GroupData("g1", "Maison", listOf(uniffi.nz_ffi.PersonData("u2", "Léo"), uniffi.nz_ffi.PersonData("u3", "Camille"))),
+                    uniffi.nz_ffi.GroupData("g2", "Bureau", emptyList()),
+                ),
+            )
+        }
+        render(section = "sources", service = service)
+        rule.composeRule.onNodeWithText("Groupes", useUnmergedTree = true).performScrollTo()
+        rule.composeRule.onAllNodesWithText("Membres")[0].performScrollTo().performClick()
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithContentDescription("Supprimer le groupe Bureau").performScrollTo().performClick()
+        rule.composeRule.waitForIdle()
+        rule.composeRule.onNodeWithText("Personne pour l'instant").assertExists()
+        rule.composeRule.onNodeWithText("Fermer").assertExists()
+        rule.composeRule.onNodeWithText("Supprimer ?").assertExists()
+        rule.composeRule.onNodeWithText("Nouveau groupe").performScrollTo()
+        rule.composeRule.waitForIdle()
+        rule.capture("settings-groupes-360dp-f1.0.png")
+        // The second tap deletes, the first only armed it.
+        assertTrue("deleteGroup" !in service.calls)
+        rule.composeRule.onNodeWithText("Supprimer ?").performScrollTo().performClick()
+        rule.composeRule.waitForIdle()
+        assertTrue("deleteGroup" in service.calls)
     }
 
     private fun shotAppearance(width: Int, scale: Float) {

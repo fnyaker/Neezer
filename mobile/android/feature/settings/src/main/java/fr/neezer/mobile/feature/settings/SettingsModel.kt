@@ -399,19 +399,44 @@ class SettingsModel(
         )
     }
 
-    fun createGroup(name: String) = serverWrite {
+    /** `AccessSettings.svelte#addGroup`; [onCreated] opens the new group on its members. */
+    fun createGroup(name: String, onCreated: (String) -> Unit = {}) = serverWrite {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return@serverWrite
-        service.createGroup(trimmed)
+        val id = service.createGroup(trimmed)
         state = state.copy(access = Section(service.access()))
+        onCreated(id)
     }
 
-    fun setGroupMembers(id: String, members: List<String>) = serverWrite {
-        val updated = service.setGroupMembers(id, members)
-        val before = state.access.data ?: return@serverWrite
-        state = state.copy(
-            access = Section(before.copy(groups = before.groups.map { if (it.id == id) it.copy(members = updated) else it })),
-        )
+    /**
+     * `AccessSettings.svelte#toggleMember`: [person] in or out of the group. The
+     * chip turns in the same frame (rule 4); the server's list replaces it, and a
+     * refusal puts the old members back with its cause.
+     */
+    fun toggleGroupMember(groupId: String, person: uniffi.nz_ffi.PersonData) {
+        val before = state.access.data ?: return
+        val group = before.groups.firstOrNull { it.id == groupId } ?: return
+        if (state.busy) return
+        val next = if (group.members.any { it.id == person.id }) {
+            group.members.filter { it.id != person.id }
+        } else {
+            group.members + person
+        }
+        fun withMembers(members: List<uniffi.nz_ffi.PersonData>) {
+            val data = state.access.data ?: return
+            state = state.copy(
+                access = state.access.copy(data = data.copy(groups = data.groups.map { if (it.id == groupId) it.copy(members = members) else it })),
+            )
+        }
+        withMembers(next)
+        serverWrite {
+            try {
+                withMembers(service.setGroupMembers(groupId, next.map { it.id }))
+            } catch (e: Exception) {
+                withMembers(group.members)
+                throw e
+            }
+        }
     }
 
     fun deleteGroup(id: String) = serverWrite {

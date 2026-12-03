@@ -1,5 +1,12 @@
 package fr.neezer.mobile.feature.settings
 
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -74,6 +82,7 @@ internal fun SourcesSection(model: SettingsModel, state: SettingsModel.State) {
     SourceOrderCard(model, state)
     AccountsCard(model, state)
     AccessCard(model, state)
+    state.access.data?.takeIf { it.admin }?.let { GroupsCard(model, it) }
     if (state.server != null) DeezerArlCard(model, state)
 }
 
@@ -103,9 +112,10 @@ private fun SourceOrderCard(model: SettingsModel, state: SettingsModel.State) {
                 if (admin && leaders.size > 1) {
                     LeadPicker(leaders = leaders, busy = state.busy, onLead = model::leadSource)
                 }
-                sources.forEach { source ->
+                sources.forEachIndexed { index, source ->
                     SourceRow(
                         source = source,
+                        first = index == 0,
                         fallbacks = fallbacks,
                         admin = admin,
                         enabledBusy = state.busy,
@@ -191,10 +201,17 @@ private val SOURCE_WARN = androidx.compose.ui.graphics.Color(0xFFFF8A65)
 /** The same warmth on Papier: `#ff8a65` reads 2.3:1 on white, this one 5.2:1. */
 private val SOURCE_WARN_ON_LIGHT = androidx.compose.ui.graphics.Color(0xFFC2410C)
 
-/** One source: its place, its glyph, what it is and where it stands. */
+/**
+ * One source: its place, its glyph, what it is and where it stands — the web's
+ * phone layout (`SourceOrder.svelte`, `max-width: 560px`): the place and the
+ * controls on the first line, the glyph and the names under them. Side by side
+ * at 360 dp the quality was cut (« sans p… ») and the badges of different widths
+ * set every glyph at its own column.
+ */
 @Composable
 private fun SourceRow(
     source: SourceData,
+    first: Boolean,
     fallbacks: List<SourceData>,
     admin: Boolean,
     enabledBusy: Boolean,
@@ -203,53 +220,93 @@ private fun SourceRow(
 ) {
     val colors = Sillon.colors
     val fallbackIndex = fallbacks.indexOfFirst { it.id == source.id }
+    val main = source.place == "main"
+    val off = source.place == "off"
+    if (!first) Box(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = NzSpacing.xs),
-        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        modifier = Modifier.fillMaxWidth().padding(vertical = NzSpacing.s),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = NzMinTouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // `.pos`: small capitals in a hairline box, the main one in accent.
+            Text(
+                text = placeLabel(source).uppercase(),
+                style = Sillon.type.labelMono,
+                color = if (main) colors.acText else colors.dim,
+                maxLines = 1,
+                modifier = Modifier
+                    .background(if (main) colors.ac.copy(alpha = 0.1f) else Color.Transparent, RoundedCornerShape(6.dp))
+                    .border(1.dp, if (main) colors.acText.copy(alpha = 0.45f) else colors.ln, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+            Spacer(Modifier.weight(1f))
+            if (admin && source.place == "fallback" && fallbacks.size > 1) {
+                NzIconButton(
+                    glyph = NzGlyph.ChevronUp,
+                    contentDescription = "Monter ${source.name}",
+                    onClick = { onMove(-1) },
+                    enabled = fallbackIndex > 0 && !enabledBusy,
+                    size = 18.dp,
+                )
+                NzIconButton(
+                    glyph = NzGlyph.ChevronDown,
+                    contentDescription = "Descendre ${source.name}",
+                    onClick = { onMove(1) },
+                    enabled = fallbackIndex in 0 until fallbacks.size - 1 && !enabledBusy,
+                    size = 18.dp,
+                )
+            }
+            if (admin && source.switchable) {
+                // The label on the switch's OWN node: on a wrapping Box TalkBack
+                // read the switch with no name.
+                NzSwitch(
+                    checked = source.enabled,
+                    onCheckedChange = onToggle,
+                    enabled = source.configured && !enabledBusy,
+                    modifier = Modifier.semantics {
+                        contentDescription = if (source.enabled) "Couper ${source.name}" else "Activer ${source.name}"
+                    },
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // The place, on its own line's height: at 360 dp a fixed 78 dp badge
-            // clipped « Principale » (measured in this lot's first capture).
-            Text(
-                text = placeLabel(source),
-                style = Sillon.type.labelMono,
-                color = if (source.place == "main") colors.acText else colors.dim,
-                modifier = Modifier
-                    .widthIn(min = 74.dp, max = 104.dp)
-                    .background(
-                        if (source.place == "main") colors.ac.copy(alpha = 0.1f) else colors.s2,
-                        RoundedCornerShape(NzRadius.field),
-                    )
-                    .padding(vertical = NzSpacing.xs, horizontal = NzSpacing.xs),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .background(colors.s2, RoundedCornerShape(NzRadius.field)),
+                    .size(36.dp)
+                    .background(colors.s2, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(sourceGlyph(source.id), size = 17.dp, tint = if (source.place == "off") colors.dim else colors.tx)
+                Icon(sourceGlyph(source.id), size = 18.dp, tint = if (off) colors.dim else colors.tx)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                     Text(
                         text = source.name,
                         style = Sillon.type.label,
-                        color = if (source.place == "off") colors.dim else colors.tx,
+                        color = if (off) colors.dim else colors.tx,
+                        maxLines = 1,
                     )
                     if (source.qualityLabel.isNotBlank()) {
                         Text(
                             text = source.qualityLabel + if (source.lossless) " · sans perte" else "",
                             style = Sillon.type.labelMono,
-                            color = colors.dim,
+                            color = if (source.lossless) colors.acText else colors.dim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            // `.q` / `.q.ll`: a tag, in accent when lossless.
+                            modifier = Modifier
+                                .background(
+                                    if (source.lossless) colors.ac.copy(alpha = 0.12f) else colors.s2,
+                                    RoundedCornerShape(5.dp),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -264,44 +321,6 @@ private fun SourceRow(
                 }
             }
         }
-        if (admin) {
-            // The controls keep their own line: a switch's label inside the row
-            // squeezed the status into a one-letter column (this lot's capture).
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = NzSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                if (source.place == "fallback" && fallbacks.size > 1) {
-                    NzIconButton(
-                        glyph = NzGlyph.ChevronUp,
-                        contentDescription = "Monter ${source.name}",
-                        onClick = { onMove(-1) },
-                        enabled = fallbackIndex > 0 && !enabledBusy,
-                        size = 16.dp,
-                    )
-                    NzIconButton(
-                        glyph = NzGlyph.ChevronDown,
-                        contentDescription = "Descendre ${source.name}",
-                        onClick = { onMove(1) },
-                        enabled = fallbackIndex in 0 until fallbacks.size - 1 && !enabledBusy,
-                        size = 16.dp,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (source.switchable) {
-                    Box(Modifier.semantics {
-                        contentDescription = if (source.enabled) "Couper ${source.name}" else "Activer ${source.name}"
-                    }) {
-                        NzSwitch(
-                            checked = source.enabled,
-                            onCheckedChange = onToggle,
-                            enabled = source.configured && !enabledBusy,
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -313,7 +332,6 @@ private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
     val colors = Sillon.colors
     SettingsCard(
         title = "Mes comptes",
-        subtitle = "Reliez votre propre compte pour retrouver ici vos artistes suivis, vos titres aimés, vos albums et vos playlists. Chaque élément n'est importé qu'une fois, et rien n'est jamais écrit sur votre compte.",
     ) {
         NzSwap(targetState = settingsPhase(section), label = "mes-comptes") { phase ->
         when (phase) {
@@ -341,25 +359,9 @@ private fun AccountsCard(model: SettingsModel, state: SettingsModel.State) {
                             enabled = !state.busy,
                         )
                     }
-                    Text(
-                        text = if (data.default != null) {
-                            "Ses favoris sont relus chaque jour et ce qui est nouveau est ajouté. Les autres comptes ne sont importés que lorsque vous le demandez."
-                        } else {
-                            "Aucun compte n'est relu automatiquement : vous importez quand vous le demandez."
-                        },
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
                 }
                 accounts.forEach { account -> AccountBlock(model, state, account) }
                 if (data.canLink.isNotEmpty()) LinkAccountBlock(model, data.canLink)
-                if (accounts.none { it.provider == "youtube" }) {
-                    Text(
-                        text = "YouTube Music : reliez votre session dans Compte → Services de streaming ; elle sert aussi à l'import.",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                }
             }
         }
         }
@@ -411,11 +413,6 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
                         .background(colors.btn, RoundedCornerShape(NzRadius.pill)),
                 )
             }
-            Text(
-                text = "L'import continue sur le serveur si vous quittez cette page.",
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
         }
         if (account.kinds.isNotEmpty()) {
             Text(
@@ -457,13 +454,6 @@ private fun AccountBlock(model: SettingsModel, state: SettingsModel.State, accou
                 )
             }
         }
-        if (confirmUnlink) {
-            Text(
-                text = "Touchez « Délier ? » une seconde fois : ce qui a été importé reste dans votre bibliothèque.",
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
-        }
     }
 }
 
@@ -487,11 +477,6 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
         }
         NzAppear(visible = open) {
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                Text(
-                    text = "ARL de votre session Deezer — la clé de votre compte : il reste chiffré sur le serveur et n'est montré à personne.",
-                    style = Sillon.type.bodySmall,
-                    color = colors.dim,
-                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                     Box(
                         modifier = Modifier
@@ -526,13 +511,6 @@ private fun LinkAccountBlock(model: SettingsModel, canLink: List<String>) {
                         enabled = arl.isNotBlank(),
                     )
                 }
-                if (canLink.none { it == "deezer" }) {
-                    Text(
-                        text = "Le compte Deezer du serveur tient déjà cette place ; ce formulaire relie VOTRE compte.",
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                    )
-                }
             }
         }
     }
@@ -547,7 +525,6 @@ private fun AccessCard(model: SettingsModel, state: SettingsModel.State) {
     var who by remember { mutableStateOf<GrantTarget?>(null) }
     SettingsCard(
         title = "Sources et accès",
-        subtitle = "Tout ce qui est déjà sur le serveur est à tout le monde. Ici se règle le reste : qui peut chercher, écouter et ouvrir des pages chez chaque service, et avec quel compte.",
     ) {
         NzSwap(targetState = settingsPhase(section), label = "sources-acces") { phase ->
         when (phase) {
@@ -559,7 +536,6 @@ private fun AccessCard(model: SettingsModel, state: SettingsModel.State) {
                 access.providers.filter { it.role != "info" }.forEach { provider ->
                     ProviderBlock(model, state, access, provider, onWho = { who = it })
                 }
-                if (access.admin) GroupsBlock(model, access)
             }
         }
         }
@@ -649,30 +625,103 @@ private fun ProviderBlock(
     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
 }
 
+/**
+ * « Groupes » (`AccessSettings.svelte`), the administrator's own card: each group
+ * with who is in it, « Membres » to change that with one chip per person, and a
+ * bin that asks « Supprimer ? » once — the second tap within 4 s deletes, as on
+ * the web. A new group opens on its members.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun GroupsBlock(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
+private fun GroupsCard(model: SettingsModel, access: uniffi.nz_ffi.AccessData) {
     val colors = Sillon.colors
-    var name by remember { mutableStateOf("") }
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-        Spacer(Modifier.height(NzSpacing.m))
-        Text("Groupes", style = Sillon.type.label, color = colors.tx)
-        access.groups.forEach { group ->
-            Row(
-                modifier = Modifier.fillMaxWidth().height(NzMinTouchTarget),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                Text(group.name, style = Sillon.type.body, color = colors.tx, modifier = Modifier.weight(1f))
-                Text("${group.members.size}", style = Sillon.type.labelMono, color = colors.dim)
-                NzIconButton(
-                    glyph = NzGlyph.Trash,
-                    contentDescription = "Supprimer le groupe ${group.name}",
-                    onClick = { model.deleteGroup(group.id) },
-                    size = 16.dp,
-                )
+    var name by rememberSaveable { mutableStateOf("") }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirming by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(confirming) {
+        if (confirming != null) {
+            delay(GROUP_CONFIRM_MS)
+            confirming = null
+        }
+    }
+    SettingsCard(title = "Groupes") {
+        access.groups.forEachIndexed { index, group ->
+            if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+            Column(Modifier.fillMaxWidth().padding(vertical = NzSpacing.s)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                ) {
+                    Box(
+                        modifier = Modifier.size(32.dp).background(colors.s2, RoundedCornerShape(NzRadius.field)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(NzGlyph.Users, size = 16.dp, tint = colors.tx)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(group.name, style = Sillon.type.label, color = colors.tx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (group.members.isEmpty()) "Personne pour l'instant" else group.members.joinToString(", ") { it.name },
+                            style = Sillon.type.bodySmall,
+                            color = colors.dim,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // « Supprimer ? » takes the place of « Membres » for its 4 s:
+                    // the two side by side squeezed the name to « Bure… » at 360 dp.
+                    if (confirming != group.id) {
+                        NzButton(
+                            text = if (editing == group.id) "Fermer" else "Membres",
+                            onClick = { editing = if (editing == group.id) null else group.id },
+                            kind = NzButtonKind.Ghost,
+                        )
+                    }
+                    if (confirming == group.id) {
+                        DangerButton(
+                            text = "Supprimer ?",
+                            enabled = !model.state.busy,
+                            onClick = {
+                                confirming = null
+                                if (editing == group.id) editing = null
+                                model.deleteGroup(group.id)
+                            },
+                        )
+                    } else {
+                        NzIconButton(
+                            glyph = NzGlyph.Trash,
+                            contentDescription = "Supprimer le groupe ${group.name}",
+                            onClick = { confirming = group.id },
+                            size = 16.dp,
+                        )
+                    }
+                }
+                if (editing == group.id) {
+                    FlowRow(
+                        modifier = Modifier.padding(top = NzSpacing.s),
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    ) {
+                        access.users.forEach { person ->
+                            val on = group.members.any { it.id == person.id }
+                            NzChip(
+                                text = person.name,
+                                onClick = { model.toggleGroupMember(group.id, person) },
+                                selected = on,
+                                glyph = if (on) NzGlyph.Check else NzGlyph.User,
+                                enabled = !model.state.busy,
+                            )
+                        }
+                    }
+                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        Row(
+            modifier = Modifier.padding(top = NzSpacing.s),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+        ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -686,7 +735,7 @@ private fun GroupsBlock(model: SettingsModel, access: uniffi.nz_ffi.AccessData) 
                 }
                 BasicTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { name = it.take(GROUP_NAME_MAX) },
                     singleLine = true,
                     textStyle = Sillon.type.body.copy(color = colors.tx),
                     cursorBrush = SolidColor(colors.acText),
@@ -698,16 +747,46 @@ private fun GroupsBlock(model: SettingsModel, access: uniffi.nz_ffi.AccessData) 
             NzButton(
                 text = "Créer",
                 onClick = {
-                    model.createGroup(name)
+                    model.createGroup(name) { id -> editing = id }
                     name = ""
                 },
                 enabled = name.isNotBlank() && !model.state.busy,
-                kind = NzButtonKind.Secondary,
-                glyph = NzGlyph.Plus,
+                kind = NzButtonKind.Primary,
             )
         }
     }
 }
+
+/**
+ * `.ghost-btn.danger`: the second tap of a deletion, in red — `#ff6b6b` as on the
+ * web on a dark theme, a deeper red on Papier (`#ff6b6b` reads 2.8:1 on white).
+ */
+@Composable
+private fun DangerButton(text: String, enabled: Boolean, onClick: () -> Unit) {
+    val ink = if (Sillon.colors.isDark) Color(0xFFFF6B6B) else Color(0xFFC62828)
+    Box(
+        modifier = Modifier
+            .heightIn(min = NzMinTouchTarget)
+            .clip(RoundedCornerShape(NzRadius.chip))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = Sillon.type.label,
+            color = ink,
+            modifier = Modifier
+                .border(1.dp, ink, RoundedCornerShape(NzRadius.chip))
+                .padding(horizontal = 15.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/** `AccessSettings.svelte#removeGroup`: the « Supprimer ? » window. */
+private const val GROUP_CONFIRM_MS = 4_000L
+
+/** `maxlength="64"` on the web's field. */
+private const val GROUP_NAME_MAX = 64
 
 // -- Compte --------------------------------------------------------------------
 
@@ -771,8 +850,6 @@ internal fun AccountSection(
     }
     SettingsCard(
         title = "Serveur",
-        subtitle = "Changer d'adresse ne déconnecte pas avant que la nouvelle adresse soit validée. " +
-            "La déconnexion, elle, garde le serveur et ne redemande que le compte.",
     ) {
         NzButton(
             text = "Changer de serveur",
@@ -807,7 +884,6 @@ private fun ServicesCard(model: SettingsModel, state: SettingsModel.State) {
     }
     SettingsCard(
         title = "Services de streaming",
-        subtitle = "Pour envoyer une playlist vers vos propres comptes : chaque titre y est recherché et ceux qui manquent vous sont listés.",
     ) {
         NzSwap(targetState = settingsPhase(section), label = "services") { phase ->
         when (phase) {
@@ -920,7 +996,6 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
     var confirmClear by remember { mutableStateOf(false) }
     SettingsCard(
         title = "Compte Deezer (ARL)",
-        subtitle = "Tout le catalogue passe par ce seul identifiant de session. Il expire régulièrement : collez-en un nouveau ici et il remplacera aussitôt celui de la configuration du serveur, sans redémarrage.",
     ) {
         val deezer = card.deezer
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
@@ -986,11 +1061,6 @@ private fun DeezerArlCard(model: SettingsModel, state: SettingsModel.State) {
                 enabled = draft.isNotBlank() && !state.busy,
             )
         }
-        Text(
-            text = "L'ARL est vérifié auprès de Deezer avant d'être enregistré : s'il est refusé, rien n'est modifié. Il n'est jamais réaffiché ensuite.",
-            style = Sillon.type.bodySmall,
-            color = colors.dim,
-        )
         if (deezer.arlSource == "database") {
             NzButton(
                 text = if (confirmClear) "Revenir à l'ARL du serveur ?" else "Revenir à l'ARL du serveur",
