@@ -9094,6 +9094,14 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     seule une première lecture ratée dit sa cause avec « Réessayer ». « Tout lire » joue sous le
     contexte `downloads` du web. Le shell lit `Shell.kt` en texte (`ShellTabsTest`) : garder la
     branche `Tab.Accueil -> HomeEntry(nav, visible = visible…` sur une ligne, un bloc la casse.
+20. **Un glisser vers le haut sur le lecteur ouvre « À propos »** (`revealMove`/`revealEnd` du
+    web) avec les nombres du web : 22 % de la hauteur ou un coup de 450 dp/s (0,45 px/ms). Le
+    panneau natif est un `NzSheet` qui glisse seul, donc le lecteur ne le suit pas au doigt : il se
+    soulève, amorti (un tiers du trajet) et plafonné à 48 dp, la bande découverte peinte du fond de
+    page (`drawBehind`, lu au dessin, zéro recomposition), puis revient à 0 (336 ms mesurés) pendant
+    que le panneau monte. Dans un test, le relâcher d'un coup doit être dans le MÊME
+    `performTouchInput` que les mouvements : un second bloc relance l'horloge et le traqueur lit
+    la pause (le cas `aFlickUpOpensAbout` a échoué ainsi avant d'être corrigé).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

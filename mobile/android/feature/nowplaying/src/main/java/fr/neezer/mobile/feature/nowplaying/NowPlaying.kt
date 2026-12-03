@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -469,6 +471,13 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
         opened = opened,
         onDismiss = { NowPlayingState.hide() },
         modifier = modifier.fillMaxSize(),
+        // The swipe up opens what the « À propos » peek opens, while a title is
+        // there and no pane is over the player.
+        onSwipeUp = if (now != null && pane == Pane.None) {
+            { NowPlayingState.showPane(Pane.About) }
+        } else {
+            null
+        },
     ) {
         PlayerSurface(
             state = state,
@@ -573,8 +582,17 @@ internal fun PlayerSheetFrame(
     opened: Boolean,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * A swipe UP on the player (`MobileNowPlaying.svelte`'s `revealMove`/
+     * `revealEnd`): « À propos » opens past [REVEAL_FRACTION] of the height or
+     * on a flick of [REVEAL_VELOCITY], the web's own numbers. `null` keeps the
+     * old rule: an upward drag is nobody's.
+     */
+    onSwipeUp: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val swipeUp by rememberUpdatedState(onSwipeUp)
+    val ground = Sillon.colors.bg
     var height by remember { mutableFloatStateOf(0f) }
     /** The sheet's top, in px: 0 is open, [height] is closed. */
     var offsetY by remember { mutableFloatStateOf(0f) }
@@ -641,6 +659,18 @@ internal fun PlayerSheetFrame(
     Box(
         modifier = modifier
             .fillMaxSize()
+            // A lift (an upward swipe) uncovers the strip under the sheet: it is
+            // the page's ground, never the screen behind the player. Read in the
+            // draw phase, so a lift recomposes nothing.
+            .drawBehind {
+                if (offsetY < 0f) {
+                    drawRect(
+                        color = ground,
+                        topLeft = Offset(0f, size.height + offsetY - 1f),
+                        size = Size(size.width, -offsetY + 1f),
+                    )
+                }
+            }
             .onSizeChanged { size ->
                 val measured = size.height.toFloat()
                 if (measured <= 0f || measured == height) return@onSizeChanged
@@ -655,108 +685,156 @@ internal fun PlayerSheetFrame(
                 } else {
                     offsetY = offsetY.coerceIn(0f, measured)
                 }
-            }
-            .offset { IntOffset(0, offsetY.roundToInt()) }
-            .pointerInput(height) {
-                if (height <= 0f) return@pointerInput
-                // The shape [SwipeRow] proved (its five gesture tests run on this
-                // same Robolectric host): one state write per move, and a claimed
-                // gesture consumes only after the platform's slop. The finger's
-                // travel BEYOND the slop is the sheet's motion, so the follow is 1:1
-                // from the first claimed pixel.
-                awaitEachGesture {
-                    // Read at GESTURE time: the node's size, not a state that may
-                    // still be 0 when the pointer-input block was built.
-                    val sheetHeight = size.height.toFloat()
-                    if (sheetHeight <= 0f) return@awaitEachGesture
-                    val slop = viewConfiguration.touchSlop
-                    val flingPx = DISMISS_VELOCITY.toPx()
-                    val start = offsetY
-                    var claimed = false
-                    var cancelled = false
-                    var travelY = 0f
-                    var travelX = 0f
-                    // The finger's path in a FIXED frame ([FingerPath]): the node
-                    // follows the finger, so its local positions cannot carry a speed.
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    path.down(down.uptimeMillis)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.changedToUpIgnoreConsumed()) {
-                                // A REAL up is never consumed; Compose delivers a
-                                // cancelled gesture as a consumed up (`drag()` returns
-                                // false on `isConsumed` for the same reason). That is the
-                                // only way to tell them apart, and S8 needs to: a cancel
-                                // must not decide.
-                                if (change.isConsumed) cancelled = true
-                                path.move(change.uptimeMillis, change.positionChangeIgnoreConsumed())
-                                break
-                            }
-                            if (!change.pressed) {
-                                cancelled = true
-                                break
-                            }
-                            // Before the claim, a child that took the gesture (the
-                            // cover carousel, the seek rail) consumed it: not ours.
-                            if (!claimed && change.isConsumed) break
-                            val delta = change.positionChange()
-                            // Fed from the first move, before the axis is decided: the
-                            // tracker needs the travel before the slop, or a flick under
-                            // the distance reports no velocity at all (SwipeRow measured
-                            // the same with two samples).
-                            path.move(change.uptimeMillis, delta)
-                            if (!claimed) {
-                                travelY += delta.y
-                                travelX += delta.x
-                                if (abs(travelY) <= slop) continue
-                                // A mostly horizontal drag belongs to the cover carousel
-                                // or the seek rail; an upward one has nowhere to go (the
-                                // sheet is already at 0). Neither is ours: consume
-                                // nothing, so the child keeps its gesture.
-                                if (abs(travelX) > abs(travelY) || (start <= 0f && travelY < 0f)) {
-                                    break
-                                }
-                                claimed = true
-                                settleJob.value?.cancel()
-                                change.consume()
-                                offsetY = (start + travelY - slop).coerceIn(0f, sheetHeight)
-                                continue
-                            }
-                            change.consume()
-                            offsetY = (offsetY + delta.y).coerceIn(0f, sheetHeight)
-                        }
-                    } catch (interrupted: CancellationException) {
-                        // `onCancelPointerInput` cancels this coroutine outright (a
-                        // system gesture, a call, another window taking the pointer):
-                        // the sheet must not be left half-open, so the cancel still
-                        // returns it, then the cancellation continues.
-                        if (claimed) settleTo(start, 0f, RETURN_DAMPING)
-                        throw interrupted
-                    }
-                    if (!claimed) return@awaitEachGesture
-                    if (cancelled) {
-                        // A cancel is never a decision: back to where it started.
-                        settleTo(start, 0f, RETURN_DAMPING)
-                        return@awaitEachGesture
-                    }
-                    val velocity = path.velocityY()
-                    // Distance OR a downward flick; a clear flick back UP keeps the
-                    // sheet open even past the distance (the finger changed its mind).
-                    val dismiss = velocity > flingPx ||
-                        (offsetY > sheetHeight * DISMISS_FRACTION && velocity > -flingPx)
-                    if (dismiss) {
-                        settleTo(sheetHeight, velocity, DISMISS_DAMPING) { onDismiss() }
-                    } else {
-                        settleTo(0f, velocity, RETURN_DAMPING)
-                    }
-                }
             },
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offset { IntOffset(0, offsetY.roundToInt()) }
+                .pointerInput(height) {
+                    if (height <= 0f) return@pointerInput
+                    // The shape [SwipeRow] proved (its five gesture tests run on this
+                    // same Robolectric host): one state write per move, and a claimed
+                    // gesture consumes only after the platform's slop. The finger's
+                    // travel BEYOND the slop is the sheet's motion, so the follow is 1:1
+                    // from the first claimed pixel.
+                    awaitEachGesture {
+                        // Read at GESTURE time: the node's size, not a state that may
+                        // still be 0 when the pointer-input block was built.
+                        val sheetHeight = size.height.toFloat()
+                        if (sheetHeight <= 0f) return@awaitEachGesture
+                        val slop = viewConfiguration.touchSlop
+                        val flingPx = DISMISS_VELOCITY.toPx()
+                        val revealPx = REVEAL_VELOCITY.toPx()
+                        val maxLift = MAX_LIFT.toPx()
+                        val start = offsetY
+                        var claimed = false
+                        /** An upward swipe toward « À propos »: the sheet lifts, damped. */
+                        var lifting = false
+                        var liftTravel = 0f
+                        var cancelled = false
+                        var travelY = 0f
+                        var travelX = 0f
+                        // The finger's path in a FIXED frame ([FingerPath]): the node
+                        // follows the finger, so its local positions cannot carry a speed.
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        path.down(down.uptimeMillis)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.changedToUpIgnoreConsumed()) {
+                                    // A REAL up is never consumed; Compose delivers a
+                                    // cancelled gesture as a consumed up (`drag()` returns
+                                    // false on `isConsumed` for the same reason). That is the
+                                    // only way to tell them apart, and S8 needs to: a cancel
+                                    // must not decide.
+                                    if (change.isConsumed) cancelled = true
+                                    path.move(change.uptimeMillis, change.positionChangeIgnoreConsumed())
+                                    break
+                                }
+                                if (!change.pressed) {
+                                    cancelled = true
+                                    break
+                                }
+                                // Before the claim, a child that took the gesture (the
+                                // cover carousel, the seek rail) consumed it: not ours.
+                                if (!claimed && change.isConsumed) break
+                                val delta = change.positionChange()
+                                // Fed from the first move, before the axis is decided: the
+                                // tracker needs the travel before the slop, or a flick under
+                                // the distance reports no velocity at all (SwipeRow measured
+                                // the same with two samples).
+                                path.move(change.uptimeMillis, delta)
+                                if (!claimed) {
+                                    travelY += delta.y
+                                    travelX += delta.x
+                                    if (abs(travelY) <= slop) continue
+                                    // A mostly horizontal drag belongs to the cover carousel
+                                    // or the seek rail; an upward one has nowhere to go (the
+                                    // sheet is already at 0). Neither is ours: consume
+                                    // nothing, so the child keeps its gesture.
+                                    if (abs(travelX) > abs(travelY)) break
+                                    if (start <= 0f && travelY < 0f) {
+                                        if (swipeUp == null) break
+                                        lifting = true
+                                    }
+                                    claimed = true
+                                    settleJob.value?.cancel()
+                                    change.consume()
+                                    if (lifting) {
+                                        liftTravel = travelY + slop
+                                        offsetY = liftOf(liftTravel, maxLift)
+                                    } else {
+                                        offsetY = (start + travelY - slop).coerceIn(0f, sheetHeight)
+                                    }
+                                    continue
+                                }
+                                change.consume()
+                                if (lifting) {
+                                    liftTravel += delta.y
+                                    offsetY = liftOf(liftTravel, maxLift)
+                                } else {
+                                    offsetY = (offsetY + delta.y).coerceIn(0f, sheetHeight)
+                                }
+                            }
+                        } catch (interrupted: CancellationException) {
+                            // `onCancelPointerInput` cancels this coroutine outright (a
+                            // system gesture, a call, another window taking the pointer):
+                            // the sheet must not be left half-open, so the cancel still
+                            // returns it, then the cancellation continues.
+                            if (claimed) settleTo(start, 0f, RETURN_DAMPING)
+                            throw interrupted
+                        }
+                        if (!claimed) return@awaitEachGesture
+                        if (cancelled) {
+                            // A cancel is never a decision: back to where it started.
+                            settleTo(start, 0f, RETURN_DAMPING)
+                            return@awaitEachGesture
+                        }
+                        val velocity = path.velocityY()
+                        if (lifting) {
+                            // The web's `revealEnd`: far enough, or a flick upward. The
+                            // sheet settles back either way; « À propos » slides over it.
+                            val open = -liftTravel > sheetHeight * REVEAL_FRACTION || -velocity > revealPx
+                            settleTo(0f, velocity, RETURN_DAMPING)
+                            if (open) swipeUp?.invoke()
+                            return@awaitEachGesture
+                        }
+                        // Distance OR a downward flick; a clear flick back UP keeps the
+                        // sheet open even past the distance (the finger changed its mind).
+                        val dismiss = velocity > flingPx ||
+                            (offsetY > sheetHeight * DISMISS_FRACTION && velocity > -flingPx)
+                        if (dismiss) {
+                            settleTo(sheetHeight, velocity, DISMISS_DAMPING) { onDismiss() }
+                        } else {
+                            settleTo(0f, velocity, RETURN_DAMPING)
+                        }
+                    }
+                },
+        ) {
+            content()
+        }
     }
 }
+
+/**
+ * The lift of an upward swipe: the finger's travel, damped (a third of it) and
+ * capped at [MAX_LIFT] — a pull that answers, not a page that leaves.
+ */
+internal fun liftOf(travel: Float, maxLift: Float): Float {
+    val up = (-travel).coerceAtLeast(0f)
+    return -(up / 3f).coerceAtMost(maxLift)
+}
+
+/** `revealEnd`'s flick: 0.45 px/ms upward (`MobileNowPlaying.svelte`). */
+private val REVEAL_VELOCITY = 450.dp
+
+/** `revealEnd`'s distance: 22 % of the screen, the same as its dismissal. */
+internal const val REVEAL_FRACTION = 0.22f
+
+/** How far the player lifts under a swipe up before « À propos » takes over. */
+private val MAX_LIFT = 48.dp
 
 /**
  * The finger's path in a FIXED frame, and the speed read on it.

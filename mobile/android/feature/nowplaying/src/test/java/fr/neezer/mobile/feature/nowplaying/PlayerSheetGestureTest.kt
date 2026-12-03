@@ -533,16 +533,92 @@ class PlayerSheetGestureTest {
         assertTrue("a 12 % drag at rest does not dismiss", NowPlayingState.open)
     }
 
+    // -- the swipe up: « À propos » (`MobileNowPlaying.svelte#revealEnd`) -------
+
+    /**
+     * **A slow swipe up past 22 % opens « À propos »**, the web's distance rule.
+     * The player lifts under the finger, damped and capped (48 dp: a pull that
+     * answers, never the page leaving), then settles back to 0 while the pane
+     * opens over it. Fails on the old frame: an upward drag was nobody's.
+     */
+    @Test
+    fun aSlowSwipeUpPastTheDistanceOpensAboutAndTheSheetComesBack() {
+        var opened = 0
+        openSheet(onSwipeUp = { opened++ })
+        rule.mainClock.autoAdvance = false
+        dragUp(0.30f, durationMs = 3_000)
+        rule.waitForIdle()
+        val lifted = sheetTopDp()
+        println("MEASURE swipe up: the sheet lifted to ${"%.1f".format(lifted)} dp at 30 % of the height")
+        assertTrue("the sheet follows the finger up ($lifted dp)", lifted < -10f)
+        assertTrue("the lift is capped at 48 dp ($lifted dp)", lifted >= -48.5f)
+        rule.onNodeWithTag(TAG).performTouchInput { up() }
+        val settle = stepUntil(millis = 2_000) { sheetTopDp() >= -0.5f }
+        rule.mainClock.autoAdvance = true
+        println("MEASURE swipe up settle back: $settle ms")
+        assertEquals("a 30 % swipe up opens « À propos » once", 1, opened)
+        assertTrue("the player stays open", NowPlayingState.open)
+        assertEquals("and back at the top", 0f, sheetTopDp(), 1f)
+    }
+
+    /** A short slow pull up decides nothing: it springs back and opens nothing. */
+    @Test
+    fun aShortSlowSwipeUpOpensNothing() {
+        var opened = 0
+        openSheet(onSwipeUp = { opened++ })
+        dragUp(0.10f, durationMs = 3_000)
+        rule.onNodeWithTag(TAG).performTouchInput { up() }
+        rule.waitForIdle()
+        assertEquals(0, opened)
+        assertEquals(0f, sheetTopDp(), 1f)
+    }
+
+    /** A flick up opens it even when it barely travelled (0.45 px/ms, the web's). */
+    @Test
+    fun aFlickUpOpensAbout() {
+        var opened = 0
+        openSheet(onSwipeUp = { opened++ })
+        // The release in the SAME block (see the downward flick): a second block
+        // restarts the event clock and the tracker reads the pause, not the flick.
+        rule.onNodeWithTag(TAG).performTouchInput {
+            down(Offset(centerX, top + height * 0.8f))
+            repeat(3) {
+                advanceEventTime(16)
+                moveBy(Offset(0f, -40f))
+            }
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(1, opened)
+        assertEquals(0f, sheetTopDp(), 1f)
+    }
+
+    /** No « À propos » to open (no title, a pane up): an upward drag is nobody's. */
+    @Test
+    fun withoutAPaneToOpenAnUpwardDragDoesNotMoveTheSheet() {
+        openSheet(onSwipeUp = null)
+        dragUp(0.30f, durationMs = 1_000)
+        rule.waitForIdle()
+        assertEquals(0f, sheetTopDp(), 1f)
+        rule.onNodeWithTag(TAG).performTouchInput { up() }
+        rule.waitForIdle()
+        assertTrue(NowPlayingState.open)
+    }
+
     // -- the harness ----------------------------------------------------------
 
     /** The sheet open and at rest (the entrance ran to completion). */
-    private fun openSheet(motion: NzMotionLevel = NzMotionLevel.Full) {
+    private fun openSheet(
+        motion: NzMotionLevel = NzMotionLevel.Full,
+        onSwipeUp: (() -> Unit)? = null,
+    ) {
         NowPlayingState.show()
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = motion) {
                 PlayerSheetFrame(
                     opened = NowPlayingState.open,
                     onDismiss = { NowPlayingState.hide() },
+                    onSwipeUp = onSwipeUp,
                 ) {
                     // The tag sits INSIDE the frame's offset box: `Modifier.offset`
                     // moves the content without moving the node it is applied to, so
@@ -577,6 +653,18 @@ class PlayerSheetGestureTest {
             repeat(steps) {
                 advanceEventTime(durationMs / steps)
                 moveBy(Offset(0f, height * fraction / steps))
+            }
+        }
+    }
+
+    /** Down at 80 % of the sheet's height, a drag UP of [fraction] of it, no release. */
+    private fun dragUp(fraction: Float, durationMs: Long) {
+        rule.onNodeWithTag(TAG).performTouchInput {
+            down(Offset(centerX, top + height * 0.8f))
+            val steps = 10
+            repeat(steps) {
+                advanceEventTime(durationMs / steps)
+                moveBy(Offset(0f, -height * fraction / steps))
             }
         }
     }
