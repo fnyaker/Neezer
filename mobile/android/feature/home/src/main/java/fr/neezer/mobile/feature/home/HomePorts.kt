@@ -9,6 +9,7 @@ import uniffi.nz_ffi.HomeData
 import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
+import uniffi.nz_ffi.RecentAlbumData
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRef
 import uniffi.nz_ffi.TrackRow
@@ -63,6 +64,9 @@ interface HomeService {
 
     /** "Autres suggestions": `/recommend` again, new seed. */
     suspend fun moreSuggestions(): List<TrackRow>
+
+    /** « Écoutés récemment » as the device knows it now: no request. */
+    fun recentAlbums(): List<RecentAlbumData> = emptyList()
 }
 
 /** The one real implementation: this lot's `nz-ffi` methods. */
@@ -94,6 +98,8 @@ class NzHomeService(private val screens: Screens) : HomeService {
     override suspend fun moodTracks(id: String): List<TrackRow> = screens.moodTracks(id)
 
     override suspend fun moreSuggestions(): List<TrackRow> = screens.moreSuggestions()
+
+    override fun recentAlbums(): List<RecentAlbumData> = screens.recentAlbums()
 }
 
 /**

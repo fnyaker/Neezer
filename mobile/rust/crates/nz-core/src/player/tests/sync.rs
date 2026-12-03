@@ -413,3 +413,62 @@ fn the_position_is_the_seek_target_until_the_seek_lands() {
     );
     player.shutdown();
 }
+
+/// « Écoutés récemment » (`home/recent.rs`): a row is noted when its voice
+/// starts — the one a command loads AND the one a gapless handover reaches with
+/// no command at all (the web's crossfade path pushes it too,
+/// `Player.svelte#adoptIncoming`). Newest album first, one sleeve per album.
+#[test]
+fn a_row_that_starts_lands_in_the_recent_albums_even_through_a_handover() {
+    let dir = TempDir::new("recent");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    for id in IDS {
+        bench.track(id, &path);
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let tracks = IDS
+        .iter()
+        .map(|id| crate::player::TrackRef {
+            album: format!("Album {id}"),
+            album_id: Some(format!("al-{id}")),
+            ..track_ref_of(id, Fixture::Tone440.seconds())
+        })
+        .collect::<Vec<_>>();
+    player.command(
+        Command::PlayQueue {
+            tracks,
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let albums = |player: &Player| -> Vec<String> {
+        player
+            .core
+            .recent_albums()
+            .into_iter()
+            .map(|album| album.id)
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // `a` plays to its end; `b` takes over by itself.
+    while player.engine.current_id().as_deref() != Some("b") {
+        assert!(Instant::now() < deadline, "the handover to b never came");
+        let _ = pump(&mut sink, 0.05);
+    }
+    let _ = pump(&mut sink, 0.1);
+    assert_eq!(albums(&player), ["al-b", "al-a"], "the handover is noted");
+    let first = &player.core.recent_albums()[1];
+    assert_eq!(first.title, "Album a");
+    assert_eq!(first.artist, "Artiste");
+    player.command(Command::Next, 1);
+    while player.engine.current_id().as_deref() != Some("c") {
+        assert!(Instant::now() < deadline, "c never played");
+        let _ = pump(&mut sink, 0.05);
+    }
+    let _ = pump(&mut sink, 0.1);
+    assert_eq!(albums(&player), ["al-c", "al-b", "al-a"]);
+    player.shutdown();
+}

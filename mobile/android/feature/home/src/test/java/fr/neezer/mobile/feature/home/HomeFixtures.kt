@@ -116,6 +116,7 @@ object HomeFixtures {
             MoodCardData("calme", "Calme", "Doux et posé", 40u, true, "/api/cover/501"),
             MoodCardData("fete", "Fête", "Ça bouge", 32u, true, "/api/cover/502"),
         ),
+        recent = emptyList(),
         flow = flow(),
         discovery = DiscoveryStateData(
             level = 0.4,
@@ -125,6 +126,15 @@ object HomeFixtures {
             flowSteps = flowSteps(),
         ),
         failures = 0u,
+    )
+
+    /** « Écoutés récemment »: five sleeves, one with a title too long for its column. */
+    fun recent(): List<uniffi.nz_ffi.RecentAlbumData> = listOf(
+        uniffi.nz_ffi.RecentAlbumData("al-1", "Le matin", "Ascenseur", "/api/cover/501"),
+        uniffi.nz_ffi.RecentAlbumData("al-2", "Un titre", "June", "/api/cover/502"),
+        uniffi.nz_ffi.RecentAlbumData("al-3", "Une très longue nuit sur la ville endormie", "Nina", null),
+        uniffi.nz_ffi.RecentAlbumData("al-4", "Rivages", "Les Marées", "/api/cover/504"),
+        uniffi.nz_ffi.RecentAlbumData("al-5", "Sans artiste", "", null),
     )
 
     /** The genres the chips draw (the fake server's own `/flow/styles`). */

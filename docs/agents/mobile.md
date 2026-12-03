@@ -9076,6 +9076,16 @@ Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pou
     plus haute que sa ligne se pose PAR-DESSUS la rangée (`Box` + `align(TopEnd)`, 12 dp de marge en
     haut), la ligne ne garde que la place du glyphe ; le prouver par un tap depuis la racine
     (`EpisodeMenuTest.theMenuTakesATapOutsideItsLine`), pas par les bornes non rognées.
+18. **« Écoutés récemment » est l'historique de l'appareil, noté au DÉMARRAGE d'une voix.** Le web
+    pousse au `loadTrack` (`stores.js#pushRecent`, 30 titres par compte et par appareil, 8 albums) ;
+    le natif note dans `player::on_started` (`home/recent.rs`), donc une rafale de « Suivant » ne
+    liste pas les titres survolés, et une reprise sans couture (aucune commande) est notée aussi
+    (`a_row_that_starts_lands_in_the_recent_albums_even_through_a_handover` : `[]` sans le crochet).
+    La clé kv nomme le compte ; hors ligne au lancement `/me` est inconnu, le dernier compte connu
+    sert tant que le cookie reste (une déconnexion l'efface). L'album d'un résultat de catalogue
+    prend `uuid5(NS_ALBUM, deezer_id)`, comme `entity.js` : une pochette par album, pas deux.
+    L'accueil relit la rangée (disque seul, zéro requête) à chaque retour et à chaque titre qui
+    démarre (clé et lecture du `PlayerFeed`, passées par le shell).
 
 ### NC5 — Le lecteur plein écran, plus près du web (2026-12-01)
 

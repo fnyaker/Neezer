@@ -1,5 +1,8 @@
 package fr.neezer.mobile.app
 
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -168,7 +171,17 @@ fun TabPage(
     libraryTab: String? = null,
 ) {
     when (tabOfPage(page)) {
-        Tab.Accueil -> HomeEntry(nav, visible = visible)
+        Tab.Accueil -> {
+            // « Écoutés récemment » follows what plays: the home re-reads its
+            // row when another title STARTS (key and playing together), never on
+            // the snapshot's other changes (volume, position, the queue).
+            val heard by androidx.compose.runtime.remember {
+                fr.neezer.mobile.feature.nowplaying.PlayerFeed.snapshot
+                    .map { snapshot -> snapshot?.current?.key to (snapshot?.state == uniffi.nz_ffi.PlayState.PLAYING) }
+                    .distinctUntilChanged()
+            }.collectAsState(initial = null)
+            HomeEntry(nav, visible = visible, heard = heard)
+        }
         Tab.Rechercher -> SearchEntry(searchQuery, nav, visible = visible)
         // Podcasts is a WORLD of Biblio, as on the web (`Library.svelte`'s
         // « Musique | Podcasts »): four bar items, not five.

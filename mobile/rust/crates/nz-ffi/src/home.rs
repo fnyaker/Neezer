@@ -135,6 +135,27 @@ pub struct MoodCardData {
     pub cover: Option<String>,
 }
 
+/// One sleeve of « Écoutés récemment ».
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct RecentAlbumData {
+    /// The album route's id.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<String>,
+}
+
+impl From<nz_core::home::recent::RecentAlbum> for RecentAlbumData {
+    fn from(album: nz_core::home::recent::RecentAlbum) -> Self {
+        RecentAlbumData {
+            id: album.id,
+            title: album.title,
+            artist: album.artist,
+            cover: album.cover,
+        }
+    }
+}
+
 /// The title the Flow is about to play.
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct FlowNextData {
@@ -246,6 +267,8 @@ pub struct HomeData {
     pub reco: Vec<TrackRow>,
     pub recap: Option<RecapCardData>,
     pub moods: Vec<MoodCardData>,
+    /// « Écoutés récemment »: the device's own history, no request.
+    pub recent: Vec<RecentAlbumData>,
     pub flow: FlowStateData,
     pub discovery: DiscoveryStateData,
     /// How many of the three sections that can fail did.
@@ -313,6 +336,7 @@ impl From<core::HomeData> for HomeData {
                     cover: mood.cover,
                 })
                 .collect(),
+            recent: data.recent.into_iter().map(RecentAlbumData::from).collect(),
             flow: data.flow.into(),
             discovery: data.discovery.into(),
             failures: data.failures,
@@ -428,6 +452,17 @@ impl Screens {
     /// request, read from the device and the saved queue.
     pub fn home_flow_state(&self) -> FlowStateData {
         self.core().flow_state().into()
+    }
+
+    /// « Écoutés récemment » as the device knows it now: no request. The home
+    /// asks it again each time it is shown, so a title heard since its last
+    /// open is there without re-reading the whole home.
+    pub fn recent_albums(&self) -> Vec<RecentAlbumData> {
+        self.core()
+            .recent_albums()
+            .into_iter()
+            .map(RecentAlbumData::from)
+            .collect()
     }
 
     /// Remembers the styles the Flow rests on — the device's own, no request.

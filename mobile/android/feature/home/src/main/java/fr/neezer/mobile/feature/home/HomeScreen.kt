@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalConfiguration
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -69,6 +73,7 @@ import fr.neezer.mobile.designsystem.nzGrooveFor
 import java.util.Locale
 import uniffi.nz_ffi.FlowStateData
 import uniffi.nz_ffi.HomeData
+import uniffi.nz_ffi.RecentAlbumData
 import uniffi.nz_ffi.TrackRow
 
 /**
@@ -103,6 +108,9 @@ data class HomeActions(
     /** The row's ⋯ — MB10's ONE context menu. */
     val more: (TrackRow) -> Unit = {},
     val moreSuggestions: () -> Unit = {},
+    /** A sleeve of « Écoutés récemment »: its page, or its menu (long press). */
+    val openAlbum: (String) -> Unit = {},
+    val albumMenu: (RecentAlbumData) -> Unit = {},
     /** A « Mix d'ambiance ». */
     val playMood: (String) -> Unit = {},
     /** The Récap card's door. */
@@ -211,6 +219,7 @@ fun HomeScreen(
                             }
                             if (data.artists.isNotEmpty()) ArtistsRow(data, actions)
                             if (data.reco.isNotEmpty()) ForYou(data, state, actions)
+                            if (data.recent.isNotEmpty()) RecentAlbums(data.recent, actions)
                             data.recap?.let { RecapPanel(it, actions) }
                             if (data.moods.isNotEmpty()) MoodsRow(data, state, actions)
                             FlowControls(state, actions)
@@ -242,7 +251,7 @@ internal const val HOME_PHASE_READY = "pret"
 
 /** `Home.svelte#empty`/`#allFailed`, read from what the answer carries. */
 private fun HomeData.isHomeEmpty(): Boolean =
-    releases?.tracks.isNullOrEmpty() && artists.isEmpty() && reco.isEmpty() && moods.isEmpty()
+    releases?.tracks.isNullOrEmpty() && artists.isEmpty() && reco.isEmpty() && recent.isEmpty() && moods.isEmpty()
 
 // -- the bar above the page ---------------------------------------------------
 
@@ -847,6 +856,105 @@ private fun ForYou(data: HomeData, state: HomeModel.State, actions: HomeActions)
         }
     }
 }
+
+// -- « Écoutés récemment » ----------------------------------------------------
+
+/**
+ * `Home.svelte`'s `.shortcuts`: the albums the last titles came from, as flat
+ * shortcuts — sleeve, title, artist — on the theme's own surface with its line
+ * (`--s1`, `--ln`, 12 px corners). One column up to 380 px of screen, two up
+ * to 640 px (with the phone's tighter 40 px sleeve), then as many 240 px columns as fit (the SPA's
+ * `minmax(240px, 1fr)`). A tap opens the album, a long press its menu
+ * (`albumMenu`); the history is the device's own (`home/recent.rs`), so the row
+ * costs no request.
+ */
+@Composable
+private fun RecentAlbums(albums: List<RecentAlbumData>, actions: HomeActions) {
+    val colors = Sillon.colors
+    val screen = LocalConfiguration.current.screenWidthDp
+    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        Text("Écoutés récemment", style = Sillon.type.title, color = colors.tx)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = when {
+                screen <= RECENT_ONE_COLUMN -> 1
+                screen <= RECENT_PHONE -> 2
+                else -> maxOf(1, ((maxWidth + RECENT_GAP) / (RECENT_MIN + RECENT_GAP)).toInt())
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(RECENT_GAP)) {
+                for (line in albums.chunked(columns)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(RECENT_GAP)) {
+                        for (album in line) {
+                            RecentShortcut(
+                                album = album,
+                                compact = screen <= RECENT_PHONE,
+                                onClick = { actions.openAlbum(album.id) },
+                                onMenu = { actions.albumMenu(album) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentShortcut(
+    album: RecentAlbumData,
+    compact: Boolean,
+    onClick: () -> Unit,
+    onMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Sillon.colors
+    val shape = RoundedCornerShape(NzRadius.cover)
+    // `.shortcut` 6/12/6/6 and a 48 px sleeve; the phone's 6/8/6/6 and 40 px.
+    val sleeve = if (compact) 40.dp else 48.dp
+    Row(
+        modifier
+            .clip(shape)
+            .background(colors.s1, shape)
+            .border(1.dp, colors.ln, shape)
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = onMenu,
+                onLongClickLabel = "Actions",
+                onClick = onClick,
+            )
+            .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = if (compact) 8.dp else 12.dp)
+            .semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CoverImage(url = album.cover, sizeDp = sleeve, seed = album.id, modifier = Modifier.size(sleeve))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                album.title,
+                style = Sillon.type.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.sp, letterSpacing = (-0.005).em),
+                color = colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (album.artist.isNotEmpty()) {
+                Text(
+                    album.artist,
+                    style = Sillon.type.rowSub.copy(fontSize = 12.5.sp),
+                    color = colors.dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** `Home.svelte`'s breakpoints for `.shortcuts`, in dp of screen. */
+private const val RECENT_ONE_COLUMN = 380
+private const val RECENT_PHONE = 640
+private val RECENT_GAP = 8.dp
+private val RECENT_MIN = 240.dp
 
 // -- the Récap door -----------------------------------------------------------
 

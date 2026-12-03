@@ -20,6 +20,8 @@ import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.feature.trackactions.EntityActions
+import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import kotlinx.coroutines.CoroutineScope
 import uniffi.nz_ffi.AppLink
@@ -39,7 +41,17 @@ import uniffi.nz_ffi.Screens
  * - « Reprendre » opens the player, « Explorer » opens the search.
  */
 @Composable
-fun HomeEntry(nav: NzNavigator, visible: Boolean = true, modifier: Modifier = Modifier) {
+fun HomeEntry(
+    nav: NzNavigator,
+    visible: Boolean = true,
+    modifier: Modifier = Modifier,
+    /**
+     * Changes when the player starts another title (the shell passes the
+     * playing key and state): « Écoutés récemment » is re-read from the device
+     * then, so the row follows what plays without asking the server.
+     */
+    heard: Any? = null,
+) {
     val core = NzBridge.core
     val screens: Screens? = remember(core) { core?.screens() }
     val service = remember(screens) { screens?.let(::NzHomeService) }
@@ -63,6 +75,12 @@ fun HomeEntry(nav: NzNavigator, visible: Boolean = true, modifier: Modifier = Mo
     LoadWhenShown(visible, model) { model.load() }
 
     val state by model.state.collectAsState()
+
+    // « Écoutés récemment »: re-read on each return to the page and on each
+    // title started while it is shown — a disk read, never a request.
+    LaunchedEffect(model, visible, heard) {
+        if (visible) model.refreshRecent()
+    }
 
     // TTFD (docs/agents/mobile.md, *Measures*): `reportFullyDrawn()` marks the
     // launch only once the FIRST screen has what it draws — the home's data, not
@@ -100,6 +118,13 @@ fun HomeEntry(nav: NzNavigator, visible: Boolean = true, modifier: Modifier = Mo
                 more = { row -> TrackActions.open(row, nav) },
                 moreSuggestions = model::refreshReco,
                 playMood = model::playMood,
+                openAlbum = { id -> nav.go(AppLink.Album(id)) },
+                albumMenu = { album ->
+                    EntityActions.open(
+                        EntityTarget(kind = "album", id = album.id, title = album.title, cover = album.cover, artist = album.artist),
+                        nav,
+                    )
+                },
                 openRecap = { year -> nav.go(AppLink.Recap(year.toUInt())) },
                 openPlayer = { nav.openPlayer() },
                 openSearch = { nav.go(AppLink.Search(q = null)) },

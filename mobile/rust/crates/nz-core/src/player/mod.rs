@@ -2271,6 +2271,19 @@ impl Player {
             );
             return;
         }
+        // « Écoutés récemment »: the row whose voice began — the one the machine
+        // names, or the next one a handover reached (`home/recent.rs`).
+        let started = {
+            let machine = self.lock();
+            if current.as_deref() == Some(id) {
+                machine.state.current().cloned()
+            } else {
+                machine.state.next_entry().cloned()
+            }
+        };
+        if let Some(entry) = started {
+            self.core.note_recent(&entry);
+        }
         let pending = {
             let mut machine = self.lock();
             if current.as_deref() == Some(id) {

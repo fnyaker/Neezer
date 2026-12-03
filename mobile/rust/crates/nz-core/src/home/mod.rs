@@ -42,6 +42,7 @@ mod wire;
 mod testing;
 
 pub mod prefs;
+pub mod recent;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -248,6 +249,10 @@ pub struct HomeData {
     pub reco: Vec<TrackCard>,
     pub recap: Option<RecapCard>,
     pub moods: Vec<MoodCard>,
+    /// « Écoutés récemment »: the device's own history ([`recent`]), no request.
+    /// `default`: a home cached by an older app has no such field.
+    #[serde(default)]
+    pub recent: Vec<recent::RecentAlbum>,
     pub flow: FlowState,
     pub discovery: DiscoveryState,
     /// How many of the three sections that CAN fail did (`Home.svelte#failures`):
@@ -264,6 +269,7 @@ impl HomeData {
             .is_none_or(|card| card.tracks.is_empty())
             && self.artists.is_empty()
             && self.reco.is_empty()
+            && self.recent.is_empty()
             && self.moods.is_empty()
     }
 
@@ -309,6 +315,10 @@ impl HomeData {
         }
         for track in &self.reco {
             total += track.memory_bytes();
+        }
+        for album in &self.recent {
+            total += record_bytes(&album.title, &album.artist)
+                + record_bytes(&album.id, album.cover.as_deref().unwrap_or(""));
         }
         for mood in &self.moods {
             total += record_bytes(&mood.name, &mood.subtitle)
@@ -722,6 +732,7 @@ impl Core {
             flow_live: live,
         };
         data.resume = resume;
+        data.recent = self.recent_albums();
         data.flow = self.flow_state_with(prefs);
         data.discovery = DiscoveryState {
             level: prefs.level,

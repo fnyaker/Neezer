@@ -118,6 +118,28 @@ class HomeModel(
         }
     }
 
+    /**
+     * « Écoutés récemment » again, from the device (no request): the home is
+     * read once, but a title heard since — from this page, the player or a
+     * notification — belongs in the row the next time it is seen
+     * (`Home.svelte` derives it from the `recent` store, live).
+     */
+    fun refreshRecent() {
+        scope.launch {
+            val recent = try {
+                withContext(io) { service.recentAlbums() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            _state.update { state ->
+                val ready = state.screen as? ScreenState.Ready ?: return@update state
+                if (ready.data.recent == recent) state else state.copy(screen = ready.copy(data = ready.data.copy(recent = recent)))
+            }
+        }
+    }
+
     /** « Réessayer », from the failure block. */
     fun retry() {
         val failed = _state.value.screen as? ScreenState.Failed ?: return

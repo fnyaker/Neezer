@@ -132,6 +132,14 @@ class HomeModelTest {
             suggestionCalls++
             return listOf(HomeFixtures.row("Nouveau", 0))
         }
+
+        var recent: List<uniffi.nz_ffi.RecentAlbumData> = emptyList()
+        var recentCalls = 0
+
+        override fun recentAlbums(): List<uniffi.nz_ffi.RecentAlbumData> {
+            recentCalls++
+            return recent
+        }
     }
 
     /** A `PlayerPort` that records the commands a click sends. */
@@ -177,6 +185,26 @@ class HomeModelTest {
             model.load()
             return model
         }
+    }
+
+    /**
+     * « Écoutés récemment » follows what plays: a title started since the home
+     * was read is in the row on the next refresh, from the device alone — no
+     * home request, and an unchanged row is not re-emitted.
+     */
+    @Test
+    fun aTitleHeardSinceTheHomeWasReadIsInTheRecentRow() {
+        val harness = Harness()
+        val model = harness.loaded()
+        assertEquals(emptyList<uniffi.nz_ffi.RecentAlbumData>(), model.state.value.data?.recent)
+        harness.service.recent = HomeFixtures.recent().take(2)
+        model.refreshRecent()
+        assertEquals(listOf("al-1", "al-2"), model.state.value.data?.recent?.map { it.id })
+        val before = model.state.value
+        model.refreshRecent()
+        assertTrue("the same row is the same state", before === model.state.value)
+        assertEquals("the home itself is read once", 1, harness.service.freshCalls)
+        assertEquals(2, harness.service.recentCalls)
     }
 
     @Test
