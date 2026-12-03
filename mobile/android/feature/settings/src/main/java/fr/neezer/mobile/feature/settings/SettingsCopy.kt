@@ -39,8 +39,8 @@ val SETTING_CATEGORIES: List<SettingCategory> = listOf(
     SettingCategory("viz", "Animations", NzGlyph.Sparkles, SettingGroup.Listen),
     SettingCategory("downloads", "Téléchargements", NzGlyph.Download, SettingGroup.Library),
     SettingCategory("discovery", "Découverte", NzGlyph.Compass, SettingGroup.Library),
-    SettingCategory("lan", "Appareils à proximité", NzGlyph.People, SettingGroup.Accounts),
     SettingCategory("sources", "Sources", NzGlyph.Link, SettingGroup.Accounts),
+    SettingCategory("lan", "Appareils et amis", NzGlyph.Monitor, SettingGroup.Accounts),
     SettingCategory("account", "Compte", NzGlyph.User, SettingGroup.Accounts),
     SettingCategory("help", "Assistance", NzGlyph.Info, SettingGroup.Accounts),
 )
@@ -51,11 +51,19 @@ val ADMIN_CATEGORIES: List<SettingCategory> = listOf(
     SettingCategory("server", "Serveur", NzGlyph.Archive, SettingGroup.Accounts, adminOnly = true),
 )
 
+/**
+ * `Settings.svelte#SECTIONS`' order: the admin pages sit between « Compte » and
+ * « Assistance » (Sources → Appareils et amis → Compte → Utilisateurs →
+ * Serveur → Assistance), not appended after « Assistance ».
+ */
+private val ORDERED_CATEGORIES: List<SettingCategory> =
+    SETTING_CATEGORIES.filter { it.id != "help" } + ADMIN_CATEGORIES + SETTING_CATEGORIES.filter { it.id == "help" }
+
 /** The groups, with the categories an administrator may see, in order. */
 fun categoriesFor(isAdmin: Boolean): List<Pair<SettingGroup, List<SettingCategory>>> =
     SettingGroup.entries.mapNotNull { group ->
-        val items = (SETTING_CATEGORIES + if (isAdmin) ADMIN_CATEGORIES else emptyList())
-            .filter { it.group == group }
+        val items = ORDERED_CATEGORIES
+            .filter { it.group == group && (isAdmin || !it.adminOnly) }
         items.takeIf { it.isNotEmpty() }?.let { group to it }
     }
 
