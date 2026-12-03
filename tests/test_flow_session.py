@@ -10,12 +10,14 @@ buttons steer the next choice, little by little; the energy notch holds it.
 The library is _Graph's: cluster X (Techno) and cluster Y (Jazz). X is given
 the measures of a calm record and Y those of an intense one."""
 
+import datetime
 import json
 import random
 import unittest
 
+from neezer import db as dbmod
 from neezer import discover, energy, listening
-from neezer.db import TrackAnalysis, UserTaste
+from neezer.db import ListenEvent, TrackAnalysis, UserTaste
 
 from .test_discover import count_statements
 from .test_radio_mix import _Graph
@@ -67,9 +69,11 @@ class _Session(_Graph):
         energy.invalidate()
         discover.invalidate()
         discover.forget_sessions()
-        # some taste: three X titles heard through
+        # some taste: three X titles heard through, two days ago (the Flow
+        # never replays what was heard in the last 12 h: discover.REPEAT_HOURS)
         for t in self.rows["X"][:3]:
             listening.record(self.user, t, 200)
+        ListenEvent.update(at=dbmod.now() - datetime.timedelta(days=2)).execute()
         self.X = {t.id for t in self.rows["X"]}
         self.Y = {t.id for t in self.rows["Y"]}
 
@@ -123,10 +127,12 @@ class FlowNextTestCase(_Session):
             return self.share(self.picks(discover.Session(heard=[(x, -1) for x in xs[:k]])), self.X)
 
         base, one, three, five = after(0), after(1), after(3), after(5)
-        # measured (40 picks, the person's taste in X): X 95-97 % with no skip,
-        # 97 % after one, 80 % after three in a row, 27 % after five; before
-        # the streak counted, five in a row still left 90-97 % (a near genre
-        # only gets x0.19, a far one is out of the discovery band).
+        # measured (40 picks, the person's taste in X, 10 runs): X 95-97 % with
+        # no skip, 90-97 % after one, 78-92 % after three in a row, 7.5 % after
+        # five; before the streak counted, five in a row still left 90-97 % (a
+        # near genre only gets x0.19, a far one is out of the discovery band).
+        # Since the known share fell (tests/test_flow_discovery.py) five in a
+        # row also leave less of X than the 27 % they did.
         self.assertGreaterEqual(one, 0.85)
         self.assertGreaterEqual(one, three)
         self.assertLess(five, 0.6, (base, one, three, five))
@@ -134,7 +140,11 @@ class FlowNextTestCase(_Session):
         # one title heard through ends the streak
         healed = discover.Session(heard=[(x, -1) for x in xs[:5]] + [(self.rows["X"][4].id, 1)])
         self.assertEqual(healed.skip_streak(), 0)
-        self.assertGreater(self.share(self.picks(healed), self.X), 0.85)
+        # measured 82-95 % over 10 runs (92-97 % when the known share was
+        # 56 % at this level instead of 33 %), against 7.5 % during the streak
+        healed_x = self.share(self.picks(healed), self.X)
+        self.assertGreaterEqual(healed_x, 0.75)
+        self.assertGreater(healed_x, five + 0.5)
 
     def test_with_no_notch_what_is_heard_through_sets_a_soft_aim(self):
         ys = [(t.id, 1) for t in self.rows["Y"][-4:]]
