@@ -9623,6 +9623,13 @@ animations off sans le mode éco ».
   `touch` à l'échec). Le constructeur du menu (`Core::track_menu`) lit aussi l'ensemble : « Retirer
   des favoris » ne dépend plus de la ligne lue il y a dix minutes. Un test qui touche `NzLikes` le
   vide avant et après (`NzLikes.forget()`) : c'est un objet de processus.
+- **La copie disque des cœurs se cherche UNE fois par session** (`Core::ensure_liked`, `Liked::copy_read`).
+  Chaque cœur dessiné (une ligne par image sur une file de 4 000) demande `track_liked` ; tant que
+  l'ensemble n'était pas connu, chaque appel relisait `/me/favorite-ids` sur disque, et un compte sans
+  copie le relisait à chaque image. Un raté est retenu ; `seed_liked` (la réponse du serveur) remplace
+  l'ensemble, `forget_liked` (déconnexion) remet tout à zéro. Côté Kotlin, `NzLikes` garde UN `Screens`
+  par cœur (`screensOf`) : `core.screens()` construit un objet natif par appel.
+  (`a_missing_copy_of_the_hearts_is_looked_for_once` : 1 000 lectures, 0 relecture après le raté.)
 - **Les onglets savent ce qui a bougé : `bridge/NzLibrary`.** Les trois racines d'onglet restent
   composées (SB2) et lisaient chaque liste une fois. Un compteur par rayon (`NzShelf`) ; chaque
   écrivain l'incrémente APRÈS l'écriture acceptée, dans l'implémentation réelle du port (pas dans le
