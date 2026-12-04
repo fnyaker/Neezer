@@ -3,7 +3,9 @@ package fr.neezer.mobile.feature.nowplaying
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -142,16 +144,49 @@ private fun PlayerGround(cover: String?, seed: String?) {
             }
         }
     }
+    DisposableEffect(Unit) {
+        onDispose {
+            PlayerGroundState.base = null
+            PlayerGroundState.top = null
+        }
+    }
+    SideEffect {
+        PlayerGroundState.base = base
+        PlayerGroundState.top = top
+        PlayerGroundState.fade = { fade.value }
+    }
+    PlayerGroundLayers(base, top, { fade.value }, tagged = true)
+}
+
+/** What the player's ground paints, for a pane's glass to show ([PlayerGroundUnderlay]). */
+private object PlayerGroundState {
+    var base by mutableStateOf<BackdropLayer?>(null)
+    var top by mutableStateOf<BackdropLayer?>(null)
+    var fade: () -> Float = { 1f }
+}
+
+@Composable
+private fun PlayerGroundLayers(base: BackdropLayer?, top: BackdropLayer?, fade: () -> Float, tagged: Boolean) {
     val bg = Sillon.colors.bg
     Box(Modifier.fillMaxSize()) {
-        base?.let { layer -> BackdropField(layer, Modifier, shell = false) }
-        top?.let { layer -> BackdropField(layer, Modifier.graphicsLayer { alpha = fade.value }, shell = false) }
+        base?.let { layer -> BackdropField(layer, Modifier, shell = false, tagged = tagged) }
+        top?.let { layer -> BackdropField(layer, Modifier.graphicsLayer { alpha = fade() }, shell = false, tagged = tagged) }
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Brush.verticalGradient(0f to bg.copy(alpha = 0.68f), 1f to bg.copy(alpha = 0.92f))),
         )
     }
+}
+
+/**
+ * The full-screen player's ground again, for its panes (`LocalNzSheetGround`,
+ * `onPhoto`): the SAME layers and fade the player paints, no decode, no fade of
+ * its own — the web's `.sheet.on-photo` frosts the very sleeve behind it.
+ */
+@Composable
+fun PlayerGroundUnderlay() {
+    PlayerGroundLayers(PlayerGroundState.base, PlayerGroundState.top, PlayerGroundState.fade, tagged = false)
 }
 
 @Composable
@@ -199,15 +234,43 @@ private fun ShellGround(cover: String?) {
         if (next == null) return@LaunchedEffect
         alpha.animateTo(1f, tween(if (first) SHELL_INTRO_MS else SHELL_IN_MS, easing = FastOutSlowInEasing))
     }
+    DisposableEffect(Unit) { onDispose { ShellGroundState.shown = null } }
+    SideEffect {
+        ShellGroundState.shown = shown
+        ShellGroundState.alpha = { alpha.value }
+    }
+    ShellGroundLayers(shown, { alpha.value }, tagged = true)
+}
+
+/** What the app's ground paints, for a sheet's glass to show ([ShellGroundUnderlay]). */
+private object ShellGroundState {
+    var shown by mutableStateOf<BackdropLayer?>(null)
+    var alpha: () -> Float = { 1f }
+}
+
+@Composable
+private fun ShellGroundLayers(shown: BackdropLayer?, alpha: () -> Float, tagged: Boolean) {
     Box(Modifier.fillMaxSize()) {
         shown?.let { layer ->
-            Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value }) {
-                BackdropField(layer, Modifier, shell = true)
+            Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha() }) {
+                BackdropField(layer, Modifier, shell = true, tagged = tagged)
                 layer.tint?.let { tint -> TintWash(tint) }
             }
         }
         ShellScrim()
     }
+}
+
+/**
+ * The app's ground again, for a sheet's glass (`LocalNzSheetGround`): the
+ * SAME layer, level, tint and fade the shell paints, read from the shell —
+ * no second decode, no fade of its own. What a 22 px `backdrop-filter` over
+ * the page leaves on the web: the blurred sleeve under the scrim.
+ */
+@Composable
+fun ShellGroundUnderlay() {
+    if (Sillon.motion.eco) return
+    ShellGroundLayers(ShellGroundState.shown, ShellGroundState.alpha, tagged = false)
 }
 
 /**
@@ -289,7 +352,7 @@ private fun ShellScrim() {
 
 /** One blurred field — the sleeve or the title's groove — at its level and overscan. */
 @Composable
-private fun BackdropField(layer: BackdropLayer, modifier: Modifier, shell: Boolean) {
+private fun BackdropField(layer: BackdropLayer, modifier: Modifier, shell: Boolean, tagged: Boolean = true) {
     val saturation = if (shell) SHELL_SATURATION else BACKDROP_SATURATION
     val overscan = if (shell) SHELL_SCALE else BACKDROP_SCALE
     Image(
@@ -307,12 +370,18 @@ private fun BackdropField(layer: BackdropLayer, modifier: Modifier, shell: Boole
             // What a bench waits on: "the field is painted", an event, never a
             // sleep (rule: tests wait on events, not clocks) — and WHICH field:
             // the groove paints first, the sleeve after.
-            .testTag(
-                when {
-                    shell && layer.sleeve -> SHELL_BACKDROP_COVER_TAG
-                    shell -> SHELL_BACKDROP_TAG
-                    layer.sleeve -> PLAYER_BACKDROP_COVER_TAG
-                    else -> PLAYER_BACKDROP_TAG
+            .then(
+                if (!tagged) {
+                    Modifier
+                } else {
+                    Modifier.testTag(
+                        when {
+                            shell && layer.sleeve -> SHELL_BACKDROP_COVER_TAG
+                            shell -> SHELL_BACKDROP_TAG
+                            layer.sleeve -> PLAYER_BACKDROP_COVER_TAG
+                            else -> PLAYER_BACKDROP_TAG
+                        },
+                    )
                 },
             ),
     )

@@ -367,6 +367,11 @@ fun NzApp(graph: AppGraph) {
  * haut et la `bottomBar` et laissait celle-ci visible en dessous (bug du
  * propriétaire, 2026-11-26).
  */
+/** The shell's ground, for every sheet opened over a page. */
+private val shellSheetGround = fr.neezer.mobile.designsystem.NzSheetGroundSpec(onPhoto = false) {
+    fr.neezer.mobile.feature.nowplaying.ShellGroundUnderlay()
+}
+
 @Composable
 internal fun ShellFrame(
     wide: Boolean,
@@ -390,6 +395,9 @@ internal fun ShellFrame(
         )
         androidx.compose.runtime.CompositionLocalProvider(
             fr.neezer.mobile.designsystem.LocalNzPageGround provides androidx.compose.ui.graphics.Color.Transparent,
+            // A sheet's glass shows THIS ground, aligned to the window (the web's
+            // tier 3: 78 % over the veil, `backdrop-filter` on the page).
+            fr.neezer.mobile.designsystem.LocalNzSheetGround provides shellSheetGround,
         ) {
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
@@ -423,7 +431,11 @@ internal fun ShellFrame(
                 }
             }
         }
-        overlay()
+        // The overlay's sheets (a track's menu over the player, a picker) sit on
+        // the same ground; the full-screen player hands its own to its panes.
+        androidx.compose.runtime.CompositionLocalProvider(
+            fr.neezer.mobile.designsystem.LocalNzSheetGround provides shellSheetGround,
+        ) { overlay() }
     }
 }
 
