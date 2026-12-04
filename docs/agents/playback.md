@@ -160,6 +160,20 @@ heard after 3.15 / 3.65 / 6.55 s with ≤ 0.2 s of overlap → 0.1 s with 1.45 s
 185 steady samples where the screen named another title than the one heard → 0; with no head 6.6 s → 3.55 s;
 graph and direct, phone and desktop, Flow and album the same.
 
+**The length the person sees is the TRACK's, never the element's while it plays a head or a slice**
+(`Player.svelte#shownDuration`, which feeds `player.setProgress`, so every rail — mini bar, full-screen
+phone and desktop — the lock screen's `setPositionState` and the Flow's "time left"). Reported 2026-12-04:
+« la transition s'affiche comme une courte piste (6 secs) qui ensuite passe à la vraie piste ». A « Suivant »
+overlapped (or cut) onto a title whose head was on the device adopted the head element, `audioOffset` 0, and
+`shownDuration` fell through to `audio.duration`: the head's own `HEAD_SECONDS` = 6, until the hand-over to
+the `?start=` stream ~5.7 s later restored the track's length. The sound was right; the rail ran a 6-s title
+to its end and then grew. While `curIsHead`, the shown length is `$current.duration`, as `trackLength()`
+already did for the fade's deadline. `test/flowfade/run.mjs` samples every `.seek` rail's `max` and the last
+`setPositionState` duration every 50 ms in all seven scenarios: old code, the five with heads (graph and
+direct, overlapped and plain cut, Flow and album, phone and desktop) each showed **334-336 rail / 350-351
+session samples of 12-s titles as 6.01 s** over three taps (~5.6 s per tap); fixed, 0 / 0 in all seven. Any new source that holds only part of a track (a head, a slice, a preview) must say so
+to `shownDuration` before its first `timeupdate`.
+
 **Behind a locked screen the app's next-list is a LEASE, not the queue** (`Player.svelte#updateNativeNext`,
 `nativeplayer.js`, `android/…/NativeAudio.kt`). The page names what follows and the app follows it while its activity is stopped;
 bridge 10 names **32 titles visible and up to 200 compact entries when the activity stops**, and asks the page for more
