@@ -144,6 +144,24 @@ pub struct OfflineState {
     /// patches them before publishing): a screen re-reads the rows it shows.
     #[uniffi(default = 0)]
     pub downloaded_version: u64,
+    /// The title being written right now, with its bytes, or `None`. Last and
+    /// defaulted, so a Kotlin caller written before it still compiles.
+    #[uniffi(default = None)]
+    pub running: Option<RunningDownload>,
+}
+
+/// The title the worker is writing: what lets a single title's button say how
+/// far it is (`bytes / total`) instead of « 0 / 1 » until it lands.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct RunningDownload {
+    /// The stream id it is stored under.
+    pub key: String,
+    pub title: String,
+    /// The contexts (`album:7`, `track:<id>`) still waiting for it.
+    pub contexts: Vec<String>,
+    pub bytes: u64,
+    /// What the server announced, 0 when it did not.
+    pub total: u64,
 }
 
 /// The download queue changed, or a set finished/failed. Pushed on a Rust
@@ -212,6 +230,13 @@ impl From<core::OfflineState> for OfflineState {
             storage: state.storage.into(),
             note: state.note,
             downloaded_version: state.downloaded_version,
+            running: state.running.map(|running| RunningDownload {
+                key: running.key,
+                title: running.title,
+                contexts: running.contexts,
+                bytes: running.bytes,
+                total: running.total,
+            }),
         }
     }
 }

@@ -54,6 +54,7 @@ mod flow;
 mod listen;
 mod persist;
 mod quality;
+mod ram;
 mod sleep;
 mod source;
 mod warm;
@@ -63,7 +64,7 @@ mod tests;
 
 pub use fault::{FAULT_SKIPS_MAX, Faults};
 pub use flow::{Fill, Filler};
-pub use listen::{EpisodeProgress, Reports};
+pub use listen::{EpisodeProgress, ListenOutbox, Reports};
 pub use persist::Store;
 pub use quality::{
     AudioSettings, BANDS, Ladder, MAX_CROSSFADE_S, Normalization, Quality, RUNG_128_BYTES_PER_S,
@@ -73,7 +74,7 @@ pub use sleep::{SLEEP_FADE_MS, Sleep, SleepState, SleepTimer};
 
 pub use source::{Failures, ServerOpener};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -114,6 +115,8 @@ const FADE_TICK: Duration = Duration::from_millis(100);
 const EVENT_TICK: Duration = Duration::from_millis(200);
 /// The queue is written at most this often while it moves.
 const PERSIST_EVERY_MS: u64 = 5_000;
+/// How long a quit waits for the listens already queued (`ListenOutbox`).
+const LISTEN_DRAIN: Duration = Duration::from_secs(2);
 
 // Locks taken by the CURRENT thread, so `command()`'s count is exact even with
 // a busy worker taking its own.
@@ -499,6 +502,10 @@ pub struct Player {
     start: Instant,
     /// The next titles kept whole on the device (`warm.rs`, `playcache.js`).
     warmer: warm::Warmer,
+    /// The next row's encoded bytes, in memory (`ram.rs`).
+    ram: Arc<ram::NextInRam>,
+    /// The listens, sent off the skip's path (`listen.rs`).
+    listens: Arc<ListenOutbox>,
 }
 
 /// The locked state: the machine, its settings and what the snapshot carries.
@@ -744,6 +751,9 @@ enum Job {
     Screen(bool),
     /// `warm.rs` published this row into the play cache.
     Warmed(String),
+    /// Memory pressure (`onTrimMemory`): the RAM slot was let go, and a
+    /// preloaded voice still decoding from it is rebuilt from disk.
+    Trim,
     Shutdown,
 }
 
@@ -781,6 +791,11 @@ struct Work {
     last_queue_version: u64,
     /// Rows whose unreadable play-cache copy was already forgotten once.
     forgot: std::collections::HashSet<String>,
+    /// The effects being performed come from the PERSON (a command), not from
+    /// the engine (an end, a retry): only then may the platform's device
+    /// buffer be flushed — at a natural end it holds the last second of the
+    /// title, which must be heard.
+    manual: bool,
 }
 
 impl Player {
@@ -801,6 +816,7 @@ impl Player {
         let streaming = Arc::new(AtomicBool::new(false));
         let rate = Arc::new(AtomicU64::new(0));
         let (gone_tx, gone_rx) = watch::channel(false);
+        let ram = ram::NextInRam::new();
         let opener = Arc::new(ServerOpener::new(
             Arc::clone(&core),
             runtime.handle().clone(),
@@ -809,7 +825,9 @@ impl Player {
             Arc::clone(&failures),
             Arc::clone(&streaming),
             gone_tx,
+            Arc::clone(&ram),
         ));
+        let listens = ListenOutbox::start(Arc::clone(&core), runtime.handle(), opener.gone());
         // LN13: the engine takes its opener ONCE, and the phone builds its player
         // from the first screen — before the LAN node can exist (a node enrols
         // against the session's client). `PlayerSource` is that stable opener: the
@@ -894,8 +912,11 @@ impl Player {
                             .unwrap_or_else(|err| err.into_inner())
                             .send(Job::Warmed(id));
                     }),
+                    Arc::clone(&ram),
                 )
             },
+            ram,
+            listens: Arc::clone(&listens),
         });
 
         // The settings the engine starts with, applied once so a restored
@@ -904,7 +925,12 @@ impl Player {
 
         let worker = {
             let player = Arc::clone(&player);
-            let reports = Reports::new(Arc::clone(&core), runtime.handle().clone(), gone_rx);
+            let reports = Reports::new(
+                Arc::clone(&core),
+                runtime.handle().clone(),
+                gone_rx,
+                Arc::clone(&listens),
+            );
             let work = Work {
                 jobs: jobs_rx,
                 reports,
@@ -922,6 +948,7 @@ impl Player {
                 radio: RadioSession::default(),
                 last_queue_version: queue_version,
                 forgot: std::collections::HashSet::new(),
+                manual: false,
             };
             std::thread::Builder::new()
                 .name("nz-player".to_owned())
@@ -974,6 +1001,13 @@ impl Player {
     /// is inside a report, and a tap on play must wake a player the restore left
     /// paused. Both are one atomic store and a conditional notify in `nz-audio`.
     pub fn command(&self, cmd: Command, tap_ns: u64) {
+        let cmd = match self.offline_queue(cmd) {
+            Ok(cmd) => cmd,
+            Err(cause) => {
+                self.publish_fault(cause);
+                return;
+            }
+        };
         let now = self.now_ms();
         self.tap_ns.store(tap_ns, Ordering::SeqCst);
         TAKEN.with(|taken| taken.set(0));
@@ -992,6 +1026,7 @@ impl Player {
         let was_step = matches!(&cmd, Command::Next | Command::Prev);
         let engine_before = self.engine.current_id();
         let preloaded = self.engine.preloaded_id();
+        let preloading = self.engine.preloading_id();
         let (action, playing, replacing, soften) = {
             let mut machine = self.lock();
             let action = machine.apply_command(cmd, now);
@@ -1006,10 +1041,16 @@ impl Player {
             // new title and cover for as long as the stream takes to open: the
             // screen names the row the person chose, so that is the one the
             // speaker serves or the silence of "loading".
+            //
+            // A skip onto the row whose preload is still OPENING is not a step
+            // away either: dropping the voices would cancel that open, and the
+            // worker's load adopts it instead (`Engine::adopt_preloading`),
+            // silencing the voice left behind there.
             let steps_away = was_step
                 && engine_before.is_some()
                 && engine_before != new_row
-                && preloaded != new_row;
+                && preloaded != new_row
+                && (new_row.is_none() || preloading != new_row);
             let replacing = was_queue
                 || (was_jump && engine_before.is_some() && engine_before != new_row)
                 || steps_away;
@@ -1283,14 +1324,41 @@ impl Player {
 
     /// The counted bytes of what the player holds in memory (worker rule 4):
     /// the queue's rows, their strings, and the list a screen reads.
+    ///
+    /// Plus the next row's encoded bytes kept in RAM (`ram.rs`), and what a voice
+    /// still decodes from a slot it let go: up to 16 MiB each, counted.
     pub fn memory_bytes(&self) -> u64 {
-        let machine = self.lock();
-        machine
-            .state
-            .queue()
-            .iter()
-            .map(|entry| entry_bytes(entry))
-            .sum()
+        let queue: u64 = {
+            let machine = self.lock();
+            machine
+                .state
+                .queue()
+                .iter()
+                .map(|entry| entry_bytes(entry))
+                .sum()
+        };
+        queue + self.ram.bytes()
+    }
+
+    /// Android's `onTrimMemory` (or any memory pressure): lets go of the RAM
+    /// slot that holds the next row. Nothing else is dropped — the next row is
+    /// still on disk (the play cache) and its preloaded voice is untouched — and
+    /// nothing refills the slot before the queue moves on.
+    ///
+    /// The preloaded voice may itself be decoding FROM the slot (a voice reads
+    /// the bytes it was built with): the worker rebuilds it from the disk copy,
+    /// so those bytes go too. A voice already PLAYING from them keeps them
+    /// until it ends, and they stay counted until then.
+    pub fn trim_memory(&self) {
+        self.ram.clear();
+        self.core.set_queue_bytes(self.memory_bytes());
+        let _ = self.jobs.send(Job::Trim);
+    }
+
+    /// The bytes the RAM slot holds right now (a test reads it).
+    #[cfg(test)]
+    pub(crate) fn ram_bytes(&self) -> u64 {
+        self.ram.bytes()
     }
 
     /// How many times the machine's lock was taken — the acceptance's "1 lock".
@@ -1305,6 +1373,11 @@ impl Player {
         }
         let _ = self.jobs.send(Job::Shutdown);
         self.warmer.cancel();
+        // The listens already queued are sent before the link is let go: the
+        // blocking POST this queue replaced had always finished by now.
+        if !self.listens.drain(LISTEN_DRAIN) {
+            tracing::debug!(left = self.listens.pending(), "listens left unsent at quit");
+        }
         // Every in-flight wait of the opener gives up at once, so the engine's
         // threads leave the runtime instead of waiting for their next chunk.
         self.opener.shutdown();
@@ -1320,6 +1393,7 @@ impl Player {
                 Arc::clone(&self.core),
                 self.runtime_handle(),
                 self.opener.gone(),
+                Arc::clone(&self.listens),
             ),
             meta: HashMap::new(),
             loudness: HashMap::new(),
@@ -1335,6 +1409,7 @@ impl Player {
             radio: RadioSession::default(),
             last_queue_version: 0,
             forgot: std::collections::HashSet::new(),
+            manual: false,
         };
         self.report_progress(now, &mut work, true);
         self.perform(effects, now, Some(&mut work));
@@ -1376,6 +1451,9 @@ impl Player {
                 Err(RecvTimeoutError::Timeout) => {
                     let now = self.now_ms();
                     self.tick(now, &mut work);
+                    // The RAM a voice let go of when it ended is counted until
+                    // then: the core's total follows it on the next tick.
+                    self.core.set_queue_bytes(self.memory_bytes());
                     // The sleep timer and a stall pause through the tick, and a
                     // tick has no effect list to carry that to the mixer.
                     self.transport_now();
@@ -1386,6 +1464,8 @@ impl Player {
     }
 
     fn handle(&self, job: Job, work: &mut Work) {
+        // A command is the person's; an engine event, a tick or a warm is not.
+        work.manual = matches!(job, Job::Act(..));
         match job {
             Job::Shutdown => {}
             Job::Act(Action::Effects(effects), now) => {
@@ -1419,7 +1499,23 @@ impl Player {
             }
             Job::Screen(on) => self.set_read_ahead(on),
             Job::Warmed(id) => self.preload_from_disk(&id, work),
+            Job::Trim => {
+                if self.ram.bytes() > 0 {
+                    let next = {
+                        let machine = self.lock();
+                        machine.state.next_entry().cloned()
+                    };
+                    if let Some(next) = next
+                        && next.reference().is_some()
+                        && self.engine.preloaded_id().as_deref() == next.reference()
+                    {
+                        self.preload(Some(&next), work);
+                    }
+                }
+                self.core.set_queue_bytes(self.memory_bytes());
+            }
         }
+        work.manual = false;
         // Every job that can move the transport (an advance, an end, a stall, a
         // sleep deadline) ends here, so the engine hears it in the same turn.
         self.transport_now();
@@ -1633,9 +1729,61 @@ impl Player {
             // the `User` lane when the trim is on and they were not measured
             // yet) put a round trip of the phone's link in front of a voice that
             // was already decoded — « Suivant » waited on it.
-            let promoted = position <= 0.001
-                && self.engine.preloaded_id().as_deref() == Some(reference.as_str())
-                && self.engine.skip_to_preloaded(&reference, audio_quality);
+            //
+            // **At the rung it was built at**, when that is the ladder's doing:
+            // under Auto the ladder may have moved between the preload and the
+            // tap (`a_skip_plays_the_preloaded_voice_after_the_ladder_stepped_down`:
+            // preloaded at 320, Auto at 64 by the tap, and the voice already
+            // decoded was thrown away for a cold open at 64). Playing it NOW
+            // beats a cold stream at a slightly different rate (rule 1(a)). A
+            // metered ceiling is still honoured, and a FIXED setting still
+            // reloads at what the person chose.
+            let soften = self.softens();
+            let manual = work.as_deref().is_some_and(|work| work.manual);
+            let start = position <= 0.001;
+            let preloaded = self
+                .engine
+                .preloaded_voice()
+                .filter(|(id, _)| start && id == &reference)
+                .and_then(|(_, built)| self.promotable(built, audio_quality));
+            let adoptable = start
+                && preloaded.is_none()
+                && self.engine.preloading_id().as_deref() == Some(reference.as_str());
+            // The platform's device buffer (AAudio: 0.5–1 s) still holds the row
+            // left behind: dropped on a MANUAL change, so the row chosen is heard
+            // after the device's restart instead of after the whole buffer. Not
+            // with « Adoucir », whose fade-out is that audio.
+            if manual && !soften {
+                self.engine.flush_output();
+            }
+            let promoted =
+                preloaded.is_some_and(|built| self.engine.skip_to_preloaded(&reference, built));
+            // The preload of this row is still OPENING: that open becomes the
+            // load (`Engine::adopt_preloading`) instead of being dropped for a
+            // second request — the tap during a slow preload.
+            let adopted = !promoted
+                && adoptable
+                && self
+                    .engine
+                    .adopt_preloading(&reference, soften && self.engine.is_playing());
+            if adopted {
+                tracing::debug!(id = %reference, "the preload still opening is the load");
+            }
+            // `command()` left the voice playing for a preload it expected to
+            // adopt; that preload landed or failed in between and this is a
+            // plain open after all: the row left behind must not play on under
+            // the row chosen while it opens.
+            if adoptable
+                && !promoted
+                && !adopted
+                && self
+                    .engine
+                    .current_id()
+                    .is_some_and(|playing| playing != reference)
+            {
+                self.drop_voices(soften);
+            }
+            let promoted = promoted || adopted;
             if !promoted && let Some(work) = work.as_deref_mut() {
                 self.prime(entry, work, true);
                 let meta = work.meta.get(&reference).copied().unwrap_or_default();
@@ -1695,8 +1843,12 @@ impl Player {
         };
         // The SPA's `get(playable)`: the row being heard has its voice.
         let playable = current.is_some() && self.engine.current_id() == current;
-        self.warmer
-            .offer(rows, api_quality(to_audio_quality(quality)), playable);
+        self.warmer.offer(
+            rows,
+            api_quality(to_audio_quality(quality)),
+            playable,
+            current.as_deref(),
+        );
     }
 
     /// The warmer finished the NEXT row while its preloaded voice still reads
@@ -2240,6 +2392,8 @@ impl Player {
                 self.first_audible_ns
                     .store(now.saturating_mul(1_000_000), Ordering::SeqCst);
                 self.playing.store(true, Ordering::SeqCst);
+                // The row is heard: a listen waiting for the link may go.
+                self.listens.sounded();
                 self.on_started(&id, position_s, now, work);
             }
             EngineEvent::Ended { id, generation } => {
@@ -2732,6 +2886,90 @@ impl Player {
         tracing::debug!(kept, "queue persisted");
     }
 
+    /// « Ne lire que les titres téléchargés » — `webapp/src/lib/playfilter.js`,
+    /// ported. With the link down and the setting on (its default), a play that
+    /// REPLACES the queue (`PlayQueue`, `ShufflePlay`: the web's `playQueue` and
+    /// `shufflePlay`, the only two that call `filterQueue`) keeps only the titles
+    /// this device can play: a download, or a file of the play cache. Queuing the
+    /// others only stalls and skips through them. Nothing left: « Aucun titre
+    /// disponible hors-ligne » and the queue is left as it was; some dropped:
+    /// « Hors-ligne : lecture des N titre(s) disponibles ». The tapped title
+    /// keeps its place when it survives, else the first one plays (the web's
+    /// `indexOf < 0 → 0`).
+    ///
+    /// Before this, nothing read the setting: an offline tap on an album queued
+    /// every title and the player walked through « serveur injoignable ».
+    ///
+    /// Cost: online, one atomic read. Offline, the downloads are a set in memory
+    /// (`Offline::device_keys`, stream ids and the row ids aliased to them) and
+    /// the play cache ONE query, whatever the queue's length (4 000 rows).
+    fn offline_queue(&self, cmd: Command) -> Result<Command, String> {
+        if !matches!(cmd, Command::PlayQueue { .. } | Command::ShufflePlay { .. }) {
+            return Ok(cmd);
+        }
+        if self.core.network().is_online() {
+            return Ok(cmd);
+        }
+        let cache = self.core.cache();
+        if !cache
+            .kv()
+            .get::<bool>("offline.onlyDownloaded")
+            .unwrap_or(true)
+        {
+            return Ok(cmd);
+        }
+        let mut here: HashSet<String> = crate::offline::get()
+            .map(|offline| offline.device_keys())
+            .unwrap_or_default();
+        if let Ok(entries) = cache.play_cache().entries() {
+            here.extend(
+                entries
+                    .into_iter()
+                    .map(|(track, _)| track.as_str().to_owned()),
+            );
+        }
+        let playable_here = |track: &TrackRef| {
+            here.contains(&track.id)
+                || here.contains(&track.key)
+                || track.reference().is_some_and(|id| here.contains(&id))
+        };
+        let (tracks, start, context, shuffle) = match cmd {
+            Command::PlayQueue {
+                tracks,
+                start,
+                context,
+            } => (tracks, Some(start), context, false),
+            Command::ShufflePlay { tracks, context } => (tracks, None, context, true),
+            other => return Ok(other),
+        };
+        let total = tracks.len();
+        let tapped = start.and_then(|at| tracks.get(at as usize).cloned());
+        let kept: Vec<TrackRef> = tracks.into_iter().filter(|t| playable_here(t)).collect();
+        if kept.is_empty() {
+            return Err("Aucun titre disponible hors-ligne".to_owned());
+        }
+        if kept.len() < total {
+            self.publish_fault(format!(
+                "Hors-ligne : lecture des {} titre(s) disponibles",
+                kept.len()
+            ));
+        }
+        if shuffle {
+            return Ok(Command::ShufflePlay {
+                tracks: kept,
+                context,
+            });
+        }
+        let start = tapped
+            .and_then(|tapped| kept.iter().position(|t| *t == tapped))
+            .unwrap_or(0) as u32;
+        Ok(Command::PlayQueue {
+            tracks: kept,
+            start,
+            context,
+        })
+    }
+
     /// A failure the person must be told about, on the worker thread and
     /// holding no lock.
     fn publish_fault(&self, cause: String) {
@@ -2883,6 +3121,33 @@ impl Player {
             .unwrap_or(false)
     }
 
+    /// The rung a preloaded voice built at `built` may be promoted at, when the
+    /// row is now asked at `asked`: its own when they agree, or when the
+    /// difference is the Auto ladder's (never above a metered ceiling).
+    fn promotable(
+        &self,
+        built: nz_audio::Quality,
+        asked: nz_audio::Quality,
+    ) -> Option<nz_audio::Quality> {
+        if built == asked {
+            return Some(built);
+        }
+        let (auto, cap) = {
+            let machine = self.lock();
+            (
+                machine.audio.quality == Quality::Auto,
+                machine.audio.metered_cap,
+            )
+        };
+        if !auto {
+            return None;
+        }
+        if self.core.network().metered() && rung_rank(built) > rung_rank(to_audio_quality(cap)) {
+            return None;
+        }
+        Some(built)
+    }
+
     fn effective_quality(&self) -> Quality {
         let machine = self.lock();
         self.quality_locked(&machine)
@@ -2958,6 +3223,16 @@ fn entries_of(tracks: Vec<TrackRef>) -> Vec<Entry> {
         .into_iter()
         .filter_map(|track| track.entry())
         .collect()
+}
+
+/// 0 is the smallest body (64), 3 the largest (FLAC).
+fn rung_rank(quality: nz_audio::Quality) -> u8 {
+    match quality {
+        nz_audio::Quality::Opus64 => 0,
+        nz_audio::Quality::Opus128 => 1,
+        nz_audio::Quality::Opus320 => 2,
+        nz_audio::Quality::Flac => 3,
+    }
 }
 
 fn to_audio_quality(quality: Quality) -> nz_audio::Quality {

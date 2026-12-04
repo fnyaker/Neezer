@@ -1,6 +1,7 @@
 package fr.neezer.mobile.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import fr.neezer.mobile.bridge.NzBridge
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,37 @@ class NzApplication : Application() {
         // token, and the next Réglages visit asks again — which is what makes the
         // administrator categories reappear once the link is back.
         processScope.launch { restoreSession() }
+    }
+
+    /**
+     * The system is short of memory: the player lets go of the next title it
+     * keeps in RAM (`PlayerApi.trimMemory`, up to 16 MiB; the skip then reads
+     * the disk copy). NOT at `UI_HIDDEN`: the screen off while music plays is
+     * exactly when that title must stay in memory. A process that plays holds
+     * a foreground service and is never sent `BACKGROUND`, so that level only
+     * reaches an app that is idle in the cached list; `RUNNING_LOW` and
+     * `RUNNING_CRITICAL` are what Android 13 and older send to a playing app
+     * under pressure. The call only queues a job on the player's worker.
+     */
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val pressed = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (pressed) trimPlayerMemory()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimPlayerMemory()
+    }
+
+    private fun trimPlayerMemory() {
+        processScope.launch {
+            runCatching { NzBridge.core?.player()?.trimMemory() }
+                .onFailure { cause -> Log.w(TAG, "trim memory: ${cause::class.java.simpleName}") }
+        }
     }
 
     private suspend fun restoreSession() {

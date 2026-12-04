@@ -534,7 +534,10 @@ fun NzAppearanceTheme(content: @Composable () -> Unit) {
     val sleeve by androidx.compose.animation.animateColorAsState(
         targetValue = appearance.sleeve,
         animationSpec = if (glides) {
-            androidx.compose.animation.core.tween(fr.neezer.mobile.designsystem.NzDur.Screen)
+            // `app.css`: `--cover-ac` glides over 600 ms, `cubic-bezier(.4,0,.2,1)`
+            // (FastOutSlowIn is that exact curve) — the same walk as the
+            // backdrop's dissolve, so the colour and the sleeve land together.
+            androidx.compose.animation.core.tween(600, easing = androidx.compose.animation.core.FastOutSlowInEasing)
         } else {
             androidx.compose.animation.core.snap()
         },

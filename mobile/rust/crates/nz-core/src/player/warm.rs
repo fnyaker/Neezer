@@ -29,6 +29,11 @@
 //! - **Only audio is cached**: a body that does not start with `OggS` or `fLaC`
 //!   is dropped (`playcache.js#isOgg`) — the play cache must never hand the
 //!   decoder a page it cannot probe.
+//! - **The NEXT row is also kept in RAM** (`ram.rs`, the person's ask of
+//!   2026-12-04): the body of its fetch is kept while it is written, or, when it
+//!   is already on the device, the file is read once — no new request either
+//!   way, and only from here, after the row being heard is playable and the
+//!   3 s delay. With « Précharger » off, only that free read is done.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -68,6 +73,8 @@ pub(crate) struct Warmer {
     /// network-backed preloaded voice from the finished file.
     on_published: Arc<dyn Fn(String) + Send + Sync>,
     delay: Duration,
+    /// The next row's encoded bytes (`ram.rs`).
+    ram: Arc<super::ram::NextInRam>,
 }
 
 impl Warmer {
@@ -75,6 +82,7 @@ impl Warmer {
         core: Arc<Core>,
         runtime: tokio::runtime::Handle,
         on_published: Arc<dyn Fn(String) + Send + Sync>,
+        ram: Arc<super::ram::NextInRam>,
     ) -> Self {
         Self {
             core,
@@ -83,19 +91,41 @@ impl Warmer {
             plan: Mutex::new(Plan::default()),
             on_published,
             delay: START_DELAY,
+            ram,
         }
     }
 
-    /// Abandons whatever is running (a skip, a new queue, the app closing).
+    /// Abandons whatever is running (a skip, a new queue, the app closing),
+    /// and lets go of the RAM slot.
     pub(crate) fn cancel(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         *self.plan.lock().unwrap_or_else(|err| err.into_inner()) = Plan::default();
+        self.ram.clear();
     }
 
     /// Offers the rows after the one being heard (up to `PREFETCH_MAX`, nearest
     /// first). `playable` is the SPA's `get(playable)`: nothing starts while the
     /// current row is still opening. Cheap when nothing changed.
-    pub(crate) fn offer(&self, rows: Vec<Wanted>, quality: nz_api::Quality, playable: bool) {
+    ///
+    /// `current` is the row being heard: while it is still opening (`!playable`)
+    /// it may be opening FROM the RAM slot, which therefore keeps it until its
+    /// voice exists.
+    pub(crate) fn offer(
+        &self,
+        rows: Vec<Wanted>,
+        quality: nz_api::Quality,
+        playable: bool,
+        current: Option<&str>,
+    ) {
+        // The slot follows the plan on every offer (one lock): the next row, or
+        // the row still opening from it.
+        {
+            let mut keep: Vec<&str> = rows.iter().take(1).map(|row| row.id.as_str()).collect();
+            if !playable && let Some(current) = current {
+                keep.push(current);
+            }
+            self.ram.keep_only(&keep);
+        }
         let fresh = Plan {
             rows,
             quality: Some(quality),
@@ -119,13 +149,16 @@ impl Warmer {
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         // The person's own settings, read once per NEW plan (not per job).
         let kv = self.core.cache().kv();
-        if !kv.get::<bool>("cache.prefetch").unwrap_or(true) {
-            return;
-        }
-        let count = kv
-            .get::<u32>("cache.prefetchCount")
-            .unwrap_or(1)
-            .clamp(1, crate::settings::PREFETCH_MAX) as usize;
+        // « Précharger » off: no fetch at all, but the next row already on the
+        // device still goes to RAM (one file read, no byte of the link).
+        let fetch = kv.get::<bool>("cache.prefetch").unwrap_or(true);
+        let count = if fetch {
+            kv.get::<u32>("cache.prefetchCount")
+                .unwrap_or(1)
+                .clamp(1, crate::settings::PREFETCH_MAX) as usize
+        } else {
+            1
+        };
         let rows: Vec<Wanted> = fresh.rows.into_iter().take(count).collect();
         if rows.is_empty() {
             return;
@@ -134,25 +167,43 @@ impl Warmer {
         let generation = Arc::clone(&self.generation);
         let delay = self.delay;
         let published = Arc::clone(&self.on_published);
+        let ram = Arc::clone(&self.ram);
         self.runtime.spawn(async move {
             tokio::time::sleep(delay).await;
-            run(core, generation, mine, rows, quality, move |id| {
-                published(id)
-            })
-            .await;
+            let batch = Batch {
+                core,
+                generation,
+                mine,
+                quality,
+                fetch,
+                ram,
+            };
+            run(batch, rows, move |id| published(id)).await;
         });
     }
 }
 
-/// The batch: one row at a time, nearest first, until the plan changes.
-async fn run(
+/// What one batch runs with.
+struct Batch {
     core: Arc<Core>,
     generation: Arc<AtomicU64>,
     mine: u64,
-    rows: Vec<Wanted>,
     quality: nz_api::Quality,
-    published: impl Fn(String),
-) {
+    /// « Précharger » is on: the network may be used.
+    fetch: bool,
+    ram: Arc<super::ram::NextInRam>,
+}
+
+/// The batch: one row at a time, nearest first, until the plan changes.
+async fn run(batch: Batch, rows: Vec<Wanted>, published: impl Fn(String)) {
+    let Batch {
+        core,
+        generation,
+        mine,
+        quality,
+        fetch: may_fetch,
+        ram,
+    } = batch;
     let current = || generation.load(Ordering::SeqCst) == mine;
     let cache = core.cache();
     let cap = cache
@@ -171,8 +222,14 @@ async fn run(
             return;
         };
         let track = nz_model::TrackId::new(row.id.clone());
-        if on_device(&core, &track, quality) {
+        if let Some((path, download)) = on_device(&core, &track, quality) {
+            if place == 0 && !ram.holds(&row.id) {
+                keep_file_in_ram(&ram, &row.id, quality, download, path, &current).await;
+            }
             continue;
+        }
+        if !may_fetch {
+            return;
         }
         let lane = if place == 0 {
             nz_api::Lane::Prefetch
@@ -181,9 +238,12 @@ async fn run(
         };
         let scratch = scratch_path(&cache.audio_dir(), &row.id, quality, mine);
         let mut attempt = 0;
+        // The NEXT row's body is also kept in memory while it is written.
+        let mut kept: Option<Vec<u8>>;
         let fetched = loop {
             attempt += 1;
-            match fetch(&api, &track, quality, lane, &scratch, &current).await {
+            kept = (place == 0).then(Vec::new);
+            match fetch(&api, &track, quality, lane, &scratch, &current, &mut kept).await {
                 Ok(bytes) => break Some(bytes),
                 Err(Failure::Wait(seconds)) if attempt < ATTEMPTS && current() => {
                     tokio::time::sleep(Duration::from_secs(u64::from(seconds.clamp(2, 30)))).await;
@@ -205,6 +265,12 @@ async fn run(
         }
         if super::publish_spool(cache, &row.id, quality, &scratch, bytes) {
             tracing::debug!(id = %row.id, bytes, place, "upcoming title kept on the device");
+            if let Some(body) = kept.take().filter(|body| body.len() as u64 == bytes)
+                && current()
+                && ram.put(&row.id, Some(quality), body)
+            {
+                tracing::debug!(id = %row.id, bytes, "next title kept in RAM");
+            }
             published(row.id.clone());
             spent += bytes;
             if spent >= budget {
@@ -214,14 +280,54 @@ async fn run(
     }
 }
 
-/// A download or the play cache already holds it (the opener's own order).
-fn on_device(core: &Core, track: &nz_model::TrackId, quality: nz_api::Quality) -> bool {
+/// A download or the play cache already holds it (the opener's own order):
+/// its file, and whether it is a download (served at any rung).
+fn on_device(
+    core: &Core,
+    track: &nz_model::TrackId,
+    quality: nz_api::Quality,
+) -> Option<(PathBuf, bool)> {
     // A set download is stored under the stream id, the row under its UUID:
     // the alias is followed, or the warmer fetched a title already kept whole.
-    if super::source::downloaded(core, track.as_str()).is_some() {
-        return true;
+    if let Some(path) = super::source::downloaded(core, track.as_str()) {
+        return Some((path, true));
     }
-    core.cache().play_cache().contains(track, quality)
+    core.cache()
+        .play_cache()
+        .lookup(track, quality)
+        .ok()
+        .flatten()
+        .map(|path| (path, false))
+}
+
+/// One read of a file already on the device into the RAM slot, off the
+/// runtime's workers, and only when it fits the slot.
+async fn keep_file_in_ram(
+    ram: &Arc<super::ram::NextInRam>,
+    id: &str,
+    quality: nz_api::Quality,
+    download: bool,
+    path: PathBuf,
+    current: &impl Fn() -> bool,
+) {
+    let fits = std::fs::metadata(&path)
+        .map(|meta| {
+            meta.is_file() && meta.len() > 0 && meta.len() <= super::ram::SLOT_MAX_BYTES as u64
+        })
+        .unwrap_or(false);
+    if !fits {
+        return;
+    }
+    let Ok(Ok(body)) = tokio::task::spawn_blocking(move || std::fs::read(path)).await else {
+        return;
+    };
+    if !is_audio(&body[..body.len().min(4)]) || !current() {
+        return;
+    }
+    let bytes = body.len();
+    if ram.put(id, (!download).then_some(quality), body) {
+        tracing::debug!(id, bytes, "next title read into RAM");
+    }
 }
 
 /// The scratch file of one fetch. `stream-` so the player's start-up sweep
@@ -251,6 +357,9 @@ async fn fetch(
     lane: nz_api::Lane,
     scratch: &Path,
     current: &impl Fn() -> bool,
+    // The body, kept in memory too while it fits the RAM slot (`None` once it
+    // does not, or when not asked).
+    kept: &mut Option<Vec<u8>>,
 ) -> Result<u64, Failure> {
     let id = nz_api::TrackId::from(track.as_str());
     let mut response = match api.stream(lane, &id, quality, None, None).await {
@@ -283,6 +392,13 @@ async fn fetch(
                 }
                 file.write_all(&chunk).map_err(|_| Failure::Stop)?;
                 bytes += chunk.len() as u64;
+                if let Some(body) = kept.as_mut() {
+                    if body.len() + chunk.len() <= super::ram::SLOT_MAX_BYTES {
+                        body.extend_from_slice(&chunk);
+                    } else {
+                        *kept = None;
+                    }
+                }
             }
             Ok(None) => break,
             Err(nz_api::ApiError::Offline) => return Err(Failure::Stop),

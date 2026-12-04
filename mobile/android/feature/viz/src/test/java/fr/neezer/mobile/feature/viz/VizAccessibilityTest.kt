@@ -135,6 +135,9 @@ class VizAccessibilityTest {
             }
         }
         rule.mainClock.advanceTimeByFrame()
+        // The sheet SLIDES IN on its first frame now (280 ms, `NzDur.Sheet`):
+        // let it land before asking what is on screen.
+        rule.mainClock.advanceTimeBy(fr.neezer.mobile.designsystem.NzDur.Sheet.toLong() + 200)
         // « Activer » exists, is DISABLED, and the agreement is off.
         rule.onNodeWithText(VizCopy.FLASH_ACCEPT).assertIsDisplayed().assertIsNotEnabled()
         val agree = rule.onNodeWithContentDescription(VizCopy.FLASH_AGREE)

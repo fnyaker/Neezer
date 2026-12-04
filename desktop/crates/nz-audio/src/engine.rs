@@ -147,6 +147,25 @@ struct Slot {
     status: Arc<VoiceStatus>,
 }
 
+/// A preload adopted as the current row's load ([`Engine::adopt_preloading`]).
+struct Adopt {
+    id: String,
+    quality: Quality,
+    /// The row generation the preload was asked under (its own `mark`).
+    preload_mark: u64,
+    /// The load and row generations the adoption took: anything newer (a load,
+    /// a seek, a stop, a promotion) supersedes it.
+    load_mark: u64,
+    row_mark: u64,
+}
+
+/// How long an adopted preload may take to land before the row is opened on
+/// the User lane after all: the 1.5 s `nz-lan` gives a peer that does not
+/// answer a tapped track's head (`nz_lan::opener::STALL`). An open already in
+/// flight usually answers first; one still queued behind the Prefetch gate, or
+/// held by a server that yields background requests, must not hold the tap.
+pub const ADOPT_WAIT: Duration = Duration::from_millis(1_500);
+
 /// Only the voice THIS engine installed last as current. The mixer owns the
 /// real current (it switches on its own at a gapless handover, and the engine
 /// reads `current_generation` for that); this is only what to stop when a new
@@ -217,7 +236,15 @@ struct Inner {
     row_gen: AtomicU64,
     /// The preload still OPENING (`preload_next` asked, not installed or failed
     /// yet), so the app can tell "being built" from "lost" (`preloading_id`).
-    preloading: Mutex<Option<(String, u64)>>,
+    preloading: Mutex<Option<(String, u64, Quality)>>,
+    /// A manual change onto the row whose preload is still OPENING
+    /// ([`Engine::adopt_preloading`]): that open becomes the row's load when it
+    /// lands, instead of being dropped for a second request.
+    adopt: Mutex<Option<Adopt>>,
+    /// Asked to drop what the platform's device buffer still holds, on a manual
+    /// change ([`Engine::flush_output`]). `None` on every output that does not
+    /// queue audio far ahead of the mixer (the desktop's cpal, the tests).
+    flush: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     gen_seq: AtomicU64,
     playing: AtomicBool,
     stopped: Arc<AtomicBool>,
@@ -426,6 +453,8 @@ impl Engine {
                 load_gen: AtomicU64::new(0),
                 row_gen: AtomicU64::new(0),
                 preloading: Mutex::new(None),
+                adopt: Mutex::new(None),
+                flush: Mutex::new(None),
                 gen_seq: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -500,6 +529,8 @@ impl Engine {
                 load_gen: AtomicU64::new(0),
                 row_gen: AtomicU64::new(0),
                 preloading: Mutex::new(None),
+                adopt: Mutex::new(None),
+                flush: Mutex::new(None),
                 gen_seq: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -518,35 +549,10 @@ impl Engine {
 
     /// Load a track. Returns at once; `Started` says when it is audible.
     pub fn load(&self, id: &str, quality: Quality, start: Option<f64>) {
-        let inner = Arc::clone(&self.inner);
+        let inner = &self.inner;
         let mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let row = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let id = id.to_string();
-        let loading = Arc::clone(&inner);
-        inner.spawn_loader(format!("nz-load-{mark}"), move || {
-            // A burst of « Suivant » starts a loader per tap: one already
-            // superseded must not open a stream, or it holds one of the User
-            // lane's six slots in front of the row the person last asked for.
-            let wanted = || {
-                !loading.stopped.load(Ordering::Relaxed)
-                    && mark == loading.load_gen.load(Ordering::SeqCst)
-            };
-            if !wanted() {
-                return;
-            }
-            match guarded_build(&loading, &id, quality, start, Lane::User, true, &wanted) {
-                Ok(built) => loading.install_current(mark, &id, quality, built, Some(row)),
-                // A load SUPERSEDED by a later one (the person tapped another
-                // track while this one was still opening) is not a failure:
-                // nothing is wrong with this track, it is simply not wanted any
-                // more. Reporting it put an error toast on a fast next/next.
-                Err(e) => {
-                    if mark == loading.load_gen.load(Ordering::SeqCst) {
-                        loading.fail(Some(&id), e);
-                    }
-                }
-            }
-        });
+        inner.spawn_load(mark, id.to_string(), quality, start, Some(row));
     }
 
     /// Silences and drops every voice the mixer holds — the row it was playing,
@@ -620,23 +626,32 @@ impl Engine {
         // must not cancel it (see `row_gen`).
         let mark = inner.row_gen.load(Ordering::SeqCst);
         let id = id.to_string();
-        *inner.preloading.lock().expect("preloading poisoned") = Some((id.clone(), mark));
+        *inner.preloading.lock().expect("preloading poisoned") = Some((id.clone(), mark, quality));
         let loading = Arc::clone(&inner);
         inner.spawn_loader(format!("nz-preload-{id}"), move || {
+            // Wanted while the row it follows is current, AND while a manual
+            // change adopted it as that change's own load.
             let wanted = || {
                 !loading.stopped.load(Ordering::Relaxed)
-                    && mark == loading.row_gen.load(Ordering::SeqCst)
+                    && (mark == loading.row_gen.load(Ordering::SeqCst)
+                        || loading.adopted(&id, mark))
             };
             if wanted() {
                 match guarded_build(&loading, &id, quality, None, Lane::Prefetch, false, &wanted) {
                     Ok(built) => loading.install_next(mark, &id, quality, built),
-                    // A prefetch that fails is not a verdict about the track:
-                    // the app can try again when it becomes current (rule 3, *A
-                    // failure to reach a provider is never a verdict*). It is
-                    // silent when the engine is closing, and when a newer load
-                    // made this one moot.
                     Err(e) => {
-                        if mark == loading.row_gen.load(Ordering::SeqCst) {
+                        // An ADOPTED preload that fails is the tapped row's
+                        // load failing to arrive: the row is opened on the User
+                        // lane now (a background refusal — a cold track's 503 on
+                        // Prefetch — is no verdict on the person's tap).
+                        if let Some((load_mark, quality)) = loading.take_adoption(&id, mark) {
+                            loading.spawn_load(load_mark, id.clone(), quality, None, None);
+                        } else if mark == loading.row_gen.load(Ordering::SeqCst) {
+                            // A prefetch that fails is not a verdict about the
+                            // track: the app can try again when it becomes
+                            // current (rule 3, *A failure to reach a provider is
+                            // never a verdict*). It is silent when the engine is
+                            // closing, and when a newer load made this one moot.
                             loading.fail(Some(&id), e);
                         }
                     }
@@ -645,7 +660,7 @@ impl Engine {
             let mut pending = loading.preloading.lock().expect("preloading poisoned");
             if pending
                 .as_ref()
-                .is_some_and(|(asked, at)| *asked == id && *at == mark)
+                .is_some_and(|(asked, at, _)| *asked == id && *at == mark)
             {
                 *pending = None;
             }
@@ -661,8 +676,8 @@ impl Engine {
             .lock()
             .expect("preloading poisoned")
             .as_ref()
-            .filter(|(_, at)| *at == mark)
-            .map(|(id, _)| id.clone())
+            .filter(|(_, at, _)| *at == mark)
+            .map(|(id, _, _)| id.clone())
     }
 
     /// The id of the voice the last `preload_next` queued, while it is still
@@ -675,6 +690,109 @@ impl Engine {
             .expect("preloaded poisoned")
             .as_ref()
             .map(|pending| pending.id.clone())
+    }
+
+    /// The queued next voice's id AND the quality it was built at, so a manual
+    /// skip can promote it whatever rung the app's ladder says now (a voice
+    /// already decoded beats a cold open at a slightly different rate).
+    pub fn preloaded_voice(&self) -> Option<(String, Quality)> {
+        self.inner
+            .preloaded
+            .lock()
+            .expect("preloaded poisoned")
+            .as_ref()
+            .map(|pending| (pending.id.clone(), pending.quality))
+    }
+
+    /// A manual change onto the row whose preload is still OPENING (asked, not
+    /// installed yet): that open becomes this row's load. The voice playing is
+    /// silenced now — or faded with `soften` (« Adoucir les changements
+    /// manuels »), exactly as [`Engine::fade_out_current`] — and the preloaded
+    /// voice is installed as the CURRENT one the moment it is built, with its
+    /// `Started`, as a load would. No second request is made for the row.
+    ///
+    /// If the preload fails, or has not landed after [`ADOPT_WAIT`], the row is
+    /// opened on the User lane after all (the tap must never wait on a
+    /// background request). Anything newer — a load, a seek, a stop, a
+    /// promotion — supersedes the adoption.
+    ///
+    /// `false` when `id` is not the preload being opened for the current row
+    /// (the caller then loads it), or when its voice already landed (the caller
+    /// promotes it with [`Engine::skip_to_preloaded`]).
+    pub fn adopt_preloading(&self, id: &str, soften: bool) -> bool {
+        let inner = &self.inner;
+        let mut slot = inner.preloaded.lock().expect("preloaded poisoned");
+        if slot.as_ref().is_some_and(|pending| pending.id == id) {
+            return false;
+        }
+        let row = inner.row_gen.load(Ordering::SeqCst);
+        let quality = {
+            let preloading = inner.preloading.lock().expect("preloading poisoned");
+            match preloading.as_ref() {
+                Some((asked, at, quality)) if asked == id && *at == row => *quality,
+                _ => return false,
+            }
+        };
+        let load_mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let row_mark = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *inner.adopt.lock().expect("adopt poisoned") = Some(Adopt {
+            id: id.to_string(),
+            quality,
+            preload_mark: row,
+            load_mark,
+            row_mark,
+        });
+        // A voice queued for ANOTHER row is stale (the silence below drops the
+        // mixer's next voice too).
+        slot.take();
+        if soften && self.is_playing() {
+            // The fading voice belongs to the mixer (see `fade_out_current`).
+            let _ = inner
+                .state
+                .lock()
+                .expect("engine state poisoned")
+                .current
+                .take();
+            inner.send(MixerCmd::FadeOutCurrent);
+        } else {
+            inner.send(MixerCmd::InstallCurrent(None));
+        }
+        drop(slot);
+        let waiting = Arc::clone(inner);
+        let id = id.to_string();
+        inner.spawn_loader(format!("nz-adopt-{id}"), move || {
+            if !waiting.poll_wait(ADOPT_WAIT) {
+                return;
+            }
+            if let Some((load_mark, quality)) = waiting.take_adoption(&id, row) {
+                tracing::debug!(
+                    id,
+                    "adopted preload still opening: opening on the User lane"
+                );
+                waiting.spawn_load(load_mark, id, quality, None, None);
+            }
+        });
+        true
+    }
+
+    /// The platform's output registers how to drop what its device buffer still
+    /// holds (Android's AAudio queues 0.5–1 s ahead of the mixer); `None`
+    /// unregisters it. Nothing else calls it: the desktop's output holds a few
+    /// milliseconds and keeps the default no-op.
+    pub fn set_output_flush(&self, flush: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self.inner.flush.lock().expect("flush poisoned") = flush;
+    }
+
+    /// A MANUAL change is about to be handed to the mixer: the platform output
+    /// drops the audio it already holds for the row left behind, so the person
+    /// hears the row they chose after the device's restart instead of after the
+    /// whole buffer. A no-op when no output registered a flush. The callee
+    /// bounds its own wait.
+    pub fn flush_output(&self) {
+        let flush = self.inner.flush.lock().expect("flush poisoned").clone();
+        if let Some(flush) = flush {
+            flush();
+        }
     }
 
     /// A manual skip onto the voice `preload_next` ALREADY decoded: when `id`
@@ -1256,7 +1374,20 @@ impl Inner {
         // The check, the mixer command and the record are ONE step under the
         // record's lock (see `install_current`).
         let mut slot = self.preloaded.lock().expect("preloaded poisoned");
-        if self.stopped.load(Ordering::Relaxed) || mark != self.row_gen.load(Ordering::SeqCst) {
+        if self.stopped.load(Ordering::Relaxed) {
+            built.stop();
+            return;
+        }
+        // A manual change adopted this preload as its own load: the voice is the
+        // CURRENT one now, exactly as the load it replaced would have installed
+        // it (`Started` follows), and the next voice the app already queued for
+        // the row after stays (`row: None`).
+        if let Some((load_mark, quality)) = self.take_adoption(id, mark) {
+            drop(slot);
+            self.install_current(load_mark, id, quality, built, None);
+            return;
+        }
+        if mark != self.row_gen.load(Ordering::SeqCst) {
             built.stop();
             return;
         }
@@ -1375,6 +1506,76 @@ impl Inner {
     /// that interval — the engine JOINS this thread before the network runtime
     /// it borrows goes away. So the wait is cut into slices that re-read the
     /// stop, and the total stays exactly what `retry_delay` asked for.
+    /// Whether a manual change adopted the preload of `id` asked under `mark`
+    /// (and nothing superseded it since).
+    fn adopted(&self, id: &str, mark: u64) -> bool {
+        self.adopt
+            .lock()
+            .expect("adopt poisoned")
+            .as_ref()
+            .is_some_and(|adopt| {
+                adopt.id == id
+                    && adopt.preload_mark == mark
+                    && adopt.load_mark == self.load_gen.load(Ordering::SeqCst)
+                    && adopt.row_mark == self.row_gen.load(Ordering::SeqCst)
+            })
+    }
+
+    /// Takes the adoption of `id`'s preload asked under `mark`, ONCE: the
+    /// preload that lands, the preload that fails and the [`ADOPT_WAIT`] timer
+    /// race for it, and exactly one acts. Answers the load mark and quality to
+    /// act with, or `None` when there is none or something newer superseded it.
+    fn take_adoption(&self, id: &str, mark: u64) -> Option<(u64, Quality)> {
+        let mut adopt = self.adopt.lock().expect("adopt poisoned");
+        if !adopt
+            .as_ref()
+            .is_some_and(|adopt| adopt.id == id && adopt.preload_mark == mark)
+        {
+            return None;
+        }
+        let taken = adopt.take()?;
+        (taken.load_mark == self.load_gen.load(Ordering::SeqCst)
+            && taken.row_mark == self.row_gen.load(Ordering::SeqCst))
+        .then_some((taken.load_mark, taken.quality))
+    }
+
+    /// The loader of a User-lane load already given its `mark` (and, for a new
+    /// row, its `row` generation; `None` keeps the queued next voice).
+    fn spawn_load(
+        self: &Arc<Self>,
+        mark: u64,
+        id: String,
+        quality: Quality,
+        start: Option<f64>,
+        row: Option<u64>,
+    ) {
+        let loading = Arc::clone(self);
+        self.spawn_loader(format!("nz-load-{mark}"), move || {
+            // A burst of « Suivant » starts a loader per tap: one already
+            // superseded must not open a stream, or it holds one of the User
+            // lane's six slots in front of the row the person last asked for.
+            let wanted = || {
+                !loading.stopped.load(Ordering::Relaxed)
+                    && mark == loading.load_gen.load(Ordering::SeqCst)
+            };
+            if !wanted() {
+                return;
+            }
+            match guarded_build(&loading, &id, quality, start, Lane::User, true, &wanted) {
+                Ok(built) => loading.install_current(mark, &id, quality, built, row),
+                // A load SUPERSEDED by a later one (the person tapped another
+                // track while this one was still opening) is not a failure:
+                // nothing is wrong with this track, it is simply not wanted any
+                // more. Reporting it put an error toast on a fast next/next.
+                Err(e) => {
+                    if mark == loading.load_gen.load(Ordering::SeqCst) {
+                        loading.fail(Some(&id), e);
+                    }
+                }
+            }
+        });
+    }
+
     fn poll_wait(&self, total: Duration) -> bool {
         let deadline = Instant::now() + total;
         loop {
@@ -1585,6 +1786,18 @@ fn build_at(
         requested
     };
     let target = (begin > 0.001).then_some(begin);
+    // 0. The whole track, already in memory (the phone's next row): neither the
+    // disk nor the link, and a seek is a seek in the same bytes.
+    if let Some(bytes) = inner.opener.memory(id, quality) {
+        let prepared = decode::prepare(
+            Box::new(std::io::Cursor::new(bytes)),
+            target.unwrap_or(0.0),
+            inner.cfg.sample_rate,
+            None,
+            true,
+        )?;
+        return finish(inner, prepared, id, target.unwrap_or(0.0));
+    }
     // 1. A finished local file: no request, and a seek is a file seek.
     if let Some(path) = local_path(inner, id, quality) {
         let file = std::fs::File::open(&path)

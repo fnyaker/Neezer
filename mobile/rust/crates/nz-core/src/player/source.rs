@@ -34,7 +34,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nz_api::{Api, ApiError, StreamResponse};
 use nz_audio::{ByteStream, SourceError, StreamOpener, StreamReady};
@@ -62,11 +62,13 @@ pub struct ServerOpener {
     /// The rate the last streams measured, in bits of an `f64` (0 = none): the
     /// ladder's answer without a lock, which is what the snapshot reads.
     rate: Arc<AtomicU64>,
+    /// The next row's whole file, in memory (`ram.rs`): asked before the disk.
+    ram: Arc<super::ram::NextInRam>,
 }
 
 impl ServerOpener {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         core: Arc<crate::core::Core>,
         runtime: tokio::runtime::Handle,
         ladder: Arc<Mutex<Ladder>>,
@@ -74,6 +76,7 @@ impl ServerOpener {
         failures: Arc<Failures>,
         streaming: Arc<AtomicBool>,
         gone: watch::Sender<bool>,
+        ram: Arc<super::ram::NextInRam>,
     ) -> ServerOpener {
         ServerOpener {
             core,
@@ -83,6 +86,7 @@ impl ServerOpener {
             failures,
             streaming,
             rate,
+            ram,
         }
     }
 
@@ -154,7 +158,7 @@ impl StreamOpener for ServerOpener {
                     streaming: Arc::clone(&self.streaming),
                     api: Some(Arc::clone(&api)),
                     bytes: 0,
-                    started: Instant::now(),
+                    waited: Duration::ZERO,
                     length,
                     done_once: false,
                 }))
@@ -208,6 +212,11 @@ impl StreamOpener for ServerOpener {
             .lookup(&track, api_quality(quality))
             .ok()
             .flatten()
+    }
+
+    /// The next row's whole file when the RAM slot holds it (`ram.rs`).
+    fn memory(&self, id: &str, quality: nz_audio::Quality) -> Option<Arc<[u8]>> {
+        self.ram.get(id, api_quality(quality))
     }
 
     fn shutdown(&self) {
@@ -267,7 +276,13 @@ struct MeasuredStream {
     /// Kept so the Bulk lane's cap can be fed the stream's own speed.
     api: Option<Arc<Api>>,
     bytes: u64,
-    started: Instant,
+    /// The time this body's reads really WAITED for the network — not the wall
+    /// time since it opened. The spooler sleeps while it is ahead of the
+    /// decoder (2 MB screen on, 512 KiB for a preload), and that sleep is not
+    /// the link: counted, a fast link behind a throttled spool read as the
+    /// playback bitrate (74 kB/s for a FLAC served at full speed behind a
+    /// 96 KiB read-ahead, measured) and Auto drifted to Opus 64.
+    waited: Duration,
     /// What the server said the body's length is, when it said (a generated
     /// stream has none).
     length: Option<u64>,
@@ -287,7 +302,9 @@ impl MeasuredStream {
         if self.bytes < MIN_SAMPLE_BYTES {
             return;
         }
-        let seconds = self.started.elapsed().as_secs_f64();
+        // At least a millisecond: bytes the socket had already buffered arrive
+        // in no time at all, which says "fast", not "infinite".
+        let seconds = self.waited.as_secs_f64().max(0.001);
         let (rung, measured) = {
             let mut ladder = self.ladder.lock().unwrap_or_else(|err| err.into_inner());
             let rung = ladder.observe(self.bytes, seconds);
@@ -332,9 +349,13 @@ impl Read for MeasuredStream {
                 pending,
                 done,
                 bytes,
+                waited,
                 ..
             } = self;
-            match block_on(runtime, gone, response.chunk()) {
+            let asked = Instant::now();
+            let chunk = block_on(runtime, gone, response.chunk());
+            *waited += asked.elapsed();
+            match chunk {
                 Some(Ok(Some(chunk))) => {
                     *bytes += chunk.len() as u64;
                     *pending = chunk;

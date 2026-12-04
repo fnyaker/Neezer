@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.settings
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.launch
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzThemeKind
@@ -362,20 +363,48 @@ object NzAppearance {
      */
     fun load(service: SettingsService?) {
         if (service == null) return
+        store = service
         state.value = runCatching { of(service.settings()) }.getOrElse { Appearance() }
     }
+
+    /** Where the sleeve colour is kept (`ui.coverAc`), set by [load]. */
+    @Volatile
+    private var store: SettingsService? = null
+
+    /** The one writer of `ui.coverAc`, off the main thread; a newer colour cancels an older write. */
+    private val writes = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+    private var pendingWrite: kotlinx.coroutines.Job? = null
 
     /**
      * Applies what Réglages just saved. Called from the model after every write,
      * so the switch lands in the same frame as the tap.
      */
     fun apply(settings: SettingsData) {
-        state.value = of(settings)
+        // The sleeve colour is the WATCHER's, not Réglages': a settings snapshot
+        // read before the last title changed would put an older sleeve back.
+        val live = state.value.coverAccent
+        state.value = of(settings).let { fresh -> if (live != null) fresh.copy(coverAccent = live) else fresh }
     }
 
-    /** Sets the sleeve colour Pochette paints (MB11's watcher calls this). */
+    /**
+     * Sets the sleeve colour Pochette paints — `CoverAccentWatcher` calls this
+     * on every title (`lib/theme.js#setAccent`). Like the web's
+     * `localStorage.setItem(ACCENT_KEY, …)`, the colour is KEPT (`ui.coverAc`),
+     * so the next launch's first frame already wears the last sleeve instead of
+     * the orange fallback. Same colour twice: nothing happens.
+     */
     fun applyCoverAccent(hex: String?) {
-        state.value = state.value.copy(coverAccent = hex?.let(::colourOf))
+        val colour = hex?.let(::colourOf)
+        if (colour == state.value.coverAccent) return
+        state.value = state.value.copy(coverAccent = colour)
+        val service = store ?: return
+        val json = if (hex == null) "null" else "\"$hex\""
+        pendingWrite?.cancel()
+        pendingWrite = writes.launch {
+            runCatching { service.set("ui.coverAc", json) }
+        }
     }
 
     private fun of(settings: SettingsData): Appearance = Appearance(

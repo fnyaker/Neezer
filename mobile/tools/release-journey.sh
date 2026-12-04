@@ -281,7 +281,12 @@ player_evidence() {
         printf 'player=unavailable cause=no queue button on the player\n'
         return 0
     fi
-    if await_text "Vider la file" 10; then
+    # The sheet's own close control, not « Vider la file »: that one only exists
+    # while titles come AFTER the playing one (`upcoming > 0`, the SPA's
+    # `Queue.svelte` and `QueueEditorList` alike), and after « Suivant » on the
+    # two-track home card nothing does — the sheet painted, the wait missed it
+    # (runs 47091711667 on master and 47300062325: « File · 0 », no 10-file).
+    if await_text "Fermer la file d'attente" 10; then
         shot 10-file
     else
         printf 'player=unavailable cause=the queue sheet never painted\n'

@@ -92,8 +92,7 @@ impl Core {
         if !already {
             // A new server means a new session: the old cookie belongs to
             // another origin and must not be presented to this one.
-            *self.me.write().unwrap_or_else(|err| err.into_inner()) = None;
-            self.emit(super::SessionEvent::Me(None));
+            self.forget_me(true);
         }
         let api = self.build_api(&origin)?;
         {

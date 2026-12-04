@@ -383,6 +383,7 @@ impl Core {
     pub fn set_local_setting(&self, key: &str, value: Value) -> Result<Value, CoreError> {
         let checked = check(key, &value)?;
         self.cache().kv().set(key, &checked)?;
+        crate::offline::follow_setting(key, &checked);
         Ok(checked)
     }
 

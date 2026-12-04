@@ -17,9 +17,16 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -310,5 +317,82 @@ fun NzAppearOnMount(modifier: Modifier = Modifier, content: @Composable () -> Un
         exit = ExitTransition.None,
     ) {
         content()
+    }
+}
+
+/**
+ * What a host hands the [NzSheet] it keeps mounted for its exit: the sheet's
+ * visibility as a [MutableTransitionState], so the host can say « leave » and
+ * still hold the pane in the tree until the 200 ms slide has played.
+ *
+ * Without it a pane that the app REMOVES (`if (pane != None) …`) left the screen
+ * in one frame: `AnimatedVisibility` cannot play the exit of a composable that is
+ * no longer composed. `transitions.md` P4: the phone's panes enter in 280 ms and
+ * leave in 200 ms, from the bottom edge.
+ */
+@Stable
+class NzSheetPresence internal constructor() {
+    /** `false → true` on the frame the pane joins the tree: the entrance plays. */
+    val state: MutableTransitionState<Boolean> = MutableTransitionState(false)
+
+    /** The host asked the pane to leave. */
+    val leaving: Boolean get() = !state.targetState
+
+    /** The exit has played to its end: the pane may leave the tree. */
+    val gone: Boolean get() = !state.targetState && !state.currentState && state.isIdle
+}
+
+/**
+ * The presence of the [NzSheet] composed under a [NzSheetHost]. `null` anywhere
+ * else: a sheet then drives itself from its own `visible`. An [NzSheet] resets it
+ * to `null` for its content, so a sheet opened from INSIDE a hosted pane is never
+ * mistaken for the pane itself.
+ */
+val LocalNzSheetPresence = compositionLocalOf<NzSheetPresence?> { null }
+
+/**
+ * Hosts « one pane at a time » over a surface (the player's queue, words,
+ * « À propos », the lyric card), and keeps a pane MOUNTED while its exit plays.
+ *
+ * [target] is the pane that should be up, `null` for none. A pane that stops being
+ * the target is told to leave (its [NzSheet] slides down in `sheetOut`, 200 ms,
+ * its veil fades in 140 ms) and is dropped from the tree once that exit has
+ * finished — an EVENT ([NzSheetPresence.gone]), never a timer (M12). A pane that
+ * becomes the target again while it is still leaving reverses from where it is
+ * (M2: everything is interruptible). Switching from one pane to another is the
+ * SPA's `{#if showQueue}…{#if showLyrics}` pair with `transition:sheet` on each:
+ * the old one leaves while the new one enters, on top.
+ *
+ * At eco both transitions are `None`: the pane is gone on the next frame.
+ *
+ * The content is keyed on its pane, so each pane keeps its own state for as long
+ * as it is mounted, and a pane opened again after it left starts fresh.
+ */
+@Composable
+fun <T : Any> NzSheetHost(target: T?, content: @Composable (T) -> Unit) {
+    val mounted = remember { ArrayList<Pair<T, NzSheetPresence>>() }
+    // A removal happens in an effect, after the exit: this counter is what makes
+    // the host compose again without the pane.
+    var removals by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_EXPRESSION")
+    removals
+    if (target != null && mounted.none { it.first == target }) {
+        mounted.add(target to NzSheetPresence())
+    }
+    for ((pane, presence) in mounted) {
+        presence.state.targetState = pane == target
+    }
+    for (entry in mounted.toList()) {
+        val (pane, presence) = entry
+        key(pane) {
+            CompositionLocalProvider(LocalNzSheetPresence provides presence) {
+                content(pane)
+            }
+            LaunchedEffect(presence) {
+                snapshotFlow { presence.gone }.collect { gone ->
+                    if (gone && mounted.remove(entry)) removals++
+                }
+            }
+        }
     }
 }

@@ -2,6 +2,8 @@ package fr.neezer.mobile.designsystem
 
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +74,9 @@ fun NzBlurredBackdrop(
  * Motion is `sheet` in / `sheetOut` out (280/200 ms), a translation with NO
  * opacity (M8: fading an ancestor of the glass kills its blur). Under eco and
  * reduced motion the pane appears at once: removing the slide would leave
- * nothing to play.
+ * nothing to play. The entrance plays from the FIRST composition too (a sheet
+ * composed with `visible = true` slides in), and a sheet hosted by
+ * [NzSheetHost] plays its exit before it leaves the tree.
  *
  * @param backdrop the picture the pane frosts (a sleeve): drawn blurred under
  *   the fill on API ≥ 31 and left out below it. Without one, the pane sits on
@@ -98,9 +103,18 @@ fun NzSheet(
     } else {
         ExitTransition.None
     }
+    // The entrance plays on the frame the sheet joins the tree: a
+    // `MutableTransitionState` that starts at `false` (an `AnimatedVisibility(true)`
+    // shows its content at once on first composition — every pane composed with
+    // `visible = true` used to pop up in one frame). Under an [NzSheetHost] the
+    // host owns the state, so the exit plays before the pane leaves the tree.
+    val presence = LocalNzSheetPresence.current
+    val own = remember { MutableTransitionState(false) }
+    if (presence == null) own.targetState = visible
+    val transition = rememberTransition(presence?.state ?: own, label = "nz-sheet")
     Box(modifier = modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
+        transition.AnimatedVisibility(
+            visible = { it },
             enter = fadeIn(motion.tween(NzDur.Fast)),
             exit = fadeOut(motion.tween(NzDur.Fast)),
         ) {
@@ -117,8 +131,8 @@ fun NzSheet(
                     .clearAndSetSemantics {},
             )
         }
-        AnimatedVisibility(
-            visible = visible,
+        transition.AnimatedVisibility(
+            visible = { it },
             enter = enter,
             exit = exit,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -129,27 +143,40 @@ fun NzSheet(
                     .heightIn(min = 120.dp, max = 640.dp)
                     .clip(shape),
             ) {
-                if (backdrop != null) {
+                // What the glass frosts. The web's sheet is tier 3: 78 % over a
+                // 22 px `backdrop-filter` of the page — which leaves the shell's
+                // blurred sleeve under the veil and no readable text. Compose
+                // cannot sample behind a node, so the shell hands its ground
+                // over (`LocalNzSheetGround`) and it is painted here, aligned
+                // to the window, under the veil: the web's look, no ghost rows.
+                // The player's panes sit on the sleeve itself (`.on-photo`):
+                // the thick 93 % step, no veil. With no ground (a test, a
+                // preview, eco) the page's flat ground under 93 %, as before:
+                // 93 % alone let the rows under the veil show through as ghost
+                // text (« Choisir ce qui est importé » over « Mes comptes »).
+                val ground = if (backdrop != null) {
                     NzBlurredBackdrop(modifier = Modifier.matchParentSize()) { backdrop() }
+                    null
                 } else {
-                    // No picture to frost: the page ground under the glass. The
-                    // SPA's sheet blurs the page 22 px, which leaves nothing
-                    // readable; Compose cannot sample behind a node, and 93 %
-                    // alone let the rows under the veil show through as ghost
-                    // text (« Choisir ce qui est importé » over « Mes comptes »).
-                    Box(Modifier.matchParentSize().background(colors.bg))
+                    NzSheetGround(veil = colors.scrim).also { painted ->
+                        if (painted == null) Box(Modifier.matchParentSize().background(colors.bg))
+                    }
                 }
+                val tier = if (ground != null && !ground.onPhoto) NzGlassTier.Float else NzGlassTier.Sheet
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         // Tier 3's light: the beam along its top edge, the rim,
                         // the hairline (its shadow would fall off the screen).
-                        .nzGlass(shape, NzGlassTier.Sheet, shadow = false)
+                        .nzGlass(shape, tier, shadow = false)
                         .navigationBarsPadding()
                         .padding(NzSpacing.l),
                     verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
                 ) {
-                    content()
+                    // A sheet opened from INSIDE this one drives itself.
+                    CompositionLocalProvider(LocalNzSheetPresence provides null) {
+                        content()
+                    }
                 }
             }
         }
@@ -164,6 +191,12 @@ fun NzSheet(
  * that column — the veil over one block, the page growing under it (the Flow's
  * picker on the home, « Qui peut… » in Réglages, Explorer's sheets in
  * Recherche). A sheet opened from such a place goes through this.
+ *
+ * The window stays open while the sheet's exit plays (`visible = false` slides
+ * it down in `sheetOut`) and closes once that exit has ENDED — an event
+ * ([NzSheetPresence.gone]), never a timer. Closing the window on the frame
+ * `visible` turned false cut the sheet in one frame (reported 2026-12-04: « rien
+ * ne doit pop »). At eco the exit is `None`: the window closes on the next frame.
  */
 @Composable
 fun NzSheetWindow(
@@ -171,13 +204,17 @@ fun NzSheetWindow(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (!visible) return
+    val presence = remember { NzSheetPresence() }
+    presence.state.targetState = visible
+    if (presence.gone) return
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(Modifier.fillMaxSize()) {
-            NzSheet(visible = true, onDismiss = onDismiss, content = content)
+            CompositionLocalProvider(LocalNzSheetPresence provides presence) {
+                NzSheet(visible = visible, onDismiss = onDismiss, content = content)
+            }
         }
     }
 }

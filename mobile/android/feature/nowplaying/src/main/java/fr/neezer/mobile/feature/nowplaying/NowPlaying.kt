@@ -70,6 +70,7 @@ import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.NzBlurredBackdrop
 import fr.neezer.mobile.designsystem.NzGlyphSwap
 import fr.neezer.mobile.designsystem.NzSwap
+import fr.neezer.mobile.designsystem.NzSheetHost
 import fr.neezer.mobile.designsystem.asRowSource
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
@@ -238,13 +239,17 @@ fun MiniPlayer(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (now != null) Text(
-                                text = playbackLine(state),
-                                style = Sillon.type.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                                color = if (state.snapshot?.state == PlayState.BUFFERING) colors.acText else colors.dim,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            // « Chargement… » ↔ the artists: the line is swapped in
+                            // place (140 ms), never cut (same key = nothing plays).
+                            if (now != null) NzSwap(targetState = playbackLine(state), label = "mini-player-line") { line ->
+                                Text(
+                                    text = line as String,
+                                    style = Sillon.type.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                                    color = if (state.snapshot?.state == PlayState.BUFFERING) colors.acText else colors.dim,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -425,7 +430,8 @@ private fun MiniProgress(model: NowPlayingModel, durationS: Double, modifier: Mo
  * 2. the model's lyrics trigger: the words are asked for when the AUDIO is under
  *    way (`lib/lyrics.js`'s `playable`), never on the track change;
  * 3. the surfaces: the player, and ONE pane over it at a time (queue, words,
- *    « À propos », the lyric card).
+ *    « À propos », the lyric card), through [NzSheetHost] so a pane slides in on
+ *    its first frame and slides out before it leaves the tree.
  */
 @Composable
 fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
@@ -466,6 +472,10 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
         model.position.collect { lyrics.onPosition(it.positionS) }
     }
 
+    // The strip's settings, read once at start: the player then opens on the
+    // answer instead of growing its band a moment later (`StripVizMemo`).
+    LaunchedEffect(Unit) { StripVizMemo.refresh(fr.neezer.mobile.feature.viz.VizCore.service()) }
+
     val pane = NowPlayingState.pane
     PlayerSheetFrame(
         opened = opened,
@@ -495,8 +505,17 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
         )
     }
 
-    if (pane != Pane.None) {
-        when (pane) {
+    // ONE pane at a time, kept mounted while it leaves: the host plays the 200 ms
+    // exit before the pane goes (P4), and the entrance plays on the pane's first
+    // frame. Switching panes is the SPA's two `{#if}` blocks: one leaves, the
+    // other enters on top.
+    // The panes frost the PLAYER's sleeve (`.sheet.on-photo`: 93 %, no veil),
+    // not the page's ground.
+    androidx.compose.runtime.CompositionLocalProvider(
+        fr.neezer.mobile.designsystem.LocalNzSheetGround provides PlayerPaneGround,
+    ) {
+    NzSheetHost(target = pane.takeIf { it != Pane.None }) { shown ->
+        when (shown) {
             Pane.Queue -> QueueSheet(
                 model = model,
                 nav = nav,
@@ -508,6 +527,9 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
                 state = state,
                 onClose = { NowPlayingState.closePane() },
                 onCard = {
+                    // A fresh card on every opening — reset HERE, not on the close,
+                    // so the card that slides away keeps its picture (P4's exit).
+                    card.reset()
                     NowPlayingState.showPane(Pane.Card)
                     lyrics?.openCard()
                 },
@@ -527,7 +549,6 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
                     card = card,
                     track = now,
                     onClose = {
-                        card.reset()
                         lyrics?.closeCard()
                         NowPlayingState.showPane(Pane.Lyrics)
                     },
@@ -536,6 +557,12 @@ fun NowPlayingHost(nav: NzNavigator, modifier: Modifier = Modifier) {
             Pane.None -> Unit
         }
     }
+    }
+}
+
+/** The player's own ground, for its panes. */
+private val PlayerPaneGround = fr.neezer.mobile.designsystem.NzSheetGroundSpec(onPhoto = true) {
+    PlayerGroundUnderlay()
 }
 
 /**

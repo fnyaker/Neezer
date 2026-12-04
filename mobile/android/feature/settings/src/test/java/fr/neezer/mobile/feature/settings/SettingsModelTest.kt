@@ -237,6 +237,33 @@ class SettingsModelTest {
         assertEquals(listOf("ui.theme" to "\"papier\""), service.writes)
     }
 
+    /**
+     * Pochette's sleeve colour (reported 2026-12-04: « une sorte d'orange, et
+     * c'est tout »): the watcher's colour reaches the shell, is KEPT as
+     * `ui.coverAc` (the web's `localStorage` copy, so the next launch's first
+     * frame wears it), and a Réglages write made afterwards does not put the
+     * stored, older colour back.
+     */
+    @Test
+    fun the_sleeve_colour_is_kept_and_survives_a_settings_write() = runTest {
+        val service = FakeSettingsService()
+        NzAppearance.load(service)
+        NzAppearance.applyCoverAccent("#386FFF")
+        val blue = androidx.compose.ui.graphics.Color(0xFF386FFF)
+        assertEquals(blue, NzAppearance.current.value.coverAccent)
+
+        NzAppearance.apply(SettingsFixtures.settings(theme = "pochette"))
+        assertEquals("a settings write keeps the live sleeve", blue, NzAppearance.current.value.coverAccent)
+
+        // The write runs off the main thread: wait on the EVENT, bounded.
+        val deadline = System.currentTimeMillis() + 5_000
+        while (("ui.coverAc" to "\"#386FFF\"") !in service.writes && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5)
+        }
+        assertTrue("ui.coverAc is kept: ${service.writes}", ("ui.coverAc" to "\"#386FFF\"") in service.writes)
+        NzAppearance.applyCoverAccent(null)
+    }
+
     /** A refused write puts the setting back and says why — never a silent change. */
     @Test
     fun a_refused_write_rolls_back_with_its_cause() = runTest {

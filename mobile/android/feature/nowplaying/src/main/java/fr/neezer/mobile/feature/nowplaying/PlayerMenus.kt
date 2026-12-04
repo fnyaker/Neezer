@@ -28,6 +28,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.graphics.TransformOrigin
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
+import fr.neezer.mobile.designsystem.NzMotionLevel
 import androidx.compose.ui.window.PopupProperties
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -64,6 +76,11 @@ internal val SLEEP_CHOICES = listOf(5, 10, 15, 30, 45, 60, 90)
 /**
  * A popup list over a Sillon surface: a card at the top-end of its chip, dismissed
  * by a tap anywhere else (the SPA's `svelte:window` click) or by Back.
+ *
+ * It POPS (`motion.js#pop`, O-rows of `transitions.md`): 200 ms in on the enter
+ * curve from 0.96 at its top-end corner (where its chip is), 140 ms out on the
+ * exit curve — the popup stays in the window until its exit has played. Reduced
+ * motion keeps the fade only, eco shows and hides it at once (M13, M14).
  */
 @Composable
 internal fun NzPopupList(
@@ -72,22 +89,40 @@ internal fun NzPopupList(
     width: Int = 260,
     content: @Composable () -> Unit,
 ) {
-    if (!expanded) return
+    val presence = remember { MutableTransitionState(false) }
+    presence.targetState = expanded
+    if (!presence.currentState && !presence.targetState) return
     val colors = Sillon.colors
+    val motion = Sillon.motion
+    val origin = TransformOrigin(1f, 0f)
+    val enter: EnterTransition = if (motion.level == NzMotionLevel.Off) {
+        EnterTransition.None
+    } else {
+        fadeIn(motion.tween(NzDur.Base, NzEase.Enter)) +
+            scaleIn(motion.tween(NzDur.Base, NzEase.Enter), initialScale = motion.scalePop, transformOrigin = origin)
+    }
+    val exit: ExitTransition = if (motion.level == NzMotionLevel.Off) {
+        ExitTransition.None
+    } else {
+        fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) +
+            scaleOut(motion.tween(NzDur.Fast, NzEase.Exit), targetScale = motion.scalePop, transformOrigin = origin)
+    }
     Popup(
         alignment = Alignment.TopEnd,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        Column(
-            Modifier
-                .widthIn(min = width.dp, max = width.dp)
-                .clip(RoundedCornerShape(NzRadius.card))
-                .background(colors.s2)
-                .padding(vertical = NzSpacing.s)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            content()
+        AnimatedVisibility(visibleState = presence, enter = enter, exit = exit) {
+            Column(
+                Modifier
+                    .widthIn(min = width.dp, max = width.dp)
+                    .clip(RoundedCornerShape(NzRadius.card))
+                    .background(colors.s2)
+                    .padding(vertical = NzSpacing.s)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                content()
+            }
         }
     }
 }

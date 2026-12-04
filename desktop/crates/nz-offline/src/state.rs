@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nz_api::Quality;
+use nz_cache::downloads::SetWork;
 use nz_cache::{DownloadProgress, DownloadSet};
 
 use crate::settings::Settings;
@@ -103,6 +104,18 @@ pub struct Snapshot {
     /// the snapshot instead of a SQLite read on the GPUI thread (`nz-cache`'s
     /// access rule). The ids are the stream's (`deezer_id`, or the row uuid).
     pub downloaded: Arc<HashSet<String>>,
+    /// What every set still has to do, keyed `kind:ident`, read from the
+    /// store's rows: its queued count and its failed titles. A set absent from
+    /// the map has nothing queued and nothing failed. One `Arc`, so a
+    /// publication clones a pointer.
+    ///
+    /// `done < tracks` is NOT « running »: a set whose last title failed has
+    /// nothing left to fetch, and only `pending > 0` says the worker will still
+    /// do something for it (its « Réessayer » is reachable otherwise).
+    pub set_work: Arc<HashMap<String, SetWork>>,
+    /// Titles the server could not serve yet (`503 + Retry-After`), waiting
+    /// behind the others for their next attempt.
+    pub waiting: usize,
     /// What the two evictable caches hold (their caps are in `settings`).
     pub play_cache_bytes: i64,
     pub covers_bytes: i64,
@@ -122,6 +135,8 @@ impl Default for Snapshot {
             labels: HashMap::new(),
             running: None,
             downloaded: Arc::new(HashSet::new()),
+            set_work: Arc::new(HashMap::new()),
+            waiting: 0,
             play_cache_bytes: 0,
             covers_bytes: 0,
             note: None,
@@ -141,6 +156,13 @@ impl Snapshot {
     pub fn done_label(&self) -> String {
         let total = self.progress.done + self.remaining() + self.progress.failed;
         format!("{} / {total}", self.progress.done)
+    }
+
+    /// Whether the worker will still fetch something for the set `kind:ident`.
+    pub fn set_running(&self, kind: &str, ident: &str) -> bool {
+        self.set_work
+            .get(&format!("{kind}:{ident}"))
+            .is_some_and(|work| work.pending > 0)
     }
 
     /// The title of a downloaded single track, or its id when it was never

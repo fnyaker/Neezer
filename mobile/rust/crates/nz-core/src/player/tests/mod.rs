@@ -18,8 +18,10 @@
 
 mod audio;
 mod fade;
+mod offline_only;
 mod preload;
 mod rules;
+mod skip;
 mod sync;
 mod viz;
 
@@ -153,6 +155,10 @@ pub struct BenchState {
     /// Tracks whose NEXT whole-file answer is a GENERATED body (no length)
     /// that simply ends after this many bytes: a server that stopped early.
     pub early: Mutex<HashMap<String, usize>>,
+    /// How long `POST /api/listen` takes to answer, in milliseconds: a slow
+    /// mobile round trip (the listen is recorded AFTER the wait, when the server
+    /// really has it).
+    pub listen_delay_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -300,6 +306,11 @@ impl Bench {
         if let Some(track) = tracks.get_mut(id) {
             track.throttle = bytes_per_s;
         }
+    }
+
+    /// `POST /api/listen` answers after `ms` (a slow link's round trip).
+    pub fn delay_listen(&self, ms: u64) {
+        self.state.listen_delay_ms.store(ms, Ordering::SeqCst);
     }
 
     pub fn requests(&self) -> usize {
@@ -534,6 +545,10 @@ fn route(
         ),
         ("GET", "/api/me") => json(200, ME_BODY.to_owned()),
         ("POST", "/api/listen") => {
+            let delay = state.listen_delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                thread::sleep(Duration::from_millis(delay));
+            }
             state.listens.lock().unwrap().push(body.to_owned());
             Answer::Reply(204, String::new(), Vec::new())
         }

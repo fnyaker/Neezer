@@ -1,17 +1,57 @@
 package fr.neezer.mobile.bridge
 
 import android.content.Context
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.decode.DataSource
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/**
+ * How a sleeve that ARRIVES fades in over its groove (`Cover.svelte`: `opacity`
+ * over `--dur-base` with `--ease-enter`, 200 ms). `:bridge` cannot see the design
+ * system's motion tokens (`:designsystem` depends on it, not the reverse), so
+ * `CoverImage` provides this from `Sillon.motion` — 0 ms at eco, the token's
+ * duration otherwise. The default is no fade at all: a surface outside the
+ * design system draws exactly as before.
+ */
+@Immutable
+class NzCoverFade(val durationMs: Int, val easing: Easing = LinearEasing)
+
+val LocalNzCoverFade = staticCompositionLocalOf { NzCoverFade(0) }
+
+/**
+ * Whether a sleeve that just loaded should fade in: only a real ARRIVAL does. A
+ * bitmap Coil already held in memory (a row scrolled back into view, a
+ * recomposition, the same sleeve elsewhere at the same size) is painted at once,
+ * the web's rule — « art already on the device is marked loaded before it
+ * paints, so this fade only ever covers a real arrival » — or every scroll back
+ * would flash the groove.
+ */
+fun nzCoverFades(dataSource: DataSource, fade: NzCoverFade): Boolean =
+    fade.durationMs > 0 && dataSource != DataSource.MEMORY_CACHE && dataSource != DataSource.MEMORY
 
 /**
  * Le chargeur de pochettes, côté Coil (audit, bloqueur 3).
@@ -34,11 +74,35 @@ import coil3.request.allowHardware
 object CoilCovers {
     @Composable
     fun Image(url: String, sizePx: Int) {
+        val fade = LocalNzCoverFade.current
+        val model = NzCoverRequest(url = url, sizePx = sizePx)
+        val scope = rememberCoroutineScope()
+        // Read in the draw layer only: a running fade never recomposes the row.
+        var alpha by remember(model) { mutableFloatStateOf(1f) }
+        val running = remember(model) { arrayOfNulls<Job>(1) }
         AsyncImage(
-            model = NzCoverRequest(url = url, sizePx = sizePx),
+            model = model,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            // Coil calls this synchronously when the state changes, before the
+            // frame that would paint the new bitmap: the arrival's first frame is
+            // already at 0, and a memory-cache hit is at 1 in its first frame.
+            onState = { state ->
+                if (state is AsyncImagePainter.State.Success) {
+                    running[0]?.cancel()
+                    if (nzCoverFades(state.result.dataSource, fade)) {
+                        alpha = 0f
+                        running[0] = scope.launch {
+                            animate(0f, 1f, animationSpec = TweenSpec(fade.durationMs, easing = fade.easing)) { v, _ ->
+                                alpha = v
+                            }
+                        }
+                    } else {
+                        alpha = 1f
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha },
         )
     }
 

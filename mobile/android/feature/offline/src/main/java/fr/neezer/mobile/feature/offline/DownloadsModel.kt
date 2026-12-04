@@ -22,6 +22,7 @@ import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.OfflineListener
 import uniffi.nz_ffi.OfflineSettings
 import uniffi.nz_ffi.OfflineState
+import uniffi.nz_ffi.RunningDownload
 import uniffi.nz_ffi.SetProgress
 import uniffi.nz_ffi.StorageReport
 import java.io.File
@@ -87,6 +88,8 @@ class DownloadsModel(
         val facts: Map<String, DownloadEntry> = emptyMap(),
         /** Bumped when the handle was re-opened, so a list re-windows. */
         val listRevision: Int = 0,
+        /** The title being written now, with its bytes (`null` between titles). */
+        val running: RunningDownload? = null,
     ) {
         /** `true` when at least one title is on the device. */
         val hasDownloads: Boolean get() = (storage?.tracks ?: 0u) > 0u
@@ -96,6 +99,10 @@ class DownloadsModel(
 
         /** A context this screen queued and the core has not published yet. */
         fun isPending(context: String): Boolean = pending.contains(context)
+
+        /** The running title when [context] waits for it, else `null`. */
+        fun runningFor(context: String): RunningDownload? =
+            running?.takeIf { it.contexts.contains(context) }
     }
 
     private val attached = MutableStateFlow(false)
@@ -193,18 +200,58 @@ class DownloadsModel(
                 note = state.note,
                 pending = it.pending - state.sets.map { set -> set.context }.toSet(),
                 freeBytes = freeSpace(),
+                running = state.running,
             )
         }
-        // A list that is open follows the queue: a finished title appears
-        // without the person leaving and coming back.
-        if (previous.version != state.version && _state.value.handle != null) {
+        // A list that is open follows the DEVICE's kept set: a finished title
+        // appears without the person leaving and coming back. It followed every
+        // `version` — and the worker bumps it for each progress tick (about one
+        // a second while a title downloads), so the open list was re-opened,
+        // re-windowed and re-read once a second for nothing (audit 2026-12-04,
+        // defect 9). Only a title landing or going changes its rows.
+        if (previous.downloadedVersion != state.downloadedVersion && _state.value.handle != null) {
             openDownloads()
         }
+        if (previous.version != 0uL) announceSettled(previous.sets, state.sets)
         // A title landed or went: Rust patched the open lists before it
         // published, so the rows on screen are re-read (on the main thread —
         // this runs on a Rust one).
         if (previous.downloadedVersion != state.downloadedVersion) {
             scope.launch { rowsChanged() }
+        }
+    }
+
+    /**
+     * A set that was running and is not any more SAYS what it did (rule 2): the
+     * SPA's own words (`lib/actions.js`), « « Titre » disponible hors-ligne »
+     * for one title, « N titre(s) téléchargé(s) », or « ok/N téléchargé(s) »
+     * with the cause and « Réessayer » when some failed. Before, a single
+     * title's « Télécharger » toasted « ajouté » and then nothing, ever
+     * (audit 2026-12-04, defect 3). A pause is not an end: nothing is said.
+     */
+    private fun announceSettled(before: List<SetProgress>, after: List<SetProgress>) {
+        for (set in after) {
+            if (set.running || set.paused) continue
+            val was = before.firstOrNull { it.context == set.context } ?: continue
+            if (!was.running) continue
+            val done = set.done.toInt()
+            val total = set.total.toInt()
+            val failed = set.failed.toInt()
+            when {
+                failed == 0 && total == 1 && done == 1 ->
+                    toast("« ${set.title.ifEmpty { set.context }} » disponible hors-ligne", null, null)
+
+                failed == 0 && done >= total -> toast("$done titre(s) téléchargé(s)", null, null)
+
+                failed > 0 -> {
+                    val why = if (failed == 1) {
+                        set.failures.firstOrNull()?.let { " : $it" } ?: ""
+                    } else {
+                        ", $failed échecs"
+                    }
+                    toast("$done/$total téléchargé(s)$why", "Réessayer") { retry(set.context) }
+                }
+            }
         }
     }
 

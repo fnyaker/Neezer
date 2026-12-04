@@ -204,17 +204,19 @@ fn serve(
         );
         return;
     }
+    // Every stream request is counted, a refused one too: « Réessayer » is
+    // proven by the requests it makes (and the ones it must not make).
+    *hits
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(id.clone())
+        .or_default() += 1;
     let Some(&len) = bodies.get(&id) else {
         let _ = stream.write_all(
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno",
         );
         return;
     };
-    *hits
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .entry(id.clone())
-        .or_default() += 1;
     let _ = stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n",
     );
@@ -794,5 +796,305 @@ async fn a_long_download_yields_to_the_streaming_track() {
     );
     stop.store(true, Ordering::Release);
     let _ = reader.await;
+    offline.shutdown();
+}
+
+/// The person `/api/me` answered, as the bench's session (`user.id = 7`, the
+/// owner `core_for` sets): kept on the device by `set_me`, with a cookie.
+fn sign_in(core: &Core, server: &Fake) {
+    core.jar().seed(&server.base, "session=bench");
+    let me: crate::core::Me =
+        serde_json::from_str(r#"{"user":{"id":"7","name":"bench"}}"#).expect("a person");
+    core.set_me(Some(me));
+}
+
+/// **Defect 1 of the 2026-12-04 audit — a cold start with no link.** The person
+/// was only in memory (`/api/me` or a login set it), `restore()` answers `None`
+/// offline, and the worker was configured only through `Core::api()`, whose
+/// gate answers `Offline`: after a kill, in airplane mode, NOTHING downloaded
+/// was listed, counted or playable (`player/source.rs::downloaded` stops at
+/// `core.me()?`, the worker said « Aucune session ouverte »).
+///
+/// Now a new core over the same directories knows the person it was signed in
+/// as (kept with the origin, read back only while the cookie is there), the
+/// service is pointed at the client without the gate, and the worker describes
+/// the disk before any network. Measured: `me()` = 7 offline, `storage.tracks`
+/// = 1, `local("301")` is the file, the opener's own lookup
+/// (`downloads().local(me, id)`, what `downloaded()` runs) answers it, the
+/// Downloads page's quality/size (`facts`) = `OPUS_320` / 4 096 B, and **0**
+/// requests. Old code: `me()` = None, tracks 0, facts empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_start_offline_lists_and_plays_what_is_downloaded() {
+    let scratch = Scratch::new("cold-offline");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["301"], 4 * 1024),
+        playlist_json("5", "Avion", &["301"]),
+    );
+    {
+        let core = core_for(&server, &scratch).await;
+        sign_in(&core, &server);
+        let offline = Offline::start(Arc::clone(&core));
+        offline
+            .add_set("playlist", "5", "", "", "")
+            .await
+            .expect("queued");
+        assert!(
+            wait_until(Duration::from_secs(30), || offline.state().storage.tracks
+                == 1)
+            .await
+        );
+        offline.shutdown();
+    }
+    let hits = server.hits("301");
+
+    // The process is killed; the phone is in airplane mode at the next launch,
+    // and nobody calls `restore()` (it would answer `None` offline anyway).
+    let core = Arc::new(scratch.core());
+    core.set_network(crate::core::NetworkState::None);
+    let me = core.me().expect("the person is known offline");
+    assert_eq!(me.user.id.as_str(), "7");
+    let offline = Offline::start(Arc::clone(&core));
+    assert!(
+        wait_until(Duration::from_secs(10), || offline.state().storage.tracks
+            == 1)
+        .await,
+        "the downloaded title is counted offline: {:?}",
+        offline.state()
+    );
+    let path = core
+        .cache()
+        .downloads()
+        .local(me.user.id.as_str(), &nz_api::TrackId::new("301"))
+        .expect("the store")
+        .map(|(path, _)| path);
+    assert!(
+        path.is_some_and(|path| path.is_file()),
+        "the opener finds it"
+    );
+    assert!(offline.local("301").is_some(), "and the worker's seam too");
+    assert!(offline.is_downloaded("301"));
+    assert_eq!(offline.downloads().len(), 1);
+    let facts = offline.facts(&["301".to_owned()]);
+    println!("hors ligne : {facts:?}");
+    assert_eq!(facts[0].1, "OPUS_320", "the quality, from the disk");
+    assert_eq!(facts[0].2, 4096, "the size, from the disk");
+    assert_eq!(server.hits("301"), hits, "not one request");
+    offline.shutdown();
+
+    // A logout forgets the person on the device: the next launch knows nobody.
+    core.logout().await.expect("logout");
+    let again = scratch.core();
+    assert!(again.me().is_none(), "a logged-out device keeps nobody");
+}
+
+/// **Defects 5 and 6.** A set whose last title FAILED is settled, not running
+/// (`done < tracks` said « running » for ever: the button's « Réessayer » was
+/// unreachable, the keep-alive job waited 6 h, the LAN host said
+/// « downloading »); and its « Réessayer » asks again for the failure ONLY —
+/// it used to mark every member pending, so the published title was fetched a
+/// second time.
+///
+/// Measured: `running = false`, `failed = 1` with « Titre 502 — … 404 … »;
+/// after the retry, `502` is asked **once more** and `501` **0 more** (old
+/// code: `running = true` for ever, and `501` asked a second time).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_title_settles_its_set_and_a_retry_asks_only_for_it() {
+    let scratch = Scratch::new("retry-failed");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["501"], 4 * 1024),
+        playlist_json("9", "Moitié", &["501", "502"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "9", "", "", "")
+        .await
+        .expect("queued");
+    let settled = |offline: &Offline| {
+        offline
+            .progress("playlist", "9")
+            .is_some_and(|set| set.done == 1 && set.failed == 1 && !set.running)
+    };
+    assert!(
+        wait_until(Duration::from_secs(30), || settled(&offline)).await,
+        "a failed title settles the set: {:?}",
+        offline.progress("playlist", "9")
+    );
+    let set = offline.progress("playlist", "9").expect("the set");
+    println!("réglé : {set:?}");
+    assert!(set.settled());
+    assert!(set.failures[0].contains("Titre 502"), "{:?}", set.failures);
+    let (asked_ok, asked_failed) = (server.hits("501"), server.hits("502"));
+
+    offline
+        .retry("playlist:9")
+        .await
+        .expect("a failure to retry");
+    assert!(
+        wait_until(Duration::from_secs(30), || server.hits("502")
+            > asked_failed
+            && settled(&offline))
+        .await,
+        "the failure was asked again: {:?}",
+        offline.progress("playlist", "9")
+    );
+    assert_eq!(
+        server.hits("501"),
+        asked_ok,
+        "the published title is not fetched again"
+    );
+    assert_eq!(server.hits("502"), asked_failed + 1);
+    let error = offline
+        .retry("track:501")
+        .await
+        .expect_err("nothing failed there");
+    assert!(matches!(error, CoreError::Invalid { .. }), "{error:?}");
+    offline.shutdown();
+}
+
+/// **Defect 7 — a row's UUID reaches the title stored under its stream id.**
+/// « Retirer le téléchargement » passed the row UUID: nothing was removed while
+/// the toast said it was, `is_downloaded(uuid)` said no, and « Télécharger » on
+/// one title of a downloaded album keyed a second copy by the UUID.
+///
+/// Measured: `is_downloaded("row-601")` = true, a single-title download of
+/// `row-601` costs **0** requests (stored under `601`, already published), the
+/// bin by UUID removes the file, and a title the device never held answers
+/// `Invalid` (old code: false, 1 request + a second file, the file stayed and
+/// the bin answered `Ok`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_uuid_reaches_the_title_stored_by_its_stream_id() {
+    let scratch = Scratch::new("aliases");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["601", "602"], 4 * 1024),
+        playlist_rows_json("6", "Alias", &[("row-601", "601"), ("row-602", "602")]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "6", "", "", "")
+        .await
+        .expect("queued");
+    assert!(
+        wait_until(Duration::from_secs(30), || offline.state().storage.tracks
+            == 2)
+        .await
+    );
+    assert!(
+        offline.is_downloaded("row-601"),
+        "the UUID says « téléchargé »"
+    );
+
+    let asked = server.hits("601");
+    let single = offline
+        .add_set("track", "row-601", "", "Titre 601", "Artiste")
+        .await
+        .expect("queued");
+    assert_eq!(single.context, "track:601", "keyed like the album's copy");
+    assert!(
+        wait_until(Duration::from_secs(10), || offline
+            .progress("track", "601")
+            .is_some_and(|set| set.complete()))
+        .await
+    );
+    assert_eq!(server.hits("601"), asked, "no second download");
+    assert_eq!(offline.state().storage.tracks, 2, "no second copy");
+
+    let (path, _) = offline.local("601").expect("the file");
+    offline
+        .remove_set("track", "row-601")
+        .await
+        .expect("its own set");
+    offline
+        .remove_download("row-601")
+        .await
+        .expect("binned by its UUID");
+    assert!(
+        wait_until(Duration::from_secs(10), || !path.exists()
+            && !offline.is_downloaded("row-601"))
+        .await,
+        "the file went"
+    );
+    let error = offline
+        .remove_download("row-999")
+        .await
+        .expect_err("nothing to remove");
+    assert!(matches!(error, CoreError::Invalid { .. }), "{error:?}");
+    offline.shutdown();
+}
+
+/// **Defect 3 — a running title says how far it is.** The worker's own
+/// `Running` (title, bytes) used to stop at `nz-offline`, so a single title's
+/// button read « 0 / 1 » until it landed. Measured on a 64 KiB/s link, a
+/// 256 KiB title: `running.bytes` > 0 while it downloads, named, and wanted by
+/// `track:701`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_title_reports_its_bytes() {
+    let scratch = Scratch::new("running");
+    let server = Fake::start(
+        Some(64.0 * 1024.0),
+        stream_bodies(&["701"], 256 * 1024),
+        playlist_json("1", "x", &[]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("track", "701", "", "Lent", "Artiste")
+        .await
+        .expect("queued");
+    assert!(
+        wait_until(Duration::from_secs(20), || offline
+            .state()
+            .running
+            .is_some_and(|running| running.bytes > 0))
+        .await,
+        "the bytes show while it downloads: {:?}",
+        offline.state().running
+    );
+    let running = offline.state().running.expect("running");
+    println!("en cours : {running:?}");
+    assert_eq!(running.key, "701");
+    assert_eq!(running.title, "Lent");
+    assert!(running.contexts.contains(&"track:701".to_owned()));
+    offline.shutdown();
+}
+
+/// Réglages writes these three through `Core::set_local_setting`; the worker
+/// kept its start-up copy, so the Downloads page showed the old value and the
+/// worker's next save wrote it back (downloads audit, 2026-12-04). It follows
+/// now, and what it saves is the person's choice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_written_in_reglages_reaches_the_worker() {
+    let scratch = Scratch::new("follow-setting");
+    let server = Fake::start(None, HashMap::new(), playlist_json("5", "Avion", &[]));
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    assert!(offline.settings().offline_only, "on by default");
+
+    offline.follow("offline.onlyDownloaded", &serde_json::Value::Bool(false));
+    offline.follow("offline.quality", &serde_json::Value::from("OPUS_128"));
+    offline.follow(
+        "cache.limit",
+        &serde_json::Value::from(256_i64 * 1024 * 1024),
+    );
+    offline.follow("ui.theme", &serde_json::Value::from("papier"));
+    let settings = offline.settings();
+    println!("worker settings after Réglages: {settings:?}");
+    assert!(!settings.offline_only);
+    assert_eq!(settings.quality, "OPUS_128");
+    assert_eq!(settings.play_cache_cap, 256 * 1024 * 1024);
+
+    // Its own save keeps the person's choice instead of writing the old one back.
+    assert!(
+        wait_until(Duration::from_secs(5), || core
+            .cache()
+            .kv()
+            .get::<bool>("offline.onlyDownloaded")
+            == Some(false))
+        .await
+    );
     offline.shutdown();
 }

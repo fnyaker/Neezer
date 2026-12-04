@@ -13,6 +13,17 @@
 //! sends none while offline: a doomed POST per track change is just noise on a
 //! bad link (the SPA's own rule, and `Api::report_listen` skips it too).
 //!
+//! **Off the skip's path** ([`ListenOutbox`]). The listen of the row left
+//! behind used to be POSTed and AWAITED on the player's worker before the
+//! skip's own load: one mobile round trip — up to 4 s connect + 12 s answer — in
+//! front of a next row that was already decoded (measured: a 2 s `/api/listen`
+//! made « Suivant » 2 000 ms late). It is queued now, in order, on the player's
+//! runtime, and sent once the row the person chose has SOUNDED (or
+//! [`LISTEN_DEFER`] later, whichever comes first), so its request never shares
+//! the link with the tapped row's open (rule 1: the action just taken first).
+//! Still one attempt per listen, as before; a quit first drains the queue
+//! (bounded), as the blocking POST used to finish before the worker moved on.
+//!
 //! # The episode's position
 //!
 //! `POST /api/podcast/progress {episode_id, position, duration, finished}` on
@@ -28,7 +39,8 @@
 //! player reads to RESUME an episode where it was left, days later.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use nz_cache::Cache;
 use serde::{Deserialize, Serialize};
@@ -61,12 +73,136 @@ pub struct EpisodeProgress {
     pub done: bool,
 }
 
+/// The longest a listen waits for the next row to sound before it is sent
+/// anyway (an end of queue, a pause right after the skip, a row that fails).
+pub const LISTEN_DEFER: Duration = Duration::from_secs(3);
+
+/// The listens, sent in order on the player's runtime, never on its worker.
+pub struct ListenOutbox {
+    /// Each listen with the `sounded` count it was queued at.
+    queue: tokio::sync::mpsc::UnboundedSender<(nz_model::ListenPayload, u64)>,
+    /// Bumped when a row starts (`EngineEvent::Started`) and by a drain: a
+    /// listen goes once it moved past the count it was queued at — a count,
+    /// not a `Notify`, whose stored permit (the row left behind's OWN start)
+    /// released the listen at once, in front of the tapped row's open.
+    sounded: tokio::sync::watch::Sender<u64>,
+    /// Listens queued and not yet answered (or dropped), for the quit's drain.
+    pending: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl ListenOutbox {
+    /// The sender task, on `runtime`. It ends when the outbox is dropped, and
+    /// gives up a request in flight when the player closes (`gone`).
+    pub fn start(
+        core: Arc<crate::core::Core>,
+        runtime: &tokio::runtime::Handle,
+        gone: tokio::sync::watch::Receiver<bool>,
+    ) -> Arc<ListenOutbox> {
+        let (queue, mut queued) =
+            tokio::sync::mpsc::unbounded_channel::<(nz_model::ListenPayload, u64)>();
+        let (sounded, _) = tokio::sync::watch::channel(0u64);
+        let pending = Arc::new((Mutex::new(0usize), Condvar::new()));
+        {
+            let mut heard = sounded.subscribe();
+            let pending = Arc::clone(&pending);
+            let mut gone = gone;
+            runtime.spawn(async move {
+                while let Some((payload, at)) = queued.recv().await {
+                    if !*gone.borrow() {
+                        tokio::select! {
+                            biased;
+                            _ = heard.wait_for(|count| *count > at) => {}
+                            _ = tokio::time::sleep(LISTEN_DEFER) => {}
+                            _ = gone.wait_for(|stop| *stop) => {}
+                        }
+                    }
+                    match core.api() {
+                        Err(_) => tracing::debug!(id = %payload.id, "offline: no listen sent"),
+                        Ok(_) if *gone.borrow() => {}
+                        Ok(api) => {
+                            let answer = tokio::select! {
+                                biased;
+                                _ = gone.wait_for(|stop| *stop) => None,
+                                answer = api.report_listen(&payload) => Some(answer),
+                            };
+                            match answer {
+                                Some(Ok(())) => tracing::debug!(
+                                    id = %payload.id,
+                                    listened = payload.listened,
+                                    "listen sent"
+                                ),
+                                Some(Err(error)) => tracing::debug!(%error, "listen refused"),
+                                None => {}
+                            }
+                        }
+                    }
+                    let (count, changed) = &*pending;
+                    let mut count = count.lock().unwrap_or_else(|err| err.into_inner());
+                    *count = count.saturating_sub(1);
+                    changed.notify_all();
+                }
+            });
+        }
+        Arc::new(ListenOutbox {
+            queue,
+            sounded,
+            pending,
+        })
+    }
+
+    /// Queues one listen. Returns at once.
+    pub fn send(&self, payload: nz_model::ListenPayload) {
+        let (count, _) = &*self.pending;
+        *count.lock().unwrap_or_else(|err| err.into_inner()) += 1;
+        let at = *self.sounded.borrow();
+        if self.queue.send((payload, at)).is_err() {
+            let (count, changed) = &*self.pending;
+            let mut count = count.lock().unwrap_or_else(|err| err.into_inner());
+            *count = count.saturating_sub(1);
+            changed.notify_all();
+        }
+    }
+
+    /// The row the person chose is heard: the listen waiting may use the link.
+    pub fn sounded(&self) {
+        self.sounded.send_modify(|count| *count += 1);
+    }
+
+    /// Sends what is queued now and waits for it, `bound` at most (the quit:
+    /// the blocking POST this replaced had always finished by then). Answers
+    /// whether the queue drained.
+    pub fn drain(&self, bound: Duration) -> bool {
+        let deadline = std::time::Instant::now() + bound;
+        let (count, changed) = &*self.pending;
+        let mut count = count.lock().unwrap_or_else(|err| err.into_inner());
+        while *count > 0 {
+            // Releases the one waiting for a row to sound.
+            self.sounded.send_modify(|count| *count += 1);
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = changed
+                .wait_timeout(count, (deadline - now).min(Duration::from_millis(20)))
+                .unwrap_or_else(|err| err.into_inner());
+            count = next;
+        }
+        true
+    }
+
+    /// Listens queued and not yet answered.
+    pub fn pending(&self) -> usize {
+        *self.pending.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
 /// The reports, over the core's own client.
 pub struct Reports {
     cache: Cache,
     core: Arc<crate::core::Core>,
     runtime: tokio::runtime::Handle,
     gone: tokio::sync::watch::Receiver<bool>,
+    listens: Arc<ListenOutbox>,
 }
 
 impl Reports {
@@ -74,6 +210,7 @@ impl Reports {
         core: Arc<crate::core::Core>,
         runtime: tokio::runtime::Handle,
         gone: tokio::sync::watch::Receiver<bool>,
+        listens: Arc<ListenOutbox>,
     ) -> Reports {
         let cache = core.cache().clone();
         Reports {
@@ -81,23 +218,18 @@ impl Reports {
             core,
             runtime,
             gone,
+            listens,
         }
     }
 
-    /// `POST /api/listen`, with the seconds the row was actually heard.
+    /// `POST /api/listen`, with the seconds the row was actually heard: queued
+    /// on the [`ListenOutbox`], never awaited here.
     pub fn listen(&mut self, payload: &nz_model::ListenPayload) {
-        let Ok(api) = self.core.api() else {
+        if self.core.api().is_err() {
             tracing::debug!(id = %payload.id, "offline: no listen sent");
             return;
-        };
-        let answer = block_on(&self.runtime, &mut self.gone, api.report_listen(payload));
-        match answer {
-            Some(Ok(())) => {
-                tracing::debug!(id = %payload.id, listened = payload.listened, "listen sent")
-            }
-            Some(Err(error)) => tracing::debug!(%error, "listen refused"),
-            None => {}
         }
+        self.listens.send(payload.clone());
     }
 
     /// One episode's position: the local mirror first (it is the instant one),

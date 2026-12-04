@@ -51,6 +51,9 @@ class AboutModel(
         val similar: List<TrackRow> = emptyList(),
         /** « Titres similaires » failed: the section says so, with a retry. */
         val similarFailed: Boolean = false,
+        /** Why it failed, as one French sentence (the section prints it). */
+        val similarCause: String = "",
+        /** « Titres similaires » is being asked for. */
         val loading: Boolean = false,
         /** « Tout lire » is in flight (a second press is the same press). */
         val playing: Boolean = false,
@@ -61,60 +64,139 @@ class AboutModel(
         val empty: Boolean get() = !hasCredits && similar.isEmpty() && !loading && !similarFailed
     }
 
+    /**
+     * What one title's panel already knows, kept while the player lives
+     * (`NowPlayingMore.svelte`'s `memo`): reopening « À propos » on the same title
+     * paints at once and asks NOTHING again. The radio is a fresh random draw on
+     * every server call, so asking again also changed the list under the
+     * person's eyes; the memo keeps the list they saw. Only an ANSWER is kept: a
+     * failure is not, so the next opening of another title is not poisoned.
+     */
+    private class Memo {
+        var credits: TrackCreditsData? = null
+        var creditsFresh: Boolean = false
+        var similar: List<TrackRow>? = null
+        var source: NzRowSource? = null
+    }
+
+    private val memos = object : LinkedHashMap<String, Memo>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Memo>?): Boolean =
+            size > MEMO_TITLES
+    }
+
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private var job: Job? = null
+    private var creditsJob: Job? = null
+    private var similarJob: Job? = null
 
     /** The source the panel's windowed list reads (a page of 64 at a time). */
     var source: NzRowSource? = null
         private set
 
-    /** Reads both sections of `key`'s panel. One call per opening. */
+    /**
+     * Opens `key`'s panel. The same title again is free: what the panel holds (an
+     * answer, a request in flight, or a failure waiting for « Réessayer ») stays —
+     * a reopening never empties the sections and never asks twice.
+     *
+     * A new title: whatever the memo holds paints in the same frame, and the two
+     * requests that are still needed leave TOGETHER — the credits (disk copy
+     * first, then the fresh one) and the radio. They used to run one after the
+     * other, so the similar titles waited for the credits' round trip.
+     */
     fun load(key: String, seedKey: String) {
         if (key.isBlank()) return
-        job?.cancel()
-        _state.update {
-            it.copy(
-                key = key,
-                credits = null,
-                similar = emptyList(),
-                similarFailed = false,
-                loading = true,
-            )
-        }
-        job = scope.launch {
-            withContext(io) {
-                // The credits: MB7's own cache first, then its one request.
-                val cached = runCatching { service.cachedCredits(key) }.getOrNull()
+        if (_state.value.key == key) return
+        creditsJob?.cancel()
+        similarJob?.cancel()
+        val memo = synchronized(memos) { memos[key] }
+        val similar = memo?.similar
+        source = memo?.source
+        _state.value = State(
+            key = key,
+            credits = memo?.credits,
+            similar = similar.orEmpty(),
+            loading = similar == null,
+        )
+        if (memo?.creditsFresh != true) loadCredits(key, haveCopy = memo?.credits != null)
+        if (similar == null) loadSimilar(key, seedKey)
+    }
+
+    private fun memoOf(key: String): Memo = synchronized(memos) { memos.getOrPut(key) { Memo() } }
+
+    private fun loadCredits(key: String, haveCopy: Boolean) {
+        creditsJob = scope.launch {
+            // MB7's own cache first: what the device holds paints before the network answers.
+            if (!haveCopy) {
+                val cached = withContext(io) { runCatching { service.cachedCredits(key) }.getOrNull() }
                 if (cached != null) {
-                    _state.update { it.copy(credits = cached) }
+                    memoOf(key).credits = cached
+                    _state.update { if (it.key == key && it.credits == null) it.copy(credits = cached) else it }
                 }
-                runCatching { service.credits(key) }
-                    .onSuccess { fresh -> _state.update { it.copy(credits = fresh) } }
             }
-            val source = withContext(io) { runCatching { service.similarTracks(key) }.getOrNull() }
-            if (source == null) {
-                _state.update { it.copy(loading = false, similarFailed = true) }
-                return@launch
+            // Then its one request. A failure keeps the copy (or the absence): a
+            // section that cannot load is simply not there.
+            val fresh = withContext(io) { runCatching { service.credits(key) }.getOrNull() } ?: return@launch
+            memoOf(key).apply {
+                credits = fresh
+                creditsFresh = true
             }
-            // One page is the section: a radio is bounded by the server
-            // (`_RADIO_SIZE`), so it crosses once, and the seed the server put
-            // first is what the person is hearing — the SPA filters it out.
-            val rows = withContext(io) { source.window(0, minOf(source.len(), 128)) }
-                .filter { it.key != seedKey }
-            this@AboutModel.source = source
-            _state.update { it.copy(loading = false, similar = rows, similarFailed = false) }
+            _state.update { if (it.key == key) it.copy(credits = fresh) else it }
         }
     }
 
-    /** « Réessayer » on the similar section alone. */
+    private fun loadSimilar(key: String, seedKey: String) {
+        similarJob = scope.launch {
+            _state.update {
+                if (it.key == key) it.copy(loading = true, similarFailed = false, similarCause = "") else it
+            }
+            val answer = withContext(io) {
+                runCatching {
+                    // One page is the section: a radio is bounded by the server
+                    // (`_RADIO_SIZE`), so it crosses once, and the seed the server put
+                    // first is what the person is hearing — the SPA filters it out.
+                    val source = service.similarTracks(key) ?: return@runCatching null
+                    source to source.window(0, minOf(source.len(), 128)).filter { it.key != seedKey }
+                }
+            }
+            val found = answer.getOrNull()
+            if (found == null) {
+                val cause = answer.exceptionOrNull()
+                    ?.let { "Titres similaires indisponibles : ${NowPlayingCore.cause(it)}." }
+                    ?: "Deezer ne répond pas pour le moment."
+                _state.update {
+                    if (it.key == key) it.copy(loading = false, similarFailed = true, similarCause = cause) else it
+                }
+                return@launch
+            }
+            val (source, rows) = found
+            if (rows.isNotEmpty()) {
+                memoOf(key).apply {
+                    similar = rows
+                    this.source = source
+                }
+            }
+            if (_state.value.key != key) return@launch
+            this@AboutModel.source = source
+            _state.update {
+                if (it.key == key) it.copy(loading = false, similar = rows, similarFailed = false, similarCause = "") else it
+            }
+        }
+    }
+
+    /** « Réessayer » on the similar section alone: one tap, one request. */
     fun retry(key: String, seedKey: String) {
-        load(key, seedKey)
+        if (_state.value.key != key) {
+            load(key, seedKey)
+            return
+        }
+        if (similarJob?.isActive == true) return
+        loadSimilar(key, seedKey)
     }
 
     fun clear() {
-        job?.cancel()
+        creditsJob?.cancel()
+        similarJob?.cancel()
         source = null
         _state.value = State()
     }
@@ -161,6 +243,11 @@ class AboutModel(
         val rows = _state.value.similar
         if (rows.isEmpty()) return
         player.command(PlayerCommand.AddToQueue(tracks = rows.map(::ref)))
+    }
+
+    private companion object {
+        /** The SPA's own bound (`memo.size > 30`). */
+        const val MEMO_TITLES = 30
     }
 
     private fun ref(row: TrackRow) = uniffi.nz_ffi.TrackRef(

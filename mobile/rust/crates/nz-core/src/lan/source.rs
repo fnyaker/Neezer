@@ -53,6 +53,10 @@ impl StreamOpener for Delegate {
         self.0.local(id, quality)
     }
 
+    fn memory(&self, id: &str, quality: Quality) -> Option<std::sync::Arc<[u8]>> {
+        self.0.memory(id, quality)
+    }
+
     fn shutdown(&self) {
         self.0.shutdown();
     }
@@ -154,6 +158,13 @@ impl StreamOpener for PlayerSource {
             Some(peer) => peer.local(id, quality),
             None => self.inner.local(id, quality),
         }
+    }
+
+    /// The phone's RAM slot is the app's own opener's (`player::ram`): a peer
+    /// has nothing to add to bytes already in memory, so it is asked first,
+    /// node or not.
+    fn memory(&self, id: &str, quality: Quality) -> Option<std::sync::Arc<[u8]>> {
+        self.inner.memory(id, quality)
     }
 
     fn shutdown(&self) {

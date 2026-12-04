@@ -114,6 +114,23 @@ pub struct DownloadProgress {
     pub bytes: i64,
 }
 
+/// What one set still has to do, read from the store's own rows (never from a
+/// label map a phone may not have): how many of its titles are queued or being
+/// written, and which ones failed.
+///
+/// [`DownloadSet`] is a public literal the desktop's benches build field by
+/// field, so this is its own value rather than two more fields there.
+/// `running` is `pending > 0`: a set whose last titles FAILED is settled, not
+/// running (a failure is a wanted title that is not there, and « Réessayer » is
+/// what the person can do about it).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetWork {
+    /// Queued or being written (`pending` + `active`).
+    pub pending: usize,
+    /// The titles of this set that gave up, each with its cause in `failures`.
+    pub failed: Vec<TrackId>,
+}
+
 /// The downloads store.
 pub struct Downloads<'a> {
     cache: &'a Cache,
@@ -518,6 +535,107 @@ impl<'a> Downloads<'a> {
         Ok(target)
     }
 
+    /// What every set of `owner` still has to do, keyed `kind:ident`: the
+    /// queued/active count and the failed titles. One statement whatever the
+    /// number of sets (rule 3), and a set with nothing pending and nothing failed
+    /// is absent (settled and complete).
+    pub fn set_work(&self, owner: &str) -> Result<std::collections::HashMap<String, SetWork>> {
+        let rows = self.cache.read(|conn| {
+            self.cache.rows(
+                conn,
+                "SELECT m.kind, m.ident, d.track, d.state FROM download_members m \
+                 JOIN downloads d ON d.owner = m.owner AND d.track = m.track \
+                 WHERE m.owner = ?1 AND d.state IN ('pending', 'active', 'failed') \
+                 ORDER BY d.added_at ASC, d.track ASC",
+                params![owner],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+        })?;
+        let mut work: std::collections::HashMap<String, SetWork> = std::collections::HashMap::new();
+        for (kind, ident, track, state) in rows {
+            let entry = work.entry(format!("{kind}:{ident}")).or_default();
+            if state == "failed" {
+                entry.failed.push(TrackId::new(track));
+            } else {
+                entry.pending += 1;
+            }
+        }
+        Ok(work)
+    }
+
+    /// Put ONE failed title back in the queue, its cause cleared. A title that
+    /// is published, queued or being written is left alone: « Réessayer » must
+    /// never re-download what is already on the device. Answers whether a row
+    /// moved.
+    pub fn retry_failed(&self, owner: &str, track: &TrackId) -> Result<bool> {
+        let changed = self.cache.write(|cache, conn| {
+            cache.exec(
+                conn,
+                "UPDATE downloads SET state = 'pending', error = NULL \
+                 WHERE owner = ?1 AND track = ?2 AND state = 'failed'",
+                params![owner, track.as_str()],
+            )
+        })?;
+        Ok(changed > 0)
+    }
+
+    /// Put the failed titles of ONE set back in the queue (its « Réessayer »),
+    /// and only those: the published ones keep their files. One statement.
+    /// Answers how many rows moved.
+    pub fn retry_failed_in_set(&self, owner: &str, kind: &str, ident: &str) -> Result<usize> {
+        self.cache.write(|cache, conn| {
+            cache.exec(
+                conn,
+                "UPDATE downloads SET state = 'pending', error = NULL \
+                 WHERE owner = ?1 AND state = 'failed' AND track IN \
+                   (SELECT track FROM download_members \
+                     WHERE owner = ?1 AND kind = ?2 AND ident = ?3)",
+                params![owner, kind, ident],
+            )
+        })
+    }
+
+    /// Whether the store holds a row for this title, in any state (queued,
+    /// written, published or failed): what « Retirer » checks so its toast tells
+    /// the truth.
+    pub fn has_row(&self, owner: &str, track: &TrackId) -> Result<bool> {
+        let found: Option<i64> = self.cache.read(|conn| {
+            self.cache.query_optional(
+                conn,
+                "SELECT 1 FROM downloads WHERE owner = ?1 AND track = ?2",
+                params![owner, track.as_str()],
+                |row| row.get(0),
+            )
+        })?;
+        Ok(found.is_some())
+    }
+
+    /// Move a queued title BEHIND the others: its `added_at` becomes `at` (ms).
+    ///
+    /// `pending` reads the queue oldest first, so a title the server cannot
+    /// serve yet (`503 + Retry-After`) stops being the head of the line and
+    /// the worker takes the next one instead of asking for the same title
+    /// again and again (head-of-line blocking). Only a queued row moves; the
+    /// column already exists, so no migration (rule 7).
+    pub fn requeue_last(&self, owner: &str, track: &TrackId, at: i64) -> Result<bool> {
+        let changed = self.cache.write(|cache, conn| {
+            cache.exec(
+                conn,
+                "UPDATE downloads SET state = 'pending', error = NULL, added_at = ?3 \
+                 WHERE owner = ?1 AND track = ?2 AND state IN ('pending', 'active')",
+                params![owner, track.as_str(), at],
+            )
+        })?;
+        Ok(changed > 0)
+    }
+
     /// The published file of a track, at the quality it was downloaded at, or
     /// `None`.
     ///
@@ -910,6 +1028,86 @@ mod tests {
         assert_eq!(cache.downloads().pending("42", 10)?.len(), 1);
         assert_eq!(cache.downloads().pending("7", 10)?.len(), 1);
         assert_eq!(cache.downloads().sets("42")?[0].title, "Mien");
+        Ok(())
+    }
+
+    /// **« Réessayer » re-downloads nothing that is on the device.** A set with
+    /// one published title and one failure: the set's retry moves the failure
+    /// back to the queue and leaves the published row — and its file — alone.
+    /// Before this method the phone's retry marked EVERY member pending, so the
+    /// worker fetched the published title a second time.
+    ///
+    /// Measured: 1 row moved (`b`), `a` still `done` with its 64-byte file,
+    /// `retry_failed(a)` answers `false`, 1 statement for the set.
+    #[test]
+    fn retrying_a_set_moves_only_its_failures() -> Result<()> {
+        let dir = TempDir::new("dl-retry-failed");
+        let cache = dir.open();
+        let downloads = cache.downloads();
+        downloads.add_set("42", "album", "a1", "Album", &[one("a"), one("b")])?;
+        let a = TrackId::new("a");
+        let partial = downloads.reserve("42", &a, Quality::Opus320)?;
+        fs::write(&partial, vec![1u8; 64])?;
+        let file = downloads.complete("42", &a, 64)?;
+        downloads.mark(
+            "42",
+            &TrackId::new("b"),
+            DownloadState::Failed,
+            Some("HTTP 404"),
+        )?;
+
+        let work = downloads.set_work("42")?;
+        assert_eq!(work["album:a1"].pending, 0, "nothing left to fetch");
+        assert_eq!(work["album:a1"].failed, vec![TrackId::new("b")]);
+
+        let before = cache.statements();
+        assert_eq!(downloads.retry_failed_in_set("42", "album", "a1")?, 1);
+        assert_eq!(cache.statements() - before, 1, "one statement for the set");
+        assert!(
+            !downloads.retry_failed("42", &a)?,
+            "a published title is not a failure"
+        );
+        let jobs = downloads.pending("42", 10)?;
+        assert_eq!(jobs.len(), 1, "only the failure is queued again: {jobs:?}");
+        assert_eq!(jobs[0].track.as_str(), "b");
+        assert!(file.is_file(), "the published file was not touched");
+        assert!(downloads.local("42", &a)?.is_some());
+        let work = downloads.set_work("42")?;
+        assert_eq!(work["album:a1"].pending, 1);
+        assert!(work["album:a1"].failed.is_empty());
+        Ok(())
+    }
+
+    /// A title the server cannot serve yet goes BEHIND the others: the queue's
+    /// head is the next title, not the same one again.
+    #[test]
+    fn a_requeued_title_goes_behind_the_others() -> Result<()> {
+        let dir = TempDir::new("dl-requeue");
+        let cache = dir.open();
+        let downloads = cache.downloads();
+        downloads.add_set(
+            "42",
+            "album",
+            "a1",
+            "Album",
+            &[one("a"), one("b"), one("c")],
+        )?;
+        assert_eq!(downloads.pending("42", 1)?[0].track.as_str(), "a");
+        assert!(downloads.requeue_last("42", &TrackId::new("a"), crate::now_ms() + 1_000)?);
+        let order: Vec<String> = downloads
+            .pending("42", 10)?
+            .into_iter()
+            .map(|job| job.track.as_str().to_owned())
+            .collect();
+        assert_eq!(order, vec!["b", "c", "a"]);
+        assert!(downloads.has_row("42", &TrackId::new("a"))?);
+        assert!(!downloads.has_row("42", &TrackId::new("zz"))?);
+        // A published row is never requeued.
+        let b = TrackId::new("b");
+        let partial = downloads.reserve("42", &b, Quality::Opus320)?;
+        fs::write(&partial, vec![1u8; 8])?;
+        downloads.complete("42", &b, 8)?;
+        assert!(!downloads.requeue_last("42", &b, crate::now_ms())?);
         Ok(())
     }
 

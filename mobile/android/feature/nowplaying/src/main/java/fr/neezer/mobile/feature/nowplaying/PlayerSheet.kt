@@ -40,9 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import fr.neezer.mobile.designsystem.NzDur
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,6 +67,7 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.nowplaying.NowPlayingState.Pane
@@ -126,7 +131,11 @@ fun PlayerSurface(
             val showLyrics = maxWidth >= 1100.dp
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
-                    if (showLyrics && lyricsState != null && !lyricsState.none) {
+                    // The column is there for every title once the window is wide
+                    // enough: it used to come and go with the words (`!none`), and
+                    // the player's own column changed width under the sleeve. A
+                    // title without words says so inside it (`LyricsView`).
+                    if (showLyrics && lyricsState != null) {
                         Column(
                             Modifier
                                 .widthIn(min = 240.dp, max = 300.dp)
@@ -222,18 +231,7 @@ private fun PlayerColumn(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val line = lyrics?.activeText
-            if (!line.isNullOrBlank()) {
-                Text(
-                    text = line,
-                    style = Sillon.type.titleSmall,
-                    color = Sillon.colors.acText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = NzSpacing.s, vertical = NzSpacing.xxs),
-                )
-            }
+            CurrentLyric(lyrics?.activeText)
             CoverStage(state, model, wide)
             Spacer(Modifier.height(NzSpacing.s))
             TrackLine(state, model, nav)
@@ -264,6 +262,52 @@ private fun PlayerColumn(
 }
 
 /**
+ * The line being sung, over the sleeve — the web's `.cur-lyric` (P10, M16).
+ *
+ * **Its box is three lines tall whether a line is there or not.** It used to be
+ * an `if`: the first line that landed inserted up to two lines of text above the
+ * sleeve, and since the sleeve takes 48 % of the room LEFT under it, the cover
+ * shrank and the whole centred block (names, rail, transport) jumped — at every
+ * track that has words, a few seconds in. The web's box is `height: calc(3 *
+ * 1.3 * 1.02rem)` for the same reason; here it is three of the style's own line
+ * heights (font scale included), and the line is swapped INSIDE it (`NzSwap`,
+ * 140 ms + 4 dp, the old line gone in the same frame — M7).
+ */
+@Composable
+private fun CurrentLyric(line: String?) {
+    val style = Sillon.type.titleSmall
+    val box = with(LocalDensity.current) { (style.lineHeight * CUR_LYRIC_LINES).toDp() } + NzSpacing.xxs * 2
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(box)
+            .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xxs)
+            .testTag(CUR_LYRIC_TAG),
+        contentAlignment = Alignment.Center,
+    ) {
+        NzSwap(targetState = line.orEmpty(), label = "player-lyric") { shown ->
+            val text = shown as String
+            if (text.isNotBlank()) {
+                Text(
+                    text = text,
+                    style = style,
+                    color = Sillon.colors.acText,
+                    maxLines = CUR_LYRIC_LINES,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/** `.cur-lyric`'s three lines. */
+private const val CUR_LYRIC_LINES = 3
+
+/** The lyric line's reserved box, for the test that holds its height. */
+internal const val CUR_LYRIC_TAG = "player-current-lyric"
+
+/**
  * The bars under the transport — `MobileNowPlaying.svelte`'s `stripViz`: a 40 dp
  * band, drawn only when the visualiser's mode is `bars` (eco resolves it to `off`,
  * so eco draws nothing), in ONE flat colour from the theme (`bars.js#flat`).
@@ -276,15 +320,12 @@ private fun PlayerColumn(
 @Composable
 private fun StripViz(playing: Boolean) {
     val service = remember { fr.neezer.mobile.feature.viz.VizCore.service() }
-    var settings by remember { mutableStateOf<uniffi.nz_ffi.VizSettingsData?>(null) }
-    LaunchedEffect(service) {
-        settings = service?.let {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { it.settings() }.getOrNull()
-            }
-        }
-    }
-    val read = settings
+    // The last answer paints the first frame (`NowPlayingHost` reads it once at
+    // start, [StripVizMemo]): a band that appeared a moment after the player opened
+    // pushed the doors and « À propos » down by 32 dp. The read still runs on
+    // every opening, so a change in Réglages is seen the next time.
+    LaunchedEffect(service) { StripVizMemo.refresh(service) }
+    val read = StripVizMemo.settings
     if (service == null || read == null || read.mode != "bars") {
         Spacer(Modifier.height(NzSpacing.xl))
         return
@@ -306,6 +347,24 @@ private fun StripViz(playing: Boolean) {
     Spacer(Modifier.height(NzSpacing.s))
 }
 
+/**
+ * The visualiser settings the strip needs, read off the main thread and KEPT for
+ * the process: the player opens on the answer it had, instead of drawing a 24 dp
+ * spacer and then growing a 56 dp band under the finger.
+ */
+internal object StripVizMemo {
+    var settings: uniffi.nz_ffi.VizSettingsData? by mutableStateOf(null)
+        private set
+
+    suspend fun refresh(service: fr.neezer.mobile.feature.viz.VizService?) {
+        if (service == null) return
+        val read = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { service.settings() }.getOrNull()
+        }
+        if (read != null) settings = read
+    }
+}
+
 /** The header: collapse, what is playing, the room's chips, the ⋯ menu. */
 @Composable
 internal fun PlayerHeader(
@@ -322,7 +381,9 @@ internal fun PlayerHeader(
     // ~60 dp, and the line read « Chapitre 2 · Le … » (the capture). On a wide
     // window it stays the centre's `.ctx-s`, as on the web.
     val episodeTap = state.current?.isEpisode == true && playbackStatus(state) == null
-    val lineBelow = episodeTap && !wide
+    // The row is the episode's, not the status's: it used to vanish while the
+    // episode buffered (« Chargement… ») and the whole column jumped 48 dp.
+    val lineBelow = state.current?.isEpisode == true && !wide
     Column(Modifier.fillMaxWidth()) {
     Row(
         Modifier.fillMaxWidth(),
@@ -354,25 +415,6 @@ internal fun PlayerHeader(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            // « En lecture » on a wide window; on a phone the sheet IS the player,
-            // and at 200 % the label is the first thing to squeeze the chips — so
-            // the line that stays is the one with information in it: what the
-            // player is doing (« Chargement… », the cause of a fault).
-            // « En lecture » over the status, on a phone too: the web's header
-            // (`MobileNowPlaying.svelte`'s `.ctx`) — the row felt empty without it.
-            // Whole or not at all: at 360 dp and 130 % the chips leave room for
-            // « EN » only, and half a word reads as a bug (the first capture).
-            var labelFits by remember { mutableStateOf(true) }
-            Text(
-                // `.ctx-k`: « Flow » while the Flow plays, else « En lecture ».
-                text = if (state.snapshot?.contextKind == "flow") "FLOW" else "EN LECTURE",
-                style = Sillon.type.labelMono,
-                color = colors.dim,
-                maxLines = 1,
-                softWrap = false,
-                onTextLayout = { labelFits = !it.hasVisualOverflow },
-                modifier = Modifier.alpha(if (labelFits) 1f else 0f),
-            )
             val key = state.current?.key
             val episode = state.current?.isEpisode == true
             LaunchedEffect(key, state.playing) {
@@ -390,34 +432,83 @@ internal fun PlayerHeader(
                 state.styleKey == key -> state.style
                 else -> null
             }
-            if (status == null && episode && !lineBelow) {
-                EpisodeContext(
-                    chapters = if (state.chaptersKey == key) state.chapters else emptyList(),
-                    model = model,
-                )
+            val chapters = status == null && episode && !lineBelow
+            // The line under « EN LECTURE » holds its place (one line, M16): the
+            // genre lands a moment after the title, and it used to push the label
+            // up half a line. What it says is swapped in place (140 ms).
+            val slot = when {
+                status != null -> "status:$status"
+                chapters -> "chapters"
+                ctx != null -> "ctx:$ctx"
+                else -> ""
             }
-            if (ctx != null) {
-                Text(
-                    text = ctx,
-                    style = Sillon.type.labelMono.copy(
-                        letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
-                        lineHeight = 14.sp,
-                    ),
-                    color = colors.tx,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val ctxStyle = Sillon.type.labelMono.copy(
+                letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
+                lineHeight = 14.sp,
+            )
+            // One line of the genre's own type, as the text measures it (font
+            // padding included): a 14 sp guess left 2 dp of jump.
+            val measurer = rememberTextMeasurer()
+            val oneLine = with(LocalDensity.current) {
+                remember(ctxStyle, this) { measurer.measure("Ag", ctxStyle).size.height.toDp() }
             }
-            status?.let { status ->
-                Text(
-                    text = status,
-                    style = Sillon.type.mono,
-                    color = colors.acText,
-                    maxLines = 2,
-                    textAlign = TextAlign.Center,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = onStatusLayout ?: {},
-                )
+            // With nothing under it the label sits in the middle of the row, as the
+            // web's `.ctx` centres a lone `.ctx-k`; the line keeps its height, so
+            // when the genre lands the label GLIDES up half a line (a layer
+            // translation, no layout per frame — M10) instead of jumping.
+            val dropPx = with(LocalDensity.current) { oneLine.toPx() / 2f }
+            val labelDrop by animateFloatAsState(
+                targetValue = if (slot.isEmpty()) dropPx else 0f,
+                animationSpec = Sillon.motion.displace(NzDur.Fast),
+                label = "player-label-drop",
+            )
+            // « En lecture » on a wide window; on a phone the sheet IS the player,
+            // and at 200 % the label is the first thing to squeeze the chips — so
+            // the line that stays is the one with information in it: what the
+            // player is doing (« Chargement… », the cause of a fault).
+            // « En lecture » over the status, on a phone too: the web's header
+            // (`MobileNowPlaying.svelte`'s `.ctx`) — the row felt empty without it.
+            // Whole or not at all: at 360 dp and 130 % the chips leave room for
+            // « EN » only, and half a word reads as a bug (the first capture).
+            var labelFits by remember { mutableStateOf(true) }
+            Text(
+                // `.ctx-k`: « Flow » while the Flow plays, else « En lecture ».
+                text = if (state.snapshot?.contextKind == "flow") "FLOW" else "EN LECTURE",
+                style = Sillon.type.labelMono,
+                color = colors.dim,
+                maxLines = 1,
+                softWrap = false,
+                onTextLayout = { labelFits = !it.hasVisualOverflow },
+                modifier = Modifier
+                    .alpha(if (labelFits) 1f else 0f)
+                    .graphicsLayer { translationY = labelDrop },
+            )
+            Box(Modifier.heightIn(min = oneLine), contentAlignment = Alignment.Center) {
+                NzSwap(targetState = slot, label = "player-context") { shown ->
+                    val said = shown as String
+                    when {
+                        said.startsWith("status:") -> Text(
+                            text = said.removePrefix("status:"),
+                            style = Sillon.type.mono,
+                            color = colors.acText,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = onStatusLayout ?: {},
+                        )
+                        said == "chapters" -> EpisodeContext(
+                            chapters = if (state.chaptersKey == key) state.chapters else emptyList(),
+                            model = model,
+                        )
+                        said.startsWith("ctx:") -> Text(
+                            text = said.removePrefix("ctx:"),
+                            style = ctxStyle,
+                            color = colors.tx,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
         // The room's chips, in the SPA's order (§9): the episode's speed, the
@@ -484,7 +575,10 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Column(Modifier.weight(1f)) {
+        // P7: the names swap on the track's KEY — the old ones go in the same
+        // frame, the new ones fade in with 4 dp of rise (the mini bar's `NzSwap`).
+        // A re-emit of the same title plays nothing (M6).
+        NzSwap(targetState = now?.key ?: "", modifier = Modifier.weight(1f), label = "player-track") {
             Text(
                 text = now?.title ?: "Rien en lecture",
                 // The web's `.t`: 30 px, 800, -0.03em, 1.12 — the page title's 32/700
@@ -583,17 +677,21 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
 private fun EpisodeContext(chapters: List<uniffi.nz_ffi.ChapterData>, model: NowPlayingModel, lines: Int = 2) {
     val position by model.position.collectAsState()
     val line by remember(chapters) { derivedStateOf { chapterLine(chapters, position.positionS) } }
-    Text(
-        text = line,
-        style = Sillon.type.labelMono.copy(
-            letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
-            lineHeight = 14.sp,
-        ),
-        color = Sillon.colors.tx,
-        maxLines = lines,
-        textAlign = TextAlign.Center,
-        overflow = TextOverflow.Ellipsis,
-    )
+    // « À propos » until the chapters land, then the chapter under the playhead:
+    // each new line is swapped in place (140 ms), never cut in.
+    NzSwap(targetState = line, label = "player-chapter") { shown ->
+        Text(
+            text = shown as String,
+            style = Sillon.type.labelMono.copy(
+                letterSpacing = androidx.compose.ui.unit.TextUnit(0.04f, androidx.compose.ui.unit.TextUnitType.Em),
+                lineHeight = 14.sp,
+            ),
+            color = Sillon.colors.tx,
+            maxLines = lines,
+            textAlign = TextAlign.Center,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**

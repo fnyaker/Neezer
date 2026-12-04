@@ -201,10 +201,15 @@ class NzTrackDownloads(private val core: NzCore) : TrackDownloads {
 
     override suspend fun remove(id: String) {
         val api = api()
+        // The title FIRST: `id` may be the row's UUID, which the core resolves
+        // to the stream id it is stored under through the aliases its set
+        // recorded — and taking the `track:` set back forgets them. A title the
+        // device does not hold answers its cause (the toast no longer says
+        // « retiré » for nothing, audit 2026-12-04, defect 7).
+        api.removeDownload(id)
         // A title queued from this menu is its own `track:` set: taken back so the
         // worker does not fetch it again. One that came with an album has none.
         runCatching { api.removeSet("track", id) }
-        api.removeDownload(id)
     }
 
     private companion object {

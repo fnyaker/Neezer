@@ -30,6 +30,7 @@ use ndk::audio::{
 use nz_audio::{Engine, ExternalSink, OutputInfo};
 
 use crate::CHANNELS;
+use crate::flush::{FLUSH_WAIT, FlushAcks};
 use crate::output::{self, DroidOutputError, OutputPrefs, PerformanceMode, Published, Shared};
 use crate::pull::{Handback, Pull};
 
@@ -46,6 +47,9 @@ pub(crate) struct Runner {
     ctl: Arc<Ctl>,
     shared: Shared,
     thread: Option<JoinHandle<()>>,
+    /// Holds the flush hook it registered (`Engine::set_output_flush`), to
+    /// take it back at `stop`.
+    engine: Engine,
 }
 
 impl Runner {
@@ -58,6 +62,7 @@ impl Runner {
     ) -> Result<Self, DroidOutputError> {
         let back = Handback::new(sink);
         let ctl = Arc::new(Ctl::default());
+        let acks = Arc::new(FlushAcks::default());
         let shared = output::shared(prefs);
         let (ready, first) = mpsc::channel();
         let handle = {
@@ -65,9 +70,10 @@ impl Runner {
             let back = Arc::clone(&back);
             let ctl = Arc::clone(&ctl);
             let shared = Arc::clone(&shared);
+            let acks = Arc::clone(&acks);
             thread::Builder::new()
                 .name("nz-out-reopen".to_string())
-                .spawn(move || run(engine, back, prefs, ctl, shared, ready))
+                .spawn(move || run(engine, back, prefs, ctl, shared, acks, ready))
                 .map_err(|e| DroidOutputError::Open(format!("fil nz-out-reopen : {e}")))?
         };
         // An event, not a clock: the thread sends exactly one answer to the
@@ -80,10 +86,20 @@ impl Runner {
                     latency_frames = info.latency_frames,
                     "sortie AAudio ouverte"
                 );
+                // A manual change asks this thread to drop the device's buffer
+                // (`flush.rs`): the player's worker waits for it, bounded.
+                let asking = Arc::clone(&ctl);
+                engine.set_output_flush(Some(Arc::new(move || {
+                    let ticket = asking.ask_flush();
+                    if !acks.wait_for(ticket, FLUSH_WAIT) {
+                        tracing::debug!(target: "nz_droid_audio", "vidage de la sortie : pas de réponse à temps");
+                    }
+                })));
                 Ok(Self {
                     ctl,
                     shared,
                     thread: Some(handle),
+                    engine: engine.clone(),
                 })
             }
             Ok(Err(why)) => {
@@ -138,6 +154,7 @@ impl Runner {
 
     /// Ask the thread to close the stream and stop, then JOIN it.
     pub fn stop(mut self) {
+        self.engine.set_output_flush(None);
         self.ctl.ask_stop();
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
@@ -152,6 +169,9 @@ impl Runner {
 enum Wake {
     Stop,
     Reopen,
+    /// A manual change asked for the device's buffer to be dropped, up to this
+    /// ticket.
+    Flush(u64),
     /// The supervision tick (or a spurious wake-up): refresh and keep playing.
     Tick,
 }
@@ -163,6 +183,10 @@ struct CtlState {
     /// Bumped by the error callback and by `DroidOutput::reopen`.
     reopen: u64,
     reason: Option<String>,
+    /// Bumped by every flush ask (`Engine::flush_output`).
+    flush: u64,
+    /// The last flush ask the thread answered.
+    flushed: u64,
 }
 
 /// The ask-and-wake between the app, AAudio's error callback and the thread.
@@ -203,11 +227,27 @@ impl Ctl {
         self.wake.notify_all();
     }
 
+    /// A flush ask: its ticket, which the thread acknowledges.
+    fn ask_flush(&self) -> u64 {
+        let mut state = self.lock();
+        state.flush += 1;
+        let ticket = state.flush;
+        drop(state);
+        self.wake.notify_all();
+        ticket
+    }
+
     /// Wait for an ask. `limit = None` waits for ever (an idle output with no
     /// stream to supervise); `Some(TICK)` returns `Wake::Tick` on the timeout.
     fn wait(&self, seen: u64, limit: Option<Duration>) -> (Wake, u64) {
         let guard = self.lock();
-        let state = match limit {
+        // A flush asked before this wait is answered at once.
+        if !guard.stop && guard.reopen <= seen && guard.flush > guard.flushed {
+            let mut guard = guard;
+            guard.flushed = guard.flush;
+            return (Wake::Flush(guard.flush), guard.reopen);
+        }
+        let mut state = match limit {
             Some(limit) => {
                 self.wake
                     .wait_timeout(guard, limit)
@@ -224,6 +264,9 @@ impl Ctl {
             Wake::Stop
         } else if generation > seen {
             Wake::Reopen
+        } else if state.flush > state.flushed {
+            state.flushed = state.flush;
+            Wake::Flush(state.flush)
         } else {
             Wake::Tick
         };
@@ -238,6 +281,7 @@ fn run(
     prefs: OutputPrefs,
     ctl: Arc<Ctl>,
     shared: Shared,
+    acks: Arc<FlushAcks>,
     ready: mpsc::Sender<Result<OutputInfo, String>>,
 ) {
     let mut ready = Some(ready);
@@ -259,6 +303,11 @@ fn run(
                 loop {
                     let (wake, generation) = ctl.wait(seen, Some(TICK));
                     seen = generation;
+                    if let Wake::Flush(ticket) = wake {
+                        flush_stream(&stream);
+                        acks.ack(ticket);
+                        continue;
+                    }
                     let xruns = stream.x_run_count().max(0) as u64;
                     supervise(&engine, &stream, xrun_base + xruns, &shared);
                     match wake {
@@ -267,6 +316,7 @@ fn run(
                             break;
                         }
                         Wake::Reopen => break,
+                        Wake::Flush(_) => {}
                         Wake::Tick => {
                             // A device that went away without an error callback
                             // (some HALs only flip the state).
@@ -304,8 +354,17 @@ fn run(
                 }
                 // Nothing is playing. Wait for the app to ask again (a headset
                 // plugged in) instead of spinning on a dead device.
-                let (wake, generation) = ctl.wait(seen, None);
-                seen = generation;
+                let mut wake;
+                loop {
+                    let (woke, generation) = ctl.wait(seen, None);
+                    seen = generation;
+                    wake = woke;
+                    // No stream holds anything to drop: answered at once.
+                    match wake {
+                        Wake::Flush(ticket) => acks.ack(ticket),
+                        _ => break,
+                    }
+                }
                 if wake == Wake::Stop {
                     return;
                 }
@@ -464,6 +523,46 @@ fn supervise(engine: &Engine, stream: &AudioStream, xruns: u64, shared: &Shared)
     if push {
         // The clock subtracts this: keep it honest when the device resized.
         engine.set_external_output(info);
+    }
+}
+
+/// Drop what the device still holds of the row left behind (`flush.rs`):
+/// pause, flush — only legal on a paused output stream — and start again. Each
+/// step waits on AAudio's own state machine, bounded, and a refusal leaves the
+/// stream playing as it was (the change is then heard after the buffer, as
+/// before). NOT measured on a device yet.
+fn flush_stream(stream: &AudioStream) {
+    if stream.request_pause().is_err() {
+        return;
+    }
+    let mut state = stream.state();
+    for _ in 0..4 {
+        if state != AudioStreamState::Pausing {
+            break;
+        }
+        state = match stream.wait_for_state_change(state, 50_000_000) {
+            Ok(next) => next,
+            Err(_) => break,
+        };
+    }
+    if state == AudioStreamState::Paused && stream.request_flush().is_ok() {
+        let mut state = stream.state();
+        for _ in 0..4 {
+            if state != AudioStreamState::Flushing {
+                break;
+            }
+            state = match stream.wait_for_state_change(state, 50_000_000) {
+                Ok(next) => next,
+                Err(_) => break,
+            };
+        }
+    }
+    if let Err(error) = stream.request_start() {
+        tracing::warn!(
+            target: "nz_droid_audio",
+            error = %error.to_text(),
+            "AAudio n'a pas repris après le vidage"
+        );
     }
 }
 

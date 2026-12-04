@@ -135,6 +135,9 @@ pub trait SessionSink: Send + Sync {
 /// The keys this core persists in the settings store (`nz-cache`'s `kv`).
 pub(crate) const KEY_ORIGIN: &str = "server.origin";
 pub(crate) const KEY_VERSION: &str = "server.version";
+/// The person `/api/me` last answered, with the origin that answered it
+/// (`session.rs`): what a launch WITHOUT a link knows about who is signed in.
+pub(crate) const KEY_ME: &str = "session.me";
 const KEY_PIN_PREFIX: &str = "server.pin.";
 
 /// The app's core, once.
@@ -148,6 +151,11 @@ pub struct Core {
     api: RwLock<Option<Arc<Api>>>,
     server: RwLock<Option<ServerInfo>>,
     me: RwLock<Option<Me>>,
+    /// `true` once THIS process heard the server say who the person is
+    /// (`login`, `restore`, an invitation). A person read back from the device
+    /// at launch is `false` until then: `restore`'s « a session this launch
+    /// established » rule reads this, not `me.is_some()`.
+    me_confirmed: AtomicBool,
     /// Whether the radio is up (`ConnectivityManager`'s answer) — the gate that
     /// answers `Offline` in zero sockets.
     online: AtomicBool,
@@ -234,6 +242,7 @@ impl Core {
             api: RwLock::new(None),
             server: RwLock::new(None),
             me: RwLock::new(None),
+            me_confirmed: AtomicBool::new(false),
             online: AtomicBool::new(true),
             network: RwLock::new(NetworkState::Wifi { metered: false }),
             foreground: AtomicBool::new(false),
@@ -257,6 +266,15 @@ impl Core {
                     .unwrap_or_default();
                 let pin = core.pinned(&origin);
                 let api = core.build_api(&origin)?;
+                // The person this device was signed in as, when the cookie is
+                // still here (rule 2 offline): the downloads, the play cache
+                // and every per-account copy are keyed by them, and a launch
+                // with no link used to know nobody — so nothing downloaded was
+                // visible or playable until `/api/me` answered.
+                if let Some(me) = core.remembered_me(&origin, &api) {
+                    api.set_owner(Some(me.user.id.as_str().to_owned()));
+                    *core.me.write().unwrap_or_else(|err| err.into_inner()) = Some(me);
+                }
                 *core.api.write().unwrap_or_else(|err| err.into_inner()) = Some(api);
                 *core.server.write().unwrap_or_else(|err| err.into_inner()) = Some(ServerInfo {
                     origin,

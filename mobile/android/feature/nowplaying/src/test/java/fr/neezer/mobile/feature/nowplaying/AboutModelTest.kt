@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import fr.neezer.mobile.designsystem.NzRowSource
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -132,5 +134,118 @@ class AboutModelTest {
         assertTrue(model.state.value.similar.isEmpty())
         assertTrue(model.state.value.empty)
         assertEquals("the other fake was never asked", 0, service.creditsCalls)
+    }
+
+    /**
+     * Reopening « À propos » on the same title asks NOTHING again and shows the
+     * SAME list. It used to empty both sections and ask twice more — and the
+     * radio is a fresh random draw on every server call, so the list changed
+     * under the person's eyes (measured on the old model: 2 → 4 requests).
+     */
+    @Test
+    fun reopening_the_same_title_costs_no_request() = runTest {
+        val service = FakeService()
+        val model = model(service, this)
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        val first = model.state.value.similar.map { it.key }
+
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        assertEquals("credits asked once", 1, service.creditsCalls)
+        assertEquals("radio asked once", 1, service.similarCalls)
+        assertEquals(first, model.state.value.similar.map { it.key })
+    }
+
+    /** Another title, then back: the first one paints from the memo, 0 requests. */
+    @Test
+    fun coming_back_to_a_title_paints_from_the_memo() = runTest {
+        val service = FakeService()
+        val model = model(service, this)
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        model.load("9002", "9002")
+        advanceUntilIdle()
+        assertEquals(2, service.similarCalls)
+
+        model.load("9001", "9001")
+        // In the SAME frame, before any coroutine runs: the sections are there.
+        val back = model.state.value
+        assertTrue("the credits paint at once", back.hasCredits)
+        assertEquals(listOf("9002", "9003"), back.similar.map { it.key })
+        assertFalse("nothing is loading", back.loading)
+        advanceUntilIdle()
+        assertEquals("no request for a title already answered", 2, service.similarCalls)
+        assertEquals(2, service.creditsCalls)
+    }
+
+    /**
+     * The two requests leave TOGETHER: the radio is asked while the credits are
+     * still in flight. It used to wait for the credits' round trip.
+     */
+    @Test
+    fun the_radio_does_not_wait_for_the_credits() = runTest {
+        val base = FakeService()
+        val creditsGate = CompletableDeferred<Unit>()
+        val service = object : NowPlayingService by base {
+            var similarAsked = 0
+            override suspend fun credits(key: String): uniffi.nz_ffi.TrackCreditsData {
+                creditsGate.await()
+                return base.credits(key)
+            }
+            override suspend fun similarTracks(key: String): NzRowSource? {
+                similarAsked += 1
+                return base.similarTracks(key)
+            }
+        }
+        val model = AboutModel(service, this, StandardTestDispatcher(testScheduler))
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        assertEquals("the radio was asked while the credits were pending", 1, service.similarAsked)
+        assertEquals(listOf("9002", "9003"), model.state.value.similar.map { it.key })
+        assertFalse(model.state.value.hasCredits)
+        creditsGate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(model.state.value.hasCredits)
+    }
+
+    /** A failure names its cause, as a sentence the section prints. */
+    @Test
+    fun a_failure_says_why() = runTest {
+        val base = FakeService()
+        val service = object : NowPlayingService by base {
+            override suspend fun similarTracks(key: String): NzRowSource? =
+                throw IllegalStateException("le serveur ne répond pas")
+        }
+        val model = AboutModel(service, this, StandardTestDispatcher(testScheduler))
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        assertTrue(model.state.value.similarFailed)
+        assertEquals(
+            "Titres similaires indisponibles : le serveur ne répond pas.",
+            model.state.value.similarCause,
+        )
+        // An empty answer (`null`) is the web's own sentence.
+        val empty = model(FakeService(failSimilar = true), this)
+        empty.load("9001", "9001")
+        advanceUntilIdle()
+        assertEquals("Deezer ne répond pas pour le moment.", empty.state.value.similarCause)
+    }
+
+    /** A failure is not remembered: reopening keeps it (one tap = one attempt), « Réessayer » asks again. */
+    @Test
+    fun a_failure_waits_for_the_retry() = runTest {
+        val service = FakeService(failSimilar = true)
+        val model = model(service, this)
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        model.load("9001", "9001")
+        advanceUntilIdle()
+        assertEquals("nothing retries by itself", 1, service.similarCalls)
+        service.failSimilar = false
+        model.retry("9001", "9001")
+        advanceUntilIdle()
+        assertEquals(2, service.similarCalls)
+        assertEquals(listOf("9002", "9003"), model.state.value.similar.map { it.key })
     }
 }

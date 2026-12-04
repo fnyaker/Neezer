@@ -73,6 +73,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+
+        // AFTER the first frame, never in its way (rule 1): the downloads'
+        // worker is bound (a queue the killed process left resumes from SQLite)
+        // and the transfer's keep-alive is asked whenever the queue works. It was
+        // only ever bound by the first download button drawn, and the keep-alive
+        // never scheduled (audit 2026-12-04, defect 2).
+        window.decorView.post {
+            fr.neezer.mobile.feature.offline.OfflineStartup.launch(applicationContext)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

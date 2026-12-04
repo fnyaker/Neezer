@@ -29,7 +29,14 @@ use std::sync::Arc;
 use nz_api::Lane;
 use nz_model::Me;
 
-use super::{Core, CoreError, KEY_VERSION, SessionEvent, TAG_SESSION};
+use super::{Core, CoreError, KEY_ME, KEY_VERSION, Origin, SessionEvent, TAG_SESSION};
+
+/// The person kept on the device, with the server that vouched for them.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RememberedMe {
+    origin: String,
+    me: Me,
+}
 
 impl Core {
     /// `POST /api/login` — the session cookie is set and the answer is
@@ -77,7 +84,9 @@ impl Core {
             self.set_me(None);
             return Ok(None);
         }
-        let had_person = self.me().is_some();
+        // A person read back from the device at launch is not a session THIS
+        // launch established: a dead cookie then is "nobody", not an ending.
+        let had_person = self.me_confirmed.load(std::sync::atomic::Ordering::SeqCst);
         let answer = api.bytes(Lane::User, "/me").await;
         match answer {
             Ok(body) => {
@@ -95,7 +104,9 @@ impl Core {
             // a person this core already had, it is the session ending.
             Err(nz_api::ApiError::Unauthorized) if !had_person => {
                 self.meter().record(TAG_SESSION, 0, 0);
-                self.set_me(None);
+                // Quietly: nobody was signed in on this launch as far as the
+                // server is concerned, so the shell hears nothing.
+                self.forget_me(false);
                 Ok(None)
             }
             Err(error) => {
@@ -143,8 +154,10 @@ impl Core {
     }
 
     /// The current client, when there is one, without the offline gate: logout
-    /// and restore ask the jar even on a dead link.
-    fn api_snapshot(&self) -> Option<Arc<nz_api::Api>> {
+    /// and restore ask the jar even on a dead link, and the downloads worker is
+    /// pointed at it with no link at all (it reads the disk, and resumes by
+    /// itself when `set_network` brings the client back online).
+    pub(crate) fn api_snapshot(&self) -> Option<Arc<nz_api::Api>> {
         self.api
             .read()
             .unwrap_or_else(|err| err.into_inner())
@@ -159,7 +172,15 @@ impl Core {
     /// account's own `user` (no `/me` to ask), so the invite flow adopts that
     /// session here instead of paying a second request. One line, named in the
     /// lot's section of `docs/agents/mobile.md`.
+    ///
+    /// The person is also KEPT on the device (`session.me`, with the origin),
+    /// so a launch with no link still knows whose downloads are on it; a
+    /// `None` forgets that copy. A person read back at launch counts as a
+    /// change the first time the server confirms them, so the shell hears the
+    /// same `Me` a launch always produced.
     pub(crate) fn set_me(&self, me: Option<Me>) {
+        use std::sync::atomic::Ordering;
+        let was_confirmed = self.me_confirmed.swap(me.is_some(), Ordering::SeqCst);
         let changed = {
             let mut slot = self.me.write().unwrap_or_else(|err| err.into_inner());
             let same_person = slot.as_ref().map(|current| current.user.id.clone())
@@ -167,12 +188,68 @@ impl Core {
                 && slot.as_ref().map(|current| current.user.name.as_str())
                     == me.as_ref().map(|next| next.user.name.as_str())
                 && slot.is_some() == me.is_some();
+            let differs = slot.as_ref() != me.as_ref();
             *slot = me.clone();
-            !same_person
+            (
+                !same_person || (me.is_some() && !was_confirmed),
+                differs || !was_confirmed,
+            )
         };
-        if changed {
+        let (announce, store) = changed;
+        // The client keys its copies (and the downloads worker its queue) by
+        // the person: a logout must not leave the last one's id on it.
+        if let Some(api) = self.api_snapshot() {
+            api.set_owner(me.as_ref().map(|me| me.user.id.as_str().to_owned()));
+        }
+        if store {
+            self.remember_me(me.as_ref());
+        }
+        if announce {
             self.emit(SessionEvent::Me(me));
         }
+    }
+
+    /// Forget the person, in memory and on the device; `announce` tells the
+    /// shell (a new server does, a dead cookie at launch does not).
+    pub(crate) fn forget_me(&self, announce: bool) {
+        self.me_confirmed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        *self.me.write().unwrap_or_else(|err| err.into_inner()) = None;
+        if let Some(api) = self.api_snapshot() {
+            api.set_owner(None);
+        }
+        self.remember_me(None);
+        if announce {
+            self.emit(SessionEvent::Me(None));
+        }
+    }
+
+    /// Keep (or drop) the person on the device, for the next launch.
+    fn remember_me(&self, me: Option<&Me>) {
+        let saved = match (me, self.origin()) {
+            (Some(me), Some(origin)) => self.cache().kv().set(
+                KEY_ME,
+                &RememberedMe {
+                    origin: origin.as_str().to_owned(),
+                    me: me.clone(),
+                },
+            ),
+            _ => self.cache().kv().delete(KEY_ME).map(|_| ()),
+        };
+        if let Err(error) = saved {
+            tracing::warn!(%error, "the signed-in person could not be kept on the device");
+        }
+    }
+
+    /// The person kept by the last launch, when it is still this origin's and
+    /// the session cookie is still in the jar: what `Core::new` restores with
+    /// no network at all.
+    pub(super) fn remembered_me(&self, origin: &Origin, api: &nz_api::Api) -> Option<Me> {
+        if !api.has_session() {
+            return None;
+        }
+        let kept = self.cache().kv().get::<RememberedMe>(KEY_ME)?;
+        (kept.origin == origin.as_str()).then_some(kept.me)
     }
 
     /// Reads a failure the way the shell must see it, and fires the one event a
