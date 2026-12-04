@@ -16,9 +16,9 @@ import fr.neezer.mobile.designsystem.Sillon
  *
  * Ported from `GlobalBackdrop.svelte` ([PlayerBackdrop] with `shell = true`):
  * a 96 px decode per title blurred off the main thread, the sleeve's level
- * normalised, its dominant colour washed in from the top, a 220 ms fade out and
- * 420 ms fade in between two sleeves (the previous ground stays while the new
- * one decodes). ZERO new requests: the cover loader already holds the art the
+ * normalised, its dominant colour washed in from the top, and between two
+ * sleeves one 600 ms dissolve of the new over the old (the previous ground
+ * stays painted while the new one decodes and while it rises). ZERO new requests: the cover loader already holds the art the
  * rows and the mini player show. Under the web's own scrim (88 / 86 / 91 %, an
  * elliptical vignette), and NOTHING in
  * eco mode (`GlobalBackdrop.svelte`: « ECO MEANS NOTHING ») — the shell's flat

@@ -3,6 +3,13 @@ package fr.neezer.mobile.feature.nowplaying
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import kotlin.math.roundToInt
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
+import androidx.compose.runtime.Stable
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -10,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -35,6 +43,8 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzBlurBitmap
 import fr.neezer.mobile.designsystem.nzGrooveBitmap
 import kotlinx.coroutines.Dispatchers
+import fr.neezer.mobile.designsystem.NzCoverLoader
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 /** The 96 px field the backdrop blurs, and the tag that says it is painted. */
@@ -60,8 +70,10 @@ const val SHELL_BACKDROP_COVER_TAG = "shell-backdrop-cover"
  * one in 600 ms (`bg-in`, `cubic-bezier(.4,0,.2,1)`), at most two layers.
  * `level` is `sampleOfImage`'s factor ([NzCoverColor.sample]): the 24 px
  * average's luma, pulled into the 64…120 band (×1.5 at most, ×0.65 at least).
- * The title's groove paints while its sleeve is on the way (C3: never the bare
- * ground behind a title).
+ * A sleeve already at hand (≤ 300 ms) dissolves straight over the previous
+ * one; a slower one brings the title's groove first (C3: never the bare ground
+ * behind a title). The field is clipped to its box, like the web's
+ * `.m { overflow: hidden }`: the 1.3× overscan never paints past the sheet.
  *
  * **The app's ground** (`shell = true`) — `GlobalBackdrop.svelte`:
  * `blur(44px) saturate(1.3) brightness(level)`, `scale(1.14)`; over it the
@@ -69,10 +81,13 @@ const val SHELL_BACKDROP_COVER_TAG = "shell-backdrop-cover"
  * centre (`.gb-art::after`); `level` from `coverpalette.analyse`'s average
  * ([NzCoverColor.palette], 64 px). Under a scrim that never moves: an ellipse
  * 125 % × 100 % at (50 %, 40 %), clear to 32 % then `bg` 65 %, over
- * 88 / 86 / 91 % down the page. A track change fades the art OUT (220 ms),
- * swaps it at the invisible point and fades it back IN (420 ms), newest wins;
- * the first ground fades in over 600 ms. A title without art fades to the
- * theme's flat ground; a sleeve that fails keeps the previous ground.
+ * 88 / 86 / 91 % down the page. A track change is the player's dissolve (the
+ * new sleeve and its tint rise over the old ones in 600 ms, a change mid-fade
+ * waits for it) rather than the web shell's out/in dip, so the ground never
+ * passes through the flat page (reported 2026-12-04: « une transition fluide
+ * entre l'avant et l'après, pas un rechargement même fluide »). The first
+ * ground fades in over 600 ms. A title without art fades to the theme's flat
+ * ground; a sleeve that fails keeps the previous ground.
  *
  * **Une seule voie, sur tous les niveaux d'API.** `Modifier.blur` is ignored
  * under Android 12 and a full-screen `RenderEffect` cost the player's first
@@ -95,82 +110,141 @@ internal class BackdropLayer(
     val tint: Color? = null,
 )
 
+/**
+ * The two fields a ground holds at most: the one on screen and the one
+ * dissolving in OVER it (`lib/backdrop.js`: « ONE layer at rest and at most TWO
+ * while a cover crossfades in »). The alpha is read in the graphics layer, so a
+ * fade re-composes nothing.
+ */
+@Stable
+internal class GroundFade {
+    var base by mutableStateOf<BackdropLayer?>(null)
+    var top by mutableStateOf<BackdropLayer?>(null)
+    val fade = Animatable(1f)
+
+    /** The field the ground is heading to: the incoming one, else the one at rest. */
+    val newest: BackdropLayer? get() = top ?: base
+
+    /**
+     * Before → after in ONE dissolve, never out-then-in: the old field stays
+     * painted underneath while the new one rises over it, so the eye follows the
+     * colour from one sleeve to the next and nothing reads as a reload (reported
+     * 2026-12-04: « une transition fluide entre l'avant et l'après, pas un
+     * rechargement même fluide »).
+     *
+     * A field that lands while a dissolve runs WAITS for it (`backdrop.js`'s
+     * `pending`, newest wins): the one rising finishes from where it is, then
+     * the next rises over it. Promoting a half-faded layer to full at once was a
+     * visible jump; dropping it was the dark page showing through.
+     */
+    suspend fun dissolveTo(next: BackdropLayer, moves: Boolean, ms: Int) {
+        if (next === newest) return
+        if (base == null || !moves) {
+            base = next
+            top = null
+            fade.snapTo(1f)
+            return
+        }
+        top?.let { rising ->
+            val left = ((1f - fade.value) * ms).roundToInt()
+            if (left > 0) fade.animateTo(1f, tween(left, easing = LinearOutSlowInEasing))
+            base = rising
+            top = null
+        }
+        top = next
+        fade.snapTo(0f)
+        fade.animateTo(1f, tween(ms, easing = FastOutSlowInEasing))
+        base = next
+        top = null
+    }
+
+    fun clear() {
+        base = null
+        top = null
+    }
+}
+
+/**
+ * The fields the player's ground shows for one title, in order.
+ *
+ * The sleeve the strip and the mini bar already hold decodes in a few frames:
+ * it is the ONLY field, so it dissolves straight in over the previous cover,
+ * with no groove between the two (old sleeve → groove → new sleeve read as two
+ * steps, a reload). Only a sleeve still on the way after [GROOVE_GRACE_MS]
+ * brings the title's own groove in first: a slow mobile link must not leave
+ * the PREVIOUS title's cover behind the new one for seconds (C3). No cover, or
+ * one that cannot be read: the groove.
+ */
+internal suspend fun playerFields(
+    cover: String?,
+    seed: String?,
+    loader: NzCoverLoader?,
+    work: CoroutineDispatcher = Dispatchers.Default,
+    emit: (BackdropLayer) -> Unit,
+) = coroutineScope {
+    val groove = suspend {
+        withContext(work) {
+            BackdropLayer(nzBlurBitmap(nzGrooveBitmap(seed, BACKDROP_PX), radius = PLAYER_BLUR_RADIUS), sleeve = false)
+        }
+    }
+    if (cover == null || loader == null) {
+        emit(groove())
+        return@coroutineScope
+    }
+    val sleeve = async(work) {
+        val source = loader.bitmap(cover, BACKDROP_PX) ?: return@async null
+        val level = NzCoverColor.sample(NzCoverColor.pixels(source, NzCoverColor.SAMPLE_PX)).factor
+        BackdropLayer(nzBlurBitmap(source, radius = PLAYER_BLUR_RADIUS), sleeve = true, bright = level)
+    }
+    val quick = withTimeoutOrNull(GROOVE_GRACE_MS) { sleeve.await() ?: NO_SLEEVE }
+    if (quick != null && quick !== NO_SLEEVE) {
+        emit(quick)
+        return@coroutineScope
+    }
+    emit(groove())
+    sleeve.await()?.let(emit)
+}
+
 @Composable
 private fun PlayerGround(cover: String?, seed: String?) {
     val loader = LocalNzCoverLoader.current
     val field by produceState<BackdropLayer?>(null, cover, seed) {
-        // The title's own groove FIRST: `produceState` keeps the previous value
-        // while a new one is computed, and a slow sleeve (a mobile link) left the
-        // PREVIOUS track's cover behind the new title for seconds.
-        value = withContext(Dispatchers.Default) {
-            BackdropLayer(nzBlurBitmap(nzGrooveBitmap(seed, BACKDROP_PX), radius = PLAYER_BLUR_RADIUS), sleeve = false)
-        }
-        if (cover != null) {
-            val layer = withContext(Dispatchers.Default) {
-                val source = loader?.bitmap(cover, BACKDROP_PX) ?: return@withContext null
-                val level = NzCoverColor.sample(NzCoverColor.pixels(source, NzCoverColor.SAMPLE_PX)).factor
-                BackdropLayer(nzBlurBitmap(source, radius = PLAYER_BLUR_RADIUS), sleeve = true, bright = level)
-            }
-            if (layer != null) value = layer
-        }
+        playerFields(cover, seed, loader) { value = it }
     }
-    // **The new field fades in OVER the previous one** (`lib/backdrop.js`, the
-    // `.bg` layers' 600 ms `bg-in`): the old sleeve stays painted underneath, so
-    // a title change is a dissolve between two covers — never a cut, and never
-    // the bare page showing through a fade. The alpha is read in the graphics
-    // layer: the fade re-composes nothing. Eco and reduced motion: no fade.
+    // The new field dissolves in OVER the previous one (`lib/backdrop.js`, the
+    // `.bg` layers' 600 ms `bg-in`). Eco and reduced motion: no fade.
     val motion = Sillon.motion
-    var base by remember { mutableStateOf<BackdropLayer?>(null) }
-    var top by remember { mutableStateOf<BackdropLayer?>(null) }
-    val fade = remember { Animatable(1f) }
+    val ground = remember { GroundFade() }
     LaunchedEffect(field) {
         val next = field ?: return@LaunchedEffect
-        if (base == null || !motion.moves) {
-            base = next
-            top = null
-            fade.snapTo(1f)
-            return@LaunchedEffect
-        }
-        // A field that lands while a fade runs: what was fading in is the base.
-        top?.let { base = it }
-        top = next
-        fade.snapTo(0f)
-        try {
-            fade.animateTo(1f, tween(BACKDROP_FADE_MS, easing = FastOutSlowInEasing))
-        } finally {
-            if (top === next) {
-                base = next
-                top = null
-            }
-        }
+        ground.dissolveTo(next, motion.moves, BACKDROP_FADE_MS)
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            PlayerGroundState.base = null
-            PlayerGroundState.top = null
-        }
-    }
-    SideEffect {
-        PlayerGroundState.base = base
-        PlayerGroundState.top = top
-        PlayerGroundState.fade = { fade.value }
-    }
-    PlayerGroundLayers(base, top, { fade.value }, tagged = true)
+    DisposableEffect(Unit) { onDispose { PlayerGroundState.ground = null } }
+    SideEffect { PlayerGroundState.ground = ground }
+    PlayerGroundLayers(ground, tagged = true)
 }
 
 /** What the player's ground paints, for a pane's glass to show ([PlayerGroundUnderlay]). */
 private object PlayerGroundState {
-    var base by mutableStateOf<BackdropLayer?>(null)
-    var top by mutableStateOf<BackdropLayer?>(null)
-    var fade: () -> Float = { 1f }
+    var ground by mutableStateOf<GroundFade?>(null)
 }
 
 @Composable
-private fun PlayerGroundLayers(base: BackdropLayer?, top: BackdropLayer?, fade: () -> Float, tagged: Boolean) {
+private fun PlayerGroundLayers(ground: GroundFade, tagged: Boolean) {
     val bg = Sillon.colors.bg
-    Box(Modifier.fillMaxSize()) {
-        base?.let { layer -> BackdropField(layer, Modifier, shell = false, tagged = tagged) }
-        top?.let { layer -> BackdropField(layer, Modifier.graphicsLayer { alpha = fade() }, shell = false, tagged = tagged) }
+    val base = ground.base
+    val top = ground.top
+    // `clipToBounds`: the field is scaled 1.3× past its box (`scale(1.3)`, to push
+    // the blur's soft edge out), and the web's `.m { overflow: hidden }`
+    // keeps that overscan inside. Without the clip it drew 15 % of bright,
+    // un-scrimmed sleeve ABOVE the player while it slid up over the home
+    // (reported 2026-12-04 with a capture: « pas normal ce bloc coloré qui dépasse »).
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        // One tag at a time: the newest field is the one a bench waits on.
+        base?.let { layer -> BackdropField(layer, Modifier, shell = false, tagged = tagged && top == null) }
+        top?.let { layer ->
+            BackdropField(layer, Modifier.graphicsLayer { alpha = ground.fade.value }, shell = false, tagged = tagged)
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -188,11 +262,12 @@ private fun PlayerGroundLayers(base: BackdropLayer?, top: BackdropLayer?, fade: 
 fun PlayerGroundUnderlay() {
     // A pane opened while the full-screen player is not painted (from the
     // mini bar): the app's ground is what is behind it.
-    if (PlayerGroundState.base == null && PlayerGroundState.top == null) {
+    val ground = PlayerGroundState.ground
+    if (ground == null || ground.newest == null) {
         ShellGroundUnderlay()
         return
     }
-    PlayerGroundLayers(PlayerGroundState.base, PlayerGroundState.top, PlayerGroundState.fade, tagged = false)
+    PlayerGroundLayers(ground, tagged = false)
 }
 
 @Composable
@@ -218,52 +293,75 @@ private fun ShellGround(cover: String?) {
         }
         if (layer != null) value = layer
     }
+    // Between two sleeves, the SAME dissolve as the player's ground: the new
+    // sleeve and its tint rise over the old ones, which stay painted
+    // underneath. The web's shell dips (out 220 ms, swap, in 420 ms); here the
+    // ground goes from before to after without passing through the flat page.
+    // `presence` is the whole art group's alpha: the first sleeve fades in
+    // (600 ms, `gb-intro`), a title with no art fades back to the flat ground.
     val motion = Sillon.motion
-    var shown by remember { mutableStateOf<BackdropLayer?>(null) }
-    val alpha = remember { Animatable(0f) }
+    val ground = remember { GroundFade() }
+    val presence = remember { Animatable(0f) }
     LaunchedEffect(field) {
         val next = field
-        if (next === shown) return@LaunchedEffect
-        if (!motion.moves) {
-            shown = next
-            alpha.snapTo(1f)
+        if (next == null) {
+            if (ground.newest == null) return@LaunchedEffect
+            if (motion.moves) presence.animateTo(0f, tween(BACKDROP_FADE_MS, easing = FastOutSlowInEasing)) else presence.snapTo(0f)
+            ground.clear()
+            ground.fade.snapTo(1f)
             return@LaunchedEffect
         }
-        if (shown != null && alpha.value > 0f) {
-            // Out from wherever it is (a skip during the fade-in starts a fresh
-            // fade-out), then the swap at the invisible point. A newer field
-            // cancels this effect: the newest wins, as the web's timer does.
-            alpha.animateTo(0f, tween(SHELL_OUT_MS, easing = FastOutSlowInEasing))
+        if (ground.newest == null || presence.value == 0f) {
+            ground.clear()
+            ground.dissolveTo(next, moves = false, ms = 0)
+            if (motion.moves) presence.animateTo(1f, tween(SHELL_INTRO_MS, easing = FastOutSlowInEasing)) else presence.snapTo(1f)
+            return@LaunchedEffect
         }
-        val first = shown == null
-        shown = next
-        if (next == null) return@LaunchedEffect
-        alpha.animateTo(1f, tween(if (first) SHELL_INTRO_MS else SHELL_IN_MS, easing = FastOutSlowInEasing))
+        coroutineScope {
+            // A sleeve that lands while the ground was fading away comes back
+            // from where it is, in the same motion as the dissolve.
+            if (presence.value < 1f) {
+                launch { presence.animateTo(1f, tween(BACKDROP_FADE_MS, easing = FastOutSlowInEasing)) }
+            }
+            ground.dissolveTo(next, motion.moves, BACKDROP_FADE_MS)
+        }
     }
-    DisposableEffect(Unit) { onDispose { ShellGroundState.shown = null } }
+    DisposableEffect(Unit) { onDispose { ShellGroundState.ground = null } }
     SideEffect {
-        ShellGroundState.shown = shown
-        ShellGroundState.alpha = { alpha.value }
+        ShellGroundState.ground = ground
+        ShellGroundState.presence = { presence.value }
     }
-    ShellGroundLayers(shown, { alpha.value }, tagged = true)
+    ShellGroundLayers(ground, { presence.value }, tagged = true)
 }
 
 /** What the app's ground paints, for a sheet's glass to show ([ShellGroundUnderlay]). */
 private object ShellGroundState {
-    var shown by mutableStateOf<BackdropLayer?>(null)
-    var alpha: () -> Float = { 1f }
+    var ground by mutableStateOf<GroundFade?>(null)
+    var presence: () -> Float = { 1f }
 }
 
 @Composable
-private fun ShellGroundLayers(shown: BackdropLayer?, alpha: () -> Float, tagged: Boolean) {
-    Box(Modifier.fillMaxSize()) {
-        shown?.let { layer ->
-            Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha() }) {
-                BackdropField(layer, Modifier, shell = true, tagged = tagged)
-                layer.tint?.let { tint -> TintWash(tint) }
+private fun ShellGroundLayers(ground: GroundFade?, presence: () -> Float, tagged: Boolean) {
+    val base = ground?.base
+    val top = ground?.top
+    // Same overscan (×1.14) as the player's field: kept inside its box.
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        if (base != null || top != null) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = presence() }) {
+                base?.let { layer -> ShellField(layer, Modifier, tagged = tagged && top == null) }
+                top?.let { layer -> ShellField(layer, Modifier.graphicsLayer { alpha = ground.fade.value }, tagged = tagged) }
             }
         }
         ShellScrim()
+    }
+}
+
+/** One sleeve of the app's ground with its own tint: the tint dissolves with it. */
+@Composable
+private fun ShellField(layer: BackdropLayer, modifier: Modifier, tagged: Boolean) {
+    Box(modifier.fillMaxSize()) {
+        BackdropField(layer, Modifier, shell = true, tagged = tagged)
+        layer.tint?.let { tint -> TintWash(tint) }
     }
 }
 
@@ -276,7 +374,7 @@ private fun ShellGroundLayers(shown: BackdropLayer?, alpha: () -> Float, tagged:
 @Composable
 fun ShellGroundUnderlay() {
     if (Sillon.motion.eco) return
-    ShellGroundLayers(ShellGroundState.shown, ShellGroundState.alpha, tagged = false)
+    ShellGroundLayers(ShellGroundState.ground, ShellGroundState.presence, tagged = false)
 }
 
 /**
@@ -417,10 +515,18 @@ internal fun levelMatrix(saturation: Float, bright: Float): ColorMatrix {
 /** The web's `bg-in` (`MobileNowPlaying.svelte`): 600 ms, standard curve. */
 private const val BACKDROP_FADE_MS = 600
 
-/** `GlobalBackdrop.svelte`'s `OUT_MS`, `IN_MS` and `gb-intro`. */
-private const val SHELL_OUT_MS = 220
-private const val SHELL_IN_MS = 420
+/** `GlobalBackdrop.svelte`'s `gb-intro`: the FIRST sleeve fading in from the flat ground. */
 private const val SHELL_INTRO_MS = 600
+
+/**
+ * How long the player keeps the previous sleeve while the new one decodes
+ * before the title's groove comes in. A sleeve the strip already holds decodes
+ * well under it (no groove at all); a sleeve on a slow link is past it.
+ */
+private const val GROOVE_GRACE_MS = 300L
+
+/** The answer "the sleeve could not be read", told apart from "not yet". */
+private val NO_SLEEVE = BackdropLayer(ImageBitmap(1, 1), sleeve = false)
 
 /** 96 × 96 = 9 216 px : le flou coûte < 2 ms, décodé une fois par titre. */
 private const val BACKDROP_PX = 96
