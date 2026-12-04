@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
@@ -579,6 +580,12 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
         // frame, the new ones fade in with 4 dp of rise (the mini bar's `NzSwap`).
         // A re-emit of the same title plays nothing (M6).
         NzSwap(targetState = now?.key ?: "", modifier = Modifier.weight(1f), label = "player-track") {
+            val albumId = now?.albumId
+            val titleDoor = if (albumId != null) {
+                Modifier.clickable(role = Role.Button) { nav.go(uniffi.nz_ffi.AppLink.Album(albumId)) }
+            } else {
+                Modifier
+            }
             Text(
                 text = now?.title ?: "Rien en lecture",
                 // The web's `.t`: 30 px, 800, -0.03em, 1.12 — the page title's 32/700
@@ -591,13 +598,14 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                 color = colors.tx,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = if (now?.albumId != null) {
-                    Modifier.clickable(role = Role.Button) {
-                        now.albumId?.let { nav.go(uniffi.nz_ffi.AppLink.Album(it)) }
-                    }
-                } else {
-                    Modifier
-                },
+                // One height for every title, like the web's `.t` box (line-height
+                // 1.12, whatever the glyphs): Android sized the line on its tallest
+                // glyph, 48 dp for « Étoile demain », 42 for « Soleil » (release
+                // APK, run 47306626875), so the artist line moved 6 dp between two
+                // titles and a short one fell under the 48 dp floor of a door. The
+                // glyphs sit at the BOTTOM of the box: the room goes above, the title
+                // stays as close to its artist as the web's.
+                modifier = titleDoor.heightIn(min = NzMinTouchTarget).wrapContentHeight(Alignment.Bottom),
             )
             // The web's `ArtistLine`: the name opens the artist's page.
             val artistId = now?.artistId?.takeIf { it.isNotBlank() && !now.isEpisode }

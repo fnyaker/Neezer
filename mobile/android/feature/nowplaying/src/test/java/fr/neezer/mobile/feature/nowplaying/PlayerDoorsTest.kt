@@ -7,6 +7,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
@@ -55,7 +57,7 @@ class PlayerDoorsTest {
     @After
     fun closeMenu() = TrackActions.close()
 
-    private fun render(port: FakePlayerPort) {
+    private fun render(port: FakePlayerPort): NowPlayingModel {
         val model = NowPlayingModel(
             player = port,
             service = FakeService(),
@@ -78,6 +80,7 @@ class PlayerDoorsTest {
             }
         }
         rule.waitForIdle()
+        return model
     }
 
     @Test
@@ -104,5 +107,26 @@ class PlayerDoorsTest {
         TrackActions.close()
         rule.onNodeWithText("Fauve").performClick()
         assertNull(links.firstOrNull())
+    }
+
+    /**
+     * The title opens its album, so it is a door: 48 dp tall whatever its glyphs.
+     * The judge measured it on the release APK at 67x42 dp for « Soleil » and
+     * 48 dp for « Étoile demain » (run 47306626875, `09-lecteur-suivant`): the
+     * line's height followed the accent on the capital, so the artist line moved
+     * by 6 dp from one title to the next and a short title fell under the floor.
+     */
+    @Test
+    fun theTitleIsAFullTargetWhateverItsGlyphs() {
+        val port = FakePlayerPort(snapshot = FakePlayerPort.snapshot(current = FakePlayerPort.track(title = "Soleil")))
+        val model = render(port)
+        fun height(title: String) = rule.onNodeWithText(title).getUnclippedBoundsInRoot().let { it.bottom - it.top }
+        val short = height("Soleil")
+        port.snapshot = FakePlayerPort.snapshot(current = FakePlayerPort.track(key = "9002", title = "Étoile demain"))
+        model.refresh()
+        rule.waitForIdle()
+        val heights = listOf(short, height("Étoile demain"))
+        heights.forEach { assertTrue("title is $it tall, under 48 dp", it >= 48.dp) }
+        assertEquals("the title line keeps one height", heights[0], heights[1])
     }
 }

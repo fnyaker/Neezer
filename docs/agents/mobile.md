@@ -1085,6 +1085,16 @@ mais l'attente échouait. Résultat : pas de `10-file`, et un juge INCOMPLETE su
 de la feuille (« Fermer la file d'attente »). Une attente sur un contrôle qui dépend des données
 est fausse dès que les données changent.
 
+**Une ligne de texte n'a pas de hauteur fixe sur Android : elle suit son glyphe le plus haut.** Le titre
+du lecteur mesurait 48 dp avec « Étoile demain » (É en capitale) et 42 dp avec « Soleil » (APK release,
+run 47306626875). La ligne de l'artiste sautait donc de 6 dp d'un titre à l'autre, et un titre court
+passait sous le plancher de 48 dp d'une zone à toucher (`precheck` : `targets 09-lecteur-suivant`). Le
+web, lui, fixe la boîte (`.t`, line-height 1.12). Le titre a maintenant une boîte d'au moins 48 dp, avec
+le texte aligné en BAS : l'espace va au-dessus, et le titre reste aussi près de son artiste que sur le
+web (54 px d'écart avant, 53 après, golden 360 dp). Test : `PlayerDoorsTest.theTitleIsAFullTargetWhateverItsGlyphs`,
+36 dp sous Robolectric sur l'ancien code. Toute ligne qui se change d'un contenu à l'autre au-dessus d'une
+autre ligne reçoit une boîte fixe.
+
 ### Measures (every lot that touches what they measure writes them in its PR)
 
 | Measure | How | Measured (emulator-5660, API 35 x86_64, KVM, swiftshader, `-no-audio`, 2026-11-24; the MQ2 follow-up rows below were re-run on **emulator-5640**, same image; no real phone was attached — `adb devices` empty — so no real-phone column exists yet) |
