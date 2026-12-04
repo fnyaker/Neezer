@@ -671,6 +671,28 @@ else
     adb_dev logcat -c 2>/dev/null || true
     adb_dev logcat -v threadtime >"$suite_log" 2>&1 &
     logcat_pid=$!
+    # Who is busy, every 3 s, on both sides: the guest's hottest threads (an
+    # app thread spinning at real-time priority starves the whole guest) and
+    # the emulator's own threads on the host (a render thread stuck in the
+    # software GL freezes every vCPU that waits on it).
+    guest_top="${suite_log%.txt}-guest-top.txt"
+    host_top="${suite_log%.txt}-host-top.txt"
+    (
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '=== %s\n' "$(date +%T)"
+            timeout 5 "$(nz_adb)" -s "$serial" shell top -b -H -n 1 -m 12 2>&1 | tail -n 16
+            sleep 3
+        done
+    ) >"$guest_top" 2>&1 &
+    guest_top_pid=$!
+    (
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '=== %s rss_kb=%s\n' "$(date +%T)" "$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)"
+            ps -L -o tid=,stat=,pcpu=,comm= -p "$pid" 2>/dev/null | sort -k3 -rn | head -n 8
+            sleep 3
+        done
+    ) >"$host_top" 2>&1 &
+    host_top_pid=$!
     if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"; then
         # What a lost device leaves behind: the machine's memory, the kernel's
         # OOM verdict if there was one, and the emulator's own last words.
@@ -689,9 +711,15 @@ else
             "$suite_log" | tail -n 60 || true
         note "the last 80 lines of that logcat, unfiltered:"
         tail -n 80 "$suite_log" || true
+        kill "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
+        note "the guest's hottest threads, last samples:"
+        tail -n 75 "$guest_top" || true
+        note "the emulator's threads on the host, last samples:"
+        tail -n 60 "$host_top" || true
+        ls -la "$HOME/.android" "${TMPDIR:-/tmp}"/android-* 2>/dev/null | grep -i crash || true
         exit 1
     fi
-    kill "$logcat_pid" 2>/dev/null || true
+    kill "$logcat_pid" "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
 fi
 
 fi # phase != smoke
