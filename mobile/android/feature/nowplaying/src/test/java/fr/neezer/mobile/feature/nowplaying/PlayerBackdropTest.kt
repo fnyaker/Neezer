@@ -132,11 +132,21 @@ class PlayerBackdropTest {
     /**
      * Le champ du lecteur, aux trois points que le juge regarde (10 %, 45 %,
      * 90 % de la hauteur, x = 2 %), avec un `NzCoverLoader` qui rend la
-     * pochette du banc.
+     * pochette du banc — comparé au composite du WEB, pas à un seuil inventé.
      *
-     * Les seuils sont ceux du défaut mesuré : 45 % doit avoir une TEINTE
-     * (chroma ≥ 18 ; l'ancien 11 est un gris), le haut doit être CLAIR
-     * (luminance ≥ 90 ; l'ancien 70), et le bas ne doit plus être le fond nu.
+     * Le juge pose l'écran natif à côté de la capture du web : la cible est
+     * donc ce que le web peint (`MobileNowPlaying.svelte` 1411-1446) —
+     * `saturate(1.25) brightness(levelFactor)` sous `bg 68 % → 92 %`. La
+     * pochette du banc est claire (moyenne 194,214,231, luma ≈ 211) : le web la
+     * BAISSE à ×0,65 (`levelFactor`, le plancher), puis le voile laisse 29,6 %
+     * en haut : (126,139,150)·0,296 + (12,12,11)·0,704 ≈ (46,50,52), luminance
+     * ≈ 49 ; et 8 % en bas : ≈ 21. D'où les bornes : le haut dans 35…75, un
+     * dégradé haut → bas d'au moins 20, un bas qui n'est pas le fond nu, et la
+     * teinte encore lisible au milieu (chroma ≥ 4 : le web y donne ≈ 6).
+     * Mesuré 2026-12-04 : haut 51, milieu 37 (chroma 7), bas 22.
+     * Avant le portage, le natif peignait un voile 0,58/0,50 et une saturation
+     * 1,6 — luminance 114 en haut, PLUS clair que le web de 65 : ces bornes-là
+     * (≥ 90) mesuraient l'écart, pas la parité.
      */
     @Test
     fun theBackdropIsNeverTheBackground() {
@@ -147,19 +157,15 @@ class PlayerBackdropTest {
         val bottom = headline(image, xFrom, xTo, 0.90f)
         println("MEASURE backdrop field: 10%=$top 45%=$middle 90%=$bottom")
 
-        assertTrue("le haut doit être clair, luminance=${top.luminance}", top.luminance >= 90)
-        assertTrue("45 % doit porter la teinte de la pochette, chroma=${middle.chroma}", middle.chroma >= 18)
+        assertTrue("le haut est le composite du web (≈ 49), luminance=${top.luminance}", top.luminance in 35.0..75.0)
+        assertTrue("45 % porte encore la teinte de la pochette, chroma=${middle.chroma}", middle.chroma >= 4)
         assertTrue(
             "le bas ne doit plus être le fond nu, écart=${bottom.distanceToBackground}",
             bottom.distanceToBackground >= 6,
         )
-        // Le dégradé se lit du HAUT au BAS : le voile est exprès plus clair au
-        // milieu (0,50) pour laisser passer la teinte, et sombre en bas (0,92)
-        // pour la rangée du pouce. Comparer le milieu au haut mesurerait le
-        // voile, pas la pochette — mesuré : 114 au haut, 86 au milieu, 35 en bas.
         assertTrue(
             "un dégradé de pochette, pas un aplat : ${top.luminance} - ${bottom.luminance}",
-            top.luminance - bottom.luminance >= 40,
+            top.luminance - bottom.luminance >= 20,
         )
     }
 
@@ -200,10 +206,10 @@ class PlayerBackdropTest {
             middle.distanceToBackground >= 8,
         )
         // « Pas un aplat » se lit à la TEINTE : le fond d'Encre a un chroma de 0
-        // ou 1, la rainure floutée en porte 43 (mesuré). L'écart type d'une
-        // bande de 9 px vaut 0,6 : un flou de rayon 5 sur des anneaux de 6 px
-        // lisse presque tout, et l'assertion σ ≥ 1 du plan était trop serrée.
-        assertTrue("la rainure porte sa teinte (chroma=${middle.chroma})", middle.chroma >= 18)
+        // ou 1. Sous le voile du web (68 → 92 %, 2026-12-04) la rainure en porte
+        // 16 au milieu (22 en haut) ; sous l'ancien voile éclairci, 43. Le
+        // seuil reste huit fois le chroma du fond nu.
+        assertTrue("la rainure porte sa teinte (chroma=${middle.chroma})", middle.chroma >= 8)
     }
 
     /**

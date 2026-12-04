@@ -14,11 +14,13 @@ import fr.neezer.mobile.designsystem.Sillon
  * manque le fond de l'app adaptatif selon pochette floue et liquid glass comme
  * le web »).
  *
- * The same field as the full-screen player ([PlayerBackdrop]): a 96 px decode
- * per title, blurred off the main thread, a 600 ms dissolve between two
- * sleeves, the title's groove while the sleeve is on its way. ZERO new
- * requests: the cover loader already holds the art the rows and the mini player
- * show. Under the web's own scrim (88 / 86 / 91 %, a vignette), and NOTHING in
+ * Ported from `GlobalBackdrop.svelte` ([PlayerBackdrop] with `shell = true`):
+ * a 96 px decode per title blurred off the main thread, the sleeve's level
+ * normalised, its dominant colour washed in from the top, a 220 ms fade out and
+ * 420 ms fade in between two sleeves (the previous ground stays while the new
+ * one decodes). ZERO new requests: the cover loader already holds the art the
+ * rows and the mini player show. Under the web's own scrim (88 / 86 / 91 %, an
+ * elliptical vignette), and NOTHING in
  * eco mode (`GlobalBackdrop.svelte`: « ECO MEANS NOTHING ») — the shell's flat
  * ground is the whole backdrop. Nothing playing: the flat ground too.
  */

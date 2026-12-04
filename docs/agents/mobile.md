@@ -8042,6 +8042,27 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   `glassBg` (la barre latérale du web) ; la barre d'onglets aussi (`glassBg`, filet `glassBorder`) :
   `MobileNav.svelte` peint `var(--s1)`, mais `app.css` réaliase `.mobilenav { --s1: --glass-bg;
   --ln: --glass-border }` — lire le composant seul avait laissé la barre opaque.
+- **La couleur et le fond sont PORTÉS du code du web, plus calés sur des captures** (2026-12-04 :
+  « une sorte d'orange, et c'est tout » ; « je préfère largement le web… plus transparent, plus
+  clair » ; « tu vas chercher le code source… les différents algorithmes qui adaptent le design »).
+  Cause de l'orange : `NzAppearance.applyCoverAccent` n'avait AUCUN appelant — chaque titre peignait
+  `#FF6B4A`. `designsystem/CoverColor.kt` porte ligne à ligne `sampleOfImage`, `levelFactor`,
+  `coverpalette.analyse` (dominante + moyenne) et `readableAccent`/`accentFor` ; `CoverColorTest`
+  compare leurs sorties aux valeurs que les fonctions du web rendent dans Node sur les mêmes
+  entrées (`accentFor([60,40,90])` = `#9060D8`, …). `CoverAccentWatcher` (nowplaying, appelé par
+  `ShellFrame`) est le watcher de `theme.js` : clé = l'URL de la pochette, pas d'URL → `#FF6B4A`
+  sans décodage, échec → `#9060D8` non mémorisé, 200 couleurs par URL ; `NzAppearance` garde la
+  couleur dans `ui.coverAc` et ne la laisse pas écraser par un instantané de Réglages ; la couleur
+  glisse en 600 ms `FastOutSlowIn` (`--cover-ac` d'`app.css`). Le fond du lecteur et celui de l'app
+  reprennent les nombres du web (`MobileNowPlaying.svelte` `.bg/.scrim` ; `GlobalBackdrop.svelte`) :
+  `levelFactor` en `brightness`, saturation 1,25 / 1,3, `scale` 1,3 / 1,14, voile 68 → 92 % /
+  88-86-91 % avec la vignette ELLIPTIQUE 125 % × 100 % à (50 %, 40 %) (l'ancien cercle de rayon
+  `min/2` atteignait 65 % au tiers de l'écran), le lavis de la dominante à 32 %, et le fondu 220 /
+  420 ms de l'app. Le voile éclairci 0,58/0,50 et la saturation 1,6 du paragraphe suivant rendaient
+  le haut du lecteur à luminance 114 contre ≈ 49 pour le web sur la pochette du banc : les bornes du
+  banc mesuraient l'écart, elles mesurent désormais le composite du web (`PlayerBackdropTest`).
+  **Règle : « comme le web » = lire la source du web et porter ses algorithmes et ses nombres, avec
+  un test qui compare aux sorties du web ; une capture ne dit jamais pourquoi.**
 - **Le verre liquide est `Modifier.nzGlass(shape, tier)`** (`designsystem/Glass.kt`, 2026-12-03 :
   « le web a … du liquidglass aux éléments, il faut le même en natif »). C'est la recette de
   `.card` / `.glass-N`, pas une bibliothèque : remplissage du palier (64 / 78 / 93 %), **liseré**

@@ -381,6 +381,13 @@ internal fun ShellFrame(
     // transparent, so its glass cards and bars show the cover through.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         fr.neezer.mobile.feature.nowplaying.ShellBackdrop()
+        // Pochette's accent is the PLAYING sleeve's (`lib/theme.js`'s watcher):
+        // without this caller every title painted the orange fallback.
+        val appearance by fr.neezer.mobile.feature.settings.NzAppearance.current
+        fr.neezer.mobile.feature.nowplaying.CoverAccentWatcher(
+            enabled = appearance.theme == fr.neezer.mobile.designsystem.NzThemeKind.Pochette,
+            onAccent = fr.neezer.mobile.feature.settings.NzAppearance::applyCoverAccent,
+        )
         androidx.compose.runtime.CompositionLocalProvider(
             fr.neezer.mobile.designsystem.LocalNzPageGround provides androidx.compose.ui.graphics.Color.Transparent,
         ) {
