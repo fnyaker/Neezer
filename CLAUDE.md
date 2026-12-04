@@ -62,7 +62,9 @@ them cost the person their patience.
    `webapp/test/requests/run.mjs` (all in [commands.md](docs/agents/commands.md)).
 5. **Premium UI.** Every screen looks like a senior design team sweated it: no cramped controls, no
    default-looking widget, no micro-freeze, no emoji (glyphs through `Icon.svelte`), no help or explanatory lines (a screen is clear without them; if it is not, fix the screen), French UI copy.
-   When a layout feels off it IS off — fix the small inconsistencies too.
+   When a layout feels off it IS off — fix the small inconsistencies too. Native « like the web »
+   means READ the web source and port its algorithms (glass, cover colour, motion), never copy a
+   screenshot. Every change of state has a discreet transition; late content never pops or resizes.
 6. **Everything configurable is configurable from the web UI** (Réglages), API keys and credentials
    included; only file paths may stay config-file-only. A value set in the UI lives in `Meta` and
    overrides the file.
@@ -158,7 +160,7 @@ avec `@frontend`, `@api`, `@audio`, `@animation`, `@security`, `@android`, `@and
 | `data` | écoutes, goûts, styles parents, confiance de l'analyse, seuils de découverte, couverture |
 | `qa` | tests, benches, upgrade, CI rouge, mesures |
 | `devops` | Docker, compose, workflows, release, ffmpeg, multi-arch |
-| `batch` | tâche répétitive, mécanique, scriptable et vérifiable (renommage de masse, même édition sur une liste, refactor mécanique) |
+| `batch` | tâche répétitive, mécanique, scriptable et vérifiable (renommage, même édition sur une liste) |
 
 - L'agent principal garde le besoin, le contrat entre zones, la vérification finale et le
   commit/PR/merge. Un sous-agent ne commit pas, ne pousse pas et ne fusionne pas.
@@ -166,14 +168,13 @@ avec `@frontend`, `@api`, `@audio`, `@animation`, `@security`, `@android`, `@and
   parallèle du travail d'écriture.
 - Jusqu'à **20 `batch` en parallèle**, sur des fichiers **disjoints** uniquement (un seul écrivain
   par fichier) ; les autres sous-agents restent séquentiels dès qu'ils partagent une zone.
-- **Toute commande de plus de quelques secondes et tout sous-agent se lancent en arrière-plan**
-  (`background`), jamais en bloquant la session : le primary continue sur une zone disjointe et
-  reprend à la notification de fin. Ne jamais attendre une commande ou un agent en dormant.
+- **Toute commande de plus de quelques secondes et tout sous-agent tournent en arrière-plan** :
+  le primary continue sur une zone disjointe et reprend à la notification, sans jamais dormir.
 - Contrat d'abord : `api` définit la route/le payload/le schéma, `audio` le frame/la latence,
   `android` la version du bridge ; `frontend` et `animation` consomment, sans inventer un contrat
   parallèle.
-- Chaque sous-agent rend un rapport : besoin, changement/contrat, fichiers, mesures, vérifications,
-  docs, risques. Un rapport sans commande ni nombre n'est pas terminé.
+- Chaque sous-agent rend un rapport (besoin, contrat, fichiers, mesures, vérifications, risques) ;
+  sans commande ni nombre, il n'est pas terminé.
 - Routage par chemin, protocole de passation, parallélisation, exemples et maintenance :
   [orchestration.md](docs/agents/orchestration.md).
 
@@ -199,9 +200,8 @@ and add a migration under `neezer/schema/migration/{sqlite,postgres,mysql}/` whe
 schema. SQLite by default; Postgres/MySQL supported (PostgreSQL has no REPLACE: write portable
 upserts). A migration script is split on `;` AFTER its `--` comment lines are dropped
 (`db.split_sql_script`); `tests/test_schema.py` requires each piece to be a statement.
-Every migration since `20260808` is idempotent: each boot checks the models against the database (one
-query) and replays them if a column or table is missing (`db._repair_skipped_migrations`; a data-only one,
-`DATA_MIGRATIONS`, only with its column). Keep new migrations idempotent.
+Migrations since `20260808` are idempotent: each boot checks the models (one query) and replays any whose
+column or table is missing (`db._repair_skipped_migrations`, `DATA_MIGRATIONS`). Keep them idempotent.
 
 ## Config & secrets
 
