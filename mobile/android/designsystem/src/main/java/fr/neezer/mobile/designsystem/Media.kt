@@ -23,7 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import fr.neezer.mobile.bridge.LocalNzCoverFade
+import fr.neezer.mobile.bridge.NzCoverFade
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -117,7 +121,8 @@ val LocalNzCoverLoader = staticCompositionLocalOf<NzCoverLoader?> { null }
 /**
  * A sleeve. The deterministic groove paints from the FIRST frame and the image
  * sits on it (`webapp.md`: "a queued image sits ON it"), so a slow cover never
- * leaves a blank square.
+ * leaves a blank square — and the image fades in over it when it arrives, never
+ * when it was already decoded ([LocalNzCoverFade]).
  */
 @Composable
 fun CoverImage(
@@ -134,10 +139,18 @@ fun CoverImage(
     // player's 420 dp stage are two entries, each at its own size.
     val sizePx = with(LocalDensity.current) { sizeDp.roundToPx() }
     val (a, b) = nzGrooveFor(seed ?: url)
+    // A sleeve that ARRIVES fades in over the groove (`Cover.svelte`, 200 ms on
+    // the enter curve); one Coil already holds in memory paints at once. The
+    // loader is in `:bridge`, which cannot read the motion tokens: they are handed
+    // down here, so eco (0 ms) and reduced motion (capped) hold for every sleeve.
+    val motion = Sillon.motion
+    val fade = remember(motion) { NzCoverFade(motion.dur(NzDur.Base), NzEase.Enter) }
     Box(modifier = modifier.size(sizeDp).clip(shape)) {
         Canvas(Modifier.size(sizeDp)) { nzPaintGroove(a, b) }
         if (url != null && loader != null) {
-            loader.Image(url, sizePx)
+            CompositionLocalProvider(LocalNzCoverFade provides fade) {
+                loader.Image(url, sizePx)
+            }
         }
     }
 }

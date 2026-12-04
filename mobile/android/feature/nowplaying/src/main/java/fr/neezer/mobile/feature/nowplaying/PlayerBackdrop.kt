@@ -186,6 +186,12 @@ private fun PlayerGroundLayers(base: BackdropLayer?, top: BackdropLayer?, fade: 
  */
 @Composable
 fun PlayerGroundUnderlay() {
+    // A pane opened while the full-screen player is not painted (from the
+    // mini bar): the app's ground is what is behind it.
+    if (PlayerGroundState.base == null && PlayerGroundState.top == null) {
+        ShellGroundUnderlay()
+        return
+    }
     PlayerGroundLayers(PlayerGroundState.base, PlayerGroundState.top, PlayerGroundState.fade, tagged = false)
 }
 

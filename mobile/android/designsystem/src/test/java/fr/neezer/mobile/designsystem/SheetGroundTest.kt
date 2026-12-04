@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -71,5 +72,45 @@ class SheetGroundTest {
         val overBlack = sheetPixel()
         val gap = maxOf(abs(overWhite.red - overBlack.red), abs(overWhite.green - overBlack.green), abs(overWhite.blue - overBlack.blue)) * 255f
         assertTrue("la page transparaît sous la feuille : $overWhite sur blanc, $overBlack sur noir (${gap.toInt()} niveaux)", gap <= 1.5f)
+    }
+
+    /**
+     * With the shell's ground handed over (`LocalNzSheetGround`), the sheet is
+     * the web's tier 3: the GROUND shows through its 78 % glass under the 60 %
+     * veil — still nothing of the page (reported 2026-12-04: the native sheets
+     * were opaque slabs where the web shows the sleeve through the frost).
+     * A magenta ground stands in for the sleeve; its share in the pixel is
+     * 22 % × 40 % ≈ 9 % of its channel, so the red channel must rise over the
+     * no-ground pixel while the page still changes nothing.
+     */
+    @Test
+    fun aSheetFrostsTheShellGroundAndStillHidesThePage() {
+        val ground = NzSheetGroundSpec(onPhoto = false) {
+            Box(Modifier.fillMaxSize().background(Color(0xFFFF00FF)))
+        }
+        var provided by mutableStateOf(true)
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) {
+                CompositionLocalProvider(LocalNzSheetGround provides (if (provided) ground else null)) {
+                    Box(Modifier.fillMaxSize().background(page)) {
+                        NzSheet(visible = true, onDismiss = {}) { Spacer(Modifier.height(200.dp)) }
+                    }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(2_000)
+        val overWhite = sheetPixel()
+        page = Color.Black
+        rule.mainClock.advanceTimeBy(100)
+        val overBlack = sheetPixel()
+        val gap = maxOf(abs(overWhite.red - overBlack.red), abs(overWhite.green - overBlack.green), abs(overWhite.blue - overBlack.blue)) * 255f
+        assertTrue("la page transparaît sous la feuille : $overWhite sur blanc, $overBlack sur noir (${gap.toInt()} niveaux)", gap <= 1.5f)
+
+        provided = false
+        rule.mainClock.advanceTimeBy(100)
+        val opaque = sheetPixel()
+        val rise = (overBlack.red - opaque.red) * 255f
+        println("MEASURE sheet ground: frosted=$overBlack opaque=$opaque rise=${rise.toInt()}")
+        assertTrue("le fond ne transparaît pas sous le verre : $overBlack contre $opaque (${rise.toInt()} niveaux)", rise >= 12f)
     }
 }

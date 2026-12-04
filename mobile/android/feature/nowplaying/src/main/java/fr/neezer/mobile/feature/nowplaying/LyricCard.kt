@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,7 +47,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
@@ -168,7 +173,6 @@ fun LyricCardSheet(
             )
         }
 
-        val bitmap = card.bitmap
         Box(
             Modifier
                 .fillMaxWidth()
@@ -178,19 +182,7 @@ fun LyricCardSheet(
                 .semantics { contentDescription = previewLabel(texts) },
             contentAlignment = Alignment.Center,
         ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(4f / 5f),
-                )
-            } else {
-                Text(
-                    text = if (card.busy) "Composition de la carte…" else "Carte indisponible.",
-                    style = Sillon.type.body,
-                    color = colors.dim,
-                )
-            }
+            CardPreview(bitmap = card.bitmap, busy = card.busy)
         }
 
         if (lyricsState != null && lyricsState.lines.isNotEmpty()) {
@@ -202,12 +194,24 @@ fun LyricCardSheet(
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 168.dp)) {
                 itemsIndexed(lyricsState.lines) { index, line ->
                     val chosen = lyricsState.selected.contains(index)
+                    // A chosen line's well and ink walk in `instant` (90 ms): a
+                    // selection colour, never a cut (M6).
+                    val well by animateColorAsState(
+                        targetValue = if (chosen) colors.s2 else colors.s2.copy(alpha = 0f),
+                        animationSpec = Sillon.motion.tween(NzDur.Instant, NzEase.Standard),
+                        label = "card-line-well",
+                    )
+                    val ink by animateColorAsState(
+                        targetValue = if (chosen) colors.acText else colors.tx,
+                        animationSpec = Sillon.motion.tween(NzDur.Instant, NzEase.Standard),
+                        label = "card-line-ink",
+                    )
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = NzMinTouchTarget)
                             .clip(RoundedCornerShape(NzRadius.field))
-                            .background(if (chosen) colors.s2 else androidx.compose.ui.graphics.Color.Transparent)
+                            .background(well)
                             .clickable(role = Role.Button) { model?.toggleLine(index) }
                             .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
                         verticalAlignment = Alignment.CenterVertically,
@@ -216,7 +220,7 @@ fun LyricCardSheet(
                         Text(
                             text = line.text,
                             style = Sillon.type.bodySmall,
-                            color = if (chosen) colors.acText else colors.tx,
+                            color = ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -232,7 +236,7 @@ fun LyricCardSheet(
                     }
                 }
             }
-            if (lyricsState.notice.isNotBlank()) {
+            NzAppear(visible = lyricsState.notice.isNotBlank()) {
                 Text(lyricsState.notice, style = Sillon.type.bodySmall, color = colors.acText)
             }
             if (lyricsState.lyrics?.synced.isNullOrEmpty()) {
@@ -244,7 +248,7 @@ fun LyricCardSheet(
             }
         }
 
-        if (card.error != null) {
+        NzAppear(visible = card.error != null) {
             Text(
                 text = card.error ?: "",
                 style = Sillon.type.bodySmall,
@@ -266,6 +270,63 @@ fun LyricCardSheet(
             kind = NzButtonKind.Primary,
             enabled = card.file != null && !card.busy,
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
+ * The card's picture, faded in OVER what was there: the placeholder the first
+ * time, the previous card when a line is added or removed (200 ms on the enter
+ * curve, the sleeve's own fade). The previous picture stays painted underneath
+ * until the new one covers it, so a change never flashes the empty well — the
+ * box is fixed (4:5), which is what lets the two layers share it (P8's rule:
+ * a crossfade is fine where nothing flows).
+ */
+@Composable
+private fun CardPreview(bitmap: Bitmap?, busy: Boolean) {
+    val colors = Sillon.colors
+    val motion = Sillon.motion
+    var shown by remember { mutableStateOf(bitmap) }
+    var under by remember { mutableStateOf<Bitmap?>(null) }
+    val alpha = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(bitmap) {
+        if (bitmap === shown) return@LaunchedEffect
+        if (bitmap == null) {
+            shown = null
+            under = null
+            return@LaunchedEffect
+        }
+        under = shown
+        val spec = motion.tween<Float>(NzDur.Base, NzEase.Enter)
+        alpha.snapTo(if (spec.durationMillis == 0) 1f else 0f)
+        shown = bitmap
+        alpha.animateTo(1f, spec)
+        under = null
+    }
+    val back = under
+    val front = shown
+    if (back == null && front == null) {
+        Text(
+            text = if (busy) "Composition de la carte…" else "Carte indisponible.",
+            style = Sillon.type.body,
+            color = colors.dim,
+        )
+    }
+    if (back != null) {
+        Image(
+            bitmap = back.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier.fillMaxWidth().aspectRatio(4f / 5f),
+        )
+    }
+    if (front != null) {
+        Image(
+            bitmap = front.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(4f / 5f)
+                .graphicsLayer { this.alpha = alpha.value },
         )
     }
 }

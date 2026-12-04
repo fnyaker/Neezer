@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,11 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSheet
+import fr.neezer.mobile.designsystem.NzAppear
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 
 /**
@@ -110,11 +115,16 @@ fun LyricsSheet(
                     lyricsState.lyrics == null -> "Chargement des paroles…"
                     else -> "Paroles indisponibles pour ce titre."
                 }
-                if (reason.isNotBlank()) {
-                    Text(reason, style = Sillon.type.bodySmall, color = colors.dim)
+                // The reason beside the button changes with the phase: swapped in
+                // place, never cut in (the button holds the row's 48 dp).
+                NzSwap(targetState = reason, label = "lyrics-card-reason") { shown ->
+                    val said = shown as String
+                    if (said.isNotBlank()) {
+                        Text(said, style = Sillon.type.bodySmall, color = colors.dim)
+                    }
                 }
             }
-            if (lyricsState.notice.isNotBlank()) {
+            NzAppear(visible = lyricsState.notice.isNotBlank()) {
                 Text(lyricsState.notice, style = Sillon.type.bodySmall, color = colors.acText)
             }
         }
@@ -126,17 +136,37 @@ fun LyricsSheet(
  *
  * Three states, and no fourth: loading (« Chargement des paroles… »), the words,
  * and the reason there are none (`LoadFailed` with « Réessayer » — a failure, and
- * « Paroles indisponibles pour ce titre » — an answer).
+ * « Paroles indisponibles pour ce titre » — an answer). The view fills [modifier]
+ * whatever the phase, so the sheet never changes height when the words land.
  */
 @Composable
 internal fun LyricsView(state: LyricsModel.State, modifier: Modifier = Modifier) {
+    // The phase is replaced in place (M7): « Chargement… » goes in the same frame
+    // and the words fade in with 4 dp of rise (140 ms) — they used to cut in.
+    NzSwap(targetState = lyricsPhase(state), modifier = modifier, label = "lyrics-phase") { phase ->
+        LyricsPhaseBody(phase as LyricsPhase, state, Modifier.fillMaxSize())
+    }
+}
+
+/** What the words' view is showing. A new line being sung is NOT a new phase. */
+internal enum class LyricsPhase { Failed, None, Loading, Ready }
+
+internal fun lyricsPhase(state: LyricsModel.State): LyricsPhase = when {
+    state.screen is ScreenState.Failed -> LyricsPhase.Failed
+    state.none -> LyricsPhase.None
+    state.lyrics == null -> LyricsPhase.Loading
+    else -> LyricsPhase.Ready
+}
+
+@Composable
+private fun LyricsPhaseBody(phase: LyricsPhase, state: LyricsModel.State, modifier: Modifier) {
     val colors = Sillon.colors
-    when {
-        state.screen is ScreenState.Failed -> {
-            val failed = state.screen as ScreenState.Failed
+    when (phase) {
+        LyricsPhase.Failed -> {
+            val failed = state.screen as? ScreenState.Failed ?: return
             LoadFailed(cause = failed.cause, onRetry = failed.retry, modifier = modifier)
         }
-        state.none -> {
+        LyricsPhase.None -> {
             Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "Paroles indisponibles pour ce titre.",
@@ -146,7 +176,7 @@ internal fun LyricsView(state: LyricsModel.State, modifier: Modifier = Modifier)
                 )
             }
         }
-        state.lyrics == null -> {
+        LyricsPhase.Loading -> {
             Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "Chargement des paroles…",
@@ -156,7 +186,7 @@ internal fun LyricsView(state: LyricsModel.State, modifier: Modifier = Modifier)
                 )
             }
         }
-        else -> {
+        LyricsPhase.Ready -> {
             val lyrics = state.lyrics ?: return
             val listState = rememberLazyListState()
             // Follow the line being heard: centred a little above the middle, an
@@ -171,10 +201,17 @@ internal fun LyricsView(state: LyricsModel.State, modifier: Modifier = Modifier)
                 LazyColumn(state = listState, modifier = modifier.fillMaxWidth()) {
                     itemsIndexed(lyrics.synced) { index, line ->
                         val active = index == state.activeLine
+                        // The active line's ink walks in 140 ms (the web's `.on`
+                        // colour transition); its size is the type scale's.
+                        val ink by animateColorAsState(
+                            targetValue = if (active) colors.acText else colors.tx,
+                            animationSpec = Sillon.motion.tween(NzDur.Fast, NzEase.Standard),
+                            label = "lyrics-line-ink",
+                        )
                         Text(
                             text = line.text.ifBlank { "• • •" },
                             style = if (active) Sillon.type.titleSmall else Sillon.type.body,
-                            color = if (active) colors.acText else colors.tx,
+                            color = ink,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(NzRadius.field))

@@ -324,6 +324,31 @@ wiring (6 cases). The demo sheet (`NzComponentSheet`, 360 dp) rendered at the th
 (720 × 4800, identical bytes): X0 changes what moves, not a rest state. No frame budget claim: X0 draws
 nothing new.
 
+### Native: a sheet that pops, and why `AnimatedVisibility(Boolean)` did not fix it (2026-12-04)
+
+Reported: « À propos » « pop » et grandit d'un coup. Three causes, each a rule now:
+
+- **`AnimatedVisibility(visible = true)` does not animate its FIRST composition.** A pane composed with
+  `if (pane == About) NzSheet(visible = true)` was on screen in one frame: no entrance, ever. A sheet
+  that must enter takes `MutableTransitionState(false)` + `rememberTransition` and is told `true` on the
+  frame it joins the tree (`NzSheet`, `Surfaces.kt`).
+- **A removed composable cannot play its exit.** `NzSheetHost(target)` (`Transition.kt`) keeps the
+  leaving pane composed until its 200 ms `sheetOut` has ended — an event (`NzSheetPresence.gone`), never a
+  timer — and a pane re-targeted mid-exit reverses from where it is. Any « one pane at a time » surface
+  goes through it.
+- **A sheet whose height follows late content grows in jumps.** « À propos » now has a fixed height
+  (`ABOUT_PANEL_MAX = 460.dp`, the body a `weight(1f)` scroller), each section fades in its own reserved
+  slot, credits and similar titles load in parallel, and the last 30 titles are memoised (`AboutModel`).
+  Same rule on the player: the sung line sits in a fixed three-line box, the header slot is reserved,
+  title and artist swap with `NzSwap`. Covers fade in 200 ms (`NzCoverFade`), skipped on a memory-cache
+  hit and at eco, so a scroll back does not re-fade.
+
+Test notes: the sheet's slide is an `offset` (a layout move), so unlike a `graphicsLayer` translation
+`getUnclippedBoundsInRoot` DOES see it — measured top 816 → 660 → 628.5 → 624 dp at 66/166/366/766 ms
+(`SheetMotionTest`). Under Robolectric, drawing the window mid-flight stalls the animation: read pixels
+only once it has landed. A test with a manual clock that opens a sheet must advance past `NzDur.Sheet`
+before it reads the content (`VizConsentTest`, `VizAccessibilityTest` broke on this).
+
 ## `lib/motion.js` — the transitions (T0)
 
 All have the Svelte signature `(node, params) => config | (({direction}) => config)`, use `css` only (never
