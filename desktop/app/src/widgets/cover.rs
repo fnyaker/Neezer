@@ -143,6 +143,11 @@ pub struct Covers {
     /// This cache's own name in the process-wide decoded cache, so two caches
     /// never share one "what this screen shows" set.
     holder: u64,
+    /// The second declaration: what the screen draws OUTSIDE its windowed list
+    /// (a strip of suggestions under it). A virtual list's pass REPLACES the
+    /// holder's declaration, so a strip declared under the same number lost
+    /// every sleeve the list did not also show.
+    beside: u64,
 }
 
 /// One sleeve waiting for an in-flight slot: everything its request needs, and
@@ -231,6 +236,7 @@ impl Covers {
             waiting: VecDeque::new(),
             retry: RETRY_AFTER,
             holder: HOLDERS.fetch_add(1, Ordering::SeqCst),
+            beside: HOLDERS.fetch_add(1, Ordering::SeqCst),
         }
     }
 
@@ -366,6 +372,16 @@ impl Covers {
         self.refused.clear();
     }
 
+    /// What this screen draws beside its windowed list, declared once per
+    /// paint: kept alive alongside the list's own declaration (`show`), never
+    /// overwritten by the list's passes.
+    pub fn show_beside(&mut self, shown: impl IntoIterator<Item = PathBuf>, cx: &mut App) {
+        let beside = self.beside;
+        cx.default_global::<Sleeves>()
+            .show(beside, shown.into_iter().collect());
+        self.decode(cx);
+    }
+
     /// What this screen shows, declared by the paint that builds it: the files
     /// of the rows, cards or page header it is about to draw.
     ///
@@ -391,6 +407,7 @@ impl Covers {
     /// shows any more.
     pub fn begin_frame(&mut self, window: &mut Window, cx: &mut App) {
         cx.default_global::<Sleeves>().publish(self.holder);
+        cx.default_global::<Sleeves>().publish(self.beside);
         self.decode(cx);
         for (path, image) in cx.default_global::<Sleeves>().evict() {
             // `Some(window)` because during a paint the window is taken OUT of
@@ -404,8 +421,9 @@ impl Covers {
     /// Start one background decode per file this cache declared and does not
     /// hold yet.
     fn decode(&mut self, cx: &mut App) {
-        let holder = self.holder;
-        for path in cx.default_global::<Sleeves>().claim(holder) {
+        let mut claimed = cx.default_global::<Sleeves>().claim(self.holder);
+        claimed.extend(cx.default_global::<Sleeves>().claim(self.beside));
+        for path in claimed {
             let decode = ImgResourceLoader::load(Resource::Path(path.clone().into()), cx);
             cx.spawn(async move |cx| match decode.await {
                 Ok(image) => cx.update(|cx| {
@@ -432,7 +450,9 @@ impl Covers {
     /// The screen is going away: free every image it was the last to show, and
     /// drop their atlas tiles.
     pub fn release(&mut self, cx: &mut App) {
-        for (path, image) in cx.default_global::<Sleeves>().release(self.holder) {
+        let mut freed = cx.default_global::<Sleeves>().release(self.beside);
+        freed.extend(cx.default_global::<Sleeves>().release(self.holder));
+        for (path, image) in freed {
             cx.drop_image(image, None);
             cx.remove_asset::<ImgResourceLoader>(&Resource::Path(path.into()));
         }
@@ -1294,6 +1314,48 @@ mod tests {
         assert_eq!(sleeves.resident(), (2 * 65_536, 2));
         assert!(matches!(sleeves.lookup(&a), Look::Ready(_)));
         assert!(matches!(sleeves.lookup(&b), Look::Ready(_)));
+    }
+
+    /// The rule the playlist's suggestions taught: a strip drawn BESIDE a
+    /// windowed list declares its sleeves with `show_beside`, and the list's
+    /// pass — which runs after the paint and REPLACES `show`'s declaration —
+    /// does not take them away. Declared with `show`, the strip's sleeve is
+    /// freed as soon as the list declares its rows.
+    #[gpui::test]
+    fn a_strip_beside_the_list_keeps_its_sleeves(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Sleeves::with_rules(DECODED_BUDGET, Duration::ZERO)));
+        let mut covers = Covers::rows();
+        let (strip, row) = (path("strip"), path("row"));
+        let frame = |covers: &mut Covers, beside: bool, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                // The paint: the strip, then the list's pass.
+                if beside {
+                    covers.show_beside([strip.clone()], cx);
+                } else {
+                    covers.show([strip.clone()], cx);
+                }
+                covers.show([row.clone()], cx);
+                let sleeves = cx.global::<Sleeves>();
+                // The decodes land: one is kept only if a screen declares it.
+                sleeves.land(&strip, image(128));
+                sleeves.land(&row, image(128));
+                // `begin_frame`'s publish, without a window to draw.
+                sleeves.publish(covers.holder);
+                sleeves.publish(covers.beside);
+                sleeves.evict();
+                (sleeves.holds(&strip), sleeves.holds(&row))
+            })
+        };
+        assert_eq!(
+            frame(&mut covers, false, cx),
+            (false, true),
+            "one declaration: the list's pass replaced the strip's, its sleeve is dropped"
+        );
+        assert_eq!(
+            frame(&mut covers, true, cx),
+            (true, true),
+            "declared beside the list, the strip's sleeve stays"
+        );
     }
 
     /// The rule: the decoded cache is bounded in BYTES, least recently used
