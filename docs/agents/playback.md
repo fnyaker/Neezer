@@ -143,6 +143,22 @@ the short ramp's wait follows the fade's own clock (`graph.js#fadeDone`: an `end
 thread for a routed element; a hidden page snaps a direct ramp under 0.3 s, which nothing could step
 anyway), and every crossfade deadline (start, give-up, end) is also checked on `timeupdate`
 (`xfadeTick`), which the media pipeline fires whatever the page's timers do.
+**The fade is measured in TRACK time, a head is not the track, and the two elements stay two**
+(`Player.svelte#trackLength`, `maybeCrossfade`, `armCrossfade`, `giveUpCrossfade`, `startHeadHandover`;
+`test/flowfade/run.mjs`). Reported 2026-12-03 in the Flow, where the next title is always fresh, so a tap mostly
+lands on its HEAD (six seconds, `lib/playcache.js`): (1) the head's hand-over mapped the head element onto the
+idle one, leaving `els` with the SAME element twice — from the first hand-over on there was no idle element: no
+crossfade at all (natural or skipped) and no further hand-over (the next head ran out into a gap); (2) the head
+element's `duration` (6) was read as the title's length, so the next fade was "due" at once — the tapped title
+faded into the one after it within a second, on the element the hand-over was loading, and the sound ran one
+title behind the screen. No fade is armed while `curIsHead` or a hand-over runs, a `?start=` slice adds its
+offset back, a skip's overlap may start on the head (capped at 2 s so the hand-over, which needs the outgoing
+element, still opens the stream before the head ends), and a skip whose title is not playable after
+`SKIP_READY_MS` cuts ONTO the element already loading it instead of requesting the stream a second time.
+Measured (3.5 s to a stream's first byte, heads on the device, fade 3 s, skip 1.5 s; old → new): a « Suivant »
+heard after 3.15 / 3.65 / 6.55 s with ≤ 0.2 s of overlap → 0.1 s with 1.45 s; 3 taps moved 4-5 titles → 3; 83 of
+185 steady samples where the screen named another title than the one heard → 0; with no head 6.6 s → 3.55 s;
+graph and direct, phone and desktop, Flow and album the same.
 
 **Behind a locked screen the app's next-list is a LEASE, not the queue** (`Player.svelte#updateNativeNext`,
 `nativeplayer.js`, `android/…/NativeAudio.kt`). The page names what follows and the app follows it while its activity is stopped;

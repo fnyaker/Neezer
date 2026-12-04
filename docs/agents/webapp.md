@@ -1020,7 +1020,9 @@ on the first bytes (reported 2026-12-03). One request per title (`n: 2`: the nex
 NOTHING — `continueAfterEnd` asks once (`nextNow`, 10 s budget for the Flow, « Le Flow ne répond pas » +
 Réessayer). Both used to ask, both answers moved the queue (`autoExtend`), and one tap skipped two titles
 (T1 → T3 → T5, `test/flow/run.mjs`); `appendAndMove` now drops an answer whose title is no longer the one
-playing. `ensureUpcoming` leaves the Flow alone. A Flow queue saved by an older SPA (no
+playing. `ensureUpcoming` leaves the Flow alone. A fresh next title is mostly played from its HEAD, so the
+crossfade must never read the head's six seconds as the title's length (playback.md, `test/flowfade/run.mjs`:
+the screen, strip and backdrop name the title HEARD). A Flow queue saved by an older SPA (no
 `context.id`) is adopted into a new session. The steering row costs the full-screen cover its height
 (`.main.steer .cover`; `test/fullscreen/run.mjs` sweeps 9 sizes WITH it).
 

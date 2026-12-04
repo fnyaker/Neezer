@@ -1,0 +1,358 @@
+#!/usr/bin/env node
+// The Flow (and an ordinary queue) LEFT TO PLAY with the crossfade on, on a
+// phone and on a desktop, the way the two reports of 2026-12-03 used it:
+//  « la pochette du son suivant charge mais revient sur la pochette actuelle,
+//    puis ça suit avec un son de retard » — the screen (the strip's centre
+//    cover, the title line, the backdrop) must name the title being HEARD;
+//  « la transition adoucie n'a pas marché, je suis dans le Flow » — every
+//    natural end overlaps the two titles, and so does every « Suivant ».
+//
+//   npm run build && node test/flowfade/run.mjs
+//   ONLY=heads node test/flowfade/run.mjs           # the scenarios whose name has it
+//   TRACE=1 …                                       # every change of screen and sound
+//
+// Two links. FAST: every stream answers at once. SLOW: the whole-file preload
+// never lands (the background read is refused) and the element's own stream
+// takes 3.5 s to its first byte, while the title's HEAD (its first six
+// seconds, lib/playcache.js#prefetchHead) is on the device — a Flow title
+// chosen a moment ago on a phone, the common case there.
+//
+// What is counted, never wall time: 50 ms samples of the screen and of the two
+// <audio> elements (an element is LIVE when it advances while unpaused):
+//  - wrong screen: samples where the sound has been one title for 1 s and the
+//    title line, the strip's still centre cover or the backdrop names another;
+//  - moves: title changes, against the taps that caused them (one tap = one
+//    title);
+//  - overlap: around each change, the longest run of samples with TWO live
+//    elements (a crossfade), in seconds of samples.
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { loadPlaywright, startServer, silence, login, checker, deezerApi, dzcdn, installSessionPrefix } from "../harness.mjs";
+
+const { chromium } = await loadPlaywright();
+const { base, ids, stop } = await startServer();
+const { check, state } = checker();
+const LEN = 12; // s: short titles, so natural ends come quickly
+// Each title's file is a few samples longer than the last, so a blob: URL
+// (the whole-file preload) can be told back to its title by its size too.
+const wavs = new Map(); // id -> Buffer
+function wavFor(id, seconds = LEN) {
+  if (seconds !== LEN) return silence(seconds);
+  if (!wavs.has(id)) {
+    const base = silence(LEN);
+    const extra = 2 * (wavs.size + 1); // 8-bit mono: one byte a sample
+    const b = Buffer.concat([base, Buffer.alloc(extra, 128)]);
+    b.writeUInt32LE(b.length - 8, 4);
+    b.writeUInt32LE(b.length - 44, 40);
+    wavs.set(id, b);
+    blobOwner.set(b.length, id);
+  }
+  return wavs.get(id);
+}
+const FLOW_DELAY = 350; // ms: the Flow's pick travels
+const SLOW_MS = 3500; // ms to the first byte of a stream on the slow link
+const ONLY = process.env.ONLY || "";
+
+// One Ogg head per title, each a different size so a blob: URL can be told
+// back to its title (the page records each blob's size).
+const headDir = mkdtempSync(join(tmpdir(), "nsflowfade-"));
+const heads = new Map(); // id -> Buffer
+const blobOwner = new Map(); // size -> id, for heads and whole files
+function headFor(id) {
+  if (heads.has(id)) return heads.get(id);
+  const out = join(headDir, `h${heads.size}.ogg`);
+  const pad = "x".repeat(16 * (heads.size + 1));
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "6", "-c:a", "libopus", "-b:a", "64k", "-metadata", `comment=${pad}`, out]);
+  const b = readFileSync(out);
+  heads.set(id, b);
+  blobOwner.set(b.length, id);
+  return b;
+}
+
+const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+
+async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
+  const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+  const ctx = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone });
+  await ctx.route(deezerApi, (r) => r.abort());
+  await ctx.route(dzcdn, (r) => {
+    const m = r.request().url().match(/cover\/0*(\d+)\//);
+    const i = m ? +m[1] : 0;
+    r.fulfill({
+      status: 200,
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="250" height="250"><rect width="250" height="250" fill="hsl(${(i * 47) % 360},70%,50%)"/></svg>`,
+    });
+  });
+  // The heads the page has been given, by id: a tap waits for the EVENT
+  // « the next title's head is on the device », never for a clock.
+  const served = new Set();
+  await ctx.route(/\/api\/stream\//, async (r) => {
+    const u = new URL(r.request().url());
+    const id = decodeURIComponent(u.pathname.split("/")[3] || "");
+    if (u.pathname.endsWith("/head")) {
+      if (!heads) return r.fulfill({ status: 503, body: "" });
+      served.add(id);
+      return r.fulfill({ status: 200, body: headFor(id), headers: { "Content-Type": "audio/ogg" } });
+    }
+    if (slow && r.request().headers()["x-ns-background"]) return r.abort();
+    if (slow) await new Promise((res) => setTimeout(res, SLOW_MS));
+    const start = +(u.searchParams.get("start") || 0);
+    const body = start > 0 ? wavFor(id, Math.max(1, Math.round(LEN - start))) : wavFor(id);
+    r.fulfill({ status: 200, body, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } }).catch(() => {});
+  });
+  await ctx.addInitScript(installSessionPrefix);
+  await ctx.addInitScript(
+    ({ settings, trace }) => {
+      for (const [k, v] of Object.entries(settings)) localStorage.setItem(k, JSON.stringify(v));
+      if (trace) localStorage.setItem("debug.logs", "1");
+      const Native = window.Audio;
+      window.__els = [];
+      window.Audio = function (...a) {
+        const el = new Native(...a);
+        window.__els.push(el);
+        return el;
+      };
+      window.Audio.prototype = Native.prototype;
+      window.__bsz = new Map();
+      const make = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (b) => {
+        const u = make(b);
+        if (b && b.size) window.__bsz.set(u, b.size);
+        return u;
+      };
+      try {
+        const j = sessionStorage.getItem("__inject");
+        if (j) {
+          localStorage.setItem(window.__nsPkey("player.session"), j);
+          localStorage.removeItem(window.__nsPkey("player.pos"));
+          sessionStorage.removeItem("__inject");
+        }
+      } catch {
+        /* no storage */
+      }
+    },
+    {
+      trace: !!process.env.TRACE,
+      settings: {
+        "fade.enabled": true,
+        "fade.seconds": fade,
+        "fade.onSkip": onSkip,
+        "fade.skipSeconds": 1.5,
+        "fade.trim": false,
+        "audio.output": output,
+      },
+    }
+  );
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => console.log("pageerror:", e.message));
+  await login(page, base);
+  await page.reload();
+  const pool = (await page.evaluate(async (id) => (await fetch("/api/playlist/" + id)).json(), ids.big)).tracks
+    .slice(0, 80)
+    .map((t, i) => ({
+      ...t,
+      title: "T" + i,
+      duration: LEN,
+      album: { ...(t.album || {}), cover: `https://cdn-images.dzcdn.net/images/cover/${String(i + 1).padStart(32, "0")}/250x250-000000-80-0-0.jpg` },
+    }));
+  const titleOf = new Map();
+  for (const t of pool) for (const k of [t.id, t.deezer_id]) if (k != null) titleOf.set(String(k), t.title);
+  const headServed = (title) => [...served].some((id) => titleOf.get(id) === title);
+  let k = 0;
+  await ctx.route(/\/api\/flow\/next/, async (r) => {
+    const n = JSON.parse(r.request().postData() || "{}").n || 1;
+    const body = JSON.stringify({ tracks: Array.from({ length: n }, () => pool[k++ % pool.length]) });
+    await new Promise((res) => setTimeout(res, FLOW_DELAY));
+    r.fulfill({ status: 200, contentType: "application/json", body }).catch(() => {});
+  });
+
+  if (flow) {
+    await page.goto(base + "/app/#/");
+    await page.locator('button:has-text("Lancer mon Flow")').first().click();
+  } else {
+    // An ordinary queue: forty titles known up front, restored paused.
+    const session = { queue: pool.slice(0, 40), index: 0, start: 0, currentTime: 0, context: null, shuffle: false, repeat: "off", _orig: null, at: Date.now() };
+    await page.evaluate((j) => sessionStorage.setItem("__inject", j), JSON.stringify(session));
+    await page.reload();
+    await page.waitForSelector("footer.player .pp", { timeout: 30000 });
+    await page.waitForTimeout(400);
+    await page.locator("footer.player .pp").click();
+  }
+  await page.waitForTimeout(1200);
+  await page.locator('button[aria-label="Ouvrir le lecteur plein écran"]').first().click();
+  await page.waitForTimeout(800);
+
+  // The monitor: what the screen shows and what is heard, every 50 ms.
+  await page.evaluate(() => {
+    window.__log = [];
+    const last = new Map();
+    setInterval(() => {
+      const slides = [...document.querySelectorAll(".slide")];
+      const strip = slides[0]?.parentElement;
+      let cover = null;
+      let scroll = null;
+      if (strip) {
+        const r = strip.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        cover = hit?.closest(".slide")?.querySelector("img")?.alt ?? null;
+        scroll = strip.scrollLeft;
+      } else {
+        // The desktop view: one cover, faded on a change (the newest wins).
+        const im = [...document.querySelectorAll(".cover-fade img:not(.low)")].pop();
+        cover = im?.alt ?? null;
+        scroll = 0;
+      }
+      const title = document.querySelector(".txt .t")?.textContent?.trim() ?? null;
+      const bgs = [...document.querySelectorAll(".bg")];
+      const bm = (bgs[bgs.length - 1]?.style.backgroundImage || "").match(/cover\/0*(\d+)\//);
+      const bg = bm ? "T" + (+bm[1] - 1) : null;
+      const live = [];
+      for (const el of window.__els) {
+        const t = el.currentTime;
+        const was = last.get(el);
+        if (!el.paused && el.src && was !== undefined && t > was + 0.01) {
+          const src = el.src;
+          live.push(src.startsWith("blob:") ? "#" + (window.__bsz.get(src) || 0) : decodeURIComponent(src.match(/stream\/([^/?]+)/)?.[1] || "?"));
+        }
+        last.set(el, t);
+      }
+      window.__log.push({ t: Date.now(), title, cover, scroll, bg, live });
+    }, 50);
+  });
+  const heard = (src) => (src.startsWith("#") ? titleOf.get(String(blobOwner.get(+src.slice(1)))) || "blob?" : titleOf.get(src) || src);
+  const read = async () => (await page.evaluate(() => window.__log.splice(0))).map((s) => ({ ...s, live: s.live.map(heard) }));
+  return { page, ctx, read, headServed };
+}
+
+function trace(name, log, lines = []) {
+  if (!process.env.TRACE) return;
+  let prev = "";
+  for (const s of log) {
+    const k = `${s.title} cover=${s.cover} bg=${s.bg} heard=${s.live.join("+")}`;
+    if (k !== prev) console.log("  ", name, s.t % 100000, k);
+    prev = k;
+  }
+  for (const l of lines) console.log("   LOG", l[0] % 100000, l[1], l[2]);
+}
+
+// The numbers a scenario is judged on (see the header).
+function judge(log) {
+  const wrong = { title: 0, cover: 0, bg: 0 };
+  const what = [];
+  let steady = 0;
+  for (let i = 20; i < log.length; i++) {
+    const s = log[i];
+    // The same single title heard for the last second: the screen has had
+    // every chance to say it.
+    // (and the title line unchanged for that second: a tap's own answer time
+    // — 0.1 s for a crossfade to take over — is not a wrong screen)
+    let ok = s.live.length === 1;
+    for (let j = i - 20; ok && j < i; j++) ok = log[j].live.length === 1 && log[j].live[0] === s.live[0] && log[j].title === s.title;
+    if (!ok) continue;
+    steady++;
+    const h = s.live[0];
+    // The strip is judged once it has been still for 400 ms.
+    let still = true;
+    for (let j = i - 8; still && j < i; j++) still = log[j].scroll === s.scroll && log[j].title === s.title;
+    const bad = { title: s.title !== h, cover: still && s.cover !== h, bg: !!s.bg && s.bg !== h };
+    for (const k of Object.keys(bad)) if (bad[k]) wrong[k]++;
+    if ((bad.title || bad.cover || bad.bg) && what.length < 4) what.push(`heard ${h}: title ${s.title} cover ${s.cover} bg ${s.bg}`);
+  }
+  const changes = [];
+  for (let i = 1; i < log.length; i++) if (log[i].title && log[i - 1].title && log[i].title !== log[i - 1].title) changes.push(i);
+  const overlaps = changes.map((i) => {
+    let best = 0;
+    let run = 0;
+    for (let j = Math.max(0, i - 80); j < Math.min(log.length, i + 80); j++) {
+      run = log[j].live.length >= 2 ? run + 1 : 0;
+      best = Math.max(best, run);
+    }
+    return +(best * 0.05).toFixed(2);
+  });
+  // From each change to the first sample that HEARS the new title.
+  const waits = changes.map((i) => {
+    let j = i;
+    while (j < log.length && !log[j].live.includes(log[i].title)) j++;
+    return +((j - i) * 0.05).toFixed(2);
+  });
+  return { steady, wrong, what, moves: changes.length, overlaps, waits, seq: changes.map((i) => log[i].title) };
+}
+
+async function scenario(name, opts) {
+  if (ONLY && !name.includes(ONLY)) return;
+  const { page, ctx, read, headServed } = await open(opts);
+  // Before a tap: the title after the one on screen has its head on the
+  // device (titles are T0, T1… in queue order, the Flow's picks included).
+  // A tap right after a natural end on the slow link could land before it —
+  // run 1 of 3 on 2026-12-04: « heard after 3.6 s », the no-head path, which
+  // is the designed answer to a tap with nothing on the device, not this
+  // scenario's question.
+  const nextHead = async () => {
+    if (opts.heads === false || !opts.slow) return;
+    const shown = await page.evaluate(() => document.querySelector(".txt .t")?.textContent?.trim() ?? "");
+    const n = +(shown.match(/^T(\d+)$/)?.[1] ?? -1);
+    if (n < 0) return;
+    const deadline = Date.now() + 20000;
+    while (!headServed("T" + (n + 1)) && Date.now() < deadline) await page.waitForTimeout(100);
+  };
+  const fade = opts.fade;
+  // Natural ends: each title is LEN s, the fade `fade` s.
+  const NAT = 2;
+  // (and the last of them finished, so the first tap does not cut it short)
+  await page.waitForTimeout((LEN - fade) * NAT * 1000 + fade * 1000 + 4500);
+  const nl = await read();
+  const nat = judge(nl);
+  trace(name, nl);
+  // « Suivant », well apart and well before the next natural end: 7 s, so
+  // the next title's head has had its turn on the link (after the hand-over
+  // of the one playing) and a tap finds it on the device.
+  const TAPS = 3;
+  for (let i = 0; i < TAPS; i++) {
+    await nextHead();
+    await page.locator('.player-host button[aria-label="Suivant"]').first().click();
+    await page.waitForTimeout(7000);
+  }
+  const sl = await read();
+  const tap = judge(sl);
+  // …and the natural end after them: a skip onto a head must not leave the
+  // player unable to crossfade (it did: the head's hand-over put the same
+  // element in the pool twice, so there was no idle element to fade in on).
+  await page.waitForTimeout(LEN * 1000);
+  const after = judge(await read());
+  trace(name, sl, await page.evaluate(() => JSON.parse(localStorage.getItem("debug.log.buffer") || "[]").filter((l) => /load|audio/.test(l[1]))));
+  const fmt = (j) => `${j.wrong.title}/${j.wrong.cover}/${j.wrong.bg} of ${j.steady}${j.what.length ? " — " + j.what.join("; ") : ""}`;
+  console.log(`${name}: natural ${nat.seq.join("→")} overlaps ${nat.overlaps.join(", ")} s; taps ${tap.seq.join("→")} overlaps ${tap.overlaps.join(", ")} s, heard after ${tap.waits.join(", ")} s`);
+  check(nat.wrong.title + nat.wrong.cover + nat.wrong.bg === 0, `${name}: natural ends — the screen names the title heard (title/cover/backdrop wrong)`, fmt(nat));
+  const natOv = nat.overlaps.slice(0, NAT); // a later one may straddle the first tap
+  check(nat.moves >= NAT && natOv.every((o) => o >= fade * 0.6), `${name}: every natural end is a crossfade`, natOv.join(", ") + " s");
+  check(tap.moves === TAPS, `${name}: one « Suivant » moves one title`, `${tap.moves} moves for ${TAPS} taps (${tap.seq.join("→")})`);
+  check(after.moves >= 1 && after.overlaps[0] >= fade * 0.6, `${name}: after the taps, the natural end is still a crossfade`, after.overlaps.slice(0, 1).join(", ") + " s");
+  if (opts.heads === false) {
+    // Nothing on the device: the new title cannot sound before the link's
+    // first byte, and must not wait for it twice.
+    const most = SLOW_MS / 1000 + 1;
+    check(tap.waits.every((w) => w <= most), `${name}: a « Suivant » is heard once its stream answers (≤ ${most} s), not after a second request`, tap.waits.join(", ") + " s");
+    await ctx.close();
+    return;
+  }
+  check(tap.wrong.title + tap.wrong.cover + tap.wrong.bg === 0, `${name}: « Suivant » — the screen names the title heard (title/cover/backdrop wrong)`, fmt(tap));
+  check(tap.waits.every((w) => w <= 0.5), `${name}: a « Suivant » is heard at once`, tap.waits.join(", ") + " s");
+  if (opts.onSkip)
+    check(tap.overlaps.length === TAPS && tap.overlaps.every((o) => o >= 0.75), `${name}: every « Suivant » overlaps the two titles`, tap.overlaps.join(", ") + " s");
+  await ctx.close();
+}
+
+const phone = true;
+await scenario("flow/fast/graph/phone", { output: "graph", flow: true, phone, slow: false, fade: 3, onSkip: true });
+await scenario("flow/heads/graph/phone", { output: "graph", flow: true, phone, slow: true, fade: 3, onSkip: true });
+await scenario("flow/heads-noskipfade/graph/phone", { output: "graph", flow: true, phone, slow: true, fade: 3, onSkip: false });
+await scenario("flow/heads/direct/phone", { output: "direct", flow: true, phone, slow: true, fade: 3, onSkip: true });
+await scenario("flow/nohead/graph/phone", { output: "graph", flow: true, phone, slow: true, heads: false, fade: 3, onSkip: true });
+await scenario("album/heads/graph/phone", { output: "graph", flow: false, phone, slow: true, fade: 3, onSkip: true });
+await scenario("flow/heads/graph/desktop", { output: "graph", flow: true, phone: false, slow: true, fade: 3, onSkip: true });
+await browser.close();
+stop();
+process.exit(state.failed ? 1 : 0);

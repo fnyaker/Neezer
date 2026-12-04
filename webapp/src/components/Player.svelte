@@ -1042,7 +1042,12 @@
       h.done = true;
       headHandover = null;
       cleanup();
-      els = els.map((e) => (e === head ? incoming : e));
+      // Both elements stay in the pool: only which one is `audio` changes. The
+      // incoming one already WAS the pool's idle element, and mapping the head
+      // onto it left `els` holding the same element twice — from the first
+      // hand-over on there was no idle element at all: no crossfade, natural or
+      // skipped, and no further hand-over (a head then ran out into a gap) until
+      // the page was reloaded (test/flowfade/run.mjs, 2026-12-03).
       audio = incoming;
       curIsHead = false;
       curIsBlob = false;
@@ -2286,11 +2291,9 @@
     maybeCrossfade();
     // The TRIM's bounds are measured against the audio the element really
     // carries, never against the track's metadata: a display duration is not a
-    // file length (and on a `?start=` slice the element holds only the rest).
-    // The TRIM's bounds are measured against the audio the element really
-    // carries, never against the track's metadata: a display duration is not a
-    // file length (and on a `?start=` slice the element holds only the rest).
-    maybeTrimEnding(elementDuration());
+    // file length. A `?start=` slice holds only the rest, so its offset is added
+    // back: the bounds, the end and trackTime() are all in track time.
+    maybeTrimEnding(trackLength());
   }
 
   // Trailing silence with no crossfade to hide it: end the track where its
@@ -2299,6 +2302,8 @@
   // timeupdates a second would otherwise advance it four times.
   function maybeTrimEnding(d) {
     if (xfade || !get(trimSilence) || trimmedId === curId) return;
+    // The head's end is the hand-over's (finishHead), never the track's.
+    if (curIsHead) return;
     if (nativeOwnsTransition()) return; // the app cuts it there itself
     if (loadingTrack || chasing || switching) return;
     // Stopping at the end of this track: let the file end, do not cut it short.
@@ -2454,10 +2459,23 @@
     if (n && !n.podcast) primeEdges(trackKey(n), db);
   }
 
-  // Where the CURRENT track's audio stops, in element time.
+  // The CURRENT track's length in track time (the clock trackTime() reads).
+  // The element may hold only part of it: the HEAD (its first six seconds, a
+  // file of its own) or what is left of it from `audioOffset` on (`?start=`).
+  // Its own duration then says nothing about where the track ends — read as
+  // the track's length, a head's six seconds made every crossfade "due" the
+  // moment a skip landed on a head: the new title faded into the one after it
+  // within a second (test/flowfade/run.mjs, reported 2026-12-03 in the Flow).
+  function trackLength() {
+    if (!audio) return 0;
+    const own = audio.duration && isFinite(audio.duration) ? audio.duration : 0;
+    if (curIsHead || !own) return $current?.duration || get(player).duration || 0;
+    return audioOffset + own;
+  }
+
+  // Where the CURRENT track's audio stops, in track time.
   function audioEndsAt() {
-    const d =
-      audio.duration && isFinite(audio.duration) ? audio.duration : $current?.duration || 0;
+    const d = trackLength();
     if (!d) return 0;
     const e = edgesFor($current);
     // Guard against bounds measured on a different file than the one playing
@@ -2514,6 +2532,10 @@
     // fade stepped by a throttled page is the transition that never ended.
     if (nativeOwnsTransition()) return;
     if (switching || chasing || loadingTrack || recovering) return;
+    // A head is six seconds of the track, and its hand-over to the stream owns
+    // the idle element: arming here took that element from it (the hand-over
+    // then parked the incoming track mid-fade). Its end is far away anyway.
+    if (curIsHead || headHandover) return;
     // Nothing to blend into when the player stops at the end of this track.
     if (sleepStopsAtTrackEnd()) return;
     const cur = $current;
@@ -2567,7 +2589,12 @@
     };
     xfade = mine;
 
-    const src = await resolveSource(track, mine.q, { head: false });
+    // A skip may start on the title's HEAD, exactly as the plain cut would: on
+    // a link too slow for the stream, waiting for it held the OLD title for
+    // SKIP_READY_MS and then cut anyway (« la transition adoucie n'a pas
+    // marché », 2026-12-03). The end-of-track fade keeps the stream: it is
+    // armed seconds ahead, and a head is shorter than most fades.
+    const src = await resolveSource(track, mine.q, { head: !!skip });
     if (xfade !== mine) {
       // Cancelled while we were reading the blob out of IndexedDB.
       if (src.blob) {
@@ -2581,6 +2608,10 @@
     }
     mine.blobUrl = src.blob ? src.url : null;
     mine.isBlob = src.blob;
+    // The head's hand-over to the stream needs the outgoing element, which is
+    // only free once the fade ends: a short fade leaves it the time to open.
+    mine.isHead = !!src.head;
+    if (mine.isHead) mine.fade = Math.min(mine.fade, HEAD_FADE_MAX);
     incoming.preload = "auto";
     incoming.src = src.url;
     incoming.load();
@@ -2618,9 +2649,14 @@
   // the first; a skip only differs in that the queue has ALREADY moved (the
   // store did it before we got here) and in how long it is willing to wait for
   // the incoming track to be playable: the old one keeps sounding meanwhile, so
-  // a few seconds of grace cost nothing, but past them the skip falls back to
-  // the plain softened cut rather than leave the listener on the old song.
+  // a few seconds of grace cost nothing, but past them the skip cuts to the
+  // still-loading title (giveUpCrossfade) rather than leave the listener on the
+  // old song. With the title's head on the device none of this waits at all.
   const SKIP_READY_MS = 3000;
+  // The longest overlap a skip that starts on a head gets: the hand-over to
+  // the stream starts when the fade ends, and needs the rest of the head's
+  // six seconds (minus HEAD_SWITCH_AHEAD) to open the stream before it runs out.
+  const HEAD_FADE_MAX = 2;
   let curPodcast = false;
 
   function skipFadeSeconds() {
@@ -2661,7 +2697,7 @@
         const wait = x.skip ? SKIP_READY_MS : (x.fade + 1) * 1000;
         x.giveUpAt = Date.now() + wait;
         x.giveUp = setTimeout(() => {
-          if (xfade === x) cancelCrossfade();
+          if (xfade === x) giveUpCrossfade();
         }, wait);
       }
       return;
@@ -2707,6 +2743,58 @@
     if (xfade === x && x.skip) x.skip.resolve(true);
   }
 
+  // The incoming title is still not playable when its grace runs out. At the
+  // end of a track that drops the fade: the ordinary `ended` path takes over.
+  // A SKIP cuts — but onto the element that is already loading the title: the
+  // plain cut used to throw it away and ask the server for the same stream
+  // again, so a slow link paid its first byte twice (measured on a 3.5 s link:
+  // 6.5 s from « Suivant » to the new title, 3.5 s now — test/flowfade/run.mjs).
+  function giveUpCrossfade() {
+    const x = xfade;
+    if (!x || x.phase !== "arming") return;
+    if (!x.skip || trackKey(get(current)) !== trackKey(x.track)) {
+      cancelCrossfade();
+      return;
+    }
+    const el = x.el;
+    clearTimeout(x.giveUp);
+    x.giveUp = null;
+    if (x.onReady) {
+      el.removeEventListener("canplay", x.onReady);
+      x.onReady = null;
+    }
+    if (x.onMeta) {
+      el.removeEventListener("loadedmetadata", x.onMeta);
+      x.onMeta = null;
+    }
+    x.phase = "fading";
+    x.fade = SKIP_FADE;
+    const old = audio;
+    x.old = old;
+    // Silent until its first bytes; the outgoing title goes on the short ramp
+    // a plain cut gets.
+    setFade(el, 1);
+    fadeElement(old, 0, SKIP_FADE);
+    adoptIncoming(x, false);
+    if (xfade !== x) return; // the queue moved meanwhile: the normal load has it
+    if (x.startAt) {
+      if (el.readyState >= 1) {
+        try {
+          el.currentTime = x.startAt;
+        } catch {
+          /* play it from the top rather than not at all */
+        }
+      } else seekOnceLoaded(x.startAt);
+    }
+    if (get(player).playing) {
+      setPlaybackStatus("loading");
+      el.play().catch(() => {});
+    }
+    x.endsAt = Date.now() + SKIP_FADE * 1000;
+    x.endTimer = setTimeout(finishCrossfade, SKIP_FADE * 1000);
+    if (xfade === x) x.skip.resolve(true);
+  }
+
   // The crossfade's deadlines, on the media pipeline's clock: called on every
   // `timeupdate` of either element (four a second, whatever the page's timers
   // are doing). The timers stay the precise path; this is the floor under them.
@@ -2717,7 +2805,7 @@
     if (x.phase === "fading") {
       if (x.endsAt && now >= x.endsAt) finishCrossfade();
     } else if (x.phase === "arming") {
-      if (x.giveUpAt && now >= x.giveUpAt) cancelCrossfade();
+      if (x.giveUpAt && now >= x.giveUpAt) giveUpCrossfade();
       else if (x.beginAt && !x.giveUp && now >= x.beginAt) beginCrossfade();
     }
   }
@@ -2726,12 +2814,13 @@
   // at the MOMENT THE FADE STARTS. Everything the UI shows — the seek bar, the
   // title, the media notification — then names the track you are beginning to
   // hear.
-  function adoptIncoming(x) {
+  function adoptIncoming(x, ready = true) {
     const el = x.el;
     audio = el;
     curId = trackKey(x.track);
     curQ = x.q;
     curIsBlob = x.isBlob;
+    curIsHead = !!x.isHead;
     // The outgoing element is still playing its blob, so its URL must outlive
     // the fade — `curBlobUrl` is adopted here without revoking the old one, and
     // finishCrossfade revokes it once the element has actually stopped.
@@ -2739,7 +2828,9 @@
     curBlobUrl = x.blobUrl;
     audioOffset = 0;
     lastKnownTime = el.currentTime;
-    hadProgress = true;
+    // A skip that gave up waiting adopts an element still loading: it keeps
+    // the cold-start grace a fresh load gets.
+    hadProgress = ready;
     loadingTrack = false;
     recoverAttempts = 0;
     stuckSince = 0;
@@ -2791,8 +2882,10 @@
       primeEdgesAround(x.track);
     });
     // Registered first, released now: past the ladder's gate they would each
-    // start immediately instead of taking their turn.
-    audioReady(trackKey(x.track));
+    // start immediately instead of taking their turn. An element that is not
+    // playable yet releases them when it is, as a load does.
+    if (ready) audioReady(trackKey(x.track));
+    else detachLadder = watchAudio(el, trackKey(x.track));
   }
 
   // The ramp has reached zero: stop the outgoing element and release it.
@@ -2811,6 +2904,15 @@
       }
     }
     setFade(audio, 1);
+    headAfterFade(x);
+  }
+
+  // A skip overlapped from the incoming title's HEAD: the outgoing element is
+  // free now, so the head's hand-over to the full stream can take it (the same
+  // one loadTrackInner starts for a cut onto a head).
+  function headAfterFade(x) {
+    if (x.isHead && curIsHead && audio === x.el && !headHandover && get(player).playing)
+      startHeadHandover(x.track, loadToken);
   }
 
   function stopElement(el) {
@@ -2849,6 +2951,8 @@
         }
       }
       setFade(audio, 1);
+      // Not when the caller is about to replace the source (a new load).
+      if (restore) headAfterFade(x);
       return;
     }
 
