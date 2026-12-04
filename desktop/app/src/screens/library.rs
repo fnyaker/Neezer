@@ -744,6 +744,15 @@ impl Screen {
             // The tab strip's playlist count and the folder tree read this.
             self.load_playlists(cx);
         }
+        // The header's title count, from the disk only: no request for a
+        // number (the SPA has the favourites from its mount; here the cache
+        // holds them once the tab was opened once).
+        if self.tab != LibraryTab::Favorites
+            && self.favourites.ready().is_none()
+            && let Some(list) = self.cached::<MyFavorites>(cx, "/me/favorites")
+        {
+            self.favourites = Loaded::Ready(list.tracks);
+        }
     }
 
     /// A cached body, parsed in the frame the screen is built. `None` when the
@@ -2549,6 +2558,11 @@ impl Screen {
             .id("library-grid")
             .flex()
             .flex_wrap()
+            // `align-content` defaults to stretch: two lines of cards in a
+            // 750 px pane were 375 px each, and the selected card's highlight
+            // filled that band. Lines pack at the top; a card keeps its height.
+            .content_start()
+            .items_start()
             .gap(rems(0.5))
             .flex_1()
             .min_h_0()
@@ -2642,6 +2656,7 @@ impl Screen {
                 grid = grid.child(
                     div()
                         .id(ElementId::Name(format!("album-card-{index}").into()))
+                        .debug_selector(move || format!("album-card-{index}"))
                         .flex()
                         .flex_col()
                         .gap(rems(0.25))
@@ -2725,6 +2740,25 @@ fn forget(screen: &mut Screen, cx: &mut Context<Screen>, path: &str) {
     if let Some(api) = screen.state.read(cx).api() {
         api.forget(path);
     }
+}
+
+/// « 48 titres · 11 artistes · 5 playlists », from what is loaded only.
+fn library_facts(
+    titles: Option<usize>,
+    artists: Option<usize>,
+    playlists: Option<usize>,
+) -> String {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n > 1 { many } else { one });
+    [
+        titles.map(|n| plural(n, "titre", "titres")),
+        artists.map(|n| plural(n, "artiste", "artistes")),
+        playlists.map(|n| plural(n, "playlist", "playlists")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// What a screen says while it has nothing yet.
@@ -2875,12 +2909,16 @@ impl Render for Screen {
             self.rows_version = version;
         }
 
-        let count = self.row_count();
-        let favourite_count = self.favourites.ready().map_or(0, Vec::len);
-        let playlist_count = self
-            .playlists
-            .ready()
-            .map_or(0, |list| list.playlists.len());
+        // The header's facts are the SPA's (`Library.svelte`, `counts`): only
+        // what is already on the device. A count nobody fetched is left out —
+        // « 0 titre » on the Albums tab was the favourites not loaded, not an
+        // empty library.
+        let facts = library_facts(
+            self.favourites.ready().map(Vec::len),
+            self.artists.ready().map(Vec::len),
+            self.playlists.ready().map(|list| list.playlists.len()),
+        );
+        let makes_playlists = matches!(self.tab, LibraryTab::Playlists | LibraryTab::Folders);
 
         let mut header = div()
             .id("library-header")
@@ -2893,11 +2931,7 @@ impl Render for Screen {
                 div()
                     .text_size(rems(0.6875))
                     .text_color(theme::secondary(cx))
-                    .child(format!(
-                        "{favourite_count} titre{} · {playlist_count} playlist{}",
-                        if favourite_count > 1 { "s" } else { "" },
-                        if playlist_count > 1 { "s" } else { "" }
-                    )),
+                    .child(facts),
             )
             .child(div().flex_1());
         if let Some(filter) = self.filter.clone() {
@@ -2939,17 +2973,21 @@ impl Render for Screen {
                     cx.notify();
                 })),
             )
-            .child(
-                button(
-                    "library-new",
-                    "Nouvelle playlist",
-                    ButtonVariant::Outline,
-                    cx,
+            // Creating a playlist belongs where playlists are shown: on the
+            // Albums or Artists tab the button read as acting on those.
+            .when(makes_playlists, |header| {
+                header.child(
+                    button(
+                        "library-new",
+                        "Nouvelle playlist",
+                        ButtonVariant::Outline,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_prompt(Prompt::Playlist, "", window, cx)
+                    })),
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_prompt(Prompt::Playlist, "", window, cx)
-                })),
-            )
+            })
             .child(
                 icon_button(
                     "library-import",
@@ -3066,11 +3104,18 @@ impl Render for Screen {
                         })),
                 );
         }
-        if self.tab == LibraryTab::Playlists {
+        // Each shelf carries its own « Organiser »; the bar's one reorders the
+        // FOLDERS, so it says so, and only once there is a folder to move (two
+        // identical « Organiser » on one screen did two different things).
+        let has_folders = self
+            .playlists
+            .ready()
+            .is_some_and(|list| !list.folders.is_empty());
+        if self.tab == LibraryTab::Playlists && has_folders {
             tools = tools.child(
                 button(
                     "library-organise",
-                    "Organiser",
+                    "Organiser les dossiers",
                     ButtonVariant::Secondary,
                     cx,
                 )
@@ -3081,12 +3126,6 @@ impl Render for Screen {
                 })),
             );
         }
-        tools = tools.child(div().flex_1()).child(
-            div()
-                .text_size(rems(0.625))
-                .text_color(theme::secondary(cx))
-                .child(format!("{count} ligne{}", if count > 1 { "s" } else { "" })),
-        );
 
         let mut root = div()
             .id("library-screen")
@@ -3811,6 +3850,77 @@ mod journey {
     /// for the visible rows' covers (never the ones below the fold), each one
     /// request, the 128 px copy is decoded once (65 536 B of pixels), and
     /// scrolling away frees the pixels and the atlas tile of the rows that left.
+    #[gpui::test]
+    async fn the_album_grid_packs_its_cards_at_the_top(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+        let albums: Vec<String> = (0..12)
+            .map(|index| {
+                format!(
+                    r#"{{"id":"al-{index}","deezer_id":"{}","title":"Album {index}","year":"2024",
+                        "artist":{{"deezer_id":"42","name":"Artiste"}}}}"#,
+                    4_000_000 + index
+                )
+            })
+            .collect();
+        let albums = format!(r#"{{"albums":[{}]}}"#, albums.join(","));
+        let stub = crate::widgets::card::stub::Stub::start(&[
+            ("/api/login", ME),
+            ("/api/me", ME),
+            ("/api/version", r#"{"version":"9.9.9"}"#),
+            ("/api/me/albums", albums.as_str()),
+            ("/api/me/playlists", r#"{"playlists":[],"folders":[]}"#),
+        ]);
+        let (state, runtime) = crate::widgets::card::stub::logged_in(cx, &stub);
+        let (screen, vcx) = cx.add_window_view({
+            let state = state.clone();
+            move |_window, cx| {
+                Screen::new(
+                    Route::Library {
+                        tab: LibraryTab::Albums,
+                    },
+                    state,
+                    cx,
+                )
+            }
+        });
+        crate::widgets::card::stub::until(&runtime, vcx, "the albums", |cx| {
+            screen
+                .read(cx)
+                .albums
+                .ready()
+                .is_some_and(|list| list.len() == 12)
+        });
+        // Two lines of cards in a tall pane: the case where `align-content:
+        // stretch` made each line half the pane.
+        vcx.simulate_resize(size(px(1280.), px(1000.)));
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let first = vcx
+            .debug_bounds("album-card-0")
+            .expect("a card is laid out");
+        let last = vcx.debug_bounds("album-card-11").expect("the last card");
+        assert!(
+            first.size.height < px(220.),
+            "a card keeps its own height (a 112 px sleeve and two lines): {first:?}"
+        );
+        assert!(
+            last.origin.y - first.origin.y < px(240.),
+            "the second line sits under the first, not halfway down the pane: {first:?} {last:?}"
+        );
+    }
+
+    #[test]
+    fn the_header_states_only_what_is_loaded() {
+        assert_eq!(
+            library_facts(Some(48), Some(11), Some(5)),
+            "48 titres · 11 artistes · 5 playlists"
+        );
+        assert_eq!(library_facts(None, None, Some(1)), "1 playlist");
+        assert_eq!(library_facts(Some(1), None, None), "1 titre");
+        assert_eq!(library_facts(None, None, None), "");
+    }
+
     #[gpui::test]
     async fn the_favourites_list_paints_only_the_sleeves_it_shows(cx: &mut gpui::TestAppContext) {
         let jpeg = sleeve_jpeg();

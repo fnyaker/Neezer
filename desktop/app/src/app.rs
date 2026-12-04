@@ -91,6 +91,15 @@ impl RootView {
             cx.notify();
         }));
         window.focus(&focus, cx);
+        // A focused node can vanish without a screen change: the queue list in
+        // the now-playing card takes the keyboard (D17), and clicking « Paroles »
+        // unmounts it. GPUI then dispatches from nowhere and every `Neezer`
+        // binding — `g l`, Space, `q` — silently stops. Whatever took the focus
+        // and left, the anchor comes back to the shell.
+        this._subscriptions
+            .push(cx.on_focus_lost(window, |this, window, cx| {
+                window.focus(&this.focus, cx);
+            }));
         this.spawn_events(events, cx);
         this.spawn_ticker(cx);
         this.spawn_bar_covers(bar_answers, cx);
@@ -1454,6 +1463,17 @@ mod tests {
         cx.simulate_keystrokes("q");
         cx.update(|_, cx| {
             assert!(state.read(cx).side_panel.is_none());
+        });
+        // The panel's list took the keyboard (D17) and left with it: the
+        // anchor must come back to the shell, or `g l` finds no binding (seen
+        // live after « Paroles » unmounted the now-playing card's queue).
+        cx.run_until_parked();
+        cx.simulate_keystrokes("g l");
+        cx.update(|_, cx| {
+            assert!(
+                matches!(state.read(cx).nav.current(), Some(Route::Library { .. })),
+                "g l still navigates once the focused list is gone"
+            );
         });
 
         std::fs::remove_dir_all(dir).ok();

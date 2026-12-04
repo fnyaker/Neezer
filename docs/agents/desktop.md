@@ -1651,6 +1651,16 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   diagnostic that only shows its NEWEST lines (the genre extractor's test log,
   twelve reversed lines in 6 rem) clips with `overflow_hidden` instead of
   becoming a second scroller.
+- **The rule, every sleeve a page draws is ASKED FOR, and what sits beside a windowed list is
+  declared beside it** (2026-12-04). Two ways a cover stayed a grey placeholder for good, both
+  seen on the README's showcase library (`tools/showcase.py`): (1) the artist page asked only for
+  its hidden list's rows and its picture, so an album with no title in that window (« Afterglow »
+  in « Dernières sorties », « Albums », the popular titles) was never fetched — `want_cover` is
+  now called by every card and row that paints a sleeve; (2) the playlist's « Titres
+  recommandés » declared its sleeves with `Covers::show`, then the virtual list's pass, which
+  runs after the paint, REPLACED that declaration — only suggestions whose album was also a
+  playlist row kept a cover. `Covers::show_beside` is a second declaration (its own holder
+  number) that the list's passes never overwrite.
 - **The rule, a page's TAIL is bounded and its list keeps the window** (v1.6.1). A tail is a
   second list at the bottom of a page: the provider's half under an album's tracks (« Disponible
   sur Deezer ») and the suggestions under a playlist (« Titres recommandés »). Unbounded, the
@@ -1660,6 +1670,9 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   `overflow_y_scroll`, the tail scrolls inside itself: the album's own tracks keep **336 px**
   (six rows) with a 20-title band at 1280×800 and in the 660 px pane
   (`the_album_track_list_scrolls…`, `the_suggestions_strip_bounds_itself_and_the_rows_scroll`).
+  The playlist's rows are as tall as their content and no taller (`flex_basis` = rows × 56 px,
+  shrinking to the room left): `flex_1` left a **340 px** hole between an 8-title list and its
+  suggestions at 1920×1200.
 - **The rule, un titre crédité est une PAGE** (v1.6.1). Le corps d'un écran de crédits de titre
   n'avait aucun conteneur de défilement : un titre crédité sur douze rôles (trois personnes
   chacun) peignait ses derniers rôles, son label et son ISRC sous la fenêtre, inatteignables à la
@@ -1706,8 +1719,27 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
 - **The rule, `Alt+↑/↓` without editing the frozen keymap.** `keymap.rs` has no row-move binding
   (D7 freezes it), so the lot installs `alt-up`/`alt-down` → `MoveRowUp`/`MoveRowDown` ONCE per
   application (`install_row_keys`, a `Global` marker) in the shell's own `Neezer && !Input`
-  context. The gesture therefore works over a list and never inside a text field; it is advertised
-  on the screen itself ("Alt+↑↓ pour déplacer") because the `?` overlay cannot be extended.
+  context. The gesture therefore works over a list and never inside a text field. It is NOT written
+  on the screen: the queue's « Alt+↑ / Alt+↓ déplacer · Suppr retirer » overlay sat on the last
+  row's duration and was a help line (CLAUDE.md rule 5); every row shows its ⌃ ⌄ ✕ on hover.
+- **The rule, the SHELL takes the focus back when a focused node vanishes** (2026-12-04). The
+  queue list takes the keyboard when it is shown (D17), and the now-playing card unmounts it when
+  « Paroles » is clicked: the focused handle then belongs to nothing, and `g l`, Space and `q`
+  silently stopped — the same failure as a screen focusing itself, without a screen change to
+  trigger `refocus`. `RootView` subscribes `cx.on_focus_lost` and focuses its anchor: whatever
+  took the focus and left, the keys keep working. Pinned at the end of
+  `the_keyboard_journey_reaches_a_playing_track_and_the_next_one` (`q`, `q`, then `g l`).
+- **The rule, a wrapping grid packs its lines at the top** (2026-12-04). A `flex_wrap` box that is
+  `flex_1` inherits CSS's `align-content: stretch`: Bibliothèque › Albums' two lines of 170 px cards
+  in a 750 px pane were **375 px** each, and the selected card's highlight filled that band.
+  `content_start()` + `items_start()` on the grid; `the_album_grid_packs_its_cards_at_the_top`.
+- **The rule, the header states what is loaded, and each verb sits where it acts** (2026-12-04).
+  The header said « 0 titre » on every tab but Favoris (the favourites were never fetched there):
+  it now follows the SPA's `counts` (`Library.svelte`) — titles, artists, playlists, each only
+  when loaded, the titles from the disk cache without a request. « Nouvelle playlist » shows on
+  Playlists and Dossiers only; the bar's « Organiser » became « Organiser les dossiers » and shows
+  only when there is a folder (each shelf keeps its own « Organiser »); the « N lignes » counter
+  is gone.
 - **The rule, a list paints from the disk first.** `/me/favorites`, `/me/playlists`,
   `/me/artists`, `/me/albums` and `/me/local` are cacheable paths, so the screen parses the cached
   body in the frame it is built (`Cache::get` + the model type) and asks the server right after —
@@ -1763,6 +1795,11 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   wins when it is set.
 
 ### D9 — Now playing, queue, MPRIS wiring (delivered 2026-11-17)
+
+- **The rule, a row's trailing column has the same width on every row** (2026-12-04). The queue's
+  ⌃ ⌄ ✕ exist only on upcoming rows (opacity 0 until hover, but laid out), so the playing and
+  played rows' durations sat **76 px** right of the others. The controls box is `CONTROLS_WIDTH`
+  (4.75 rem) on every row, empty or not.
 
 - **The rule, the words are the MODEL's**: `widgets/lyrics.rs` used to parse `/api/lyrics/<id>`'s
   JSON itself, because `nz_model::Lyrics` declared the words as a bare string while the server sends

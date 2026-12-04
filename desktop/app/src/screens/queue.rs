@@ -510,9 +510,15 @@ impl Screen {
         };
         // The row's own controls are quiet until the pointer is on the row (or
         // the keyboard cursor is): a 4 000-row queue of ✕ buttons is noise.
+        // The box keeps the width of its three buttons on EVERY row: the playing
+        // and played rows have none, and their duration sat 76 px to the right
+        // of every other row's.
         let mut controls = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
+            .justify_end()
+            .w(CONTROLS_WIDTH)
             .gap(rems(0.125))
             .opacity(if selected { 1.0 } else { 0.0 })
             .group_hover(format!("queue-row-{index}"), |style| style.opacity(1.0));
@@ -802,16 +808,8 @@ impl Render for Screen {
         .h_full()
         .min_h_0()
         .track_scroll(&self.scroll);
-        root.child(
-            div()
-                .relative()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(list)
-                .child(footer_hint(cx)),
-        )
-        .into_any_element()
+        root.child(div().relative().flex().flex_1().min_h_0().child(list))
+            .into_any_element()
     }
 }
 
@@ -946,17 +944,8 @@ impl Screen {
     }
 }
 
-fn footer_hint(cx: &mut Context<Screen>) -> impl IntoElement + use<> {
-    div()
-        .absolute()
-        .bottom(rems(0.25))
-        .right(rems(0.5))
-        .px(rems(0.375))
-        .py(rems(0.125))
-        .text_size(rems(0.625))
-        .text_color(theme::secondary(cx))
-        .child("Alt+↑ / Alt+↓ déplacer · Suppr retirer")
-}
+/// Three 1.5 rem row buttons and their two 0.125 rem gaps.
+const CONTROLS_WIDTH: gpui_kit::Rems = gpui_kit::Rems(4.75);
 
 fn plural(count: i64) -> &'static str {
     if count > 1 { "s" } else { "" }

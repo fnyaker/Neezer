@@ -452,16 +452,22 @@ impl Screen {
         {
             asked.push(picture);
         }
-        let snapshot = self.state.read(cx);
-        let mut covers = self.covers.borrow_mut();
         for url in asked {
-            let for_request = url.clone();
-            let for_message = url.clone();
-            let tx = self.events.clone();
-            covers.want(snapshot, &for_request, move |file| {
-                tx.send(Msg::Cover(for_message, file))
-            });
+            self.want_cover(&url, cx);
         }
+    }
+
+    /// Ask for one sleeve the page draws. Every card and row that paints a
+    /// sleeve asks for it here: only the hidden list's rows and the picture
+    /// were asked before, so an album that had no title in that window —
+    /// « Afterglow » on its artist's page — kept the placeholder for good.
+    fn want_cover(&mut self, url: &str, cx: &mut Context<Self>) {
+        let snapshot = self.state.read(cx);
+        let for_message = url.to_owned();
+        let tx = self.events.clone();
+        self.covers.borrow_mut().want(snapshot, url, move |file| {
+            tx.send(Msg::Cover(for_message, file))
+        });
     }
 
     fn open_menu(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
@@ -1118,6 +1124,13 @@ impl Screen {
         }
 
         if !page.related.is_empty() {
+            for url in page
+                .related
+                .iter()
+                .filter_map(|related| related.picture.clone())
+            {
+                self.want_cover(&url, cx);
+            }
             let cards: Vec<_> = page
                 .related
                 .iter()
@@ -1196,6 +1209,9 @@ impl Screen {
                 .unwrap_or_else(|| "Album".to_owned()),
             album.year.clone().unwrap_or_default(),
         ]);
+        if let Some(url) = album.cover.as_deref() {
+            self.want_cover(url, cx);
+        }
         let file = album
             .cover
             .as_deref()
@@ -1224,6 +1240,9 @@ impl Screen {
         track: &Track,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        if let Some(url) = track.album.cover.as_deref() {
+            self.want_cover(url, cx);
+        }
         let file = track
             .album
             .cover

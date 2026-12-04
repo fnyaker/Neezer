@@ -452,31 +452,19 @@ impl Render for Screen {
             .map(|name| format!("Bonsoir, {name}"))
             .unwrap_or_else(|| "Bonsoir".to_owned());
         let resume = self.state.read(cx).player.current().cloned();
+        // The card toggles playback, so its glyph is the one the player bar
+        // shows: « ▷ » over the track that is playing offered the wrong verb.
+        let playing = self.state.read(cx).player.playing();
+        // No explanatory line under the greeting (CLAUDE.md rule 5).
         let mut hero = div()
             .flex()
             .items_center()
             .gap(rems(1.))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(rems(0.25))
-                    .child(
-                        div()
-                            .text_size(rems(1.75))
-                            .font_weight(FontWeight::BOLD)
-                            .child(hello),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.8125))
-                            .text_color(theme::secondary(cx))
-                            .child(if resume.is_some() {
-                                "Reprenez ce que vous écoutiez, ou laissez-vous surprendre."
-                            } else {
-                                "Vos artistes, leurs nouveautés, et une sélection pour vous."
-                            }),
-                    ),
+                    .text_size(rems(1.75))
+                    .font_weight(FontWeight::BOLD)
+                    .child(hello),
             )
             .child(div().flex_1());
         if let Some(entry) = resume {
@@ -529,7 +517,14 @@ impl Render for Screen {
                                     .child(entry.artist_name().to_owned()),
                             ),
                     )
-                    .child(icon(IconName::Play).size(rems(1.25))),
+                    .child(
+                        icon(if playing {
+                            IconName::Pause
+                        } else {
+                            IconName::Play
+                        })
+                        .size(rems(1.25)),
+                    ),
             );
         }
         page = page.child(hero);

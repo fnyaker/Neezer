@@ -1639,9 +1639,17 @@ impl Screen {
         .min_h_0();
         // The same name as the edit-mode box: what a test measures to hold the
         // suggestions strip to `RECS_MAX` — the rows must keep the page.
+        // As tall as its rows, and no taller: `flex_1` made a 8-title list
+        // fill the window and left a 340 px hole above the suggestions at
+        // 1920×1200. The basis is the content; a long playlist shrinks to the
+        // room left (`min_h_0`) and scrolls inside it, as before.
         div()
             .debug_selector(|| "playlist-rows".to_owned())
-            .flex_1()
+            .flex()
+            .flex_col()
+            .flex_grow_0()
+            .flex_shrink(1.)
+            .flex_basis(px(ROW) * count as f32)
             .min_h_0()
             .child(view)
             .into_any_element()
@@ -2018,16 +2026,16 @@ impl Render for Screen {
                     ),
             );
         }
-        actions = actions.child(div().flex_1()).child(
-            div()
-                .text_size(rems(0.625))
-                .text_color(theme::secondary(cx))
-                .child(if editable {
-                    "Alt+↑↓ pour déplacer"
-                } else {
-                    "Lecture seule"
-                }),
-        );
+        // A state, not a help line (CLAUDE.md rule 5): « Alt+↑↓ pour déplacer »
+        // is gone, « Modifier » shows the rows' own handles.
+        actions = actions.child(div().flex_1()).when(!editable, |actions| {
+            actions.child(
+                div()
+                    .text_size(rems(0.625))
+                    .text_color(theme::secondary(cx))
+                    .child("Lecture seule"),
+            )
+        });
 
         let mut tools = div()
             .id("playlist-tools")
@@ -2200,7 +2208,9 @@ impl Render for Screen {
                         .iter()
                         .filter_map(|url| cover::file_in(&self.covers, url))
                         .collect();
-                    self.covers.borrow_mut().show(files, cx);
+                    // Beside the list, not in its declaration: the list's own
+                    // pass runs after this paint and would replace it.
+                    self.covers.borrow_mut().show_beside(files, cx);
                     let mut rows = div().flex().flex_col().gap(rems(0.125));
                     for track in list.iter().take(12) {
                         let target = track.clone();
