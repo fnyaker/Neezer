@@ -257,6 +257,12 @@ python tools/perf_api.py --serve --covers cover.jpg             # the same, with
 python tools/perf_api.py --serve --audio-all --audio-all-seconds 180   # every track archived on ONE silent WAV: a
                                                      # client that PLAYS (mobile/tools/bughunt's « Suivant » burst) needs
                                                      # bytes and 3 min for the clock to move; --audio-all alone writes 1 s
+python tools/showcase.py --serve [--port 5722]       # the README's library: 12 invented albums with generated covers,
+                                                     # one real FLAC chord, LRC lyrics, styles, 5 playlists; login
+                                                     # Camille / Showcase1. Never shoot the README on perf_api (« bench »,
+                                                     # placeholder covers, « Deezer est désactivé »). Chromium with
+                                                     # --host-resolver-rules="MAP neezer.home 127.0.0.1" so party/remote
+                                                     # links read neezer.home; the desktop wide player needs ≥1800 px
 neezer-cli deezer embed [--force] [--limit N]       # extract genre embeddings (needs onnxruntime)
 neezer-cli deezer embed --self-test                 # check the mel front-end without a reference
 

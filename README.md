@@ -71,7 +71,7 @@ It is a front end and an archive in one: Deezer supplies the music, Neezer owns 
 
 ### Desktop
 
-<img src="docs/screenshots/desktop.jpg" alt="The native Linux desktop app">
+<img src="docs/screenshots/desktop.jpg" alt="The native Linux desktop app: synced lyrics, the player and the queue">
 
 <sub>Every artist, title and cover shown here is invented for these screenshots
 ([`tools/showcase.py`](tools/showcase.py) builds that library).</sub>
