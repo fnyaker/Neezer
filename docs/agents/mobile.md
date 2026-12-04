@@ -8097,7 +8097,7 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   15 % de chaque côté ; le web le coupe par `.m { overflow: hidden }`, le natif ne coupait rien
   pendant le glissement. `clipToBounds` sur les deux fonds ; le test peint le lecteur dans une boîte
   de 300 dp au bas d'une fenêtre blanche et compte les pixels non blancs dans les 60 dp au-dessus :
-  **0 avec la coupe, PLACEHOLDER sans**.
+  **0 avec la coupe, 9 167 sans** (une colonne sur 8 ; les trois tests du fondu échouent eux aussi sur l'ancien comportement).
 - **Une feuille laisse voir le fond, pas la page** (2026-12-04, « plus transparent ») : Compose n'a pas
   de `backdrop-filter`, donc la feuille ne peut pas flouter ce qu'il y a derrière elle. Le shell lui
   passe son fond flouté (`LocalNzSheetGround`, `SheetGround.kt`) ; `NzSheet` le peint ALIGNÉ SUR LA
