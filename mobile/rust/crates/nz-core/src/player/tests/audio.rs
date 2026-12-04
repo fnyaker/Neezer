@@ -89,7 +89,11 @@ fn the_crossfade_is_equal_power() {
 
     player.command(
         Command::PlayQueue {
-            tracks: vec![track_ref("low"), track_ref("high")],
+            // Their REAL length: rows that claim 200 s (`track_ref`) never
+            // reach `end - 1 s`, so the fade never started and this measured a
+            // gapless seam between two equal tones (`fade.rs` counts the
+            // overlap itself).
+            tracks: vec![track_ref_of("low", 3), track_ref_of("high", 3)],
             start: 0,
             context: None,
         },

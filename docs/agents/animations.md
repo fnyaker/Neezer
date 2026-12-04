@@ -6,6 +6,10 @@ Reference notes for agents working on this area. Read [CLAUDE.md](../../CLAUDE.m
 player's chrome arrives through [transitions.md](transitions.md) (tokens, the three levels, the eco
 switch and the source lint); what a visualizer, a world or an eco grade does is here.
 
+**« Animations de l'interface » off is not eco.** It stops the interface's motion (`data-still`,
+`ui.motionOff`) and leaves every canvas running: the visualizer, the worlds and the scope stop only with eco
+(web and native alike, 2026-12-03). A canvas never reads `motionLevel` to decide whether to draw.
+
 **A performance claim is measured in CPU time and decided by a COUNT, never by a wall clock.** The
 `vizcore` micro-benchmarks hold the Rust ports to "measurably faster than the JavaScript they replaced".
 `test/vizcore.test.mjs`'s scope test asserted `rust < js * 0.95` on `hrtime` best-of-5, and a shared CI

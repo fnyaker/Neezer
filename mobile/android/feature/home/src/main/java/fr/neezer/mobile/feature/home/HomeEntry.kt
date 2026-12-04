@@ -75,11 +75,24 @@ fun HomeEntry(
     LoadWhenShown(visible, model) { model.load() }
 
     val state by model.state.collectAsState()
+    // The player's steering moved the Flow (energy, genres, discovery): the
+    // home card re-reads the device's state.
+    val flowChange by HomeModel.flowChanges.collectAsState()
+    LaunchedEffect(model, flowChange) { model.syncFlow(flowChange) }
 
     // « Écoutés récemment »: re-read on each return to the page and on each
     // title started while it is shown — a disk read, never a request.
     LaunchedEffect(model, visible, heard) {
         if (visible) model.refreshRecent()
+    }
+    // Back on the home after Réglages moved the discovery level.
+    val shelfStamp = fr.neezer.mobile.bridge.rememberShelfStamp(visible)
+    val discoverySeen = androidx.compose.runtime.remember(model) {
+        java.util.concurrent.atomic.AtomicLong(fr.neezer.mobile.bridge.NzLibrary.version(fr.neezer.mobile.bridge.NzShelf.Discovery))
+    }
+    LaunchedEffect(model, visible, shelfStamp) {
+        val now = fr.neezer.mobile.bridge.NzLibrary.version(fr.neezer.mobile.bridge.NzShelf.Discovery)
+        if (visible && discoverySeen.getAndSet(now) != now) model.refreshDiscovery()
     }
 
     // TTFD (docs/agents/mobile.md, *Measures*): `reportFullyDrawn()` marks the

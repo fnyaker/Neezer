@@ -216,6 +216,11 @@ impl FxSettings {
             } else {
                 0.0
             },
+            skip_fade_s: if self.crossfade_on_skip {
+                self.crossfade_skip_s
+            } else {
+                0.0
+            },
             trim_silence: self.trim,
             trim_db: self.trim_db,
             ..current.clone()
@@ -311,8 +316,17 @@ impl AudioFx {
                     6.0
                 },
             ),
-            crossfade_on_skip: kv.get::<bool>(KEY_FADE_ON_SKIP).unwrap_or(true),
-            crossfade_skip_s: kv.get::<f64>(KEY_FADE_SKIP_SECONDS).unwrap_or(1.5) as f32,
+            crossfade_on_skip: kv
+                .get::<bool>(KEY_FADE_ON_SKIP)
+                .unwrap_or(audio.skip_fade_s > 0.0),
+            crossfade_skip_s: kv
+                .get::<f64>(KEY_FADE_SKIP_SECONDS)
+                .map(|v| v as f32)
+                .unwrap_or(if audio.skip_fade_s > 0.0 {
+                    audio.skip_fade_s
+                } else {
+                    1.5
+                }),
             // The SPA's own default is ON (`stores.js#trimSilence`), so a device
             // that never chose reads ON, not the player's own quieter default.
             trim: kv.get::<bool>(KEY_TRIM).unwrap_or(true),
@@ -325,6 +339,42 @@ impl AudioFx {
                 .unwrap_or_else(|| "auto".to_owned()),
         }
         .clamped()
+    }
+
+    /// The crossfade block as the card shows it, from `kv` (the SPA's keys) over
+    /// what the player holds: `(crossfade_s, skip_fade_s)` for
+    /// [`AudioSettings`]. The player calls it when it opens, so a fade the web
+    /// app or the migration left in `kv` is the one the engine plays with — the
+    /// card read `kv` and showed « Fondu enchaîné » ON while the player kept its
+    /// own `crossfade_s = 0` until the person happened to touch the card.
+    pub(crate) fn stored_fade(kv: &nz_cache::Kv<'_>, audio: &AudioSettings) -> (f32, f32) {
+        let settings = FxSettings {
+            crossfade_enabled: kv
+                .get::<bool>(KEY_FADE_ENABLED)
+                .unwrap_or(audio.crossfade_s > 0.0),
+            crossfade_s: kv.get::<f64>(KEY_FADE_SECONDS).map(|v| v as f32).unwrap_or(
+                if audio.crossfade_s > 0.0 {
+                    audio.crossfade_s
+                } else {
+                    6.0
+                },
+            ),
+            crossfade_on_skip: kv
+                .get::<bool>(KEY_FADE_ON_SKIP)
+                .unwrap_or(audio.skip_fade_s > 0.0),
+            crossfade_skip_s: kv
+                .get::<f64>(KEY_FADE_SKIP_SECONDS)
+                .map(|v| v as f32)
+                .unwrap_or(if audio.skip_fade_s > 0.0 {
+                    audio.skip_fade_s
+                } else {
+                    1.5
+                }),
+            ..FxSettings::default()
+        }
+        .clamped();
+        let fade = settings.to_audio(audio);
+        (fade.crossfade_s, fade.skip_fade_s)
     }
 
     /// Write one setting and apply it. The screen answers from what was written.

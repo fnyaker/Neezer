@@ -1,5 +1,8 @@
 package fr.neezer.mobile.feature.podcasts
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import uniffi.nz_ffi.ChapterData
 import uniffi.nz_ffi.ChaptersData
 import uniffi.nz_ffi.EpisodeData
@@ -103,6 +106,14 @@ class FakePodcastService(
     override suspend fun showMore(id: String): ShowPageData {
         calls += "showMore:$id"
         return pages.getOrElse(1) { page(id, loaded = 50, next = null) }
+    }
+
+    /** What the archive poll answers; the show's header with its counts. */
+    var statusAnswer: ShowData? = null
+
+    override suspend fun showStatus(id: String): ShowData {
+        calls += "showStatus:$id"
+        return statusAnswer ?: shows.first()
     }
 
     override suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData> {
@@ -274,6 +285,13 @@ class FakePodcastService(
     /** The calls whose name starts with [prefix] — a test's own count. */
     fun count(prefix: String): Int = calls.count { it.startsWith(prefix) }
 }
+
+/**
+ * The models' `io` in a test: a dispatcher on the test's own scheduler, so
+ * `runCurrent()` runs the core calls too (the app's `Dispatchers.IO` would run
+ * them on another thread the test cannot wait on).
+ */
+fun TestScope.testIo(): CoroutineDispatcher = StandardTestDispatcher(testScheduler)
 
 /** A player that records what it was asked, and holds a fake state. */
 class FakePodcastsPlayer : PodcastsPlayer {

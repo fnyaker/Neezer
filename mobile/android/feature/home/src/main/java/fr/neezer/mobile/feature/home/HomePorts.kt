@@ -67,6 +67,15 @@ interface HomeService {
 
     /** « Écoutés récemment » as the device knows it now: no request. */
     fun recentAlbums(): List<RecentAlbumData> = emptyList()
+
+    /** « Reprendre » as the saved queue says it now: no request. `null` keeps the card. */
+    fun resume(): Resume = Resume.Unknown
+}
+
+/** What [HomeService.resume] read: nothing known (a test double), nothing playing, or a card. */
+sealed interface Resume {
+    data object Unknown : Resume
+    data class Known(val card: uniffi.nz_ffi.ResumeCardData?) : Resume
 }
 
 /** The one real implementation: this lot's `nz-ffi` methods. */
@@ -100,6 +109,8 @@ class NzHomeService(private val screens: Screens) : HomeService {
     override suspend fun moreSuggestions(): List<TrackRow> = screens.moreSuggestions()
 
     override fun recentAlbums(): List<RecentAlbumData> = screens.recentAlbums()
+
+    override fun resume(): Resume = Resume.Known(screens.homeResume())
 }
 
 /**

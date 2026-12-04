@@ -110,7 +110,7 @@ struct Inner {
     player: OnceLock<Arc<dyn HostPlayer>>,
     host: OnceLock<Arc<host::Host>>,
     loan: OnceLock<Arc<controller::Loan>>,
-    listeners: Mutex<Vec<Arc<dyn StatusSink>>>,
+    listeners: crate::party::sinks::Sinks<dyn StatusSink>,
     /// The last status pushed, so a repaint happens once per CHANGE.
     last: Mutex<Option<StatusView>>,
     /// The last `/api/remote/links` answer, in MEMORY only: a token is a
@@ -170,7 +170,7 @@ impl Remote {
             player: OnceLock::new(),
             host: OnceLock::new(),
             loan: OnceLock::new(),
-            listeners: Mutex::new(Vec::new()),
+            listeners: crate::party::sinks::Sinks::new(),
             last: Mutex::new(None),
             links: Mutex::new(Vec::new()),
             restored: Mutex::new(None),
@@ -236,11 +236,25 @@ impl Remote {
         })))
     }
 
-    /// Registers a listener. Every later CHANGE reaches all of them; the list is
-    /// small (the shell subscribes once).
-    pub fn subscribe(&self, sink: Arc<dyn StatusSink>) {
-        lock(&self.inner.listeners).push(sink);
+    /// Registers a listener and answers its id. Every later CHANGE reaches all of
+    /// them; [`Remote::unsubscribe`] drops one again, so a screen that goes away
+    /// takes its listener with it (audit finding 16: the list used to only grow,
+    /// one listener per remote button ever drawn).
+    pub fn subscribe(&self, sink: Arc<dyn StatusSink>) -> u64 {
+        let id = self.inner.listeners.add(sink);
         self.wake();
+        id
+    }
+
+    /// Drops the listener [`Remote::subscribe`] answered `id` for. `false` when
+    /// there was none: idempotent.
+    pub fn unsubscribe(&self, id: u64) -> bool {
+        self.inner.listeners.remove(id)
+    }
+
+    /// How many listeners are registered: what the tests bound.
+    pub fn listener_count(&self) -> usize {
+        self.inner.listeners.len()
     }
 
     pub fn wake(&self) {
@@ -635,7 +649,7 @@ impl Remote {
                 .is_none_or(|last| *last != status);
         if changed {
             *lock(&self.inner.last) = Some(status.clone());
-            for sink in lock(&self.inner.listeners).clone() {
+            for sink in self.inner.listeners.snapshot() {
                 sink.status(&status);
             }
         }

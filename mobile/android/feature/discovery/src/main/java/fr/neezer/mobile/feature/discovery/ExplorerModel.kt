@@ -31,6 +31,14 @@ import uniffi.nz_ffi.StyleTileData
  *   `pollMs` while the server works (the screen drives the delay; this model
  *   only answers `poll()`), at most `maxPolls` times. A `429`/`503` is a NAMED
  *   WAIT with its own retry, never a spinner (`phase = busy`).
+ * - **One request at a time, and every answer is checked against the question.**
+ *   The POST and the polls share ONE tracked job ([asking]): a poll is never
+ *   sent while the previous request is in flight (on a slow link the screen's
+ *   2 s beat used to re-arm on `polls++` and stack GETs), the screen's beat
+ *   waits on [State.asking], and an answer lands only if the sheet is still on
+ *   the style, the level and the request that asked (`Ask`). A stale answer
+ *   never paints, is never remembered under another (style, level), and a late
+ *   one never overwrites the « prend plus de temps » error.
  * - **The stations** are one `/radio/genre/<style>` per tile disc and one
  *   `/flow/styles` for the whole list (`stylesOf`), which never fans out per
  *   tile.
@@ -73,6 +81,11 @@ class ExplorerModel(
         val retryLeft: Int = 0,
         val retryMode: String = RETRY_POST,
         val polls: Int = 0,
+        /**
+         * A POST or a poll is in flight: the screen's beat waits for its answer
+         * instead of sending a second GET behind it.
+         */
+        val asking: Boolean = false,
         /** The style whose station is being started (one at a time). */
         val stationBusy: String? = null,
         /** « Toutes les stations » is open. */
@@ -112,8 +125,16 @@ class ExplorerModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var loading: Job? = null
-    private var discovering: Job? = null
+
+    /** THE request of the sheet (the POST or a poll): one at a time. */
+    private var asking: Job? = null
+
+    /** Bumped by every request and every move of the sheet: an older answer is stale. */
+    private var asked = 0L
     private var stations: Job? = null
+
+    /** The question an answer belongs to. */
+    private data class Ask(val serial: Long, val style: String, val level: Int)
 
     /** The SPA's `results` Map: eight (style, level) answers at most. */
     private val remembered = LinkedHashMap<String, Found>()
@@ -132,6 +153,17 @@ class ExplorerModel(
     }
 
     // -- the tiles -----------------------------------------------------------
+
+    /**
+     * The section is shown (again): the first time it loads, after that it keeps
+     * what it has — returning to Recherche's landing asks nothing (the model is
+     * hoisted above the list, `rememberExplorerModel`). A failed read keeps its
+     * own « Réessayer ».
+     */
+    fun show() {
+        if (loading != null) return
+        load()
+    }
 
     /** The kept tiles paint, then one `/explorer/styles` refreshes them. */
     fun load() {
@@ -177,6 +209,7 @@ class ExplorerModel(
     /** The tile's card: the sheet opens on its remembered answer, if any. */
     fun chooseStyle(tile: StyleTileData) {
         val kept = remembered[key(tile.name, _state.value.level)]
+        drop()
         _state.update {
             it.copy(
                 picked = tile,
@@ -188,14 +221,15 @@ class ExplorerModel(
                 retryLeft = kept?.retryAfter ?: 0,
                 retryMode = kept?.retryMode ?: RETRY_POST,
                 polls = 0,
+                asking = false,
             )
         }
     }
 
     fun close() {
-        discovering?.cancel()
+        drop()
         _state.update {
-            it.copy(picked = null, phase = Phase.Idle, playlists = emptyList(), cause = "", polls = 0)
+            it.copy(picked = null, phase = Phase.Idle, playlists = emptyList(), cause = "", polls = 0, asking = false)
         }
     }
 
@@ -204,6 +238,7 @@ class ExplorerModel(
         val clamped = level.coerceIn(1, 5)
         val picked = _state.value.picked ?: return
         val kept = remembered[key(picked.name, clamped)]
+        drop()
         _state.update {
             it.copy(
                 level = clamped,
@@ -215,6 +250,7 @@ class ExplorerModel(
                 retryLeft = kept?.retryAfter ?: 0,
                 retryMode = kept?.retryMode ?: RETRY_POST,
                 polls = 0,
+                asking = false,
             )
         }
     }
@@ -224,7 +260,8 @@ class ExplorerModel(
         val picked = _state.value.picked ?: return
         if (_state.value.phase == Phase.Pending) return
         val level = _state.value.level
-        discovering?.cancel()
+        drop()
+        val ask = Ask(asked, picked.name, level)
         _state.update {
             it.copy(
                 phase = Phase.Pending,
@@ -235,46 +272,69 @@ class ExplorerModel(
                 retryLeft = 0,
                 retryMode = RETRY_POST,
                 polls = 0,
+                asking = true,
             )
         }
-        discovering = scope.launch {
-            try {
-                val answer = withContext(io) { service.explorerDiscover(picked.name, level) }
-                apply(answer)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fail(e, RETRY_POST)
-            }
-        }
+        asking = scope.launch { answer(ask, RETRY_POST) { service.explorerDiscover(ask.style, ask.level) } }
     }
 
-    /** One poll. The screen calls it `pollMs` after the last one, `maxPolls` at most. */
+    /**
+     * One poll. The screen calls it `pollMs` after the last ANSWER, `maxPolls` at
+     * most; a call while a request is in flight is ignored (one GET at a time).
+     */
     fun poll() {
         val state = _state.value
         val picked = state.picked ?: return
         if (state.phase != Phase.Pending) return
+        if (asking?.isActive == true) return
         if (state.polls >= state.maxPolls) {
             _state.update {
                 it.copy(
                     phase = Phase.Error,
                     cause = "La découverte prend plus de temps que prévu. Réessayez dans un moment.",
                     retryMode = RETRY_POST,
+                    asking = false,
                 )
             }
             return
         }
-        _state.update { it.copy(polls = it.polls + 1) }
-        scope.launch {
-            try {
-                val answer = withContext(io) { service.explorerPoll(picked.name, state.level) }
-                apply(answer)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fail(e, RETRY_POLL)
-            }
+        asked++
+        val ask = Ask(asked, picked.name, state.level)
+        _state.update { it.copy(polls = it.polls + 1, asking = true) }
+        asking = scope.launch { answer(ask, RETRY_POLL) { service.explorerPoll(ask.style, ask.level) } }
+    }
+
+    /** Forgets the request in flight: whatever it answers is stale from now on. */
+    private fun drop() {
+        asking?.cancel()
+        asking = null
+        asked++
+    }
+
+    /** Still the question on screen: the same request, style and level, still waiting. */
+    private fun current(ask: Ask): Boolean {
+        val state = _state.value
+        return ask.serial == asked &&
+            state.picked?.name == ask.style &&
+            state.level == ask.level &&
+            state.phase == Phase.Pending
+    }
+
+    private suspend fun answer(ask: Ask, mode: String, request: suspend () -> DiscoverResult) {
+        val result = try {
+            withContext(io) { request() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (current(ask)) fail(ask, e, mode) else settle(ask)
+            return
         }
+        if (current(ask)) apply(ask, result) else settle(ask)
+    }
+
+    /** A stale answer paints nothing; if it was still THE request, the beat may go on. */
+    private fun settle(ask: Ask) {
+        if (ask.serial == asked) _state.update { it.copy(asking = false) }
     }
 
     /** The busy countdown's one second: the screen's ticker, not a core timer. */
@@ -318,7 +378,7 @@ class ExplorerModel(
         close()
     }
 
-    private fun apply(answer: DiscoverResult) {
+    private fun apply(ask: Ask, answer: DiscoverResult) {
         val phase = when (answer.phase) {
             // A finished sweep with nothing in it is the "essayez un niveau plus
             // large" answer, never a ready panel with no row (`ready` with an
@@ -338,12 +398,13 @@ class ExplorerModel(
                 retryLeft = answer.retryAfterS,
                 cause = answer.busyCause,
                 retryMode = if (phase == Phase.Busy) it.retryMode else RETRY_POST,
+                asking = false,
             )
         }
-        remember(phase, answer)
+        remember(ask, phase, answer)
     }
 
-    private fun fail(e: Exception, mode: String) {
+    private fun fail(ask: Ask, e: Exception, mode: String) {
         _state.update {
             it.copy(
                 phase = Phase.Error,
@@ -352,13 +413,14 @@ class ExplorerModel(
                 busyStatus = 0,
                 retryAfter = 0,
                 retryLeft = 0,
+                asking = false,
             )
         }
-        remember(Phase.Error, null)
+        remember(ask, Phase.Error, null)
     }
 
-    private fun remember(phase: Phase, answer: DiscoverResult?) {
-        val picked = _state.value.picked ?: return
+    /** Kept under the (style, level) that ASKED, never the one on screen now. */
+    private fun remember(ask: Ask, phase: Phase, answer: DiscoverResult?) {
         val entry = Found(
             phase = phase,
             playlists = answer?.playlists ?: _state.value.playlists,
@@ -367,7 +429,7 @@ class ExplorerModel(
             retryAfter = answer?.retryAfterS ?: 0,
             retryMode = _state.value.retryMode,
         )
-        val key = key(picked.name, _state.value.level)
+        val key = key(ask.style, ask.level)
         remembered.remove(key)
         remembered[key] = entry
         while (remembered.size > 8) {
@@ -392,11 +454,18 @@ class ExplorerModel(
      */
     fun loadStations() {
         if (stations?.isActive == true) return
-        val kept = runCatching { service.cachedStationStyles() }.getOrNull()
-        if (kept != null && _state.value.allRows !is ScreenState.Ready) {
-            _state.update { it.copy(allRows = ScreenState.Ready(kept, stale = true)) }
-        }
         stations = scope.launch {
+            // The kept copy is a disk read: on `io`, never on the main thread.
+            val kept = try {
+                withContext(io) { service.cachedStationStyles() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (kept != null && _state.value.allRows !is ScreenState.Ready) {
+                _state.update { it.copy(allRows = ScreenState.Ready(kept, stale = true)) }
+            }
             try {
                 val rows = withContext(io) { service.stationStyles() }
                 _state.update { it.copy(allRows = ScreenState.Ready(rows)) }

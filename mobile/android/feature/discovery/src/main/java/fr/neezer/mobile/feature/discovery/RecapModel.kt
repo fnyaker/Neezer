@@ -140,32 +140,30 @@ class RecapModel(
     private fun openYear(year: Int) {
         opening?.cancel()
         loadChips()
-        val kept = runCatching { service.cachedRecap(year) }.getOrNull()
-        if (kept != null) {
-            _state.update {
-                it.copy(
-                    data = kept,
-                    activeYear = year,
-                    index = if (it.data?.year == year) it.index else 0,
-                    stale = true,
-                    loading = true,
-                    failure = null,
-                    noYears = false,
-                )
-            }
-        } else {
-            _state.update {
-                it.copy(
-                    data = null,
-                    activeYear = year,
-                    index = 0,
-                    loading = true,
-                    failure = null,
-                    noYears = false,
-                )
-            }
-        }
+        // The chip answers at once; the kept deck is an FFI read of the core
+        // (a lock and a conversion), so it is fetched on `io`, never on main.
+        _state.update { it.copy(activeYear = year, loading = true, failure = null, noYears = false) }
         opening = scope.launch {
+            val kept = try {
+                withContext(io) { service.cachedRecap(year) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            _state.update {
+                if (kept != null) {
+                    it.copy(
+                        data = kept,
+                        index = if (it.data?.year == year) it.index else 0,
+                        stale = true,
+                    )
+                } else if (it.data?.year != year) {
+                    it.copy(data = null, index = 0)
+                } else {
+                    it
+                }
+            }
             try {
                 val data = withContext(io) { service.recap(year) }
                 _state.update { state ->

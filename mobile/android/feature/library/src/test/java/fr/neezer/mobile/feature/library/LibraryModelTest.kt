@@ -495,6 +495,44 @@ class LibraryModelTest {
     }
 
     /**
+     * Back on the library after a playlist was renamed on its page, an album
+     * hearted on its own: only the shelf that moved is asked again, once, and
+     * nothing is asked when nothing moved (reported 2026-12-03: « plein de
+     * trucs qui ne se mettent pas bien à jour »). A tab never opened reads
+     * nothing.
+     */
+    @Test
+    fun aShelfChangedElsewhereIsReadAgainOnceOnTheWayBack() {
+        val service = FakeLibrary()
+        val unopened = Harness(service = FakeLibrary())
+        fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Playlists)
+        unopened.model.refreshStale()
+        assertEquals("a tab never opened reads nothing", 0, unopened.service.treeCalls)
+
+        val harness = Harness(service = service, leaf = LibraryLeaf.Playlists).loaded()
+        assertEquals(1, service.treeCalls)
+        harness.model.refreshStale()
+        assertEquals("nothing moved: no request", 1, service.treeCalls)
+
+        fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Albums)
+        harness.model.refreshStale()
+        assertEquals("another shelf moved: this one is not asked", 1, service.treeCalls)
+
+        fr.neezer.mobile.bridge.NzLibrary.changed(fr.neezer.mobile.bridge.NzShelf.Playlists)
+        harness.model.refreshStale()
+        harness.model.refreshStale()
+        assertEquals("its shelf moved: asked again, once", 2, service.treeCalls)
+
+        // The albums leaf moved while away: its first visit reads, the next does not.
+        harness.model.selectLeaf(LibraryLeaf.Albums)
+        assertEquals(1, service.albumCalls)
+        fr.neezer.mobile.bridge.NzLibrary.favoriteChanged("album")
+        harness.model.selectLeaf(LibraryLeaf.Albums)
+        harness.model.selectLeaf(LibraryLeaf.Albums)
+        assertEquals(2, service.albumCalls)
+    }
+
+    /**
      * « Téléchargés » (`Library.svelte`'s `downloaded` leaf): the device's store
      * is read on EVERY open (it changes under the screen: a download lands, one
      * is removed) and a re-read keeps the list it showed; « Tout lire » plays it

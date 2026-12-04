@@ -545,6 +545,7 @@ fun NzAppearanceTheme(content: @Composable () -> Unit) {
         accent = appearance.accent,
         coverAccent = if (glides) sleeve else appearance.sleeve,
         motion = appearance.motion,
+        eco = appearance.eco,
         content = content,
     )
 }

@@ -680,9 +680,18 @@ fn three_slow_streams_step_the_quality_down_to_64() {
         },
         20,
     );
-    // The next request IS the event: the loader opens the stream whether or not
-    // the sink is being rendered.
-    pump_until_requests(&mut sink, &bench, before + 1, 20.0);
+    // The fourth row's STREAM request is the event: the loader opens it whether
+    // or not the sink is being rendered. Not "the next request": the listen
+    // report of the row left behind (`POST /api/listen`) races it.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !bench
+        .since(before)
+        .iter()
+        .any(|request| request.target().starts_with("/api/stream/s4"))
+        && Instant::now() < deadline
+    {
+        let _ = pump(&mut sink, 0.01);
+    }
     let asked: Vec<String> = bench
         .since(before)
         .into_iter()

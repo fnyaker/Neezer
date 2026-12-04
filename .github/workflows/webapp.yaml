@@ -142,3 +142,21 @@ jobs:
       # queue), and nothing followed the playing title for most of each track.
       - name: Flow on a phone (one tap, one title, next always queued)
         run: node test/flow/run.mjs
+      # The crossfade was inert in the Flow: a tap during the head handover
+      # duplicated an element in the pool, the screen named the wrong title
+      # (83/185 samples) and « Suivant » was heard after 3.15-6.55 s. The
+      # bench builds its Opus heads with ffmpeg.
+      - name: Install ffmpeg (the image's static build)
+        working-directory: .
+        run: |
+          set -euo pipefail
+          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
+          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
+          id="$(docker create "$ref")"
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
+          docker rm "$id" >/dev/null
+          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+      - name: Flow and album with the crossfade (fast and slow link, heads)
+        run: node test/flowfade/run.mjs

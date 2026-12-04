@@ -107,6 +107,8 @@ impl Core {
 
     /// `POST /api/logout`, then the cookie is gone whatever the link did.
     pub async fn logout(&self) -> Result<(), CoreError> {
+        // The next account's hearts are not this one's.
+        self.forget_liked();
         let had_session = self
             .api_snapshot()
             .map(|api| api.has_session())

@@ -179,6 +179,13 @@ pub(crate) enum MixerCmd {
     /// and `Started` is announced for the promoted generation. A generation
     /// that does not match is ignored (the caller falls back to a real load).
     PromoteNext { generation: u64 },
+    /// A MANUAL change onto a row that was not preloaded, with « Adoucir les
+    /// changements manuels » on: the current voice becomes the outgoing one and
+    /// fades out over the skip overlap starting in this buffer; the next
+    /// [`MixerCmd::InstallCurrent`] rises over the same length under what is
+    /// left of it. The queued next voice is dropped. Without the setting, or for
+    /// an episode, it is [`MixerCmd::InstallCurrent`]`(None)`.
+    FadeOutCurrent,
     /// The trim end the server measured, arriving after the voice was built (the
     /// app asks for the bounds of the track it is playing as well as the next).
     SetCurrentEnd(Option<f64>),
@@ -302,6 +309,9 @@ pub(crate) struct Mixer {
     /// The voice a fade is taking out. It is no longer the current one: the
     /// clock, the name and the queue already point at what is fading in.
     outgoing: Option<Playing>,
+    /// Set by [`MixerCmd::FadeOutCurrent`]: the ramp (ms) the next installed
+    /// voice rises over, under the outgoing one still fading.
+    skip_in_ms: Option<f64>,
     /// Has the current voice produced at least one sample? Before that, an empty
     /// ring is buffering, not an underrun.
     started: bool,
@@ -358,6 +368,7 @@ impl Mixer {
                 current: None,
                 next: None,
                 outgoing: None,
+                skip_in_ms: None,
                 started: false,
                 ended_gen: None,
                 spare,
@@ -451,6 +462,7 @@ impl Mixer {
                 }
             }
             MixerCmd::PromoteNext { .. } => {}
+            MixerCmd::FadeOutCurrent => self.fade_out_current(),
             MixerCmd::SetCurrentEnd(end) => {
                 if let Some(current) = self.current.as_mut() {
                     current.trim_end_s = end;
@@ -488,7 +500,25 @@ impl Mixer {
         }
         let mut playing = Playing::new(voice, self.sample_rate);
         playing.sync_gain(self.settings.normalization());
-        if cutting {
+        let skip_in = self.skip_in_ms.take();
+        if let Some(ms) = skip_in
+            && cutting
+            && playing.voice.allows_fade()
+        {
+            // A softened manual change (`FadeOutCurrent`): the row left behind
+            // is still fading on its own ramp; this one rises over the same
+            // length under it — the overlap the person asked for.
+            playing.fx.fade_to(0.0, 0.0);
+            playing.fx.fade_to(1.0, ms);
+        } else if skip_in.is_some() && !cutting {
+            // The fade-out already ran to silence (the stream took longer than
+            // the overlap): the softened cut's short rise, never a slow swell
+            // out of silence.
+            playing.fx.fade_to(0.0, 0.0);
+            playing
+                .fx
+                .fade_to(1.0, crossfade::SKIP_CUT_SECONDS * 1_000.0);
+        } else if cutting {
             playing.fx.fade_to(0.0, 0.0);
             playing
                 .fx
@@ -511,6 +541,7 @@ impl Mixer {
     }
 
     fn drop_all(&mut self) {
+        self.skip_in_ms = None;
         self.shared.note_current(0);
         if let Some(old) = self.current.take() {
             old.voice.stop();
@@ -542,6 +573,7 @@ impl Mixer {
         };
         let fade = spec.fade.sanitized();
         let ms = fade.seconds * 1_000.0;
+        self.skip_in_ms = None;
         current.fx.fade_to(0.0, ms);
         let mut incoming = Playing::new(next, self.sample_rate);
         incoming.sync_gain(spec.normalization);
@@ -576,12 +608,26 @@ impl Mixer {
         };
         let mut incoming = Playing::new(next, self.sample_rate);
         incoming.sync_gain(self.settings.normalization());
+        self.skip_in_ms = None;
         // The web player's skip cut: a short ramp out of the old track and into
         // the new one, long enough to kill the click and short enough to hear
-        // the tap as immediate (`Player.svelte#SKIP_FADE`). A fade already in
-        // flight leaves room for one outgoing voice only: it is stopped, and the
-        // voice that was current takes its place.
-        let ms = crossfade::SKIP_CUT_SECONDS * 1_000.0;
+        // the tap as immediate (`Player.svelte#SKIP_FADE`) — or, with « Adoucir
+        // les changements manuels » (`fade.onSkip`), the equal-power overlap of
+        // `fade.skipSeconds` (`Player.svelte#startSkipCrossfade`). It used to be
+        // the 60 ms cut whatever the setting said. An episode on either side is
+        // never blended. A fade already in flight leaves room for one outgoing
+        // voice only: it is stopped, and the voice that was current takes its
+        // place.
+        let blend = incoming.voice.allows_fade()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.voice.allows_fade());
+        let ms = if blend {
+            self.settings.fade().overlap_seconds(true) * 1_000.0
+        } else {
+            crossfade::SKIP_CUT_SECONDS * 1_000.0
+        };
         if let Some(mut current) = self.current.take() {
             current.fx.fade_to(0.0, ms);
             if let Some(old) = self.outgoing.replace(current) {
@@ -600,6 +646,44 @@ impl Mixer {
         });
         self.current = Some(incoming);
         true
+    }
+
+    /// [`MixerCmd::FadeOutCurrent`]: the current voice starts fading out NOW
+    /// over the skip overlap and is no longer the current one (no `Ended` will
+    /// be sent for it); the next install rises under it. Without a skip overlap
+    /// (the setting off, an episode, nothing playing) it is a plain drop.
+    fn fade_out_current(&mut self) {
+        if let Some(old) = self.next.take() {
+            old.stop();
+        }
+        let fade = self.settings.fade();
+        let wanted = fade.enabled && fade.on_skip;
+        let ms = fade.overlap_seconds(true) * 1_000.0;
+        let soft = wanted
+            && ms > crossfade::SKIP_CUT_SECONDS * 1_000.0
+            && self.started
+            && !self.shared.paused()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.voice.allows_fade());
+        if !soft {
+            self.drop_all();
+            return;
+        }
+        let Some(mut current) = self.current.take() else {
+            self.drop_all();
+            return;
+        };
+        current.fx.fade_to(0.0, ms);
+        if let Some(old) = self.outgoing.replace(current) {
+            old.voice.stop();
+        }
+        self.skip_in_ms = Some(ms);
+        self.shared.note_current(0);
+        self.started = false;
+        self.ended_gen = None;
+        self.reported_media = 0;
     }
 
     /// The current voice is over (its ring ended, or a trim cut it): the next
@@ -1212,6 +1296,124 @@ mod tests {
         mixer.render(&mut rest);
         assert!(mixer.outgoing.is_none(), "the 60 ms ramp out never ended");
         assert_eq!(shared.underruns(), 0, "a promotion is not a gap");
+    }
+
+    /// Two voices that may be blended, the mixer playing the first one, the
+    /// second queued, and « Adoucir les changements manuels » on for `skip_s`.
+    fn skip_rig(
+        skip_s: f64,
+    ) -> (
+        Arc<MixerShared>,
+        Mixer,
+        Producer<MixerCmd>,
+        crate::voice::VoiceProducer,
+        crate::voice::VoiceProducer,
+        VoiceConsumer,
+    ) {
+        let shared = Arc::new(MixerShared::new(48_000, 1.0));
+        shared.set_paused(false);
+        let (note_tx, _note_rx) = RingBuffer::new(64);
+        let settings = Settings::new();
+        settings.set_fade(crate::crossfade::FadeSettings {
+            enabled: true,
+            seconds: 6.0,
+            on_skip: true,
+            skip_seconds: skip_s,
+        });
+        let (mixer, mut cmds, _party, _gain) = Mixer::new(
+            Arc::clone(&shared),
+            note_tx,
+            settings,
+            crate::tap::Tap::pair(crate::tap::TAP_FRAMES).0,
+            48_000,
+        );
+        let blendable = VoiceMeta {
+            allows_fade: true,
+            ..VoiceMeta::default()
+        };
+        let (a, mut a_consumer, _a) = voice_ring(48_000, 2.0, 1, 0.0);
+        let (b, mut b_consumer, _b) = voice_ring(48_000, 2.0, 2, 0.0);
+        a_consumer.set_meta(blendable);
+        b_consumer.set_meta(blendable);
+        cmds.push(MixerCmd::InstallCurrent(Some(a_consumer)))
+            .unwrap();
+        (shared, mixer, cmds, a, b, b_consumer)
+    }
+
+    /// How many 10 ms buffers the OLD voice (constant 0.1, the new one 0.9 —
+    /// told apart because the old one is the only source while the new ring is
+    /// empty) is still heard in after a change.
+    fn buffers_with_old(mixer: &mut Mixer, a: &mut crate::voice::VoiceProducer) -> usize {
+        let mut out = vec![0.0f32; 480 * 2];
+        let mut heard = 0;
+        for _ in 0..200 {
+            feed(a, 480);
+            mixer.render(&mut out);
+            if mixer.outgoing.is_some() {
+                heard += 1;
+            }
+        }
+        heard
+    }
+
+    /// **A promotion blends for `fade.skipSeconds` when « Adoucir les
+    /// changements manuels » is on.** It took the 60 ms cut whatever the
+    /// setting said: the old voice left after 5 buffers of 10 ms (measured with
+    /// the setting off). Now: 100 buffers for a 1 s overlap.
+    #[test]
+    fn a_promotion_blends_for_the_skip_seconds() {
+        let (_shared, mut mixer, mut cmds, mut a, mut b, b_consumer) = skip_rig(1.0);
+        feed(&mut a, 4_800);
+        for _ in 0..48_000 {
+            b.push(&[0.9, 0.9]);
+        }
+        cmds.push(MixerCmd::InstallNext(Some(b_consumer))).unwrap();
+        let mut out = vec![0.0f32; 480 * 2];
+        mixer.render(&mut out);
+        cmds.push(MixerCmd::PromoteNext { generation: 2 }).unwrap();
+        let heard = buffers_with_old(&mut mixer, &mut a);
+        assert!(
+            (98..=102).contains(&heard),
+            "the old voice was heard for {heard} buffers of 10 ms after the skip, not the 1 s chosen"
+        );
+    }
+
+    /// **A step onto a row that was not preloaded fades the old voice out, and
+    /// the new one rises under it** (`FadeOutCurrent`). It used to be
+    /// `InstallCurrent(None)`: the old voice cut dead, 0 buffers.
+    #[test]
+    fn a_softened_change_fades_out_then_rises_under_it() {
+        let (_shared, mut mixer, mut cmds, mut a, mut b, b_consumer) = skip_rig(1.0);
+        feed(&mut a, 4_800);
+        let mut out = vec![0.0f32; 480 * 2];
+        mixer.render(&mut out);
+        cmds.push(MixerCmd::FadeOutCurrent).unwrap();
+        // The new row opens 0.2 s later (20 buffers): until then only the old
+        // voice, fading, is heard.
+        let mut heard = 0;
+        for _ in 0..20 {
+            feed(&mut a, 480);
+            mixer.render(&mut out);
+            heard += usize::from(out.iter().any(|sample| *sample != 0.0));
+        }
+        assert_eq!(heard, 20, "the old voice was cut instead of faded");
+        assert_eq!(
+            mixer.shared.current_generation(),
+            0,
+            "it is no longer current"
+        );
+        for _ in 0..48_000 {
+            b.push(&[0.9, 0.9]);
+        }
+        cmds.push(MixerCmd::InstallCurrent(Some(b_consumer)))
+            .unwrap();
+        mixer.render(&mut out);
+        let rest = buffers_with_old(&mut mixer, &mut a);
+        assert!(
+            (75..=82).contains(&rest),
+            "the old voice faded for {rest} more buffers, not the remaining 0.79 s"
+        );
+        assert_eq!(mixer.shared.current_generation(), 2);
     }
 
     #[test]

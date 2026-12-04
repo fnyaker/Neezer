@@ -270,20 +270,20 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
         screens.playlistAppend(id, tracks).toReordered()
 
     override suspend fun saveAppend(id: String): PlaylistWritten =
-        screens.playlistSaveAppend(id).toWritten()
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.playlistSaveAppend(id).toWritten() }
 
     override suspend fun cut(id: String, indexes: List<Int>): PlaylistReordered =
         screens.playlistCut(id, indexes.map { it.toUInt() }).toReordered()
 
     override suspend fun saveCut(id: String, indexes: List<Int>): PlaylistWritten =
-        screens.playlistSaveCut(id, indexes.map { it.toUInt() }).toWritten()
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.playlistSaveCut(id, indexes.map { it.toUInt() }).toWritten() }
 
     override suspend fun edit(id: String, title: String?, description: String?): PlaylistWritten =
-        screens.playlistEdit(id, title, description).toWritten()
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.playlistEdit(id, title, description).toWritten() }
 
-    override suspend fun delete(id: String) = screens.playlistDelete(id)
+    override suspend fun delete(id: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.playlistDelete(id) }
 
-    override suspend fun leave(id: String) = screens.playlistLeave(id)
+    override suspend fun leave(id: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Playlists) { screens.playlistLeave(id) }
 
     override suspend fun members(id: String): PlaylistMembersWrite = screens.playlistMembers(id)
 

@@ -700,3 +700,36 @@ fn a_folder_id_is_a_fresh_uuid_each_time() {
         assert_eq!(&id[14..15], "4");
     }
 }
+
+/// A device with no copy of the starred ids looks for it ONCE: a heart drawn
+/// per row used to open the file again on every frame (the 4 000-row queue).
+/// The proof: a copy written behind the core's back after the first miss is
+/// not read; the server's own answer (`favorite_ids`) still lands.
+#[tokio::test]
+async fn a_missing_copy_of_the_hearts_is_looked_for_once() {
+    let (server, _dir, core) = configured().await;
+    assert_eq!(core.track_liked(&["test:7"]), None, "no copy, no answer");
+    store::write(
+        &core,
+        store::FAVORITE_IDS,
+        "",
+        r#"{"tracks":["7"],"albums":[],"artists":[],"playlists":[],"disliked":[]}"#,
+    )
+    .expect("a copy written behind the core");
+    for _ in 0..1000 {
+        assert_eq!(
+            core.track_liked(&["test:7"]),
+            None,
+            "the miss is remembered"
+        );
+    }
+    server.forget();
+    let ids = core.favorite_ids().await.expect("ids");
+    assert_eq!(server.routes(), ["GET /api/me/favorite-ids"]);
+    let starred = ids.tracks.first().cloned().expect("the server stars one");
+    assert_eq!(
+        core.track_liked(&[starred.as_str()]),
+        Some(true),
+        "the answer lands"
+    );
+}

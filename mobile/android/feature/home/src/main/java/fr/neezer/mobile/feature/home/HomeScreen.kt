@@ -552,7 +552,11 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
                     )
                 }
             }
-            val hint = state.data?.discovery?.hint.orEmpty()
+            // The step the LIVE level sits on (`discovery_step`: the last one at
+            // or under it), not the hint the home was read with: the chips move
+            // with a tap and with Réglages, and the line under them follows.
+            val hint = state.discoverySteps.lastOrNull { state.level >= it.value - 1e-6 }?.hint
+                ?: state.data?.discovery?.hint.orEmpty()
             if (hint.isNotEmpty()) {
                 Text(hint, style = Sillon.type.bodySmall, color = colors.dim)
             }
@@ -1366,11 +1370,11 @@ private fun FlowPickerBody(state: HomeModel.State, actions: HomeActions) {
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
         Text("Orienter le Flow", style = Sillon.type.title, color = colors.tx)
-        Text(
-            if (state.chosen.isEmpty()) "Genres · tous les styles"
-            else "Genres · ${state.chosen.size} sur ${HomeModel.STYLES_MAX}",
-            style = Sillon.type.labelMono,
-            color = colors.dim,
+        // Two sections, each a head (`FlowPicker.svelte`'s `.head`: the name,
+        // then what it is set to) over its choices.
+        FlowPickerHead(
+            title = "Genres",
+            value = if (state.chosen.isEmpty()) "Tous les styles" else "${state.chosen.size} sur ${HomeModel.STYLES_MAX}",
         )
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
             names.chunked(2).forEach { line ->
@@ -1389,18 +1393,20 @@ private fun FlowPickerBody(state: HomeModel.State, actions: HomeActions) {
                 }
             }
         }
-        Text(
-            "Diversité · ${state.flow?.aimShort?.substringAfter("· ") ?: ""}",
-            style = Sillon.type.labelMono,
-            color = colors.dim,
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            state.flowSteps.chunked(3).forEach { line ->
+        val steps = state.flowSteps
+        val lit = state.diversityIndex
+        FlowPickerHead(title = "Diversité", value = steps.getOrNull(lit)?.name.orEmpty())
+        Column(
+            Modifier.testTag(FLOW_DIVERSITY_TAG).semantics { contentDescription = "Diversité du Flow" },
+            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        ) {
+            steps.withIndex().chunked(3).forEach { line ->
                 Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-                    for (step in line) {
+                    for ((index, step) in line) {
                         NzChip(
                             text = step.name,
-                            selected = kotlin.math.abs(state.level - step.value) < 0.13,
+                            selected = index == lit,
+                            glyph = if (index == lit) NzGlyph.Check else null,
                             onClick = { actions.discovery(step.value) },
                             modifier = Modifier.weight(1f),
                         )
@@ -1428,6 +1434,24 @@ private fun FlowPickerBody(state: HomeModel.State, actions: HomeActions) {
                 enabled = !state.launching,
             )
         }
+    }
+}
+
+/** The tag of the picker's « Diversité » stops (a test finds them in the player's panel). */
+const val FLOW_DIVERSITY_TAG = "flow-diversity"
+
+/** A section head of the picker: its name, and what it is set to. */
+@Composable
+private fun FlowPickerHead(title: String, value: String) {
+    val colors = Sillon.colors
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Text(title, style = Sillon.type.titleSmall, color = colors.tx)
+        Spacer(Modifier.weight(1f))
+        Text(value, style = Sillon.type.labelMono, color = colors.dim, maxLines = 1)
     }
 }
 

@@ -91,7 +91,8 @@ class HomeModelTest {
 
         override fun nudgeEnergy(direction: Int): Double? {
             val next = if (direction > 0) 0.5 else 0.1
-            flowState = flowState.copy(energy = next)
+            // The device names the notch itself (`nz-core`'s ladder).
+            flowState = flowState.copy(energy = next, energyName = if (direction > 0) "Vive" else "Calme")
             return next
         }
 
@@ -140,6 +141,10 @@ class HomeModelTest {
             recentCalls++
             return recent
         }
+
+        var resume: Resume = Resume.Unknown
+
+        override fun resume(): Resume = resume
     }
 
     /** A `PlayerPort` that records the commands a click sends. */
@@ -205,6 +210,58 @@ class HomeModelTest {
         assertTrue("the same row is the same state", before === model.state.value)
         assertEquals("the home itself is read once", 1, harness.service.freshCalls)
         assertEquals(2, harness.service.recentCalls)
+    }
+
+    /**
+     * « Reprendre » is the saved queue's title and playhead NOW, as the web's
+     * `ResumeCard` reads `$current`: it stayed on the launch's title (reported
+     * 2026-12-03). The device says it on the next refresh, no home request; a
+     * device that cannot say (`Unknown`) leaves the card as it was.
+     */
+    @Test
+    fun theResumeCardFollowsWhatPlaysSinceTheHomeWasRead() {
+        val harness = Harness()
+        val model = harness.loaded()
+        val launched = model.state.value.data?.resume
+        model.refreshRecent()
+        assertEquals("the device cannot say: the card stays", launched, model.state.value.data?.resume)
+
+        val now = launched!!.copy(key = "row-7", title = "Autre chose", positionS = 12.0)
+        harness.service.resume = Resume.Known(now)
+        model.refreshRecent()
+        assertEquals("Autre chose", model.state.value.data?.resume?.title)
+        assertEquals(12.0, model.state.value.data?.resume?.positionS ?: 0.0, 0.001)
+
+        harness.service.resume = Resume.Known(null)
+        model.refreshRecent()
+        assertEquals("the queue was emptied: no card", null, model.state.value.data?.resume)
+        assertEquals("the home itself is read once", 1, harness.service.freshCalls)
+    }
+
+    /**
+     * The player's steering is a second [HomeModel] that never reads the home:
+     * a +/- tap there named the notch with an EMPTY label (no hero ladder), and
+     * the home card behind kept the old name (reported 2026-12-03: « le label
+     * d'énergie du flow ne se met pas à jour »). Now the device names the notch,
+     * and the other model re-reads on [HomeModel.flowChanges].
+     */
+    @Test
+    fun aNudgeFromThePlayerNamesTheNotchAndTheHomeCardFollows() {
+        val service = FakeService()
+        val home = Harness(service).loaded()
+        val steer = Harness(service).model
+        steer.loadFlow()
+
+        steer.nudge(+1)
+        assertEquals("Vive", steer.state.value.flow?.energyName)
+
+        home.syncFlow(HomeModel.flowChanges.value)
+        assertEquals(0.5, home.state.value.flow?.energy)
+        assertEquals("Vive", home.state.value.flow?.energyName)
+        // The model that made the change does not re-read for nothing.
+        val before = steer.state.value
+        steer.syncFlow(HomeModel.flowChanges.value)
+        assertTrue(before === steer.state.value)
     }
 
     @Test
@@ -346,6 +403,30 @@ class HomeModelTest {
         model.flowPanel(false)
         model.flowPanel(true)
         assertEquals("the genres: one request", 1, harness.service.styleCalls)
+    }
+
+    /**
+     * The player's panel has its « Diversité » with no home read: six stops, ONE
+     * lit, and a tap lights its stop before the write answers. It showed none
+     * (the stops came from the home), and a distance test lit two at 0.5
+     * (reported 2026-12-03: « le contrôleur de Flow ouvert depuis le lecteur
+     * doit intégrer proprement le niveau de diversité »).
+     */
+    @Test
+    fun thePlayersPanelHasItsDiversityWithoutTheHome() {
+        val harness = Harness()
+        val model = harness.model
+        model.loadFlow()
+        val state = model.state.value
+        assertEquals("no home read", null, state.data)
+        assertEquals(listOf("Prudent", "Proche", "Voisin", "Exploration", "Aventure", "Large"), state.flowSteps.map { it.name })
+        assertEquals("Voisin", state.flowSteps[state.diversityIndex].name)
+
+        model.chooseDiscovery(0.5)
+        assertEquals("ties go up, one stop lit", "Exploration", model.state.value.flowSteps[model.state.value.diversityIndex].name)
+        model.chooseDiscovery(0.8)
+        assertEquals("Aventure", model.state.value.flowSteps[model.state.value.diversityIndex].name)
+        assertEquals("two taps, two saves", 2, harness.service.levelSaves)
     }
 
     @Test

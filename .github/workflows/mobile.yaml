@@ -1026,6 +1026,20 @@ jobs:
           NEEZER_EVIDENCE_DIR: ${{ github.workspace }}/mobile/tools/judge/evidence
         run: mobile/tools/ci-emulator.sh
 
+      # A red suite's own words: the per-test XML (the failure's stack trace,
+      # which the Gradle log reduces to « FAILED ») and the guest's logcat
+      # recorded during the suites.
+      - name: Keep the suites' reports
+        if: failure() && steps.harness.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumented-reports-${{ strategy.job-index }}
+          path: |
+            mobile/android/**/build/outputs/androidTest-results/
+            ${{ runner.temp }}/instrumented-logcat-*.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
   # --- the nightly crawler ---------------------------------------------------
   # Android Monkey on the SIGNED-IN release APK: 3 000 seeded events at 250 ms
   # inside `fr.neezer.mobile`, failing on any crash, any ANR, or a process that

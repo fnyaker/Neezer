@@ -35,7 +35,7 @@
   // The app's ground: one blurred sleeve behind every screen (own file: the
   // one place a blur is allowed in the shell).
   import GlobalBackdrop from "./components/GlobalBackdrop.svelte";
-  import { watchEco } from "./lib/globalbackdrop.js";
+  import { watchEco, watchStill } from "./lib/globalbackdrop.js";
   import Toasts from "./components/Toasts.svelte";
   import Dialog from "./components/Dialog.svelte";
   import Notices from "./components/Notices.svelte";
@@ -48,7 +48,7 @@
   import ExportSheet from "./components/ExportSheet.svelte";
   import TranscriptExportSheet from "./components/TranscriptExportSheet.svelte";
   import { maybeResumeHosting } from "./lib/party/hostbridge.js";
-  import { partySheet, genreBulkSheet, remoteSheet, immersiveOpen, current, ecoMode } from "./lib/stores.js";
+  import { partySheet, genreBulkSheet, remoteSheet, immersiveOpen, current, ecoMode, motionOff } from "./lib/stores.js";
   import { REMOTE, atLeast, claimToken, rememberRemote, forgetRemote, reloadHome } from "./lib/remote/mode.js";
   import { initRemoteHost, remoteHost } from "./lib/remote/hoststate.js";
   import PlayerBar from "./components/PlayerBar.svelte";
@@ -133,6 +133,9 @@
   // shell so it also holds on the login, party and onboarding screens.
   const stopEco = watchEco(ecoMode);
   onDestroy(stopEco);
+  // « Animations de l'interface » off: the transitions stop, eco's look does not.
+  const stopStill = watchStill(motionOff);
+  onDestroy(stopStill);
 
   // The projector renders outside the router (it is a screen, not a route), so
   // it is loaded by hand when this tab turns out to be one.

@@ -229,6 +229,9 @@ pub(crate) struct Preloaded {
     pub quality: Quality,
     pub generation: u64,
     pub status: Arc<VoiceStatus>,
+    /// The engine's `row_gen` when the preload was ASKED: a load asked after it
+    /// replaces the row it follows and wipes it, a seek (same row) never does.
+    pub mark: u64,
 }
 
 /// The `generation -> track` table the event thread reads. Inserted by loader threads,

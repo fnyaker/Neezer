@@ -222,8 +222,7 @@ class GenresModel(
             is ScreenState.Loading -> state.copy(studio = Section(loading = true))
             is ScreenState.Ready -> state.copy(
                 studio = Section(data = incoming.data, stale = incoming.stale),
-                ranked = rankCurrent(incoming.data),
-            )
+            ).reranked()
             is ScreenState.Failed -> state.copy(
                 studio = Section(failure = incoming.cause),
             )
@@ -240,11 +239,13 @@ class GenresModel(
             ).collect { incoming ->
                 state = when (incoming) {
                     is ScreenState.Loading -> state.copy(candidates = Section(loading = true))
+                    // Ranked for the title of the NEW page (`reranked` reads the
+                    // state after the copy): computed inside `copy(...)`, it
+                    // ranked the old page's title — or nothing, after `Loading`.
                     is ScreenState.Ready -> state.copy(
                         candidates = Section(data = incoming.data, stale = incoming.stale),
                         cursor = state.cursor.coerceIn(0, (incoming.data.rows.size - 1).coerceAtLeast(0)),
-                        ranked = rankCurrent(state.studio.data),
-                    )
+                    ).reranked()
                     is ScreenState.Failed -> state.copy(
                         candidates = Section(failure = incoming.cause),
                     )
@@ -253,10 +254,14 @@ class GenresModel(
         }
     }
 
-    /** `ranked(reference, query)` : une seule implémentation, dans le noyau. */
-    private fun rankCurrent(studio: GenreStudio?, query: String = state.query): List<GenreRankedTag> {
-        val reference = state.candidates.data?.rows?.getOrNull(state.cursor)?.reference ?: return emptyList()
-        return runCatching { service.ranked(reference, query) }.getOrDefault(emptyList())
+    /**
+     * `ranked(reference, query)` : une seule implémentation, dans le noyau — pour
+     * le titre courant de CET état (celui qu'on s'apprête à publier), jamais
+     * celui de l'état d'avant.
+     */
+    private fun State.reranked(query: String = this.query): State {
+        val reference = current?.reference ?: return copy(ranked = emptyList())
+        return copy(ranked = runCatching { service.ranked(reference, query) }.getOrDefault(emptyList()))
     }
 
     // --- the tagging flow ---------------------------------------------------
@@ -270,7 +275,7 @@ class GenresModel(
 
     /** La recherche du genre à appliquer : le noyau re-range, le champ ne filtre pas. */
     fun setQuery(query: String) {
-        state = state.copy(query = query, ranked = rankCurrent(state.studio.data, query))
+        state = state.copy(query = query).reranked()
     }
 
     /** Un clic, une requête : la ligne part AVANT la requête (optimiste). */
@@ -298,7 +303,7 @@ class GenresModel(
                 rewritten = rewritten,
             ),
         )
-        state = state.copy(ranked = rankCurrent(state.studio.data, ""))
+        state = state.reranked("")
         scope.launch {
             try {
                 withContext(io) { service.label(candidate.reference, tag.id) }
@@ -347,8 +352,7 @@ class GenresModel(
         state = state.copy(
             cursor = (state.cursor + 1).coerceAtMost(size - 1),
             query = "",
-            ranked = rankCurrent(state.studio.data, ""),
-        )
+        ).reranked()
     }
 
     fun back() {
@@ -356,8 +360,7 @@ class GenresModel(
         state = state.copy(
             cursor = state.cursor - 1,
             query = "",
-            ranked = rankCurrent(state.studio.data, ""),
-        )
+        ).reranked()
     }
 
     private fun restore(candidate: uniffi.nz_ffi.GenreCandidate, at: Int) {
@@ -365,10 +368,12 @@ class GenresModel(
         val rows = page.rows.toMutableList()
         val where = at.coerceIn(0, rows.size)
         rows.add(where, candidate)
+        // The restored title is current again: its own ranking, not the one of
+        // the title it displaced.
         state = state.copy(
             candidates = state.candidates.copy(data = page.copy(rows = rows)),
             cursor = where,
-        )
+        ).reranked()
     }
 
     private fun bump(name: String, by: Int, labelledToo: Boolean) {
@@ -558,36 +563,54 @@ class GenresModel(
         runCatching { service.trainStop() }
     }
 
-    /** Les deux abonnements du noyau : la progression, et la mesure locale. */
+    /**
+     * Les deux abonnements du noyau : la progression, et la mesure locale.
+     *
+     * Le noyau appelle ces écouteurs depuis SES fils. `state = state.copy(...)`
+     * y est une lecture-écriture qui croise celles du fil principal : l'une des
+     * deux se perdait (une section restée sur « chargement » pendant un
+     * entraînement). Chaque mise à jour repasse donc par [scope] — le fil
+     * principal de l'écran —, dans l'ordre d'arrivée ; seul ce qui lit le noyau
+     * (`training()`) reste sur le fil de l'écouteur.
+     */
     private fun subscribe() {
         runCatching {
             service.subscribeTraining(object : uniffi.nz_ffi.GenreListener {
                 override fun progress(stage: String, fraction: Double) {
-                    state = state.copy(
-                        training = state.training.copy(
-                            running = true,
-                            stage = stage,
-                            fraction = fraction.coerceIn(0.0, 1.0),
-                        ),
-                    )
+                    onMain {
+                        state = state.copy(
+                            training = state.training.copy(
+                                running = true,
+                                stage = stage,
+                                fraction = fraction.coerceIn(0.0, 1.0),
+                            ),
+                        )
+                    }
                 }
 
                 override fun finished(ok: Boolean, cause: String?) {
                     val head = runCatching { service.training() }.getOrNull()
-                    state = state.copy(
-                        training = head ?: state.training.copy(running = false, cause = cause),
-                        actionError = cause,
-                    )
-                    if (!ok && cause != null) toast(cause)
+                    onMain {
+                        state = state.copy(
+                            training = head ?: state.training.copy(running = false, cause = cause),
+                            actionError = cause,
+                        )
+                        if (!ok && cause != null) toast(cause)
+                    }
                 }
             })
             service.subscribeMeasure(object : GenreMeasureListener {
                 override fun changed(state: GenreMeasure) {
-                    this@GenresModel.state = this@GenresModel.state.copy(measure = state)
+                    onMain { this@GenresModel.state = this@GenresModel.state.copy(measure = state) }
                 }
             })
         }
         state = state.copy(training = runCatching { service.training() }.getOrDefault(state.training))
+    }
+
+    /** A listener's update, applied on the screen's own thread, in arrival order. */
+    private fun onMain(update: () -> Unit) {
+        scope.launch { update() }
     }
 
     fun sendHead() {

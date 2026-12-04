@@ -178,7 +178,7 @@ class FakePartyService(
     var peekError: Exception? = null,
     var joinError: Exception? = null,
     var hostError: Exception? = null,
-    var stateNow: PartyStateData = partyState(),
+    @Volatile var stateNow: PartyStateData = partyState(),
     /** What the network read waits on, so a test can hold it and see the copy. */
     var onPeek: (suspend () -> Unit)? = null,
 ) : PartyService {
@@ -192,7 +192,12 @@ class FakePartyService(
     var lastJoinedName: String? = null
     var prefsNow = PartyPrefs("", 1.0, 0.0)
     var position = 0.0
-    private var listener: ((PartyStateData) -> Unit)? = null
+    var launchResumes = 0
+    private var launchResumed = false
+
+    /** The listeners Rust would hold right now: a model that leaks one shows here. */
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<(PartyStateData) -> Unit>()
+    val liveListeners: Int get() = listeners.size
 
     override suspend fun supported(): Boolean? {
         supportProbes++
@@ -221,6 +226,13 @@ class FakePartyService(
     override suspend fun resume(): String? {
         resumes++
         return resumeLink
+    }
+
+    override suspend fun resumeAtLaunch(): String? {
+        launchResumes++
+        if (launchResumed) return null
+        launchResumed = true
+        return resume()
     }
 
     override suspend fun join(id: String, name: String): PartyStateData {
@@ -254,13 +266,14 @@ class FakePartyService(
         prefsNow = prefsNow.copy(trimMs = ms)
     }
 
-    override fun subscribe(onChange: (PartyStateData) -> Unit) {
-        listener = onChange
+    override fun subscribe(onChange: (PartyStateData) -> Unit): PartySubscription {
+        listeners += onChange
+        return PartySubscription { listeners.remove(onChange) }
     }
 
-    /** One push, as the Rust side would send on a change. */
+    /** One push, as the Rust side would send on a change: to every listener. */
     fun push(data: PartyStateData) {
         stateNow = data
-        listener?.invoke(data)
+        listeners.forEach { it(data) }
     }
 }

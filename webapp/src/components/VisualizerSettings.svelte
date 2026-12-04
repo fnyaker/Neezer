@@ -33,6 +33,7 @@
     vizFlash,
     vizFlashAck,
     ecoMode,
+    motionOff,
     current,
     playing,
     toasts,
@@ -228,6 +229,21 @@
   {#if $glAvailable === false}
     <HardReload gl />
   {/if}
+
+  <div class="block">
+    <div class="block-head">
+      <span class="block-title">Interface</span>
+    </div>
+    <label class="sw">
+      <input
+        type="checkbox"
+        checked={!$motionOff && !$ecoMode}
+        disabled={$ecoMode}
+        on:change={(e) => motionOff.set(!e.target.checked)}
+      />
+      <span>Animations de l'interface</span>
+    </label>
+  </div>
 
   <div class="block eco-row">
     <div class="block-head">

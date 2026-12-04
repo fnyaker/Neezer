@@ -3,7 +3,6 @@ package fr.neezer.mobile.feature.nowplaying
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.Sillon
 
 /**
@@ -25,7 +24,7 @@ import fr.neezer.mobile.designsystem.Sillon
  */
 @Composable
 fun ShellBackdrop() {
-    if (Sillon.motion.level == NzMotionLevel.Off) return
+    if (Sillon.motion.eco) return
     val state by NowPlayingSession.model.state.collectAsState()
     val now = state.current ?: return
     PlayerBackdrop(cover = now.cover, seed = now.id, shell = true)

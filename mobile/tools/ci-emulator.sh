@@ -663,16 +663,82 @@ else
     printf 'memory_before_suites_mb=%s\n' "$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
 
     step "instrumented suites"
-    if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"; then
+    # The GUEST's own account, recorded WHILE the suites run: once the emulator
+    # is lost, `logcat -d` has nothing left to read. PR #502 lost it twice at
+    # the same point (`:feature:nowplaying`, « Expected 8 tests, received 3 »,
+    # memory free, no OOM verdict) and the post-mortem below could not say why.
+    suite_log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/instrumented-logcat-$port.txt"
+    adb_dev logcat -c 2>/dev/null || true
+    adb_dev logcat -v threadtime >"$suite_log" 2>&1 &
+    logcat_pid=$!
+    # Who is busy, every 3 s, on both sides: the guest's hottest threads (an
+    # app thread spinning at real-time priority starves the whole guest) and
+    # the emulator's own threads on the host (a render thread stuck in the
+    # software GL freezes every vCPU that waits on it).
+    guest_top="${suite_log%.txt}-guest-top.txt"
+    host_top="${suite_log%.txt}-host-top.txt"
+    (
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '=== %s\n' "$(date +%T)"
+            timeout 5 "$(nz_adb)" -s "$serial" shell top -b -H -n 1 -m 12 2>&1 | tail -n 16
+            sleep 3
+        done
+    ) >"$guest_top" 2>&1 &
+    guest_top_pid=$!
+    (
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '=== %s rss_kb=%s\n' "$(date +%T)" "$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)"
+            ps -L -o tid=,stat=,pcpu=,comm= -p "$pid" 2>/dev/null | sort -k3 -rn | head -n 8
+            sleep 3
+        done
+    ) >"$host_top" 2>&1 &
+    host_top_pid=$!
+    # ONE GRADLE INVOCATION PER MODULE, in the same order. With every connected
+    # task in ONE invocation, PR #502 lost the emulator at the same point five
+    # runs in a row (`:feature:nowplaying`, the cold-start test's teardown, right
+    # after `:feature:library`): the guest went silent, the host logged « Failed
+    # to find ColorBuffer » and the qemu process died ~60 s later. Two probe runs
+    # (ee36ea1c, d25cae54) drove the same tests through separate invocations,
+    # the whole module included: 10 of 10 survived. A module that fails no
+    # longer hides the ones after it either: every module runs, the step fails
+    # at the end, and the log names each failed module.
+    failed_modules=()
+    for task in "${tasks[@]}"; do
+        step "suite ${task%:connectedDebugAndroidTest}"
+        if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "$task" "${gradle_args[@]}"; then
+            failed_modules+=("${task%:connectedDebugAndroidTest}")
+            # A lost device fails every module after it: stop at the first one.
+            [[ "$(timeout 20 "$(nz_adb)" -s "$serial" get-state 2>/dev/null)" == device ]] || break
+        fi
+    done
+    if (( ${#failed_modules[@]} > 0 )); then
+        note "failed modules: ${failed_modules[*]}"
         # What a lost device leaves behind: the machine's memory, the kernel's
         # OOM verdict if there was one, and the emulator's own last words.
         note "instrumented suites failed: the machine and the emulator, as they are now"
         free -m || true
-        sudo -n dmesg 2>/dev/null | grep -iE 'out of memory|killed process|oom' | tail -n 10 || true
+        uptime || true
+        sudo -n dmesg 2>/dev/null | tail -n 25 || true
         tail -n 30 "${NEEZER_EMU_STATE:-$HOME/.cache/neezer-emu}/$port.log" 2>/dev/null || true
+        if [[ -n "${pid:-}" ]] && ! kill -0 "$pid" 2>/dev/null; then
+            note "the emulator process ($pid) is gone"
+        fi
         adb_dev get-state 2>&1 || true
+        kill "$logcat_pid" 2>/dev/null || true
+        note "the guest's last words (logcat, recorded during the suites):"
+        grep -E " [EF] |FATAL|ANR in|lowmemorykiller|Low on memory|watchdog|Blocked|Choreographer.*Skipped|Kernel panic" \
+            "$suite_log" | tail -n 60 || true
+        note "the last 80 lines of that logcat, unfiltered:"
+        tail -n 80 "$suite_log" || true
+        kill "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
+        note "the guest's hottest threads, last samples:"
+        tail -n 75 "$guest_top" || true
+        note "the emulator's threads on the host, last samples:"
+        tail -n 60 "$host_top" || true
+        ls -la "$HOME/.android" "${TMPDIR:-/tmp}"/android-* 2>/dev/null | grep -i crash || true
         exit 1
     fi
+    kill "$logcat_pid" "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
 fi
 
 fi # phase != smoke

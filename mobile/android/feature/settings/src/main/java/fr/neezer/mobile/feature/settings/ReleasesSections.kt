@@ -54,7 +54,7 @@ import uniffi.nz_ffi.ReleaseSettingsData
  * is the server's clamped answer, never the typed value (rule 6).
  */
 @Composable
-internal fun ReleasesCards(model: SettingsModel, rel: ReleaseSettingsData, saving: Boolean) {
+internal fun ReleasesCards(model: SettingsModel, rel: ReleaseSettingsData, saving: Boolean, lag: String? = null) {
     val colors = Sillon.colors
     SettingsCard(title = "Nouveautés") {
         NzSwitch(
@@ -91,6 +91,7 @@ internal fun ReleasesCards(model: SettingsModel, rel: ReleaseSettingsData, savin
             Text("Dernière vérification $it", style = Sillon.type.bodySmall, color = colors.dim)
         }
         if (rel.lastError.isNotBlank()) ReleasesWarning(rel.lastError)
+        lag?.let { ReleasesWarning(it) }
     }
 
     SettingsCard(title = "Sources de découverte") {

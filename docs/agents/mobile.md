@@ -4321,6 +4321,18 @@ request count of 0 instead of 1. `mobile/tools/ci-emulator.sh` now passes `--no-
 instrumented step: Gradle may still build the modules in parallel, only the device work is serialised
 (there is one device, so parallel device work is contention by construction).
 
+**One Gradle invocation per module, not one for them all** (`ci-emulator.sh`, 2026-12-04). With every
+connected task in one invocation, PR #502 lost the emulator at the same point five runs in a row:
+`:feature:nowplaying`, right after `:feature:library`, during the cold-start test's teardown. The whole
+guest went silent (logcat, `top`), qemu's vCPU threads slept, its RSS stayed flat at 4.34 GB, the host
+logged « Failed to find ColorBuffer », and the process died about 60 s later. It was not an OOM, a spin
+or an emulator version change: master's green run had the same build 169 and image r02. Two probe runs
+replayed the suite through separate invocations: first the lyrics test cut five ways, then the same
+cuts behind the mini-bar test, then the whole module. All 10 passes survived. Each module is now its
+own invocation. A failure no longer hides the modules after it, and the step names every failed
+module. It stops at the first lost device. The guest-side cause is still unknown: if the loss comes
+back, `instrumented-reports-*` holds the suite's logcat and both `top` samplers.
+
 **Deliberate deviations from the plan paragraph, and why.**
 
 - **`VizFrame` grew** past MB0's `bars`/`scope`/`palette`: a `Vec<f32>` of heights cannot draw the
@@ -9609,3 +9621,139 @@ de Suivant » du bughunt : elle tombait sur un titre non archivé du banc et le 
 - **S — Comptes (admin).** La liste suit les cartes téléphone d'`AdminUsers.svelte` : la ligne de compte en mono capitales (« · Actualisé à … » en casse normale après) AU-DESSUS des deux actions poussées à droite ; filtres en pilules bordées sur une ligne qui défile, la choisie sur l'accent, chacune avec son compte en mono à 72 % quand il est CONNU (le modèle le calculait — `chipCount` — sans que l'écran l'affiche), « Effacer les filtres » en lien souligné au bout ; plus de boîte autour de la liste : un liseré au-dessus, un sous chaque carte de 88 dp (avatar 40, nom en face d'affiche 16/600 avec « VOUS » en pastille mono bordée, chevron au bout, rôle — bouclier et encre pour un admin — à côté de l'état avec son glyphe : coche, lien, minuteur, cercle barré), « INVITATIONS EN ATTENTE » sur sa ligne ; une invitation dit « Invitation créée {il y a…} · Expire le … » comme le web (le natif ne donnait que l'expiration) ; la ligne de rang en mono capitales. Piège mesuré : deux `weight` dans la ligne du nom (le nom `fill = false` et un `Spacer`) se partagent la place et le chevron flotte au milieu — le nom et la pastille vont dans une `Row(weight(1f))`, le chevron après.
 - **Bibliothèque vide.** « Aucune playlist » propose « Nouvelle playlist » (le bouton du web), qui ouvre la même feuille que le menu « + ».
 - **Album.** Le bandeau n'est que la pochette et les faits (comme `Album.svelte`) ; les actions passent DESSOUS, sur la page (20 dp sous le liseré, 18 au-dessus de la liste) — elles étaient dans la bande s2. L'artiste est en face d'affiche 15/600 à l'encre (il était en gris 14). La ligne des faits reste sur toute la largeur au-dessus de la pochette (écart volontaire déjà noté : à côté d'une pochette de 96 dp elle passait à la ligne après le dernier séparateur). Capture `entity-album-360dp`.
+
+## Ce qui ne se mettait pas à jour, le visualiseur, « Animations » (2026-12-03)
+
+Signalé : « plein de trucs qui ne se mettent pas bien à jour (le bouton like, le label d'énergie du
+Flow) », « l'oscillo n'affiche rien, les barres tournent à 1 fps voire moins », « une option
+animations off sans le mode éco ».
+
+- **Les cœurs ont UNE vérité : `bridge/NzLikes`** (le `favorites` de `stores.js`). Les tapes du
+  processus, puis l'ensemble du cœur (`track_liked`, copie de `/me/favorite-ids`), puis le drapeau de
+  la ligne. Toute surface qui affiche ou écrit un cœur passe par lui (`RowHeart`, le cœur du lecteur,
+  le menu ⋯ : `TrackActionsModel.open` lit `NzLikes.liked`, `setFavorite` fait `touch` et annule par
+  `touch` à l'échec). Le constructeur du menu (`Core::track_menu`) lit aussi l'ensemble : « Retirer
+  des favoris » ne dépend plus de la ligne lue il y a dix minutes. Un test qui touche `NzLikes` le
+  vide avant et après (`NzLikes.forget()`) : c'est un objet de processus.
+- **La copie disque des cœurs se cherche UNE fois par session** (`Core::ensure_liked`, `Liked::copy_read`).
+  Chaque cœur dessiné (une ligne par image sur une file de 4 000) demande `track_liked` ; tant que
+  l'ensemble n'était pas connu, chaque appel relisait `/me/favorite-ids` sur disque, et un compte sans
+  copie le relisait à chaque image. Un raté est retenu ; `seed_liked` (la réponse du serveur) remplace
+  l'ensemble, `forget_liked` (déconnexion) remet tout à zéro. Côté Kotlin, `NzLikes` garde UN `Screens`
+  par cœur (`screensOf`) : `core.screens()` construit un objet natif par appel.
+  (`a_missing_copy_of_the_hearts_is_looked_for_once` : 1 000 lectures, 0 relecture après le raté.)
+- **Les onglets savent ce qui a bougé : `bridge/NzLibrary`.** Les trois racines d'onglet restent
+  composées (SB2) et lisaient chaque liste une fois. Un compteur par rayon (`NzShelf`) ; chaque
+  écrivain l'incrémente APRÈS l'écriture acceptée, dans l'implémentation réelle du port (pas dans le
+  modèle : les faux des tests n'ont rien à imiter). Un onglet compare au retour
+  (`rememberShelfStamp(visible)`) et relit SEULEMENT le rayon qui a bougé, jamais pendant qu'on le
+  regarde (une liste qui se réordonne sous le doigt est pire qu'une liste en retard d'un pas).
+  Mesuré (`aShelfChangedElsewhereIsReadAgainOnceOnTheWayBack`) : 0 requête sans changement, 0 pour
+  un autre rayon, 1 pour le sien, 0 pour un onglet jamais ouvert. Podcasts suit la même règle
+  (`refreshStale`), et sa propre relecture après un abonnement marque le rayon vu (sinon une
+  relecture de plus au retour).
+- **Le label d'énergie et le niveau de découverte.** La rangée du lecteur est un second
+  `HomeModel` qui ne lit jamais l'accueil : le cœur nomme le cran (`flow_energy_name`), les deux
+  modèles s'écoutent (`HomeModel.flowChanges`), et Réglages › Découverte incrémente `Discovery` pour
+  que l'accueil et la rangée relisent. « Reprendre » se relit avec « Écoutés récemment »
+  (`Screens.homeResume`, le disque seul) : il restait sur le titre du lancement.
+- **Le visualiseur à 1 i/s : les rafales d'AAudio.** En `PowerSaving` (sortie profonde de
+  500–1 000 ms), un rappel livre un quart de seconde d'un coup ; le robinet de 8 192 trames n'en
+  gardait que la fin, et l'analyse recevait une image par rappel. Sources : le correctif de cubeb
+  pour Firefox (`0005-increase-aaudio-powersaving-buffering`), `AudioStreamTrack` d'AOSP
+  (notificationFrames), web.dev « Synchronize audio and video playback » (`outputLatency`), Oboe
+  #564. Remède : un robinet de 1,5 s (`VIZ_TAP_FRAMES`) et un `viz::pace::Pacer` qui distribue la
+  rafale à l'horloge murale, avec un retard visé égal à la latence de sortie (±20 %, un excès de plus
+  d'une seconde est coupé, 1,5 s de silence ré-amorce). Mesuré
+  (`a_device_pulling_a_quarter_second_per_callback_still_draws_every_frame`) : 80 images sur 80 au
+  lieu de 8.
+- **Le dessin persistant doit s'effacer.** Le chemin « sprite » dessine dans un bitmap gardé d'une
+  image à l'autre : les barres s'y empilaient (une capsule montée ne redescendait jamais : 29 312
+  pixels allumés en haut, encore 29 312 une fois calme ; 0 après un `BlendMode.Clear`), et l'oscillo
+  repeignait son fond opaque, donc le faisceau ne montait jamais au-delà d'une exposition (luma
+  0,86 ; 1,0 avec le lavis `wash` du phosphore, comme `scope.js`). `VizSurfaceTest` dessine dans un
+  `ImageBitmap` via `paintSprite` : `captureToImage` sous une horloge manuelle n'aboutit jamais avec
+  une boucle d'images infinie.
+- **Éco ≠ animations coupées.** `NzMotion(level, eco)` : `eco` est l'apparence (verre opaque, pas de
+  fond pochette, visualiseur coupé), `NzMotionLevel.Off` est le mouvement. Réglages › Animations ›
+  « Animations de l'interface » (`ui.motionOff`, réglage local, migré) coupe le mouvement et garde le
+  verre, le fond et le visualiseur. Le mode éco l'emporte (l'interrupteur est grisé). Le web fait la
+  même chose avec `data-still` (transitions.md).
+
+## L'audit du backend natif : écritures, listeners, polls (2026-12-03)
+
+« J'ai vraiment des soucis de mise à jour de l'UI ou de chargement dans l'app native. » Les causes,
+avec la règle que chacune laisse :
+
+- **Une écriture tourne sur `NzWrites.scope`, jamais sur le scope de l'écran.** Un menu qui se
+  ferme, une page quittée 400 ms après un retrait annulaient l'appel en plein vol, souvent APRÈS
+  que le cœur avait changé sa copie locale : la visite suivante peignait un état que le serveur
+  n'avait jamais reçu. Les modèles prennent un paramètre `writes` (un test passe le sien). Seule
+  une écriture qui navigue à la fin (se désabonner) reste sur l'écran.
+- **Un appel UniFFI asynchrone passe quand même par `withContext(io)`** : UniFFI le sonde sur le
+  thread appelant, donc sur Main s'il est lancé de là (`ShowModel`, `PodcastsModel`, `RemoteModel`
+  ouvraient l'écran avec 4 lectures sur Main ; le test les compte : 0 sur 4).
+- **Un listener Rust s'abonne avec un id et se retire à `dispose()`** (`party::sinks::Sinks`).
+  Les listes Rust ne faisaient que grandir : chaque `RemoteButton` dessiné ajoutait un listener
+  pour la vie du processus, et la fête n'avait qu'une place, prise par le dernier abonné (la
+  feuille de l'hôte devenait sourde dès qu'un invité ouvrait). 1 000 cycles laissent 0 listener.
+  Un état écrit depuis un callback Rust passe par `_state.update` : `value = value.copy()` perdait
+  978 tapes sur 2 000 face à un push concurrent ; avec `update`, 0.
+- **Une liste indexée remet à zéro sa table index → ligne quand une page REMPLACE la liste**
+  (copie puis réseau). `ShowModel` gardait les épisodes de la copie : 12 lignes fausses sur 21
+  quand un épisode neuf décale tout. Chaque lecture de lignes porte une `epoch` et est jetée si la
+  liste a changé entre-temps ; la clé de ligne est `rowKey` (unique même pour un id en double),
+  jamais l'id seul (crash « duplicate key »).
+- **Un poll ne réécrit jamais une première page par-dessus les pages ajoutées.** Le poll
+  d'archivage d'une émission appelait `show(id)`, qui stocke la page 1 seule : 150 lignes
+  retombaient à 50. `show_status` fusionne l'en-tête et les lignes de la page 1 déjà tenues
+  (1 requête au lieu de 2, 150 lignes gardées).
+- **Un chemin chaud garde sa copie parsée en mémoire, vérifiée par `stat`** (`podcasts/pages.rs`) :
+  40 fenêtres de défilement sur 2 000 épisodes lisaient le fichier 40 fois, 0 maintenant.
+- **Un poll de travail survit à une lecture ratée** (`admin/JobPoll.kt`, `pollJob`). Avant, une
+  coupure finissait la boucle et la carte restait sur « en cours » pour toujours (et toastait
+  même « terminé »). Maintenant la carte garde ses chiffres, dit la cause, et relit après un
+  recul borné : 1,5 / 3 / 6 / 12 / 24 / 30 s, soit 5 lectures en 60 s de lien mort contre 40.
+  Un modèle qui lance un poll sur le scope de test l'attache à `backgroundScope` : sinon
+  l'attente finale de `runTest` avance le temps virtuel sans fin (OutOfMemoryError mesuré).
+- **Une écriture d'état lit sa réponse D'ABORD, puis copie l'état** : `state = state.copy(x =
+  service.call())` lit `state` avant que l'appel suspende et réécrit cette vieille copie au retour,
+  effaçant ce qui a atterri entre-temps. Dans les Réglages, la lecture du statut Deezer de l'admin
+  effaçait la réponse de « Mes comptes », restée sur « Chargement… » (3 captures en échec sous
+  charge, 0 après) ; le même motif était dans 15 écritures de ce modèle. Toujours
+  `val answered = service.call()` puis `state = state.copy(x = answered)`.
+- **Un poll de travail démarre sur la réponse FRAÎCHE de sa carte**, jamais sur la copie (un
+  `running` vieux de plusieurs heures) ni avant les lectures (à froid, il n'était jamais lancé).
+- **Une page modifiée ailleurs se relit au retour** : `NzLibrary.playlistChanged(id)` (le « + »
+  du lecteur, un menu de titre) ; la page ouverte compare le tampon au retour au lieu d'écrire
+  par-dessus une version qu'elle n'a plus (409, puis l'édition défaite).
+- **Une étagère se fenêtre comme toute longue liste** : « Sorties » ne dessinait que les 64
+  lignes lues d'abord ; la fenêtre est reconstruite sur `wake` (recherche ou tri), amorcée avec
+  la page déjà lue (0 appel au premier dessin).
+
+### La transition adoucie et le préchargement natifs (2026-12-03)
+
+« La transition adoucie ne marche pas du tout en natif, le préchargement non plus ou alors c'est
+anormalement lent. » Mesuré au banc loopback (fenêtres de Hann de 40 ms, 440 Hz sortant, 610 Hz
+entrant) :
+
+- **« Adoucir les changements manuels » n'atteignait jamais le moteur** : `AudioSettings` n'avait
+  pas de champ pour lui, `apply_audio` envoyait `on_skip: false`, et le mixeur coupait toujours en
+  60 ms. Il vit dans `AudioSettings.skip_fade_s` ; les valeurs `fade.*` du `kv` (le web, la
+  migration) sont appliquées à l'ouverture. Un « Suivant » à 1 s de fondu : 2 → 25 fenêtres où
+  l'ancien titre s'entend.
+- **Une voix sortante appartient au mixeur** : le moteur n'arrête jamais son décodeur (sa rampe
+  s'affamait après les 0,5 s de son tampon). Un pas vers une ligne non préchargée (Précédent,
+  saut) fait fondre l'ancien titre au lieu de le couper net (0 → 24 fenêtres).
+- **Un préchargement est lié à la LIGNE, pas au chargement** (`row_gen`) : un seek le perdait
+  (2 ouvertures du titre suivant, 0 fondu → 1 ouverture, 23 fenêtres), un préchargement
+  arrivé avant son chargement était effacé, un redémarrage de la ligne le perdait.
+  `ensure_preload` le reconstruit après chaque `Started`.
+- **« Suivant » vers la ligne préchargée ne demande rien au réseau** : la promotion passe avant
+  `prime` (1 requête `/api/audio/edges` par saut → 0).
+- **Un téléchargement se cherche par UUID, puis par l'alias de son ensemble**
+  (`offline.alias.<contexte>`) : les titres téléchargés avec une playlist étaient relus en
+  streaming (1 requête `/api/stream/<uuid>` → 0), et le préchauffeur les re-téléchargeait.
+- **Un test de fondu enchaîné a besoin des vraies durées** : des lignes annoncées à 200 s pour un
+  fichier de 3 s ne fondent jamais (`the_crossfade_is_equal_power` mesurait une jointure sans
+  blanc ; maintenant 0,15 dB d'écart au pire).

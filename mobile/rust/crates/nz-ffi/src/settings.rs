@@ -77,6 +77,8 @@ pub struct SettingsData {
     pub cover_accent: Option<String>,
     /// `viz.eco` — no animation anywhere.
     pub eco: bool,
+    /// `ui.motionOff` — the interface's transitions off, eco's visuals kept.
+    pub motion_off: bool,
     /// `viz.mode` — `bars` or `scope`.
     pub viz_mode: String,
     /// `viz.palette` — `cover`, `duo`, `mono`, …
@@ -113,6 +115,7 @@ impl From<core_settings::LocalSettings> for SettingsData {
             accent: settings.accent,
             cover_accent: settings.cover_accent,
             eco: settings.eco,
+            motion_off: settings.motion_off,
             viz_mode: settings.viz_mode,
             viz_palette: settings.viz_palette,
             viz_intensity: settings.viz_intensity,

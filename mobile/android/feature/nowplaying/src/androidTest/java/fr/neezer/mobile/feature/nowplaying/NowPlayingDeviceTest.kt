@@ -915,7 +915,10 @@ class NowPlayingDeviceTest {
                 val parts = request.split(' ')
                 val method = parts.getOrNull(0).orEmpty()
                 val path = parts.getOrNull(1).orEmpty().substringBefore('?')
-                routes += "$method $path"
+                // The session's own read of the hearts (`NzLikes.refresh`, once at
+                // sign-in, on its own thread) is not a screen's request: it landed
+                // inside the lyrics' count on CI (2 instead of 1).
+                if (path != "/api/me/favorite-ids") routes += "$method $path"
                 val (answered, body) = answer(path)
                 // The tone is served here and not by `answer()`: its body is
                 // BYTES, not a JSON string.

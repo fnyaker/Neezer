@@ -100,8 +100,11 @@ fun PartyGuestScreen(
         if (model.state.value.phase == PartyPhase.IDLE) model.load()
     }
     // The screen going away stops the PUSH subscription only: a party is the
-    // player's business and outlives its screen (the note's rule).
+    // player's business and outlives its screen (the note's rule). Coming back
+    // listens again and catches up on what the room did meanwhile — the
+    // unsubscribe really removes the Rust listener now, so nothing else would.
     LifecycleResumeEffect(model) {
+        model.resume()
         onPauseOrDispose { model.close() }
     }
     LaunchedEffect(state.message) {

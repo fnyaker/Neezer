@@ -26,7 +26,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.cachedShowAnswer = page("show-1", loaded = 50, next = "offset:50")
         service.pages = mutableListOf(page("show-1", loaded = 50, next = "offset:50"))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
 
         model.load("show-1")
         runCurrent()
@@ -49,7 +49,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 50, next = "offset:50"))
         service.cardsByIndex = (0 until 50).associateWith { index -> episode("ep-%05d".format(index)) }.toMutableMap()
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         service.calls.clear()
@@ -79,7 +79,7 @@ class ShowModelTest {
         service.cardsByIndex = (0 until 50).associateWith { index ->
             episode("ep-%05d".format(index), published = 1_794_960_000L - index * 3_600L)
         }.toMutableMap()
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         service.calls.clear()
@@ -100,7 +100,7 @@ class ShowModelTest {
             page("show-1", loaded = 50, next = "offset:50"),
             page("show-1", loaded = 100, next = "offset:100"),
         )
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         service.calls.clear()
@@ -116,7 +116,7 @@ class ShowModelTest {
     @Test
     fun `a page that fails keeps the list and names its cause`() = runTest {
         val service = ShowModelService(page("show-1", loaded = 50, next = "offset:50"))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -132,7 +132,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.shows = listOf(show("show-1", "Les Histoires", episodes = 2_000))
         service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -154,7 +154,7 @@ class ShowModelTest {
     fun `the transcription switch says what it queued and what it skipped`() = runTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -174,7 +174,7 @@ class ShowModelTest {
     fun `a refused language puts the previous one back`() = runTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -190,7 +190,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
         service.cardsByIndex = mutableMapOf(0 to episode("ep-0", chapters = 3))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         model.onVisible(0, 11, scrolling = false)
@@ -209,7 +209,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
         service.cardsByIndex = mutableMapOf(0 to episode("ep-0", chapters = 3))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         model.onVisible(0, 11, scrolling = false)
@@ -239,7 +239,7 @@ class ShowModelTest {
         service.cardsByIndex = (0 until 50).associateWith { episode("ep-%05d".format(it)) }
             .toMutableMap()
         val player = FakePodcastsPlayer()
-        val model = ShowModel(service, player, this)
+        val model = ShowModel(service, player, this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         model.onVisible(0, 11, scrolling = false)
@@ -261,7 +261,7 @@ class ShowModelTest {
         service.cardsByIndex = mutableMapOf(0 to episode("ep-0"))
         val player = FakePodcastsPlayer()
         val snapshot = player.snapshotAnswer
-        val model = ShowModel(service, player, this)
+        val model = ShowModel(service, player, this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         model.onVisible(0, 11, scrolling = false)
@@ -279,7 +279,7 @@ class ShowModelTest {
     fun `the search needs two characters and names its failure`() = runTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
-        val model = ShowModel(service, FakePodcastsPlayer(), this, debounceMs = 0)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, debounceMs = 0, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         service.calls.clear()
@@ -302,7 +302,7 @@ class ShowModelTest {
         service.cardsByIndex = mutableMapOf(
             0 to episode("ep-0", position = resumeAt(1_200)),
         )
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
         service.calls.clear()
@@ -321,7 +321,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.transcribeSupportedAnswer = false
         service.failTranscribeSettings = java.io.IOException("route absente")
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -337,7 +337,7 @@ class ShowModelTest {
     fun `unsubscribing is one request then the page is left`() = runTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 3, next = null))
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -359,7 +359,7 @@ class ShowModelTest {
         val service = FakePodcastService()
         service.pages = mutableListOf(page("show-1", loaded = 3, next = null))
         service.failUnsubscribe = IllegalStateException("Serveur injoignable")
-        val model = ShowModel(service, FakePodcastsPlayer(), this)
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
@@ -371,6 +371,192 @@ class ShowModelTest {
         assertEquals(0, left)
         assertFalse(model.state.value.confirmUnsubscribe)
         assertTrue(model.state.value.message.orEmpty().isNotEmpty())
+    }
+
+    // -- audit 2026-12-03 -----------------------------------------------------
+
+    /**
+     * Finding 2: the copy painted, its first rows were read, then the fresh
+     * page landed with ONE new episode on top. `apply` replaced the handle but
+     * kept the index→card map: rows 0..11 still drew the copy's episodes (one
+     * index off), and the rows read afterwards came from the shifted list, so
+     * `ep-00011` sat at 11 AND 12 — the LazyColumn's duplicate-key crash.
+     *
+     * Measured against the old model: 12 of 21 rows wrong, 1 duplicate id.
+     * Now: 0 and 0, and every row key is unique.
+     */
+    @Test
+    fun `a fresh page with a new episode on top shifts every row`() = runTest {
+        val copy = (0 until 50).map { episode("ep-%05d".format(it)) }
+        val fresh = listOf(episode("ep-new")) + copy
+        val service = GatedShowService()
+        service.inner.cachedShowAnswer = page("show-1", loaded = 50, next = "offset:50")
+        service.inner.pages = mutableListOf(page("show-1", loaded = 51, next = "offset:51"))
+        service.inner.cardsByIndex = copy.withIndex().associate { it.index to it.value }.toMutableMap()
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
+
+        model.load("show-1")
+        runCurrent()
+        assertTrue("the copy paints first", model.state.value.stale)
+        model.onVisible(0, 11, scrolling = false)
+        runCurrent()
+        assertEquals("ep-00000", model.state.value.cards[0]?.id)
+
+        // The fresh read lands: the device's list now starts with the new one.
+        service.inner.cardsByIndex = fresh.withIndex().associate { it.index to it.value }.toMutableMap()
+        service.showGate.complete(Unit)
+        runCurrent()
+        assertFalse(model.state.value.stale)
+        assertEquals(51, model.state.value.loaded)
+        model.onVisible(0, 11, scrolling = false)
+        runCurrent()
+        model.onVisible(12, 20, scrolling = false)
+        runCurrent()
+
+        val state = model.state.value
+        val wrong = (0..20).count { state.cards[it]?.id != fresh[it].id }
+        assertEquals("rows drawing another episode than the fresh list's (old: 12)", 0, wrong)
+        val ids = state.cards.values.map { it.id }
+        assertEquals("ids held at two indices (old: 1)", 0, ids.size - ids.toSet().size)
+        val keys = (0 until state.loaded).map { state.rowKey(it) }
+        assertEquals("one key per row", keys.size, keys.toSet().size)
+    }
+
+    /**
+     * The same finding, its race: a window read on the COPY answers after the
+     * fresh page replaced the list. It must land nowhere (its indices name
+     * other episodes now). Old model: row 0 drew `ep-00000`; now `ep-new`.
+     */
+    @Test
+    fun `a window read on the copy never lands on the fresh list`() = runTest {
+        val copy = (0 until 50).map { episode("ep-%05d".format(it)) }
+        val fresh = listOf(episode("ep-new")) + copy
+        val service = GatedShowService()
+        service.inner.cachedShowAnswer = page("show-1", loaded = 50, next = "offset:50")
+        service.inner.pages = mutableListOf(page("show-1", loaded = 51, next = "offset:51"))
+        service.inner.cardsByIndex = copy.withIndex().associate { it.index to it.value }.toMutableMap()
+        service.holdFirstCards = true
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
+
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 11, scrolling = false)
+        runCurrent()
+        assertTrue("the copy's window is in flight", model.state.value.cards.isEmpty())
+
+        service.inner.cardsByIndex = fresh.withIndex().associate { it.index to it.value }.toMutableMap()
+        service.showGate.complete(Unit)
+        runCurrent()
+        service.cardsGate.complete(Unit)
+        runCurrent()
+
+        val state = model.state.value
+        assertEquals("old: ep-00000", "ep-new", state.cards[0]?.id)
+        assertEquals((0..11).map { fresh[it].id }, (0..11).map { state.cards[it]?.id })
+    }
+
+    /** A key is unique even if a list ever held one id twice (belt and braces). */
+    @Test
+    fun `a row key is unique even for an id held twice`() {
+        val state = ShowModel.State(
+            loaded = 4,
+            cards = mapOf(0 to episode("a"), 1 to episode("b"), 2 to episode("a")),
+        )
+        val keys = (0 until 4).map { state.rowKey(it) }
+        assertEquals(listOf("e:a", "e:b", "d:2", "s:3"), keys)
+    }
+
+    /**
+     * Finding 6: the archive poll re-read the show with `show()`, which made
+     * the core store the first page alone (the list cut to 50 behind the
+     * screen). It reads the status now: one call, the rows and the cursor stay.
+     * Old model: 1 `show` call per poll and 0 `showStatus`; now 0 and 1.
+     */
+    @Test
+    fun `an archive poll reads the status, never the first page`() = runTest {
+        val service = FakePodcastService()
+        service.shows = listOf(show("show-1", "Les Histoires", episodes = 2_000))
+        service.pages = mutableListOf(
+            page("show-1", loaded = 50, next = "offset:50"),
+            page("show-1", loaded = 100, next = "offset:100"),
+        )
+        val model = ShowModel(
+            service,
+            FakePodcastsPlayer(),
+            this,
+            archivePollMs = 3_600_000,
+            io = testIo(),
+            writes = this,
+        )
+        model.load("show-1")
+        runCurrent()
+        model.loadMore()
+        runCurrent()
+        model.toggleAuto()
+        runCurrent()
+        assertTrue("17 queued: the poll runs", model.state.value.archiving)
+        service.calls.clear()
+        service.statusAnswer = service.shows.first().copy(autoArchive = true, archivedCount = 12u)
+
+        model.pollArchiveOnce()
+        runCurrent()
+
+        assertEquals("old: 1 — the first page re-read and stored alone", 0, service.count("show:"))
+        assertEquals("old: 0", 1, service.count("showStatus:"))
+        assertEquals("the rows held stay", 100, model.state.value.loaded)
+        assertEquals("offset:100", model.state.value.next)
+        assertEquals(12u, model.state.value.show?.archivedCount)
+        model.stop()
+    }
+
+    /**
+     * Finding 3 (the archive part): the switch's request ran on the page's
+     * scope, cancelled when the page is left — after the core had moved its
+     * copy. It runs on the writes scope now: leaving does not cancel it.
+     */
+    @Test
+    fun `leaving the page does not cancel the archive switch`() = runTest {
+        val service = FakePodcastService()
+        service.shows = listOf(show("show-1", "Les Histoires", episodes = 2_000))
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        val screen = kotlinx.coroutines.CoroutineScope(coroutineContext + kotlinx.coroutines.Job())
+        val model = ShowModel(service, FakePodcastsPlayer(), screen, io = testIo(), writes = this)
+        model.load("show-1")
+        runCurrent()
+
+        model.toggleAuto()
+        screen.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        runCurrent()
+
+        assertEquals("the request went out (old: 0)", 1, service.count("autoArchive:true"))
+        assertFalse("and its answer landed", model.state.value.archiveBusy)
+    }
+}
+
+/**
+ * A service whose `show` waits for [showGate] (the fresh read still on its
+ * way), and whose FIRST `episodeCards` can wait for [cardsGate] with the answer
+ * of the list it was asked on.
+ */
+private class GatedShowService(
+    val inner: FakePodcastService = FakePodcastService(),
+) : PodcastService by inner {
+    val showGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val cardsGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    var holdFirstCards = false
+
+    override suspend fun show(id: String): uniffi.nz_ffi.ShowPageData {
+        showGate.await()
+        return inner.show(id)
+    }
+
+    override suspend fun episodeCards(id: String, start: Int, count: Int): List<uniffi.nz_ffi.EpisodeData> {
+        val answer = inner.episodeCards(id, start, count)
+        if (holdFirstCards) {
+            holdFirstCards = false
+            cardsGate.await()
+        }
+        return answer
     }
 }
 

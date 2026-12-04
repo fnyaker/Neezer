@@ -486,7 +486,13 @@ impl PlayerApi {
     /// Persists (in the settings store) and applies at once.
     pub fn set_audio(&self, settings: AudioSettings) {
         if let Some(player) = self.player() {
-            player.set_audio(core_audio(settings));
+            // The skip fade is the audio-effects card's (`fx_set_skip_fade`) and
+            // is not in this record: a quality or speed change keeps it.
+            let current = player.audio();
+            player.set_audio(core::AudioSettings {
+                skip_fade_s: current.skip_fade_s,
+                ..core_audio(settings)
+            });
         }
     }
 
@@ -1014,6 +1020,7 @@ fn core_audio(audio: AudioSettings) -> core::AudioSettings {
     core::AudioSettings {
         quality: core_quality(audio.quality),
         crossfade_s: audio.crossfade_s,
+        skip_fade_s: core::AudioSettings::default().skip_fade_s,
         trim_silence: audio.trim_silence,
         trim_db: audio.trim_db,
         normalization: core_normalization(audio.normalization),
@@ -1041,7 +1048,7 @@ impl PlayerApi {
     /// is `nz-core`'s own seam, and MB12's subscription is behind it
     /// (`impl TapSource for TapSubscription`).
     pub fn subscribe_tap(&self) -> Option<Box<dyn nz_core::viz::tap::TapSource>> {
-        let tap = self.player()?.subscribe_tap()?;
+        let tap = self.player()?.subscribe_viz_tap()?;
         Some(Box::new(tap))
     }
 }

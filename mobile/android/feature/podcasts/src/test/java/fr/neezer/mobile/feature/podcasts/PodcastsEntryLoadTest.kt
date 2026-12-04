@@ -59,6 +59,12 @@ class PodcastsEntryLoadTest {
         rule.runOnIdle { generation += 1 }
         rule.waitForIdle()
         rule.mainClock.advanceTimeBy(2_000)
+        // The model reads the core on `Dispatchers.IO` (audit 2026-12-03,
+        // finding 5): wait for the answer instead of assuming the main looper
+        // alone carries it.
+        rule.waitUntil(5_000) {
+            runCatching { rule.onNodeWithText("Les Histoires").assertExists() }.isSuccess
+        }
         rule.onNodeWithText("Les Histoires").assertIsDisplayed()
     }
 }

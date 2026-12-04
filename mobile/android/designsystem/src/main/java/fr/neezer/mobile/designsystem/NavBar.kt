@@ -75,7 +75,7 @@ fun NzTabBar(
         // The SPA's `border-top: 1px solid var(--ln)`, with `.mobilenav`'s
         // tier-1 aliases (`--s1: --glass-bg`, `--ln: --glass-border`): the
         // cover ground shows through the bar. Eco keeps the opaque pair.
-        val eco = Sillon.motion.level == NzMotionLevel.Off
+        val eco = Sillon.motion.eco
         Box(Modifier.fillMaxWidth().height(1.dp).background(if (eco) colors.ln else colors.glassBorder))
         Row(
             modifier = Modifier

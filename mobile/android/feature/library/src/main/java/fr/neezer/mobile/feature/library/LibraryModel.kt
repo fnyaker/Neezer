@@ -1,5 +1,8 @@
 package fr.neezer.mobile.feature.library
 
+import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.bridge.NzShelf
+
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
@@ -50,6 +53,17 @@ enum class LibraryLeaf(val id: String, val label: String) {
      */
     Dislikes("dislikes", "Je n'aime pas"),
     ;
+
+    /** The [NzShelf] another screen can change under this leaf, if any. */
+    val shelf: NzShelf?
+        get() = when (this) {
+            Favorites -> NzShelf.Favorites
+            Artists -> NzShelf.Artists
+            Albums -> NzShelf.Albums
+            Playlists -> NzShelf.Playlists
+            Dislikes -> NzShelf.Dislikes
+            else -> null
+        }
 
     companion object {
         /** The leaf a route asked for, or the SPA's default (`favorites`). */
@@ -385,25 +399,50 @@ class LibraryModel(
      */
     fun load(leaf: LibraryLeaf = LibraryLeaf.Favorites) {
         if (_state.value.leaf == leaf && favoritesJob?.isActive == true) return
+        opened = true
         _state.update { it.copy(leaf = leaf) }
         probeFolders()
         selectLeaf(leaf)
     }
 
-    /** A leaf of the strip: its data is read the first time it opens. */
+    /**
+     * A leaf of the strip: its data is read the first time it opens, and again
+     * when another screen changed its shelf since ([NzLibrary]) — a playlist
+     * renamed on its page, an album hearted, a title « je n'aime pas » from the
+     * player. The rows on screen stay until the new list lands.
+     */
     fun selectLeaf(leaf: LibraryLeaf) {
         _state.update { it.copy(leaf = leaf) }
+        val stale = leaf.shelf?.let { shelf -> seen[shelf] != null && seen[shelf] != NzLibrary.version(shelf) } == true
         when (leaf) {
-            LibraryLeaf.Favorites -> loadFavorites()
+            LibraryLeaf.Favorites -> loadFavorites(force = stale)
             LibraryLeaf.History -> Unit // `HistoryModel` owns this leaf's flow.
-            LibraryLeaf.Artists -> loadArtists()
-            LibraryLeaf.Albums -> loadAlbums()
-            LibraryLeaf.Playlists -> loadTree()
+            LibraryLeaf.Artists -> loadArtists(force = stale)
+            LibraryLeaf.Albums -> loadAlbums(force = stale)
+            LibraryLeaf.Playlists -> loadTree(force = stale)
             LibraryLeaf.Local -> loadLocal()
             LibraryLeaf.Downloaded -> refreshDownloaded()
             LibraryLeaf.Unavailable -> loadUnavailable()
-            LibraryLeaf.Dislikes -> loadDislikes()
+            LibraryLeaf.Dislikes -> loadDislikes(force = stale)
         }
+    }
+
+    /**
+     * The library is on screen again: the leaf it shows is re-read if its
+     * shelf changed while the person was elsewhere. Nothing before the first
+     * [load] (a tab never opened reads nothing, rule 1).
+     */
+    fun refreshStale() {
+        if (!opened) return
+        selectLeaf(_state.value.leaf)
+    }
+
+    /** What [NzLibrary] said of each shelf when its list was last asked for. */
+    private val seen = java.util.concurrent.ConcurrentHashMap<NzShelf, Long>()
+    private var opened = false
+
+    private fun mark(shelf: NzShelf) {
+        seen[shelf] = NzLibrary.version(shelf)
     }
 
     /** « Réessayer », from the failure block of the leaf on screen. */
@@ -416,6 +455,7 @@ class LibraryModel(
 
     private fun loadFavorites(force: Boolean = false) {
         if (!force && (favoritesJob?.isActive == true || _state.value.favoriteRows != null)) return
+        mark(NzShelf.Favorites)
         favoritesJob?.cancel()
         favoritesJob = scope.launch {
             screenFlow(
@@ -507,13 +547,18 @@ class LibraryModel(
 
     // -- artists and albums ----------------------------------------------------
 
-    private fun loadArtists() {
-        if (artistsJob?.isActive == true || _state.value.artistRows.isNotEmpty()) return
+    private fun loadArtists(force: Boolean = false) {
+        if (!force && (artistsJob?.isActive == true || _state.value.artistRows.isNotEmpty())) return
+        mark(NzShelf.Artists)
+        artistsJob?.cancel()
         artistsJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedArtists() } },
+                cached = { if (force) null else withContext(io) { service.cachedArtists() } },
                 fresh = { withContext(io) { service.artists() } },
-            ).collect { screen -> _state.update { it.copy(artists = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready) return@collect
+                _state.update { it.copy(artists = screen) }
+            }
         }
     }
 
@@ -521,13 +566,18 @@ class LibraryModel(
 
     fun sortArtists(sort: ArtistSort) = _state.update { it.copy(artistSort = sort) }
 
-    private fun loadAlbums() {
-        if (albumsJob?.isActive == true || _state.value.albumRows.isNotEmpty()) return
+    private fun loadAlbums(force: Boolean = false) {
+        if (!force && (albumsJob?.isActive == true || _state.value.albumRows.isNotEmpty())) return
+        mark(NzShelf.Albums)
+        albumsJob?.cancel()
         albumsJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedAlbums() } },
+                cached = { if (force) null else withContext(io) { service.cachedAlbums() } },
                 fresh = { withContext(io) { service.albums() } },
-            ).collect { screen -> _state.update { it.copy(albums = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready) return@collect
+                _state.update { it.copy(albums = screen) }
+            }
         }
     }
 
@@ -535,6 +585,7 @@ class LibraryModel(
 
     private fun loadTree(force: Boolean = false) {
         if (!force && (treeJob?.isActive == true || _state.value.treeData != null)) return
+        mark(NzShelf.Playlists)
         treeJob?.cancel()
         treeJob = scope.launch {
             screenFlow(
@@ -1042,13 +1093,18 @@ class LibraryModel(
         return last ?: throw IllegalStateException("la suppression ne répond plus")
     }
 
-    private fun loadDislikes() {
-        if (dislikesJob?.isActive == true || _state.value.dislikeRows != null) return
+    private fun loadDislikes(force: Boolean = false) {
+        if (!force && (dislikesJob?.isActive == true || _state.value.dislikeRows != null)) return
+        mark(NzShelf.Dislikes)
+        dislikesJob?.cancel()
         dislikesJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedDislikes() } },
+                cached = { if (force) null else withContext(io) { service.cachedDislikes() } },
                 fresh = { withContext(io) { service.dislikes() } },
-            ).collect { screen -> _state.update { it.copy(dislikes = screen) } }
+            ).collect { screen ->
+                if (force && screen !is ScreenState.Ready) return@collect
+                _state.update { it.copy(dislikes = screen) }
+            }
         }
     }
 
@@ -1062,7 +1118,8 @@ class LibraryModel(
      * of being spliced locally — one `User`-lane request per removal.
      */
     /** Whether [row] shows a filled heart: the person's last tap, else the row. */
-    fun liked(row: TrackRow): Boolean = _state.value.likedOverride[row.key] ?: row.liked
+    fun liked(row: TrackRow): Boolean =
+        fr.neezer.mobile.bridge.NzLikes.liked(row.key, _state.value.likedOverride[row.key] ?: row.liked)
 
     /**
      * A row's heart (`TrackRow.svelte`'s `.fav`): the glyph flips in the same
@@ -1072,6 +1129,8 @@ class LibraryModel(
     fun toggleLike(row: TrackRow) {
         val next = !liked(row)
         _state.update { it.copy(likedOverride = it.likedOverride + (row.key to next)) }
+        // Every heart of this title (the player, the other lists) follows now.
+        fr.neezer.mobile.bridge.NzLikes.touch(row.key, next)
         scope.launch {
             try {
                 withContext(io) { service.setLiked(row.key, next) }
@@ -1080,8 +1139,9 @@ class LibraryModel(
             } catch (e: Exception) {
                 // A newer tap on this heart owns it: only the latest refusal
                 // puts it back (the core's write lane sends that tap last).
-                if (_state.value.likedOverride[row.key] != next) return@launch
+                if (liked(row) != next) return@launch
                 _state.update { it.copy(likedOverride = it.likedOverride + (row.key to !next)) }
+                fr.neezer.mobile.bridge.NzLikes.touch(row.key, !next)
                 NzToasts.show(
                     text = if (next) "Impossible d'ajouter aux favoris : ${NzErrors.text(e)}" else "Impossible de retirer des favoris : ${NzErrors.text(e)}",
                     actionLabel = "Réessayer",

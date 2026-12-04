@@ -171,6 +171,12 @@ export const trimThresholdDb = persisted("fade.trimDb", -45);
 // whole length of a track for no functional reason.
 export const ecoMode = persisted("viz.eco", false);
 
+// The interface's transitions off, WITHOUT eco: pages, sheets, menus and rows
+// stop moving, while the glass, the blurred backdrop and the visualizer stay
+// (reported 2026-12-03: « une option anim off sans le mode éco »). The phone
+// stores the same key (`nz-core` settings, `ui.motionOff`).
+export const motionOff = persisted("ui.motionOff", false);
+
 // The scene drawn in the full-screen player: "off" (the plain, original player),
 // "bars", "pulse", "scope", "aurora" or "smart" (the style-aware engine).
 export const vizMode = persisted("viz.mode", "bars");

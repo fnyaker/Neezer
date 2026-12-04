@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.settings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -52,7 +53,9 @@ class SettingsModelTest {
         links: SharedLinks? = null,
     ): SettingsModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher)
+        // A child of `backgroundScope`: a job poll still running when the test
+        // ends is cancelled there, not advanced forever by runTest's final idle.
+        val scope = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
         scopes += scope
         return SettingsModel(
             service = service,
@@ -95,11 +98,17 @@ class SettingsModelTest {
         var refuse = false
         /** How many reads still answer `running` after a check. */
         var runningReads = 0
+        /** How many reads fail first (a blip on the link), before answering again. */
+        var failReads = 0
 
         override fun cached(): ReleaseSettingsData? = kept
 
         override suspend fun read(): ReleaseSettingsData {
             calls += "read"
+            if (failReads > 0) {
+                failReads -= 1
+                error("Hors ligne")
+            }
             if (runningReads > 0) {
                 runningReads -= 1
                 return server.copy(running = true)
@@ -264,6 +273,27 @@ class SettingsModelTest {
             NzAppearance.current.value.motion,
         )
         assertEquals(listOf("viz.eco" to "true"), service.writes)
+    }
+
+    /**
+     * « Animations de l'interface » off stops the transitions and keeps eco's
+     * look off: the glass, the sleeve's backdrop and the visualiser stay
+     * (reported 2026-12-03: « une option anim off sans le mode éco »).
+     */
+    @Test
+    fun animations_off_stops_the_motion_and_keeps_the_glass() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.start()
+        model.setAnimations(false)
+        assertEquals(true, model.state.settings?.motionOff)
+        assertEquals(false, model.state.settings?.eco)
+        val appearance = NzAppearance.current.value
+        assertEquals(fr.neezer.mobile.designsystem.NzMotionLevel.Off, appearance.motion)
+        assertEquals("eco's look stays off", false, appearance.eco)
+        assertEquals(listOf("ui.motionOff" to "true"), service.writes)
+        model.setAnimations(true)
+        assertNull("back to the device's own level", NzAppearance.current.value.motion)
     }
 
     /**
@@ -527,7 +557,9 @@ class SettingsModelTest {
     fun opening_help_does_not_block_on_the_report() = runTest {
         val service = FakeSettingsService()
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher)
+        // A child of `backgroundScope`: a job poll still running when the test
+        // ends is cancelled there, not advanced forever by runTest's final idle.
+        val scope = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
         scopes += scope
         val model = SettingsModel(service = service, scope = scope, io = dispatcher, toast = {})
         model.open("help")
@@ -888,6 +920,137 @@ class SettingsModelTest {
         assertEquals(1, service.calls.count { it == "accountItems:artists:fresh" })
         assertNull(picker.state.listing.error)
         assertEquals(3, picker.state.all.size)
+    }
+
+    // -- finding 12: the server card, cached THEN fresh ----------------------
+
+    /**
+     * The administrator's server card paints the device's copy, then the
+     * server's answer REPLACES it. Before, `cachedServerSettings() ?:
+     * serverSettings()` never asked the server again once a copy existed
+     * (measured on the old code: 0 `serverSettings` calls, quota 12.5 — the
+     * copy; now 1 call and 50 — the server's).
+     */
+    @Test
+    fun the_server_card_paints_the_copy_then_the_fresh_answer_replaces_it() = runTest {
+        val service = FakeSettingsService()
+        service.keepCopies() // the copy says 12.5 GB
+        service.server = SettingsFixtures.serverSettings(quota = 50.0) // the web changed it since
+        val model = model(service)
+        model.open("sources")
+
+        assertEquals("the server was asked even with a copy", 1, service.calls.count { it == "serverSettings" })
+        assertEquals("the fresh answer won", 50.0, model.state.server?.uploadQuotaGb ?: -1.0, 0.0)
+        assertTrue("and it is not flagged as the copy", !model.state.serverStale)
+        assertEquals("the provider's verdict is asked once the card is known", 1, service.calls.count { it == "deezerStatus" })
+    }
+
+    /** A dead link keeps the copy and flags it, instead of emptying the card. */
+    @Test
+    fun a_failed_server_read_keeps_the_copy_and_flags_it() = runTest {
+        val service = FakeSettingsService()
+        service.keepCopies()
+        service.failures["serverSettings"] = IllegalStateException("Hors ligne")
+        val model = model(service)
+        model.open("sources")
+
+        assertEquals(12.5, model.state.server?.uploadQuotaGb ?: -1.0, 0.0)
+        assertTrue("« Hors ligne · version mémorisée »", model.state.serverStale)
+        assertNull(model.state.serverFailure)
+    }
+
+    // -- finding 10: the polls survive a blip ---------------------------------
+
+    /**
+     * An import's progress keeps being read through a failed read. Before, the
+     * loop did `return@launch` on the first failure and « Import en cours… »
+     * froze until the page was reopened (measured on the old code: 1 read of
+     * `accounts` in 4.7 s, then none, and no cause). Now the cause is shown, the
+     * next read comes 3 s later (backoff, not a storm), and the loop ends only
+     * when no account runs.
+     */
+    @Test
+    fun an_import_poll_survives_a_failed_read_and_says_why() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.open("sources")
+        model.importNow(model.state.accounts.data!!.accounts.first())
+        assertTrue(model.state.accounts.data!!.accounts.first().runningPhase != null)
+        service.calls.clear()
+        service.failures["accounts"] = IllegalStateException("Hors ligne")
+
+        advanceTimeBy(SettingsModel.IMPORT_POLL_MS + 100) // t = 1.6 s
+        assertEquals(1, service.calls.count { it == "accounts" })
+        assertEquals(SettingsModel.POLL_LAG_PREFIX + "Hors ligne", model.state.importsLag)
+        assertTrue("the last numbers stay", model.state.accounts.data!!.accounts.first().runningPhase != null)
+
+        advanceTimeBy(2_000) // t = 3.6 s: backed off to 3 s
+        assertEquals(1, service.calls.count { it == "accounts" })
+        advanceTimeBy(1_100) // t = 4.7 s
+        assertEquals("the read came back (old code: never)", 2, service.calls.count { it == "accounts" })
+
+        // The link is back and the import has ended on the server.
+        service.failures.remove("accounts")
+        service.accounts = SettingsFixtures.accounts()
+        advanceTimeBy(6_000) // t = 10.7 s: the third read was due at 10.5 s
+        assertEquals(3, service.calls.count { it == "accounts" })
+        assertNull("the cause left with the answer", model.state.importsLag)
+        assertNull(model.state.accounts.data!!.accounts.first().runningPhase)
+        advanceTimeBy(60_000)
+        assertEquals("a finished import is not read again", 3, service.calls.count { it == "accounts" })
+    }
+
+    /**
+     * ONE loop for the imports: a second start joins the running one. Before,
+     * each `pollImports()` launched its own loop (measured on the old code: 2
+     * reads per tick after two starts; now 1).
+     */
+    @Test
+    fun two_import_starts_are_one_poll() = runTest {
+        val service = FakeSettingsService()
+        val model = model(service)
+        model.open("sources")
+        val account = model.state.accounts.data!!.accounts.first()
+        model.importNow(account)
+        model.importNow(account)
+        service.calls.clear()
+
+        advanceTimeBy(SettingsModel.IMPORT_POLL_MS + 100)
+        assertEquals(1, service.calls.count { it == "accounts" })
+    }
+
+    /**
+     * « Vérification… » survives a failed status read. Before, the loop did
+     * `?: break` and the button stayed on « Vérification… » for good (measured
+     * on the old code: `[check, read]`, `running = true` forever). Now: the cause,
+     * the next read 4 s later (2 s doubled), and the end when the server says so.
+     */
+    @Test
+    fun a_releases_check_survives_a_failed_read() = runTest {
+        val releases = FakeReleases()
+        val model = adminOnDiscovery(releases)
+        releases.calls.clear()
+        releases.runningReads = 1
+        releases.failReads = 1
+        model.checkReleases()
+
+        advanceTimeBy(SettingsModel.RELEASES_POLL_MS + 100) // t = 2.1 s
+        assertEquals(listOf("check", "read"), releases.calls)
+        assertEquals(true, model.state.releases?.running)
+        assertEquals(SettingsModel.POLL_LAG_PREFIX + "Hors ligne", model.state.releasesLag)
+
+        advanceTimeBy(3_000) // t = 5.1 s: backed off to 4 s
+        assertEquals(2, releases.calls.size)
+        advanceTimeBy(1_000) // t = 6.1 s
+        assertEquals(listOf("check", "read", "read"), releases.calls)
+        assertNull(model.state.releasesLag)
+        assertEquals("still running for one more read", true, model.state.releases?.running)
+
+        advanceTimeBy(SettingsModel.RELEASES_POLL_MS) // t = 8.1 s
+        assertEquals(4, releases.calls.size)
+        assertEquals(false, model.state.releases?.running)
+        advanceTimeBy(60_000)
+        assertEquals("no read once the pass ended", 4, releases.calls.size)
     }
 }
 

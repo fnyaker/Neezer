@@ -55,7 +55,7 @@ object HomeFixtures {
         DiscoveryStepData("Aventure", 0.75, "Loin de vos habitudes"),
     )
 
-    private fun flowSteps(): List<DiscoveryStepData> = listOf(
+    fun flowSteps(): List<DiscoveryStepData> = listOf(
         DiscoveryStepData("Prudent", 0.0, "Presque uniquement ce que vous écoutez déjà."),
         DiscoveryStepData("Proche", 0.2, "Votre bibliothèque et ses voisins immédiats."),
         DiscoveryStepData("Voisin", 0.4, "Des artistes proches de vos favoris."),
@@ -74,6 +74,9 @@ object HomeFixtures {
         aimShort = "Techno · Voisin",
         upNext = if (waiting) null else FlowNextData("row-1", "Suite", "Ascenseur"),
         waiting = waiting,
+        diversitySteps = flowSteps(),
+        diversityIndex = 2u,
+        diversity = "Voisin",
     )
 
     fun home(): HomeData = HomeData(

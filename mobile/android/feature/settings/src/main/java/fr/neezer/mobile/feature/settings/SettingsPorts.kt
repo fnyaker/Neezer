@@ -185,7 +185,8 @@ class NzSettingsService(private val api: SettingsApi) : SettingsService {
 
     override suspend fun dislikes(): ListHandle = api.dislikes()
 
-    override suspend fun setDisliked(rowId: String, on: Boolean) = api.setDisliked(rowId, on)
+    override suspend fun setDisliked(rowId: String, on: Boolean) =
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { api.setDisliked(rowId, on) }
 }
 
 /**
@@ -338,6 +339,8 @@ object NzAppearance {
         val accent: Color? = null,
         val coverAccent: Color? = null,
         val motion: NzMotionLevel? = null,
+        /** Eco's look (opaque surfaces, no sleeve backdrop): `viz.eco` alone. */
+        val eco: Boolean = false,
         /** The person's accent as they typed it (`#RRGGBB`), `null` for the theme's. */
         val accentHex: String? = null,
     ) {
@@ -381,7 +384,9 @@ object NzAppearance {
         coverAccent = settings.coverAccent?.let(::colourOf),
         // `viz.eco` is the SPA's eco switch, and it means NO animation anywhere
         // (`lib/motion.js`, transitions.md): `NzMotionLevel.Off` is that value.
-        motion = if (settings.eco) NzMotionLevel.Off else null,
+        // `ui.motionOff` stops the same transitions and keeps eco's look off.
+        motion = if (settings.eco || settings.motionOff) NzMotionLevel.Off else null,
+        eco = settings.eco,
         accentHex = settings.accent,
     )
 }

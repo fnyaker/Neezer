@@ -40,7 +40,23 @@ pub(super) const PROGRESS: &str = "progress";
 
 /// The stored body for `(kind, key)`, or `None` the first time.
 pub(super) fn read(core: &Core, kind: &str, key: &str) -> Option<String> {
+    #[cfg(test)]
+    READS.with(|reads| *reads.borrow_mut().entry(kind.to_owned()).or_insert(0) += 1);
     std::fs::read_to_string(path(core, kind, key)).ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a stored body, by kind — what a test
+    /// counts to prove a hot path does not touch the disk.
+    static READS: std::cell::RefCell<std::collections::HashMap<String, usize>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// How many bodies of `kind` this thread has read so far (tests only).
+#[cfg(test)]
+pub(super) fn reads(kind: &str) -> usize {
+    READS.with(|reads| reads.borrow().get(kind).copied().unwrap_or(0))
 }
 
 /// Keeps `body` as the answer for `(kind, key)`.

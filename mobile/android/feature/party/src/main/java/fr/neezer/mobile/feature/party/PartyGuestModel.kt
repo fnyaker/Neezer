@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.PartyPhase
 import uniffi.nz_ffi.PartyStateData
@@ -74,22 +75,28 @@ class PartyGuestModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private var subscribeJob: Job? = null
     private var trimJob: Job? = null
+
+    /** Read by a push on Rust's thread: visible across threads. */
+    @Volatile
     private var trimDraft: Int = 0
-    private var subscribed = false
+
+    /** This screen's one listener in Rust; [unsubscribe] really removes it. */
+    private var subscription: PartySubscription? = null
 
     /** The card: the device's copy, then the server's answer. */
     fun load() {
         val prefs = service.prefs()
         trimDraft = 0
-        _state.value = _state.value.copy(
-            name = prefs.name,
-            volume = prefs.volume,
-            trimMs = prefs.trimMs.toInt(),
-            loading = true,
-            failure = null,
-        )
+        _state.update {
+            it.copy(
+                name = prefs.name,
+                volume = prefs.volume,
+                trimMs = prefs.trimMs.toInt(),
+                loading = true,
+                failure = null,
+            )
+        }
         scope.launch {
             var kept: PartyStateData? = null
             try {
@@ -98,42 +105,55 @@ class PartyGuestModel(
                 // A copy that cannot be read is not a failure the person sees:
                 // the fresh read decides (MB2's `screenFlow` rule).
             }
-            if (kept != null && _state.value.data == null) {
-                _state.value = _state.value.copy(
-                    phase = PartyPhase.LANDING,
-                    data = kept,
-                    stale = true,
-                    loading = false,
-                )
+            if (kept != null) {
+                // Only onto an empty screen: a push that landed meanwhile wins.
+                _state.update {
+                    if (it.data != null) {
+                        it
+                    } else {
+                        it.copy(
+                            phase = PartyPhase.LANDING,
+                            data = kept,
+                            stale = true,
+                            loading = false,
+                        )
+                    }
+                }
             }
             try {
                 val card = service.peek(id)
                 if (card == null) {
-                    _state.value = _state.value.copy(
-                        phase = PartyPhase.MISSING,
-                        data = null,
-                        stale = false,
-                        loading = false,
-                    )
+                    _state.update {
+                        it.copy(
+                            phase = PartyPhase.MISSING,
+                            data = null,
+                            stale = false,
+                            loading = false,
+                        )
+                    }
                 } else {
-                    _state.value = _state.value.copy(
-                        phase = PartyPhase.LANDING,
-                        data = card,
-                        stale = false,
-                        loading = false,
-                        failure = null,
-                    )
+                    _state.update {
+                        it.copy(
+                            phase = PartyPhase.LANDING,
+                            data = card,
+                            stale = false,
+                            loading = false,
+                            failure = null,
+                        )
+                    }
                 }
             } catch (error: Exception) {
                 val cause = errorText(error)
-                _state.value = if (kept != null) {
-                    _state.value.copy(stale = true, loading = false)
-                } else {
-                    _state.value.copy(
-                        phase = PartyPhase.FAILED,
-                        failure = cause,
-                        loading = false,
-                    )
+                _state.update {
+                    if (kept != null) {
+                        it.copy(stale = true, loading = false)
+                    } else {
+                        it.copy(
+                            phase = PartyPhase.FAILED,
+                            failure = cause,
+                            loading = false,
+                        )
+                    }
                 }
             }
         }
@@ -143,32 +163,36 @@ class PartyGuestModel(
 
     fun setName(value: String) {
         val trimmed = value.take(32)
-        _state.value = _state.value.copy(name = trimmed)
+        _state.update { it.copy(name = trimmed) }
         service.setName(trimmed)
     }
 
     /** The tap: one seat, then the room's sound. */
     fun join() {
         if (_state.value.joining) return
-        _state.value = _state.value.copy(joining = true, failure = null)
+        _state.update { it.copy(joining = true, failure = null) }
         scope.launch {
             try {
                 val data = service.join(id, _state.value.name.trim())
                 subscribe()
-                _state.value = _state.value.copy(
-                    phase = if (data.phase == PartyPhase.IDLE) PartyPhase.JOINING else data.phase,
-                    data = data,
-                    joining = false,
-                    stale = false,
-                    volume = data.volume,
-                    trimMs = data.trimMs.toInt(),
-                )
+                _state.update {
+                    it.copy(
+                        phase = if (data.phase == PartyPhase.IDLE) PartyPhase.JOINING else data.phase,
+                        data = data,
+                        joining = false,
+                        stale = false,
+                        volume = data.volume,
+                        trimMs = data.trimMs.toInt(),
+                    )
+                }
             } catch (error: Exception) {
-                _state.value = _state.value.copy(
-                    joining = false,
-                    phase = PartyPhase.LANDING,
-                    message = errorText(error),
-                )
+                _state.update {
+                    it.copy(
+                        joining = false,
+                        phase = PartyPhase.LANDING,
+                        message = errorText(error),
+                    )
+                }
             }
         }
     }
@@ -184,30 +208,32 @@ class PartyGuestModel(
                 // host's list until its own timeout, and nothing else.
             }
             trimJob?.cancel()
-            _state.value = _state.value.copy(phase = PartyPhase.LEFT, joining = false)
+            _state.update { it.copy(phase = PartyPhase.LEFT, joining = false) }
         }
     }
 
     /** « Rejoindre à nouveau »: the card again, then the tap. */
     fun rejoin() {
         unsubscribe()
-        _state.value = _state.value.copy(
-            phase = PartyPhase.IDLE,
-            data = null,
-            stale = false,
-            failure = null,
-        )
+        _state.update {
+            it.copy(
+                phase = PartyPhase.IDLE,
+                data = null,
+                stale = false,
+                failure = null,
+            )
+        }
         load()
     }
 
     fun setVolume(volume: Double) {
         val clamped = volume.coerceIn(0.0, 1.0)
-        _state.value = _state.value.copy(volume = clamped)
+        _state.update { it.copy(volume = clamped) }
         service.setVolume(clamped)
     }
 
     fun toggleTrim() {
-        _state.value = _state.value.copy(showTrim = !_state.value.showTrim)
+        _state.update { it.copy(showTrim = !it.showTrim) }
     }
 
     /**
@@ -217,13 +243,13 @@ class PartyGuestModel(
     fun nudge(deltaMs: Int) {
         val base = _state.value.trimMs + trimDraft
         trimDraft = (base + deltaMs).coerceIn(-500, 1000) - _state.value.trimMs
-        _state.value = _state.value.copy(trimMs = service.prefs().trimMs.toInt() + trimDraft)
+        _state.update { it.copy(trimMs = service.prefs().trimMs.toInt() + trimDraft) }
         trimJob?.cancel()
         trimJob = scope.launch {
             if (trimDebounceMs > 0) delay(trimDebounceMs)
             service.setTrim(service.prefs().trimMs + trimDraft.toDouble())
             trimDraft = 0
-            _state.value = _state.value.copy(trimMs = service.prefs().trimMs.toInt())
+            _state.update { it.copy(trimMs = service.prefs().trimMs.toInt()) }
         }
     }
 
@@ -231,7 +257,7 @@ class PartyGuestModel(
     fun positionNow(): Double = service.positionNow()
 
     fun consumeMessage() {
-        if (_state.value.message != null) _state.value = _state.value.copy(message = null)
+        if (_state.value.message != null) _state.update { it.copy(message = null) }
     }
 
     /**
@@ -248,36 +274,55 @@ class PartyGuestModel(
         if (trimDraft != 0) {
             service.setTrim(service.prefs().trimMs + trimDraft.toDouble())
             trimDraft = 0
-            _state.value = _state.value.copy(trimMs = service.prefs().trimMs.toInt())
+            _state.update { it.copy(trimMs = service.prefs().trimMs.toInt()) }
         }
+    }
+
+    /**
+     * The screen is visible again after [close]: a joined guest listens again
+     * and repaints from what Rust holds now (an in-memory read, no request) — a
+     * party that ended while the screen was away says so at once.
+     */
+    fun resume() {
+        if (!_state.value.live) return
+        subscribe()
+        onPush(service.state())
     }
 
     private fun subscribe() {
-        if (subscribed) return
-        subscribed = true
-        subscribeJob = scope.launch {
-            service.subscribe { data -> onPush(data) }
-        }
+        if (subscription != null) return
+        subscription = service.subscribe { data -> onPush(data) }
     }
 
+    /**
+     * The listener leaves RUST, not just this model: it used to cancel a job
+     * that had already finished (the subscription is a plain call), so the
+     * listener — and this whole screen through it — stayed registered for the
+     * life of the process (audit finding 16).
+     */
     private fun unsubscribe() {
-        subscribed = false
-        subscribeJob?.cancel()
-        subscribeJob = null
+        subscription?.close()
+        subscription = null
     }
 
+    /**
+     * Called on Rust's thread. `update` (a compare-and-set) so a push never
+     * writes back a state read before a tap on Main changed it.
+     */
     private fun onPush(data: PartyStateData) {
         // The push never moves the playhead (a screen reads it hot), and it never
         // pulls a landed trim back: only what the room says changes.
-        val phase = when (data.phase) {
-            PartyPhase.IDLE, PartyPhase.LANDING -> _state.value.phase
-            else -> data.phase
+        _state.update {
+            val phase = when (data.phase) {
+                PartyPhase.IDLE, PartyPhase.LANDING -> it.phase
+                else -> data.phase
+            }
+            it.copy(
+                data = data,
+                phase = phase,
+                volume = data.volume,
+                trimMs = data.trimMs.toInt() + trimDraft,
+            )
         }
-        _state.value = _state.value.copy(
-            data = data,
-            phase = phase,
-            volume = data.volume,
-            trimMs = data.trimMs.toInt() + trimDraft,
-        )
     }
 }

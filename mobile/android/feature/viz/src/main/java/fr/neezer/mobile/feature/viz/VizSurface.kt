@@ -178,18 +178,10 @@ fun VizSurface(
             if (target != null) {
                 // Drawn into the coarse backing store, then blitted once: one
                 // `CanvasDrawScope` per paint, no layer, no extra allocation.
-                val canvas = androidx.compose.ui.graphics.Canvas(target)
-                androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
-                    density,
-                    androidx.compose.ui.unit.LayoutDirection.Ltr,
-                    canvas,
-                    androidx.compose.ui.geometry.Size(target.width.toFloat(), target.height.toFloat()),
-                ) {
-                    drawScene(
-                        current, mode, intensity, scopeOrientation, scopeColour,
-                        light, full, motion, wash, alpha, beats, measurer, fontScale,
-                    )
-                }
+                paintSprite(
+                    target, density, current, mode, intensity, scopeOrientation, scopeColour,
+                    light, full, motion, wash, alpha, beats, measurer, fontScale,
+                )
                 drawImage(
                     image = target,
                     srcOffset = androidx.compose.ui.unit.IntOffset.Zero,
@@ -208,6 +200,43 @@ fun VizSurface(
     }
 }
 
+
+/**
+ * One paint into the backing store, which KEEPS what the last paint left:
+ * the bars clear it first, the scope washes it (its phosphor). Internal so a
+ * JVM test paints twice and reads the pixels (`VizSurfaceTest`).
+ */
+internal fun paintSprite(
+    target: androidx.compose.ui.graphics.ImageBitmap,
+    density: androidx.compose.ui.unit.Density,
+    current: VizFrame,
+    mode: String,
+    intensity: Float,
+    scopeOrientation: String,
+    scopeColour: String,
+    light: Boolean,
+    full: Boolean,
+    motion: fr.neezer.mobile.designsystem.NzMotion,
+    wash: Float,
+    alpha: Float,
+    beats: Float,
+    measurer: androidx.compose.ui.text.TextMeasurer,
+    fontScale: Float,
+) {
+    val canvas = androidx.compose.ui.graphics.Canvas(target)
+    androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+        density,
+        androidx.compose.ui.unit.LayoutDirection.Ltr,
+        canvas,
+        androidx.compose.ui.geometry.Size(target.width.toFloat(), target.height.toFloat()),
+    ) {
+        drawScene(
+            current, mode, intensity, scopeOrientation, scopeColour,
+            light, full, motion, wash, alpha, beats, measurer, fontScale,
+            persistent = true,
+        )
+    }
+}
 
 /**
  * The scene itself — the scope's face and traces, or the row of capsules — in
@@ -229,7 +258,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
     beats: Float,
     measurer: androidx.compose.ui.text.TextMeasurer,
     fontScale: Float,
+    persistent: Boolean = false,
 ) {
+    // `persistent`: the scope is drawn into the backing store, which KEEPS the
+    // last paint. Reported 2026-12-03: « l'oscillo n'affiche rien, les barres
+    // tournent à 1 fps ». The bars were stacked on every earlier paint (nothing
+    // cleared the store, so a capsule never came back down), and the scope was
+    // repainted opaque each time, so a beam drawn at the phosphor's per-frame
+    // alpha (`wash`, 0.3 at 60 i/s) never built up to its brightness.
+    if (persistent && mode != "scope") {
+        drawRect(Color.Transparent, blendMode = androidx.compose.ui.graphics.BlendMode.Clear)
+    }
     if (mode == "scope") {
         // The scope's smoked glass: OPAQUE and dark on every theme — an
         // instrument's face, and the one surface that is not the page's. A
@@ -241,14 +280,20 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
         // maths the software rasteriser pays for on every frame: it was the
         // oscilloscope's cost on the CI runner, where the scene's p95 sat just over
         // 16.7 ms. Measured on the emulator: the scope went from 8.80 to 3.9 ms p95.
-        drawRect(color = VizDraw.hsl(current.hue.toFloat(), current.sat.toFloat() * 0.35f, 0.06f, 1f))
+        // On the backing store it is `scope.js#draw`'s own phosphor: the face is
+        // washed over the last paint at `wash`, so a beam drawn at `wash × bright`
+        // settles at `bright` whatever the paint rate (the SPA's steady state).
+        val ground = if (persistent) wash.coerceIn(0.02f, 1f) else 1f
+        drawRect(color = VizDraw.hsl(current.hue.toFloat(), current.sat.toFloat() * 0.35f, 0.06f, ground))
         VizDraw.scope(
             scope = this,
             frame = current,
             intensity = intensity,
             orientation = scopeOrientation,
             colour = scopeColour,
-            eco = !motion.moves,
+            // Eco's LOOK (the flat grade), not the motion level: « Animations
+            // de l'interface » off keeps the visualiser whole.
+            eco = motion.eco,
             wash = wash * alpha,
             measurer = measurer,
             // The label's font follows the theme's scale, so 200 % text does not
@@ -262,8 +307,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
             intensity = intensity,
             full = full,
             light = light,
-            eco = !motion.moves,
-            reduced = !motion.moves,
+            eco = motion.eco,
+            reduced = motion.level == fr.neezer.mobile.designsystem.NzMotionLevel.Reduced || motion.eco,
             beats = beats,
         )
     }

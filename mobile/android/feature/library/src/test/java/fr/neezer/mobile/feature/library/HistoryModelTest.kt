@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.library
 
 import fr.neezer.mobile.bridge.ScreenState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
@@ -39,6 +40,9 @@ class HistoryModelTest {
         var failFirst: Exception? = null
         var failMore: Exception? = null
 
+        /** When set, a later page waits on it: « Charger plus » is observably in flight. */
+        var moreGate: CompletableDeferred<Unit>? = null
+
         override suspend fun cached(outcome: String): HistoryPageData? {
             cachedCalls++
             return cached
@@ -55,6 +59,7 @@ class HistoryModelTest {
                 moreCalls++
                 lastBefore = before
                 lastBeforeId = beforeId
+                moreGate?.await()
                 failMore?.let { throw it }
                 return next ?: LibraryFixtures.emptyPage()
             }
@@ -144,6 +149,36 @@ class HistoryModelTest {
         assertEquals("skip", service.lastOutcome.orEmpty())
         assertEquals("the new filter asks its own first page", 2, service.firstCalls)
         assertEquals(HistoryFilter.Skip, model.state.value.filter)
+    }
+
+    /**
+     * Finding 9: a chip changed while « Charger plus » was in flight. The chip
+     * cancels that read, and the cancellation was rethrown BEFORE `loading` was
+     * reset — and `load()` did not reset it either — so every later
+     * `loadMore()` returned at its guard: the button never loaded anything
+     * again (measured on the old code: `loading = true` after the chip, and 1
+     * later-page request in all; now `false`, and the second tap is request 2).
+     */
+    @Test
+    fun aChipDuringLoadMoreLeavesLoadMoreWorking() {
+        val service = FakeHistory()
+        val (model, _, _) = harness(service)
+        service.moreGate = CompletableDeferred()
+        model.loadMore()
+        assertTrue("the page is in flight", model.state.value.loading)
+        assertEquals(1, service.moreCalls)
+
+        model.setFilter(HistoryFilter.Skip)
+        assertFalse("the chip's first page is not stuck behind the cancelled read", model.state.value.loading)
+        assertEquals(HistoryFilter.Skip, model.state.value.filter)
+        assertTrue("the new first page has a next page", model.state.value.next != null)
+
+        service.moreGate = null
+        model.loadMore()
+        assertEquals("« Charger plus » asks again", 2, service.moreCalls)
+        assertEquals("skip", service.lastOutcome.orEmpty())
+        assertEquals(3, model.state.value.events.size)
+        assertFalse(model.state.value.loading)
     }
 
     /** A later page that fails says WHY and offers its own retry. */

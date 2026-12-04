@@ -24,6 +24,7 @@
 //!   two `PartyApi` values are the same party, which is what "one party per
 //!   device" means.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::core::NzCore;
@@ -281,22 +282,76 @@ pub trait PartyListener: Send + Sync {
     fn on_changed(&self, state: PartyStateData);
 }
 
-/// The sink the service calls: forwards to whichever listener subscribed last,
-/// so a screen that comes back replaces the one that left instead of doubling
-/// the calls.
+/// The sink the service calls, registered ONCE per process (on `attach`): it
+/// fans each change out to every Kotlin listener still subscribed.
+///
+/// It used to forward to whichever listener subscribed LAST, with no way to
+/// remove one: the guest screen's listener silently replaced the host sheet's
+/// (which then stopped hearing the room), and a screen that went away stayed in
+/// the slot — and kept its model alive — until another one took it (audit
+/// finding 16). Now `subscribe` answers an id and `unsubscribe(id)` drops it.
 struct ListenerSink;
 
-static LISTENER: Mutex<Option<Arc<dyn PartyListener>>> = Mutex::new(None);
-static REGISTERED: OnceLock<()> = OnceLock::new();
+static LISTENERS: Listeners = Listeners::new();
+/// The one core sink's id: registered once per process, never removed.
+static REGISTERED: OnceLock<u64> = OnceLock::new();
+
+/// The Kotlin listeners, each under the id `subscribe` answered.
+struct Listeners {
+    next: AtomicU64,
+    list: Mutex<Vec<(u64, Arc<dyn PartyListener>)>>,
+}
+
+impl Listeners {
+    const fn new() -> Listeners {
+        Listeners {
+            next: AtomicU64::new(0),
+            list: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Arc<dyn PartyListener>)>> {
+        self.list
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, listener: Arc<dyn PartyListener>) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.lock().push((id, listener));
+        id
+    }
+
+    fn remove(&self, id: u64) -> bool {
+        let mut list = self.lock();
+        let before = list.len();
+        list.retain(|(held, _)| *held != id);
+        list.len() != before
+    }
+
+    /// Cloned out: nobody is called under the lock (a Kotlin listener may
+    /// unsubscribe from inside its own call).
+    fn snapshot(&self) -> Vec<Arc<dyn PartyListener>> {
+        self.lock()
+            .iter()
+            .map(|(_, listener)| Arc::clone(listener))
+            .collect()
+    }
+
+    fn len(&self) -> usize {
+        self.lock().len()
+    }
+}
 
 impl nz_core::party::PartySink for ListenerSink {
     fn changed(&self, view: &nz_core::party::PartyView) {
-        let listener = LISTENER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        if let Some(listener) = listener {
-            listener.on_changed(PartyStateData::of(view));
+        let listeners = LISTENERS.snapshot();
+        if listeners.is_empty() {
+            return;
+        }
+        let data = PartyStateData::of(view);
+        for listener in listeners {
+            listener.on_changed(data.clone());
         }
     }
 }
@@ -346,10 +401,23 @@ impl PartyApi {
             .unwrap_or(0)
     }
 
-    pub fn subscribe(&self, listener: Box<dyn PartyListener>) {
-        *LISTENER
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(listener.into());
+    /// Registers `listener` for every later change and answers its id. A screen
+    /// hands the id back to [`PartyApi::unsubscribe`] when it goes away. Works
+    /// before `attach` too: the one core sink fans out to whoever is here.
+    pub fn subscribe(&self, listener: Box<dyn PartyListener>) -> u64 {
+        LISTENERS.add(listener.into())
+    }
+
+    /// Drops the listener [`PartyApi::subscribe`] answered `id` for — really
+    /// removed, so neither it nor the model behind it outlives the screen.
+    /// Idempotent: an id removed twice is a no-op.
+    pub fn unsubscribe(&self, id: u64) {
+        LISTENERS.remove(id);
+    }
+
+    /// How many screens are listening: a diagnostic, and what the tests bound.
+    pub fn listener_count(&self) -> u32 {
+        u32::try_from(LISTENERS.len()).unwrap_or(u32::MAX)
     }
 
     pub fn prefs(&self) -> PartyPrefs {
@@ -588,6 +656,52 @@ mod tests {
         );
         card.phase = Phase::Live;
         assert!(PartyStateData::of(&card).phase_title.is_none());
+    }
+
+    struct Heard(std::sync::atomic::AtomicUsize);
+
+    impl PartyListener for Arc<Heard> {
+        fn on_changed(&self, _state: PartyStateData) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// **Audit finding 16.** The FFI kept ONE slot that the last subscriber
+    /// took: the guest screen's listener silently replaced the host sheet's, and
+    /// a closed screen stayed in it. Now each screen gets an id: 1 000
+    /// subscribe/unsubscribe cycles leave 0 listeners (never more than 1 at a
+    /// time), two live screens BOTH hear a change, and an unsubscribed one hears
+    /// nothing.
+    #[test]
+    fn screens_subscribe_and_unsubscribe_without_leaking_or_stealing() {
+        let api = PartyApi;
+        let base = api.listener_count();
+        let mut peak = 0;
+        for _ in 0..1_000 {
+            let heard = Arc::new(Heard(Default::default()));
+            let id = api.subscribe(Box::new(heard));
+            peak = peak.max(api.listener_count() - base);
+            api.unsubscribe(id);
+        }
+        assert_eq!(api.listener_count(), base, "1 000 cycles, 0 listeners left");
+        assert_eq!(peak, 1, "never more than the one live screen");
+
+        let sheet = Arc::new(Heard(Default::default()));
+        let guest = Arc::new(Heard(Default::default()));
+        let gone = Arc::new(Heard(Default::default()));
+        let sheet_id = api.subscribe(Box::new(Arc::clone(&sheet)));
+        let guest_id = api.subscribe(Box::new(Arc::clone(&guest)));
+        let gone_id = api.subscribe(Box::new(Arc::clone(&gone)));
+        api.unsubscribe(gone_id);
+        api.unsubscribe(gone_id);
+        nz_core::party::PartySink::changed(&ListenerSink, &view());
+        let count = |heard: &Heard| heard.0.load(Ordering::Relaxed);
+        assert_eq!(count(&sheet), 1, "the host sheet still hears the room");
+        assert_eq!(count(&guest), 1, "and so does the guest screen");
+        assert_eq!(count(&gone), 0, "a screen that went away hears nothing");
+        api.unsubscribe(sheet_id);
+        api.unsubscribe(guest_id);
+        assert_eq!(api.listener_count(), base);
     }
 
     /// Every phase has a distinct FFI spelling: a copy-paste in `phase_of` would

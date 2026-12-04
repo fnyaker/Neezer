@@ -38,6 +38,12 @@ pub trait TapSource: Send {
     fn dropped(&self) -> u64;
     /// Throw away what is queued.
     fn clear(&mut self);
+    /// Frames rendered but not yet heard (the output's latency): what the
+    /// analysis holds back so the picture lands with the sound. 0 = unknown,
+    /// analyse at once.
+    fn latency_frames(&self) -> u64 {
+        0
+    }
 }
 
 /// How the visualiser opens its subscription. `None` = the engine has no tap

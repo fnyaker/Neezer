@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.trackactions
 
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzLibrary
+import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.designsystem.NzGlyph
 import uniffi.nz_ffi.MenuActor
 import uniffi.nz_ffi.MenuContext
@@ -75,7 +77,11 @@ interface TrackActionsService {
     suspend fun shareLink(kind: String, id: String): String
 }
 
-/** The one real implementation: this lot's `nz-ffi` methods. */
+/**
+ * The one real implementation: this lot's `nz-ffi` methods. Each write says
+ * what it changed ([NzLibrary]) once it is accepted — here, not in the model,
+ * so the tests' fakes have nothing to imitate.
+ */
 class NzTrackActionsService(private val screens: Screens) : TrackActionsService {
     override fun actor(): MenuActor = screens.menuActor()
 
@@ -89,18 +95,22 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
         playlistId: String,
         title: String,
         keys: List<String>,
-    ): Int = screens.addToPlaylist(playlistId, title, keys).toInt()
+    ): Int = NzLibrary.after(NzShelf.Playlists) { screens.addToPlaylist(playlistId, title, keys).toInt() }
+        // An open page of this playlist re-reads on resume instead of writing
+        // over a version it no longer has (a 409, then the edit undone).
+        .also { NzLibrary.playlistChanged(playlistId) }
 
     override suspend fun createPlaylist(title: String, keys: List<String>): PlaylistChoice =
-        screens.createPlaylistFrom(title, keys)
+        NzLibrary.after(NzShelf.Playlists) { screens.createPlaylistFrom(title, keys) }
+            .also { NzLibrary.playlistChanged(it.id) }
 
     override suspend fun like(key: String) = screens.like(key)
 
     override suspend fun unlike(key: String) = screens.unlike(key)
 
-    override suspend fun dislike(key: String) = screens.dislike(key)
+    override suspend fun dislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.dislike(key) }
 
-    override suspend fun undislike(key: String) = screens.undislike(key)
+    override suspend fun undislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.undislike(key) }
 
     override suspend fun replaceCandidates(
         key: String,
@@ -108,19 +118,33 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
         fallbacks: Boolean,
     ): ReplaceAnswer = screens.replaceCandidates(key, query, fallbacks)
 
+    // A replacement or a deletion rewrites the favourites, the playlists and the
+    // albums that held the title: those shelves move when the write is accepted,
+    // and again when its server job ends (the tab read in between is stale).
     override suspend fun replace(key: String, candidate: String): MutationReport =
-        screens.replace(key, candidate)
+        NzLibrary.after(*REWRITTEN) { screens.replace(key, candidate) }
 
-    override suspend fun replaceStatus(job: String): MutationReport = screens.replaceStatus(job)
+    override suspend fun replaceStatus(job: String): MutationReport = ended(screens.replaceStatus(job))
 
-    override suspend fun deleteTracks(keys: List<String>): MutationReport = screens.deleteTracks(keys)
+    override suspend fun deleteTracks(keys: List<String>): MutationReport =
+        NzLibrary.after(*REWRITTEN) { screens.deleteTracks(keys) }
 
-    override suspend fun deleteStatus(job: String): MutationReport = screens.deleteStatus(job)
+    override suspend fun deleteStatus(job: String): MutationReport = ended(screens.deleteStatus(job))
 
     override suspend fun deleteUploads(keys: List<String>): MutationReport =
         screens.deleteUploads(keys)
 
     override suspend fun shareLink(kind: String, id: String): String = screens.shareLink(kind, id)
+
+    /** A job that ended well changed the shelves it rewrote. */
+    private fun ended(report: MutationReport): MutationReport {
+        if (!report.running && report.ok) NzLibrary.changed(*REWRITTEN)
+        return report
+    }
+
+    private companion object {
+        val REWRITTEN = arrayOf(NzShelf.Favorites, NzShelf.Playlists, NzShelf.Albums)
+    }
 }
 
 /**

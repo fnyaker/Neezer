@@ -725,7 +725,7 @@ internal fun LazyListScope.trackRows(
                 onMore = { onMore(row) },
                 onSwipeQueue = { onQueue(row) },
                 onAdd = onAdd?.let { add -> { add(row) } },
-                liked = likedOverride[row.key] ?: row.liked,
+                liked = fr.neezer.mobile.bridge.rememberLiked(row.key, likedOverride[row.key] ?: row.liked),
                 onLike = onLike?.let { like -> { like(row) } },
                 number = if (numbered) index + 1 else null,
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),

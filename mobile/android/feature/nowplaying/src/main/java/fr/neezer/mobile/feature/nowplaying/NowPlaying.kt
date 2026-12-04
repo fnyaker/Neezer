@@ -917,7 +917,7 @@ internal fun nowPlayingRow(now: uniffi.nz_ffi.NowPlaying): uniffi.nz_ffi.TrackRo
         durationS = now.durationS.toUInt(),
         cover = now.cover,
         explicit = false,
-        liked = now.liked,
+        liked = fr.neezer.mobile.bridge.NzLikes.liked(now.key, now.liked),
         disliked = false,
         unavailable = false,
         downloaded = false,

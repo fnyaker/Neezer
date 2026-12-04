@@ -108,10 +108,18 @@ class LibraryDeviceTest {
         settle()
         capture("mb8-device-bibliotheque.png")
         assertTrue("the list asked its route (${bench.routes})", bench.routes.any { it == "GET /api/me/favorites" })
+        // The LIST is one request. The session also reads the hearts' ids once
+        // (`/api/me/favorite-ids`, `NzLikes.refresh` at sign-in, the web's
+        // `favorites` store) — a session's request, not the screen's: the
+        // library tag counts it too (measured on CI: 2 = the list + the ids).
         assertEquals(
-            "8 000 favourites are ONE request",
-            1uL,
-            stats.fold(0uL) { total, row -> total + row.requests },
+            "8 000 favourites are ONE request (${bench.routes})",
+            1,
+            bench.routes.count { it == "GET /api/me/favorites" },
+        )
+        assertTrue(
+            "nothing but the list and the hearts' ids ($stats)",
+            stats.fold(0uL) { total, row -> total + row.requests } <= 2uL,
         )
 
         // The last row is reachable: the pages really come from the handle.

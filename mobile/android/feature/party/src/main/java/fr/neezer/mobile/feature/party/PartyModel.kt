@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.PartyPhase
 import uniffi.nz_ffi.PartyRole
@@ -77,27 +78,59 @@ class PartyModel(
 
     /** The last trim a run of taps asked for, applied once they stop. */
     private var trimJob: Job? = null
+    @Volatile
     private var trimDraft: Int = 0
-    private var subscribed = false
+
+    /** This model's one listener in Rust, removed by [dispose]. */
+    private var subscription: PartySubscription? = null
 
     /**
-     * The door's own question, asked once when it is first drawn (rule 7): one
-     * `OPTIONS`, on the `Prefetch` lane, and a DOUBT never hides the door.
+     * The door is drawn. Three things, none of them a storm (rule 3):
+     *
+     * - the door's own question (rule 7): one `OPTIONS`, answered once per
+     *   process by the service, and a DOUBT never hides the door;
+     * - the party as Rust holds it RIGHT NOW (an in-memory read, no request) and
+     *   this model's listener, so a party started from another screen — or by
+     *   the resume below — tints the door without the sheet being opened;
+     * - the party this device was hosting before the app was killed, asked at
+     *   most once per PROCESS (`resumeAtLaunch`, the SPA's `maybeResumeHosting`:
+     *   one request, and only for somebody who hosted before).
      */
     fun probe() {
+        subscribe()
+        push(service.state())
         scope.launch { refreshSupport() }
+        scope.launch {
+            val resumed = try {
+                service.resumeAtLaunch()
+            } catch (_: Exception) {
+                null
+            }
+            if (resumed != null) push(service.state())
+        }
+    }
+
+    /**
+     * The door left the composition: its listener leaves Rust with it (audit
+     * finding 16 — it used to stay registered, holding this model, for the life
+     * of the process). A later [probe] or [open] subscribes again.
+     */
+    fun dispose() {
+        subscription?.close()
+        subscription = null
+        trimJob?.cancel()
     }
 
     /** The sheet was opened: the door's tap. */
     fun open() {
-        _state.value = _state.value.copy(open = true, message = null)
+        _state.update { it.copy(open = true, message = null) }
         subscribe()
         scope.launch { refreshSupport() }
         scope.launch { refresh() }
     }
 
     fun close() {
-        _state.value = _state.value.copy(open = false, confirmEnd = false)
+        _state.update { it.copy(open = false, confirmEnd = false) }
         trimJob?.cancel()
         // A draft that never landed is not a setting: apply it now, so the chip's
         // number and the device agree when the sheet closes.
@@ -110,22 +143,27 @@ class PartyModel(
     /** `startParty()`: one request, and the first line goes out with it. */
     fun start() {
         if (_state.value.busy) return
-        _state.value = _state.value.copy(busy = true, message = null)
+        _state.update { it.copy(busy = true, message = null) }
         scope.launch {
             try {
                 service.host()
-                push(service.state())
-                _state.value = _state.value.copy(
-                    busy = false,
-                    hosting = true,
-                    data = service.state(),
-                    confirmEnd = false,
-                )
+                val now = service.state()
+                push(now)
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        hosting = true,
+                        data = now,
+                        confirmEnd = false,
+                    )
+                }
             } catch (error: Exception) {
-                _state.value = _state.value.copy(
-                    busy = false,
-                    message = PartyCopy.START_FAILED + " · " + errorText(error),
-                )
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        message = PartyCopy.START_FAILED + " · " + errorText(error),
+                    )
+                }
             }
         }
     }
@@ -134,42 +172,49 @@ class PartyModel(
     fun end() {
         if (_state.value.busy) return
         if (!_state.value.confirmEnd) {
-            _state.value = _state.value.copy(confirmEnd = true)
+            _state.update { it.copy(confirmEnd = true) }
             return
         }
-        _state.value = _state.value.copy(busy = true)
+        _state.update { it.copy(busy = true) }
         scope.launch {
             try {
                 service.leave()
-                _state.value = _state.value.copy(
-                    busy = false,
-                    confirmEnd = false,
-                    hosting = false,
-                    data = service.state(),
-                    message = PartyCopy.ENDED,
-                    open = false,
-                )
+                val now = service.state()
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        confirmEnd = false,
+                        hosting = false,
+                        data = now,
+                        message = PartyCopy.ENDED,
+                        open = false,
+                    )
+                }
             } catch (error: Exception) {
-                _state.value = _state.value.copy(
-                    busy = false,
-                    confirmEnd = false,
-                    message = errorText(error),
-                )
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        confirmEnd = false,
+                        message = errorText(error),
+                    )
+                }
             }
         }
     }
 
     fun dismissConfirm() {
-        if (_state.value.confirmEnd) _state.value = _state.value.copy(confirmEnd = false)
+        if (_state.value.confirmEnd) _state.update { it.copy(confirmEnd = false) }
     }
 
     fun copyLink() {
         val link = _state.value.data?.link.orEmpty()
         if (link.isEmpty()) return
         val copied = share.copy(link)
-        _state.value = _state.value.copy(
-            message = if (copied) PartyCopy.COPIED else PartyCopy.COPY_FAILED,
-        )
+        _state.update {
+            it.copy(
+                message = if (copied) PartyCopy.COPIED else PartyCopy.COPY_FAILED,
+            )
+        }
     }
 
     fun shareLink() {
@@ -179,7 +224,7 @@ class PartyModel(
     }
 
     fun consumeMessage() {
-        if (_state.value.message != null) _state.value = _state.value.copy(message = null)
+        if (_state.value.message != null) _state.update { it.copy(message = null) }
     }
 
     /**
@@ -212,7 +257,7 @@ class PartyModel(
         }
         // A DOUBT never hides the door: only a server that really said "no".
         if (supported == false) {
-            _state.value = _state.value.copy(unsupported = true, open = false)
+            _state.update { it.copy(unsupported = true, open = false) }
         }
     }
 
@@ -223,24 +268,32 @@ class PartyModel(
         } catch (_: Exception) {
             null
         }
-        push(service.state())
+        val now = service.state()
+        push(now)
         if (resumed != null) {
-            _state.value = _state.value.copy(hosting = true, data = service.state())
+            _state.update { it.copy(hosting = true, data = now) }
         }
     }
 
     private fun subscribe() {
-        if (subscribed) return
-        subscribed = true
-        service.subscribe { data -> push(data) }
+        if (subscription != null) return
+        subscription = service.subscribe { data -> push(data) }
     }
 
+    /**
+     * One state, from Rust's thread (a push) or from Main (a read). Written with
+     * `update` — a compare-and-set — because the two race: a push that read the
+     * state before a tap wrote `busy`/`confirmEnd` and wrote after it used to
+     * put the tap's fields back (a lost update; audit finding 16).
+     */
     private fun push(data: PartyStateData) {
         val hosting = data.role is PartyRole.Host
         val ended = data.phase == PartyPhase.ENDED || data.phase == PartyPhase.IDLE
-        _state.value = _state.value.copy(
-            data = data,
-            hosting = hosting && !ended,
-        )
+        _state.update {
+            it.copy(
+                data = data,
+                hosting = hosting && !ended,
+            )
+        }
     }
 }

@@ -2,11 +2,14 @@ package fr.neezer.mobile.feature.admin
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,7 +42,9 @@ class AdminModelTest {
         toasts: MutableList<String> = mutableListOf(),
     ): AdminModel {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher)
+        // A child of `backgroundScope`: a job poll still running when the test
+        // ends is cancelled there, not advanced forever by runTest's final idle.
+        val scope = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
         scopes += scope
         return AdminModel(
             service = service,
@@ -441,5 +446,116 @@ class AdminModelTest {
         assertTrue(model.state.automatch.data?.running == true)
         model.cancelAutomatch()
         assertTrue(model.state.automatch.data?.cancel == true)
+    }
+
+    /**
+     * Finding 10: a job's poll lives through a blip. Before, one failed read
+     * ended the loop (`onFailure = { false }`) and the card stayed on « en cours »
+     * for good (measured on the old code: 1 read, then none, and no cause
+     * shown). Now the card keeps its numbers and says WHY, the reads back off
+     * (1.5, 3, 6, 12, 24, 30 s — 5 reads in the first 60 s of a dead link where
+     * a fixed cadence sends 40), and the first answer that comes back resumes
+     * the cadence until the server says the job ended.
+     */
+    @Test
+    fun a_failed_poll_read_keeps_watching_with_its_cause_and_a_bounded_backoff() = runTest {
+        val service = FakeAdminService()
+        val toasts = mutableListOf<String>()
+        val model = model(service, toasts)
+        model.open(AdminModel.SECTION_SERVER)
+        model.startAnalysis(force = false, workers = 0u)
+        service.calls.clear()
+        service.failures["analysis"] = IllegalStateException("Hors ligne")
+
+        advanceTimeBy(1_600)
+        assertEquals("the first read failed", 1, service.calls.count { it == "analysis" })
+        assertTrue("the card still says the job runs", model.state.analysis.data?.running == true)
+        assertEquals(
+            "and it says why its numbers stopped moving",
+            AdminModel.POLL_LAG_PREFIX + "Hors ligne",
+            model.state.analysis.failure,
+        )
+
+        advanceTimeBy(2_000) // t = 3.6 s: the second read waits 3 s, not 1.5
+        assertEquals("backed off: no second read at the old cadence", 1, service.calls.count { it == "analysis" })
+        advanceTimeBy(1_100) // t = 4.7 s
+        assertEquals("the second read came (old code: never)", 2, service.calls.count { it == "analysis" })
+
+        advanceTimeBy(60_000 - 4_700) // t = 60 s
+        assertEquals("5 reads in 60 s of a dead link, never a storm", 5, service.calls.count { it == "analysis" })
+        assertTrue("nothing said the job ended", toasts.none { it.contains("terminé") })
+
+        // The link is back: the next read (t = 76.5 s) answers, the cause goes,
+        // and the cadence is 1.5 s again until the server says it is over.
+        service.failures.remove("analysis")
+        advanceTimeBy(16_600)
+        assertEquals(6, service.calls.count { it == "analysis" })
+        assertNull("the cause left with the answer", model.state.analysis.failure)
+        assertTrue(model.state.analysis.data?.running == true)
+        advanceTimeBy(1_600)
+        assertEquals(7, service.calls.count { it == "analysis" })
+        assertFalse("the server said it ended: a terminal state", model.state.analysis.data?.running == true)
+        advanceTimeBy(60_000)
+        assertEquals("and nothing ticks once it ended", 7, service.calls.count { it == "analysis" })
+    }
+
+    /**
+     * A job already running when the page opens is watched, on a dispatcher
+     * that queues like the main thread. Before, `pollIfRunning()` ran right
+     * after the twelve `launch`es, before any card had read anything — so a cold
+     * open never polled and the card froze (measured on the old code: 1 read of
+     * `analysis`, the open's own, after 1.6 s; now 2).
+     */
+    @Test
+    fun a_job_running_at_a_cold_open_is_polled() = runTest {
+        val service = FakeAdminService()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        // A child of `backgroundScope`: a job poll still running when the test
+        // ends is cancelled there, not advanced forever by runTest's final idle.
+        val scope = CoroutineScope(Job(backgroundScope.coroutineContext[Job]) + dispatcher)
+        scopes += scope
+        val model = AdminModel(service = service, scope = scope, io = dispatcher, toast = {}, clock = { 0L })
+        model.open(AdminModel.SECTION_SERVER)
+        runCurrent()
+        assertTrue("the fixture's analysis runs", model.state.analysis.data?.running == true)
+        assertEquals(1, service.calls.count { it == "analysis" })
+
+        advanceTimeBy(1_600)
+        assertEquals("the running job is read again", 2, service.calls.count { it == "analysis" })
+    }
+
+    /** The backoff's numbers, pinned: the cadence, doubled per miss, capped. */
+    @Test
+    fun the_poll_backoff_is_bounded() {
+        assertEquals(1_500L, jobPollDelay(1_500, 0))
+        assertEquals(3_000L, jobPollDelay(1_500, 1))
+        assertEquals(24_000L, jobPollDelay(1_500, 4))
+        assertEquals(JOB_POLL_MAX_MS, jobPollDelay(1_500, 5))
+        assertEquals("no overflow after a night offline", JOB_POLL_MAX_MS, jobPollDelay(1_500, 10_000))
+    }
+
+    /**
+     * A closed screen is not a failed read: a [kotlinx.coroutines.CancellationException]
+     * thrown by the read leaves the loop, it is never counted as a miss and
+     * retried (what a `runCatching` around the read did).
+     */
+    @Test
+    fun a_cancelled_read_ends_the_poll_instead_of_retrying() = runTest {
+        var reads = 0
+        var misses = 0
+        val ended = runCatching {
+            pollJob(
+                cadenceMs = 1_000,
+                read = {
+                    reads += 1
+                    throw kotlinx.coroutines.CancellationException("écran fermé")
+                },
+                onAnswer = { true },
+                onMiss = { misses += 1 },
+            )
+        }
+        assertTrue(ended.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(1, reads)
+        assertEquals(0, misses)
     }
 }

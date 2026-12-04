@@ -45,6 +45,18 @@ fun FlowSteer(
     val model = remember(service, player, scope) { service?.let { HomeModel(it, player, scope) } } ?: return
     LaunchedEffect(model) { model.loadFlow() }
     val state by model.state.collectAsState()
+    // The home card moved the Flow: this row re-reads.
+    val flowChange by HomeModel.flowChanges.collectAsState()
+    LaunchedEffect(model, flowChange) { model.syncFlow(flowChange) }
+    // Réglages › Découverte moved the level: the picker reads it again.
+    val libraryChange by fr.neezer.mobile.bridge.NzLibrary.total.collectAsState()
+    val discoverySeen = androidx.compose.runtime.remember(model) {
+        java.util.concurrent.atomic.AtomicLong(fr.neezer.mobile.bridge.NzLibrary.version(fr.neezer.mobile.bridge.NzShelf.Discovery))
+    }
+    LaunchedEffect(model, libraryChange) {
+        val now = fr.neezer.mobile.bridge.NzLibrary.version(fr.neezer.mobile.bridge.NzShelf.Discovery)
+        if (discoverySeen.getAndSet(now) != now) model.syncFlow(HomeModel.FlowChange(Long.MAX_VALUE, null))
+    }
     Box(modifier) {
         FlowControls(
             state = state.copy(flow = state.flow?.copy(live = true, waiting = waiting)),

@@ -167,6 +167,38 @@ pub struct Core {
     /// One write lane per heart/thumb, so two taps reach the server in order
     /// and only the last is sent (`actions/lanes.rs`).
     write_lanes: crate::actions::WriteLanes,
+    /// The titles the person starred, as normalised keys — the web's
+    /// `favorites` store (`stores.js`). `None` until the device's copy of
+    /// `/me/favorite-ids` is read (once, lazily) or a fresh answer lands. The
+    /// player's snapshot reads it, so the heart of what plays says the truth
+    /// (it used to say « non aimé » for every title), and every heart write
+    /// patches it before its request (`actions::set_track_favorite`).
+    liked: RwLock<Liked>,
+}
+
+/// The starred set as the server last said it, and the hearts flipped since.
+#[derive(Default)]
+struct Liked {
+    /// `/me/favorite-ids`'s tracks; `None` while no copy was read.
+    set: Option<std::collections::HashSet<String>>,
+    /// Every heart flipped in this process, its last state: it wins over the
+    /// set (a write may still be on its way), and it alone is never "the set"
+    /// — one tap on a device with no copy must not unlight every other row.
+    touched: std::collections::HashMap<String, bool>,
+    /// The device's copy was looked for. A device with none (a fresh install,
+    /// a server that refused `/me/favorite-ids`) used to look again on EVERY
+    /// heart drawn — a file open per row per frame, on the UI thread: the
+    /// 4 000-row queue's suite ran twice as slow on the emulator (PR #502).
+    copy_read: bool,
+}
+
+impl Liked {
+    fn get(&self, key: &str) -> Option<bool> {
+        if let Some(on) = self.touched.get(key) {
+            return Some(*on);
+        }
+        self.set.as_ref().map(|set| set.contains(key))
+    }
 }
 
 impl std::fmt::Debug for Core {
@@ -211,6 +243,7 @@ impl Core {
             queue_bytes: AtomicU64::new(0),
             player_rebuffers: AtomicU64::new(0),
             write_lanes: Default::default(),
+            liked: RwLock::new(Liked::default()),
         };
 
         // The server the person configured survives a restart (rule 7): the
@@ -447,6 +480,85 @@ pub struct Memory {
     pub queue_bytes: u64,
     pub lists_bytes: u64,
     pub api_cache_mem_bytes: u64,
+}
+
+/// A track key as the hearts compare it: `kind:id` loses its prefix, and an old
+/// Deezer number becomes the UUID its row has (`trackkey.js#migrateKey`).
+pub(crate) fn liked_key(raw: &str) -> String {
+    let bare = match raw.split_once(':') {
+        Some((_, id)) if !id.is_empty() => id,
+        _ => raw,
+    };
+    nz_player::migrate_key(bare)
+}
+
+impl Core {
+    /// What the hearts know of this title: the last tap in this process, else
+    /// the server's set — `None` when neither says anything (no copy yet). No
+    /// request, and no disk after the first call (the device's copy is read
+    /// once).
+    pub fn track_liked(&self, keys: &[&str]) -> Option<bool> {
+        self.ensure_liked();
+        let guard = self.liked.read().unwrap_or_else(|err| err.into_inner());
+        let mut answer = None;
+        for key in keys.iter().filter(|key| !key.is_empty()) {
+            match guard.get(&liked_key(key)) {
+                Some(true) => return Some(true),
+                Some(false) => answer = Some(false),
+                None => {}
+            }
+        }
+        answer
+    }
+
+    /// Is this title starred? `false` while nothing is known.
+    pub fn is_track_liked(&self, keys: &[&str]) -> bool {
+        self.track_liked(keys).unwrap_or(false)
+    }
+
+    /// One heart flipped: the hearts follow at once (and back on a refusal).
+    pub(crate) fn mark_liked(&self, key: &str, on: bool) {
+        self.ensure_liked();
+        self.liked
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .touched
+            .insert(liked_key(key), on);
+    }
+
+    /// A fresh `/me/favorite-ids` answer replaces the set (the taps of this
+    /// process still win: one may be on its way).
+    pub(crate) fn seed_liked(&self, ids: &[String]) {
+        let set = ids.iter().map(|id| liked_key(id)).collect();
+        self.liked
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .set = Some(set);
+    }
+
+    /// Forgets everything (a logout: the next account's hearts are its own).
+    pub(crate) fn forget_liked(&self) {
+        *self.liked.write().unwrap_or_else(|err| err.into_inner()) = Liked::default();
+    }
+
+    fn ensure_liked(&self) {
+        {
+            let guard = self.liked.read().unwrap_or_else(|err| err.into_inner());
+            if guard.set.is_some() || guard.copy_read {
+                return;
+            }
+        }
+        // Once per process (and per account): a miss is remembered too. A later
+        // answer of the server lands through `seed_liked`, never through here.
+        let copy = self.cached_favorite_ids();
+        let mut guard = self.liked.write().unwrap_or_else(|err| err.into_inner());
+        guard.copy_read = true;
+        if let Some(ids) = copy
+            && guard.set.is_none()
+        {
+            guard.set = Some(ids.tracks.iter().map(|id| liked_key(id)).collect());
+        }
+    }
 }
 
 #[cfg(test)]

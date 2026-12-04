@@ -96,7 +96,10 @@ the code under it was broken:
   finish with nothing pending (`_settle`), the cache tests move a fake clock, the daemon test waits
   for its socket. A fixed sleep is both too long and, on a loaded CI machine, too short — and an
   assertion that something did NOT happen is only meaningful once the thing that could have done
-  it has run.
+  it has run. Wait on what the code really does, not on what you expect it to fetch:
+  `webapp/test/flowfade/run.mjs` first waited for "the head of title n+1 served", but the player
+  may prefetch n+2 first, and three taps then measured 9 moves. It now waits until any head has
+  been served for a title the screen has not shown yet (`headAhead`): 46 of 46 checks pass, three runs in a row.
 - **Count, don't time.** "The import is fast" is a statement budget (`count_statements` in
   `tests/test_deezer.py`), not `elapsed < 15`: exact, machine-independent, and an N+1 query moves
   it by thousands. The time bound it replaced could not see a re-sync rewriting every row.

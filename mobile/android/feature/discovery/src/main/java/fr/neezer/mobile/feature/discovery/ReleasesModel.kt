@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.discovery
 
 import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.bridge.screenFlow
 import kotlinx.coroutines.CancellationException
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.ReleaseGroupData
 import uniffi.nz_ffi.ReleaseRowData
@@ -45,6 +48,12 @@ class ReleasesModel(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val toast: (String) -> Unit = ::discToast,
+    /**
+     * Where « Ajouter aux favoris » runs: the process's scope, so leaving the
+     * page under the request never cancels it after the core flipped its copy
+     * (audit 2026-12-03, finding 3). A test hands in its own.
+     */
+    private val writes: CoroutineScope = NzWrites.scope,
 ) {
     data class State(
         /** What to draw: loading, the feed (with the cache flag), or the cause. */
@@ -149,13 +158,16 @@ class ReleasesModel(
         val key = group.release.key
         if (key in _state.value.saved) return
         _state.update { it.copy(saved = it.saved + key) }
-        scope.launch {
-            runCatching { withContext(io) { service.favoriteRelease(group.release) } }
-                .onSuccess { toast("Ajouté à vos favoris") }
-                .onFailure {
-                    _state.update { state -> state.copy(saved = state.saved - key) }
-                    toast("Échec de la mise à jour : ${NzErrors.text(it)}")
-                }
+        writes.launch {
+            try {
+                withContext(io) { service.favoriteRelease(group.release) }
+                toast("Ajouté à vos favoris")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state -> state.copy(saved = state.saved - key) }
+                toast("Échec de la mise à jour : ${NzErrors.text(e)}")
+            }
         }
     }
 
@@ -220,6 +232,11 @@ class ReleaseShelfModel(
         val rows: List<TrackRow> = emptyList(),
         /** How many rows the filter left, which the handle owns. */
         val rowCount: Int = 0,
+        /**
+         * Moves each time the handle was re-filtered or re-sorted: the screen's
+         * window is rebuilt on it (its pages belong to the previous order).
+         */
+        val wake: Long = 0,
     ) {
         val page: ShelfPage? get() = (screen as? ScreenState.Ready)?.data
 
@@ -233,6 +250,17 @@ class ReleaseShelfModel(
 
     private var loading: Job? = null
 
+    /** The ONE live re-projection: a newer search, sort or arrow cancels the last. */
+    private var rowsJob: Job? = null
+
+    /**
+     * The handle is one shared object: a filter, a sort, a window and a whole
+     * read never interleave. Without it a slow « v » finishing after « voisin »
+     * left the handle filtered on « v » under the box that says « voisin »
+     * (audit 2026-12-03, finding 15).
+     */
+    private val handleLock = Mutex()
+
     fun load() {
         if (loading?.isActive == true) return
         loading = scope.launch {
@@ -241,7 +269,7 @@ class ReleaseShelfModel(
                 fresh = { withContext(io) { freshPage() } },
             ).collect { screen ->
                 _state.update { it.copy(screen = screen) }
-                if (screen is ScreenState.Ready) refreshRows()
+                if (screen is ScreenState.Ready) refresh()
             }
         }
     }
@@ -264,58 +292,85 @@ class ReleaseShelfModel(
     /** The search box: the handle folds (`appcore::fold`), accents included. */
     fun search(query: String) {
         _state.update { it.copy(query = query) }
-        scope.launch { refreshRows() }
+        refresh()
     }
 
     /** `SORTS`'s picker, and the arrow that reverses it. */
     fun sort(by: String) {
         _state.update { it.copy(sort = by) }
-        scope.launch { refreshRows() }
+        refresh()
     }
 
     fun reverse() {
         _state.update { it.copy(descending = !it.descending) }
-        scope.launch { refreshRows() }
+        refresh()
     }
 
-    /** « Lire »: the shelf's titles, in the order they are shown. */
-    fun playAll() {
-        val rows = _state.value.rows
-        if (rows.isEmpty()) return
-        player.playList(rows, 0, CONTEXT_RELEASES, kind)
-    }
+    /**
+     * « Lire »: the WHOLE shelf, in the order it is shown — every row of the
+     * handle (pages of 128), not the 64 the list drew first (a 400-title shelf
+     * queued 64).
+     */
+    fun playAll() = playShelf(from = null, shuffled = false)
 
-    /** « Mélanger »: the same rows, shuffled by the player's own shuffle. */
-    fun shuffle() {
-        val rows = _state.value.rows
-        if (rows.isEmpty()) return
-        player.shuffleList(rows, CONTEXT_RELEASES, kind)
-    }
+    /** « Mélanger »: the same whole shelf, shuffled by the player's own shuffle. */
+    fun shuffle() = playShelf(from = null, shuffled = true)
 
-    /** One row of the list: it plays, its ⋯ is MB10's menu (the entry's). */
-    fun playRow(row: TrackRow) {
-        val rows = _state.value.rows
-        val start = rows.indexOfFirst { it.key == row.key }.coerceAtLeast(0)
-        player.playList(rows, start, CONTEXT_RELEASES, kind)
-    }
+    /** One row of the list: the whole shelf, from that row; its ⋯ is MB10's menu (the entry's). */
+    fun playRow(row: TrackRow) = playShelf(from = row, shuffled = false)
 
     fun queueNext(row: TrackRow) = player.playNext(row)
+
+    private fun playShelf(from: TrackRow?, shuffled: Boolean) {
+        val page = _state.value.page ?: return
+        if (_state.value.rowCount == 0) return
+        scope.launch {
+            // Under the lock: never a page read halfway through a re-filter.
+            val rows = handleLock.withLock { withContext(io) { page.rows.all() } }
+            if (rows.isEmpty()) return@launch
+            if (shuffled) {
+                player.shuffleList(rows, CONTEXT_RELEASES, kind)
+            } else {
+                val start = if (from == null) 0 else rows.indexOfFirst { it.key == from.key }.coerceAtLeast(0)
+                player.playList(rows, start, CONTEXT_RELEASES, kind)
+            }
+        }
+    }
+
+    /** One live re-projection: the previous one is cancelled, its answer dropped. */
+    private fun refresh() {
+        rowsJob?.cancel()
+        rowsJob = scope.launch { refreshRows() }
+    }
 
     /**
      * The list as the toolbar leaves it: the handle folds the search
      * (`appcore::fold`, accents included), sorts, then hands one PAGE back —
-     * a shelf of 400 titles is 64 rows on screen, never 400 records.
+     * the list's first 64 rows, never 400 records. The screen windows the rest
+     * from the same handle as the list is scrolled (it drew only these 64
+     * before: a 400-title shelf showed 64).
+     *
+     * The query, sort and direction are read once the handle is ours, and the
+     * answer is painted only if they are still what the toolbar shows: a
+     * result always belongs to the query that asked for it.
      */
     private suspend fun refreshRows() {
         val page = _state.value.page ?: return
-        val state = _state.value
-        val count = withContext(io) {
-            val filtered = page.rows.filter(state.query)
-            page.rows.sort(sortKey(state.sort), state.descending)
-            filtered
+        handleLock.withLock {
+            val asked = _state.value
+            val (count, rows) = withContext(io) {
+                val filtered = page.rows.filter(asked.query)
+                page.rows.sort(sortKey(asked.sort), asked.descending)
+                filtered to page.rows.window(0, PAGE)
+            }
+            val now = _state.value
+            if (now.page !== page || now.query != asked.query || now.sort != asked.sort ||
+                now.descending != asked.descending
+            ) {
+                return@withLock
+            }
+            _state.update { it.copy(rows = rows, rowCount = count, wake = it.wake + 1) }
         }
-        val rows = withContext(io) { page.rows.window(0, PAGE) }
-        _state.update { it.copy(rows = rows, rowCount = count) }
     }
 
     companion object {

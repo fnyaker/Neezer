@@ -568,7 +568,7 @@ private fun Tracks(
                     onMore = { actions.more(row, index) },
                     onSwipeQueue = { actions.queueNext(row) },
                     modifier = motion,
-                    liked = state.likedOverride[row.key] ?: row.liked,
+                    liked = fr.neezer.mobile.bridge.rememberLiked(row.key, state.likedOverride[row.key] ?: row.liked),
                     onLike = actions.like?.let { like -> { like(row) } },
                     onAdd = actions.add?.let { add -> { add(row) } },
                     number = index + 1,

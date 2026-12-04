@@ -364,6 +364,9 @@ class AdminModel(
             }
             section?.let { answer ->
                 answer.onFailure { error -> state = state.copy(actionError = AdminCopy.guardMessage(error)) }
+                // A job card read again that says `running` is watched (no-op
+                // when its loop already runs: one loop per job).
+                answer.onSuccess { pollIfRunning() }
             }
         }
     }
@@ -719,9 +722,11 @@ class AdminModel(
             launch { card({ service.cachedSimilar() }, { service.similar() }) { state = state.copy(similar = it) } }
             launch { card({ service.cachedAutomatch() }, { service.automatch() }) { state = state.copy(automatch = it) } }
             launch { card({ service.cachedTranscribe() }, { service.transcribe(false) }) { state = state.copy(transcribe = it) } }
-            // A job that was still running when the page was left resumes its
-            // poll: the server did not stop because the screen closed.
-            pollIfRunning()
+            // A job that is running when the page opens is watched: the server
+            // did not stop because the screen closed. Asked by each card once
+            // its FRESH answer is in (`card`), not here — here the twelve reads
+            // have not even started on the main thread, so a job running at a
+            // cold open was never polled and its card froze on « en cours ».
         }
     }
 
@@ -741,6 +746,9 @@ class AdminModel(
                     is ScreenState.Failed -> Section(failure = screen.cause)
                 },
             )
+            // Only the server's own answer starts a poll: a copy saying
+            // `running` may be hours old.
+            if (screen is ScreenState.Ready && !screen.stale) pollIfRunning()
         }
     }
 
@@ -1108,26 +1116,41 @@ class AdminModel(
     /**
      * ONE loop per job, at the SPA's own cadence, and it stops the moment the
      * server says the job is over — never a tick for nothing.
+     *
+     * A read that fails does NOT end it ([pollJob]): it used to (`onFailure =
+     * { false }`), so one blip froze the card on « en cours » for good and even
+     * toasted « Archivage terminé » for a job still running. Now the card keeps
+     * its last numbers, says the cause under them ([Section.failure], with
+     * « Réessayer »), and the loop reads again after a bounded backoff.
      */
     private fun poll(kind: String) {
         if (!polls.add(kind)) return
         scope.launch {
             try {
-                while (true) {
-                    delay(cadenceOf(kind))
-                    val answer = withContext(io) { runCatching { sampleJob(kind) } }
-                    val running = answer.fold(
-                        onSuccess = { job ->
-                            applyJob(kind, job)
-                        },
-                        onFailure = { false },
-                    )
-                    if (!running) break
-                }
+                pollJob(
+                    cadenceMs = cadenceOf(kind),
+                    read = { withContext(io) { sampleJob(kind) } },
+                    onAnswer = { job -> applyJob(kind, job) },
+                    onMiss = { error -> lagJob(kind, POLL_LAG_PREFIX + AdminCopy.guardMessage(error)) },
+                )
             } finally {
                 polls.remove(kind)
             }
             finished(kind)
+        }
+    }
+
+    /** The card keeps what it drew and names why it stopped moving. */
+    private fun lagJob(kind: String, cause: String) {
+        state = when (kind) {
+            JOB_ARCHIVE -> state.copy(archive = state.archive.copy(loading = false, failure = cause))
+            JOB_MIGRATE -> state.copy(migrate = state.migrate.copy(loading = false, failure = cause))
+            JOB_ANALYSIS -> state.copy(analysis = state.analysis.copy(loading = false, failure = cause))
+            JOB_ENRICH -> state.copy(enrich = state.enrich.copy(loading = false, failure = cause))
+            JOB_CREDITS -> state.copy(credits = state.credits.copy(loading = false, failure = cause))
+            JOB_SIMILAR -> state.copy(similar = state.similar.copy(loading = false, failure = cause))
+            JOB_AUTOMATCH -> state.copy(automatch = state.automatch.copy(loading = false, failure = cause))
+            else -> state
         }
     }
 
@@ -1264,6 +1287,9 @@ class AdminModel(
         const val JOB_CREDITS: String = "credits"
         const val JOB_SIMILAR: String = "similar"
         const val JOB_AUTOMATCH: String = "automatch"
+
+        /** What a job card says while its poll cannot reach the server. */
+        const val POLL_LAG_PREFIX: String = "Progression non actualisée : "
 
         /** `Stats.svelte`'s number field: two decimals at most, no trailing zeros. */
         fun formatQuota(gb: Double): String =

@@ -689,6 +689,14 @@ impl Screens {
         Ok(page_data(self.core(), &page))
     }
 
+    /// The archive poll: the show's fresh header, ONE request (no markers). The
+    /// device's rows and cursor are kept — the first page's rows are updated in
+    /// place, never cut back to 50 (`Core::show_status`).
+    pub async fn podcast_show_status(&self, id: String) -> Result<ShowData, NzError> {
+        let show = self.core().show_status(&id).await.map_err(NzError::from)?;
+        Ok(ShowData::from(&show))
+    }
+
     /// The episodes `start..start+count` this device holds, for the rows a
     /// windowed list is about to draw. **No request**: the page is already in.
     pub fn podcast_episode_cards(&self, id: String, start: u32, count: u32) -> Vec<EpisodeData> {

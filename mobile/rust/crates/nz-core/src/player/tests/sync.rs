@@ -472,3 +472,21 @@ fn a_row_that_starts_lands_in_the_recent_albums_even_through_a_handover() {
     assert_eq!(albums(&player), ["al-c", "al-b", "al-a"]);
     player.shutdown();
 }
+
+/// The heart of the title PLAYING says the truth. The snapshot used to build
+/// it with a hard-coded `false`, so the player's heart was empty for a starred
+/// title and stayed empty after a tap.
+#[test]
+fn the_snapshot_heart_follows_the_starred_set() {
+    let mut rig = rig(Fixture::Whole);
+    rig.queue(1);
+    let key = rig.shown().expect("a title plays");
+    assert!(!rig.player.snapshot().current.expect("now").liked);
+    rig.player.core.mark_liked(&key, true);
+    assert!(rig.player.snapshot().current.expect("now").liked, "starred");
+    rig.player.core.mark_liked(&key, false);
+    assert!(
+        !rig.player.snapshot().current.expect("now").liked,
+        "unstarred"
+    );
+}

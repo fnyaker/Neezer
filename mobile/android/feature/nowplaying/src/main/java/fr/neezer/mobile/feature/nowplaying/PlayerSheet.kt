@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
+import fr.neezer.mobile.bridge.NzLikes
+import fr.neezer.mobile.bridge.rememberLiked
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzGlyph
@@ -533,33 +535,38 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                 },
             )
         }
-        val liked = now?.liked == true
+        // The hearts' one truth: a title liked from a list is lit here, and a
+        // tap here lights every list behind (the snapshot's own flag is the
+        // fallback; it used to be the only source and stayed empty).
+        val liked = rememberLiked(now?.key.orEmpty(), now?.liked == true)
         GlyphIconButton(
             glyph = if (liked) NzGlyph.HeartFilled else NzGlyph.Heart,
             contentDescription = if (liked) "Retirer des favoris" else "Ajouter aux favoris",
             onClick = {
-                val key = now?.key ?: return@GlyphIconButton
+                val key = now?.key?.takeIf { it.isNotEmpty() } ?: return@GlyphIconButton
                 val target = screens ?: return@GlyphIconButton
-                // Optimistic: the glyph flips on the next snapshot; a failure says
-                // why and offers the retry (rule 3), never a silent revert.
-                scope.launch {
-                    runCatching { if (liked) target.unlike(key) else target.like(key) }
-                        .onFailure {
-                            fr.neezer.mobile.designsystem.NzToasts.show(
-                                text = NowPlayingCore.cause(it),
-                                actionLabel = "Réessayer",
-                                // The SAME write again: a failed « retirer » retried
-                                // used to like the title back.
-                                onAction = {
-                                    scope.launch {
-                                        runCatching { if (liked) target.unlike(key) else target.like(key) }
-                                        model.refresh()
-                                    }
-                                },
-                            )
-                        }
-                    model.refresh()
+                val next = !NzLikes.liked(key, now.liked)
+                // Optimistic: the glyph flips in this frame; a failure says why,
+                // puts it back and offers the SAME write again (rule 3).
+                NzLikes.touch(key, next)
+                fun write() {
+                    scope.launch {
+                        runCatching { if (next) target.like(key) else target.unlike(key) }
+                            .onFailure {
+                                if (NzLikes.liked(key, now.liked) != next) return@onFailure
+                                NzLikes.touch(key, !next)
+                                fr.neezer.mobile.designsystem.NzToasts.show(
+                                    text = NowPlayingCore.cause(it),
+                                    actionLabel = "Réessayer",
+                                    onAction = {
+                                        NzLikes.touch(key, next)
+                                        write()
+                                    },
+                                )
+                            }
+                    }
                 }
+                write()
             },
             size = 24.dp,
             tint = if (liked) colors.hrt else colors.dim,

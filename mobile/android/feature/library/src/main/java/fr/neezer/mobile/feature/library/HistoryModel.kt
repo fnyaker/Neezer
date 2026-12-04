@@ -142,8 +142,18 @@ class HistoryModel(
         if (_state.value.filter == filter && (_state.value.screen as? ScreenState.Ready)?.data != null) {
             return
         }
+        // `loading` too: a « Charger plus » cancelled by a chip change never
+        // reached its own reset, and the flag left behind made every later
+        // `loadMore()` return at its guard — the button stuck for good.
         _state.update {
-            it.copy(filter = filter, screen = ScreenState.Loading, events = emptyList(), next = null, moreError = null)
+            it.copy(
+                filter = filter,
+                screen = ScreenState.Loading,
+                events = emptyList(),
+                next = null,
+                loading = false,
+                moreError = null,
+            )
         }
         firstJob = scope.launch {
             screenFlow(
@@ -205,6 +215,12 @@ class HistoryModel(
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(loading = false, moreError = NzErrors.text(e)) }
+            } finally {
+                // Every way out clears the flag — a cancellation included —
+                // unless a newer « Charger plus » already owns it.
+                if (moreJob == null || moreJob === coroutineContext[Job]) {
+                    _state.update { if (it.loading) it.copy(loading = false) else it }
+                }
             }
         }
     }

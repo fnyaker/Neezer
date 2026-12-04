@@ -330,7 +330,10 @@ private class PartyBench private constructor(
             // for a request that had been served (run 45253172024's rerun and
             // the Mobile run of PR #379, both `expected:<1> but was:<0>` on the
             // dead-link step). The bench states what it was offered, then answers.
-            log.add(request to bodyBytes.size)
+            // The session's own read of the hearts (`NzLikes.refresh`, once at
+            // sign-in, on its own thread) is not a card's request: it could land
+            // inside a count (the lyrics bench met it on CI, 2 instead of 1).
+            if (path != "/api/me/favorite-ids") log.add(request to bodyBytes.size)
             val head = "HTTP/1.1 $status X\r\nContent-Type: application/json\r\n" +
                 "Content-Length: ${bodyBytes.size}\r\n${cookie}Connection: close\r\n\r\n"
             val out: OutputStream = socket.getOutputStream()

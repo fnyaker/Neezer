@@ -515,7 +515,10 @@ impl Core {
     ///
     /// The device's copy flips FIRST, so a page reopened while the request flies
     /// already shows the new state; a refusal puts the old body back and the
-    /// screen rolls its own state back from the returned `Err`. `meta` is
+    /// screen rolls its own state back from the returned `Err`. So does a call
+    /// DROPPED mid-flight (the Kotlin scope that awaited it was cancelled: a card
+    /// menu that closed, a page left — audit 2026-12-03): the copy is the last
+    /// state the server confirmed, never a star it may not have got. `meta` is
     /// `trackmenu.js#entityMeta`'s body: what makes the row when the star is the
     /// first thing that ever named the entity.
     pub async fn set_favorite(
@@ -535,26 +538,31 @@ impl Core {
             }
         };
         let before = store::read(self, store_kind, id);
-        if let Some(body) = &before
-            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(body)
+        // Armed before the copy flips: every way out but a yes puts it back —
+        // a refusal, no session (`api()?`), and the future dropped mid-flight.
+        let mut restore = RestoreCopy {
+            core: self,
+            kind: store_kind,
+            id,
+            before: None,
+        };
+        if let Some(body) = before
+            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&body)
         {
             value[section]["is_favorite"] = serde_json::Value::Bool(on);
             let _ = store::write(self, store_kind, id, &value.to_string());
+            restore.before = Some(body);
         }
         let api = self.api()?.with_tag(TAG_ENTITY);
         let before_traffic = totals(&api);
         let answer = wire::favorite(&api, kind, id, on, &meta).await;
         self.book(&api, before_traffic);
-        match answer {
-            Ok(()) => Ok(()),
-            Err(cause) => {
-                // The star did not move: the copy the next visit paints says so.
-                if let Some(body) = before {
-                    let _ = store::write(self, store_kind, id, &body);
-                }
-                Err(cause)
-            }
+        if answer.is_ok() {
+            restore.keep();
         }
+        // On `Err`, `restore` drops here: the star did not move, and the copy
+        // the next visit paints says so.
+        answer
     }
 
     /// The heart, when the screen has the request's `meta` at hand.
@@ -618,6 +626,31 @@ impl Core {
         );
         for _ in 1..requests {
             self.meter().record(TAG_ENTITY, 0, 0);
+        }
+    }
+}
+
+/// Puts an entity's kept body back when dropped, unless [`RestoreCopy::keep`]
+/// said the write was accepted ([`Core::set_favorite`]).
+struct RestoreCopy<'a> {
+    core: &'a Core,
+    kind: &'static str,
+    id: &'a str,
+    /// The body before the optimistic flip; `None` when nothing was flipped.
+    before: Option<String>,
+}
+
+impl RestoreCopy<'_> {
+    /// The server said yes: the flipped copy is the truth now.
+    fn keep(&mut self) {
+        self.before = None;
+    }
+}
+
+impl Drop for RestoreCopy<'_> {
+    fn drop(&mut self) {
+        if let Some(body) = self.before.take() {
+            let _ = store::write(self.core, self.kind, self.id, &body);
         }
     }
 }
@@ -1072,6 +1105,36 @@ mod lot_tests {
         assert!(
             !core.cached_artist("42").expect("the copy").favorite,
             "a refusal rolled the copy back"
+        );
+    }
+
+    /// A call DROPPED mid-flight (the Kotlin scope awaiting it was cancelled)
+    /// puts the copy back too. Before: the copy stayed flipped — the next visit
+    /// painted « Suivi » for a POST that may never have left (measured here:
+    /// `favorite == false` after the drop, against `true` in the server's copy).
+    #[tokio::test]
+    async fn a_heart_dropped_mid_flight_puts_the_copy_back() {
+        let (_server, _dir, core) = testing::configured().await;
+        core.artist("42").await.expect("the page");
+        assert!(core.cached_artist("42").expect("the copy").favorite);
+
+        let mut call = Box::pin(core.set_favorite(
+            "artist",
+            "42",
+            false,
+            Core::favorite_meta("artist", "Ascenseur", None, None),
+        ));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
+        assert!(first.is_pending(), "the POST is in flight");
+        assert!(
+            !core.cached_artist("42").expect("the copy").favorite,
+            "the copy flipped first"
+        );
+
+        drop(call);
+        assert!(
+            core.cached_artist("42").expect("the copy").favorite,
+            "the dropped call put the copy back"
         );
     }
 }

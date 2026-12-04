@@ -50,6 +50,8 @@ class PlaylistProbeTest {
             io = Dispatchers.Unconfined,
             toast = { _, _ -> },
             clock = { testScheduler.currentTime },
+            writeScope = own,
+            changedElsewhere = { 0L },
         )
     }
 

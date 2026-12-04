@@ -14,6 +14,7 @@ import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
+import fr.neezer.mobile.feature.discovery.rememberExplorerModel
 import fr.neezer.mobile.feature.trackactions.EntityActions
 import fr.neezer.mobile.feature.trackactions.EntityTarget
 import fr.neezer.mobile.feature.trackactions.TrackActions
@@ -46,6 +47,10 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
     val player: SearchPlayer = remember { SearchPlayerHolder.api()?.let(::NzSearchPlayer) ?: NoSearchPlayer }
     val scope = rememberCoroutineScope()
     val model = remember(service, player, scope) { service?.let { SearchModel(it, player, scope) } }
+    // The landing's Explorer section is a row of the list below, disposed each
+    // time an answer replaces the landing: its model lives HERE, so coming back
+    // keeps the tiles and the sheet's answers and asks nothing again.
+    val explorer = rememberExplorerModel()
 
     if (model == null) {
         Column(modifier.fillMaxSize()) {
@@ -119,6 +124,7 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             importLink = { offer -> nav.go(AppLink.Import(offer.url)) },
         ),
         modifier = modifier,
+        explorer = explorer,
     )
 }
 

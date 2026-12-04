@@ -81,6 +81,7 @@ import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzGlass
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.feature.discovery.ExplorerModel
 import fr.neezer.mobile.feature.discovery.ExplorerStylesSection
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import fr.neezer.mobile.feature.trackactions.RowAdd
@@ -370,6 +371,11 @@ private fun summaryOf(answer: SearchAnswer): String {
  * other list: the rows come from the answer's `ListWindow` (pages of 64, one call
  * for a search), and the viewport reports which TITLE indices it is showing.
  * Nothing waits on the network to paint: the kept answer is the first frame.
+ *
+ * [explorer] is the landing's Explorer section model, held by the entry ABOVE
+ * this list: the section is a list item, disposed each time an answer replaces
+ * the landing, and must come back as it was without asking again. `null` (the
+ * screenshots) lets the section build its own.
  */
 @Composable
 fun SearchScreen(
@@ -377,6 +383,7 @@ fun SearchScreen(
     actions: SearchActions,
     modifier: Modifier = Modifier,
     topTracks: Int = 10,
+    explorer: ExplorerModel? = null,
 ) {
     val blocks = remember(state, topTracks) { searchBlocks(state, topTracks) }
     val source = state.answer?.tracks
@@ -423,7 +430,7 @@ fun SearchScreen(
             // REUSED across a phase change and the swap can play; the chips row
             // and the header keep the same phase key and are never recreated.
             NzSwap(targetState = blockPhaseKey(block, window), label = "recherche") {
-                Block(block, state, window, actions)
+                Block(block, state, window, actions, explorer)
             }
         }
     }
@@ -467,6 +474,7 @@ private fun Block(
     state: SearchModel.State,
     window: ListWindow?,
     actions: SearchActions,
+    explorer: ExplorerModel?,
 ) {
     val answer = state.answer
     when (block) {
@@ -475,7 +483,11 @@ private fun Block(
         SearchBlock.Styles -> CompositionLocalProvider(
             LocalContentColor provides Sillon.colors.tx,
         ) {
-            ExplorerStylesSection(Modifier.fillMaxWidth())
+            if (explorer != null) {
+                ExplorerStylesSection(Modifier.fillMaxWidth(), model = explorer)
+            } else {
+                ExplorerStylesSection(Modifier.fillMaxWidth())
+            }
         }
         SearchBlock.Tabs -> TabsRow(state, actions)
         SearchBlock.PodcastTabs -> PodcastTabsRow(state, actions)

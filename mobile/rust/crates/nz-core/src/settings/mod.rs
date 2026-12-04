@@ -1015,6 +1015,27 @@ mod tests {
         );
     }
 
+    /// `ui.motionOff` is its own switch: eco stays off, and a device that never
+    /// set it (an upgrade) reads `false`.
+    #[tokio::test]
+    async fn animations_off_is_stored_apart_from_eco() {
+        let (_server, _dir, core) = testing::configured().await;
+        assert!(
+            !core.local_settings().motion_off,
+            "an upgraded device animates"
+        );
+        core.set_local_setting("ui.motionOff", Value::Bool(true))
+            .expect("un booléen");
+        let read = core.local_settings();
+        assert!(read.motion_off);
+        assert!(!read.eco, "eco is another switch");
+        assert!(
+            core.set_local_setting("ui.motionOff", Value::from("oui"))
+                .is_err(),
+            "a non-boolean is refused"
+        );
+    }
+
     /// The ARL travels ONCE to the server and is never stored on this device,
     /// never echoed back: the screen only ever shows the masked hint.
     #[tokio::test]

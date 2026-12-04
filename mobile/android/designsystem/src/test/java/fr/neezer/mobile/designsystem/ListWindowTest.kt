@@ -143,4 +143,40 @@ class ListWindowTest {
         assertNotNull(window.rowAt(129))
         assertNull("past the end", window.rowAt(130))
     }
+
+    /** A source whose rows Rust patches in place: `kept` is the device's set. */
+    private class KeptSource(private val rows: Int) : NzRowSource {
+        val kept = mutableSetOf<Int>()
+        override fun len(): Int = rows
+        override fun window(start: Int, count: Int): List<TrackRow> =
+            (start until minOf(start + count, rows)).map { nzDemoRow(it).copy(downloaded = it in kept) }
+    }
+
+    /**
+     * Fix 7 of the 2026-12-03 audit: a download landed, Rust patched the open
+     * list, and the row ON SCREEN must say « disponible hors-ligne » without a
+     * scroll. `NzListRows.changed()` re-reads the pages a window holds — 2
+     * `window()` calls for the 2 pages in memory, none for the 123 others of an
+     * 8 000-row list — and writes only the row that moved (row 0 keeps its very
+     * instance, so it does not recompose). Old code: the row stays `false`.
+     */
+    @Test
+    fun aRowPatchedInRustRepaintsTheOpenWindow() {
+        val source = KeptSource(libraryRows)
+        val window = ListWindow(source, pageSize)
+        window.onVisible(first = 0, last = 9, scrolling = false)
+        window.onVisible(first = 1, last = 10, scrolling = false) // read: page 1 preloaded
+        assertEquals(2, window.loadedPages.size)
+        val untouched = window.rowAt(0)
+        assertEquals(false, window.rowAt(3)?.downloaded)
+
+        source.kept += 3
+        NzListRows.changed()
+
+        assertEquals("the row on screen says it at once", true, window.rowAt(3)?.downloaded)
+        assertEquals("one window() per page in memory", 2, window.refreshes)
+        assertEquals("a nudge is not a scroll: the fling counts stay", 2, window.requests)
+        assertTrue("a row that did not move is not rewritten", untouched === window.rowAt(0))
+        assertTrue("the window is registered", NzListRows.live() >= 1)
+    }
 }

@@ -103,7 +103,14 @@ class RemoteModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var refreshJob: Job? = null
-    private var subscribed = false
+
+    /**
+     * This model's one listener in Rust, removed by [dispose]. Guarded by
+     * [subscribeLock]: `subscribe()` runs on the io pool now, from more than one
+     * coroutine.
+     */
+    private var subscription: RemoteSubscription? = null
+    private val subscribeLock = Any()
 
     // --- the sheet ---------------------------------------------------------
 
@@ -114,23 +121,32 @@ class RemoteModel(
      */
     fun open() {
         scope.launch {
-            // The bind first: a read before it answers `Unsupported`.
-            runCatching { service.ready() }
+            // The bind first: a read before it answers `Unsupported`. The bind
+            // is a blocking JNI call the first time: on [io].
+            withContext(io) { runCatching { service.ready() } }
             opened()
         }
     }
 
-    private fun opened() {
-        subscribe()
-        if (_state.value.levels.isEmpty()) {
-            runCatching { service.levels() }.onSuccess { levels ->
-                _state.update { it.copy(levels = levels, level = levels.firstOrNull()?.id ?: it.level) }
-            }
-            runCatching { service.durations() }.onSuccess { durations ->
-                _state.update { it.copy(durations = durations) }
-            }
+    /**
+     * Every read here crosses JNI and takes the core's locks, which the remote
+     * thread holds while it publishes: it runs on [io], never on Main (audit
+     * finding 17 — the sheet's first frame waited on them).
+     */
+    private suspend fun opened() {
+        val needsChoices = _state.value.levels.isEmpty()
+        val (levels, durations, cached) = withContext(io) {
+            subscribe()
+            Triple(
+                if (needsChoices) runCatching { service.levels() }.getOrNull() else null,
+                if (needsChoices) runCatching { service.durations() }.getOrNull() else null,
+                runCatching { service.cachedLinks() }.getOrDefault(emptyList()).map { it.toRow() },
+            )
         }
-        val cached = runCatching { service.cachedLinks() }.getOrDefault(emptyList()).map { it.toRow() }
+        levels?.let { held ->
+            _state.update { it.copy(levels = held, level = held.firstOrNull()?.id ?: it.level) }
+        }
+        durations?.let { held -> _state.update { it.copy(durations = held) } }
         if (cached.isNotEmpty()) {
             _state.update { it.copy(links = cached, linksStale = true) }
         }
@@ -215,8 +231,10 @@ class RemoteModel(
                 }
                 // This device is lent from now on: its player answers at once,
                 // which is what the SPA's `startHosting()` does after a create.
-                withContext(io) { service.startHost() }
-                subscribe()
+                withContext(io) {
+                    service.startHost()
+                    subscribe()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -302,8 +320,14 @@ class RemoteModel(
      * session existe (le noyau répond `false` sinon).
      */
     fun resumeHostAtStart() {
-        subscribe()
-        scope.launch { runCatching { withContext(io) { service.resumeHost() } } }
+        scope.launch {
+            withContext(io) {
+                // Bound first: a listener asked before the bind is refused.
+                runCatching { service.ready() }
+                subscribe()
+                runCatching { service.resumeHost() }
+            }
+        }
     }
 
     /** The text « Partager » and « Copier » hand out. */
@@ -323,8 +347,10 @@ class RemoteModel(
         val trimmed = token.trim()
         if (trimmed.isEmpty()) {
             scope.launch {
-                runCatching { service.ready() }
-                val grant = runCatching { service.status() }.getOrNull()?.grant?.toFi()
+                val grant = withContext(io) {
+                    runCatching { service.ready() }
+                    runCatching { service.status() }.getOrNull()?.grant?.toFi()
+                }
                 if (grant != null) {
                     _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant, claimCause = null) }
                     startLoan()
@@ -340,7 +366,7 @@ class RemoteModel(
                 val grant = withContext(io) { service.claim(trimmed) }
                 _state.update { it.copy(claim = ClaimPhase.Connected, grant = grant.toFi(), claimCause = null) }
                 startLoan()
-                subscribe()
+                withContext(io) { subscribe() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -415,9 +441,9 @@ class RemoteModel(
      * second while it is visible). The queue's rows are rebuilt only when the
      * owner's queue version moved.
      */
-    fun refreshControl() {
+    suspend fun refreshControl() {
         val now = try {
-            service.now().toFi()
+            withContext(io) { service.now() }.toFi()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -425,6 +451,10 @@ class RemoteModel(
             // cannot read one step keeps the picture it has.
             return
         }
+        // The version this screen's rows were built for, read BEFORE the new
+        // picture replaces it (compared after, it always matched itself and a
+        // moved queue was never read again).
+        val shownVersion = _state.value.control?.queueVersion
         // The transport is painted before the queue: a queue that cannot be read
         // (a level, a failure) must not blank the play/pause button.
         _state.update { it.copy(control = now) }
@@ -432,10 +462,12 @@ class RemoteModel(
         // none yet, AND while what it has is empty: a screen opened before the
         // crate had read `/remote/queue` would otherwise keep an empty list for
         // ever (the version it captured is already the current one).
-        val stale = _state.value.rows?.let { it.source.len() == 0 } ?: true
-        if (stale || now.queueVersion != _state.value.control?.queueVersion) {
+        val rows = _state.value.rows
+        val stale = rows == null || withContext(io) { rows.source.len() == 0 }
+        if (stale || now.queueVersion != shownVersion) {
             try {
-                _state.update { it.copy(rows = RemoteRows.of(service.queue())) }
+                val queue = withContext(io) { service.queue() }
+                _state.update { it.copy(rows = RemoteRows.of(queue)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -505,27 +537,48 @@ class RemoteModel(
 
     // --- what Rust pushes --------------------------------------------------
 
+    /**
+     * Subscribes this model once. Blocking (one JNI call): callers run it on
+     * [io]. The listener is called on Rust's thread; every write is an
+     * `update`, so it never puts back a state read before a tap changed it.
+     */
     private fun subscribe() {
-        if (subscribed) return
-        subscribed = true
-        runCatching {
-            service.subscribe(object : RemoteListener {
-                override fun onStatus(status: RemoteStatus) {
-                    _state.update { it.copy(status = status.toFi()) }
-                }
-
-                override fun onEnded(restored: String?) {
-                    NzLoan.close()
-                    _state.update {
-                        it.copy(
-                            status = it.status?.copy(phase = RemotePhase.ENDED),
-                            ended = restored ?: "",
-                            control = null,
-                        )
+        synchronized(subscribeLock) {
+            if (subscription != null) return
+            subscription = runCatching {
+                service.subscribe(object : RemoteListener {
+                    override fun onStatus(status: RemoteStatus) {
+                        _state.update { it.copy(status = status.toFi()) }
                     }
-                }
-            })
-        }.onFailure { subscribed = false }
+
+                    override fun onEnded(restored: String?) {
+                        NzLoan.close()
+                        _state.update {
+                            it.copy(
+                                status = it.status?.copy(phase = RemotePhase.ENDED),
+                                ended = restored ?: "",
+                                control = null,
+                            )
+                        }
+                    }
+                })
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * The screen that built this model is gone: its listener leaves Rust with it
+     * and the sheet's 4 s read stops. It used to stay registered for the life of
+     * the process — one per remote button ever drawn, each holding its dead
+     * model (audit finding 16). A later [open] subscribes again.
+     */
+    fun dispose() {
+        refreshJob?.cancel()
+        refreshJob = null
+        val held = synchronized(subscribeLock) {
+            subscription.also { subscription = null }
+        }
+        held?.close()
     }
 
     companion object {

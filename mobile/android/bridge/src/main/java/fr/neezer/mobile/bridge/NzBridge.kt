@@ -120,8 +120,12 @@ object NzBridge {
 
             override fun onMeChanged(me: Me?) {
                 sessionEvents.tryEmit(Session.MeChanged(me))
+                // A person signed in: their hearts. Signed out: the core forgot.
+                if (me != null) NzLikes.refresh(built) else NzLikes.forget()
             }
         })
+        // Every heart's one truth: the core's starred set, and its announces.
+        NzLikes.install()
         NetworkWatcher.start(app, built)
 
         // The cover loader: Rust's files in, the platform decoder out.

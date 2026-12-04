@@ -475,6 +475,14 @@ internal fun VizSection(
             )
         }
     }
+    SettingsCard(title = "Interface") {
+        NzSwitch(
+            checked = !settings.motionOff && !settings.eco,
+            onCheckedChange = model::setAnimations,
+            label = "Animations de l'interface",
+            enabled = !settings.eco,
+        )
+    }
     SettingsCard(
         title = "Mode éco",
     ) {
@@ -584,7 +592,7 @@ internal fun DiscoverySection(model: SettingsModel, state: SettingsModel.State) 
         }
     }
     DislikesCard(model, state)
-    if (state.admin) state.releases?.let { ReleasesCards(model, it, state.releasesSaving) }
+    if (state.admin) state.releases?.let { ReleasesCards(model, it, state.releasesSaving, state.releasesLag) }
 }
 
 /**

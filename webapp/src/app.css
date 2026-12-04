@@ -1035,8 +1035,11 @@ html[data-eco="1"] *::after {
 
 /* ECO = NOTHING MOVES (M13). The tokens go to zero first, so a component that
    writes `transition: transform var(--dur-base) var(--ease-standard)` needs no
-   eco check of its own. */
-html[data-eco="1"] {
+   eco check of its own. `data-still="1"` (« Animations de l'interface » off)
+   stops the same motion and keeps the glass: it is in the two motion rules
+   and in neither glass rule. */
+html[data-eco="1"],
+html[data-still="1"] {
   --dur-instant: 0ms;
   --dur-fast: 0ms;
   --dur-base: 0ms;
@@ -1066,7 +1069,10 @@ html[data-eco="1"] {
    `!important` never stops them. */
 html[data-eco="1"] :not([data-motion="status"]),
 html[data-eco="1"] :not([data-motion="status"])::before,
-html[data-eco="1"] :not([data-motion="status"])::after {
+html[data-eco="1"] :not([data-motion="status"])::after,
+html[data-still="1"] :not([data-motion="status"]),
+html[data-still="1"] :not([data-motion="status"])::before,
+html[data-still="1"] :not([data-motion="status"])::after {
   transition-duration: 0.01ms !important;
   transition-delay: 0s !important;
   animation-duration: 0.01ms !important;

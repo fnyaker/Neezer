@@ -156,7 +156,14 @@ class FakeGenresService(
         return candidatesNow(sort)
     }
 
+    /**
+     * Run INSIDE `ranked()`, i.e. between the model's read of its state and its
+     * write of the copy: where a core thread's listener lands in the race.
+     */
+    var duringRanked: (() -> Unit)? = null
+
     override fun ranked(reference: String, query: String): List<GenreRankedTag> {
+        duringRanked?.invoke()
         val rows = ranking[reference] ?: defaultRanking()
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return rows

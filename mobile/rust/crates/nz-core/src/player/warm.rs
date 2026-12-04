@@ -216,13 +216,12 @@ async fn run(
 
 /// A download or the play cache already holds it (the opener's own order).
 fn on_device(core: &Core, track: &nz_model::TrackId, quality: nz_api::Quality) -> bool {
-    let cache = core.cache();
-    if let Some(owner) = core.me().map(|me| me.user.id.to_string())
-        && let Ok(Some(_)) = cache.downloads().local(&owner, track)
-    {
+    // A set download is stored under the stream id, the row under its UUID:
+    // the alias is followed, or the warmer fetched a title already kept whole.
+    if super::source::downloaded(core, track.as_str()).is_some() {
         return true;
     }
-    cache.play_cache().contains(track, quality)
+    core.cache().play_cache().contains(track, quality)
 }
 
 /// The scratch file of one fetch. `stream-` so the player's start-up sweep
