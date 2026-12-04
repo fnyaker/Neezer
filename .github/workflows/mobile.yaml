@@ -1022,7 +1022,6 @@ jobs:
           NZ_EMU_PHASE: instrumented
           NZ_INSTRUMENTED_ONLY: ${{ matrix.shard.only }}
           NZ_INSTRUMENTED_EXCEPT: ${{ matrix.shard.except }}
-          NZ_FREEZE_PROBE: ${{ matrix.shard.except != '' && '1' || '' }}
           ANDROID_HOME: /usr/local/lib/android/sdk
           NEEZER_EVIDENCE_DIR: ${{ github.workspace }}/mobile/tools/judge/evidence
         run: mobile/tools/ci-emulator.sh

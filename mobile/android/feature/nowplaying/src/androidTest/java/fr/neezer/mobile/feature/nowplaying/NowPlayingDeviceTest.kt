@@ -96,34 +96,6 @@ class NowPlayingDeviceTest {
         override fun openQueue() = Unit
     }
 
-    // TEMPORARY freeze probe (reverted after the CI experiment): each one is
-    // theWords cut at a different step, run before the queue and cold start.
-    @Test
-    fun probebqProbeWordsFirstAssertOnly() {
-        val bench = Bench.start()
-        val core = install(bench)
-        runBlocking { core.screens().lyrics(KEY) }
-    }
-
-    @Test
-    fun probeaaProbeWordsThenClose() {
-        val bench = Bench.start()
-        val core = install(bench)
-        runBlocking { core.screens().lyrics(KEY) }
-        bench.close()
-    }
-
-    @Test
-    fun probeafProbeWordsNoSimilar() {
-        val bench = Bench.start()
-        val core = install(bench)
-        val screens = core.screens()
-        runBlocking { screens.lyrics(KEY) }
-        core.stats()
-        screens.cachedLyrics(KEY)
-        bench.close()
-    }
-
     /** The words: ONE request cold, ZERO from the copy. */
     @Test
     fun theWordsCostOneRequestAndTheCopyIsFree() {

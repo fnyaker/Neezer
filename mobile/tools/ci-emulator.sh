@@ -693,40 +693,26 @@ else
         done
     ) >"$host_top" 2>&1 &
     host_top_pid=$!
-    # TEMPORARY freeze probe (reverted after the CI experiment).
-    if [[ -n "${NZ_FREEZE_PROBE:-}" ]]; then
-        rest=()
-        for task in "${tasks[@]}"; do
-            [[ "$task" == ":feature:nowplaying:"* ]] || rest+=("$task")
-        done
-        ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel --continue "${rest[@]}" "${gradle_args[@]}" || note "PROBE the other modules failed"
-        T=fr.neezer.mobile.feature.nowplaying.NowPlayingDeviceTest
-        tail2="$T#theQueueOfFourThousandRowsFlings,$T#aColdStartWithNothingPlayingDrawsTheEmptyBar"
-        M=fr.neezer.mobile.feature.nowplaying.MiniBarFeedTest
-        for variant in \
-            "bar-none:$M,$tail2" \
-            "bar-first-assert:$M,$T#probebqProbeWordsFirstAssertOnly,$tail2" \
-            "bar-full:$M,$T#theWordsCostOneRequestAndTheCopyIsFree,$tail2" \
-            "bar-then-close:$M,$T#probeaaProbeWordsThenClose,$tail2" \
-            "whole-module-minus-probes:$M,$T#theWordsCostOneRequestAndTheCopyIsFree,$tail2,$T#aDownloadedTrackPlaysWithNoNetwork,$T#aDragDownClosesThePlayerAndTheQueueDoesNotMove,$T#aPlayerThatIsNotDrawingReadsNoPosition,$T#theTapToSoundDelayIsMeasuredOnOneClock"; do
-            name="${variant%%:*}"
-            classes="${variant#*:}"
-            step "PROBE $name"
-            ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel :feature:nowplaying:connectedDebugAndroidTest \
-                "-Pandroid.testInstrumentationRunnerArguments.class=$classes" "${gradle_args[@]}" || true
-            if kill -0 "$pid" 2>/dev/null && [[ "$(timeout 20 "$(nz_adb)" -s "$serial" get-state 2>/dev/null)" == device ]]; then
-                printf 'PROBE %s survived\n' "$name"
-            else
-                printf 'PROBE %s froze the emulator\n' "$name"
-                tail -n 6 "${NEEZER_EMU_STATE:-$HOME/.cache/neezer-emu}/$port.log" 2>/dev/null || true
-                break
-            fi
-        done
-        kill "$logcat_pid" "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
-        note "PROBE done: this run is an experiment, not a verdict"
-        exit 1
-    fi
-    if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"; then
+    # ONE GRADLE INVOCATION PER MODULE, in the same order. With every connected
+    # task in ONE invocation, PR #502 lost the emulator at the same point five
+    # runs in a row (`:feature:nowplaying`, the cold-start test's teardown, right
+    # after `:feature:library`): the guest went silent, the host logged « Failed
+    # to find ColorBuffer » and the qemu process died ~60 s later. Two probe runs
+    # (ee36ea1c, d25cae54) drove the same tests through separate invocations,
+    # the whole module included: 10 of 10 survived. A module that fails no
+    # longer hides the ones after it either: every module runs, the step fails
+    # at the end, and the log names each failed module.
+    failed_modules=()
+    for task in "${tasks[@]}"; do
+        step "suite ${task%:connectedDebugAndroidTest}"
+        if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "$task" "${gradle_args[@]}"; then
+            failed_modules+=("${task%:connectedDebugAndroidTest}")
+            # A lost device fails every module after it: stop at the first one.
+            [[ "$(timeout 20 "$(nz_adb)" -s "$serial" get-state 2>/dev/null)" == device ]] || break
+        fi
+    done
+    if (( ${#failed_modules[@]} > 0 )); then
+        note "failed modules: ${failed_modules[*]}"
         # What a lost device leaves behind: the machine's memory, the kernel's
         # OOM verdict if there was one, and the emulator's own last words.
         note "instrumented suites failed: the machine and the emulator, as they are now"

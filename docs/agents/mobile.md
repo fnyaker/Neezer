@@ -4321,6 +4321,18 @@ request count of 0 instead of 1. `mobile/tools/ci-emulator.sh` now passes `--no-
 instrumented step: Gradle may still build the modules in parallel, only the device work is serialised
 (there is one device, so parallel device work is contention by construction).
 
+**One Gradle invocation per module, not one for them all** (`ci-emulator.sh`, 2026-12-04). With every
+connected task in one invocation, PR #502 lost the emulator at the same point five runs in a row:
+`:feature:nowplaying`, right after `:feature:library`, during the cold-start test's teardown. The whole
+guest went silent (logcat, `top`), qemu's vCPU threads slept, its RSS stayed flat at 4.34 GB, the host
+logged « Failed to find ColorBuffer », and the process died about 60 s later. It was not an OOM, a spin
+or an emulator version change: master's green run had the same build 169 and image r02. Two probe runs
+replayed the suite through separate invocations: first the lyrics test cut five ways, then the same
+cuts behind the mini-bar test, then the whole module. All 10 passes survived. Each module is now its
+own invocation. A failure no longer hides the modules after it, and the step names every failed
+module. It stops at the first lost device. The guest-side cause is still unknown: if the loss comes
+back, `instrumented-reports-*` holds the suite's logcat and both `top` samplers.
+
 **Deliberate deviations from the plan paragraph, and why.**
 
 - **`VizFrame` grew** past MB0's `bars`/`scope`/`palette`: a `Vec<f32>` of heights cannot draw the
