@@ -702,12 +702,13 @@ else
         ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel --continue "${rest[@]}" "${gradle_args[@]}" || note "PROBE the other modules failed"
         T=fr.neezer.mobile.feature.nowplaying.NowPlayingDeviceTest
         tail2="$T#theQueueOfFourThousandRowsFlings,$T#aColdStartWithNothingPlayingDrawsTheEmptyBar"
+        M=fr.neezer.mobile.feature.nowplaying.MiniBarFeedTest
         for variant in \
-            "none:$tail2" \
-            "first-assert:$T#probebqProbeWordsFirstAssertOnly,$tail2" \
-            "then-close:$T#probeaaProbeWordsThenClose,$tail2" \
-            "no-similar:$T#probeafProbeWordsNoSimilar,$tail2" \
-            "full:$T#theWordsCostOneRequestAndTheCopyIsFree,$tail2"; do
+            "bar-none:$M,$tail2" \
+            "bar-first-assert:$M,$T#probebqProbeWordsFirstAssertOnly,$tail2" \
+            "bar-full:$M,$T#theWordsCostOneRequestAndTheCopyIsFree,$tail2" \
+            "bar-then-close:$M,$T#probeaaProbeWordsThenClose,$tail2" \
+            "whole-module-minus-probes:$M,$T#theWordsCostOneRequestAndTheCopyIsFree,$tail2,$T#aDownloadedTrackPlaysWithNoNetwork,$T#aDragDownClosesThePlayerAndTheQueueDoesNotMove,$T#aPlayerThatIsNotDrawingReadsNoPosition,$T#theTapToSoundDelayIsMeasuredOnOneClock"; do
             name="${variant%%:*}"
             classes="${variant#*:}"
             step "PROBE $name"
