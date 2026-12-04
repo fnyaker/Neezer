@@ -185,6 +185,11 @@ struct Liked {
     /// set (a write may still be on its way), and it alone is never "the set"
     /// — one tap on a device with no copy must not unlight every other row.
     touched: std::collections::HashMap<String, bool>,
+    /// The device's copy was looked for. A device with none (a fresh install,
+    /// a server that refused `/me/favorite-ids`) used to look again on EVERY
+    /// heart drawn — a file open per row per frame, on the UI thread: the
+    /// 4 000-row queue's suite ran twice as slow on the emulator (PR #502).
+    copy_read: bool,
 }
 
 impl Liked {
@@ -537,20 +542,21 @@ impl Core {
     }
 
     fn ensure_liked(&self) {
-        if self
-            .liked
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .set
-            .is_some()
         {
-            return;
-        }
-        if let Some(ids) = self.cached_favorite_ids() {
-            let mut guard = self.liked.write().unwrap_or_else(|err| err.into_inner());
-            if guard.set.is_none() {
-                guard.set = Some(ids.tracks.iter().map(|id| liked_key(id)).collect());
+            let guard = self.liked.read().unwrap_or_else(|err| err.into_inner());
+            if guard.set.is_some() || guard.copy_read {
+                return;
             }
+        }
+        // Once per process (and per account): a miss is remembered too. A later
+        // answer of the server lands through `seed_liked`, never through here.
+        let copy = self.cached_favorite_ids();
+        let mut guard = self.liked.write().unwrap_or_else(|err| err.into_inner());
+        guard.copy_read = true;
+        if let Some(ids) = copy
+            && guard.set.is_none()
+        {
+            guard.set = Some(ids.tracks.iter().map(|id| liked_key(id)).collect());
         }
     }
 }

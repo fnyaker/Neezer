@@ -42,10 +42,22 @@ object NzLikes {
 
     private val touched = ConcurrentHashMap<String, Boolean>()
 
+    /**
+     * The core's `Screens` handle, built once per core: every heart drawn reads
+     * through it, and `screens()` builds a native object per call (one per row
+     * per frame on a 4 000-row queue).
+     */
+    @Volatile
+    private var screens: Pair<NzCore, uniffi.nz_ffi.Screens>? = null
+
+    private fun screensOf(core: NzCore): uniffi.nz_ffi.Screens =
+        screens?.takeIf { it.first === core }?.second
+            ?: core.screens().also { screens = core to it }
+
     /** The seam a JVM test sets; the app reads the core's set. */
     @Volatile
     var lookup: (String) -> Boolean? = { key ->
-        NzBridge.core?.screens()?.let { runCatching { it.trackLiked(key) }.getOrNull() }
+        NzBridge.core?.let { core -> runCatching { screensOf(core).trackLiked(key) }.getOrNull() }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
