@@ -67,7 +67,7 @@ It is a front end and an archive in one: Deezer supplies the music, Neezer owns 
 
 ### Android
 
-<img src="docs/screenshots/android.png" alt="The native Android app: home, full-screen player and library">
+<img src="docs/screenshots/android.jpg" alt="The native Android app: home, full-screen player and library">
 
 ### Desktop
 
