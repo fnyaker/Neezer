@@ -8076,12 +8076,28 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   reprennent les nombres du web (`MobileNowPlaying.svelte` `.bg/.scrim` ; `GlobalBackdrop.svelte`) :
   `levelFactor` en `brightness`, saturation 1,25 / 1,3, `scale` 1,3 / 1,14, voile 68 → 92 % /
   88-86-91 % avec la vignette ELLIPTIQUE 125 % × 100 % à (50 %, 40 %) (l'ancien cercle de rayon
-  `min/2` atteignait 65 % au tiers de l'écran), le lavis de la dominante à 32 %, et le fondu 220 /
-  420 ms de l'app. Le voile éclairci 0,58/0,50 et la saturation 1,6 du paragraphe suivant rendaient
+  `min/2` atteignait 65 % au tiers de l'écran), le lavis de la dominante à 32 %. Le voile éclairci 0,58/0,50 et la saturation 1,6 du paragraphe suivant rendaient
   le haut du lecteur à luminance 114 contre ≈ 49 pour le web sur la pochette du banc : les bornes du
   banc mesuraient l'écart, elles mesurent désormais le composite du web (`PlayerBackdropTest`).
   **Règle : « comme le web » = lire la source du web et porter ses algorithmes et ses nombres, avec
   un test qui compare aux sorties du web ; une capture ne dit jamais pourquoi.**
+- **Un changement de titre est UN fondu de l'avant à l'après, jamais un rechargement** (2026-12-04 :
+  « une transition fluide entre l'avant et l'après, pas un rechargement même fluide »). Deux causes :
+  le shell reprenait le creux du web (sortie 220 ms vers l'aplat, puis entrée 420 ms) et le lecteur
+  peignait la rainure du nouveau titre AVANT sa pochette, soit deux fondus visibles. Désormais
+  `GroundFade` (`PlayerBackdrop.kt`) est le `lib/backdrop.js` du lecteur pour les DEUX fonds : la
+  nouvelle couche monte en 600 ms sur l'ancienne, qui reste peinte dessous ; un titre qui arrive
+  pendant un fondu attend qu'il finisse en repartant de son alpha (le `pending` du web), jamais de
+  saut. `playerFields` laisse 300 ms à la pochette (`GROOVE_GRACE_MS`) : déjà en cache, elle est le
+  seul champ ; plus lente, la rainure vient d'abord (C3). Le lavis de la dominante appartient à sa
+  couche (`ShellField`) et se fond avec elle. `BackdropDissolveTest` tient l'ordre des champs et le
+  fondu image par image sur une horloge VIRTUELLE (≥ 10 images, alpha croissant, base inchangée).
+- **Le champ reste dans sa boîte** (2026-12-04, capture : « pas normal ce bloc coloré qui dépasse »,
+  un bandeau vert au-dessus du lecteur qui monte sur l'accueil). Le `scale(1.3)` du web déborde de
+  15 % de chaque côté ; le web le coupe par `.m { overflow: hidden }`, le natif ne coupait rien
+  pendant le glissement. `clipToBounds` sur les deux fonds ; le test peint le lecteur dans une boîte
+  de 300 dp au bas d'une fenêtre blanche et compte les pixels non blancs dans les 60 dp au-dessus :
+  **0 avec la coupe, 9 167 sans** (une colonne sur 8 ; les trois tests du fondu échouent eux aussi sur l'ancien comportement).
 - **Une feuille laisse voir le fond, pas la page** (2026-12-04, « plus transparent ») : Compose n'a pas
   de `backdrop-filter`, donc la feuille ne peut pas flouter ce qu'il y a derrière elle. Le shell lui
   passe son fond flouté (`LocalNzSheetGround`, `SheetGround.kt`) ; `NzSheet` le peint ALIGNÉ SUR LA

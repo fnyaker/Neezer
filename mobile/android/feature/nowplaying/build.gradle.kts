@@ -106,6 +106,9 @@ dependencies {
     testImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation(libs.kotlinx.coroutines.core)
+    // The backdrop's dissolve and its fields run on a VIRTUAL clock (BackdropDissolveTest),
+    // at the runtime's own version.
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.coroutines.get()}")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     // --- the device test (the acceptance's own run) --------------------------
