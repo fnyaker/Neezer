@@ -93,11 +93,12 @@ class PlayerPopInTest {
         )
         lyrics.open("9001", "Fauve", "Le chant des sirènes")
         var withWords by mutableStateOf<LyricsModel?>(null)
+        val playing = model.state.value
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     PlayerSurface(
-                        state = model.state.value,
+                        state = playing,
                         model = model,
                         nav = navigator,
                         lyrics = withWords,
