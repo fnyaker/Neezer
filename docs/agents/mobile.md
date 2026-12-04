@@ -1076,6 +1076,15 @@ et son `Display` nomme la cause en français à partir du seul statut
 45953439457, tête a176c2ed) ; la liste `banned` de `precheck.py` porte désormais `proxy disabled`,
 donc son retour est un `FAIL`.
 
+**Le parcours attend un repère qui existe dans tous les états de l'écran.** `release-journey.sh`
+attendait « Vider la file » pour la capture 10. Or ce bouton n'existe que s'il reste des titres
+après celui en lecture (`upcoming > 0`, dans `Queue.svelte` comme dans `QueueEditorList`). Après
+« Suivant » sur la carte de deux titres de l'accueil, il n'en reste aucun : la feuille se peignait,
+mais l'attente échouait. Résultat : pas de `10-file`, et un juge INCOMPLETE sur chaque PR `ui`
+(runs 47091711667 sur `master` et 47300062325). L'attente porte désormais sur le contrôle propre
+de la feuille (« Fermer la file d'attente »). Une attente sur un contrôle qui dépend des données
+est fausse dès que les données changent.
+
 ### Measures (every lot that touches what they measure writes them in its PR)
 
 | Measure | How | Measured (emulator-5660, API 35 x86_64, KVM, swiftshader, `-no-audio`, 2026-11-24; the MQ2 follow-up rows below were re-run on **emulator-5640**, same image; no real phone was attached — `adb devices` empty — so no real-phone column exists yet) |
