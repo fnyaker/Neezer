@@ -663,16 +663,35 @@ else
     printf 'memory_before_suites_mb=%s\n' "$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
 
     step "instrumented suites"
+    # The GUEST's own account, recorded WHILE the suites run: once the emulator
+    # is lost, `logcat -d` has nothing left to read. PR #502 lost it twice at
+    # the same point (`:feature:nowplaying`, « Expected 8 tests, received 3 »,
+    # memory free, no OOM verdict) and the post-mortem below could not say why.
+    suite_log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/instrumented-logcat-$port.txt"
+    adb_dev logcat -c 2>/dev/null || true
+    adb_dev logcat -v threadtime >"$suite_log" 2>&1 &
+    logcat_pid=$!
     if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"; then
         # What a lost device leaves behind: the machine's memory, the kernel's
         # OOM verdict if there was one, and the emulator's own last words.
         note "instrumented suites failed: the machine and the emulator, as they are now"
         free -m || true
-        sudo -n dmesg 2>/dev/null | grep -iE 'out of memory|killed process|oom' | tail -n 10 || true
+        uptime || true
+        sudo -n dmesg 2>/dev/null | tail -n 25 || true
         tail -n 30 "${NEEZER_EMU_STATE:-$HOME/.cache/neezer-emu}/$port.log" 2>/dev/null || true
+        if [[ -n "${pid:-}" ]] && ! kill -0 "$pid" 2>/dev/null; then
+            note "the emulator process ($pid) is gone"
+        fi
         adb_dev get-state 2>&1 || true
+        kill "$logcat_pid" 2>/dev/null || true
+        note "the guest's last words (logcat, recorded during the suites):"
+        grep -E " [EF] |FATAL|ANR in|lowmemorykiller|Low on memory|watchdog|Blocked|Choreographer.*Skipped|Kernel panic" \
+            "$suite_log" | tail -n 60 || true
+        note "the last 80 lines of that logcat, unfiltered:"
+        tail -n 80 "$suite_log" || true
         exit 1
     fi
+    kill "$logcat_pid" 2>/dev/null || true
 fi
 
 fi # phase != smoke
