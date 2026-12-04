@@ -41,12 +41,14 @@
 
 #[cfg(target_os = "android")]
 mod aa;
+mod flush;
 #[cfg(target_os = "android")]
 mod jni;
 mod output;
 mod pull;
 mod track;
 
+pub use flush::{FLUSH_WAIT, FlushAcks};
 #[cfg(target_os = "android")]
 pub use jni::{JNI_ENTRY_POINTS, JniEntryPoints};
 pub use output::{

@@ -932,3 +932,229 @@ fn a_fetcher_that_has_a_source_runs_with_the_server_unreachable() {
     );
     service.shutdown();
 }
+
+/// A 503 that never ends, scripted `count` times for `id`.
+fn refuse_forever(server: &TestServer, id: &str, retry_after: &str, count: usize) {
+    for _ in 0..count {
+        server.script(
+            id,
+            Script {
+                status: 503,
+                headers: vec![
+                    ("Retry-After".to_owned(), retry_after.to_owned()),
+                    ("Content-Type".to_owned(), "application/json".to_owned()),
+                ],
+                body: r#"{"error":"not archived yet","queued":true}"#.to_owned(),
+            },
+        );
+    }
+}
+
+/// **Head-of-line blocking, gone.** The server answers a Bulk request for a
+/// title it has not archived `503 Retry-After: 30`; one that can never be
+/// archived is answered that forever. The worker used to wait up to 30 s and
+/// then take the SAME oldest row again, so the title behind it never came.
+///
+/// Measured (this machine): title B lands in **~1.2 s** while A is still
+/// refused (old code: B not fetched after 8 s — A was asked again every 30 s and
+/// nothing else moved); A is never marked failed after one « later », and the
+/// set says it is still working (`set_running`).
+#[test]
+fn a_title_the_server_cannot_serve_yet_does_not_block_the_queue() {
+    let scratch = Scratch::new("head-of-line");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["b"], 4096));
+    refuse_forever(&server, "a", "30", 50);
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.configure(api, runtime.handle().clone());
+
+    let started = Instant::now();
+    service.choose("album", "a1", "Album", choices(&["a", "b"]));
+    assert!(
+        wait_for(Duration::from_secs(8), || service.local("b").is_some()),
+        "B was fetched while A waits for the server: hits a={} b={} {:?}",
+        server.hits("a"),
+        server.hits("b"),
+        service.snapshot().progress
+    );
+    println!(
+        "B publié en {:.2} s, A demandé {} fois",
+        started.elapsed().as_secs_f64(),
+        server.hits("a")
+    );
+    assert_eq!(
+        server.hits("a"),
+        1,
+        "A is not asked again before its wait (30 s)"
+    );
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.progress.failed, 0,
+        "one « later » is not a verdict"
+    );
+    assert_eq!(snapshot.progress.pending + snapshot.progress.active, 1);
+    assert!(wait_for(Duration::from_secs(5), || service
+        .snapshot()
+        .waiting
+        == 1));
+    assert!(
+        service.snapshot().set_running("album", "a1"),
+        "the set still has a title to fetch"
+    );
+    service.shutdown();
+}
+
+/// **A title refused again and again becomes a failure WITH its cause**, after
+/// a bounded number of spaced attempts (never a storm, never a queue that waits
+/// forever). The policy is shortened for the test; the real one is 8 attempts
+/// from the server's `Retry-After`, doubling to 10 min (~36 min in all).
+///
+/// Measured: 3 requests for A (the policy's 3 attempts), then
+/// `failed == 1` with « le serveur n'a pas pu préparer ce titre (3 essais en
+/// 0 s) », and the set is settled (`set_running` false) so its « Réessayer »
+/// is reachable.
+#[test]
+fn a_title_refused_again_and_again_fails_with_its_cause() {
+    let scratch = Scratch::new("refused");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&[], 0));
+    refuse_forever(&server, "a", "0", 20);
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.set_retry_policy_for_test(crate::service::RetryPolicy {
+        floor: Duration::from_millis(50),
+        cap: Duration::from_millis(200),
+        attempts: 3,
+    });
+    service.configure(api, runtime.handle().clone());
+    service.choose("album", "a1", "Album", choices(&["a"]));
+    assert!(
+        wait_for(Duration::from_secs(20), || service
+            .snapshot()
+            .progress
+            .failed
+            == 1),
+        "A became a failure: hits={} {:?}",
+        server.hits("a"),
+        service.snapshot()
+    );
+    let snapshot = service.snapshot();
+    println!("cause : {}", snapshot.failures[0].cause);
+    assert_eq!(server.hits("a"), 3, "exactly the policy's attempts");
+    assert!(
+        snapshot.failures[0]
+            .cause
+            .contains("le serveur n'a pas pu préparer ce titre"),
+        "{}",
+        snapshot.failures[0].cause
+    );
+    assert!(!snapshot.set_running("album", "a1"), "settled, not running");
+    assert_eq!(snapshot.waiting, 0, "its history went with the verdict");
+    service.shutdown();
+}
+
+/// **A cut body resumes with `Range`** (rule 3: a flaky link). The server
+/// serves an archived file (`Accept-Ranges: bytes`, a length) and cuts the
+/// first body at 50 %: the second request asks `bytes=150000-` and appends.
+///
+/// Measured: **300 000 bytes** served for a 300 000-byte file (old code:
+/// 450 000 = 1.5×, the `.part` was deleted and the title fetched again whole),
+/// 2 requests, and the published file is byte-for-byte the server's pattern.
+#[test]
+fn a_cut_body_resumes_from_where_it_stopped() {
+    const SIZE: usize = 300_000;
+    let scratch = Scratch::new("resume-range");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["r"], SIZE));
+    server.serve_ranges();
+    server.cut_once("r", SIZE / 2);
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.configure(api, runtime.handle().clone());
+    service.choose("album", "a1", "Album", choices(&["r"]));
+    assert!(
+        wait_for(Duration::from_secs(30), || service.local("r").is_some()),
+        "the title landed: {:?}",
+        service.snapshot()
+    );
+    let served = server.delivered("r");
+    println!(
+        "servis : {served} octets pour {SIZE}, {} requêtes",
+        server.hits("r")
+    );
+    assert!(
+        served <= SIZE as u64 + 64 * 1024,
+        "the cut half was not fetched again: {served} bytes for {SIZE}"
+    );
+    assert_eq!(server.hits("r"), 2, "the cut, then the resume");
+    let (path, _) = service.local("r").expect("published");
+    let bytes = std::fs::read(path).expect("the file");
+    assert_eq!(bytes.len(), SIZE);
+    assert!(
+        bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| *byte == (index as u8)),
+        "the two halves are the server's one file, in order"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(store.offline_dir())
+        .expect("dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.contains(".part"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no `.part` nor stash left: {leftovers:?}"
+    );
+    service.shutdown();
+}
+
+/// **Cold start without a link**: what is on the disk is published at once —
+/// the sets, the published titles, the bytes — with no network at all. The
+/// worker used to describe the store only after a download step, which never
+/// came offline: nothing downloaded was visible.
+///
+/// Measured: `downloaded = {"c1"}`, `progress.done = 1` within the first
+/// loop, state « Hors ligne : reprise automatique », 0 requests while offline
+/// (old code: `downloaded` empty after 5 s).
+#[test]
+fn a_cold_start_without_a_link_shows_what_is_on_the_device() {
+    let scratch = Scratch::new("cold-offline");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["c1"], 2048));
+    let runtime = runtime();
+    {
+        let api = api_for(&server, &store, &scratch);
+        let service = Offline::start(store.clone());
+        service.configure(api, runtime.handle().clone());
+        service.choose("album", "a1", "Album", choices(&["c1"]));
+        assert!(wait_for(Duration::from_secs(20), || service
+            .local("c1")
+            .is_some()));
+        service.shutdown();
+    }
+    let hits = server.hits("c1");
+    let api = api_for(&server, &store, &scratch);
+    api.set_online(false);
+    let service = Offline::start(store.clone());
+    service.configure(api, runtime.handle().clone());
+    assert!(
+        wait_for(Duration::from_secs(5), || service
+            .snapshot()
+            .downloaded
+            .contains("c1")),
+        "the published title is listed offline: {:?}",
+        service.snapshot()
+    );
+    let snapshot = service.snapshot();
+    assert_eq!(snapshot.progress.done, 1);
+    assert_eq!(snapshot.sets.len(), 1);
+    assert!(service.local("c1").is_some(), "and playable");
+    assert_eq!(server.hits("c1"), hits, "no request while offline");
+    service.shutdown();
+}

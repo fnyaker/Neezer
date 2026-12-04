@@ -16,6 +16,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzToasts
+import uniffi.nz_ffi.RunningDownload
 import uniffi.nz_ffi.SetProgress
 
 /**
@@ -76,14 +77,21 @@ fun DownloadButton(
     val failed = set?.failed?.toInt() ?: 0
     val done = set?.done?.toInt() ?: 0
     val total = set?.total?.toInt() ?: 0
+    // One title has no « 0 / 1 » worth reading: while its own bytes arrive the
+    // button counts THEM (audit 2026-12-04, defect 3), a set keeps its titles.
+    val bytes = state.runningFor(context)?.takeIf { total <= 1 && it.bytes > 0uL }
+    val progress = bytes?.let(::bytesText)
 
     when {
         running -> NzButton(
-            text = if (total > 0) "$done / $total" else "En file",
+            text = progress ?: if (total > 0) "$done / $total" else "En file",
             onClick = {},
             modifier = modifier.semantics {
-                contentDescription =
-                    if (total > 0) "Téléchargement en cours, $done titre(s) sur $total" else "Téléchargement en file"
+                contentDescription = when {
+                    progress != null -> "Téléchargement en cours, $progress"
+                    total > 0 -> "Téléchargement en cours, $done titre(s) sur $total"
+                    else -> "Téléchargement en file"
+                }
             },
             kind = NzButtonKind.Ghost,
             glyph = NzGlyph.Download,
@@ -126,6 +134,12 @@ fun DownloadButton(
             glyph = NzGlyph.Download,
         )
     }
+}
+
+/** « 42 % » when the server announced a length, else what already arrived. */
+internal fun bytesText(running: RunningDownload): String = when {
+    running.total > 0uL -> "${(running.bytes.toDouble() * 100 / running.total.toDouble()).toInt().coerceIn(0, 99)} %"
+    else -> DownloadsModel.bytesLabel(running.bytes.toLong())
 }
 
 /** The first cause, for a TalkBack label: the button shows one line, the cause

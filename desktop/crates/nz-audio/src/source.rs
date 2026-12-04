@@ -226,6 +226,21 @@ pub trait StreamOpener: Send + Sync {
     /// A complete file for this (track, quality), if the play cache has one.
     fn local(&self, id: &str, quality: Quality) -> Option<PathBuf>;
 
+    /// The WHOLE encoded track, already in memory: asked before [`local`] and
+    /// before the network, so a voice built from it touches neither the disk
+    /// nor the link. The phone keeps its next row here (one slot, capped; see
+    /// `nz-core::player::ram`); an opener that holds nothing in memory — the
+    /// desktop, every test opener — keeps this default and nothing changes.
+    ///
+    /// The bytes must be the complete file (a container the decoder can probe
+    /// and seek), never a partial body.
+    ///
+    /// [`local`]: StreamOpener::local
+    fn memory(&self, id: &str, quality: Quality) -> Option<Arc<[u8]>> {
+        let _ = (id, quality);
+        None
+    }
+
     /// The engine is closing: abandon every wait in flight instead of letting
     /// it finish.
     ///

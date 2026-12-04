@@ -128,7 +128,19 @@ class FakeOfflinePort : OfflinePort {
         playCache = 0
     }
 
-    override suspend fun downloads(): ListHandle = throw UnsupportedOperationException("a real handle needs the core")
+    /**
+     * What `downloads()` answers: `null` throws like a core-less process (a
+     * screen then draws its empty state), a test that counts the re-opens
+     * sets `ListHandle(NoHandle)` (UniFFI's own "fake object" door). Counted
+     * either way: every re-open is a list built in the core and a window
+     * re-read on the screen.
+     */
+    var handle: ListHandle? = null
+
+    override suspend fun downloads(): ListHandle {
+        calls += "downloads"
+        return handle ?: throw UnsupportedOperationException("a real handle needs the core")
+    }
 
     override suspend fun facts(keys: List<String>): List<DownloadEntry> {
         calls += "facts:${keys.size}"

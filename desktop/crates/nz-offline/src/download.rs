@@ -16,12 +16,13 @@
 //!
 //! Extracted from `desktop/app/src/wiring/offline.rs` (SC4).
 
-use std::fs::File;
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::{BufWriter, Write};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nz_api::{Api, ApiError, Lane, Quality, TrackId};
@@ -195,17 +196,92 @@ pub trait Downloader: Send + Sync {
 /// the body at 25 % of the playing stream's measured throughput. Nothing here
 /// sleeps or divides a rate, so a second throttle cannot disagree with the
 /// first.
+///
+/// **A cut body resumes with `Range`** instead of starting over (rule 3: a phone
+/// on a flaky link). When the server answered a body it can serve by range
+/// (`Accept-Ranges: bytes` and a `Content-Length`: an archived file, which the
+/// server sends with `send_file(conditional=True)`), a body cut mid-way keeps
+/// its bytes in `<part>.resume` and the size the server announced; the worker's
+/// next attempt for the same `.part` asks `Range: bytes=<kept>-` and appends
+/// only if the answer is a `206` whose `Content-Range` starts at that byte and
+/// names the SAME total — anything else (a `200`, another length: the file
+/// changed) starts the file over, so two versions are never spliced. A body
+/// generated as it is sent (`Accept-Ranges: none`, no length) cannot be resumed
+/// and is fetched again whole, as before.
 pub struct ApiDownloader {
     api: Arc<Api>,
     runtime: tokio::runtime::Handle,
+    /// `.part` path → the total the server announced, for the bodies that were
+    /// cut while resumable. Process memory: after a restart a kept tail is
+    /// dropped and the title fetched whole (the worker rebuilds this fetcher on
+    /// every new client too).
+    resumable: Mutex<HashMap<PathBuf, u64>>,
 }
 
 impl ApiDownloader {
     /// A fetcher for this session: the client and the runtime the worker
     /// borrows (`Offline::configure` builds one on every login).
     pub fn new(api: Arc<Api>, runtime: tokio::runtime::Handle) -> ApiDownloader {
-        ApiDownloader { api, runtime }
+        ApiDownloader {
+            api,
+            runtime,
+            resumable: Mutex::new(HashMap::new()),
+        }
     }
+
+    fn resumable(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, u64>> {
+        self.resumable
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The kept bytes of a cut body, put back as the `.part` the worker just
+    /// reserved (empty): the offset to resume from and the total it must reach,
+    /// or `None` (nothing kept, or nothing known about it — then any stray
+    /// stash is removed).
+    fn restore(&self, part: &Path) -> Option<(u64, u64)> {
+        let stash = stash_path(part);
+        let total = self.resumable().get(part).copied();
+        let kept = std::fs::metadata(&stash).map(|meta| meta.len()).ok();
+        match (total, kept) {
+            (Some(total), Some(kept))
+                if kept > 0 && kept < total && std::fs::rename(&stash, part).is_ok() =>
+            {
+                Some((kept, total))
+            }
+            _ => {
+                let _ = std::fs::remove_file(&stash);
+                self.resumable().remove(part);
+                None
+            }
+        }
+    }
+
+    /// A body was cut with `bytes` of a resumable total in the `.part`: keep
+    /// them for the next attempt (the worker removes the `.part` itself).
+    fn keep(&self, part: &Path, bytes: u64) {
+        let known = self.resumable().contains_key(part);
+        if known && bytes > 0 && std::fs::rename(part, stash_path(part)).is_ok() {
+            return;
+        }
+        self.resumable().remove(part);
+    }
+}
+
+/// Where a cut body's bytes wait for their resume: beside the `.part`, under a
+/// name the store never lists or publishes.
+fn stash_path(part: &Path) -> PathBuf {
+    let mut name = part.as_os_str().to_owned();
+    name.push(".resume");
+    PathBuf::from(name)
+}
+
+/// `bytes 100-999/1000` → `(100, 1000)`.
+fn content_range(value: &str) -> Option<(u64, u64)> {
+    let rest = value.trim().strip_prefix("bytes")?.trim();
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    Some((start.trim().parse().ok()?, total.trim().parse().ok()?))
 }
 
 impl Downloader for ApiDownloader {
@@ -223,28 +299,89 @@ impl Downloader for ApiDownloader {
         stop: &Stop,
         progress: &mut dyn Progress,
     ) -> Result<Fetched, Outcome> {
-        let file =
-            File::create(part).map_err(|error| Outcome::Failed(format!("disque : {error}")))?;
-        let mut out = BufWriter::with_capacity(64 * 1024, file);
-
-        let mut response = match stop.drive(
-            &self.runtime,
-            self.api.stream(Lane::Bulk, track, quality, None, None),
-        ) {
-            Some(Ok(response)) => response,
-            Some(Err(error)) => return Err(classify(error)),
-            // The app closed while the request was in a lane: nothing was read,
-            // so the empty `.part` this opened goes, and the row stays `active`
-            // for the next launch.
-            None => {
-                drop(out);
-                let _ = std::fs::remove_file(part);
-                return Err(Outcome::Interrupted);
+        let mut resume = self.restore(part);
+        let mut response = loop {
+            let from = resume.map(|(offset, _)| offset);
+            let answer = match stop.drive(
+                &self.runtime,
+                self.api.stream(Lane::Bulk, track, quality, None, from),
+            ) {
+                Some(Ok(response)) => response,
+                Some(Err(error)) => {
+                    // The kept bytes stay kept: a refused resume request (the
+                    // link is still down, the server busy) is not a reason to
+                    // throw away what already came.
+                    if let Some((offset, _)) = resume {
+                        self.keep(part, offset);
+                    }
+                    return Err(classify(error));
+                }
+                // The app closed while the request was in a lane: nothing was
+                // read, so the `.part` goes, and the row stays `active` for the
+                // next launch.
+                None => {
+                    let _ = std::fs::remove_file(part);
+                    return Err(Outcome::Interrupted);
+                }
+            };
+            match resume {
+                None => break answer,
+                Some((offset, total)) => {
+                    let continues = answer.status == 206
+                        && answer
+                            .content_range
+                            .as_deref()
+                            .and_then(content_range)
+                            .is_some_and(|(start, whole)| start == offset && whole == total);
+                    if continues {
+                        break answer;
+                    }
+                    // Not the same file any more (or a server that ignored the
+                    // range): start over, never splice two versions.
+                    tracing::debug!(
+                        track = track.as_str(),
+                        status = answer.status,
+                        range = answer.content_range.as_deref().unwrap_or(""),
+                        "reprise refusée : le titre repart de zéro"
+                    );
+                    self.resumable().remove(part);
+                    resume = None;
+                    if answer.status == 200 {
+                        break answer;
+                    }
+                }
             }
         };
-        progress.total(response.content_length);
 
-        let mut bytes = 0u64;
+        let file = match resume {
+            Some(_) => OpenOptions::new().append(true).open(part),
+            None => File::create(part),
+        }
+        .map_err(|error| Outcome::Failed(format!("disque : {error}")))?;
+        let mut out = BufWriter::with_capacity(64 * 1024, file);
+
+        // What the whole file weighs, and whether a cut can be resumed.
+        let total = match resume {
+            Some((_, total)) => Some(total),
+            None => {
+                let ranged = response
+                    .accept_ranges
+                    .as_deref()
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("bytes"));
+                match (ranged, response.content_length) {
+                    (true, Some(length)) if length > 0 => {
+                        self.resumable().insert(part.to_path_buf(), length);
+                    }
+                    _ => {
+                        self.resumable().remove(part);
+                    }
+                }
+                response.content_length
+            }
+        };
+        progress.total(total);
+
+        let mut bytes = resume.map_or(0, |(offset, _)| offset);
         let mut published = Instant::now();
         loop {
             if stop.stopped() {
@@ -265,6 +402,8 @@ impl Downloader for ApiDownloader {
                 Some(Ok(None)) => break,
                 Some(Err(error)) => {
                     let _ = out.flush();
+                    drop(out);
+                    self.keep(part, bytes);
                     return Err(classify(error));
                 }
                 // The app closed mid-body: keep the `.part`, write nothing, and
@@ -280,6 +419,15 @@ impl Downloader for ApiDownloader {
             return Err(Outcome::Failed(format!("écriture : {error}")));
         }
         drop(out);
+        // A body that ended before the length the server announced is a cut
+        // link, never a file to publish (a clean close mid-body reads as an end).
+        if let Some(total) = total
+            && bytes < total
+        {
+            self.keep(part, bytes);
+            return Err(Outcome::Offline);
+        }
+        self.resumable().remove(part);
         if bytes == 0 {
             return Err(Outcome::Failed(
                 "le serveur a répondu un corps vide".to_owned(),

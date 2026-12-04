@@ -345,4 +345,87 @@ class DownloadsModelTest {
         assertTrue(error is IllegalArgumentException)
         assertTrue(error!!.message!!.contains("contexte de téléchargement invalide"))
     }
+
+    /**
+     * Defect 9 of the 2026-12-04 audit: the open « Titres téléchargés » list was
+     * re-opened on EVERY published `version`, and the worker publishes one per
+     * progress tick (about one a second while a title downloads). Only a title
+     * landing or going (`downloadedVersion`) changes its rows.
+     *
+     * Measured: 10 progress ticks then one landing = **2** opens (the first and
+     * the landing's). Old code: 12.
+     */
+    @Test
+    fun progress_ticks_do_not_reopen_the_downloads_list() {
+        port.stateFlow.value = offlineState(version = 1uL, done = 10u, failed = 0u, running = true)
+        port.handle = uniffi.nz_ffi.ListHandle(uniffi.nz_ffi.NoHandle)
+        val (model, _) = model()
+        model.start()
+        model.openDownloads()
+        for (tick in 2uL..11uL) {
+            port.publish(offlineState(version = tick, done = 10u, failed = 0u, running = true))
+        }
+        assertEquals("ten ticks, the list opened once", 1, port.calls.count { it == "downloads" })
+        port.publish(
+            offlineState(version = 12uL, done = 11u, failed = 0u, running = true, downloadedVersion = 1uL),
+        )
+        assertEquals("a title landed: re-read once", 2, port.calls.count { it == "downloads" })
+    }
+
+    /**
+     * Defect 3: a set that was running and settles SAYS what it did, in the
+     * SPA's words (`lib/actions.js`): one title « « X » disponible hors-ligne »,
+     * a set « N titre(s) téléchargé(s) », and a failure « ok/N téléchargé(s) »
+     * with its cause and « Réessayer » (which retries that set). A pause says
+     * nothing, and neither does the first state read. Old code: no toast at all.
+     */
+    @Test
+    fun a_set_that_settles_says_what_it_did() {
+        port.stateFlow.value = offlineState(version = 1uL, done = 10u, failed = 0u, running = true)
+        val (model, toasts) = model()
+        model.start()
+        assertTrue("the first read says nothing", toasts.isEmpty())
+
+        port.publish(offlineState(version = 2uL, done = 199u, failed = 1u, running = false))
+        val (text, label, run) = toasts.single()
+        assertEquals("199/200 téléchargé(s) : Titre 7 — le serveur prépare ce titre", text)
+        assertEquals("Réessayer", label)
+        run!!.invoke()
+        assertEquals("retry:playlist:42", port.calls.last { it.startsWith("retry") })
+
+        toasts.clear()
+        port.publish(offlineState(version = 3uL, done = 199u, failed = 0u, running = true))
+        port.publish(offlineState(version = 4uL, done = 200u, failed = 0u, running = false))
+        assertEquals("200 titre(s) téléchargé(s)", toasts.single().first)
+
+        toasts.clear()
+        val one = { running: Boolean, done: UInt ->
+            emptyState().copy(
+                version = if (running) 5uL else 6uL,
+                sets = listOf(
+                    uniffi.nz_ffi.SetProgress(
+                        context = "track:3135556", title = "Nuit blanche", kind = "track", id = "3135556",
+                        done = done, total = 1u, failed = 0u, running = running, paused = false,
+                        failures = emptyList(),
+                    ),
+                ),
+            )
+        }
+        port.publish(one(true, 0u))
+        port.publish(one(false, 1u))
+        assertEquals("« Nuit blanche » disponible hors-ligne", toasts.single().first)
+    }
+
+    /** The running title's bytes reach the state, for its button (defect 3). */
+    @Test
+    fun the_running_title_reaches_its_context() {
+        val running = uniffi.nz_ffi.RunningDownload("3135556", "Nuit blanche", listOf("track:3135556"), 512uL * 1024u, 0uL)
+        port.stateFlow.value = offlineState(version = 1uL, running = true).copy(running = running)
+        val (model, _) = model()
+        model.start()
+        assertEquals(running, model.state.value.runningFor("track:3135556"))
+        assertNull("another context does not wait for it", model.state.value.runningFor("album:7"))
+        assertEquals("512 Ko", bytesText(running))
+        assertEquals("42 %", bytesText(running.copy(bytes = 42uL, total = 100uL)))
+    }
 }

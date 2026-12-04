@@ -102,6 +102,13 @@ pub struct TestServer {
     delivered: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
     hits: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
     scripts: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<Script>>>>,
+    /// Off by default (the generated body every older bench measures): on, a
+    /// body is an ARCHIVED file — `Accept-Ranges: bytes`, a `Content-Length`,
+    /// and a `Range: bytes=N-` answered `206` (what Flask's `send_file` does).
+    ranged: Arc<AtomicBool>,
+    /// One-shot cuts: the body of `id` stops at that absolute byte and the
+    /// connection closes, once.
+    cuts: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
 }
 
 impl TestServer {
@@ -118,6 +125,10 @@ impl TestServer {
         let scripts: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<Script>>>> =
             Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
+        let ranged = Arc::new(AtomicBool::new(false));
+        let cuts: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>> = Arc::default();
+        let ranged_for_thread = Arc::clone(&ranged);
+        let cuts_for_thread = Arc::clone(&cuts);
         let bodies = Arc::new(bodies);
         let link_for_thread = Arc::clone(&link);
         let delivered_for_thread = Arc::clone(&delivered);
@@ -140,8 +151,14 @@ impl TestServer {
                     let hits = Arc::clone(&hits_for_thread);
                     let scripts = Arc::clone(&scripts_for_thread);
                     let stop = Arc::clone(&stop_for_thread);
+                    let ranges = Ranges {
+                        on: Arc::clone(&ranged_for_thread),
+                        cuts: Arc::clone(&cuts_for_thread),
+                    };
                     std::thread::spawn(move || {
-                        serve(stream, &bodies, &link, &delivered, &hits, &scripts, &stop);
+                        serve(
+                            stream, &bodies, &link, &delivered, &hits, &scripts, &stop, &ranges,
+                        );
                     });
                 }
             })
@@ -153,7 +170,20 @@ impl TestServer {
             delivered,
             hits,
             scripts,
+            ranged,
+            cuts,
         }
+    }
+
+    /// Serve bodies as archived files: a length, `Accept-Ranges: bytes`, and a
+    /// `206` for a `Range: bytes=N-`.
+    pub fn serve_ranges(&self) {
+        self.ranged.store(true, Ordering::Release);
+    }
+
+    /// Cut `id`'s next body at absolute byte `at` (the connection closes), once.
+    pub fn cut_once(&self, id: &str, at: usize) {
+        Shared::lock(&self.cuts).insert(id.to_owned(), at);
     }
 
     /// Script the reply for `id` (one shot, in order).
@@ -182,6 +212,28 @@ impl Drop for TestServer {
     }
 }
 
+/// The server's range behaviour, shared by its connections.
+struct Ranges {
+    on: Arc<AtomicBool>,
+    cuts: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
+}
+
+/// `Range: bytes=N-` in a raw request, when there is one.
+fn range_start(request: &str) -> Option<usize> {
+    request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if !name.trim().eq_ignore_ascii_case("range") {
+            return None;
+        }
+        let value = value.trim().strip_prefix("bytes=")?;
+        value.split('-').next()?.trim().parse().ok()
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a test server's one connection handler: the shared maps it counts into"
+)]
 fn serve(
     mut stream: TcpStream,
     bodies: &std::collections::HashMap<String, Payload>,
@@ -190,6 +242,7 @@ fn serve(
     hits: &std::sync::Mutex<std::collections::HashMap<String, usize>>,
     scripts: &std::sync::Mutex<std::collections::HashMap<String, Vec<Script>>>,
     stop: &AtomicBool,
+    ranges: &Ranges,
 ) {
     let mut buffer = [0u8; 4096];
     let read = stream.read(&mut buffer).unwrap_or(0);
@@ -247,18 +300,47 @@ fn serve(
         return;
     };
 
-    let _ = stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nAccept-Ranges: none\r\n\
-          Connection: close\r\n\r\n",
-    );
     let len = body.len();
-    let mut buffer = vec![0u8; 16 * 1024];
     let mut sent = 0usize;
-    while sent < len {
+    if ranges.on.load(Ordering::Acquire) {
+        match range_start(&request).filter(|start| *start < len) {
+            Some(start) => {
+                sent = start;
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/ogg\r\n\
+                         Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{}/{len}\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        len - 1,
+                        len - start
+                    )
+                    .as_bytes(),
+                );
+            }
+            None => {
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nAccept-Ranges: bytes\r\n\
+                         Content-Length: {len}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+    } else {
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: audio/ogg\r\nAccept-Ranges: none\r\n\
+              Connection: close\r\n\r\n",
+        );
+    }
+    let cut = Shared::lock(&ranges.cuts).remove(&id);
+    let end = cut.map_or(len, |at| at.min(len));
+    let mut buffer = vec![0u8; 16 * 1024];
+    while sent < end {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let take = (len - sent).min(buffer.len());
+        let take = (end - sent).min(buffer.len());
         let chunk = match body {
             Payload::Filler { seed, .. } => {
                 for (index, byte) in buffer[..take].iter_mut().enumerate() {

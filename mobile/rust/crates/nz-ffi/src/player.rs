@@ -570,6 +570,15 @@ impl PlayerApi {
             .unwrap_or(0)
     }
 
+    /// Android's `ComponentCallbacks2.onTrimMemory`: lets go of the next row's
+    /// encoded bytes kept in RAM (up to 16 MiB). The row stays on disk and its
+    /// preloaded voice is untouched, so a skip still plays at once.
+    pub fn trim_memory(&self) {
+        if let Some(player) = self.player() {
+            player.trim_memory();
+        }
+    }
+
     /// Stops and joins every thread the player started. Android kills the
     /// process instead, so nothing correct depends on this running.
     pub fn shutdown(&self) {

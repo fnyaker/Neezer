@@ -58,8 +58,8 @@ use crate::core::{Core, CoreError};
 pub use rate::LinkMeter;
 pub use sets::{EPISODE_PAGE, known_kind, split_context};
 pub use view::{
-    DownloadRow, Labels, OfflineSettingsView, OfflineState, QueuedSet, SetRow, StorageView,
-    TrackLabel,
+    DownloadRow, Labels, OfflineSettingsView, OfflineState, QueuedSet, RunningTitle, SetRow,
+    StorageView, TrackLabel,
 };
 
 /// What this module's own reads are counted under (`nz-api`'s per-tag totals).
@@ -117,6 +117,11 @@ struct Inner {
     /// The pointer of the `Api` the worker was last configured with: a login
     /// rebuilds the client, and a queued download must follow it.
     configured: Mutex<Option<usize>>,
+    /// The runtime the downloader drives its futures on, kept from the first
+    /// async entry point (`offlineAttach`): the loop thread re-points the
+    /// worker at a rebuilt client (a logout, another server) with it, instead
+    /// of waiting for the next screen to call in.
+    runtime: Mutex<Option<tokio::runtime::Handle>>,
     meter: Mutex<LinkMeter>,
     /// The last rate handed to `nz-api` (bytes per second), for `Débit` in the
     /// diagnostic log and for the acceptance's own number.
@@ -151,6 +156,21 @@ pub fn get() -> Option<Arc<Offline>> {
     SERVICE.get().cloned()
 }
 
+/// A setting the worker keeps in memory, written through
+/// `Core::set_local_setting` (Réglages, a remote) rather than through this
+/// service: the worker follows it.
+///
+/// Réglages wrote `offline.onlyDownloaded`, `offline.quality` and `cache.limit`
+/// straight to `kv` (downloads audit, 2026-12-04). The worker's own copy, read
+/// once at start, stayed old: the Downloads page showed the old value, the next
+/// download used the old quality, and the worker's next `SaveSettings` wrote the
+/// old values back over the person's choice.
+pub(crate) fn follow_setting(key: &str, value: &serde_json::Value) {
+    if let Some(service) = get() {
+        service.follow(key, value);
+    }
+}
+
 /// Stop the process's worker and join it (worker rule 5: the loop borrows the
 /// tokio runtime with `Handle::block_on`, so it must be joined before the
 /// runtime is dropped — D13's pitfall).
@@ -170,7 +190,7 @@ pub fn reconfigure() {
     let Some(service) = get() else {
         return;
     };
-    if tokio::runtime::Handle::try_current().is_err() {
+    if tokio::runtime::Handle::try_current().is_err() && lock(&service.inner.runtime).is_none() {
         return;
     }
     *lock(&service.inner.configured) = None;
@@ -193,6 +213,7 @@ impl Offline {
             aliases: Mutex::new(aliases),
             downloaded_version: AtomicU64::new(0),
             configured: Mutex::new(None),
+            runtime: Mutex::new(tokio::runtime::Handle::try_current().ok()),
             meter: Mutex::new(LinkMeter::new()),
             cap: Mutex::new(None),
             stop: AtomicBool::new(false),
@@ -203,6 +224,10 @@ impl Offline {
         let offline = Arc::new(Offline {
             inner: Arc::clone(&inner),
         });
+        // Pointed at the session's client at once, link or not: the worker reads
+        // the disk with no network (a cold start offline lists and plays what
+        // is downloaded) and resumes by itself when the link comes back.
+        offline.configure();
         // What the store already holds marks the lists from the first frame,
         // not from the loop's first tick two seconds later.
         offline.sync_kept();
@@ -249,8 +274,13 @@ impl Offline {
     /// Called from every async entry point (the only place a runtime handle
     /// exists — `nz-bulk` drives its futures with `Handle::block_on`). A login
     /// rebuilds the `Api`, so the pointer is what decides, not a flag.
+    ///
+    /// The client is taken WITHOUT the offline gate (`api_snapshot`): with no
+    /// link the worker still needs it for the owner and the store — it lists
+    /// and serves what is on the disk — and the client's own online flag (set
+    /// by `set_network`) is what tells the worker when it may fetch again.
     fn configure(&self) {
-        let Ok(api) = self.inner.core.api() else {
+        let Some(api) = self.inner.core.api_snapshot() else {
             return;
         };
         let pointer = Arc::as_ptr(&api) as usize;
@@ -260,14 +290,22 @@ impl Offline {
                 return;
             }
         }
+        let handle = {
+            let mut runtime = lock(&self.inner.runtime);
+            if let Ok(current) = tokio::runtime::Handle::try_current() {
+                *runtime = Some(current);
+            }
+            runtime.clone()
+        };
+        let Some(handle) = handle else {
+            return;
+        };
         // The download bodies count under their own tag: the link meter reads
         // `TAG_NONE` only, so a download can never inflate the rate it is
         // throttled by (rule 1).
         let tagged = Arc::new(api.with_tag(TAG_DOWNLOAD));
-        let plain: Arc<dyn nz_offline::Downloader> = Arc::new(nz_offline::ApiDownloader::new(
-            tagged,
-            tokio::runtime::Handle::current(),
-        ));
+        let plain: Arc<dyn nz_offline::Downloader> =
+            Arc::new(nz_offline::ApiDownloader::new(tagged, handle));
         // LN13: a peer is asked before the server once the LAN node exists, and
         // its fetcher is `Bulk` on the SAME gates this worker already obeys
         // (docs/agents/lan-nodes.md, *Downloads and playlists*).
@@ -286,17 +324,33 @@ impl Offline {
     pub fn state(&self) -> OfflineState {
         let snapshot = self.inner.worker.snapshot();
         let labels = self.labels();
-        let failures = failure_index(&snapshot.failures, &labels);
+        // One sentence per failed title, by its stream id: a set's causes are
+        // the failures of ITS members as the store links them (`set_work`), so
+        // a set queued by another surface (a LAN playlist, an older build) with
+        // no labels here still shows its causes and its « Réessayer ».
+        let sentences: HashMap<&str, String> = snapshot
+            .failures
+            .iter()
+            .map(|failure| (failure.track.as_str(), failure_sentence(failure, &labels)))
+            .collect();
         let mut sets: Vec<SetRow> = snapshot
             .sets
             .iter()
             .map(|set| {
                 let context = format!("{}:{}", set.kind, set.ident);
-                let causes = failures
-                    .iter()
-                    .filter(|(_, contexts)| contexts.contains(&context))
-                    .map(|(sentence, _)| sentence.clone())
-                    .collect::<Vec<_>>();
+                let work = snapshot.set_work.get(&context);
+                let causes = work
+                    .map(|work| {
+                        work.failed
+                            .iter()
+                            .map(|track| {
+                                sentences.get(track.as_str()).cloned().unwrap_or_else(|| {
+                                    format!("{} — cause inconnue", track.as_str())
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
                 SetRow {
                     context,
                     kind: set.kind.clone(),
@@ -305,7 +359,10 @@ impl Offline {
                     done: set.done as u32,
                     total: set.tracks as u32,
                     failed: causes.len() as u32,
-                    running: set.done < set.tracks,
+                    // Still to fetch: a queued or written row. `done < tracks`
+                    // said « running » for ever once a title had FAILED, which
+                    // hid the button's « Réessayer » and kept the process alive.
+                    running: work.is_some_and(|work| work.pending > 0),
                     paused: self.inner.worker.paused(),
                     failures: causes,
                 }
@@ -349,7 +406,55 @@ impl Offline {
             note: snapshot.note.clone(),
             downloaded: Arc::clone(&snapshot.downloaded),
             downloaded_version: self.inner.downloaded_version.load(Ordering::Acquire),
+            running: snapshot.running.as_ref().map(|running| RunningTitle {
+                key: running.track.clone(),
+                title: find_label(&labels, &running.track)
+                    .map(|label| label.title.clone())
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| running.title.clone()),
+                contexts: snapshot
+                    .set_work
+                    .iter()
+                    .filter(|(_, work)| work.pending > 0)
+                    .map(|(context, _)| context.clone())
+                    .filter(|context| {
+                        labels.get(context).is_none_or(|queued| {
+                            queued.tracks.iter().any(|label| label.id == running.track)
+                        })
+                    })
+                    .collect(),
+                bytes: running.bytes,
+                total: running.total.unwrap_or(0),
+            }),
         }
+    }
+
+    /// The person who owns the downloads on this device: the signed-in one,
+    /// kept across a cold start offline (`Core::new` reads the person back), or
+    /// the client's own owner.
+    fn owner(&self) -> Option<String> {
+        self.inner
+            .core
+            .me()
+            .map(|me| me.user.id.as_str().to_owned())
+            .or_else(|| self.inner.core.api_snapshot().and_then(|api| api.owner()))
+    }
+
+    /// The key a title is STORED under. A list keys a title by its row UUID
+    /// while a set stores it by its stream id (`sets.rs`): the aliases a set
+    /// kept say which, so « Retirer », « Réessayer » and « téléchargé » reach
+    /// the same row whichever id the surface holds. Memory only.
+    pub fn stored_key(&self, key: &str) -> String {
+        let downloaded = Arc::clone(&self.inner.worker.snapshot().downloaded);
+        if downloaded.contains(key) {
+            return key.to_owned();
+        }
+        lock(&self.inner.aliases)
+            .values()
+            .flat_map(|pairs| pairs.iter())
+            .find(|(stream, row)| row == key && stream != key)
+            .map(|(stream, _)| stream.clone())
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// Every key a list row may carry for a title on the device: its stream
@@ -443,14 +548,11 @@ impl Offline {
 
     /// The quality and the bytes of `keys`, read for the page a list is showing
     /// (never its 4 000 rows): one store read and one `stat` per visible title.
+    ///
+    /// The disk only: no client is needed, so the page reads the same with the
+    /// link down (it used to answer nothing offline: the gate of `Core::api`).
     pub fn facts(&self, keys: &[String]) -> Vec<(String, String, u64)> {
-        let Ok(api) = self.inner.core.api() else {
-            return keys
-                .iter()
-                .map(|key| (key.clone(), String::new(), 0))
-                .collect();
-        };
-        let Some(owner) = api.owner() else {
+        let Some(owner) = self.owner() else {
             return keys
                 .iter()
                 .map(|key| (key.clone(), String::new(), 0))
@@ -459,7 +561,7 @@ impl Offline {
         let store = self.inner.core.cache();
         keys.iter()
             .map(|key| {
-                let track = nz_api::TrackId::new(key.clone());
+                let track = nz_api::TrackId::new(self.stored_key(key));
                 match store.downloads().local(&owner, &track) {
                     Ok(Some((path, quality))) => {
                         let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
@@ -487,8 +589,12 @@ impl Offline {
     }
 
     /// `true` when `track` is downloaded and playable — the SPA's `isDownloaded`.
+    ///
+    /// Through the aliases: a row keyed by its UUID answers for the title its
+    /// album stored under the stream id.
     pub fn is_downloaded(&self, track: &str) -> bool {
-        self.inner.worker.snapshot().downloaded.contains(track)
+        let downloaded = Arc::clone(&self.inner.worker.snapshot().downloaded);
+        downloaded.contains(track) || downloaded.contains(&self.stored_key(track))
     }
 
     /// `lib/offline.js#isDownloaded` over a queue: what the "only downloaded"
@@ -607,6 +713,17 @@ impl Offline {
                 feature: format!("téléchargement de « {kind} »"),
             });
         }
+        // A single title is stored under the key its album or playlist already
+        // uses: a row's UUID is resolved to the stream id an earlier set kept,
+        // so « Télécharger » on a title of a downloaded album neither fetches
+        // nor stores it twice.
+        let row_id = id;
+        let resolved_id = if kind == "track" {
+            self.stored_key(id)
+        } else {
+            id.to_owned()
+        };
+        let id = resolved_id.as_str();
         let api = self.inner.core.api()?;
         self.configure();
         let api = api.with_tag(TAG_OFFLINE);
@@ -649,11 +766,14 @@ impl Offline {
             save_labels(self.inner.core.cache(), &labels);
         }
         {
-            let pairs: Vec<(String, String)> = resolved
+            let mut pairs: Vec<(String, String)> = resolved
                 .tracks
                 .iter()
                 .filter_map(|wanted| wanted.row.clone().map(|row| (wanted.id.clone(), row)))
                 .collect();
+            if kind == "track" && row_id != id {
+                pairs.push((id.to_owned(), row_id.to_owned()));
+            }
             let mut aliases = lock(&self.inner.aliases);
             save_alias(self.inner.core.cache(), &context, &pairs);
             if pairs.is_empty() {
@@ -698,6 +818,21 @@ impl Offline {
 
     /// Take a set back, files and all. Returns at once; the worker deletes.
     pub async fn remove_set(&self, kind: &str, id: &str) -> Result<(), CoreError> {
+        // A single title's set is keyed by the stored id (see `add_set`).
+        let stored = if kind == "track"
+            && !self
+                .inner
+                .worker
+                .snapshot()
+                .sets
+                .iter()
+                .any(|set| set.kind == kind && set.ident == id)
+        {
+            self.stored_key(id)
+        } else {
+            id.to_owned()
+        };
+        let id = stored.as_str();
         let context = format!("{kind}:{id}");
         self.configure();
         self.inner.worker.remove_set(kind, id);
@@ -713,8 +848,29 @@ impl Offline {
     }
 
     /// Remove ONE downloaded title (the settings list's bin).
+    ///
+    /// `key` may be the row's UUID or the stream id: it is resolved through the
+    /// aliases, and a title the device does not hold at all is an honest
+    /// `Invalid` (« Retirer » used to toast « Téléchargement retiré » while the
+    /// file stayed, because the UUID named no stored row).
     pub async fn remove_download(&self, key: &str) -> Result<(), CoreError> {
         self.configure();
+        let stored = self.stored_key(key);
+        let held = self.inner.worker.snapshot().downloaded.contains(&stored)
+            || self.owner().is_some_and(|owner| {
+                self.inner
+                    .core
+                    .cache()
+                    .downloads()
+                    .has_row(&owner, &nz_api::TrackId::new(stored.clone()))
+                    .unwrap_or(false)
+            });
+        if !held {
+            return Err(CoreError::Invalid {
+                detail: "Ce titre n'est pas téléchargé sur cet appareil".to_owned(),
+            });
+        }
+        let key = stored.as_str();
         self.inner.worker.drop_track(key);
         {
             let mut labels = lock(&self.inner.labels);
@@ -757,41 +913,39 @@ impl Offline {
         Ok(snapshot.downloaded.len())
     }
 
-    /// Give failures another chance: one title (`key` is a stream id) or one
-    /// context (`kind:id`), with the cause cleared.
+    /// Give failures another chance: one title (`key` is a stream id or a row
+    /// UUID) or one context (`kind:id`), with the cause cleared — and ONLY the
+    /// failures: a published title keeps its file (« Réessayer » used to mark
+    /// every member of the set pending, so the worker fetched the whole album
+    /// again). Works offline too: the rows wait in the queue for the link.
     pub async fn retry(&self, key: &str) -> Result<(), CoreError> {
         self.configure();
-        let api = self.inner.core.api()?;
-        let owner = api.owner().ok_or_else(|| CoreError::Invalid {
-            detail: "aucune session : impossible de réessayer".to_owned(),
-        })?;
-        let store = self.inner.core.cache();
-        let tracks: Vec<String> = if let Some((kind, id)) = sets::split_context(key) {
-            let context = format!("{kind}:{id}");
-            lock(&self.inner.labels)
-                .get(&context)
-                .map(|queued| queued.tracks.iter().map(|label| label.id.clone()).collect())
-                .unwrap_or_default()
-        } else {
-            vec![key.to_owned()]
-        };
-        let mut retried = 0usize;
-        for track in &tracks {
-            let id = nz_api::TrackId::new(track.clone());
-            if store
-                .downloads()
-                .mark(&owner, &id, nz_cache::DownloadState::Pending, None)
-                .unwrap_or(false)
-            {
-                retried += 1;
+        let snapshot = self.inner.worker.snapshot();
+        if let Some((kind, id)) = sets::split_context(key) {
+            let failed = snapshot
+                .set_work
+                .get(&format!("{kind}:{id}"))
+                .is_some_and(|work| !work.failed.is_empty());
+            if !failed {
+                // Nothing was failed under that key: an HONEST answer, not a
+                // silent success (rule 2: a button that seems to do nothing is a bug).
+                return Err(CoreError::Invalid {
+                    detail: "Aucun échec à réessayer".to_owned(),
+                });
             }
-        }
-        if retried == 0 {
-            // Nothing was failed under that key: an HONEST answer, not a
-            // silent success (rule 2: a button that seems to do nothing is a bug).
-            return Err(CoreError::Invalid {
-                detail: "Aucun échec à réessayer".to_owned(),
-            });
+            self.inner.worker.retry_set(kind, id);
+        } else {
+            let stored = self.stored_key(key);
+            if !snapshot
+                .failures
+                .iter()
+                .any(|failure| failure.track == stored)
+            {
+                return Err(CoreError::Invalid {
+                    detail: "Aucun échec à réessayer".to_owned(),
+                });
+            }
+            self.inner.worker.retry_track(&stored);
         }
         self.wake();
         Ok(())
@@ -826,6 +980,28 @@ impl Offline {
         self.inner.worker.set_quality(parsed);
         self.wake();
         Ok(())
+    }
+
+    /// [`follow_setting`] for this service: the worker takes the value the
+    /// settings store just accepted. Other keys are not the worker's.
+    pub fn follow(&self, key: &str, value: &serde_json::Value) {
+        let worker = &self.inner.worker;
+        match key {
+            "offline.onlyDownloaded" => match value.as_bool() {
+                Some(on) => worker.set_offline_only(on),
+                None => return,
+            },
+            "offline.quality" => match value.as_str().and_then(|raw| Quality::parse(Some(raw))) {
+                Some(quality) => worker.set_quality(quality),
+                None => return,
+            },
+            "cache.limit" => match value.as_i64().filter(|bytes| *bytes > 0) {
+                Some(bytes) => worker.set_play_cache_cap(bytes),
+                None => return,
+            },
+            _ => return,
+        }
+        self.wake();
     }
 
     pub async fn set_offline_only(&self, offline_only: bool) -> Result<(), CoreError> {
@@ -960,6 +1136,12 @@ fn run(inner: Arc<Inner>) {
         if inner.stop.load(Ordering::Acquire) {
             return;
         }
+        // A rebuilt client (a logout, a login, another server) is followed
+        // here, not at the next screen's call: one pointer comparison a tick.
+        Offline {
+            inner: Arc::clone(&inner),
+        }
+        .configure();
         if busy {
             sample_link_inner(&inner);
         }
@@ -980,9 +1162,12 @@ fn run(inner: Arc<Inner>) {
                 .iter()
                 .map(|failure| failure.track.clone())
                 .collect();
+            let labels = offline.labels();
             for failure in &snapshot.failures {
                 if !seen_failures.contains(&failure.track) {
-                    offline.publish_failure(&failure.track, &failure.cause);
+                    // The title AND the cause: a toast that says « 404 » without
+                    // naming what failed is the count rule 2 forbids.
+                    offline.publish_failure(&failure.track, &failure_sentence(failure, &labels));
                 }
             }
             seen_failures = failures;
@@ -1072,28 +1257,12 @@ fn find_label<'a>(labels: &'a HashMap<String, QueuedSet>, track: &str) -> Option
         .find(|label| label.id == track)
 }
 
-/// One French sentence per failed title, with the contexts that wanted it.
-fn failure_index(
-    failures: &[nz_offline::Failure],
-    labels: &HashMap<String, QueuedSet>,
-) -> Vec<(String, Vec<String>)> {
-    if failures.is_empty() {
-        return Vec::new();
-    }
-    failures
-        .iter()
-        .map(|failure| {
-            let contexts: Vec<String> = labels
-                .iter()
-                .filter(|(_, queued)| queued.tracks.iter().any(|label| label.id == failure.track))
-                .map(|(context, _)| context.clone())
-                .collect();
-            let title = if failure.title.is_empty() {
-                failure.track.clone()
-            } else {
-                failure.title.clone()
-            };
-            (format!("{title} — {}", failure.cause), contexts)
-        })
-        .collect()
+/// One French sentence for a failed title: « titre — cause ».
+fn failure_sentence(failure: &nz_offline::Failure, labels: &HashMap<String, QueuedSet>) -> String {
+    let title = find_label(labels, &failure.track)
+        .map(|label| label.title.clone())
+        .filter(|title| !title.is_empty())
+        .or_else(|| (!failure.title.is_empty()).then(|| failure.title.clone()))
+        .unwrap_or_else(|| failure.track.clone());
+    format!("{title} — {}", failure.cause)
 }

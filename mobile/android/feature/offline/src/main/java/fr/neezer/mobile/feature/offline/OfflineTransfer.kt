@@ -22,7 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
@@ -78,6 +80,10 @@ object OfflineTransfer {
     @androidx.annotation.RequiresApi(TransferPolicy.USER_INITIATED_API)
     private fun scheduleJob(context: Context) {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+        // Scheduling the SAME id again stops the running job first (`onStopJob`)
+        // and queues a new one: a job already there is left alone, so a second
+        // set queued while the first downloads does not cut the keep-alive.
+        if (scheduler.getPendingJob(JOB_ID) != null) return
         val component = ComponentName(context, OfflineTransferJobService::class.java)
         val info = JobInfo.Builder(JOB_ID, component)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
@@ -95,14 +101,19 @@ object OfflineTransfer {
         runCatching {
             WorkManager.getInstance(context).enqueueUniqueWork(
                 TransferPolicy.WORK_NAME,
-                androidx.work.ExistingWorkPolicy.REPLACE,
+                // KEEP, not REPLACE: a worker already watching the queue goes on
+                // (REPLACE cancelled it and started over for every new set).
+                androidx.work.ExistingWorkPolicy.KEEP,
                 request,
             )
         }
     }
 
-    /** The notification a `dataSync` worker must show while it runs. */
-    fun foregroundInfo(context: Context, done: Int, total: Int): ForegroundInfo {
+    /** The id of the summary a finished worker leaves (below API 34). */
+    const val SUMMARY_ID = JOB_ID + 1
+
+    /** The channel, created once (LOW: no sound over the music). */
+    internal fun channel(context: Context): NotificationManager? {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager?.getNotificationChannel(CHANNEL_ID) == null) {
             manager?.createNotificationChannel(
@@ -116,20 +127,144 @@ object OfflineTransfer {
                 ),
             )
         }
+        return manager
+    }
+
+    /** The ongoing notification while the queue works: what, how far. */
+    fun progressNotification(context: Context, state: DownloadsModel.State): Notification {
+        channel(context)
+        val (done, total) = TransferNotes.counts(state)
         // `Notification.Builder` and not `NotificationCompat`: this module does
         // not depend on `androidx.core` (the version catalog is MB0's, one lot
         // owns it) and minSdk 26 has the channel constructor anyway. The glyph
         // is the platform's: the app's own `ic_stat_neezer` lives in `:app` (LG1),
         // and a library module cannot read `:app`'s resources (MB0's lesson).
-        val notification = Notification.Builder(context, CHANNEL_ID)
+        return Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Téléchargements hors ligne")
-            .setContentText(if (total > 0) "$done / $total" else "En file")
+            .setContentTitle(TransferNotes.progressTitle(state))
+            .setContentText(TransferNotes.progressText(state))
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setProgress(total.coerceAtLeast(0), done.coerceAtLeast(0), total <= 0)
             .build()
-        return ForegroundInfo(JOB_ID, notification)
     }
+
+    /**
+     * What the queue DID, left in the shade once it settled (rule 2): the
+     * count, and one line per failure with its cause.
+     */
+    fun summaryNotification(context: Context, state: DownloadsModel.State, seen: Set<String>): Notification? {
+        val text = TransferNotes.summary(state, seen) ?: return null
+        channel(context)
+        return Notification.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(text.title)
+            .setContentText(text.lines.firstOrNull() ?: "")
+            .setStyle(Notification.BigTextStyle().bigText(text.lines.joinToString("\n")))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .build()
+    }
+
+    /** The notification a `dataSync` worker must show while it runs. */
+    fun foregroundInfo(context: Context, state: DownloadsModel.State): ForegroundInfo =
+        ForegroundInfo(JOB_ID, progressNotification(context, state))
+}
+
+/**
+ * The words the transfer's notifications print, from the model's state: pure,
+ * so a JVM test holds them without a device.
+ */
+object TransferNotes {
+    /** What a settled queue says: a title and one line per failure. */
+    data class Summary(val title: String, val lines: List<String>)
+
+    /** Titles done and wanted across the sets still working. */
+    fun counts(state: DownloadsModel.State): Pair<Int, Int> {
+        val working = state.sets.filter { it.running }
+        return working.sumOf { it.done.toInt() } to working.sumOf { it.total.toInt() }
+    }
+
+    fun progressTitle(state: DownloadsModel.State): String =
+        state.running?.title?.takeIf { it.isNotBlank() } ?: "Téléchargements hors ligne"
+
+    /** Remembers the contexts working in [state] (the summary's scope). */
+    fun note(seen: MutableSet<String>, state: DownloadsModel.State) {
+        state.sets.filter { it.running }.forEach { seen += it.context }
+    }
+
+    fun progressText(state: DownloadsModel.State): String {
+        val (done, total) = counts(state)
+        val count = if (total > 0) "$done / $total" else "En file"
+        val bytes = state.running?.takeIf { it.bytes > 0uL }?.let(::bytesText)
+        return when {
+            state.paused -> "En pause — $count"
+            bytes != null -> "$count — $bytes"
+            // The worker's own sentence when it is waiting (the server
+            // preparing titles, no link): never a silent « 3 / 10 ».
+            state.note != null && state.running == null -> "$count — ${state.note}"
+            else -> count
+        }
+    }
+
+    /**
+     * What the sets [seen] working during this window did — never the whole
+     * history of the device's sets. `null` when none worked.
+     */
+    fun summary(state: DownloadsModel.State, seen: Set<String>): Summary? {
+        val sets = state.sets.filter { it.context in seen }
+        if (sets.isEmpty()) return null
+        val done = sets.sumOf { it.done.toInt() }
+        val total = sets.sumOf { it.total.toInt() }
+        val failures = sets.flatMap { it.failures }
+        val title = if (failures.isEmpty()) {
+            "$done titre(s) téléchargé(s)"
+        } else {
+            "$done/$total téléchargé(s), ${failures.size} échec(s)"
+        }
+        return Summary(title, failures.take(MAX_LINES) + listOfNotNull(
+            (failures.size - MAX_LINES).takeIf { it > 0 }?.let { "et $it autre(s) échec(s)" },
+        ))
+    }
+
+    private const val MAX_LINES = 6
+}
+
+/**
+ * Starts the downloads' worker at launch and keeps the process alive while it
+ * works (audit 2026-12-04, defect 2).
+ *
+ * The worker was attached only by the first screen that drew a download button,
+ * and nothing ever called [OfflineTransfer.ensure]: a queue left by a killed
+ * process waited for the person to open an album, and a download in progress
+ * died with the process as soon as the screen went off. Now the shell calls
+ * [launch] once, after its first frame; it binds the worker (which resumes the
+ * SQLite queue by itself) and asks for the keep-alive each time the queue
+ * starts working.
+ */
+object OfflineStartup {
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The process's: the watch outlives any activity (Android kills it). */
+    private val processScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+
+    /** Once per process; the second call is a no-op. Call it on the main thread. */
+    fun launch(context: Context, scope: CoroutineScope = processScope) {
+        if (!started.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        val model = OfflineHost.model()
+        model.start()
+        scope.launch {
+            model.state
+                .map(::keepAlive)
+                .distinctUntilChanged()
+                .collect { working -> if (working) OfflineTransfer.ensure(app) }
+        }
+    }
+
+    /** The queue holds work the person asked for and is not paused. */
+    fun keepAlive(state: DownloadsModel.State): Boolean =
+        !state.loading && !state.paused && state.sets.any { it.running }
 }
 
 /** Which platform path keeps the process alive (`docs/agents/mobile.md`). */
@@ -179,32 +314,70 @@ class OfflineTransferJobService : JobService() {
 
     override fun onStartJob(params: JobParameters?): Boolean {
         val model = OfflineHost.model()
+        // A user-initiated job MUST post its notification at once (the system
+        // stops the job and reports an ANR otherwise): it was never posted.
+        notify(params, OfflineTransfer.progressNotification(this, model.state.value), detach = false)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         this.scope = scope
+        val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         watcher = scope.launch {
             model.start()
-            // The queue's own state is the event: nothing here is a clock.
+            // The notification follows the queue (what, how far)…
+            val progress = launch {
+                model.state
+                    .map {
+                        TransferNotes.note(seen, it)
+                        TransferNotes.progressTitle(it) to TransferNotes.progressText(it)
+                    }
+                    .distinctUntilChanged()
+                    .collect {
+                        notify(params, OfflineTransfer.progressNotification(this@OfflineTransferJobService, model.state.value), detach = false)
+                    }
+            }
+            // …and the queue's own state is the end: nothing here is a clock.
             val settled = runCatching {
                 withTimeout(6 * 60 * 60 * 1000L) {
                     model.state.first { state -> !state.loading && state.sets.none { it.running } }
                 }
             }
-            // A settled queue ends the job and releases the notification; a
-            // timeout with work left asks the system for another window.
+            progress.cancel()
+            // What it did stays in the shade, failures and causes included
+            // (rule 2); the ongoing notification is replaced by it.
+            OfflineTransfer.summaryNotification(this@OfflineTransferJobService, model.state.value, seen)
+                ?.let { notify(params, it, detach = true) }
+            // A timeout with work left asks the system for another window.
             jobFinished(params, settled.isFailure && model.state.value.sets.any { it.running })
         }
         return true
     }
 
+    private fun notify(params: JobParameters?, notification: Notification, detach: Boolean) {
+        if (params == null || Build.VERSION.SDK_INT < TransferPolicy.USER_INITIATED_API) return
+        runCatching {
+            setNotification(
+                params,
+                OfflineTransfer.JOB_ID,
+                notification,
+                if (detach) JOB_END_NOTIFICATION_POLICY_DETACH else JOB_END_NOTIFICATION_POLICY_REMOVE,
+            )
+        }
+    }
+
+    /**
+     * The system took the window back (a quota, the person's « Arrêter » in the
+     * task manager). The Rust worker is NOT paused here any more: it was, and
+     * nothing ever resumed it, so a stopped job left every later download
+     * paused for good (audit 2026-12-04, defect 2). The worker simply goes on
+     * while the process lives; a kill resumes from SQLite at the next launch.
+     * Asked again unless the PERSON stopped it.
+     */
     override fun onStopJob(params: JobParameters?): Boolean {
-        val model = OfflineHost.model()
-        scope?.launch { runCatching { model.pause() } }
         scope?.cancel()
         scope = null
         watcher = null
-        // Not rescheduled by the system: the queue is in SQLite, and the next
-        // start (or the next tap) resumes it (rule 2).
-        return false
+        val byPerson = Build.VERSION.SDK_INT >= 31 &&
+            params?.stopReason == JobParameters.STOP_REASON_USER
+        return !byPerson && OfflineStartup.keepAlive(OfflineHost.model().state.value)
     }
 }
 
@@ -216,22 +389,43 @@ class OfflineTransferWorker(
     override suspend fun doWork(): Result {
         val model = OfflineHost.model()
         runCatching {
-            setForeground(OfflineTransfer.foregroundInfo(applicationContext, 0, 0))
+            setForeground(OfflineTransfer.foregroundInfo(applicationContext, model.state.value))
         }
         model.start()
-        // The state's own changes are the event; a settled queue ends the work.
-        val settled = runCatching {
-            withTimeout(6 * 60 * 60 * 1000L) {
-                model.state.first { state ->
-                    !state.loading && state.sets.none { it.running }
+        val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val settled = kotlinx.coroutines.coroutineScope {
+            // The notification follows the queue (what, how far)…
+            val progress = launch {
+                model.state
+                    .map {
+                        TransferNotes.note(seen, it)
+                        TransferNotes.progressTitle(it) to TransferNotes.progressText(it)
+                    }
+                    .distinctUntilChanged()
+                    .collect {
+                        runCatching {
+                            setForeground(OfflineTransfer.foregroundInfo(applicationContext, model.state.value))
+                        }
+                    }
+            }
+            // …and the state's own changes are the end; a settled queue ends the work.
+            val settled = runCatching {
+                withTimeout(6 * 60 * 60 * 1000L) {
+                    model.state.first { state ->
+                        !state.loading && state.sets.none { it.running }
+                    }
                 }
             }
+            progress.cancel()
+            settled
         }
-        val failed = model.state.value.sets.any { it.failed > 0u }
-        return when {
-            settled.isFailure -> Result.retry()
-            failed -> Result.success()
-            else -> Result.success()
+        if (settled.isFailure) return Result.retry()
+        // What it did stays in the shade once the foreground one goes (rule 2).
+        OfflineTransfer.summaryNotification(applicationContext, model.state.value, seen)?.let { note ->
+            runCatching {
+                OfflineTransfer.channel(applicationContext)?.notify(OfflineTransfer.SUMMARY_ID, note)
+            }
         }
+        return Result.success()
     }
 }

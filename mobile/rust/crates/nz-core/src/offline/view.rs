@@ -164,6 +164,22 @@ pub struct OfflineState {
     /// Moves each time `downloaded` (with its row aliases) changed: what tells
     /// a screen to re-read the rows it shows, never a byte counter.
     pub downloaded_version: u64,
+    /// The title being written right now, with its bytes: a single title's
+    /// download says how far it is instead of « 0 / 1 » until it lands.
+    pub running: Option<RunningTitle>,
+}
+
+/// The title the worker is writing, as a screen draws its progress.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunningTitle {
+    /// The stream id it is stored under.
+    pub key: String,
+    pub title: String,
+    /// The contexts (`album:7`, `track:<id>`…) that want it.
+    pub contexts: Vec<String>,
+    /// Bytes written so far, and what the server announced (0: unknown).
+    pub bytes: u64,
+    pub total: u64,
 }
 
 /// The labels of every download, by track id. Rebuilt from the per-set blobs at

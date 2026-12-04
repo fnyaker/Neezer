@@ -66,8 +66,92 @@ enum Job {
         track: String,
     },
     RetryFailures,
+    /// « Réessayer » on one set: its FAILED titles only, never a published one.
+    RetrySet {
+        kind: String,
+        ident: String,
+    },
+    /// « Réessayer » on one title, when it failed.
+    RetryTrack {
+        track: String,
+    },
     SaveSettings,
     Sweep,
+}
+
+/// Where the titles the server could not serve yet are remembered
+/// (`nz-cache`'s `kv`, one blob): their attempts survive a restart, so a title
+/// that can never be archived is reported instead of being asked for forever.
+pub const DEFERRED_KEY: &str = "offline.deferred";
+
+/// One title the server answered « later » for (`503 + Retry-After`, a
+/// `409 not ready`): how many times, since when, and when it may be asked again.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Deferral {
+    attempts: u32,
+    /// When the first « later » came (ms since the epoch).
+    first_ms: i64,
+    /// Not asked again before this (ms since the epoch).
+    until_ms: i64,
+    #[serde(default)]
+    cause: String,
+}
+
+/// How a « later » is spaced and when it becomes a verdict.
+///
+/// The server answers a Bulk request for a title it has not archived yet with
+/// `503 Retry-After: 30` and archives it in the background
+/// (`neezer/webui/__init__.py`, `/api/stream`): the title is usually there a
+/// minute later, but one that can never be archived is answered `503` forever.
+/// So the waits start at the server's own `Retry-After` and double per attempt
+/// (30 s, 1, 2, 4, 8, then 10 min each for the real server), and the 8th
+/// « later » is a failure WITH its cause, after ~36 min of trying — never a
+/// storm (rule 3), never a queue blocked for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RetryPolicy {
+    /// The shortest wait, whatever the server asked (a `Retry-After: 0`).
+    pub(crate) floor: Duration,
+    pub(crate) cap: Duration,
+    pub(crate) attempts: u32,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        RetryPolicy {
+            floor: Duration::from_secs(1),
+            cap: Duration::from_secs(600),
+            attempts: 8,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// The wait after « later » number `attempts`: the server's own
+    /// `Retry-After`, doubled per attempt, capped.
+    fn delay(&self, attempts: u32, asked: Duration) -> Duration {
+        asked
+            .max(self.floor)
+            .saturating_mul(1u32 << attempts.saturating_sub(1).min(16))
+            .min(self.cap)
+    }
+}
+
+/// Milliseconds since the epoch.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// `36 min`, `45 s`: how long a title was tried, as a cause prints it.
+fn span_label(ms: i64) -> String {
+    let seconds = (ms.max(0) / 1000) as u64;
+    if seconds >= 120 {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
 }
 
 struct Meter {
@@ -124,6 +208,11 @@ pub(crate) struct Shared {
     gate: Mutex<()>,
     wake: Condvar,
     meter: Mutex<Meter>,
+    /// The titles the server answered « later » for, by track id (persisted
+    /// under [`DEFERRED_KEY`]). Read by `next_job` so such a title waits BEHIND
+    /// the queue instead of blocking its head.
+    deferred: Mutex<HashMap<String, Deferral>>,
+    retry: Mutex<RetryPolicy>,
     version: AtomicU64,
     /// The same publications as a signal, for a consumer that would otherwise
     /// poll [`Offline::snapshot`] (the phone's listener). The value is the new
@@ -238,6 +327,10 @@ impl Offline {
             .kv()
             .get::<HashMap<String, Labels>>(LABELS_KEY)
             .unwrap_or_default();
+        let deferred = store
+            .kv()
+            .get::<HashMap<String, Deferral>>(DEFERRED_KEY)
+            .unwrap_or_default();
         let shared = Arc::new(Shared {
             cache: Some(store),
             api: Mutex::new(None),
@@ -254,6 +347,8 @@ impl Offline {
             gate: Mutex::new(()),
             wake: Condvar::new(),
             meter: Mutex::new(Meter::default()),
+            deferred: Mutex::new(deferred),
+            retry: Mutex::new(RetryPolicy::default()),
             version: AtomicU64::new(0),
             events: watch::channel(0).0,
         });
@@ -429,6 +524,31 @@ impl Offline {
     pub fn retry_failures(&self) {
         Shared::lock(&self.shared.jobs).push_back(Job::RetryFailures);
         self.shared.nudge();
+    }
+
+    /// « Réessayer » on one set: its failed titles go back to the queue, the
+    /// published ones keep their files (a retry never re-downloads them).
+    pub fn retry_set(&self, kind: &str, ident: &str) {
+        Shared::lock(&self.shared.jobs).push_back(Job::RetrySet {
+            kind: kind.to_owned(),
+            ident: ident.to_owned(),
+        });
+        self.shared.nudge();
+    }
+
+    /// « Réessayer » on one title, when it failed.
+    pub fn retry_track(&self, track: &str) {
+        Shared::lock(&self.shared.jobs).push_back(Job::RetryTrack {
+            track: track.to_owned(),
+        });
+        self.shared.nudge();
+    }
+
+    /// Space the « later » retries for a test, so a bench sees the 8th attempt
+    /// become a failure in a second instead of half an hour.
+    #[cfg(test)]
+    pub(crate) fn set_retry_policy_for_test(&self, policy: RetryPolicy) {
+        *Shared::lock(&self.shared.retry) = policy;
     }
 
     /// Re-run the eviction sweep now (a settings change, or « Vider »).
@@ -671,6 +791,12 @@ const IDLE_POLL: Duration = Duration::from_secs(2);
 const PAUSE_POLL: Duration = Duration::from_millis(400);
 
 fn run(shared: Arc<Shared>) {
+    // The owner whose store the snapshot last described. A cold start with no
+    // link must still publish what is ON the device (the published titles, the
+    // sets, the bytes): that read is the store's, it needs no network, and it
+    // used to happen only after a first download step — so offline, nothing
+    // downloaded was visible or playable.
+    let mut described: Option<String> = None;
     loop {
         if shared.stop.stopped() {
             return;
@@ -686,6 +812,17 @@ fn run(shared: Arc<Shared>) {
             shared.wait(IDLE_POLL);
             continue;
         };
+
+        let Some(owner) = api.owner() else {
+            set_state(&shared, WorkerState::Unavailable);
+            described = None;
+            shared.wait(IDLE_POLL);
+            continue;
+        };
+        if described.as_deref() != Some(owner.as_str()) {
+            refresh(&shared, &store, &owner);
+            described = Some(owner.clone());
+        }
 
         if shared.paused.load(Ordering::Acquire) {
             let pausing = shared.snapshot().state == WorkerState::Running;
@@ -714,17 +851,36 @@ fn run(shared: Arc<Shared>) {
 
         release_stale_cap(&shared);
 
-        let Some(owner) = api.owner() else {
-            set_state(&shared, WorkerState::Unavailable);
-            shared.wait(IDLE_POLL);
-            continue;
-        };
-
-        match next_job(&store, &owner) {
-            Ok(Some(job)) => {
+        match next_job(&shared, &store, &owner) {
+            Ok(Next::Job(job)) => {
                 step(&shared, &store, &owner, &job, &downloader);
             }
-            Ok(None) => {
+            Ok(Next::Wait(waiting, wait)) => {
+                // Only titles the server asked us to come back for are left:
+                // say so, and sleep until the first one is due (a click still
+                // wakes the worker at once).
+                let note = format!(
+                    "{waiting} titre{} en attente du serveur (nouvel essai dans {})",
+                    if waiting > 1 { "s" } else { "" },
+                    span_label(wait.as_millis() as i64)
+                );
+                let changed = {
+                    let snapshot = shared.snapshot();
+                    snapshot.waiting != waiting
+                        || snapshot.running.is_some()
+                        || snapshot.state != WorkerState::Running
+                };
+                if changed {
+                    shared.publish(|snapshot| {
+                        snapshot.state = WorkerState::Running;
+                        snapshot.running = None;
+                        snapshot.waiting = waiting;
+                        snapshot.note = Some(note);
+                    });
+                }
+                shared.wait(wait);
+            }
+            Ok(Next::Empty) => {
                 finish(&shared, &store, &owner);
                 shared.wait(IDLE_POLL);
             }
@@ -738,8 +894,71 @@ fn run(shared: Arc<Shared>) {
     }
 }
 
-fn next_job(store: &Cache, owner: &str) -> nz_cache::Result<Option<nz_cache::DownloadJob>> {
-    Ok(store.downloads().pending(owner, 1)?.into_iter().next())
+/// What the queue holds for the worker right now.
+enum Next {
+    Job(nz_cache::DownloadJob),
+    /// Only titles waiting for the server are left: how many, and how long
+    /// until the first one is due.
+    Wait(usize, Duration),
+    Empty,
+}
+
+/// The oldest title that may be asked for now.
+///
+/// A title the server answered « later » for is skipped until its time comes,
+/// so it never blocks the titles behind it (it used to: `pending(owner, 1)`
+/// answered the same row again and again, and one title that could never be
+/// archived stopped the whole queue). The page is `deferred + 1` rows: at least
+/// one of them is due whenever any row is.
+fn next_job(shared: &Shared, store: &Cache, owner: &str) -> nz_cache::Result<Next> {
+    let deferred: HashMap<String, i64> = Shared::lock(&shared.deferred)
+        .iter()
+        .map(|(track, deferral)| (track.clone(), deferral.until_ms))
+        .collect();
+    let page = store.downloads().pending(owner, deferred.len() + 1)?;
+    if page.is_empty() {
+        if !deferred.is_empty() {
+            Shared::lock(&shared.deferred).clear();
+            save_deferred(shared, store);
+        }
+        return Ok(Next::Empty);
+    }
+    let now = now_ms();
+    let mut soonest: Option<i64> = None;
+    let mut waiting = 0usize;
+    for job in page {
+        match deferred.get(job.track.as_str()) {
+            Some(until) if *until > now => {
+                waiting += 1;
+                soonest = Some(soonest.map_or(*until, |at: i64| at.min(*until)));
+            }
+            _ => return Ok(Next::Job(job)),
+        }
+    }
+    let wait = soonest.map_or(IDLE_POLL, |at| {
+        Duration::from_millis((at - now).clamp(50, 30_000) as u64)
+    });
+    Ok(Next::Wait(waiting, wait))
+}
+
+fn save_deferred(shared: &Shared, store: &Cache) {
+    let deferred = Shared::lock(&shared.deferred).clone();
+    let saved = if deferred.is_empty() {
+        store.kv().delete(DEFERRED_KEY).map(|_| ())
+    } else {
+        store.kv().set(DEFERRED_KEY, &deferred)
+    };
+    if let Err(error) = saved {
+        warn!(%error, "titres en attente du serveur non enregistrés");
+    }
+}
+
+/// Forget a title's « later » history (it landed, failed, or went).
+fn forget_deferral(shared: &Shared, store: &Cache, track: &str) {
+    let removed = Shared::lock(&shared.deferred).remove(track).is_some();
+    if removed {
+        save_deferred(shared, store);
+    }
 }
 
 /// Set the worker's state, publishing only when it actually moved: an idle app
@@ -850,12 +1069,16 @@ fn refresh(shared: &Shared, store: &Cache, owner: &str) {
             .into_iter()
             .collect(),
     );
+    let set_work = Arc::new(store.downloads().set_work(owner).unwrap_or_default());
+    let waiting = Shared::lock(&shared.deferred).len();
     let play_cache_bytes = store.play_cache().total_bytes().unwrap_or(0);
     let covers_bytes = store.covers().total_bytes().unwrap_or(0);
     let same = {
         let snapshot = shared.snapshot();
         snapshot.progress == progress
             && snapshot.sets == sets
+            && *snapshot.set_work == *set_work
+            && snapshot.waiting == waiting
             && snapshot.failures == failures
             && snapshot.labels == labels
             && *snapshot.downloaded == *downloaded
@@ -871,6 +1094,8 @@ fn refresh(shared: &Shared, store: &Cache, owner: &str) {
         snapshot.failures = failures;
         snapshot.labels = labels;
         snapshot.downloaded = downloaded;
+        snapshot.set_work = set_work;
+        snapshot.waiting = waiting;
         snapshot.play_cache_bytes = play_cache_bytes;
         snapshot.covers_bytes = covers_bytes;
     });
@@ -977,6 +1202,7 @@ fn apply(shared: &Shared, store: &Cache, owner: &str, job: Job) {
             match removed {
                 Ok(count) => {
                     prune_labels(shared, store, owner);
+                    prune_deferred(shared, store, owner);
                     shared.publish(|snapshot| {
                         snapshot.note = Some(format!(
                             "{count} titre{} retiré{} des téléchargements",
@@ -996,6 +1222,7 @@ fn apply(shared: &Shared, store: &Cache, owner: &str, job: Job) {
             let id = TrackId::new(track.clone());
             match store.downloads().remove(owner, &id) {
                 Ok(removed) => {
+                    forget_deferral(shared, store, &track);
                     Shared::lock(&shared.labels).remove(&track);
                     save_labels(shared, store);
                     shared.publish(|snapshot| {
@@ -1035,6 +1262,25 @@ fn apply(shared: &Shared, store: &Cache, owner: &str, job: Job) {
                     )
                 });
             });
+        }
+        Job::RetrySet { kind, ident } => {
+            let note = match store.downloads().retry_failed_in_set(owner, &kind, &ident) {
+                Ok(0) => "Aucun échec à réessayer".to_owned(),
+                Ok(count) => format!(
+                    "{count} téléchargement{} remis en file",
+                    if count > 1 { "s" } else { "" }
+                ),
+                Err(error) => format!("nouvel essai impossible : {error}"),
+            };
+            shared.publish(|snapshot| snapshot.note = Some(note));
+        }
+        Job::RetryTrack { track } => {
+            let note = match store.downloads().retry_failed(owner, &TrackId::new(track)) {
+                Ok(true) => "1 téléchargement remis en file".to_owned(),
+                Ok(false) => "Aucun échec à réessayer".to_owned(),
+                Err(error) => format!("nouvel essai impossible : {error}"),
+            };
+            shared.publish(|snapshot| snapshot.note = Some(note));
         }
         Job::SaveSettings => {
             let settings = shared.settings();
@@ -1079,6 +1325,66 @@ fn prune_labels(shared: &Shared, store: &Cache, owner: &str) {
     save_labels(shared, store);
 }
 
+/// Drop the « later » history of titles the store no longer queues (a removed
+/// set): the map is bounded by the queue, never by history.
+fn prune_deferred(shared: &Shared, store: &Cache, owner: &str) {
+    let tracks: Vec<String> = Shared::lock(&shared.deferred).keys().cloned().collect();
+    if tracks.is_empty() {
+        return;
+    }
+    let gone: Vec<String> = tracks
+        .into_iter()
+        .filter(|track| {
+            !store
+                .downloads()
+                .has_row(owner, &TrackId::new(track.clone()))
+                .unwrap_or(true)
+        })
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    {
+        let mut deferred = Shared::lock(&shared.deferred);
+        for track in &gone {
+            deferred.remove(track);
+        }
+    }
+    save_deferred(shared, store);
+}
+
+/// What a « later » becomes: another wait behind the queue, or — after
+/// [`RetryPolicy::attempts`] of them — a failure whose cause says what happened.
+fn defer(shared: &Shared, store: &Cache, track: &str, asked: Duration) -> Result<Duration, String> {
+    let policy = *Shared::lock(&shared.retry);
+    let now = now_ms();
+    let verdict = {
+        let mut deferred = Shared::lock(&shared.deferred);
+        let entry = deferred.entry(track.to_owned()).or_insert(Deferral {
+            attempts: 0,
+            first_ms: now,
+            until_ms: now,
+            cause: String::new(),
+        });
+        entry.attempts += 1;
+        if entry.attempts >= policy.attempts {
+            let cause = format!(
+                "le serveur n'a pas pu préparer ce titre ({} essais en {})",
+                entry.attempts,
+                span_label(now - entry.first_ms)
+            );
+            deferred.remove(track);
+            Err(cause)
+        } else {
+            let wait = policy.delay(entry.attempts, asked);
+            entry.until_ms = now + wait.as_millis() as i64;
+            Ok(wait)
+        }
+    };
+    save_deferred(shared, store);
+    verdict
+}
+
 /// One track of the queue, through `Lane::Bulk`.
 fn step(
     shared: &Shared,
@@ -1114,6 +1420,7 @@ fn step(
                 ms = started.elapsed().as_millis() as u64,
                 "téléchargement terminé"
             );
+            forget_deferral(shared, store, job.track.as_str());
             shared.publish(|snapshot| {
                 snapshot.running = None;
                 snapshot.state = WorkerState::Running;
@@ -1121,17 +1428,39 @@ fn step(
             refresh(shared, store, owner);
         }
         Err(Outcome::Later(delay, cause)) => {
-            debug!(track = job.track.as_str(), %cause, "téléchargement reporté");
-            // Not a verdict about the track: the row goes back to the queue and
-            // the worker comes back to it (a 503 + Retry-After, a cut link).
-            let _ = store
-                .downloads()
-                .mark(owner, &job.track, DownloadState::Pending, None);
-            shared.publish(|snapshot| {
-                snapshot.running = None;
-                snapshot.note = Some(format!("« {title} » : {cause}"));
-            });
-            shared.wait(delay.min(Duration::from_secs(30)));
+            match defer(shared, store, job.track.as_str(), delay) {
+                Ok(wait) => {
+                    debug!(
+                        track = job.track.as_str(),
+                        %cause,
+                        wait_ms = wait.as_millis() as u64,
+                        "téléchargement reporté derrière la file"
+                    );
+                    // Not a verdict about the track: the row goes BEHIND the
+                    // queue and the worker takes the next title now; this one
+                    // is asked again when its wait is over (`next_job`).
+                    let _ = store.downloads().requeue_last(owner, &job.track, now_ms());
+                    shared.publish(|snapshot| {
+                        snapshot.running = None;
+                        snapshot.note = Some(format!("« {title} » : {cause}"));
+                    });
+                    refresh(shared, store, owner);
+                }
+                Err(verdict) => {
+                    warn!(track = job.track.as_str(), %verdict, "téléchargement abandonné");
+                    let _ = store.downloads().mark(
+                        owner,
+                        &job.track,
+                        DownloadState::Failed,
+                        Some(&verdict),
+                    );
+                    shared.publish(|snapshot| {
+                        snapshot.running = None;
+                        snapshot.note = Some(format!("« {title} » : {verdict}"));
+                    });
+                    refresh(shared, store, owner);
+                }
+            }
         }
         Err(Outcome::Offline) => {
             let _ = store
@@ -1150,6 +1479,7 @@ fn step(
             debug!(track = job.track.as_str(), "téléchargement interrompu");
         }
         Err(Outcome::Failed(cause)) => {
+            forget_deferral(shared, store, job.track.as_str());
             warn!(track = job.track.as_str(), %cause, "téléchargement abandonné");
             let _ = store
                 .downloads()

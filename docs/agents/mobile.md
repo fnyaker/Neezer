@@ -8063,6 +8063,14 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   banc mesuraient l'écart, elles mesurent désormais le composite du web (`PlayerBackdropTest`).
   **Règle : « comme le web » = lire la source du web et porter ses algorithmes et ses nombres, avec
   un test qui compare aux sorties du web ; une capture ne dit jamais pourquoi.**
+- **Une feuille laisse voir le fond, pas la page** (2026-12-04, « plus transparent ») : Compose n'a pas
+  de `backdrop-filter`, donc la feuille ne peut pas flouter ce qu'il y a derrière elle. Le shell lui
+  passe son fond flouté (`LocalNzSheetGround`, `SheetGround.kt`) ; `NzSheet` le peint ALIGNÉ SUR LA
+  FENÊTRE (mêmes pixels que la page autour), puis le voile 60 %, puis le verre du palier 3 du web
+  (78 %, `NzGlassTier.Float`). Aucun texte de la page n'y est dessiné, donc pas de texte fantôme (#46).
+  Les panneaux du lecteur sont le `.sheet.on-photo` du web : la pochette, sans voile, verre 93 %. En
+  éco ou hors shell : fond opaque comme avant. `SheetGroundTest` mesure que la page ne change rien
+  (≤ 1,5 niveau) et que le fond monte le rouge d'au moins 12 niveaux.
 - **Le verre liquide est `Modifier.nzGlass(shape, tier)`** (`designsystem/Glass.kt`, 2026-12-03 :
   « le web a … du liquidglass aux éléments, il faut le même en natif »). C'est la recette de
   `.card` / `.glass-N`, pas une bibliothèque : remplissage du palier (64 / 78 / 93 %), **liseré**
@@ -9778,3 +9786,83 @@ entrant) :
 - **Un test de fondu enchaîné a besoin des vraies durées** : des lignes annoncées à 200 s pour un
   fichier de 3 s ne fondent jamais (`the_crossfade_is_equal_power` mesurait une jointure sans
   blanc ; maintenant 0,15 dB d'écart au pire).
+
+### Téléchargements : ce qu'un audit a trouvé (2026-12-04)
+
+« Vérifie et répare les téléchargements » : dix défauts, chacun tenu par un test qui échoue sur
+l'ancien code (`nz-core/src/offline/tests.rs`, `nz-offline/src/tests.rs`, `DownloadsModelTest`).
+
+- **La personne est gardée pour un démarrage à froid hors ligne.** `Me` dans kv `session.me`, avec
+  l'origine du serveur, relu seulement si le cookie existe et que l'origine correspond ; oublié à la
+  déconnexion, sur un cookie mort, à un changement de serveur. Avant : `core.me()` = `None` en mode
+  avion, donc ni liste ni lecture des titres téléchargés.
+- **Le worker démarre et dit ce qu'il fait.** `OfflineStartup.launch` après la première image ; un
+  job déjà prévu n'est JAMAIS reprogrammé (reprogrammer le même id arrêtait celui qui tournait),
+  WorkManager en KEEP ; `setNotification` tout de suite (API 34+), progression titre et n / N, un
+  résumé à la fin avec une ligne par cause. `onStopJob` ne met plus le worker Rust en pause.
+- **Un titre que le serveur prépare (503) passe derrière les autres**, réessayé au Retry-After du
+  serveur doublé (≥ 1 s, ≤ 600 s), échec avec sa cause après 8 essais. Avant, il bloquait la file.
+- **`running` = membres en attente > 0** : un ensemble avec un échec ne tourne plus pour toujours.
+  « Réessayer » ne déplace QUE les lignes en échec (une requête), pas tout l'ensemble.
+- **Un id de ligne (UUID) trouve le titre stocké sous son id de flux** (`stored_key`) : avant,
+  `is_downloaded(uuid)` disait non pour un titre téléchargé avec son album.
+- **Reprise Range** d'un corps coupé (206 dont le début et le total correspondent ; un 200 repart de
+  zéro) : 450 000 → 300 000 octets reçus pour un fichier de 300 000.
+- **La liste n'est rouverte que quand `downloadedVersion` bouge** : 11 → 1 ouverture pour 10 ticks.
+- **« Ne lire que les titres téléchargés » est appliqué** (`Player::offline_queue`, port de
+  `playfilter.js`) : hors ligne, `PlayQueue` et `ShufflePlay` ne gardent que ce que l'appareil
+  joue (téléchargement ou cache de lecture), avec les toasts du web. Rien ne lisait ce réglage : une
+  file de 3 titres dont 1 sur l'appareil restait à 3. Coût : un ensemble en mémoire et UNE requête
+  sur le cache, quelle que soit la longueur de la file.
+- **Un réglage écrit par Réglages atteint le worker** (`Offline::follow`, appelé par
+  `Core::set_local_setting`) : `offline.onlyDownloaded`, `offline.quality`, `cache.limit`. Avant,
+  le worker gardait sa copie de démarrage et la réécrivait par-dessus le choix de la personne.
+
+### « Suivant » une fois préchargé, et le titre suivant en RAM (2026-12-04)
+
+« Le son une fois préchargé, c'est beaucoup trop lent à charger quand j'appuie sur next… précharger
+le son en RAM, au minimum le son suivant. » Le banc `next_is_audible_at_once_on_a_slow_link`
+(21 ms) ne pouvait rien en voir : son `/api/listen` répondait tout de suite et l'échelle Auto ne
+bougeait pas. `player/tests/skip.rs` tient chaque cause (chacun échoue sur l'ancien code) :
+
+- **Une écoute ne passe jamais devant un saut.** `ReportListen` était POSTé et ATTENDU sur le
+  worker avant le `Load` du saut (4 s de connexion + 12 s de réponse au pire). La file
+  `ListenOutbox` (`listen.rs`) l'envoie dans l'ordre, sur le runtime, une fois que la ligne choisie
+  a SONNÉ (ou 3 s plus tard), donc jamais en même temps que son ouverture. Une seule tentative,
+  comme avant ; à la fermeture la file est vidée (2 s au plus). `/api/listen` à 2 s : « b »
+  audible après **2 000 ms → 30 ms** de sortie, l'écoute arrive. Un compteur (`watch`), pas un
+  `Notify` : le permis gardé par le `Started` de la ligne quittée relâchait l'écoute tout de suite.
+- **L'échelle Auto mesure le temps où la lecture ATTEND le réseau**, pas l'horloge murale de
+  l'ouverture à la fin du corps : le spooler dort quand il est en avance sur le décodeur (2 Mo
+  écran allumé, 512 Kio pour un préchargement), et ce sommeil se lisait comme un lien lent. Un
+  FLAC servi à pleine vitesse derrière 96 Kio de lecture anticipée : **74 kB/s, Opus 64 → 15 Mo/s,
+  320** (`source::MeasuredStream::waited`).
+- **Un saut promeut la voix préchargée même si Auto a changé de cran** depuis (sous Auto
+  seulement, jamais au-dessus du plafond mesuré ; un réglage fixe recharge) : préchargée à 320,
+  Auto à 64 au moment du tap → **1 → 0** nouvelle requête `/api/stream/b`, « b » en 20 ms.
+- **Un tap pendant que le préchargement s'OUVRE l'adopte** (`Engine::adopt_preloading`) : la voix
+  jouée se tait (ou fond avec « Adoucir »), et la voix préchargée devient la courante dès qu'elle
+  est construite, avec son `Started`. Échec du préchargement ou rien après `ADOPT_WAIT` (1,5 s, le
+  `STALL` de `nz-lan`) : la ligne s'ouvre sur `User`. `command()` ne coupe plus les voix pour ce
+  cas (`preloading_id`). Réponse retenue au serveur : **2 → 1** `/api/stream/b`.
+- **Le titre suivant est gardé ENCODÉ en RAM** (`player/ram.rs`, un emplacement, 16 Mio au plus :
+  un Opus 320 de 4 min ≈ 9,6 Mo y tient, un FLAC long reste sur disque ; jamais du PCM, 4 min ≈
+  92 Mo). Rempli SANS requête neuve : le corps que le préchauffeur télécharge déjà pour la ligne
+  suivante (voie `Prefetch`), ou un `fs::read` quand elle est déjà sur l'appareil — seulement depuis
+  le préchauffeur, donc après que la ligne entendue est jouable et ses 3 s. Avec « Précharger »
+  coupé, seule la lecture disque gratuite a lieu. Le moteur le lit AVANT le disque et le réseau
+  (`StreamOpener::memory`, méthode par défaut `None` : le bureau ne change pas), à n'importe quel
+  cran (les octets sont déjà payés). Lâché quand sa ligne n'est plus la suivante ni celle qui
+  s'ouvre, à la fermeture, et par `PlayerApi::trim_memory` (`onTrimMemory`, qui reconstruit la voix
+  préchargée depuis le disque si elle lisait la RAM). Compté dans `memory_bytes()` tant qu'une voix
+  en décode encore. Disque effacé et réseau coupé : **pas de son → « b » en 30 ms, 0 requête**.
+- **Le tampon AAudio (0,5–1 s) est vidé sur un changement MANUEL** (`nz-droid-audio/src/flush.rs`,
+  pause → flush → start sur `nz-out-reopen`, le worker attend 150 ms au plus) : sans lui, l'ancien
+  titre s'entend encore jusqu'à 1 s après la promotion. Jamais sur une fin naturelle, un enchaîné ou
+  avec « Adoucir » (`Work::manual`, `Engine::flush_output`, crochet `None` ailleurs). La taille du
+  tampon ne change pas (batterie). **Non mesuré sur appareil** : seule la poignée de main est testée
+  sur l'hôte, et `cargo clippy --target x86_64-linux-android` compile le chemin AAudio.
+- **Vérifier `aa.rs` sans NDK** : `rustup target add x86_64-linux-android`, puis
+  `CMAKE_GENERATOR="Unix Makefiles" CMAKE_TOOLCHAIN_FILE_x86_64_linux_android=<un .cmake qui pose
+  CMAKE_SYSTEM_NAME Linux et gcc> CC_x86_64_linux_android=gcc cargo clippy -p nz-droid-audio
+  --target x86_64-linux-android` (opusic-sys se construit pour l'hôte ; rien n'est lié).

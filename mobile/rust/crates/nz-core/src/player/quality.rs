@@ -11,8 +11,10 @@
 //!   ≥ 200 → 128, below → 64** — and a metered network caps it at
 //!   [`AudioSettings::metered_cap`] (the phone pays for the bytes).
 //!
-//! The measurement is the bytes a stream actually delivered over the time it
-//! took, taken when the body ends ([`crate::player::source::Metered`]). A
+//! The measurement is the bytes a stream actually delivered over the time its
+//! reads WAITED for them (not the wall time: a spool that sleeps while it is
+//! ahead of the decoder is not a slow link), taken when the body ends
+//! (`source::MeasuredStream`). A
 //! stream cut short by a skip still counts if it delivered at least
 //! [`MIN_SAMPLE_BYTES`]: a person who skips every 15 s would otherwise never
 //! teach the ladder anything, and the ladder is exactly for them.
