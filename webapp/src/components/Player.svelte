@@ -1132,9 +1132,15 @@
   // The duration the PERSON sees. A source opened at an offset (`?start=`: the
   // head's hand-over, a chased seek) carries only what is LEFT of the track, so
   // its own duration would end the bar early — the track's own length is the
-  // truth there.
+  // truth there. The HEAD is the same trap from the other end: a file of its
+  // own holding the track's first HEAD_SECONDS, so its duration (6) is not the
+  // track's. Read as one, every rail, the lock screen and the Flow's "time
+  // left" showed a six-second title that then grew into the real one at the
+  // hand-over — « la transition s'affiche comme une courte piste (6 secs) »
+  // (2026-12-04, a « Suivant » overlapped onto a head; test/flowfade/run.mjs).
   function shownDuration() {
     const own = $current?.duration || 0;
+    if (curIsHead) return own || get(player).duration || 0;
     if (audioOffset > 0.05 && own) return own;
     return elementDuration();
   }

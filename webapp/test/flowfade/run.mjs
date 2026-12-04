@@ -24,7 +24,13 @@
 //  - moves: title changes, against the taps that caused them (one tap = one
 //    title);
 //  - overlap: around each change, the longest run of samples with TWO live
-//    elements (a crossfade), in seconds of samples.
+//    elements (a crossfade), in seconds of samples;
+//  - wrong length: samples where a seek rail (mini bar, full-screen player)
+//    or the media session's position state gives the title another length
+//    than its own (every title here is LEN s). « la transition s'affiche
+//    comme une courte piste (6 secs) qui ensuite passe à la vraie piste »
+//    (2026-12-04): a « Suivant » landing on a HEAD showed the head's own six
+//    seconds as the title's length until the hand-over to the stream.
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,6 +122,18 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
         return el;
       };
       window.Audio.prototype = Native.prototype;
+      // The length the lock screen is given, as the page last set it.
+      window.__posDur = null;
+      try {
+        const ms = navigator.mediaSession;
+        const set = ms.setPositionState.bind(ms);
+        ms.setPositionState = (st) => {
+          window.__posDur = st && st.duration ? st.duration : null;
+          return set(st);
+        };
+      } catch {
+        /* no media session */
+      }
       window.__bsz = new Map();
       const make = URL.createObjectURL.bind(URL);
       URL.createObjectURL = (b) => {
@@ -222,8 +240,11 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
         }
         last.set(el, t);
       }
+      // The length every seek rail on the page gives the title (the mini bar
+      // and the full-screen player), and the lock screen's.
+      const lens = [...document.querySelectorAll(".seek input[type=range]")].map((r) => +r.max || 0);
       if (title) window.__seen.add(title);
-      window.__log.push({ t: Date.now(), title, cover, scroll, bg, live });
+      window.__log.push({ t: Date.now(), title, cover, scroll, bg, live, lens, pos: window.__posDur });
     }, 50);
   });
   const heard = (src) => (src.startsWith("#") ? titleOf.get(String(blobOwner.get(+src.slice(1)))) || "blob?" : titleOf.get(src) || src);
@@ -282,7 +303,17 @@ function judge(log) {
     while (j < log.length && !log[j].live.includes(log[i].title)) j++;
     return +((j - i) * 0.05).toFixed(2);
   });
-  return { steady, wrong, what, moves: changes.length, overlaps, waits, seq: changes.map((i) => log[i].title) };
+  // Every sample, steady or not: a length is never transient. 0 is « not
+  // known yet » (a rail with no max), anything else must be the title's own.
+  const offLen = (d) => d > 0 && Math.abs(d - LEN) > 0.5;
+  const lens = { rail: 0, session: 0, seen: new Set() };
+  for (const s of log) {
+    const bad = (s.lens || []).filter(offLen);
+    if (bad.length) lens.rail++;
+    if (s.pos != null && offLen(s.pos)) lens.session++;
+    for (const d of [...bad, ...(s.pos != null && offLen(s.pos) ? [s.pos] : [])]) lens.seen.add(+d.toFixed(2));
+  }
+  return { steady, wrong, what, moves: changes.length, overlaps, waits, lens, seq: changes.map((i) => log[i].title) };
 }
 
 async function scenario(name, opts) {
@@ -329,6 +360,14 @@ async function scenario(name, opts) {
   // element in the pool twice, so there was no idle element to fade in on).
   await page.waitForTimeout(LEN * 1000);
   const after = judge(await read());
+  // The title's length, on every rail and on the lock screen, across the
+  // natural ends, the taps and the end after them. Before the fix (2026-12-04)
+  // every scenario with heads failed on its three taps, the plain cut too:
+  // 334-336 rail / 350-351 session samples shown as 6.01 s (~5.6 s a tap);
+  // fixed, 0 / 0 in all seven.
+  const lenOf = (j) => `${j.lens.rail} rail / ${j.lens.session} session samples of ${LEN} s titles shown as ${[...j.lens.seen].join(", ") || "-"} s`;
+  for (const [what, j] of [["natural ends", nat], ["« Suivant »", tap], ["after the taps", after]])
+    check(j.lens.rail + j.lens.session === 0, `${name}: ${what} — every rail and the lock screen give the title its own length`, lenOf(j));
   trace(name, sl, await page.evaluate(() => JSON.parse(localStorage.getItem("debug.log.buffer") || "[]").filter((l) => /load|audio/.test(l[1]))));
   const fmt = (j) => `${j.wrong.title}/${j.wrong.cover}/${j.wrong.bg} of ${j.steady}${j.what.length ? " — " + j.what.join("; ") : ""}`;
   console.log(`${name}: natural ${nat.seq.join("→")} overlaps ${nat.overlaps.join(", ")} s; taps ${tap.seq.join("→")} overlaps ${tap.overlaps.join(", ")} s, heard after ${tap.waits.join(", ")} s`);
