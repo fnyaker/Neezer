@@ -160,7 +160,9 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
     }));
   const titleOf = new Map();
   for (const t of pool) for (const k of [t.id, t.deezer_id]) if (k != null) titleOf.set(String(k), t.title);
-  const headServed = (title) => [...served].some((id) => titleOf.get(id) === title);
+  // A head on the device for a title the screen has not shown yet: the one a
+  // tap will reach (the Flow's order is its own, so no order is assumed).
+  const headAhead = (seen) => [...served].some((id) => titleOf.has(id) && !seen.includes(titleOf.get(id)));
   let k = 0;
   await ctx.route(/\/api\/flow\/next/, async (r) => {
     const n = JSON.parse(r.request().postData() || "{}").n || 1;
@@ -188,6 +190,7 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
   // The monitor: what the screen shows and what is heard, every 50 ms.
   await page.evaluate(() => {
     window.__log = [];
+    window.__seen = new Set();
     const last = new Map();
     setInterval(() => {
       const slides = [...document.querySelectorAll(".slide")];
@@ -219,12 +222,13 @@ async function open({ output, flow, phone, slow, heads = slow, fade, onSkip }) {
         }
         last.set(el, t);
       }
+      if (title) window.__seen.add(title);
       window.__log.push({ t: Date.now(), title, cover, scroll, bg, live });
     }, 50);
   });
   const heard = (src) => (src.startsWith("#") ? titleOf.get(String(blobOwner.get(+src.slice(1)))) || "blob?" : titleOf.get(src) || src);
   const read = async () => (await page.evaluate(() => window.__log.splice(0))).map((s) => ({ ...s, live: s.live.map(heard) }));
-  return { page, ctx, read, headServed };
+  return { page, ctx, read, headAhead };
 }
 
 function trace(name, log, lines = []) {
@@ -283,20 +287,23 @@ function judge(log) {
 
 async function scenario(name, opts) {
   if (ONLY && !name.includes(ONLY)) return;
-  const { page, ctx, read, headServed } = await open(opts);
+  const { page, ctx, read, headAhead } = await open(opts);
   // Before a tap: the title after the one on screen has its head on the
-  // device (titles are T0, T1… in queue order, the Flow's picks included).
+  // device (a head served for a title not shown yet — the Flow plays T5 then
+  // T7, so « T(n+1) » was the wrong title and the wait ran out while titles
+  // ended on their own: 9 moves for 3 taps).
   // A tap right after a natural end on the slow link could land before it —
   // run 1 of 3 on 2026-12-04: « heard after 3.6 s », the no-head path, which
   // is the designed answer to a tap with nothing on the device, not this
   // scenario's question.
   const nextHead = async () => {
     if (opts.heads === false || !opts.slow) return;
-    const shown = await page.evaluate(() => document.querySelector(".txt .t")?.textContent?.trim() ?? "");
-    const n = +(shown.match(/^T(\d+)$/)?.[1] ?? -1);
-    if (n < 0) return;
     const deadline = Date.now() + 20000;
-    while (!headServed("T" + (n + 1)) && Date.now() < deadline) await page.waitForTimeout(100);
+    while (Date.now() < deadline) {
+      const seen = await page.evaluate(() => [...window.__seen]);
+      if (headAhead(seen)) return;
+      await page.waitForTimeout(100);
+    }
   };
   const fade = opts.fade;
   // Natural ends: each title is LEN s, the fade `fade` s.
