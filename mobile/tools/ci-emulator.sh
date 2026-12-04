@@ -693,6 +693,38 @@ else
         done
     ) >"$host_top" 2>&1 &
     host_top_pid=$!
+    # TEMPORARY freeze probe (reverted after the CI experiment).
+    if [[ -n "${NZ_FREEZE_PROBE:-}" ]]; then
+        rest=()
+        for task in "${tasks[@]}"; do
+            [[ "$task" == ":feature:nowplaying:"* ]] || rest+=("$task")
+        done
+        ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel --continue "${rest[@]}" "${gradle_args[@]}" || note "PROBE the other modules failed"
+        T=fr.neezer.mobile.feature.nowplaying.NowPlayingDeviceTest
+        tail2="$T#theQueueOfFourThousandRowsFlings,$T#aColdStartWithNothingPlayingDrawsTheEmptyBar"
+        for variant in \
+            "none:$tail2" \
+            "first-assert:$T#probebqProbeWordsFirstAssertOnly,$tail2" \
+            "then-close:$T#probeaaProbeWordsThenClose,$tail2" \
+            "no-similar:$T#probeafProbeWordsNoSimilar,$tail2" \
+            "full:$T#theWordsCostOneRequestAndTheCopyIsFree,$tail2"; do
+            name="${variant%%:*}"
+            classes="${variant#*:}"
+            step "PROBE $name"
+            ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel :feature:nowplaying:connectedDebugAndroidTest \
+                "-Pandroid.testInstrumentationRunnerArguments.class=$classes" "${gradle_args[@]}" || true
+            if kill -0 "$pid" 2>/dev/null && [[ "$(timeout 20 "$(nz_adb)" -s "$serial" get-state 2>/dev/null)" == device ]]; then
+                printf 'PROBE %s survived\n' "$name"
+            else
+                printf 'PROBE %s froze the emulator\n' "$name"
+                tail -n 6 "${NEEZER_EMU_STATE:-$HOME/.cache/neezer-emu}/$port.log" 2>/dev/null || true
+                break
+            fi
+        done
+        kill "$logcat_pid" "$guest_top_pid" "$host_top_pid" 2>/dev/null || true
+        note "PROBE done: this run is an experiment, not a verdict"
+        exit 1
+    fi
     if ! ANDROID_SERIAL="$serial" nz_gradle_android --no-parallel "${tasks[@]}" "${gradle_args[@]}"; then
         # What a lost device leaves behind: the machine's memory, the kernel's
         # OOM verdict if there was one, and the emulator's own last words.
