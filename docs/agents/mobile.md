@@ -1085,6 +1085,16 @@ mais l'attente échouait. Résultat : pas de `10-file`, et un juge INCOMPLETE su
 de la feuille (« Fermer la file d'attente »). Une attente sur un contrôle qui dépend des données
 est fausse dès que les données changent.
 
+**Chaque lecture d'écran et chaque geste adb a un délai maximal.** Deux passages de suite sur la PR #509
+(run 47555473250), le parcours s'est figé juste après `07-mode-voiture` : un `uiautomator dump` ou un
+`input` n'a jamais rendu la main. Le job a tourné 25 min en silence jusqu'à son annulation, sans
+écran, sans logcat et sans cause, alors que l'APK était le même que celui du passage suivant, vert,
+qui a fini 7 s après cette capture. `ui.sh` passe donc ces appels par `adb_ui` (`timeout 30`). Un
+appel expiré échoue comme un refus, et le budget de l'appelant met fin à l'attente. `dump_ui` ne
+réessaie pas un dump expiré : cinq fois 30 s par lecture, c'est tout le budget du job. Ne borne
+pas `install`, `root` ni `am start -W` : un démarrage à froid sur un runner chargé peut légitimement
+dépasser ce délai.
+
 **Une ligne de texte n'a pas de hauteur fixe sur Android : elle suit son glyphe le plus haut.** Le titre
 du lecteur mesurait 48 dp avec « Étoile demain » (É en capitale) et 42 dp avec « Soleil » (APK release,
 run 47306626875). La ligne de l'artiste sautait donc de 6 dp d'un titre à l'autre, et un titre court
