@@ -3,6 +3,8 @@ package fr.neezer.mobile.app
 import android.app.Application
 import android.content.ComponentCallbacks2
 import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.feature.remote.RemoteHostKeeper
+import fr.neezer.mobile.playback.NzMediaService
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +47,19 @@ class NzApplication : Application() {
         // token, and the next Réglages visit asks again — which is what makes the
         // administrator categories reappear once the link is back.
         processScope.launch { restoreSession() }
+        // A process Android killed while the player played or was lent leaves a
+        // flag behind; it is read here, ONCE per process, before anything below
+        // writes it again (the battery-exemption offer, MainActivity).
+        if (NzMediaService.processStarted(this)) {
+            Log.i(TAG, "le processus précédent a été arrêté par le système")
+        }
+        // A lent player answers its controller with no screen at all: a process
+        // restarted behind the navigation app (the car overlay, a Bluetooth
+        // start) used to wait for the app to be opened (2026-12-05).
+        val keeper = RemoteHostKeeper.install(this, processScope)
+        processScope.launch {
+            keeper.lent.collect { lent -> NzMediaService.noteLent(this@NzApplication, lent) }
+        }
     }
 
     /**
