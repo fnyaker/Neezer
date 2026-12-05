@@ -208,7 +208,7 @@ tap_desc_prefix() {
             bounds="$(sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' <<<"$line")"
             if [[ -n "$bounds" ]]; then
                 read -r x1 y1 x2 y2 <<<"$bounds"
-                adb_dev shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) >/dev/null
+                adb_ui shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) >/dev/null
                 return 0
             fi
         fi
@@ -295,7 +295,7 @@ player_evidence() {
     # player. BACK closed the PLAYER instead (measured on run 45803188631), which
     # is why the close button, not the key, is the path.
     if ! tap_desc_prefix "Fermer la file d'attente" 5; then
-        adb_dev shell input keyevent KEYCODE_BACK >/dev/null
+        adb_ui shell input keyevent KEYCODE_BACK >/dev/null
     fi
     if ! await_text "Réduire le lecteur" 10; then
         printf 'player=unavailable cause=the queue did not close back to the player\n'
@@ -458,7 +458,7 @@ shot 06-lecture-et-son
 # just tapped says « Apparence » too). The card is the last of the pane, under
 # the three theme cards. Its button is the one gate M13 left; the Activity draws
 # « Déclenchement », which no other screen has.
-adb_dev shell input keyevent KEYCODE_BACK >/dev/null
+adb_ui shell input keyevent KEYCODE_BACK >/dev/null
 if ! await_text "Chercher un réglage" 10; then
     verdict 0
     fail_screen "BACK from Lecture & son did not return to the Réglages menu"
@@ -507,7 +507,7 @@ shot 07-mode-voiture
 # The pane returns at whatever offset it was left at, so either of its own card
 # titles names it — the car card just tapped, or « Couleur personnalisée » if
 # the scroll state was rebuilt; neither exists on the car Activity.
-adb_dev shell input keyevent KEYCODE_BACK >/dev/null
+adb_ui shell input keyevent KEYCODE_BACK >/dev/null
 if ! await_text "Ouvrir les réglages" 6 &&
     ! await_text "Couleur personnalisée" 10; then
     verdict 0
