@@ -16,8 +16,17 @@ interface FlagStore {
 }
 
 /**
- * "Android killed us while we were playing" — the ONLY moment the app asks for
- * an exemption from battery optimisations.
+ * "Android killed us while we were playing, or while our player was lent" — and
+ * "the person just lent it": the ONLY moments the app asks for an exemption from
+ * battery optimisations.
+ *
+ * Why lending counts: a player another device drives must answer while it is
+ * PAUSED and nobody looks at the phone (the car overlay over the navigation app).
+ * No media session holds the process then, and a phone whose maker freezes
+ * background apps cuts it: the friend's remote read « Lecteur hors ligne » after
+ * about a minute of pause (reported 2026-12-05). The exemption is the platform's
+ * own answer to "this app must keep running", and the moment a person lends the
+ * player is the one where the system dialog explains itself.
  *
  * Why a flag and not a timer or a crash count: the system kills a background
  * process with no callback, so the evidence left behind is what the app wrote
@@ -45,20 +54,39 @@ class BatteryExemption(private val store: FlagStore) {
     }
 
     /**
-     * At service start: did the last run die while playing?
+     * The player started (or stopped) answering a controller. A process that
+     * dies while this flag is up was killed while lent. Written on transitions
+     * only, with a commit, for the same reason as [notePlaying].
+     */
+    fun noteLent(lent: Boolean) {
+        if (store.getBoolean(LENT) != lent) store.putBoolean(LENT, lent)
+    }
+
+    /**
+     * At PROCESS start (`Application.onCreate`, once per process): did the last
+     * run die while playing or while lent?
      *
-     * It ANSWERS the question and clears the evidence, so a second service start
-     * in the same process does not "discover" the same kill twice.
+     * It ANSWERS the question and clears the evidence. It used to run at the
+     * media service's `onCreate`, which Android repeats inside one process: a
+     * service recreated while the music played "discovered" a kill that never
+     * happened.
      */
     fun processStarted(): Boolean {
-        if (!store.getBoolean(PLAYING)) return false
-        store.putBoolean(PLAYING, false)
+        val playing = store.getBoolean(PLAYING)
+        val lent = store.getBoolean(LENT)
+        if (!playing && !lent) return false
+        if (playing) store.putBoolean(PLAYING, false)
+        if (lent) store.putBoolean(LENT, false)
         store.putBoolean(KILLED, true)
         return true
     }
 
-    /** The dialog belongs on screen: a kill happened and the person was never asked. */
-    fun shouldOffer(): Boolean = store.getBoolean(KILLED) && !store.getBoolean(ASKED)
+    /**
+     * The dialog belongs on screen: a kill happened, or the player is lent right
+     * now ([lentNow]), and the person was never asked.
+     */
+    fun shouldOffer(lentNow: Boolean = false): Boolean =
+        (store.getBoolean(KILLED) || lentNow) && !store.getBoolean(ASKED)
 
     /** The dialog was shown: never again, whatever the person answered. */
     fun markOffered() {
@@ -70,7 +98,10 @@ class BatteryExemption(private val store: FlagStore) {
         /** Written at play, cleared at a clean pause. */
         const val PLAYING = "battery.playing"
 
-        /** The last run died while playing. */
+        /** Written while a controller can drive this player, cleared when none can. */
+        const val LENT = "battery.lent"
+
+        /** The last run died while playing or lent. */
         const val KILLED = "battery.killed"
 
         /** The dialog was already shown once, ever. */

@@ -325,7 +325,10 @@ class RemoteModel(
                 // Bound first: a listener asked before the bind is refused.
                 runCatching { service.ready() }
                 subscribe()
-                runCatching { service.resumeHost() }
+                // The process already asked (`RemoteHostKeeper`, at
+                // `Application.onCreate`): a second question would be a second
+                // `GET /api/remote/links` for the same answer.
+                if (RemoteHostKeeper.current == null) runCatching { service.resumeHost() }
             }
         }
     }

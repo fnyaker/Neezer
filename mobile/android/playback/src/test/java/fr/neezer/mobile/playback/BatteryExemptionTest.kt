@@ -87,4 +87,64 @@ class BatteryExemptionTest {
         assertFalse(exemption.processStarted())
         assertFalse(exemption.shouldOffer())
     }
+
+    /**
+     * The case reported on 2026-12-05: the player is lent, the music is PAUSED
+     * (so no playback evidence), and the system kills the process. The lent flag
+     * is the evidence, and the next process offers the exemption.
+     */
+    @Test
+    fun a_lent_player_the_system_killed_while_paused_is_detected() {
+        val flags = FakeFlags()
+        val exemption = BatteryExemption(flags)
+        exemption.notePlaying()
+        exemption.noteCleanPause()
+        exemption.noteLent(true)
+
+        assertTrue(exemption.processStarted())
+        assertTrue(exemption.shouldOffer())
+        assertFalse("the evidence is consumed", flags.getBoolean(BatteryExemption.LENT))
+    }
+
+    /** A player no longer lent when the process died was not killed while lent. */
+    @Test
+    fun a_loan_that_ended_before_the_process_died_is_not_a_kill() {
+        val flags = FakeFlags()
+        val exemption = BatteryExemption(flags)
+        exemption.noteLent(true)
+        exemption.noteLent(false)
+        assertFalse(exemption.processStarted())
+        assertFalse(exemption.shouldOffer())
+    }
+
+    /**
+     * The moment the person lends the player is an offer on its own, no kill
+     * needed; and still once ever, whatever the person answered.
+     */
+    @Test
+    fun lending_the_player_offers_once() {
+        val flags = FakeFlags()
+        val exemption = BatteryExemption(flags)
+        assertFalse("not lent, nothing killed", exemption.shouldOffer(lentNow = false))
+        assertTrue(exemption.shouldOffer(lentNow = true))
+
+        exemption.markOffered()
+        assertFalse(exemption.shouldOffer(lentNow = true))
+        exemption.noteLent(true)
+        exemption.processStarted()
+        assertFalse("a later kill while lent does not ask again", exemption.shouldOffer(lentNow = true))
+    }
+
+    /** The lent flag, like the playing one, is written on transitions only. */
+    @Test
+    fun the_lent_flag_is_written_on_transitions_only() {
+        val flags = FakeFlags()
+        val exemption = BatteryExemption(flags)
+        repeat(50) { exemption.noteLent(false) }
+        assertEquals("false over an absent flag writes nothing", 0, flags.writes)
+        repeat(50) { exemption.noteLent(true) }
+        assertEquals(1, flags.writes)
+        repeat(50) { exemption.noteLent(false) }
+        assertEquals(2, flags.writes)
+    }
 }
