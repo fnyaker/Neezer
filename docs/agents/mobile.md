@@ -1085,6 +1085,16 @@ mais l'attente échouait. Résultat : pas de `10-file`, et un juge INCOMPLETE su
 de la feuille (« Fermer la file d'attente »). Une attente sur un contrôle qui dépend des données
 est fausse dès que les données changent.
 
+**Chaque lecture d'écran et chaque geste adb a un délai maximal.** Deux passages de suite sur la PR #509
+(run 47555473250), le parcours s'est figé juste après `07-mode-voiture` : un `uiautomator dump` ou un
+`input` n'a jamais rendu la main. Le job a tourné 25 min en silence jusqu'à son annulation, sans
+écran, sans logcat et sans cause, alors que l'APK était le même que celui du passage suivant, vert,
+qui a fini 7 s après cette capture. `ui.sh` passe donc ces appels par `adb_ui` (`timeout 30`). Un
+appel expiré échoue comme un refus, et le budget de l'appelant met fin à l'attente. `dump_ui` ne
+réessaie pas un dump expiré : cinq fois 30 s par lecture, c'est tout le budget du job. Ne borne
+pas `install`, `root` ni `am start -W` : un démarrage à froid sur un runner chargé peut légitimement
+dépasser ce délai.
+
 **Une ligne de texte n'a pas de hauteur fixe sur Android : elle suit son glyphe le plus haut.** Le titre
 du lecteur mesurait 48 dp avec « Étoile demain » (É en capitale) et 42 dp avec « Soleil » (APK release,
 run 47306626875). La ligne de l'artiste sautait donc de 6 dp d'un titre à l'autre, et un titre court
@@ -5002,10 +5012,24 @@ CI's sake, the desktop's own `nz-remote::host` + `nz_player` as the controlled p
   `cache.limit`); `podcast.speeds` waits for MB13's key. Widening it is a shared-crate change
   (a whitelist parameter), not this lot's.
 - **Resuming at LAUNCH.** `remoteAttach` resumes what the session is (a loan starts driving; a device
-  lent before asks the server ONCE), but the call is made by `:feature:remote`'s own door, so a
-  process that is killed and restarted answers no controller until the remote screen (or the button)
-  is first used. The SPA does it at login; the phone needs one line in `:bridge`/`:app` — a shared
-  file this lot did not take.
+  lent before asks the server ONCE). **A lent player answers with no screen** (2026-12-05, reported:
+  paused for about a minute behind the navigation app with the car overlay up, the friend's remote
+  read « Lecteur hors ligne » until the app was opened): `RemoteHostKeeper.install` at
+  `Application.onCreate` binds and asks once on a device whose disk says `remote.hosted`, and asks
+  again when a default network comes back while the loops are not answering, at most once per 30 s.
+  The gate is the `kv` key read through `SettingsApi.get` WITHOUT binding, because `remoteAttach`
+  also starts a controller's loan: a phone that only ever drove somebody else must not start polling
+  from a background start. Budget (`RemoteHostKeeperTest`): never lent → **0** questions, 0 listeners;
+  lent → **1** at the start, **1** for ten flaps of a tunnel in 20 s, **0** while answering. The
+  shell's `RemoteHostNotice` no longer asks a second time once the keeper exists.
+- **A lent player is one the system must not put to sleep.** The car overlay's own foreground
+  service keeps the process at foreground-service importance on stock Android, but phones that
+  freeze background apps cut a paused, lent player anyway. The battery exemption (`BatteryExemption`,
+  MB3c's rule) now also counts a kill while LENT (`battery.lent`, written on transitions) and offers
+  the system dialog the moment the player is lent, still once ever. `processStarted` moved from the
+  media service's `onCreate` to `Application.onCreate`: Android recreates that service inside one
+  process, and the playing flag of the SAME process read there was a kill that never happened. Until
+  this change no screen ever called `pendingBatteryOffer`: the offer MB3c specified was never shown.
 - The SPA's whole-app read-only browsing at `read` level: the SERVER enforces the four levels, and
   every screen already reads through the owner's session, so a `read` loan browses the owner's
   library with MB5–MB9's screens unchanged. Nothing extra to port.

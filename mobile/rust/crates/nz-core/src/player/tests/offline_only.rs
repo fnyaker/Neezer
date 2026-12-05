@@ -109,10 +109,21 @@ fn online_or_with_the_setting_off_every_title_is_queued() {
     offline(&core);
     player.command(queue(&["d", "e"], 1), 2);
     assert_eq!(player.snapshot().len, 2);
+    // No toast from the FILTER. The engine's own « serveur injoignable » is
+    // legitimate here (« d » is queued, offline, and its stream fails) and lands
+    // whenever the playback thread gets there: asserting "no toast at all" was a
+    // race the CI lost once (PR #509, run 47554316306).
+    let faults = faults.0.lock().unwrap();
     assert!(
-        faults.0.lock().unwrap().is_empty(),
-        "no toast: {:?}",
-        faults.0.lock().unwrap()
+        !faults.iter().any(|cause| is_filter_toast(cause)),
+        "no filter toast: {:?}",
+        *faults
     );
+    drop(faults);
     player.shutdown();
+}
+
+/// The two sentences `Player::command`'s offline filter says (the web's wording).
+fn is_filter_toast(cause: &str) -> bool {
+    cause.starts_with("Hors-ligne :") || cause == "Aucun titre disponible hors-ligne"
 }

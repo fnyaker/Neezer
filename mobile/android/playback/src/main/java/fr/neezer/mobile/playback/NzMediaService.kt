@@ -46,7 +46,8 @@ import fr.neezer.mobile.playback.auto.AutoLibrary
  *   needs them (rule 1: a background reader must not keep the radio awake);
  * - **the screen state and becoming-noisy** ([PlaybackReceivers]);
  * - **the battery-exemption flag** ([BatteryExemption]) — written at play,
- *   cleared at a clean pause, offered once.
+ *   cleared at a clean pause; read once per process by `NzApplication`, offered
+ *   once by `MainActivity`.
  *
  * Nothing here decides what plays next: every command goes to
  * `PlayerApi.command`, and every field of the state comes back from its
@@ -68,13 +69,10 @@ class NzMediaService : MediaLibraryService() {
         super.onCreate()
         started = true
         setMediaNotificationProvider(notificationProvider())
-        val exemption = BatteryExemption(SharedPreferencesFlags(this))
-        // Before the player exists: a flag left behind by a killed process is
-        // the ONE reason the app ever offers the exemption.
-        if (exemption.processStarted()) {
-            Log.i(TAG, "la dernière lecture a été interrompue par le système")
-        }
-        battery = exemption
+        // The kill itself is read once per PROCESS (`processStarted`, from
+        // `Application.onCreate`): a service Android recreates mid-playback
+        // must not read its own process's flag as a kill.
+        battery = BatteryExemption(SharedPreferencesFlags(this))
         if (buildPlayer()) return
         Log.w(TAG, "noyau indisponible : aucune session média")
     }
@@ -443,9 +441,24 @@ class NzMediaService : MediaLibraryService() {
         /** The flag store the offer reads, shared with the shell (MB16/MB-SWAP). */
         fun flags(context: Context): FlagStore = SharedPreferencesFlags(context)
 
-        /** A kill was detected and the person was never asked: show the offer. */
-        fun pendingBatteryOffer(context: Context): Boolean =
-            BatteryExemption(flags(context)).shouldOffer()
+        /**
+         * The process started: read what the last one left behind (a kill while
+         * playing or lent). Once per process, before anything writes the flags.
+         */
+        fun processStarted(context: Context): Boolean =
+            BatteryExemption(flags(context)).processStarted()
+
+        /** The player is lent ([lent]) or no longer: the evidence of a kill while lent. */
+        fun noteLent(context: Context, lent: Boolean) {
+            BatteryExemption(flags(context)).noteLent(lent)
+        }
+
+        /**
+         * A kill was detected, or the player is lent right now ([lentNow]), and
+         * the person was never asked: show the offer.
+         */
+        fun pendingBatteryOffer(context: Context, lentNow: Boolean = false): Boolean =
+            BatteryExemption(flags(context)).shouldOffer(lentNow)
 
         /** The dialog was shown: never again (whatever the answer). */
         fun markBatteryOfferShown(context: Context) {

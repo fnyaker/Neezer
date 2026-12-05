@@ -9,12 +9,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import fr.neezer.mobile.bridge.CoilCovers
 import fr.neezer.mobile.designsystem.LocalNzCoverLoader
 import fr.neezer.mobile.designsystem.NzCoverLoader
 import fr.neezer.mobile.feature.settings.AppSettings
 import fr.neezer.mobile.feature.settings.NzAppearance
 import fr.neezer.mobile.feature.settings.NzAppearanceTheme
+import fr.neezer.mobile.feature.remote.RemoteHostKeeper
+import fr.neezer.mobile.playback.NzMediaService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * The app's ONE activity (docs/agents/mobile.md, "Navigation, screens and the
@@ -44,7 +51,7 @@ class MainActivity : ComponentActivity() {
         // created by its own tests). Started with the activity whose shell draws
         // every play control; the output itself opens on the first title that
         // plays, not here (see `NzMediaService.follow`).
-        fr.neezer.mobile.playback.NzMediaService.start(this)
+        NzMediaService.start(this)
         graph = AppGraph(application)
 
         // BEFORE the first frame, and never inside one: the device's theme, its
@@ -82,6 +89,28 @@ class MainActivity : ComponentActivity() {
         window.decorView.post {
             fr.neezer.mobile.feature.offline.OfflineStartup.launch(applicationContext)
         }
+
+        // The battery exemption, offered ONCE ever (`BatteryExemption`): after
+        // Android killed a playback or a lent player, or the moment the person
+        // lends the player — a player another phone drives must keep answering
+        // while it is paused behind the navigation app, which a phone that
+        // freezes background apps refuses without it (2026-12-05: « Lecteur
+        // déconnecté » after a minute of pause). The rule existed since MB3c and
+        // no screen ever showed it.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                (RemoteHostKeeper.current?.lent ?: MutableStateFlow(false))
+                    .collect { lent -> offerBatteryExemption(lent) }
+            }
+        }
+    }
+
+    /** The system's own dialog, when it is due and the app is not already exempt. */
+    private fun offerBatteryExemption(lentNow: Boolean) {
+        if (!NzMediaService.pendingBatteryOffer(this, lentNow)) return
+        val intent = NzMediaService.batteryExemptionIntent(this) ?: return
+        NzMediaService.markBatteryOfferShown(this)
+        runCatching { startActivity(intent) }
     }
 
     override fun onNewIntent(intent: Intent) {

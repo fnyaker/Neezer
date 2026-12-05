@@ -43,6 +43,14 @@ ui_package=fr.neezer.mobile
 
 adb_dev() { "$(nz_adb)" -s "$serial" "$@"; }
 
+# One read or one gesture, bounded. `uiautomator dump`, `input` and `cat` answer
+# in about a second; one that never returns used to hang the whole walk until
+# the job's own timeout cancelled it, with no screen, no logcat and no cause
+# (PR #509: twice, 25 min after the car settings, silent). A timed-out call
+# fails like a refused one, so the caller's own budget ends the wait and
+# `fail_screen` / `evidence_finish` say what the device showed.
+adb_ui() { timeout "${NZ_ADB_UI_TIMEOUT:-30}" "$(nz_adb)" -s "$serial" "$@"; }
+
 # --- the tree ---------------------------------------------------------------
 
 # The accessibility tree (the nodes TalkBack reads), retried: `uiautomator dump`
@@ -51,10 +59,15 @@ adb_dev() { "$(nz_adb)" -s "$serial" "$@"; }
 dump_ui() {
     local attempt
     for attempt in 1 2 3 4 5; do
-        if adb_dev shell uiautomator dump /sdcard/nz-ui.xml >/dev/null 2>&1; then
-            adb_dev shell cat /sdcard/nz-ui.xml 2>/dev/null
+        local rc=0
+        adb_ui shell uiautomator dump /sdcard/nz-ui.xml >/dev/null 2>&1 || rc=$?
+        if ((rc == 0)); then
+            adb_ui shell cat /sdcard/nz-ui.xml 2>/dev/null
             return 0
         fi
+        # A refusal (an animation) is retried; a call that never answered is
+        # not: five of them would spend the job's whole budget on one read.
+        ((rc == 124)) && return 1
     done
     return 1
 }
@@ -105,14 +118,14 @@ ui_screen() {
 ui_swipe_up() {
     local width height
     read -r width height < <(ui_screen)
-    adb_dev shell input swipe $((width / 30)) $((height * 70 / 100)) \
+    adb_ui shell input swipe $((width / 30)) $((height * 70 / 100)) \
         $((width / 30)) $((height * 30 / 100)) 240 >/dev/null
 }
 
 # Hides the keyboard when — and only when — it is shown.
 hide_keyboard() {
     if adb_dev shell dumpsys input_method 2>/dev/null | grep -qE "mInputShown=true|isInputViewShown=true"; then
-        adb_dev shell input keyevent KEYCODE_BACK >/dev/null
+        adb_ui shell input keyevent KEYCODE_BACK >/dev/null
     fi
 }
 
@@ -132,7 +145,7 @@ tap_text() {
         if [[ -n "$bounds" ]]; then
             read -r x1 y1 x2 y2 <<<"$bounds"
             if (( y1 < height - 12 )); then
-                adb_dev shell input tap $(((x1 + x2) / 2)) $((y1 + 12)) >/dev/null
+                adb_ui shell input tap $(((x1 + x2) / 2)) $((y1 + 12)) >/dev/null
                 return 0
             fi
         fi
@@ -175,8 +188,8 @@ type_into() {
             sed -n "${index}p")"
         [[ -n "$bounds" ]] || { printf 'ui.sh: no text field #%s on screen\n' "$index" >&2; return 1; }
         read -r x1 y1 x2 y2 <<<"$bounds"
-        adb_dev shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) >/dev/null
-        adb_dev shell input text "${text// /%s}" >/dev/null
+        adb_ui shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2)) >/dev/null
+        adb_ui shell input text "${text// /%s}" >/dev/null
         # The password field shows dots, never the text: its proof is the login.
         if [[ "${3:-}" == secret ]] || ui_text | grep -qF -- "text=\"$text\""; then
             return 0
@@ -236,7 +249,7 @@ prepare_device() {
     adb_dev shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
     adb_dev shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
     adb_dev shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
-    adb_dev shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+    adb_ui shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
     adb_dev shell wm dismiss-keyguard >/dev/null 2>&1 || true
 }
 
