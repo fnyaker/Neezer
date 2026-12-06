@@ -30,7 +30,14 @@ import threading
 import uuid
 import zipfile
 
-from flask import current_app, jsonify, request, stream_with_context
+from flask import (
+    after_this_request,
+    current_app,
+    has_request_context,
+    jsonify,
+    request,
+    stream_with_context,
+)
 
 from ..db import Album, PodcastEpisode
 from . import (
@@ -271,20 +278,43 @@ def _show_episodes(ident):
 # -- one export at a time, per user -----------------------------------------
 
 _exports_lock = threading.Lock()
-_exports_running = set()
+_exports_running = {}
 
 
 def _claim_export(uid) -> bool:
+    """Take ``uid``'s one export slot; ``False`` when an export is running.
+
+    The caller's generator gives it back in its ``finally``, but a generator
+    that never starts has no ``finally``: a ``HEAD`` (a download manager
+    probing the size, ``curl -I``) is answered without running the body, and
+    the slot stayed taken until the process restarted. So a ``HEAD`` takes no
+    slot at all, and inside a request the slot is ALSO given back when the
+    response is closed — by this claim only (the token), so a late close can
+    never free the export that started after this one ended.
+    """
+    in_request = has_request_context()
+    if in_request and request.method == "HEAD":
+        with _exports_lock:
+            return uid not in _exports_running
+    token = object()
     with _exports_lock:
         if uid in _exports_running:
             return False
-        _exports_running.add(uid)
-        return True
+        _exports_running[uid] = token
+    if in_request:
+
+        @after_this_request
+        def _release_on_close(response):
+            response.call_on_close(lambda: _release_export(uid, token))
+            return response
+
+    return True
 
 
-def _release_export(uid):
+def _release_export(uid, token=None):
     with _exports_lock:
-        _exports_running.discard(uid)
+        if token is None or _exports_running.get(uid) is token:
+            _exports_running.pop(uid, None)
 
 
 # -- the route --------------------------------------------------------------

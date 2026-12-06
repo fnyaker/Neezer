@@ -64,6 +64,7 @@ import uuid
 from flask import current_app, jsonify, request, send_file
 
 from ..db import PodcastEpisode, Track
+from . import _json_object
 from . import (
     _may_access_track,
     _valid_id,
@@ -559,7 +560,7 @@ def party_join(pid):
     party = _get(pid)
     if party is None:
         return _not_found()
-    body = request.get_json(silent=True) or {}
+    body = _json_object()
     name = _text(body.get("name") if isinstance(body, dict) else "", 32) or "Invité"
     now = time.monotonic()
     with _lock:

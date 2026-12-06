@@ -15,6 +15,7 @@ from flask import current_app, jsonify, request
 
 from ..db import now
 from ..enrich import backfill, queue as enrich_queue
+from . import _json_object
 from . import admin_required, login_required, webapi
 
 def _truthy(value):
@@ -49,7 +50,7 @@ def _snapshot():
 @admin_required
 def enrich_backfill_start():
     global _job, _started
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     force = _truthy(data.get("force")) or _truthy(request.args.get("force"))
     with _lock:
         live = backfill.current()

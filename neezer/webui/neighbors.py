@@ -17,6 +17,7 @@ from flask import current_app, jsonify, request
 
 from .. import similar
 from ..db import Track, now
+from . import _json_object
 from . import admin_required, login_required, webapi
 
 _lock = threading.Lock()
@@ -38,7 +39,7 @@ def _snapshot():
 @admin_required
 def similar_rebuild_start():
     global _job, _started
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     force = True if (data.get("force") or request.args.get("force")) else False
     with _lock:
         if _job is not None and _job.snapshot()["running"]:

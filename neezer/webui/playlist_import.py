@@ -49,6 +49,7 @@ from .. import linkimport
 from ..db import Album, Artist, Playlist, Track
 from ..ratelimit import WindowLimiter
 from ..utils import like_term
+from . import _json_object
 from . import (
     _db_tracks,
     _provider,
@@ -648,7 +649,7 @@ def import_playlist_save(job_id):
     job = _job_for(job_id)
     if job is None:
         return jsonify({"error": "not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     with _lock:
         if job["state"] != "done":
             return jsonify({"error": "not ready", "state": job["state"]}), 409

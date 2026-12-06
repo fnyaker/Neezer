@@ -41,6 +41,7 @@ from ..db import (
     TrackTag,
     now,
 )
+from . import _json_object
 from . import _is_admin, _valid_id, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
@@ -782,7 +783,7 @@ def genre_embed_start():
         return jsonify({"error": why}), 400
     from ..deezer.analysis import auto_workers
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw_force = data.get("force", request.args.get("force"))
     force = raw_force is True or str(raw_force).strip().lower() in ("1", "true", "yes", "on")
     try:
@@ -858,7 +859,7 @@ def _tree_changed(drop=None):
 @login_required
 @admin_required
 def genre_tag_create():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     name = (data.get("name") or "").strip()[:48]
     if not name:
         return jsonify({"error": "name required"}), 400
@@ -886,7 +887,7 @@ def genre_tag_edit(tag_id):
         _tree_changed(drop=tag.name)
         tag.delete_instance()
         return jsonify({"deleted": True})
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if "name" in data:
         name = (data.get("name") or "").strip()[:48]
         if not name:
@@ -1019,7 +1020,7 @@ def genre_tree_edge():
     DELETE cuts it. 409 when the link would make a genre its own ancestor."""
     from .. import genretree
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     child, parent = _tree_names(data, "child", "parent")
     if not child or not parent:
         return jsonify({"error": "child and parent required"}), 400
@@ -1041,7 +1042,7 @@ def genre_tree_move():
     ``old_parent`` when given, else out of every parent it had."""
     from .. import genretree
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     child, parent, old = _tree_names(data, "child", "parent", "old_parent")
     if not child or (parent is None and data.get("parent") is not None):
         return jsonify({"error": "child required"}), 400
@@ -1082,7 +1083,7 @@ def genre_label():
     labels describe the same sound, which is the opposite of what tagging it was
     for. If a track genuinely sits between two genres, it is better left out.
     """
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     track = _resolve(data.get("track"))
     if track is None:
         return jsonify({"error": "unknown track"}), 404
@@ -1518,7 +1519,7 @@ def genre_bulk_preview():
     from ..deezer import embedding as emb
     from ..deezer import genre as gen
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     tag = _bulk_tag(data)
     if tag is None:
         return jsonify({"error": "unknown tag"}), 404
@@ -1595,7 +1596,7 @@ def genre_bulk():
     the devices told once it is done."""
     from ..db import db
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     tag = _bulk_tag(data)
     if tag is None:
         return jsonify({"error": "unknown tag"}), 404
@@ -1761,7 +1762,7 @@ def genre_reference_import():
     from ..deezer.workload import Priority
     from . import _dz_live, _ensure_track_row
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     did = str(data.get("deezer_id") or "")
     if not _valid_id(did):
         return jsonify({"error": "a Deezer track id is required"}), 400
@@ -2004,7 +2005,7 @@ def genre_embeddings():
     from ..deezer import construction as cx
     from ..deezer import embedding as emb
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = data.get("ids") or []
     if not isinstance(raw, list):
         return jsonify({"error": "ids must be a list"}), 400
@@ -2071,7 +2072,7 @@ def genre_model():
         start_relabel(current_app._get_current_object())
         return jsonify({"deleted": True, "relabel": _relabel_json()})
 
-    result, status = store_head(request.get_json(silent=True) or {})
+    result, status = store_head(_json_object())
     if status != 200:
         return jsonify(result), status
     # The new head reaches the whole library from what is already measured.

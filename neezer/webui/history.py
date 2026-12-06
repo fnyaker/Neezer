@@ -101,6 +101,10 @@ def _cursor():
         before_id = int(raw_id)
     except (TypeError, ValueError):
         raise ValueError("invalid cursor")
+    # An id no integer column holds cannot be bound: the driver's own
+    # OverflowError was the catch-all's 500.
+    if not 0 <= before_id < 2**63:
+        raise ValueError("invalid cursor")
     return before, before_id
 
 
