@@ -186,8 +186,34 @@ class _Foreground:
         return False
 
 
-def foreground():
-    """Mark a block as "somebody is waiting on this"."""
+class _NotForeground:
+    """What ``foreground(background=True)`` hands out: marks nothing."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def foreground(background: bool = False):
+    """Mark a block as "somebody is waiting on this".
+
+    Every route a person's COLD first play goes through enters it (the web and
+    native players' ``/api/stream`` as much as Subsonic's), for as long as the
+    download they are waiting on lasts: it is what ``quiet_wait`` and
+    ``foreground_busy`` look at, so it is the only thing that makes the
+    download workers, the imports and the sweeps stand down.
+
+    ``background=True`` is for the same code path taken by nobody: a prefetch or
+    an offline download (``X-NS-Background``, ``bg=1``). It marks nothing, so a
+    call site can pass the request's own flag instead of branching::
+
+        with workload.foreground(background=request.ns_background):
+            ...
+    """
+    if background:
+        return _NotForeground()
     return _Foreground()
 
 

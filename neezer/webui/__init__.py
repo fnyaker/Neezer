@@ -2329,34 +2329,45 @@ def _attach_local_ids(model, items):
     # A playlist row is somebody's: only one the caller may open is named (a
     # hit carrying another account's private row opened on a 404), and the
     # caller's own copy wins when several accounts hold the same playlist.
-    me = getattr(request, "webuser", None) if model is Playlist else None
+    if model is Playlist:
+        return _attach_playlist_ids(items, wanted)
     for i in range(0, len(wanted), _IN_CHUNK):
-        query = model.select(_raw(model.id), model.deezer_id).where(
-            model.deezer_id << wanted[i : i + _IN_CHUNK]
+        for rid, did in (
+            model.select(_raw(model.id), model.deezer_id)
+            .where(model.deezer_id << wanted[i : i + _IN_CHUNK])
+            .tuples()
+        ):
+            have[str(did)] = _uuid_text(rid)
+    for x in items:
+        if x and str(x.get("deezer_id")) in have:
+            x["id"] = have[str(x["deezer_id"])]
+    return items
+
+
+def _attach_playlist_ids(items, wanted):
+    """``_attach_local_ids`` for playlists, whose rows are somebody's."""
+    me = getattr(request, "webuser", None)
+    if me is None:
+        return items
+    have = {}
+    for i in range(0, len(wanted), _IN_CHUNK):
+        query = Playlist.select(_raw(Playlist.id), Playlist.deezer_id, Playlist.user).where(
+            Playlist.deezer_id << wanted[i : i + _IN_CHUNK]
         )
-        if model is Playlist:
-            if me is None:
-                break
-            query = model.select(_raw(model.id), model.deezer_id, model.user).where(
-                model.deezer_id << wanted[i : i + _IN_CHUNK]
-            )
-            if not me.admin:
-                query = query.where(
-                    (Playlist.user == me.id)
-                    | Playlist.public
-                    | Playlist.id.in_(
-                        PlaylistMember.select(PlaylistMember.playlist).where(
-                            (PlaylistMember.user == me.id)
-                            & PlaylistMember.role.in_(sorted(placcess.ROW_ROLES))
-                        )
+        if not me.admin:
+            query = query.where(
+                (Playlist.user == me.id)
+                | Playlist.public
+                | Playlist.id.in_(
+                    PlaylistMember.select(PlaylistMember.playlist).where(
+                        (PlaylistMember.user == me.id)
+                        & PlaylistMember.role.in_(list(placcess.ROW_ROLES))
                     )
                 )
-            for rid, did, owner in query.tuples():
-                if str(did) not in have or str(owner) == str(me.id):
-                    have[str(did)] = _uuid_text(rid)
-            continue
-        for rid, did in query.tuples():
-            have[str(did)] = _uuid_text(rid)
+            )
+        for rid, did, owner in query.tuples():
+            if str(did) not in have or str(owner) == str(me.id):
+                have[str(did)] = _uuid_text(rid)
     for x in items:
         if x and str(x.get("deezer_id")) in have:
             x["id"] = have[str(x["deezer_id"])]
@@ -3979,11 +3990,21 @@ def report_listen():
 
     # Playing from an album or a playlist can archive the whole thing — off by
     # default; see rules.on_play_context.
-    from ..deezer import backfill
+    # The context is the client's word: only a container id, and only for
+    # somebody who may stream from Deezer (this route itself is not gated on a
+    # feature, so `_provider()` is the server's account whoever asks) — a
+    # person denied Deezer must not be able to queue whole playlists on it.
+    context = data.get("context")
+    if (
+        isinstance(context, dict)
+        and _valid_id(context.get("id"))
+        and access.can(request.webuser, "deezer", "stream")
+    ):
+        from ..deezer import backfill
 
-    backfill.archive_play_context(
-        current_app._get_current_object(), _provider(), data.get("context") or {}
-    )
+        backfill.archive_play_context(
+            current_app._get_current_object(), _provider(), context
+        )
     return ("", 204)
 
 
@@ -4089,10 +4110,22 @@ def _name_field(data, key):
     return value or None
 
 
+#: Stub rows one account may create in an hour (a favourite of something the
+#: library does not hold). Far above a person's evening of hearts; a script
+#: cannot fill the album and artist tables through it.
+FAVORITE_STUBS_PER_HOUR = 300
+
+
 def _stub_entity(kind, deezer_id, data):
     """The row a favourite of an album / artist hangs on, made from what the
     client knows when we never imported it (a stub: the importer or the archive
-    fills it in later). ``None`` when the body does not name it."""
+    fills it in later). ``None`` when the body does not name it.
+
+    The names come from the REQUEST: they may only name a row that does not
+    exist yet. An artist the library already holds keeps its name — the
+    importer's ``upsert_artist`` renames, which is right for a name Deezer
+    gave and wrong for one a client typed."""
+    from ..deezer import ids as dz_ids
     from ..deezer import library
 
     if kind == "artist":
@@ -4106,7 +4139,9 @@ def _stub_entity(kind, deezer_id, data):
         return None
     artist_id = data.get("artist_id")
     if _valid_id(artist_id):
-        artist = library.upsert_artist(str(artist_id), artist_name)
+        artist = Artist.get_or_none(
+            Artist.id == dz_ids.artist_uuid(str(artist_id))
+        ) or library.upsert_artist(str(artist_id), artist_name)
     else:
         artist = Artist.select().where(Artist.name == artist_name).first() or Artist.create(
             name=artist_name
@@ -4200,6 +4235,12 @@ def favorite_entity(kind):
         else:
             if not on:
                 return jsonify({"ok": True, "favorite": False})
+            limited = _rate_limited(
+                _window_limiter("favorite-stub", FAVORITE_STUBS_PER_HOUR, 3600),
+                f"favorite-stub:{request.webuser.id}",
+            )
+            if limited is not None:
+                return limited
             row = _stub_entity(kind, deezer_id, data)
             if row is None:
                 return jsonify({"error": "missing title"}), 400

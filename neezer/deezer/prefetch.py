@@ -51,6 +51,11 @@ _MAX_OUTAGE_RETRIES = 3
 _MAX_OUTAGE_WAIT = 60.0
 
 
+# How long the next-track worker waits for a person's own download before
+# going anyway (see ``_worker``).
+_NEXT_YIELD_S = 2.0
+
+
 class DeezerPrefetcher:
     def __init__(
         self,
@@ -283,6 +288,12 @@ class DeezerPrefetcher:
                 if tid is None:
                     return
                 track = Track[tid]
+                # The track that plays NEXT (b) stands down while somebody is
+                # waiting on the one they tapped (a): two full downloads would
+                # split the one link. Short and bounded: the next track must
+                # still be there when the current one ends, and nothing but a
+                # person's own download (never bulk work) delays it.
+                quiet_wait(_NEXT_YIELD_S)
                 with deezer_lane(Priority.PREFETCH):
                     ensure_archived(self.provider, track)
                 self._check_space()
