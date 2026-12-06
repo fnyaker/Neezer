@@ -2497,7 +2497,7 @@ def queue_analysis(track: Track, provider=None):
 
     Archiving is what makes a track ours, and this is a consequence of it — so
     it is queued there, exactly like the lyrics and the cover. It runs on a
-    daemon thread behind a one-at-a-time semaphore: the analysis has no deadline
+    single worker thread over a bounded queue: the analysis has no deadline
     and must never be the reason a download, a stream or a shutdown waits.
     """
     if not track or not ffmpeg_available():

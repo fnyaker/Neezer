@@ -108,6 +108,12 @@ is gone — `api.js` once held two `importAccount` keys and the later, old one w
 removed favourite back; `test/dupkeys.test.mjs` refuses a key named twice in any object of the web app. The CLI
 `deezer import-account` runs this import on the server account. Options and the last report live in `provider_account.options` (schema
 `20261027`). Every route is the holder's own and `NEVER` for a remote session. `tests/test_library_import.py`.
+One run per account at a time, and nothing a person does during it is lost or raced: items ticked while the account's
+run is in flight are held (`_pending`) and taken by that run before it ends (`imported: false` in the answer means
+queued, not refused); the watcher runs the due accounts `DUE_AT_ONCE` = 2 at a time, not all together; an account
+unlinked while a batch ran stops the run with `reason: "gone"` and nothing is written back for it. A YouTube channel is
+matched to an existing artist on a name lowered in PYTHON: SQLite's `LOWER` folds A–Z only, so an accented name never
+matched its own row and a second artist was created.
 
 **Which Deezer serves a person (lot P3)** (`neezer/deezer/accounts.py`, `access.Snapshot.serving`,
 `webui._provider`, `api/media._deezer_for`). Per request and per feature, the first account that can: the person's

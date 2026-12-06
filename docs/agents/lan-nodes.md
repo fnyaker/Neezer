@@ -554,9 +554,31 @@ enrols, revokes or befriends; rate limits per user):
 | `GET/PUT /api/lan/settings` (admin) | `{enabled, credential_days}` | Meta; rule 6 |
 | `POST /api/lan/rotate` (admin) | → `{kid}` | new LAN key, previous kept 90 days |
 
-The roster serial is a per-user counter (Meta `lan_roster_serial:<user_id>`, or a column if the
-lot prefers — the lot records which), bumped on any friend or scope change touching that user. A
-disabled account: every device revoked (serial bump), enrol refused.
+The roster serial is a per-user counter (the column `user.lan_serial`) with ONE writer,
+`lan.roster_state`, at READ time: it compares a digest of the roster's content with the one stored
+(Meta `lan_roster:<21 hex of the account id's hash>`) and bumps the serial when they differ. What a
+roster says also moves outside this module — a title added to a shared playlist, a playlist deleted
+or made private, a friend renamed or deleted — none of those writers knows about the roster, and a
+device only replaces the roster it holds when the serial GREW. `bump_serial` merely forgets the
+digest, so a change is never counted twice. A conditional `GET /api/lan/roster` therefore builds the
+content before it can answer `304` (≤ 4 statements, ≤ 20 000 ids), and an upgraded server costs each
+device one extra roster fetch. A share is re-checked every time it is read, not only when it was
+written (the sharer's own member row is joined in the same statement): a playlist its sharer may no
+longer read leaves the roster. A disabled account: every device revoked (serial bump), enrol
+refused.
+
+A key has ONE history row (`lan_device_key`), tied to the device that first held it: its
+`not_after` follows a renewal with the SAME key (later only, never back, never for another device),
+and a key with history on another device is refused `key_in_use` (409) — enrolled elsewhere it
+would never be named when that device is revoked or its account disabled. An account holds at most
+60 device rows whose credential may still be valid, revoked ones included (`MAX_DEVICE_ROWS` =
+3 × `MAX_DEVICES`): each keeps an entry in the server-wide revocation list until it ends, and one
+account enrolling and revoking in a loop must not fill it.
+
+Known gap: DELETING an account cascades its `lan_device` and `lan_device_key` rows away, so its
+devices' keys are never named in the revocation list and their credentials stay presentable to
+peers until they expire (30 days by default); friends' rosters do move. Closing it needs a
+tombstone table for the keys of deleted accounts (a schema change on the three engines).
 
 **Older servers and older apps (rule 7)**: `nz-api`'s `Feature::Lan` probes `OPTIONS
 /api/lan/status`; absent (`404`) or `enabled=false` → `Lan` never starts, no screen or setting about
