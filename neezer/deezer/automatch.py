@@ -41,12 +41,14 @@ from urllib.parse import urlsplit
 from deezerpy.errors import DataException, is_transport_failure
 
 from ..db import Album, Artist, Track
-from . import audiomatch
+from . import audiomatch, workload
 
 logger = logging.getLogger(__name__)
 
 DEEZER_CANDIDATES = 3
 YOUTUBE_CANDIDATES = 2
+#: How long a candidate download stands aside for a foreground fetch.
+QUIET_WAIT = 5.0
 MAX_DURATION_DELTA = 20  # seconds: a version that much longer is a different cut
 PREVIEW_MAX_BYTES = 4 * 1024 * 1024
 STAGING_DIR = ".automatch-staging"  # a dot-directory: the local scanner skips it
@@ -112,6 +114,11 @@ _CREDIT_SPLIT_RE = re.compile(r",|&|\bfeat\.?|\bft\.?|\bwith\b|\bx\b", re.IGNORE
 def _names(*values) -> set:
     out = set()
     for v in values:
+        # The credit as written, too: "Simon & Garfunkel" or "Tyler, The
+        # Creator" is ONE artist whose name holds a separator, and its pieces
+        # alone never equal the name on the track.
+        if fold(v or ""):
+            out.add(fold(v or ""))
         for part in _CREDIT_SPLIT_RE.split(str(v or "")):
             if fold(part):
                 out.add(fold(part))
@@ -318,6 +325,9 @@ def decide(provider, track: Track, archive_dir: str, *, youtube_enabled=False,
                     fetch_preview(provider, c.preview, p)
                     if hear(c, audiomatch.decode(p)) >= audiomatch.THRESHOLD:
                         return _won(verdict, c)
+                # A whole stream at link speed: behind whoever just tapped a
+                # track, as every other bulk download is (prefetch._dl_worker).
+                workload.quiet_wait(QUIET_WAIT)
                 stream_url, _fmt, _info, used = provider.resolve(c.id)
                 chunks = provider.iter_decrypted(stream_url, used)
                 if hear(c, audiomatch.decode(chunks=chunks)) >= audiomatch.THRESHOLD:
@@ -338,6 +348,7 @@ def decide(provider, track: Track, archive_dir: str, *, youtube_enabled=False,
                 verdict.tried.append(("youtube:search", cause(exc)))
             for c in _rank(track, yfound)[:YOUTUBE_CANDIDATES]:
                 try:
+                    workload.quiet_wait(QUIET_WAIT)
                     c.path = yt.download_audio(c.id, tempfile.mkdtemp(dir=work))
                     if hear(c, audiomatch.decode(c.path)) >= audiomatch.THRESHOLD:
                         # Survives the cleanup below: it becomes the archive.

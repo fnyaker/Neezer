@@ -170,10 +170,8 @@ def update_clients(uid, user):
     for key, value in request.form.items():
         if "_" not in key:
             continue
-        parts = key.split("_")
-        if len(parts) != 2:
-            continue
-        client, opt = parts
+        # The option is the last word: a client may be named "my_player".
+        client, _, opt = key.rpartition("_")
         if not client or not opt:
             continue
 
@@ -183,6 +181,7 @@ def update_clients(uid, user):
             clients_opts[client][opt] = value
     logger.debug(clients_opts)
 
+    failed = False
     for client, opts in clients_opts.items():
         prefs = user.clients.where(ClientPrefs.client_name == client).first()
         if prefs is None:
@@ -198,13 +197,20 @@ def update_clients(uid, user):
             prefs.delete_instance()
             continue
 
+        try:
+            bitrate = (
+                int(opts["bitrate"]) if "bitrate" in opts and opts["bitrate"] else None
+            )
+        except ValueError:
+            flash(f"Invalid bitrate for '{client}'", "danger")
+            failed = True
+            continue
         prefs.format = opts["format"] if "format" in opts and opts["format"] else None
-        prefs.bitrate = (
-            int(opts["bitrate"]) if "bitrate" in opts and opts["bitrate"] else None
-        )
+        prefs.bitrate = bitrate
         prefs.save()
 
-    flash("Clients preferences updated.", "success")
+    if not failed:
+        flash("Clients preferences updated.", "success")
     return user_profile(uid, user)
 
 
@@ -277,7 +283,7 @@ def change_mail_post(uid, user):
     mail = request.form.get("mail", "")
     # No validation, lol.
     user.mail = mail
-    user.save()
+    user.save(only=[User.mail])
     return redirect(url_for("frontend.user_profile", uid=uid))
 
 

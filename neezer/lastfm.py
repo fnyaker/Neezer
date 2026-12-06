@@ -34,13 +34,20 @@ class LastFm:
         else:
             self.__user.lastfm_session = res["session"]["key"]
             self.__user.lastfm_status = True
-            self.__user.save()
+            self.__save()
             return True, "OK"
 
     def unlink_account(self):
         self.__user.lastfm_session = None
         self.__user.lastfm_status = True
-        self.__user.save()
+        self.__save()
+
+    def __save(self):
+        # Only these two columns: the row was read before a network call, and
+        # a whole-row save would write its other columns back as they were.
+        self.__user.save(
+            only=[type(self.__user).lastfm_session, type(self.__user).lastfm_status]
+        )
 
     def now_playing(self, track):
         if not self.__enabled:
@@ -105,11 +112,20 @@ class LastFm:
             logger.warning("Error while connecting to LastFM: " + str(e))
             return None
 
-        json = r.json()
+        try:
+            json = r.json()
+        except ValueError:
+            # A proxy's error page, a truncated body: a failed call, like a
+            # connection error. It must not raise into the route that scrobbles.
+            logger.warning("LastFM answered HTTP %s without JSON", r.status_code)
+            return None
+        if not isinstance(json, dict):
+            logger.warning("LastFM answered an unexpected document")
+            return None
         if "error" in json:
             if json["error"] in (9, "9"):
                 self.__user.lastfm_status = False
-                self.__user.save()
-            logger.warning("LastFM error %i: %s", json["error"], json["message"])
+                self.__save()
+            logger.warning("LastFM error %s: %s", json["error"], json.get("message"))
 
         return json

@@ -51,6 +51,8 @@ FLOOR_DB = 40.0
 EDGE_TRIM_S = 1.5        # a preview fades in and out: not part of the music
 MIN_OVERLAP_S = 12.0     # less than this in common decides nothing
 MAX_SECONDS = 20 * 60    # a candidate longer than this is read this far
+#: Frames transformed at a time by `features` (bounds its peak memory).
+_FRAME_BLOCK = 512
 THRESHOLD = 0.99
 PEAKS = 5                # lags re-scored exactly
 
@@ -93,13 +95,29 @@ def decode(src: str | None = None, chunks=None, seconds: float | None = MAX_SECO
         raise MatchError(f"ffmpeg could not start: {exc}") from exc
 
     feeder = None
+    # What ITERATING the source raised (the network dropping the stream), kept
+    # apart from a write that fails because ffmpeg left. requests' errors are
+    # OSErrors: caught with the write, a stream cut after forty seconds was
+    # decoded and scored as if it were the whole candidate.
+    feed_error = []
     if chunks is not None:
         def feed():
             try:
-                for chunk in chunks:
-                    proc.stdin.write(chunk)
-            except (BrokenPipeError, ValueError, OSError):
-                pass  # ffmpeg has read what it needed (-t) and left
+                source = iter(chunks)
+                while True:
+                    try:
+                        chunk = next(source)
+                    except StopIteration:
+                        break
+                    except Exception as exc:
+                        # Unless ffmpeg already had all it wanted (-t).
+                        if proc.poll() is None:
+                            feed_error.append(exc)
+                        break
+                    try:
+                        proc.stdin.write(chunk)
+                    except (BrokenPipeError, ValueError, OSError):
+                        break  # ffmpeg has read what it needed (-t) and left
             finally:
                 close = getattr(chunks, "close", None)
                 if close:
@@ -123,6 +141,8 @@ def decode(src: str | None = None, chunks=None, seconds: float | None = MAX_SECO
     proc.wait()
     if feeder:
         feeder.join(5)
+    if feed_error:
+        raise feed_error[0]
     samples = np.frombuffer(out, dtype=np.float32)
     if samples.size < SR:  # under a second of audio is no audio
         tail = (err or b"").decode("utf-8", "replace").strip().splitlines()[-2:]
@@ -157,18 +177,29 @@ def features(samples, trim_edges: bool = False):
     if x.size < N_FFT:
         raise MatchError("too short to compare")
     n = 1 + (x.size - N_FFT) // HOP
-    idx = np.arange(N_FFT)[None, :] + HOP * np.arange(n)[:, None]
     win = np.hanning(N_FFT).astype(np.float32)
-    spec = np.abs(np.fft.rfft(x[idx] * win, axis=1)) ** 2
     edges = _BANDS_CACHE.get(N_FFT)
     if edges is None:
         edges = _BANDS_CACHE[N_FFT] = _band_edges(N_FFT)
     lo, hi = edges
-    # Band means from a running sum over the bins: no matrix product, so no
-    # BLAS — whose threads would spread one background job over every core,
-    # outside the renice that keeps it behind the music.
-    cs = np.concatenate([np.zeros((spec.shape[0], 1)), np.cumsum(spec, axis=1)], axis=1)
-    db = 10.0 * np.log10((cs[:, hi] - cs[:, lo]) / (hi - lo) + 1e-12)
+    # In blocks of frames: the whole STFT at once is five arrays of n x 1024
+    # or n x 513 doubles alive together (rfft answers complex128 whatever it is
+    # fed) — about 1 GB for a 20-minute candidate, on the server's own process.
+    # Each frame's arithmetic is unchanged, so the values are the same to the
+    # bit; only the peak is bounded (~20 MB).
+    db = np.empty((n, len(lo)), dtype=np.float64)
+    taps = np.arange(N_FFT)[None, :]
+    for start in range(0, n, _FRAME_BLOCK):
+        stop = min(n, start + _FRAME_BLOCK)
+        idx = taps + HOP * np.arange(start, stop)[:, None]
+        spec = np.abs(np.fft.rfft(x[idx] * win, axis=1)) ** 2
+        # Band means from a running sum over the bins: no matrix product, so
+        # no BLAS — whose threads would spread one background job over every
+        # core, outside the renice that keeps it behind the music.
+        cs = np.concatenate(
+            [np.zeros((spec.shape[0], 1)), np.cumsum(spec, axis=1)], axis=1
+        )
+        db[start:stop] = 10.0 * np.log10((cs[:, hi] - cs[:, lo]) / (hi - lo) + 1e-12)
     return np.maximum(db, db.max() - FLOOR_DB).astype(np.float32)
 
 

@@ -35,7 +35,7 @@ class ListenBrainz:
             if "valid" in res and res["valid"]:
                 self.__user.listenbrainz_session = token
                 self.__user.listenbrainz_status = True
-                self.__user.save()
+                self.__save()
                 return True, "OK"
             else:
                 return False, f"Error: {res['message']}"
@@ -43,7 +43,15 @@ class ListenBrainz:
     def unlink_account(self):
         self.__user.listenbrainz_session = None
         self.__user.listenbrainz_status = True
-        self.__user.save()
+        self.__save()
+
+    def __save(self):
+        # Only these two columns: the row was read before a network call, and
+        # a whole-row save would write its other columns back as they were.
+        model = type(self.__user)
+        self.__user.save(
+            only=[model.listenbrainz_session, model.listenbrainz_status]
+        )
 
     def now_playing(self, track):
         if not self.__enabled:
@@ -62,7 +70,7 @@ class ListenBrainz:
                         "release_name": track.album.name,
                         "additional_info": {
                             "media_player": "Neezer",
-                            "duration_ms": track.duration,
+                            "duration_ms": int(track.duration or 0) * 1000,
                         },
                     },
                 }
@@ -87,7 +95,7 @@ class ListenBrainz:
                         "release_name": track.album.name,
                         "additional_info": {
                             "media_player": "Neezer",
-                            "duration_ms": track.duration,
+                            "duration_ms": int(track.duration or 0) * 1000,
                         },
                     },
                 }
@@ -122,12 +130,20 @@ class ListenBrainz:
             status_code = e.response.status_code
             if status_code == 401:  # Unauthorized
                 self.__user.listenbrainz_status = False
-                self.__user.save()
-            message = e.response.json().get("error", "")
+                self.__save()
+            try:
+                message = e.response.json().get("error", "")
+            except (ValueError, AttributeError):  # an error page, not the API's JSON
+                message = ""
             logger.warning("ListenBrainz error %i: %s", status_code, message)
             return None
         except requests.exceptions.RequestException as e:
             logger.warning("Error while connecting to ListenBrainz: " + str(e))
             return None
 
-        return r.json()
+        try:
+            answer = r.json()
+        except ValueError:
+            logger.warning("ListenBrainz answered HTTP %s without JSON", r.status_code)
+            return None
+        return answer if isinstance(answer, dict) else None
