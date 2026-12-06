@@ -138,7 +138,7 @@ class Daemon:
             finally:
                 try:
                     conn.close()
-                except OSError:
+                except OSError:  # nosec B110 - already closed by the peer
                     pass
 
         self.__listener.close()

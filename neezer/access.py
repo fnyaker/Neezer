@@ -188,7 +188,7 @@ def _meta_set(key, value):
             with db.atomic():
                 Meta.create(key=key, value=value)
             return
-        except IntegrityError:
+        except IntegrityError:  # nosec B110 - the other request won: update below
             pass
     Meta.update(value=value).where(Meta.key == key).execute()
 

@@ -150,7 +150,7 @@ class JukeboxCommand(DaemonCommand):
 
             try:
                 func(*self.__args)
-            except (IndexError, ValueError, TypeError):
+            except (IndexError, ValueError, TypeError):  # nosec B110 - see below
                 # An index out of the playlist, a negative offset: the command
                 # is ignored and the state answered, as for any other action.
                 pass

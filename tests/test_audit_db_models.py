@@ -12,7 +12,6 @@ import unittest
 import mimetypes
 from unittest import mock
 
-from neezer import db as dbmod
 from neezer.db import (
     Album,
     Artist,

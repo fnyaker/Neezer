@@ -8,7 +8,6 @@ import io
 import os
 import shutil
 import tempfile
-import uuid
 import zipfile
 from unittest import mock
 
