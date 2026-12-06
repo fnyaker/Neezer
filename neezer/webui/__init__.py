@@ -5570,8 +5570,23 @@ class _Waited:
             self._mark.__exit__(None, None, None)
 
     def until_sent(self, response):
+        """Give the mark back when ``response``'s body ends, however it ends:
+        read to its last block, closed by the server (the listener left, or
+        never read a byte), or simply dropped."""
+        import weakref
+
         self._handed = True
+        body = response.response
+
+        def sent():
+            try:
+                yield from body  # a close() is passed on to `body`
+            finally:
+                self.release()
+
+        response.response = sent()
         response.call_on_close(self.release)
+        weakref.finalize(response, self.release)
         return response
 
 
