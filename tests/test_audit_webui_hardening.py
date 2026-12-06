@@ -174,3 +174,127 @@ class PlayContextTestCase(_TwoAccounts):
         # Unicode digits are digits for str.isdigit(), not for Deezer.
         self.assertIsNone(backfill.archive_play_context(app, dz, {"kind": "album", "id": "１０"}))
         self.assertEqual(self.app.deezer_prefetch.ids, [])
+
+
+class ResolveTracksBatchTestCase(_TwoAccounts):
+    """Adding catalogue titles the library has never seen costs one gateway
+    call per 50 of them, not one each (120 titles: 3 calls, was 120)."""
+
+    def _spy(self):
+        gw = self.app.deezer.dz.gw
+        gw.gain_batches = []
+        single = []
+        original = gw.get_track
+
+        def get_track(sng_id):
+            single.append(str(sng_id))
+            return original(sng_id)
+
+        gw.get_track = get_track
+        return gw, single
+
+    def test_120_unknown_titles_are_three_gateway_calls(self):
+        gw, single = self._spy()
+        refs = [str(1000 + i) for i in range(120)]
+        rv = self.client.post("/api/playlists", json={"title": "File", "tracks": refs})
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        self.assertEqual([len(b) for b in gw.gain_batches], [50, 50, 20])
+        self.assertEqual(single, [])
+        from neezer.db import Playlist
+
+        pl = Playlist[uuid.UUID(rv.get_json()["id"])]
+        self.assertEqual([str(t.deezer_id) for t in pl.get_tracks()], refs)
+
+    def test_an_id_the_batch_left_out_is_asked_alone(self):
+        gw, single = self._spy()
+        self.make_track("2001")
+        refs = ["2001", "2002", "999", "2003", "2002"]
+        rv = self.client.post("/api/playlists", json={"title": "File", "tracks": refs})
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        # One batch for the three unknown ids (asked once each); 999 is the id
+        # the gateway does not return in a list, so it falls back to one call.
+        self.assertEqual(gw.gain_batches, [["2002", "999", "2003"]])
+        self.assertEqual(single, ["999"])
+        from neezer.db import Playlist
+
+        pl = Playlist[uuid.UUID(rv.get_json()["id"])]
+        self.assertEqual([str(t.deezer_id) for t in pl.get_tracks()], refs)
+
+    def test_one_unknown_title_keeps_its_single_call(self):
+        gw, single = self._spy()
+        rv = self.client.post("/api/playlists", json={"title": "File", "tracks": ["3001"]})
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        self.assertEqual(gw.gain_batches, [])
+        self.assertEqual(single, ["3001"])
+
+    def test_a_failed_batch_falls_back_to_the_single_calls(self):
+        gw, single = self._spy()
+
+        def boom(_ids):
+            raise RuntimeError("list call refused")
+
+        gw.get_tracks_data = boom
+        rv = self.client.post("/api/playlists", json={"title": "File", "tracks": ["4001", "4002"]})
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        self.assertEqual(single, ["4001", "4002"])
+
+
+class VersionlessWriteTestCase(_TwoAccounts):
+    """A client that sends no ``version`` (an installed older SPA) still writes
+    from the rows as they are once it holds the write lock — not from a list
+    read before another editor's commit."""
+
+    def _playlist(self, n=3):
+        from neezer.db import Playlist
+
+        tracks = [self.make_track(str(i), f"T{i}") for i in range(1, n + 1)]
+        rv = self.client.post(
+            "/api/playlists", json={"title": "P", "tracks": [str(t.deezer_id) for t in tracks]}
+        )
+        return Playlist[uuid.UUID(rv.get_json()["id"])], tracks
+
+    def _other_editor(self, action):
+        """Run ``action`` at the instant the route takes the playlist's lock:
+        what a commit that landed between its read and its write looks like."""
+        from neezer import playlist_access as placcess
+
+        real = placcess.bump_version
+        done = []
+
+        def bump(playlist, expected, actor):
+            if not done:
+                done.append(True)
+                action()
+            return real(playlist, expected, actor)
+
+        return mock.patch.object(placcess, "bump_version", bump)
+
+    def test_a_reorder_keeps_the_title_added_meanwhile(self):
+        pl, (a, b, c) = self._playlist()
+        late = self.make_track("9", "Late")
+        with self._other_editor(lambda: pl.add(late)):
+            rv = self.client.put(
+                f"/api/playlist/{pl.id}/order", json={"tracks": ["3", "2", "1"]}
+            )
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        self.assertEqual([t.id for t in pl.get_tracks()], [c.id, b.id, a.id, late.id])
+
+    def test_a_removal_by_id_hits_the_row_it_names(self):
+        pl, (a, b, c) = self._playlist()
+        with self._other_editor(lambda: pl.remove_at_indexes([0])):
+            rv = self.client.delete(f"/api/playlist/{pl.id}/tracks", json={"tracks": ["3"]})
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        self.assertEqual([t.id for t in pl.get_tracks()], [b.id])
+
+    def test_nothing_to_remove_is_still_a_400_and_bumps_nothing(self):
+        from neezer.db import Playlist
+
+        pl, _tracks = self._playlist()
+        before = Playlist[pl.id].version
+        rv = self.client.delete(f"/api/playlist/{pl.id}/tracks", json={"tracks": ["777"]})
+        self.assertEqual(rv.status_code, 400)
+        self.assertEqual(rv.get_json()["error"], "no tracks")
+        rv = self.client.delete(f"/api/playlist/{pl.id}/tracks", json={"indexes": [42]})
+        self.assertEqual(rv.status_code, 400)
+        self.assertEqual(Playlist[pl.id].version, before)
+        self.assertEqual(len(pl.get_tracks()), 3)

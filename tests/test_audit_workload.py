@@ -119,7 +119,7 @@ class NextTrackYieldsTestCase(unittest.TestCase):
         t.start()
         try:
             self.assertTrue(entered.wait(WAIT))
-            with mock.patch.object(prefetch, "_NEXT_YIELD_S", WAIT):
+            with mock.patch.object(prefetch, "_NEXT_YIELD_S", WAIT, create=True):
                 pf.enqueue(self.row)
                 time.sleep(0.4)
                 self.assertEqual(

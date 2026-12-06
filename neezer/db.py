@@ -2163,21 +2163,36 @@ def init_database(database_uri):
             if date <= version.value:
                 continue
 
+            # The version is recorded after EACH migration, not once at the end
+            # of the chain: a failure (or a stop) in migration N+1 used to leave
+            # the old version, the next boot replayed 1..N, and the ones older
+            # than IDEMPOTENT_SINCE cannot be replayed ("duplicate column
+            # name") — the server no longer booted. In the migration's own
+            # transaction where the engine has transactional DDL (SQLite,
+            # PostgreSQL); MySQL commits each DDL statement on its own, and a
+            # ``.py`` migration runs on its own connection: for those the
+            # idempotent replay stays the safety net.
             if ext == ".sql":
                 with db.atomic():
                     execute_sql_resource_script(
                         f"schema/migration/{provider}/{migration}"
                     )
+                    _record_schema_version(date)
             elif ext == ".py":
                 m = importlib.import_module(
                     f".schema.migration.{provider}.{date}", __package__
                 )
                 m.apply(args.copy())
+                _record_schema_version(date)
 
-        version.value = SCHEMA_VERSION
-        version.save()
+        _record_schema_version(SCHEMA_VERSION)
 
     _repair_skipped_migrations(provider, args)
+    _warn_interrupted_copy()
+
+
+def _record_schema_version(value):
+    Meta.update(value=value).where(Meta.key == "schema_version").execute()
 
 
 # Every migration from this date on is idempotent (tests/test_schema.py), so a
@@ -2354,57 +2369,165 @@ def _reset_postgres_sequences():
         db.execute_sql("SELECT setval(%s, %s)", (seq, top))
 
 
+# Where a copy into this database stands, in ``meta``. Written "running"
+# before the first row and "done" after the last one: each table is committed
+# on its own, so without it a copy that stopped half-way looked like a
+# finished one to the next run ("there are users"), which then booted on the
+# partial database and let the entrypoint rename the SQLite file away.
+COPY_STATE_KEY = "db_copy"
+COPY_RUNNING = "running"
+COPY_DONE = "done"
+# ``meta`` rows that belong to the destination's own life, never copied: its
+# schema_version (its own ``init_database`` wrote the right one) and the marker.
+_META_NOT_COPIED = frozenset(("schema_version", COPY_STATE_KEY))
+
+
+def _meta_put(key, value):
+    """Set one ``meta`` row. Read-then-write, not "update, insert if no row
+    changed": MySQL reports 0 changed rows for an identical value."""
+    if Meta.get_or_none(Meta.key == key) is None:
+        Meta.create(key=key, value=value)
+    else:
+        Meta.update(value=value).where(Meta.key == key).execute()
+
+
+def _copy_state():
+    row = Meta.get_or_none(Meta.key == COPY_STATE_KEY)
+    return row.value if row is not None else None
+
+
+def _warn_interrupted_copy():
+    if _copy_state() == COPY_RUNNING:
+        logger.error(
+            "this database holds a copy that did not finish (meta %s=%s): run "
+            "'neezer-cli db migrate-to' again from the source database, it "
+            "redoes the copy",
+            COPY_STATE_KEY,
+            COPY_RUNNING,
+        )
+
+
+def _empty_copied_tables():
+    """Remove what an interrupted copy left, children before parents."""
+    # The two references that go against the copy order, and a folder's parent.
+    Track.update(owner=None).where(Track.owner.is_null(False)).execute()
+    User.update(last_play=None).where(User.last_play.is_null(False)).execute()
+    Folder.update(parent=None).where(Folder.parent.is_null(False)).execute()
+    for model in reversed(_migration_order()):
+        model.delete().execute()
+
+
+def _copy_meta(source_db):
+    """The source's ``meta`` rows: the server secrets (every copied
+    ``password_clear``, ARL and worker token is sealed with them), every value
+    set in Réglages, the one-time flags and cursors that describe the copied
+    rows. The source wins over a value the destination already holds — the
+    copied rows were written under the source's; a key only the destination
+    has is left alone."""
+    with source_db.bind_ctx([Meta]):
+        rows = [(m.key, m.value) for m in Meta.select()]
+    with db.atomic():
+        for key, value in rows:
+            if key not in _META_NOT_COPIED:
+                _meta_put(key, value)
+
+
 def migrate_database(
     source_uri, dest_uri, *, progress=None, batch_size=200, skip_if_populated=False
 ):
     """Copy all data from one database to another (e.g. SQLite -> Postgres).
 
-    The destination schema is created/migrated to the current version first; the
-    copy then refuses to run unless the destination is still empty, so it is
-    safe to invoke unconditionally. ``progress`` is an optional callable
+    The source is first brought to the current schema, as a boot on it would
+    (a new image and a new DATABASE_URI often arrive together). The destination
+    schema is created/migrated to the current version; the copy then refuses to
+    run unless the destination is still empty, so it is safe to invoke
+    unconditionally. A destination that holds an INTERRUPTED copy (see
+    ``COPY_STATE_KEY``) is emptied and copied again, whatever
+    ``skip_if_populated`` says. ``progress`` is an optional callable
     ``(table_name, row_count)`` invoked once per table. With
     ``skip_if_populated`` a non-empty destination returns ``None`` instead of
     raising (handy for an idempotent boot-time migration). Otherwise returns a
-    dict of ``{table_name: rows_copied}``.
+    dict of ``{table_name: rows_copied}`` (the model tables; ``meta`` travels
+    too and is not listed).
     """
     if urlparse(source_uri).geturl() == urlparse(dest_uri).geturl():
         raise RuntimeError("source and destination databases are identical")
 
-    source_db, _, _ = _database_from_uri(source_uri)
+    source_db, source_provider, source_args = _database_from_uri(source_uri)
+    source_file = source_args.get("database")
+    if (
+        source_provider == "sqlite"
+        and source_file
+        and source_file != ":memory:"
+        and not os.path.exists(source_file)
+    ):
+        # Connecting would CREATE it, and an empty source "copies" nothing.
+        raise RuntimeError(f"source database not found: {source_file}")
+    init_database(source_uri)
+    release_database()
     source_db.connect()
 
     # Bind the global proxy (and therefore every model) to the destination and
-    # ensure its schema exists. Reads from the source go through bind_ctx below.
+    # ensure its schema exists. Reads from the source name ``source_db``.
     init_database(dest_uri)
 
     try:
-        if User.select().count() or Folder.select().count():
+        interrupted = _copy_state() == COPY_RUNNING
+        if not interrupted and (User.select().count() or Folder.select().count()):
             if skip_if_populated:
                 return None
             raise RuntimeError(
                 "destination database already contains data; refusing to "
                 "overwrite it (drop it first to re-run the migration)"
             )
+        if interrupted:
+            logger.warning(
+                "the destination holds an interrupted copy: emptying it and "
+                "copying again"
+            )
+            with db.atomic():
+                _empty_copied_tables()
+        _meta_put(COPY_STATE_KEY, COPY_RUNNING)
 
         copied = {}
+        # ``track.owner`` points at ``user``, which is copied later: the rows go
+        # in without it and get it back once the users are there (the foreign
+        # key refused the row, and with it the whole copy, for any library
+        # holding one private upload).
+        owners = {}
         for model in _migration_order():
             table = model._meta.table_name
-            with source_db.bind_ctx([model]):
-                query = model.select()
-                # Self-referential FK: insert parents (lower ids) first.
-                if model is Folder:
-                    query = query.order_by(Folder.id)
-                rows = [dict(inst.__data__) for inst in query]
-
-            if rows:
-                with db.atomic():
-                    for batch in chunked(rows, batch_size):
-                        model.insert_many(batch).execute()
-            copied[table] = len(rows)
+            query = model.select()
+            # Self-referential FK: insert parents (lower ids) first.
+            if model is Folder:
+                query = query.order_by(Folder.id)
+            count = 0
+            with db.atomic():
+                # Streamed: a table is never held whole in memory (the
+                # transcript segments alone are over a million rows).
+                for batch in chunked(query.bind(source_db).iterator(), batch_size):
+                    rows = [dict(inst.__data__) for inst in batch]
+                    if model is Track:
+                        for row in rows:
+                            if row.get("owner") is not None:
+                                owners.setdefault(row["owner"], []).append(row["id"])
+                                row["owner"] = None
+                    model.insert_many(rows).execute()
+                    count += len(rows)
+                if model is User:
+                    for owner, track_ids in owners.items():
+                        for ids in chunked(track_ids, batch_size):
+                            Track.update(owner=owner).where(
+                                Track.id.in_(ids)
+                            ).execute()
+            copied[table] = count
             if progress:
-                progress(table, len(rows))
+                progress(table, count)
 
         _reset_postgres_sequences()
+        _copy_meta(source_db)
+        # Last: only now is this database a complete copy.
+        _meta_put(COPY_STATE_KEY, COPY_DONE)
         return copied
     finally:
         source_db.close()
