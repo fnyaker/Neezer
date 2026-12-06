@@ -176,7 +176,11 @@ def _media_file(mid):
         if err:
             return None, None, err
         try:
-            archive.ensure_archived(provider, track)
+            # A guest pressing play on a cold shared title is waiting on it.
+            from ..deezer import workload
+
+            with workload.foreground():
+                archive.ensure_archived(provider, track)
         except Exception:
             logger.warning("share: archive failed for %s", mid, exc_info=True)
             return None, None, (jsonify({"error": "track unavailable"}), 502)

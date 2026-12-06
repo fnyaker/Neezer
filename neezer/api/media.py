@@ -113,8 +113,14 @@ def _ensure_youtube_archived(res):
         raise ServerError("YouTube fallback is not enabled")
     if not _may_use("youtube", "stream"):
         raise ServerError("You may not use YouTube on this server")
+    from ..deezer import workload
+
     try:
-        yt.ensure_archived(res, archive_dir, yt.recall(res.id, getattr(current_app, "cache", None)))
+        # Same rule as the Deezer first play: somebody is waiting on this.
+        with workload.foreground():
+            yt.ensure_archived(
+                res, archive_dir, yt.recall(res.id, getattr(current_app, "cache", None))
+            )
     except yt.YoutubeError as e:
         logger.warning("YouTube archiving failed for track %s: %s", res.id, e)
         raise ServerError("Could not fetch track from YouTube")

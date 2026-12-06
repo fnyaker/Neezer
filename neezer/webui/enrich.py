@@ -29,6 +29,10 @@ _started = None
 def _snapshot():
     with _lock:
         job, started = _job, _started
+    if job is None or not job.snapshot()["running"]:
+        # A catch-up resumed at boot was not started by this route: it is the
+        # live one all the same, and the screen must say it is running.
+        job = backfill.current() or job
     snap = job.snapshot() if job is not None else {"running": False}
     snap["started"] = started
     snap["coverage"] = backfill.coverage()
@@ -48,7 +52,10 @@ def enrich_backfill_start():
     data = request.get_json(silent=True) or {}
     force = _truthy(data.get("force")) or _truthy(request.args.get("force"))
     with _lock:
-        if _job is None or not _job.snapshot()["running"]:
+        live = backfill.current()
+        if live is not None and live.snapshot()["running"]:
+            _job = live
+        elif _job is None or not _job.snapshot()["running"]:
             _job = backfill.make_job(force=force)
             _started = now().isoformat()
             # Running from the first poll: the thread is only inside run() a
