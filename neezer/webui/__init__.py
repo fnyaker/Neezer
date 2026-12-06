@@ -1701,7 +1701,15 @@ def _deezer_starred():
 
 def _resolve_db_playlist(pid):
     """Return the DB Playlist for a UUID *or* a mappable Deezer numeric id,
-    else None (a non-imported recommendation/editorial playlist)."""
+    else None (a non-imported recommendation/editorial playlist).
+
+    Several accounts may hold a row for the same Deezer playlist (each a
+    private copy; the first one sits under the canonical uuid5). A numeric id
+    therefore names, in this order: the caller's OWN copy, then a row the
+    caller may read (member, public, admin) — the canonical one first — and
+    only then somebody else's private row, which every caller of this function
+    turns into the same answer as "no row" (``role_for`` is None).
+    """
     from ..deezer import ids
 
     sid = str(pid)
@@ -1709,20 +1717,28 @@ def _resolve_db_playlist(pid):
         return Playlist[uuid.UUID(sid)]
     except (ValueError, Playlist.DoesNotExist):
         pass
-    if _valid_id(sid):
-        try:
-            return Playlist[ids.playlist_uuid(sid)]
-        except Playlist.DoesNotExist:
-            pass
-        me = getattr(request, "webuser", None)
-        if me is not None:
-            own = Playlist.select().where(
-                (Playlist.deezer_id == sid) & (Playlist.user == me)
-            ).first()
-            if own is not None:
-                return own
-        return Playlist.select().where(Playlist.deezer_id == sid).first()
-    return None
+    if not _valid_id(sid):
+        return None
+    me = getattr(request, "webuser", None)
+    if me is not None:
+        own = Playlist.select().where(
+            (Playlist.deezer_id == sid) & (Playlist.user == me)
+        ).first()
+        if own is not None:
+            return own
+    canonical = Playlist.get_or_none(Playlist.id == ids.playlist_uuid(sid))
+    if canonical is not None and (me is None or placcess.role_for(canonical, me) is not None):
+        return canonical
+    foreign = canonical
+    others = Playlist.select().where(Playlist.deezer_id == sid)
+    if canonical is not None:
+        others = others.where(Playlist.id != canonical.id)
+    # One row per account at most: bounded by the number of people here.
+    for row in others.limit(50):
+        if me is None or placcess.role_for(row, me) is not None:
+            return row
+        foreign = foreign or row
+    return foreign
 
 
 def _playlist_guard(playlist_id, need="read"):
@@ -2310,12 +2326,36 @@ def _attach_local_ids(model, items):
     wanted = {str(x["deezer_id"]) for x in items if x and x.get("deezer_id")}
     have = {}
     wanted = list(wanted)
+    # A playlist row is somebody's: only one the caller may open is named (a
+    # hit carrying another account's private row opened on a 404), and the
+    # caller's own copy wins when several accounts hold the same playlist.
+    me = getattr(request, "webuser", None) if model is Playlist else None
     for i in range(0, len(wanted), _IN_CHUNK):
-        for rid, did in (
-            model.select(_raw(model.id), model.deezer_id)
-            .where(model.deezer_id << wanted[i : i + _IN_CHUNK])
-            .tuples()
-        ):
+        query = model.select(_raw(model.id), model.deezer_id).where(
+            model.deezer_id << wanted[i : i + _IN_CHUNK]
+        )
+        if model is Playlist:
+            if me is None:
+                break
+            query = model.select(_raw(model.id), model.deezer_id, model.user).where(
+                model.deezer_id << wanted[i : i + _IN_CHUNK]
+            )
+            if not me.admin:
+                query = query.where(
+                    (Playlist.user == me.id)
+                    | Playlist.public
+                    | Playlist.id.in_(
+                        PlaylistMember.select(PlaylistMember.playlist).where(
+                            (PlaylistMember.user == me.id)
+                            & PlaylistMember.role.in_(sorted(placcess.ROW_ROLES))
+                        )
+                    )
+                )
+            for rid, did, owner in query.tuples():
+                if str(did) not in have or str(owner) == str(me.id):
+                    have[str(did)] = _uuid_text(rid)
+            continue
+        for rid, did in query.tuples():
             have[str(did)] = _uuid_text(rid)
     for x in items:
         if x and str(x.get("deezer_id")) in have:
@@ -2568,13 +2608,17 @@ def playlist(playlist_id):
     # A user playlist lives in the DB (editable, may contain local files); a
     # recommendation/editorial playlist is read straight from Deezer (read-only).
     pl = _resolve_db_playlist(playlist_id)
-    if pl is not None:
-        user = request.webuser
-        role = placcess.role_for(pl, user)
-        # A non-member sees the SAME 404 as an unknown id: the answer must not
-        # confirm that a real playlist exists (plan §5, §12).
-        if role is None:
+    user = request.webuser
+    role = placcess.role_for(pl, user) if pl is not None else None
+    if pl is not None and role is None:
+        # A non-member sees the SAME answer as for an id nobody holds: it must
+        # not confirm that a real playlist exists (plan §5, §12). For a UUID
+        # that is a 404; a Deezer NUMERIC id another account imported or
+        # starred stays what it is for everybody else — the Deezer page below.
+        if _is_uuid_text(playlist_id):
             return jsonify({"error": "not found"}), 404
+        pl = None
+    if pl is not None:
         # The caller's VISIBLE rows are the list, the count and the cover: a
         # shared playlist never becomes a side channel for a private upload.
         tracks = _db_tracks(_db_playlist_track_rows(pl, user))
@@ -4118,11 +4162,18 @@ def favorite_entity(kind):
     on = bool(data.get("on", True))
     row = None
     if _valid_id(raw):
-        row = (
-            model.select()
-            .where((model.deezer_id == raw) | (model.id == make_uuid(raw)))
-            .first()
-        )
+        if kind == "playlist":
+            # The caller's own copy first; another account's private row is no
+            # row for this person (they get their own copy, imported below).
+            row = _resolve_db_playlist(raw)
+            if row is not None and placcess.role_for(row, request.webuser) is None:
+                row = None
+        else:
+            row = (
+                model.select()
+                .where((model.deezer_id == raw) | (model.id == make_uuid(raw)))
+                .first()
+            )
         deezer_id = raw
     else:
         try:
@@ -4130,7 +4181,11 @@ def favorite_entity(kind):
         except ValueError:
             return jsonify({"error": "invalid deezer_id"}), 400
         deezer_id = row.deezer_id if row is not None else None
-        if row is None:
+        # Whoever may read a playlist may star it (owner, member, public,
+        # admin); to anybody else it does not exist.
+        if row is None or (
+            kind == "playlist" and placcess.role_for(row, request.webuser) is None
+        ):
             return jsonify({"error": "not found"}), 404
     provider = _provider()
     app = current_app._get_current_object()
@@ -4149,8 +4204,6 @@ def favorite_entity(kind):
             if row is None:
                 return jsonify({"error": "missing title"}), 400
     if row is not None:
-        if kind == "playlist" and row.user_id != request.webuser.id and not row.public and not _is_admin():
-            return jsonify({"error": "not found"}), 404
         _set_star(row, on, star)
     if on and deezer_id and _is_admin():
         # A favourited album, playlist or artist is now yours: archive everything
