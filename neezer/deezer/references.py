@@ -312,10 +312,25 @@ def default_sounds() -> list[tuple[str, str, str]]:
     default sound, the sub-genres' hand-written lists first and the curated
     ones after, so a record named under two genres is tagged with the more
     specific one (a track wears one tag). Each pair appears once."""
+    from .genre_tree import TREE
+
+    parents: dict[str, list[str]] = {}
+    for child, parent, _weight in TREE:
+        parents.setdefault(child, []).append(parent)
+
+    def depth(genre, seen=()) -> int:
+        above = [p for p in parents.get(genre, ()) if p not in seen]
+        return 1 + max((depth(p, (*seen, genre)) for p in above), default=-1)
+
     seen: set[tuple[str, str]] = set()
     out = []
-    for source in (SUBGENRE_TRACKS, REFERENCES):
-        for genre, pairs in source.items():
+    # The curated lists deepest genre first (stable within one depth): the
+    # families come first in ``REFERENCES`` and already carry the merged
+    # ``MAJOR_TRACKS``, so in dict order "Headhunterz – Dragonborn" was tagged
+    # Hardstyle although Euphoric hardstyle names it (28 such pairs).
+    curated = sorted(REFERENCES.items(), key=lambda kv: -depth(kv[0]))
+    for source in (SUBGENRE_TRACKS.items(), curated):
+        for genre, pairs in source:
             for artist, title in pairs:
                 key = (fold(artist), fold(title))
                 if key in seen:

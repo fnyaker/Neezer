@@ -91,9 +91,13 @@ def tag_file(path: Path, meta: dict, cover: bytes | None, suffix: str | None = N
     # MP3 / ID3
     try:
         audio = ID3(path)
+        audio.delete()
     except ID3Error:
+        # No ID3 header at all (Deezer's raw MP3 stream starts with a frame
+        # sync): there is no tag to delete, and ``delete()`` on a tag that was
+        # never loaded has no file to work on — it raised, and the archive was
+        # published untagged.
         audio = ID3()
-    audio.delete()
     audio.add(TIT2(encoding=3, text=meta["title"]))
     audio.add(TPE1(encoding=3, text=meta["artists"]))
     audio.add(TALB(encoding=3, text=meta["album"]))

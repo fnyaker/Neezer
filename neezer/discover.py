@@ -1020,7 +1020,10 @@ def pick(pool, level, n, rng, known_share=0.0, exclude=()):
     # The band first (its caps relaxed to twice before anything else), then
     # the nearest distances, then — a thin library — anything at all.
     in_band = [c for c in deduped if _fit(c, level) * (0.35 + 0.65 * c.rel) > 1e-3]
-    rest = [c for c in deduped if c not in set(in_band)]
+    # The set once, not once per candidate: 3 500 candidates with 1 500 in the
+    # band cost 103 ms here on every Flow batch (0.09 ms now).
+    band = set(in_band)
+    rest = [c for c in deduped if c not in band]
     want = n - n_known
     others = mix.assemble(
         [item(c, _fit(c, level) * (0.35 + 0.65 * c.rel)) for c in in_band],
@@ -1033,7 +1036,8 @@ def pick(pool, level, n, rng, known_share=0.0, exclude=()):
             fixed=others, relax=False,
         )
     if len(others) < want:
-        left = [c for c in deduped if c.key not in {it.key for it in others}]
+        taken = {it.key for it in others}
+        left = [c for c in deduped if c.key not in taken]
         others += mix.assemble([item(c, near(c) + 1e-9) for c in left], want - len(others),
                                rng, cap=PER_ARTIST, fixed=others)
     chosen_other = [it.payload for it in others]
@@ -1336,14 +1340,19 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
     exclude |= set(session.less)
     # "Plus comme ça": its own neighbours join the pool, at their distance.
     if session.more:
-        for a, nid, score, aid in (
+        # ``_visible`` as every other source of candidates: the neighbour
+        # table is built without owners, so a neighbour can be somebody
+        # else's private upload — its title and cover were sent to a person
+        # who may not see it (and could not play it).
+        neighbours = _visible(
             TrackNeighbor.select(TrackNeighbor.track, TrackNeighbor.neighbor,
                                  TrackNeighbor.score, Track.artist)
             .join(Track, on=(TrackNeighbor.neighbor == Track.id))
             .where(TrackNeighbor.track.in_(session.more[-8:]) & (TrackNeighbor.rank < 25)
-                   & Track.unavailable.is_null(True) & (Track.last_modification > 0))
-            .tuples()
-        ):
+                   & Track.unavailable.is_null(True) & (Track.last_modification > 0)),
+            user,
+        )
+        for a, nid, score, aid in neighbours.tuples():
             if nid in exclude:
                 continue
             dist = min(0.45, 0.08 + 1.1 * max(0.0, 1.0 - float(score)))

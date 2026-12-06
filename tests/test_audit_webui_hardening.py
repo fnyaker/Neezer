@@ -298,3 +298,169 @@ class VersionlessWriteTestCase(_TwoAccounts):
         self.assertEqual(rv.status_code, 400)
         self.assertEqual(Playlist[pl.id].version, before)
         self.assertEqual(len(pl.get_tracks()), 3)
+
+
+class HostileInputTestCase(_TwoAccounts):
+    """A body that is not an object, a number that is not finite, an id that is
+    not one: the route says 4xx. It used to be the catch-all's 500."""
+
+    def _episode(self):
+        from neezer.db import PodcastChannel, PodcastEpisode
+
+        channel = PodcastChannel.create(user=self.alice, url="https://example.org/f", title="S")
+        return PodcastEpisode.create(channel=channel, title="E", duration=600)
+
+    def test_a_json_body_that_is_not_an_object(self):
+        c = self.bob_client
+        for body in ([1], "x", 7, [{"id": "1"}]):
+            for method, url in (
+                ("post", "/api/listen"),
+                ("post", "/api/favorite"),
+                ("post", "/api/favorite/album"),
+                ("post", "/api/podcast/progress"),
+                ("post", "/api/download"),
+                ("post", "/api/replace"),
+                ("post", "/api/tracks/delete"),
+                ("put", "/api/access/grants"),
+            ):
+                rv = getattr(c, method)(url, json=body)
+                self.assertIn(rv.status_code, (400, 404), (url, body, rv.status_code))
+            rv = self.app.test_client().post("/api/login", json=body)
+            self.assertEqual(rv.status_code, 401, body)
+        # The admin's routes too.
+        for url in ("/api/settings", "/api/groups", "/api/credits/backfill"):
+            rv = self.client.post(url, json=[1])
+            self.assertLess(rv.status_code, 500, url)
+
+    def test_a_login_whose_fields_are_not_text(self):
+        rv = self.app.test_client().post(
+            "/api/login", json={"username": {"a": 1}, "password": ["x"]}
+        )
+        self.assertEqual(rv.status_code, 401)
+
+    def test_a_position_that_is_not_finite(self):
+        episode = self._episode()
+        for bad in ("inf", "-inf", "nan", 1e999, "1e999"):
+            rv = self.bob_client.post(
+                "/api/podcast/progress",
+                data='{"episode_id": "%s", "position": %s}'
+                % (episode.id, "1e999" if isinstance(bad, float) else '"%s"' % bad),
+                content_type="application/json",
+            )
+            self.assertEqual(rv.status_code, 400, bad)
+            rv = self.client.post(
+                f"/api/podcast/episode/{episode.id}/markers",
+                data='{"position": %s}' % ("1e999" if isinstance(bad, float) else '"%s"' % bad),
+                content_type="application/json",
+            )
+            self.assertEqual(rv.status_code, 400, bad)
+        self.assertEqual(PodcastProgress.select().count(), 0)
+
+    def test_an_infinite_quota_is_refused(self):
+        for bad in ("inf", "nan"):
+            rv = self.client.post("/api/settings", json={"upload_quota_gb": bad})
+            self.assertEqual(rv.status_code, 400, bad)
+        rv = self.client.post("/api/settings", json={"upload_quota_gb": 5})
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(self.client.get("/api/settings").get_json()["upload_quota_gb"], 5)
+
+    def test_two_first_saves_of_one_episode_are_one_row(self):
+        """The periodic save and the pagehide one arriving together: the loser
+        of the INSERT updates the winner's row instead of answering 500."""
+        episode = self._episode()
+        real = PodcastProgress.get_or_none
+        raced = []
+
+        def get_or_none(*args, **kwargs):
+            row = real(*args, **kwargs)
+            if row is None and not raced:
+                raced.append(True)  # the other request's INSERT lands now
+                PodcastProgress.create(
+                    user=self.bob, episode=episode, position=10, duration=600, finished=False
+                )
+            return row
+
+        with mock.patch.object(PodcastProgress, "get_or_none", get_or_none):
+            rv = self.bob_client.post(
+                "/api/podcast/progress", json={"episode_id": str(episode.id), "position": 42}
+            )
+        self.assertEqual(rv.status_code, 200, rv.get_json())
+        rows = list(PodcastProgress.select())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].position, 42)
+
+    def test_a_junk_playlist_id_never_reaches_deezer(self):
+        gw = self.app.deezer.dz.gw
+        asked = []
+        gw.get_playlist_page = lambda pid: asked.append(pid) or {}
+        gw.get_playlist_tracks = lambda pid: asked.append(pid) or []
+        for junk in ("abc", "12abc", "1%20OR%201", "-5", "9" * 40):
+            rv = self.bob_client.get(f"/api/playlist/{junk}")
+            self.assertEqual(rv.status_code, 404, junk)
+        self.assertEqual(asked, [])
+        self.assertEqual(self.bob_client.get("/api/playlist/77").status_code, 404)
+        self.assertEqual(len(asked), 2, "a real id still asks the page and the tracklist")
+
+
+class MyLocalTestCase(_TwoAccounts):
+    """« Mes fichiers »: the whole library, read as tuples, and a bound that
+    says so when it cuts (it used to stop at 5 000 titles in silence)."""
+
+    def _local(self, title, n):
+        import os
+
+        from neezer.deezer import local
+
+        root = library.get_root_folder(self.archive)
+        folder = os.path.join(self.archive, "Local Band", "Demo")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{n:02d}.mp3")
+        with open(path, "wb") as fh:
+            fh.write(b"localaudio")
+
+        class FakeTag:
+            artist = "Local Band"
+            albumartist = None
+            album = "Demo"
+            genre = "Indie"
+            disc = 1
+            track = n
+            year = None
+            length = 180.0
+            bitrate = 320000
+            images = []
+
+        FakeTag.title = title
+        with mock.patch.object(local, "_load_tag", lambda p: FakeTag() if p == path else None):
+            return local.import_local_file(path, root)
+
+    def test_the_bound_holds_the_reference_library_and_the_payload_is_unchanged(self):
+        from flask import request
+
+        from neezer import webui
+
+        self.assertGreaterEqual(webui.MY_LOCAL_MAX, 8000)
+        rows = [self._local(f"Song {i}", i) for i in range(1, 4)]
+        with count_statements() as statements:
+            body = self.client.get("/api/me/local").get_json()
+        self.assertNotIn("truncated", body)
+        self.assertEqual([t["title"] for t in body["tracks"]], ["Song 1", "Song 2", "Song 3"])
+        # The same dicts the per-row serialiser built.
+        with self.app.test_request_context():
+            request.webuser = self.alice
+            expected = [webui._local_track(Track[r.id]) for r in rows]
+        self.assertEqual(body["tracks"], expected)
+        # The session and the list: no statement per row (it was 2 + 2 per
+        # distinct album/artist the models lazily loaded).
+        self.assertLessEqual(sum(statements.values()), 3, statements)
+
+    def test_a_cut_list_says_so(self):
+        from neezer import webui
+
+        for i in range(1, 4):
+            self._local(f"Song {i}", i)
+        with mock.patch.object(webui, "MY_LOCAL_MAX", 2):
+            body = self.client.get("/api/me/local").get_json()
+        self.assertEqual([t["title"] for t in body["tracks"]], ["Song 1", "Song 2"])
+        self.assertTrue(body["truncated"])
+        self.assertEqual(body["total"], 3)

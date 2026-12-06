@@ -110,8 +110,11 @@
     // A gesture that starts on a real control belongs to that control.
     const control = e.target && e.target.closest && e.target.closest(".slide button, .slide a, .slide input");
     if (control) return;
-    cancelSettle?.();
-    cancelSettle = null;
+    // A settle still running is a decision already taken (a page turn, a
+    // spring back): finish it NOW. Cancelling it dropped the turn the swipe had
+    // won and left the card where the animation stood (lib/gesture.js#settle
+    // never calls `done` on a cancel).
+    finishSettle();
     holding = true;
     dragX = 0;
     // The deck's tap zones sit ON TOP of the slide, so the event target is not
@@ -131,6 +134,12 @@
   // tears the card off its stage before the release decides.
   function onPointerMove(e) {
     if (!swipe || e.pointerId !== swipe.id || !cardEl) return;
+    // A turn finished by this very touch (finishSettle) changes the active
+    // card after the pointerdown read it: take the one on stage before moving.
+    if (!dragX && rootEl) {
+      const active = rootEl.querySelector(".slide-wrap.active");
+      if (active && active !== cardEl) cardEl = active;
+    }
     const dx = e.clientX - swipe.x;
     const dy = e.clientY - swipe.y;
     // A vertical drag scrolls the page: it is not the card's.
@@ -177,8 +186,19 @@
     });
     else cardEl = null;
   }
-  function settleCard(to, velocity, damping, after) {
+  // What the running settle does when it ends — kept so that an interruption
+  // can still honour it.
+  let settleAfter = null;
+  function finishSettle() {
     cancelSettle?.();
+    cancelSettle = null;
+    const after = settleAfter;
+    settleAfter = null;
+    after?.();
+  }
+  function settleCard(to, velocity, damping, after) {
+    finishSettle();
+    settleAfter = after || null;
     cancelSettle = settle({
       from: dragX,
       to,
@@ -189,7 +209,9 @@
       apply: writeCard,
       done: () => {
         cancelSettle = null;
-        after?.();
+        const end = settleAfter;
+        settleAfter = null;
+        end?.();
       },
     });
   }

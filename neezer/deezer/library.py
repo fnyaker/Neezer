@@ -18,6 +18,7 @@ import logging
 import os
 import os.path
 import re
+import threading
 from datetime import datetime
 
 from peewee import IntegrityError
@@ -235,7 +236,7 @@ def refresh_track_metadata(track, info: dict) -> None:
     track.release_date = better_date(track.release_date, f["release_date"])
     if f["cover_md5"] and track.album is not None and not track.album.cover_md5:
         track.album.cover_md5 = f["cover_md5"]
-        track.album.save()
+        track.album.save(only=[Album.cover_md5])
     if track.album is not None:
         newer = better_date(track.album.release_date, f["release_date"])
         if newer != track.album.release_date:
@@ -311,12 +312,13 @@ def save_track_metadata(track, info: dict) -> str | None:
         "gw": {k: info[k] for k in _KEEP_FIELDS if k in info},
     }
     path = metadata_path(track)
-    # The facts block is written by other sources (tags, MusicBrainz…) and is
-    # not part of the Deezer payload: a rewrite must carry it over.
-    previous = read_track_metadata(track)
-    if previous and isinstance(previous.get("facts"), dict):
-        payload["facts"] = previous["facts"]
-    return path if _write_sidecar(path, payload) else None
+    with _sidecar_lock(path):
+        # The facts block is written by other sources (tags, MusicBrainz…) and is
+        # not part of the Deezer payload: a rewrite must carry it over.
+        previous = read_track_metadata(track)
+        if previous and isinstance(previous.get("facts"), dict):
+            payload["facts"] = previous["facts"]
+        return path if _write_sidecar(path, payload) else None
 
 
 def deezer_facts(track, info: dict) -> dict:
@@ -337,9 +339,22 @@ def deezer_facts(track, info: dict) -> dict:
     return {k: v for k, v in facts.items() if v}
 
 
+# A sidecar is read, changed and written back by several threads (the archive
+# finalize, the lyrics pass, the enrich and tag passes): one lock per file for
+# the whole read-modify-write, or the slower writer drops the other's fact.
+# Striped, so the table never grows with the library.
+_SIDECAR_LOCKS = tuple(threading.RLock() for _ in range(64))
+
+
+def _sidecar_lock(path: str):
+    return _SIDECAR_LOCKS[hash(path) % len(_SIDECAR_LOCKS)]
+
+
 def _write_sidecar(path: str, payload: dict) -> bool:
     """Atomic write (tmp + replace): an exception never leaves a cut file."""
-    tmp = f"{path}.part"
+    # A temp name of this writer's own: two threads sharing ``<path>.part``
+    # wrote into each other and published a mix of both (invalid JSON).
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -376,29 +391,30 @@ def update_track_facts(
     """
     if not track.path or not facts:
         return False
-    data = read_track_metadata(track) or {}
-    block = data.get("facts")
-    if not isinstance(block, dict):
-        block = {}
-    changed = False
-    for key, value in facts.items():
-        if value is None or value == "":
-            continue
-        current = block.get(key)
-        if (
-            isinstance(current, dict)
-            and not override
-            and _rank(current.get("source")) < _rank(source)
-        ):
-            continue
-        new = {"value": value, "source": source}
-        if current != new:
-            block[key] = new
-            changed = True
-    if not changed:
-        return False
-    data["facts"] = block
-    return _write_sidecar(metadata_path(track), data)
+    with _sidecar_lock(metadata_path(track)):
+        data = read_track_metadata(track) or {}
+        block = data.get("facts")
+        if not isinstance(block, dict):
+            block = {}
+        changed = False
+        for key, value in facts.items():
+            if value is None or value == "":
+                continue
+            current = block.get(key)
+            if (
+                isinstance(current, dict)
+                and not override
+                and _rank(current.get("source")) < _rank(source)
+            ):
+                continue
+            new = {"value": value, "source": source}
+            if current != new:
+                block[key] = new
+                changed = True
+        if not changed:
+            return False
+        data["facts"] = block
+        return _write_sidecar(metadata_path(track), data)
 
 
 def add_sidecar_fields(track, fields: dict) -> bool:
@@ -408,15 +424,16 @@ def add_sidecar_fields(track, fields: dict) -> bool:
     """
     if not track.path:
         return False
-    data = read_track_metadata(track)
-    if data is None:
-        return False
-    gw = data.get("gw") if isinstance(data.get("gw"), dict) else {}
-    new = {**gw, **{k: v for k, v in fields.items() if k in _KEEP_FIELDS}}
-    if new == gw:
-        return False
-    data["gw"] = new
-    return _write_sidecar(metadata_path(track), data)
+    with _sidecar_lock(metadata_path(track)):
+        data = read_track_metadata(track)
+        if data is None:
+            return False
+        gw = data.get("gw") if isinstance(data.get("gw"), dict) else {}
+        new = {**gw, **{k: v for k, v in fields.items() if k in _KEEP_FIELDS}}
+        if new == gw:
+            return False
+        data["gw"] = new
+        return _write_sidecar(metadata_path(track), data)
 
 
 def read_track_facts(track) -> dict:
@@ -462,7 +479,7 @@ def save_album_cover(folder: Folder, data: bytes) -> str | None:
         return None
     if folder.cover_art != COVER_FILENAME:
         folder.cover_art = COVER_FILENAME
-        folder.save()
+        folder.save(only=[Folder.cover_art])
     return path
 
 
@@ -613,7 +630,7 @@ def upsert_artist(art_id, name: str, cache=None) -> Artist:
         artist = Artist[aid]
         if name and artist.name != name:
             artist.name = name
-            artist.save()
+            artist.save(only=[Artist.name])
     except Artist.DoesNotExist:
         artist = create_or_get(
             lambda: Artist.create(id=aid, name=name or "[unknown]", deezer_id=key),
@@ -646,7 +663,7 @@ def upsert_album(
         album = Album[aid]
         if cover_md5 and not album.cover_md5:
             album.cover_md5 = cover_md5
-            album.save()
+            album.save(only=[Album.cover_md5])
         _improve_album_date(album, release_date)
     except Album.DoesNotExist:
         album = create_or_get(
@@ -711,13 +728,18 @@ def upsert_track(t: dict, root: Folder, default_quality: str = "FLAC", cache=Non
             "title": f["title"],
             "artist": artist,
             "album": album,
-            "disc": f["disc"],
-            "number": f["number"],
-            "duration": f["duration"],
-            "year": f["year"],
             "deezer_id": f["sng_id"],
         }
-        if f["gain"] is not None:
+        # A thin listing (no dates, no duration, no position) says nothing
+        # about them: a stored value is never blanked by an absent one, as in
+        # ``refresh_track_metadata``.
+        for name in ("disc", "number", "duration", "year"):
+            if f[name]:
+                fresh[name] = f[name]
+        # Deezer's gain is only the provisional value of a row that has none:
+        # ``Track.gain`` is MEASURED from the file (analysis), and a listing
+        # that re-upserts the row must not put Deezer's number back over it.
+        if f["gain"] is not None and track.gain is None:
             fresh["gain"] = f["gain"]
         newer = better_date(track.release_date, f["release_date"])
         if newer != track.release_date:
@@ -818,6 +840,15 @@ def _sync_credits(track, credits, primary, cache=None):
     # collides on the (track, artist) key. The winner wrote the same rows we
     # were about to write, so there is nothing to recover — and a credit list is
     # never worth failing a play over.
+    # Nothing to write when the rows are already these: a re-sync of an
+    # unchanged library used to DELETE + INSERT the credits of every track.
+    have = sorted(
+        TrackArtist.select(TrackArtist.artist, TrackArtist.role, TrackArtist.position)
+        .where(TrackArtist.track == track.id)
+        .tuples()
+    )
+    if have == sorted((r["artist"], r["role"], r["position"]) for r in rows):
+        return
     try:
         with db.atomic():
             TrackArtist.delete().where(TrackArtist.track == track.id).execute()
@@ -934,7 +965,19 @@ def upsert_channel(user, show: dict, url=None) -> PodcastChannel:
         channel.url = url
         channel.error_message = None
         channel.last_fetched = now_dt()
-        channel.save()
+        # Only what was set here: a whole-row save puts back every column read
+        # above over whatever another thread wrote meanwhile.
+        channel.save(
+            only=[
+                PodcastChannel.title,
+                PodcastChannel.description,
+                PodcastChannel.cover_art_md5,
+                PodcastChannel.deezer_id,
+                PodcastChannel.url,
+                PodcastChannel.error_message,
+                PodcastChannel.last_fetched,
+            ]
+        )
     except PodcastChannel.DoesNotExist:
         channel = create_or_get(
             lambda: PodcastChannel.create(
@@ -958,14 +1001,28 @@ def upsert_episode(channel: PodcastChannel, ep: dict) -> PodcastEpisode:
     eid = ids.episode_uuid(ep["episode_id"])
     try:
         episode = PodcastEpisode[eid]
-        # Refresh mutable metadata; keep path/status/bitrate/play_offset.
-        episode.title = ep["title"]
-        episode.description = ep["description"]
-        episode.duration = ep["duration"]
-        episode.stream_url = ep["stream_url"]
-        episode.image_md5 = ep["image_md5"]
-        episode.publish_date = ep["publish_date"]
-        episode.save()
+        # Refresh mutable metadata; keep path/status/bitrate/play_offset: only
+        # the columns that CHANGED are written (an archive finishing between
+        # the read above and a whole-row save had its path/status put back),
+        # and what an entry leaves out (no direct URL, no duration, no date)
+        # never blanks what is stored — the episode would stop being playable.
+        changed = []
+        for name, keep_stored in (
+            ("title", False),
+            ("description", False),
+            ("image_md5", False),
+            ("duration", True),
+            ("stream_url", True),
+            ("publish_date", True),
+        ):
+            value = ep[name]
+            if keep_stored and not value:
+                continue
+            if getattr(episode, name) != value:
+                setattr(episode, name, value)
+                changed.append(getattr(PodcastEpisode, name))
+        if changed:
+            episode.save(only=changed)
         return episode
     except PodcastEpisode.DoesNotExist:
         return create_or_get(

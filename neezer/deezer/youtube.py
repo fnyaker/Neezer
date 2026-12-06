@@ -48,6 +48,7 @@ import shutil
 import tempfile
 import threading
 import time
+import weakref
 from collections import OrderedDict
 
 from peewee import IntegrityError
@@ -86,7 +87,9 @@ _download_slots = threading.BoundedSemaphore(2)
 _lock = threading.Lock()
 _search_cache: "OrderedDict[str, tuple[float, list]]" = OrderedDict()
 _hits: "OrderedDict[str, dict]" = OrderedDict()
-_track_locks: dict[str, threading.Lock] = {}
+# Weak values: a lock lives as long as somebody holds or waits on it. A plain
+# dict kept one per video id ever asked for, for the life of the process.
+_track_locks: "weakref.WeakValueDictionary[str, threading.Lock]" = weakref.WeakValueDictionary()
 _held_until = 0.0
 _held_reason = ""
 _ytmusic = None
@@ -478,6 +481,18 @@ _GONE_MARKERS = (
 
 def _classify(exc: Exception) -> YoutubeError:
     text = str(exc).lower()
+    # An age gate ("Sign in to confirm your age") is about THAT video: it must
+    # not be read as the bot check below, which holds every YouTube play of
+    # everybody for HOLD_REFUSED. Nor is it a verdict: an account could play it.
+    if "confirm your age" in text or "age-restricted" in text or "inappropriate for some users" in text:
+        return YoutubeError(str(exc))
+    # yt-dlp words a session rate limit as "Video unavailable. This content
+    # isn't available, try again later. The current session has been
+    # rate-limited by YouTube…": a refusal of US, to be tested before the
+    # markers below, which would condemn the track for it.
+    if "rate-limited" in text or "try again later" in text:
+        _hold(HOLD_REFUSED, "YouTube refused the download")
+        return YoutubeError(str(exc))
     if (
         "429" in text
         or "too many requests" in text
@@ -751,7 +766,19 @@ def ensure_archived(
         track.has_art = bool(cover)
         track.last_modification = int(time.time())
         track.unavailable = None
-        track.save()
+        # Only what this download decided: the row was read before a download
+        # that lasts seconds to minutes, and a whole-row save put back whatever
+        # was edited meanwhile (a title, a re-link, a measured gain).
+        track.save(
+            only=[
+                Track.path,
+                Track.duration,
+                Track.bitrate,
+                Track.has_art,
+                Track.last_modification,
+                Track.unavailable,
+            ]
+        )
         try:
             save_metadata(track, hit)
         except Exception:

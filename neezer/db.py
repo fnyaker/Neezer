@@ -8,7 +8,6 @@
 import importlib
 import importlib.resources
 import logging
-import mimetypes
 import os.path
 import time
 
@@ -211,9 +210,16 @@ class Folder(PathMixin, _Model):
         if self.root:
             cond = Track.root_folder == self
         else:
-            cond = Track.path.startswith(self.path)
+            cond = Track.path.startswith(self.__hierarchy_prefix())
 
         return self.__delete_hierarchy(cond)
+
+    def __hierarchy_prefix(self):
+        """This folder's path WITH its separator: what is below it starts with
+        that. The bare path also matched its siblings ("Discovery" took the
+        rows, stars and ratings of "Discovery (Live)" with it; root "/music"
+        took the folders of root "/music2")."""
+        return self.path.rstrip("/" + os.sep) + os.sep
 
     def __delete_hierarchy(self, cond):
         users = User.select(User.id).join(Track).where(cond)
@@ -228,7 +234,9 @@ class Folder(PathMixin, _Model):
         # featured artist pinned against Artist.prune() forever.
         TrackArtist.delete().where(TrackArtist.track.in_(tracks)).execute()
 
-        path_cond = Folder.path.startswith(self.path)
+        path_cond = (Folder.id == self.id) | Folder.path.startswith(
+            self.__hierarchy_prefix()
+        )
         folders = Folder.select(Folder.id).where(path_cond)
         RatingFolder.delete().where(RatingFolder.rated.in_(folders)).execute()
         StarredFolder.delete().where(StarredFolder.starred.in_(folders)).execute()
@@ -671,7 +679,10 @@ class Track(PathMixin, _Model):
 
     @property
     def mimetype(self):
-        return mimetypes.guess_type(self.path, False)[0] or "application/octet-stream"
+        # The server's own table first (media_types): a slim image has no
+        # /etc/mime.types and Python's table knows neither .flac nor .ogg nor
+        # .m4a, so the archive's format was announced as octet-stream.
+        return transcode_mimetype(self.suffix())
 
     def duration_str(self):
         m, s = divmod(self.duration, 60)
@@ -1132,6 +1143,8 @@ class Playlist(_Model):
             .where(PlaylistTrack.playlist == self)
             .scalar(as_tuple=True)
         )
+        if not count:
+            return  # an empty playlist: max_index is None, nothing to remove
         should_reindex = count != max_index + 1
 
         if should_reindex:
@@ -1418,9 +1431,7 @@ class PodcastEpisode(_Model):
     @property
     def mimetype(self):
         if self.path:
-            return (
-                mimetypes.guess_type(self.path, False)[0] or "application/octet-stream"
-            )
+            return transcode_mimetype(self.suffix())
         return "audio/mpeg"
 
     def as_subsonic_episode(self, user, prefs=None):

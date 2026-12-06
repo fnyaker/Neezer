@@ -57,7 +57,12 @@ class API:
                     raise ValueError("expected a JSON object")
             except DeezerUnavailable:
                 raise  # host known down: retrying is pure waiting
-            except (requests.ConnectionError, requests.Timeout):
+            except (
+                requests.ConnectionError,
+                requests.Timeout,
+                requests.exceptions.ChunkedEncodingError,  # body cut mid-transfer
+                requests.exceptions.ContentDecodingError,
+            ):
                 # Bounded retry so a network outage surfaces instead of hanging.
                 if _net_retries <= 0 or monotonic() + NET_RETRY_DELAY >= deadline:
                     raise

@@ -100,7 +100,13 @@ class AggregateException(SubsonicAPIException):
         for exc in exceptions:
             if not isinstance(exc, SubsonicAPIException):
                 # Try to convert regular exceptions to SubsonicAPIExceptions
-                handler = current_app._find_error_handler(exc)  # meh
+                # Flask >= 2.3 wants the request's blueprints too; the one-
+                # argument call raised TypeError there, from inside this
+                # constructor, and a failing star became an HTTP 500.
+                try:
+                    handler = current_app._find_error_handler(exc, request.blueprints)
+                except TypeError:
+                    handler = current_app._find_error_handler(exc)  # Flask < 2.3
                 exc = handler(exc) if handler else exc
                 # Not an assert: it disappears under `python -O`, which let a
                 # handler's plain exception reach the response formatter.

@@ -222,7 +222,14 @@
     // rows went back and this release decides nothing.
     const wasCancelled = cancelled;
     stop();
-    if (d && d.to !== d.from && !wasCancelled) player.move(d.from, d.to);
+    if (!d || d.to === d.from || wasCancelled) return;
+    // The queue may have moved under the finger (the title ended, a remote
+    // edit, the Flow's refill): `from` is an index taken at pointer-down. Moved
+    // blind, it carried ANOTHER title — the playing one when the list advanced
+    // onto the row being dragged, and what lay between was skipped unheard. A
+    // row that is no longer where it was grabbed, or no longer upcoming, stays.
+    if (items[d.from] !== d.item || d.from <= idx || d.to <= idx) return;
+    player.move(d.from, d.to);
   }
 
   function cancel() {

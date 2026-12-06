@@ -81,6 +81,9 @@ def is_transport_failure(exc) -> bool:
                 DeezerUnavailable,
                 requests.exceptions.ConnectionError,
                 requests.exceptions.Timeout,
+                # A body cut mid-transfer: Deezer did not answer either.
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ContentDecodingError,
             ),
         ):
             return True

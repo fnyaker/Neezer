@@ -179,6 +179,18 @@ def _podcast_archive(archive_dir: str) -> tuple[str, set]:
     return root, paths
 
 
+def _volume_seen(archive_dir: str, unread) -> bool:
+    """Did the walk really look at the archive: the directory is there, every
+    directory of it could be listed, and it holds something."""
+    if unread:
+        return False
+    try:
+        with os.scandir(archive_dir) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        return False
+
+
 def scan_local(archive_dir: str) -> dict:
     """Import every untracked audio file under ``archive_dir`` as a local track.
 
@@ -202,7 +214,8 @@ def scan_local(archive_dir: str) -> dict:
 
     added = 0
     seen = set()
-    for dirpath, dirs, files in os.walk(archive_dir):
+    unread = []
+    for dirpath, dirs, files in os.walk(archive_dir, onerror=unread.append):
         # Dot-directories are work in progress (the YouTube downloads are
         # staged in one): a file there is not anybody's upload yet.
         dirs[:] = [d for d in dirs if not d.startswith(".")]
@@ -233,7 +246,22 @@ def scan_local(archive_dir: str) -> dict:
                 logger.warning("Failed to import local file %s", path, exc_info=True)
 
     removed = 0
+    # "The file is gone" is only a fact while the volume is THERE. A mount point
+    # that is missing, unreadable or empty (the disk did not mount, the network
+    # share is late: the scan runs 20 s after boot) lists nothing and raises
+    # nothing — pruning then deleted every upload row with its playlist
+    # entries, stars and history. So: no pruning unless the walk demonstrably
+    # saw the volume, and only rows that live under it.
+    if not _volume_seen(archive_dir, unread):
+        if any(t.deezer_id is None and t.youtube_id is None for t in tracked.values()):
+            logger.warning(
+                "Local scan: %s is missing, unreadable or empty; no row is pruned", archive_dir
+            )
+        tracked = {}
+    inside = _norm(archive_dir).rstrip(os.sep) + os.sep
     for path, track in tracked.items():
+        if not _norm(os.path.abspath(path)).startswith(inside):
+            continue
         # A YouTube row with no file is simply not archived yet, like a Deezer
         # one: only an upload whose file vanished is gone.
         if (

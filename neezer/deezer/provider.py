@@ -61,6 +61,10 @@ class DeezerError(Exception):
     """Any failure talking to Deezer."""
 
 
+class _Unreachable(DeezerError):
+    """Deezer did not answer a resolve (never a verdict; see ``resolve``)."""
+
+
 class ShowUnavailable(DeezerError):
     """Deezer no longer serves this podcast at all — the whole show, delisted.
 
@@ -226,6 +230,14 @@ def url_port(parts) -> int:
     return port or (443 if parts.scheme == "https" else 80)
 
 
+# What a podcast host is asked with: the same browser User-Agent deezerpy
+# presents, without needing a Deezer session to read it.
+_EPISODE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/79.0.3945.130 Safari/537.36"
+}
+
+
 def check_public_url(url: str) -> "list[str]":
     """The addresses ``url`` resolves to — raising unless every one is public.
 
@@ -247,7 +259,10 @@ def check_public_url(url: str) -> "list[str]":
     for address in addresses:
         ip = ipaddress.ip_address(address)
         if (
-            ip.is_private
+            # Not globally routable covers what the flags below miss:
+            # 100.64.0.0/10 (carrier NAT, and every Tailscale device).
+            not ip.is_global
+            or ip.is_private
             or ip.is_loopback
             or ip.is_link_local
             or ip.is_reserved
@@ -420,6 +435,10 @@ class DeezerProvider:
         # "re-logged in at boot" and suppressed the very first retry for the
         # machine's first minute of uptime.
         self._last_relogin = float("-inf")
+        # The session that re-login produced, and the lock that makes N threads
+        # failing together log in once (see resolve).
+        self._relogin_dz = None
+        self._relogin_lock = threading.Lock()
         # Why the last login attempt failed: ("arl", msg) — Deezer rejected the
         # credential, the admin must paste a new one — or ("network", msg), which
         # says nothing about the ARL. None once a login has succeeded. Read by
@@ -462,51 +481,55 @@ class DeezerProvider:
 
     @property
     def dz(self) -> Deezer:
-        if self._dz is None:
-            with self._login_lock:
-                if self._dz is None:
-                    if time.monotonic() < self._login_retry_at:
-                        reason, detail = self._login_error or ("network", "login failed")
-                        failure = DeezerError(f"Deezer login unavailable ({reason}): {detail}")
-                        if reason != "network":
-                            raise failure
-                        # Chained so callers can tell this apart with
-                        # is_transport_failure(): it is Deezer not answering,
-                        # remembered, and it must read as such everywhere —
-                        # never as a verdict, never as a stack trace per request.
-                        raise failure from DeezerUnavailable(detail)
-                    dz = Deezer()
-                    try:
-                        ok = dz.login_via_arl(self.arl)
-                    except Exception as exc:
-                        # Deezer unreachable / gateway hiccup. This says nothing
-                        # about the ARL, so it must NOT be reported as "your
-                        # credential is dead" — that sends the admin chasing a
-                        # perfectly good ARL during a network blip.
-                        dz.close()
-                        self._login_error = ("network", str(exc) or exc.__class__.__name__)
-                        self._last_check = time.monotonic()
-                        self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_NETWORK
-                        raise DeezerError(f"Deezer unreachable: {exc}") from exc
-                    if not ok:
-                        dz.close()
-                        self._login_error = (
-                            "arl",
-                            "Deezer rejected the ARL (expired, revoked or mistyped)",
-                        )
-                        self._last_check = time.monotonic()
-                        self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_ARL
-                        raise DeezerError("ARL login failed (empty/expired cookie?)")
-                    self._dz = dz
-                    self._login_error = None
-                    self._login_retry_at = 0.0
+        # Read ONCE and return that: a re-login on another thread drops the
+        # session between a check and a second read, which handed out None.
+        current = self._dz
+        if current is not None:
+            return current
+        with self._login_lock:
+            if self._dz is None:
+                if time.monotonic() < self._login_retry_at:
+                    reason, detail = self._login_error or ("network", "login failed")
+                    failure = DeezerError(f"Deezer login unavailable ({reason}): {detail}")
+                    if reason != "network":
+                        raise failure
+                    # Chained so callers can tell this apart with
+                    # is_transport_failure(): it is Deezer not answering,
+                    # remembered, and it must read as such everywhere —
+                    # never as a verdict, never as a stack trace per request.
+                    raise failure from DeezerUnavailable(detail)
+                dz = Deezer()
+                try:
+                    ok = dz.login_via_arl(self.arl)
+                except Exception as exc:
+                    # Deezer unreachable / gateway hiccup. This says nothing
+                    # about the ARL, so it must NOT be reported as "your
+                    # credential is dead" — that sends the admin chasing a
+                    # perfectly good ARL during a network blip.
+                    dz.close()
+                    self._login_error = ("network", str(exc) or exc.__class__.__name__)
                     self._last_check = time.monotonic()
-                    logger.info(
-                        "Deezer login OK as %s (lossless=%s)",
-                        dz.current_user.get("name"),
-                        dz.current_user.get("can_stream_lossless"),
+                    self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_NETWORK
+                    raise DeezerError(f"Deezer unreachable: {exc}") from exc
+                if not ok:
+                    dz.close()
+                    self._login_error = (
+                        "arl",
+                        "Deezer rejected the ARL (expired, revoked or mistyped)",
                     )
-        return self._dz
+                    self._last_check = time.monotonic()
+                    self._login_retry_at = time.monotonic() + self._LOGIN_RETRY_ARL
+                    raise DeezerError("ARL login failed (empty/expired cookie?)")
+                self._dz = dz
+                self._login_error = None
+                self._login_retry_at = 0.0
+                self._last_check = time.monotonic()
+                logger.info(
+                    "Deezer login OK as %s (lossless=%s)",
+                    dz.current_user.get("name"),
+                    dz.current_user.get("can_stream_lossless"),
+                )
+            return self._dz
 
     def _drop_session(self) -> None:
         """Forget the current client and release its sockets.
@@ -659,6 +682,7 @@ class DeezerProvider:
             self._login_error = None
             self._last_check = 0.0
             self._last_relogin = float("-inf")
+            self._relogin_dz = None
             # A new credential deserves a real attempt, whatever the old one did.
             self._login_retry_at = 0.0
 
@@ -878,7 +902,10 @@ class DeezerProvider:
         resolved IP), and the fetch then connects to the very address that was
         validated rather than resolving the name a second time.
         """
-        headers = dict(self.dz.http_headers)
+        # A constant, not ``self.dz.http_headers``: reading ``self.dz`` LOGS IN,
+        # and an episode is a file on somebody else's host — it must play with
+        # Deezer down or the ARL dead.
+        headers = dict(_EPISODE_HEADERS)
         headers["Referer"] = "https://www.deezer.com/"
         current = url
         for _ in range(MAX_EPISODE_REDIRECTS + 1):
@@ -954,19 +981,12 @@ class DeezerProvider:
         outright re-logs in once (rate-limited) and retries with fresh tokens.
         """
         quality = quality or self.default_quality
+        # The session this attempt runs on (None: the attempt logs in itself).
+        asked = self._dz
         try:
-            return self._resolve_once(sng_id, quality)
+            return self._resolve_guarded(sng_id, quality)
         except Exception as exc:
-            if is_transport_failure(exc):
-                # Deezer did not answer. Uniform, never-a-verdict failure: every
-                # caller of resolve() reads TrackUnavailable as "condemn this
-                # track", so nothing that merely failed to reach Deezer may
-                # arrive as one — nor as a raw socket error each caller would
-                # have to recognise for itself.
-                raise DeezerError(
-                    f"cannot reach Deezer to resolve track {sng_id}: {exc}"
-                ) from exc
-            if not isinstance(exc, (DeezerError, DeezerPyError)):
+            if not isinstance(exc, (DeezerError, DeezerPyError)) or isinstance(exc, _Unreachable):
                 raise
             # NOTE: TrackUnavailable deliberately does NOT short-circuit here.
             # An expired media license token makes get_track_url fail for every
@@ -974,28 +994,56 @@ class DeezerProvider:
             # so a verdict is only trustworthy once a fresh session has said the
             # same thing. The re-login below is what tells the two apart.
             verdict = isinstance(exc, TrackUnavailable)
-            if time.monotonic() - self._last_relogin < self._RELOGIN_INTERVAL:
-                raise  # a fresh session already said so — the track really is gone
-            logger.info(
-                "Resolve failed for %s (%s) — re-logging into Deezer and retrying",
-                sng_id, exc,
-            )
-            try:
-                self.relogin()
-            except Exception as login_exc:
-                # We could not even ASK a fresh session. An unconfirmed verdict
-                # is not a verdict: downgraded to an ordinary failure, or an
-                # outage would condemn every cold track anyone pressed play on
-                # — and a condemned track is offered for replacement/deletion.
-                if verdict:
-                    raise DeezerError(
-                        f"cannot confirm that track {sng_id} is unavailable: "
-                        f"Deezer is unreachable ({login_exc})"
-                    ) from exc
-                raise exc  # ARL dead / network down: surface the original error
-            # Only a login that actually succeeded starts the trust window above.
-            self._last_relogin = time.monotonic()
+            with self._relogin_lock:
+                recent = time.monotonic() - self._last_relogin < self._RELOGIN_INTERVAL
+                fresh = self._relogin_dz
+                # "A fresh session said so" is about the session THIS attempt
+                # ran on, not about the clock: an attempt that started on the
+                # old session and failed after another thread's re-login has
+                # been told nothing by the new one.
+                if recent and (fresh is None or asked is fresh):
+                    raise  # a fresh session already said so — the track really is gone
+                if not (recent and fresh is not None and self._dz is fresh):
+                    # Nobody re-logged in while this attempt ran: do it, once —
+                    # the threads failing with us wait here and reuse it.
+                    logger.info(
+                        "Resolve failed for %s (%s) — re-logging into Deezer and retrying",
+                        sng_id, exc,
+                    )
+                    try:
+                        session = self.relogin()
+                    except Exception as login_exc:
+                        # We could not even ASK a fresh session. An unconfirmed verdict
+                        # is not a verdict: downgraded to an ordinary failure, or an
+                        # outage would condemn every cold track anyone pressed play on
+                        # — and a condemned track is offered for replacement/deletion.
+                        if verdict:
+                            raise DeezerError(
+                                f"cannot confirm that track {sng_id} is unavailable: "
+                                f"Deezer is unreachable ({login_exc})"
+                            ) from exc
+                        raise exc  # ARL dead / network down: surface the original error
+                    # Only a login that actually succeeded starts the trust window above.
+                    self._last_relogin = time.monotonic()
+                    self._relogin_dz = session
+            return self._resolve_guarded(sng_id, quality)
+
+    def _resolve_guarded(self, sng_id, quality: str):
+        """``_resolve_once``, with "Deezer did not answer" made uniform.
+
+        Every caller of resolve() reads TrackUnavailable as "condemn this
+        track", so nothing that merely failed to reach Deezer may arrive as one
+        — nor as a raw socket error each caller would have to recognise for
+        itself. Both attempts of ``resolve`` go through here.
+        """
+        try:
             return self._resolve_once(sng_id, quality)
+        except Exception as exc:
+            if is_transport_failure(exc):
+                raise _Unreachable(
+                    f"cannot reach Deezer to resolve track {sng_id}: {exc}"
+                ) from exc
+            raise
 
     def _resolve_once(self, sng_id, quality: str):
         """One resolve attempt against the current session (see ``resolve``).

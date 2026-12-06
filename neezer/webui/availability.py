@@ -42,6 +42,7 @@ from deezerpy.errors import is_transport_failure
 from ..deezer.provider import DeezerError, TrackUnavailable
 from ..matching import PLAUSIBLE, _artist_names, _core_title, _fold, closeness, match_score  # noqa: F401
 from . import (
+    _json_object,
     DEEZER_DISABLED,
     DEEZER_UNREACHABLE,
     _CDN,
@@ -210,37 +211,51 @@ def unavailable_tracks():
         .order_by(Track.unavailable.desc())
         .limit(500)
     )
-    return jsonify({"tracks": [_unavailable_entry(t) for t in rows]})
+    rows = list(rows)
+    used = _playlists_using([t.id for t in rows])
+    return jsonify({"tracks": [_unavailable_entry(t, used.get(t.id, [])) for t in rows]})
 
 
-def _unavailable_entry(t: Track) -> dict:
-    """A track payload for the replacement UI, plus where it is still used.
+def _playlists_using(track_ids) -> dict:
+    """``{track id: [{id, title}]}``: the playlists the caller can open that
+    hold each of these tracks, by name.
 
-    Only the playlists the caller can open are named: a guest used to learn the
-    name and id of every account's private playlist from a dead track that
-    happened to sit in one.
+    ONE statement per 500 tracks (it was one per dead track: 501 statements
+    for the screen). Only the playlists the caller can open are named: a guest
+    used to learn the name and id of every account's private playlist from a
+    dead track that happened to sit in one.
     """
-    out = _local_track(t) if not t.deezer_id else _archived_track_api(t)
-    out["unavailable"] = True
-    query = (
-        Playlist.select(Playlist.id, Playlist.name)
-        .join(PlaylistTrack, on=(PlaylistTrack.playlist == Playlist.id))
-        .where(PlaylistTrack.track == t.id)
-        .distinct()
-        .order_by(Playlist.name)
-    )
+    out: dict = {}
+    track_ids = list(track_ids)
     user = request.webuser
-    if not getattr(user, "admin", False):
-        query = query.where(
-            (Playlist.user == user.id)
-            | Playlist.public
-            | Playlist.id.in_(
-                PlaylistMember.select(PlaylistMember.playlist).where(
-                    PlaylistMember.user == user.id
+    for i in range(0, len(track_ids), 500):
+        query = (
+            PlaylistTrack.select(PlaylistTrack.track, Playlist.id, Playlist.name)
+            .join(Playlist, on=(PlaylistTrack.playlist == Playlist.id))
+            .where(PlaylistTrack.track.in_(track_ids[i : i + 500]))
+            .distinct()
+            .order_by(Playlist.name)
+        )
+        if not getattr(user, "admin", False):
+            query = query.where(
+                (Playlist.user == user.id)
+                | Playlist.public
+                | Playlist.id.in_(
+                    PlaylistMember.select(PlaylistMember.playlist).where(
+                        PlaylistMember.user == user.id
+                    )
                 )
             )
-        )
-    out["playlists"] = [{"id": str(p.id), "title": p.name} for p in query]
+        for tid, pid, name in query.tuples():
+            out.setdefault(tid, []).append({"id": str(pid), "title": name})
+    return out
+
+
+def _unavailable_entry(t: Track, playlists) -> dict:
+    """A track payload for the replacement UI, plus where it is still used."""
+    out = _local_track(t) if not t.deezer_id else _archived_track_api(t)
+    out["unavailable"] = True
+    out["playlists"] = playlists
     return out
 
 
@@ -453,7 +468,10 @@ def _new_job(kind: str) -> str:
     job_id = uuidlib.uuid4().hex
     with _jobs_lock:
         if len(_jobs) >= _JOBS_MAX:
-            for stale in sorted(_jobs, key=lambda k: _jobs[k]["started"])[:10]:
+            # Finished jobs only: a running one that is evicted answers
+            # "unknown job" to its own progress poll and loses its result.
+            done = [k for k in _jobs if not _jobs[k]["running"]]
+            for stale in sorted(done, key=lambda k: _jobs[k]["started"])[:10]:
                 _jobs.pop(stale, None)
         _jobs[job_id] = {
             "kind": kind,
@@ -465,6 +483,35 @@ def _new_job(kind: str) -> str:
             "error": None,
         }
     return job_id
+
+
+# A replacement or a single deletion is one thread with its own database
+# connection, outside the request pool. Unbounded, a loop on those routes is
+# hundreds of threads (see BULK_DELETE_JOBS below, same reason): a few at a
+# time per account, the rest are told to come back.
+SINGLE_JOBS_PER_USER = 4
+_single_running: dict = {}  # user id -> running single jobs, under _jobs_lock
+
+
+def _take_single(user_id):
+    """``None`` when one more single job may start, else the 429 to answer."""
+    with _jobs_lock:
+        if _single_running.get(user_id, 0) >= SINGLE_JOBS_PER_USER:
+            return jsonify({"error": "server busy"}), 429, {"Retry-After": "2"}
+        _single_running[user_id] = _single_running.get(user_id, 0) + 1
+    return None
+
+
+def _run_single(user_id, work, *args):
+    try:
+        work(*args)
+    finally:
+        with _jobs_lock:
+            left = _single_running.get(user_id, 0) - 1
+            if left > 0:
+                _single_running[user_id] = left
+            else:
+                _single_running.pop(user_id, None)
 
 
 def _finish_job(job_id: str, **fields) -> None:
@@ -498,7 +545,7 @@ def replace_track():
     local file). The Deezer target is imported first — a replacement you cannot
     play would be no replacement at all.
     """
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     src_id = str(data.get("from") or "")
     dst_id = str(data.get("to") or "")
     if not src_id or not dst_id or src_id == dst_id:
@@ -525,16 +572,23 @@ def replace_track():
             return jsonify({"error": "replacement unavailable"}), 502
     if not _may_access_track(target):
         return jsonify({"error": "unknown replacement"}), 404
+    if target.owner_id is not None and target.owner_id != request.webuser.id:
+        # An admin may READ somebody's private upload; putting it in every
+        # account's playlists (the admin's scope) is another matter.
+        return jsonify({"error": "unknown replacement"}), 404
     if target.id == source.id:
         return jsonify({"error": "invalid ids"}), 400
 
+    user_id = request.webuser.id
+    busy = _take_single(user_id)
+    if busy is not None:
+        return busy
     job_id = _new_job("replace")
     app = current_app._get_current_object()
-    user_id = request.webuser.id
     admin = _is_admin()
     threading.Thread(
-        target=_run_replace,
-        args=(app, job_id, source.id, target.id, user_id, admin),
+        target=_run_single,
+        args=(user_id, _run_replace, app, job_id, source.id, target.id, user_id, admin),
         name="track-replace",
         daemon=True,
     ).start()
@@ -729,11 +783,15 @@ def delete_track(track_id):
         # 409, not 400: the request was fine, the world disagreed with it.
         return jsonify({"error": "track is available", "reason": reason}), 409
 
+    user_id = request.webuser.id
+    busy = _take_single(user_id)
+    if busy is not None:
+        return busy
     job_id = _new_job("delete")
     app = current_app._get_current_object()
     threading.Thread(
-        target=_run_delete,
-        args=(app, job_id, track.id, request.webuser.id, _is_admin()),
+        target=_run_single,
+        args=(user_id, _run_delete, app, job_id, track.id, user_id, _is_admin()),
         name="track-delete",
         daemon=True,
     ).start()
@@ -763,9 +821,19 @@ def _remove_everywhere(app, track, user_id, admin):
             if pl is None:
                 continue
             # Through the model, not a raw delete: the playlist keeps a
-            # contiguous index, which every ordering read depends on.
+            # contiguous index, which every ordering read depends on. The
+            # positions are read as bare ids — `pl.get_tracks()` built a Track
+            # model per row (200 deletions in a 4 000-title playlist: 800 000
+            # of them, inside the write transaction).
             indexes = [
-                i for i, t in enumerate(pl.get_tracks()) if t.id == track.id
+                i
+                for i, (tid,) in enumerate(
+                    PlaylistTrack.select(PlaylistTrack.track)
+                    .where(PlaylistTrack.playlist == pid)
+                    .order_by(PlaylistTrack.index)
+                    .tuples()
+                )
+                if str(tid) == str(track.id)
             ]
             if indexes:
                 pl.remove_at_indexes(indexes)
@@ -832,7 +900,7 @@ _bulk_running: dict = {}  # user id -> job id, under _jobs_lock
 @webapi.route("/tracks/delete", methods=["POST"])
 @login_required
 def delete_tracks():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     ids = data.get("ids")
     if not isinstance(ids, list) or not ids or len(ids) > BULK_DELETE_MAX:
         return jsonify({"error": "invalid ids"}), 400

@@ -283,6 +283,18 @@ def _discard(path: str, why: str) -> None:
         pass
 
 
+def _same_release(name: str, channel: _Channel) -> set:
+    """The cache names of the release ``name`` belongs to (itself included)."""
+    if channel is not NATIVE or not name.endswith(".apk"):
+        return {name}
+    base = name[: -len(".apk")]
+    for abi in NATIVE_ABIS:
+        if base.endswith("-" + abi):
+            base = base[: -len(abi) - 1]
+            break
+    return {base + ".apk"} | {f"{base}-{abi}.apk" for abi in NATIVE_ABIS}
+
+
 def _download(url: str, dest: str, channel: _Channel = WEBVIEW) -> None:
     """Fetch the release asset into ``dest``; raises on anything but an APK."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -318,10 +330,14 @@ def _download(url: str, dest: str, channel: _Channel = WEBVIEW) -> None:
     # Older versions of THIS channel are never served again. The other channel's
     # files are left alone: a native update must not make the WebView app
     # download its own again (and the reverse).
+    # The other files of the SAME version stay: the native channel caches one
+    # split per ABI plus the universal APK, and a phone fetching its split must
+    # not make the tablet next to it download its own again (18-55 MB each).
     folder = os.path.dirname(dest)
+    keep = _same_release(os.path.basename(dest), channel)
     for entry in os.listdir(folder):
         path = os.path.join(folder, entry)
-        if path != dest and channel.owns_cache_entry(entry):
+        if entry not in keep and channel.owns_cache_entry(entry):
             try:
                 os.remove(path)
             except OSError:
@@ -473,7 +489,10 @@ def _ensure(cfg: dict, channel: _Channel, abi: str | None = None) -> str | None:
         if job is not None:
             if job["state"] == "fetching":
                 return None
-            if time.monotonic() - job["at"] < APK_RETRY:
+            # Only a FAILURE is remembered: a `ready` job whose file is not
+            # there any more (we are here because nothing can be served) backs
+            # no "fetching" answer — the fetch starts now.
+            if job["state"] == "failed" and time.monotonic() - job["at"] < APK_RETRY:
                 return None
         job = {"state": "fetching", "error": None, "at": time.monotonic(), "thread": None}
         job["thread"] = threading.Thread(
@@ -555,7 +574,7 @@ def android_apk():
     if path is None:
         if source is None:
             return jsonify({"error": "Aucune mise à jour Android publiée"}), 404
-        headers = {"Retry-After": str(APK_RETRY)}
+        headers = {"Retry-After": str(int(APK_RETRY))}
         if version:
             headers["X-NS-Version"] = version
         if source[0] == "file":
@@ -631,7 +650,7 @@ def android_native_apk():
                 ),
                 404,
             )
-        headers = {"Retry-After": str(APK_RETRY)}
+        headers = {"Retry-After": str(int(APK_RETRY))}
         if version:
             headers["X-NS-Version"] = version
         if source[0] == "file":

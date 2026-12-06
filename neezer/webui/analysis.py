@@ -46,7 +46,7 @@ import uuid
 from flask import current_app, jsonify, request, send_file
 
 from ..db import Meta, Track, TrackAnalysis, now
-from . import _may_access_track, _valid_id, admin_required, login_required, webapi
+from . import _json_object, _may_access_track, _valid_id, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
 
@@ -319,7 +319,7 @@ def plan():
     # measure): its Track.gain is null and only a repair brings it back. Counted
     # here because the nightly window starts on `todo`, so without this the
     # repair would only ever run when somebody pressed the button.
-    lost_loudness = TrackAnalysis.select().join(Track).where(
+    lost = TrackAnalysis.select().join(Track).where(
         TrackAnalysis.version >= ANALYSIS_VERSION,
         Track.gain.is_null(),
         TrackAnalysis.data.is_null(False),
@@ -328,7 +328,11 @@ def plan():
         ~TrackAnalysis.data.contains('"lufs"')
         | TrackAnalysis.data.contains('"lufs":null')
         | TrackAnalysis.data.contains('"lufs": null'),
-    ).count()
+    )
+    lost_loudness = lost.count()
+    # ...but once: a row that is also stale for another reason is already in
+    # `todo_rows` (after a new head, every lost loudness was counted twice).
+    lost_only = lost.where(~cond).count() if lost_loudness else 0
     unmeasured = max(0, total - measured)
     return {
         "total": total,
@@ -337,8 +341,8 @@ def plan():
         "stale_embed": stale_embed,
         "stale_decide": stale_decide,
         "lost_loudness": lost_loudness,
-        "todo": unmeasured + todo_rows + lost_loudness,
-        "current": max(0, total - unmeasured - todo_rows - lost_loudness),
+        "todo": unmeasured + todo_rows + lost_only,
+        "current": max(0, total - unmeasured - todo_rows - lost_only),
         "version": ANALYSIS_VERSION,
         "embed_version": emb.EMBED_VERSION,
         "extractor": extractor,
@@ -494,7 +498,7 @@ def analysis_backfill_start():
 
     if not ffmpeg_available():
         return jsonify({"error": "ffmpeg n'est pas installé sur le serveur"}), 400
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     force = bool(data.get("force"))
     raw = data.get("workers")
     try:
@@ -532,7 +536,7 @@ def analysis_plan():
 @admin_required
 def analysis_where_set():
     """``{"where": "server" | "client"}``: who measures the library."""
-    value = (request.get_json(silent=True) or {}).get("where")
+    value = (_json_object()).get("where")
     if value not in WHERE_CHOICES:
         return jsonify({"error": "where must be server or client"}), 400
     row = Meta.get_or_none(Meta.key == _WHERE_KEY)
@@ -793,7 +797,7 @@ def analysis_embedding(mid):
 @login_required
 @admin_required
 def analysis_schedule_set():
-    clean = _clean_schedule(request.get_json(silent=True) or {})
+    clean = _clean_schedule(_json_object())
     row = Meta.get_or_none(Meta.key == _SCHEDULE_KEY)
     value = json.dumps(clean)
     if row is None:
@@ -935,13 +939,20 @@ def _queue_missing(ids, limit=ANALYSIS_QUEUE_MAX):
     if not ids:
         return accepted
     provider = getattr(current_app, "deezer", None)
-    for ident in ids:
+    # One read for the batch (it was one SELECT per missing id, at every poll,
+    # for as long as none of them could be queued).
+    keyed = [(ident, _key(ident)) for ident in ids]
+    wanted = list({k for _ident, k in keyed if k is not None})
+    rows = {}
+    for i in range(0, len(wanted), 500):
+        for row in Track.select().where(Track.id.in_(wanted[i : i + 500])):
+            rows[str(row.id)] = row
+    for ident, track_id in keyed:
         if len(accepted) >= limit:
             break
-        track_id = _key(ident)
         if track_id is None:
             continue
-        track = Track.get_or_none(Track.id == track_id)
+        track = rows.get(str(track_id))
         if track is None or not _may_access_track(track):
             continue
         try:
@@ -1060,7 +1071,7 @@ def track_construction(mid):
 @login_required
 def track_analyses():
     """Verdicts for a whole run of tracks in ONE call."""
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = data.get("ids") or []
     if not isinstance(raw, list):
         return jsonify({"error": "ids must be a list"}), 400

@@ -5,13 +5,68 @@
 #
 # Distributed under terms of the GNU AGPLv3 license.
 
-from multiprocessing.connection import Client
+from multiprocessing import AuthenticationError
+from multiprocessing.connection import Client, answer_challenge, deliver_challenge
 
 from .exceptions import DaemonUnavailableError
 from ..config import get_current_config
 from ..utils import get_secret_key
 
 __all__ = ["DaemonClient"]
+
+# How long the daemon gets to answer, handshake included. Its commands are
+# immediate; without a bound, a daemon whose listener is stuck or gone (the
+# socket still accepts: kernel backlog) parked the calling request thread for
+# ever.
+TIMEOUT = 10.0
+
+
+class _BoundedBytes:
+    """The two calls the handshake makes, with the wait bounded."""
+
+    def __init__(self, connection):
+        self.__connection = connection
+
+    def recv_bytes(self, maxlength=None):
+        if not self.__connection.poll(TIMEOUT):
+            raise DaemonUnavailableError("The daemon does not answer")
+        return self.__connection.recv_bytes(maxlength)
+
+    def send_bytes(self, data):
+        return self.__connection.send_bytes(data)
+
+
+def connect(address, key):
+    """An authenticated connection to the daemon, or DaemonUnavailableError.
+
+    ``Client(address, authkey=key)`` does the same handshake with blocking
+    reads; this one runs it over ``_BoundedBytes``."""
+    try:
+        connection = Client(address=address)
+    except OSError:
+        raise DaemonUnavailableError(f"Couldn't connect to daemon at {address}")
+    try:
+        bounded = _BoundedBytes(connection)
+        answer_challenge(bounded, key)
+        deliver_challenge(bounded, key)
+    except DaemonUnavailableError:
+        connection.close()
+        raise
+    except (OSError, EOFError, AuthenticationError):
+        connection.close()
+        raise DaemonUnavailableError(f"Couldn't connect to daemon at {address}")
+    return connection
+
+
+def receive(connection):
+    """The daemon's answer, or DaemonUnavailableError when it does not come
+    (the handler failed and closed the connection, or the daemon is stuck)."""
+    try:
+        if not connection.poll(TIMEOUT):
+            raise DaemonUnavailableError("The daemon does not answer")
+        return connection.recv()
+    except (OSError, EOFError):
+        raise DaemonUnavailableError("The daemon dropped the connection")
 
 
 class DaemonCommand:
@@ -93,7 +148,12 @@ class JukeboxCommand(DaemonCommand):
             elif self.__action == "setGain":
                 func = daemon.jukebox.setgain
 
-            func(*self.__args)
+            try:
+                func(*self.__args)
+            except (IndexError, ValueError, TypeError):
+                # An index out of the playlist, a negative offset: the command
+                # is ignored and the state answered, as for any other action.
+                pass
 
         rv = JukeboxResult(daemon.jukebox)
         rv.playlist = playlist
@@ -134,39 +194,41 @@ class DaemonClient:
     def __get_connection(self):
         if not self.__address:
             raise DaemonUnavailableError("No daemon address set")
+        return connect(self.__address, self.__key)
+
+    @staticmethod
+    def __send(connection, command):
         try:
-            return Client(address=self.__address, authkey=self.__key)
+            connection.send(command)
         except OSError:
-            raise DaemonUnavailableError(
-                f"Couldn't connect to daemon at {self.__address}"
-            )
+            raise DaemonUnavailableError("The daemon dropped the connection")
 
     def add_watched_folder(self, folder):
         if not isinstance(folder, str):
             raise TypeError("Expecting string, got " + str(type(folder)))
         with self.__get_connection() as c:
-            c.send(AddWatchedFolderCommand(folder))
+            self.__send(c, AddWatchedFolderCommand(folder))
 
     def remove_watched_folder(self, folder):
         if not isinstance(folder, str):
             raise TypeError("Expecting string, got " + str(type(folder)))
         with self.__get_connection() as c:
-            c.send(RemoveWatchedFolder(folder))
+            self.__send(c, RemoveWatchedFolder(folder))
 
     def get_scanning_progress(self):
         with self.__get_connection() as c:
-            c.send(ScannerProgressCommand())
-            return c.recv().scanned
+            self.__send(c, ScannerProgressCommand())
+            return receive(c).scanned
 
     def scan(self, folders=[], force=False):
         if not isinstance(folders, (list, tuple)):
             raise TypeError("Expecting list, got " + str(type(folders)))
         with self.__get_connection() as c:
-            c.send(ScannerStartCommand(folders, force))
+            self.__send(c, ScannerStartCommand(folders, force))
 
     def jukebox_control(self, action, *args):
         if not isinstance(action, str):
             raise TypeError("Expecting string, got " + str(type(action)))
         with self.__get_connection() as c:
-            c.send(JukeboxCommand(action, args))
-            return c.recv()
+            self.__send(c, JukeboxCommand(action, args))
+            return receive(c)

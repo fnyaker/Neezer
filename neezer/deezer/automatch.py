@@ -197,6 +197,9 @@ def local_candidates(track: Track) -> list:
             Track.title.contains(like)
             & (Track.id != track.id)
             & Track.unavailable.is_null(True)
+            # Never a private upload: the stand-in is put in EVERYBODY's
+            # playlists and favourites, where only its owner could read it.
+            & Track.owner.is_null(True)
             & (
                 (Track.deezer_id.is_null(True) & Track.youtube_id.is_null(True))
                 | (Track.last_modification > 0)

@@ -22,6 +22,7 @@ from flask import current_app, request
 from ..db import PodcastChannel, PodcastEpisode
 
 from . import get_entity, api_routing
+from .media import _deezer_for
 from .exceptions import Forbidden, GenericError, MissingParameter, NotFound
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,8 @@ def _podcast_owner():
     sync_user = _cfg().get("sync_user")
     if sync_user:
         try:
-            return User.get(name=sync_user)
+            # str(): a numeric-looking name comes out of IniConfig as a number.
+            return User.get(name=str(sync_user))
         except User.DoesNotExist:
             pass
     return request.user
@@ -81,7 +83,9 @@ def get_podcasts():
 
 @api_routing("/getNewestPodcasts")
 def get_newest_podcasts():
-    count = min(int(request.values.get("count", 20) or 20), 100)
+    # A lower bound too: LIMIT -1 is "everything" on SQLite and an error on
+    # PostgreSQL.
+    count = max(1, min(int(request.values.get("count", 20) or 20), 100))
     episodes = (
         PodcastEpisode.select()
         .order_by(
@@ -214,16 +218,22 @@ def create_podcast_channel():
         raise GenericError("Only Deezer podcast (show) URLs are supported")
 
     show_id = did
-    if kind == "episode":
-        info = provider.dz.api.get_episode(did)
-        show_id = (info.get("podcast") or {}).get("id") or info.get("podcast_id")
-        if not show_id:
-            raise GenericError(f"Could not resolve show for episode {did}")
-
-    import_show(
-        provider, _podcast_owner(), show_id,
-        episode_limit=int(_cfg().get("podcast_episodes") or 30),
-    )
+    # Reading ``provider.dz`` logs in: an outage here was an HTTP 500. It is
+    # answered as a Subsonic error, with a constant message.
+    try:
+        if kind == "episode":
+            info = provider.dz.api.get_episode(did)
+            show_id = (info.get("podcast") or {}).get("id") or info.get("podcast_id")
+        if show_id:
+            import_show(
+                provider, _podcast_owner(), show_id,
+                episode_limit=int(_cfg().get("podcast_episodes") or 30),
+            )
+    except Exception as e:
+        logger.warning("createPodcastChannel: %s", e)
+        raise GenericError("Could not reach Deezer") from e
+    if not show_id:
+        raise GenericError(f"Could not resolve show for episode {did}")
     return request.formatter.empty
 
 
@@ -266,10 +276,15 @@ def download_podcast_episode():
     already read; the first *play* keeps its own synchronous stream
     (``/rest/stream``), because that one serves audio.
     """
-    provider = _provider()
+    _provider()
     episode = get_entity(PodcastEpisode)
     if episode.path and os.path.isfile(episode.path):
         return request.formatter.empty
+    # The same grant as the first play (/rest/stream): a person the grants
+    # exclude from Deezer could still make the server fetch with its account.
+    provider = _deezer_for("podcasts")
+    if provider is None:
+        raise Forbidden()
     queued = queue_episode(provider, episode.id)
     if queued is None:
         raise GenericError("Too many episode downloads are already queued")

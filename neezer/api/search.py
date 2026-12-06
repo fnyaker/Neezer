@@ -243,8 +243,10 @@ def search_id3():
     )
 
     if root is not None:
-        artists = artists.join(Track).where(Track.root_folder == root)
-        albums = albums.join(Track).where(Track.root_folder == root)
+        # distinct(): the join yields one row per TRACK, so an artist came back
+        # once per track and the limit was spent on copies of the first match.
+        artists = artists.join(Track).where(Track.root_folder == root).distinct()
+        albums = albums.join(Track).where(Track.root_folder == root).distinct()
         songs = songs.where(Track.root_folder == root)
 
     artists = artists.limit(artist_count).offset(artist_offset)

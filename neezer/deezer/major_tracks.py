@@ -363,7 +363,7 @@ MAJOR_TRACKS: dict[str, tuple[tuple[str, str], ...]] = {
     "Amapiano": (
         ("Focalistic", "Ke Star"), ("Kabza De Small", "Sponono"), ("DJ Maphorisa", "Izolo"), ("Major League DJz", "Piano Hub"),
         ("Tyla", "Water"), ("Musa Keys", "Vula Vala"), ("Uncle Waffles", "Tanzania"), ("De Mthuda", "Shesha Geza"),
-        ("Young Stunna", "Adiwele"), ("Tshwala Bam", "TitoM"), ("Mellow & Sleazy", "Ngiyazifela"), ("Kamo Mphela", "Dalie"),
+        ("Young Stunna", "Adiwele"), ("TitoM", "Tshwala Bam"), ("Mellow & Sleazy", "Ngiyazifela"), ("Kamo Mphela", "Dalie"),
         ("Daliwonga", "Mnike"), ("Sho Madjozi", "John Cena"), ("Vigro Deep", "Bonginkosi"), ("Focalistic", "Amanikiniki"),
         ("Kelvin Momo", "Amanzi"), ("DBN Gogo", "Rank"), ("Mas Musiq", "Sinaphi"), ("Tyler ICU", "Mnike"),
     ),
@@ -380,7 +380,7 @@ _MORE: dict[str, tuple[tuple[str, str], ...]] = {
     "Pop / chanson": (("Édith Piaf", "Non, je ne regrette rien"), ("Georges Brassens", "Les copains d'abord")),
     "R&B / soul": (("Anita Baker", "Sweet Love"), ("Luther Vandross", "Never Too Much"), ("Brandy & Monica", "The Boy Is Mine"), ("Toni Braxton", "Un-Break My Heart")),
     "Hip-hop": (("Common", "The Light"), ("Busta Rhymes", "Woo Hah!! Got You All in Check"), ("Ice Cube", "It Was a Good Day")),
-    "House": (("Chicago", "Love Can't Turn Around"), ("Hercules and Love Affair", "Blind"), ("Basement Jaxx", "Where's Your Head At")),
+    "House": (("Farley \"Jackmaster\" Funk", "Love Can't Turn Around"), ("Hercules and Love Affair", "Blind"), ("Basement Jaxx", "Where's Your Head At")),
     "Techno": (("Marcel Dettmann", "Seduction"), ("Ben Klock", "Subzero"), ("Len Faki", "Boreal")),
     "Trance": (("Tiësto", "Traffic"), ("Orbital", "Halcyon"), ("Sasha", "Xpander"), ("Oceanlab", "Satellite"), ("Kyau & Albert", "Velvet Morning"), ("Cygnus X", "Superstring"), ("Lasgo", "Something")),
     "Dance / EDM": (("David Guetta", "Love Is Gone"), ("Martin Solveig", "Hello")),

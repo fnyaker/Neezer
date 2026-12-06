@@ -85,7 +85,14 @@ class _Session(requests.Session):
         probe = breaker.before_request(host)  # raises while the host is down
         try:
             response = super().request(*args, **kwargs)
-        except (requests.ConnectionError, requests.Timeout) as exc:
+        except (
+            requests.ConnectionError,
+            requests.Timeout,
+            # The connection was reset while the body was read: the same
+            # failure as a reset before the first byte, not an answer.
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ContentDecodingError,
+        ) as exc:
             breaker.on_failure(host, exc, probe)
             raise
         except Exception:
