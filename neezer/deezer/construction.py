@@ -81,7 +81,7 @@ def clean(payload) -> tuple[int, dict]:
         raise ValueError("a summary is an object")
     try:
         n = int(payload.get("n"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # 1e999 parses to inf
         raise ValueError("n must be a frame count")
     if n < 1:
         raise ValueError("n must be a frame count")

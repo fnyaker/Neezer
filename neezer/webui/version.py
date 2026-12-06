@@ -88,7 +88,7 @@ def android_release(webapp_config: dict) -> dict:
     ANDROID_NATIVE_VERSION_NAME / APP_VERSION in the container) — an app must
     never claim an update exists on a guess.
     """
-    version = (webapp_config.get("android_version") or "").strip() or None
+    version = str(webapp_config.get("android_version") or "").strip() or None
     url = (webapp_config.get("android_url") or "").strip() or DEFAULT_ANDROID_URL
     # Only ever hand the client an http(s) link: this ends up in an anchor.
     if not url.startswith(("http://", "https://")):

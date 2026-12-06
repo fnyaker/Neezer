@@ -167,7 +167,8 @@ def native_version(cfg: dict) -> str | None:
 
 
 def _declared_version(cfg: dict, channel: _Channel) -> str | None:
-    version = (cfg.get(channel.version_key) or "").strip()
+    # A config parser may hand "2" back as a number: text, always.
+    version = str(cfg.get(channel.version_key) or "").strip()
     return version if _VERSION_RE.match(version) else None
 
 

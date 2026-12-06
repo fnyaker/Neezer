@@ -584,6 +584,22 @@ def _store(episode_id, chapters, source, error) -> None:
         for index, chapter in enumerate(chapters[:MAX_CHAPTERS])
     ]
     cause = str(error)[:200] if error else None
+    if not rows and cause and source == "none":
+        # A scan that FAILED (the publisher did not answer) is not "this
+        # episode has no chapters": the ones fetched from the publisher on an
+        # earlier scan stay. Only the scan's date and cause are recorded.
+        try:
+            kept = (
+                PodcastChapter.select()
+                .where((PodcastChapter.episode == episode_id) & (PodcastChapter.source == "json"))
+                .count()
+            )
+            if kept and PodcastChapterScan.update(scanned_at=now(), error=cause).where(
+                PodcastChapterScan.episode == episode_id
+            ).execute():
+                return
+        except Exception:
+            logger.debug("Could not keep the chapters of %s", episode_id, exc_info=True)
     try:
         with db.atomic():
             PodcastChapter.delete().where(PodcastChapter.episode == episode_id).execute()

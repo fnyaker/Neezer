@@ -78,7 +78,6 @@ class DownloadWritesBackTestCase(_ty.YoutubeTestCase):
     def test_an_edit_made_during_the_download_survives_it(self):
         self._login()
         tid = self._search()[0]["deezer_id"]
-        test = self
 
         def download(video_id, workdir):
             # The admin corrects the title while the audio is still coming.

@@ -212,6 +212,8 @@ def _cover(track, found, http):
         data = cover.front(http, found["release"])
         if data and library.save_album_cover(track.folder, data):
             track.has_art = True
-            track.save()
+            # This column only: the row was read before the whole enrichment
+            # (seconds of network), and a play counted meanwhile must stay.
+            Track.update(has_art=True).where(Track.id == track.id).execute()
     except Exception:  # a missing picture never turns a found track into a failure
         logger.debug("enrich: cover failed for %s", track.id, exc_info=True)

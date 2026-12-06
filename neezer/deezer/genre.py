@@ -153,7 +153,10 @@ def reads_extras() -> bool:
 def active_head():
     """The live head as {labels, dim, w, b}, or None."""
     now = time.monotonic()
-    if _cache["head"] is not None and now - _cache["at"] < _CACHE_TTL:
+    # "No head" and "a head that will not parse" are answers too, kept as long
+    # as a good one: re-asked on every track, an unusable head was decoded
+    # (and logged with its traceback) once per prediction.
+    if _cache["at"] > 0 and now - _cache["at"] < _CACHE_TTL:
         return _cache["head"]
     row = (
         GenreModel.select()
@@ -165,7 +168,7 @@ def active_head():
     if row is None:
         _cache.update(id=None, at=now, head=None)
         return None
-    if _cache["id"] == row.id and _cache["head"] is not None:
+    if _cache["id"] == row.id and _cache["at"] > 0:
         _cache["at"] = now
         return _cache["head"]
     try:

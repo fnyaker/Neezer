@@ -396,3 +396,15 @@ class StatementCountTestCase(_TwoAccounts):
                 accepted = wa._queue_missing(refs)
         self.assertEqual(accepted, [])  # nothing is archived: nothing to measure
         self.assertEqual(sum(statements.values()), 1, statements)
+
+
+class NumericVersionTestCase(_AppCase):
+    def test_a_version_the_config_read_as_a_number_is_text(self):
+        cfg = self.app.config["WEBAPP"]
+        cfg["android_version"] = 2
+        cfg["android_native_version"] = 1.6
+        self.assertEqual(androidapk.declared_version(cfg), "2")
+        self.assertEqual(androidapk.native_version(cfg), "1.6")
+        rv = self.client.get("/api/version")
+        self.assertEqual(rv.status_code, 200, rv.get_data()[:200])
+        self.assertEqual(rv.get_json()["android"]["version"], "2")
