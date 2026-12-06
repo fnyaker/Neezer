@@ -317,7 +317,8 @@ class VersionPerMigrationTestCase(unittest.TestCase):
             return real_sql(path)
 
         def recording_import(name, package=None):
-            ran.append(name.rsplit(".", 1)[-1] + ".py")
+            if ".schema.migration." in name:
+                ran.append(name.rsplit(".", 1)[-1] + ".py")
             return real_import(name, package)
 
         with mock.patch.object(dbmod, "execute_sql_resource_script", recording_sql):
