@@ -151,7 +151,7 @@ class DownloadTestCase(_Library):
         names = self._zip_names(self._get("download", id=str(self.album.id)))
         self.assertEqual(names, ["one.mp3"])
 
-    def test_a_folder_is_not_recursive(self):
+    def test_a_folder_download_stays_recursive(self):
         sub = Folder.create(
             name="Sub", path=os.path.join(self.dir, "Sub"), root=False, parent=self.root
         )
@@ -159,7 +159,7 @@ class DownloadTestCase(_Library):
         self._track("One", self._file("one.mp3"))
         self._track("Deep", self._file("deep.mp3", sub), folder=sub)
         self.assertEqual(
-            self._zip_names(self._get("download", id=str(self.root.id))), ["one.mp3"]
+            self._zip_names(self._get("download", id=str(self.root.id))), ["deep.mp3", "one.mp3"]
         )
         self.assertEqual(
             self._zip_names(self._get("download", id=str(sub.id))), ["deep.mp3"]

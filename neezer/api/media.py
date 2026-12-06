@@ -574,10 +574,12 @@ def download_media():
         # shipped every file living under the folder — other users' private
         # uploads, stray .txt/.log/.conf files, anything an admin happened to
         # keep next to the music — to any logged-in account.
-        # Its OWN tracks ("non recursive", as above and as upstream did): by
-        # path prefix, the id of a root folder zipped the entire library.
+        prefix = rv.path.rstrip(os.sep) + os.sep
         _zip_tracks(
-            z, Track.visible(Track.select().where(Track.folder == rv), request.user)
+            z,
+            Track.visible(
+                Track.select().where(Track.path.startswith(prefix)), request.user
+            ),
         )
 
         cover_path = _cover_from_collection(rv, extract=False, user=request.user)

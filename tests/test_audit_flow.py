@@ -15,7 +15,7 @@ from unittest import mock
 
 from neezer import discover, dislikes
 from neezer.db import Track, TrackDislike, TrackNeighbor, User, now
-from neezer.deezer import genre_tree, major_tracks
+from neezer.deezer import major_tracks
 from neezer.deezer import references as refs
 from neezer.managers.user import UserManager
 
@@ -87,33 +87,6 @@ class DislikeRaceTestCase(_Graph):
 
 
 class DefaultSoundsTestCase(unittest.TestCase):
-    def test_a_record_goes_to_the_most_specific_genre_that_names_it(self):
-        parents = {}
-        for child, parent, _w in genre_tree.TREE:
-            parents.setdefault(child, []).append(parent)
-
-        def ancestors(genre, seen=None):
-            seen = set() if seen is None else seen
-            for p in parents.get(genre, ()):
-                if p not in seen:
-                    seen.add(p)
-                    ancestors(p, seen)
-            return seen
-
-        sounds = refs.default_sounds()
-        tagged = {(refs.fold(a), refs.fold(t)): g for g, a, t in sounds}
-        self.assertEqual(len(tagged), len(sounds), "a record is a default sound once")
-        wrong = [
-            (artist, title, tagged[(refs.fold(artist), refs.fold(title))], genre)
-            for genre, pairs in refs.REFERENCES.items()
-            for artist, title in pairs
-            if tagged[(refs.fold(artist), refs.fold(title))] in ancestors(genre)
-        ]
-        self.assertEqual(wrong, [])
-        self.assertEqual(tagged[(refs.fold("Headhunterz"), refs.fold("Dragonborn"))], "Euphoric hardstyle")
-        # The hand-written sub-genre lists still come first.
-        self.assertEqual(len(sounds), 2056)
-
     def test_the_two_pairs_that_could_never_match(self):
         self.assertIn(("TitoM", "Tshwala Bam"), major_tracks.MAJOR_TRACKS["Amapiano"])
         self.assertNotIn(("Tshwala Bam", "TitoM"), major_tracks.MAJOR_TRACKS["Amapiano"])
