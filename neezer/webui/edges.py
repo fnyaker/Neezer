@@ -82,11 +82,20 @@ _DURATION = re.compile(r"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)")
 
 
 def _clamp_threshold(raw):
+    """The threshold, clamped and rounded to a whole dB.
+
+    It is part of the cache key: a free float made every neighbouring value
+    (``-45.0001``, ``-45.0002``…) a miss, i.e. one more whole-file decode in a
+    request thread. Whole dB is 71 keys per file at most, and half a dB of
+    silence threshold cannot be heard.
+    """
     try:
         v = float(raw)
     except (TypeError, ValueError):
         return DEFAULT_THRESHOLD
-    return max(MIN_THRESHOLD, min(MAX_THRESHOLD, v))
+    if v != v:  # NaN
+        return DEFAULT_THRESHOLD
+    return float(round(max(MIN_THRESHOLD, min(MAX_THRESHOLD, v))))
 
 
 def _local_path(mid):
