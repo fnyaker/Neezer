@@ -26,7 +26,6 @@ from neezer import access
 from neezer.db import (
     Album,
     Artist,
-    Folder,
     PodcastProgress,
     ProviderGrant,
     StarredAlbum,

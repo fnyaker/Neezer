@@ -22,7 +22,6 @@ link. These tests pin, with ``foreground_busy()`` read at each step:
 
 import os
 import shutil
-import uuid
 from unittest import mock
 
 from neezer import webui

@@ -22,21 +22,18 @@
 import os
 import threading
 import time
-import uuid
 from unittest import mock
 
 from neezer.db import (
-    Artist,
     Playlist,
     PlaylistTrack,
     StarredTrack,
     Track,
     TrackAnalysis,
-    TrackCredit,
     User,
     now,
 )
-from neezer.deezer import ids, library
+from neezer.deezer import library
 from neezer.managers.user import UserManager
 from neezer.webui import androidapk
 
@@ -278,8 +275,6 @@ class JobTableTestCase(_TwoAccounts):
             availability._jobs.clear()
             availability._single_running.clear()
 
-    tearDown_jobs = None
-
     def tearDown(self):
         with self.av._jobs_lock:
             self.av._jobs.clear()
@@ -360,7 +355,7 @@ class StatementCountTestCase(_TwoAccounts):
                 [{"id": str(public.id), "title": "A public"}, {"id": str(mine.id), "title": "B mine"}],
             )
         self.assertEqual(len(body["tracks"]), 3)
-        more = dead(0)  # same rows; now add 20 more dead titles in the playlists
+        # Twenty more dead titles in the playlist: the same statement count.
         for i in range(20):
             row = self.make_track(str(500 + i), f"Gone more {i}")
             Track.update(unavailable=now()).where(Track.id == row.id).execute()
