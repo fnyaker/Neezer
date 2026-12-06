@@ -20,6 +20,7 @@ link. These tests pin, with ``foreground_busy()`` read at each step:
   ``ffmpeg-missing``) instead of dying inside the body.
 """
 
+import unittest
 import os
 import shutil
 from unittest import mock
@@ -153,6 +154,7 @@ class ColdPlayIsForegroundTestCase(_AppCase):
         self.assertEqual(self.seen, [True])
         self.assertFalse(workload.foreground_busy())
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "a transcode without ffmpeg is refused before the fetch")
     def test_an_episode_archived_for_a_transcode_is_marked_while_it_is_fetched(self):
         episode = self._episode()
 

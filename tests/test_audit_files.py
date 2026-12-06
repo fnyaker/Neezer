@@ -35,7 +35,7 @@ def make_audio(path, kind="flac"):
     )
 
 
-@unittest.skipUnless(HAS_FFMPEG or os.environ.get("NS_REQUIRE_FFMPEG"), "ffmpeg not installed")
+@unittest.skipUnless(HAS_FFMPEG or os.environ.get("NS_REQUIRE_FFMPEG") == "1", "ffmpeg not installed")
 class LocalScanVolumeTestCase(TestBase):
     def setUp(self):
         super().setUp()
@@ -95,7 +95,7 @@ class LocalScanVolumeTestCase(TestBase):
         self.assertEqual(self._rows(), 3)
 
 
-@unittest.skipUnless(HAS_FFMPEG or os.environ.get("NS_REQUIRE_FFMPEG"), "ffmpeg not installed")
+@unittest.skipUnless(HAS_FFMPEG or os.environ.get("NS_REQUIRE_FFMPEG") == "1", "ffmpeg not installed")
 class HeaderlessMp3TestCase(unittest.TestCase):
     def test_an_mp3_without_an_id3_header_is_tagged(self):
         folder = tempfile.mkdtemp()
