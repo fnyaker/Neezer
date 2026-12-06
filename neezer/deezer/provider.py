@@ -1008,7 +1008,10 @@ class DeezerProvider:
                     # the threads failing with us wait here and reuse it.
                     logger.info(
                         "Resolve failed for %s (%s) — re-logging into Deezer and retrying",
-                        sng_id, exc,
+                        # logsafe escapes every record; said here too, where the
+                        # id comes straight from a request.
+                        str(sng_id).replace("\n", "\\n").replace("\r", "\\r"),
+                        str(exc).replace("\n", "\\n").replace("\r", "\\r"),
                     )
                     try:
                         session = self.relogin()

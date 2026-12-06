@@ -74,7 +74,7 @@ class LocalScanVolumeTestCase(TestBase):
         try:
             out = local.scan_local(self.archive)
         finally:
-            os.chmod(folder, 0o755)
+            os.chmod(folder, 0o700)
         self.assertEqual(out["removed"], 0)
         self.assertEqual(self._rows(), 2)
 
