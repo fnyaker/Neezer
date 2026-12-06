@@ -59,16 +59,29 @@ class ColdPlayIsForegroundTestCase(_AppCase):
 
         return mock.patch.object(archive, "open_live_stream", live)
 
-    def test_a_cold_track_is_marked_until_its_body_is_closed(self):
+    def test_a_cold_track_is_marked_until_its_body_is_sent(self):
         with self._live():
             rv = self.client.get("/api/stream/1", buffered=False)
             self.assertEqual(rv.status_code, 200)
             self.assertTrue(workload.foreground_busy(), "marked before the body is read")
             body = b"".join(rv.response)
-            self.assertTrue(workload.foreground_busy(), "still marked until the close")
+            # Read to its last block: nobody is waiting any more.
+            self.assertFalse(workload.foreground_busy())
             rv.close()
         self.assertEqual(len(body), 3 * 2048)
         self.assertEqual(self.seen, [True, True, True])
+        self.assertFalse(workload.foreground_busy())
+
+    def test_a_response_nobody_reads_or_closes_gives_the_mark_back(self):
+        """A dropped response (a test client that only looks at the status)
+        must not leave every sweep waiting for good."""
+        with self._live():
+            rv = self.client.get("/api/stream/1", buffered=False)
+            self.assertTrue(workload.foreground_busy())
+            del rv
+        import gc
+
+        gc.collect()
         self.assertFalse(workload.foreground_busy())
 
     def test_a_listener_who_leaves_gives_the_mark_back(self):
