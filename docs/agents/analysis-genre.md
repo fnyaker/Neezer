@@ -593,7 +593,9 @@ tracks of the owner's library (`neezer-cli deezer measure-compare`, 90 s each; m
 
 No-dependency Rust, like `trainer`: `fft.rs`, `spectral.rs` (the descriptors above), `loudness.rs` (BS.1770 K-weighting re-derived per rate,
 400 ms blocks, gates, LRA from 3 s windows; **LUFS within 0.1 of ffmpeg's `ebur128`, LRA within 0.1–0.8 LU** over 12 real files — ffmpeg bins the
-range on a 0.1 LU histogram, this uses exact percentiles). WASM surface: `ms_begin/ms_channel/ms_run/ms_out`, `ms_src_hash` (a stale binary
+range on a 0.1 LU histogram, this uses exact percentiles; channels weighted as `ebur128` does, LFE 0 and surround 1.41 in FLAC's
+channel orders: a 5.1 file read -12.13 against ffmpeg's -11.08, now -11.08). The low band keeps one f64 buffer and `ms_begin` frees
+before it allocates: peak wasm memory on 6 min of 44.1 kHz stereo 367 → 246 MB, every output identical to the bit. WASM surface: `ms_begin/ms_channel/ms_run/ms_out`, `ms_src_hash` (a stale binary
 fails `test/measure.test.mjs`). `deezer/measure.py` is the numpy twin (float32 FFT, like ffmpeg); `tests/test_measure.py` pins numpy against
 ffmpeg and, when a native build exists (`cd webapp/measure && cargo build --release --example measure`), Rust against numpy (<= 1e-4).
 `neezer-cli deezer measure-compare [--style X]` writes the paired ffmpeg/own descriptors (the image has ffmpeg alone: the rate and channels are read

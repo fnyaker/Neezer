@@ -221,7 +221,7 @@ test("PL1: under the artwork the plasma globe fills the free band below it", () 
 });
 
 // --- R1 / L1 --------------------------------------------------------------------
-test("R1: rain's runners move continuously through a drop and a breakdown", () => {
+test("R1: rain's runners move continuously through a drop and a breakdown", (t) => {
   const src = W.rain.fragment;
   const code = lines(src, /if \(hc\.z < 0\.6 \* P_RUNNERS\)/, /^\s*float cyc = /);
   const cols = [0.02, 0.37, 0.61, 0.98].map((x) => ({ x, y: 0.4, z: 0 }));
@@ -240,10 +240,11 @@ test("R1: rain's runners move continuously through a drop and a breakdown", () =
   });
   // Fastest honest motion: speed 0.8 + gust 0.8, a 60th of a second at 140
   // BPM -> 0.024 of the pane per frame.
+  t.diagnostic(`worst runner step ${worst.toFixed(4)} at ${at.toFixed(2)} s`);
   assert.ok(worst < 0.05, `a runner jumped ${worst.toFixed(3)} of its fall in one frame at ${at.toFixed(2)} s`);
 });
 
-test("L1: the lasers' fan swing never jumps between two frames", () => {
+test("L1: the lasers' fan swing never jumps between two frames", (t) => {
   const src = W.lasers.fragment;
   const code = lines(src, /^\s*float open = /, /^\s*float swing = /);
   let prev = null;
@@ -260,10 +261,11 @@ test("L1: the lasers' fan swing never jumps between two frames", () => {
     },
   });
   // sin of a phase moving at most 2π·(1+build) a bar: 0.061 a frame at 140 BPM.
+  t.diagnostic(`worst swing step ${worst.toFixed(4)} at ${at.toFixed(2)} s`);
   assert.ok(worst < 0.1, `the swing jumped ${worst.toFixed(3)} in one frame at ${at.toFixed(2)} s`);
 });
 
-test("L1: the slices' scroll never jumps between two frames", () => {
+test("L1: the slices' scroll never jumps between two frames", (t) => {
   const src = W.slices.fragment;
   const code = lines(src, /float dir = mod\(bi, 2\.0\)/, /^\s*float u = /, true);
   const bands = [0, 1, 2, 5];
@@ -283,6 +285,7 @@ test("L1: the slices' scroll never jumps between two frames", () => {
     },
   });
   // 0.4 × 0.25 a beat at most: 0.004 a frame at 140 BPM.
+  t.diagnostic(`worst scroll step ${worst.toFixed(4)} at ${at.toFixed(2)} s`);
   assert.ok(worst < 0.02, `a band's scroll jumped ${worst.toFixed(3)} in one frame at ${at.toFixed(2)} s`);
 });
 
@@ -313,7 +316,7 @@ test("PU1: a world created after a drop does not flash for it; the next drop fla
 });
 
 // --- ST1 ------------------------------------------------------------------------
-test("ST1: stage and shatter pass through the breakdown on its eased value, not a threshold", () => {
+test("ST1: stage and shatter pass through the breakdown on its eased value, not a threshold", (t) => {
   for (const id of ["stage", "shatter"]) {
     const src = W[id].fragment;
     assert.doesNotMatch(src, /\b(calm|quiet)\s*>\s*0\.5\b/, `${id} switches on a breakdown threshold`);
@@ -336,6 +339,7 @@ test("ST1: stage and shatter pass through the breakdown on its eased value, not 
   }
   // The ease moves uArc.z by at most 0.027 a frame; a smoothstep over 0.2 of
   // it moves a level by at most ~0.4 of its range in one frame.
+  t.diagnostic(`worst beam level step ${worst.toFixed(3)}`);
   assert.ok(worst < 0.5, `a beam level jumped ${worst.toFixed(2)} in one frame`);
 });
 
@@ -548,4 +552,30 @@ test("O1: pingpong allocates only sparks that can live, and a tier's cut takes f
   const top = Math.max(...alive) + 1;
   assert.ok(count <= top, `${count} instances drawn, only ids below ${top} ever live`);
   assert.ok(slotsInHalf.size >= 2, "half the share draws only one strike's sparks");
+});
+
+test("S1 (stairs): a melody that climbs all night keeps the camera where float32 is exact", () => {
+  const def = W.stairs;
+  const K = Math.max(8, Math.floor(def.params.steps + 0.5));
+  let peak = 0;
+  let prev = null;
+  let worst = 0;
+  hours(def, {
+    bpm: 128, h: 8,
+    each: (s, i) => {
+      peak = Math.max(peak, Math.abs(s[0]));
+      // A rebase moves the camera by whole turns only.
+      if (prev !== null) {
+        const d = s[0] - prev;
+        // What is left once the whole rebases are taken out: the camera's own
+        // motion that frame (a tenth of a step), never a jump.
+        if (Math.abs(d) > 1) worst = Math.max(worst, Math.abs(d - Math.round(d / (64 * K)) * 64 * K));
+      }
+      prev = s[0];
+    },
+  });
+  assert.ok(peak < 64 * K + 64, `the climb reached ${peak.toFixed(0)} steps in 8 h (float32 step ${(peak * 2 ** -23 * (2 * Math.PI / K)).toExponential(1)} rad of orbit)`);
+  assert.ok(worst < 0.5, `a rebase moved the camera ${worst.toFixed(3)} steps off a whole number of turns`);
+  // The dust is read modulo the rebase, crossfaded over its seam.
+  assert.match(def.fragment, /mod\(c, REB\(\)\)/, "the dust follows the raw climb");
 });

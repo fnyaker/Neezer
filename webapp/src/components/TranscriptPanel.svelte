@@ -19,6 +19,7 @@
     loadTranscribeSettings,
     noteTranscript,
     pageInfo,
+    pageTurnAt,
     reasonText,
     retryAfterSeconds,
     segmentAt,
@@ -64,6 +65,14 @@
   let pageSeq = 0;
   let pollTimer = null;
   let pollBusy = false;
+  // Every async answer is checked against the episode it was asked for: the
+  // panel is NOT rebuilt when the episode changes (PodcastEpisodePanel keys it
+  // on segToken), so a late reply for the previous one landed on the next one
+  // and was published to the shared store under its id (audit webcomp06-04).
+  let pollSeq = 0;
+  // The page the panel last turned FROM while listening (-1: none), so a turn
+  // that lands on the same page is not asked again on every position tick.
+  let turnFrom = -1;
   let announceText = "";
   let rowEls = [];
   let listEl = null;
@@ -115,7 +124,11 @@
 
   $: hasText = segments.length > 0;
   $: info = pageInfo(offset, limit, total);
-  $: activeIdx = segmentAt(segments, position);
+  // Past the page's last line (or before its first, after a seek back): the
+  // line being heard is on another page, so none of these is « current » and
+  // the page turns to it while the panel follows (audit webcomp06-05).
+  $: pastPage = hasText ? pageTurnAt(segments, offset, total, position) : null;
+  $: activeIdx = isCurrent && pastPage != null ? -1 : segmentAt(segments, position);
   $: tabIdx =
     keyboardIdx >= 0 && segments.length
       ? Math.min(keyboardIdx, segments.length - 1)
@@ -141,6 +154,21 @@
     if (follow && active && loaded && segments.length && activeIdx >= 0) {
       tick().then(() => scrollToRow(activeIdx, 0.35));
     }
+  }
+
+  $: if (pastPage == null) turnFrom = -1;
+  $: if (
+    pastPage != null &&
+    follow &&
+    isCurrent &&
+    active &&
+    loaded &&
+    !loading &&
+    !searchMode &&
+    turnFrom !== offset
+  ) {
+    turnFrom = offset;
+    loadPage({ at: pastPage });
   }
 
   $: if (epId && followEp !== epId) {
@@ -169,7 +197,11 @@
     clearTimeout(flashTimer);
     cancelRetry();
     pollTimer = null;
+    pollSeq++;
+    pollBusy = false;
     pageSeq++;
+    searchSeq++;
+    turnFrom = -1;
     started = false;
     status = "none";
     archived = episode?.archived == null ? null : !!episode.archived;
@@ -228,8 +260,8 @@
     else if (next === "error") announceText = "La transcription a échoué.";
   }
 
-  function applyMeta(payload) {
-    if (!payload) return;
+  function applyMeta(payload, ep = epId) {
+    if (!payload || ep !== epId) return;
     const next = payload.status || status;
     if (next !== status) {
       status = next;
@@ -243,7 +275,7 @@
     errorMessage = payload.error?.message || "";
     errorCode = payload.error?.code || "";
     if (payload.status && isTerminalStatus(payload.status)) stopPoll();
-    noteTranscript(epId, {
+    noteTranscript(ep, {
       status,
       progress,
       language,
@@ -273,15 +305,17 @@
 
   async function openPanel() {
     if (!epId) return;
+    const ep = epId;
     applyEpisodeState();
     if (episode?.transcript === undefined) {
       const meta = await fetchMeta();
-      if (!meta) return;
+      if (!meta || ep !== epId) return;
     }
     if (status === "none") {
       const target = initialTarget();
-      let cached = await readAt(epId, limit, target.at != null ? target.at : 0);
-      if (!cached) cached = await firstFor(epId);
+      let cached = await readAt(ep, limit, target.at != null ? target.at : 0);
+      if (!cached && ep === epId) cached = await firstFor(ep);
+      if (ep !== epId) return;
       if (cached) {
         applySegments(cached, target.at != null ? target.at : null);
         status = "ready";
@@ -307,11 +341,14 @@
   }
 
   async function fetchMeta() {
+    const ep = epId;
     try {
-      const payload = await api.episodeTranscript(epId, { offset: 0, limit: 1 });
-      applyMeta(payload);
+      const payload = await api.episodeTranscript(ep, { offset: 0, limit: 1 });
+      if (ep !== epId) return null;
+      applyMeta(payload, ep);
       return payload;
     } catch (error) {
+      if (ep !== epId) return null;
       handleLoadFailure(error, false);
       return null;
     }
@@ -330,14 +367,15 @@
 
   async function loadPage(target = {}, force = false) {
     if (!epId) return;
+    const ep = epId;
     const mine = ++pageSeq;
     const at = target.at != null ? Number(target.at) : null;
     const wantedOffset = Math.max(0, Math.floor(Number(target.offset) || 0));
     loading = true;
     loadError = null;
     let cached = null;
-    if (at != null) cached = await readAt(epId, limit, at);
-    else cached = await readPage(epId, limit, wantedOffset);
+    if (at != null) cached = await readAt(ep, limit, at);
+    else cached = await readPage(ep, limit, wantedOffset);
     if (mine !== pageSeq) return;
     if (cached) {
       applySegments(cached, at);
@@ -351,17 +389,17 @@
     }
     try {
       const payload = await api.episodeTranscript(
-        epId,
+        ep,
         at != null ? { limit, at } : { limit, offset: wantedOffset },
       );
-      if (mine !== pageSeq) return;
-      applyMeta(payload);
+      if (mine !== pageSeq || ep !== epId) return;
+      applyMeta(payload, ep);
       applySegments(payload, at);
       offline = false;
       fromCache = false;
       loadError = null;
       if (payload.status === "ready") writePage(payload, episode);
-      else if (payload.status === "none") forget(epId);
+      else if (payload.status === "none") forget(ep);
     } catch (error) {
       if (mine !== pageSeq) return;
       handleLoadFailure(error, !!cached);
@@ -401,11 +439,13 @@
       return;
     }
     pollBusy = true;
+    const mine = ++pollSeq;
+    const ep = epId;
     const before = status;
     try {
-      const payload = await api.episodeTranscript(epId, { offset: 0, limit: 1 });
-      if (!active) return;
-      applyMeta(payload);
+      const payload = await api.episodeTranscript(ep, { offset: 0, limit: 1 });
+      if (!active || mine !== pollSeq || ep !== epId) return;
+      applyMeta(payload, ep);
       if (payload.status === "ready" && before !== "ready") {
         await loadPage({ offset });
       } else if (
@@ -417,7 +457,7 @@
       }
     } catch {
     } finally {
-      pollBusy = false;
+      if (mine === pollSeq) pollBusy = false;
     }
   }
 
@@ -455,6 +495,7 @@
 
   function rejoin() {
     follow = true;
+    turnFrom = -1; // the reactive turn fetches the voice's page if this is not it
     if (activeIdx >= 0) {
       keyboardIdx = activeIdx;
       tick().then(() => scrollToRow(activeIdx, 0.35));
@@ -676,6 +717,10 @@
     if (next < 0 || next >= Math.max(total, 1)) return;
     searchMode = false;
     afterHit = null;
+    // Browsing another page while it plays: the page stops following the
+    // voice (it would turn straight back), and « Revenir à la lecture » brings
+    // it back.
+    if (isCurrent) follow = false;
     loadPage({ offset: next });
   }
 
@@ -761,17 +806,19 @@
     if (actionBusy || retryLeft > 0) return;
     actionBusy = true;
     actionError = "";
+    const ep = epId;
     const before = { status, progress };
     status = "queued";
     setProgress(0);
-    noteTranscript(epId, { status: "queued", progress: 0 });
+    noteTranscript(ep, { status: "queued", progress: 0 });
     announce("queued");
     try {
-      await api.startEpisodeTranscript(epId, {});
+      await api.startEpisodeTranscript(ep, {});
     } catch (error) {
+      noteTranscript(ep, { status: before.status, progress: before.progress });
+      if (ep !== epId) return;
       status = before.status;
       setProgress(before.progress);
-      noteTranscript(epId, { status, progress });
       if (retry && retryOnceAfter(error, () => performStart(false))) return;
       handleActionFailure(error);
     } finally {
@@ -787,13 +834,17 @@
     if (actionBusy || retryLeft > 0) return;
     actionBusy = true;
     actionError = "";
+    const ep = epId;
+    const was = progress;
     try {
-      await api.startEpisodeTranscript(epId, {});
+      await api.startEpisodeTranscript(ep, {});
+      noteTranscript(ep, { status: "queued", progress: was });
+      if (ep !== epId) return;
       status = "queued";
       announce("queued");
-      noteTranscript(epId, { status: "queued", progress });
       armPoll();
     } catch (error) {
+      if (ep !== epId) return;
       if (retry && retryOnceAfter(error, () => performResume(false))) return;
       handleActionFailure(error);
     } finally {
@@ -805,12 +856,16 @@
     if (actionBusy) return;
     actionBusy = true;
     actionError = "";
+    const ep = epId;
+    const was = progress;
     try {
-      const payload = await api.stopEpisodeTranscript(epId);
+      const payload = await api.stopEpisodeTranscript(ep);
+      noteTranscript(ep, { status: payload?.status || "stopped", progress: was });
+      if (ep !== epId) return;
       status = payload?.status || "stopped";
       announce("stopped");
-      noteTranscript(epId, { status, progress });
     } catch (error) {
+      if (ep !== epId) return;
       handleActionFailure(error);
     } finally {
       actionBusy = false;
@@ -826,12 +881,16 @@
     actionBusy = true;
     actionError = "";
     menu = null;
+    const ep = epId;
+    const lang = relaunchLanguage;
     try {
-      await api.startEpisodeTranscript(epId, {
+      await api.startEpisodeTranscript(ep, {
         force: true,
-        language: relaunchLanguage === "auto" ? "auto" : relaunchLanguage,
+        language: lang === "auto" ? "auto" : lang,
       });
-      await forget(epId);
+      await forget(ep);
+      noteTranscript(ep, { status: "queued", progress: 0, language: lang });
+      if (ep !== epId) return;
       segments = [];
       total = 0;
       offset = 0;
@@ -844,9 +903,9 @@
       searchHits = [];
       status = "queued";
       announce("queued");
-      noteTranscript(epId, { status: "queued", progress: 0, language: relaunchLanguage });
       armPoll();
     } catch (error) {
+      if (ep !== epId) return;
       if (retry && retryOnceAfter(error, () => performRelaunch(false))) return;
       handleActionFailure(error);
     } finally {
@@ -859,9 +918,12 @@
     actionBusy = true;
     actionError = "";
     menu = null;
+    const ep = epId;
     try {
-      await api.deleteEpisodeTranscript(epId);
-      await forget(epId);
+      await api.deleteEpisodeTranscript(ep);
+      await forget(ep);
+      noteTranscript(ep, null);
+      if (ep !== epId) return;
       status = "none";
       segments = [];
       total = 0;
@@ -875,8 +937,8 @@
       searchMode = false;
       searchHits = [];
       afterHit = null;
-      noteTranscript(epId, null);
     } catch (error) {
+      if (ep !== epId) return;
       handleActionFailure(error);
     } finally {
       actionBusy = false;
@@ -918,6 +980,44 @@
 </script>
 
 <svelte:window on:keydown={onKeydown} />
+
+{#snippet adminConfirm()}
+  {#if menu === "relaunch"}
+    <div class="confirm" role="group" aria-label="Relancer la transcription">
+      <p>Relancer ? Le texte sera remplacé.</p>
+      <div class="langs">
+        {#each LANGUAGES as code (code)}
+          <button
+            type="button"
+            class="lang"
+            class:on={relaunchLanguage === code}
+            aria-pressed={relaunchLanguage === code}
+            on:click={() => (relaunchLanguage = code)}
+          >
+            {languageLabel(code)}
+          </button>
+        {/each}
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn primary" on:click={relaunch} disabled={actionBusy || retryLeft > 0}>
+          {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Relancer"}
+        </button>
+        <button type="button" class="btn ghost" on:click={() => (menu = null)}>Annuler</button>
+      </div>
+    </div>
+  {:else if menu === "delete"}
+    <div class="confirm" role="group" aria-label="Supprimer la transcription">
+      <p>Supprimer ? Le texte sera perdu.</p>
+      <div class="confirm-actions">
+        <button type="button" class="btn danger" on:click={removeTranscript} disabled={actionBusy}>
+          {actionBusy ? "Suppression…" : "Supprimer"}
+        </button>
+        <button type="button" class="btn ghost" on:click={() => (menu = null)}>Annuler</button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 
 <div class="tp" class:quiet={!active} use:panelKeys>
   <p class="sr" role="status" aria-live="polite">{announceText}</p>
@@ -1082,21 +1182,32 @@
         {/if}
       </div>
       {#if admin && errorCode && !errorMessage}<p class="small">{errorCode}</p>{/if}
+      {#if admin && !hasText}
+        <div class="banner-line">
+          <button type="button" class="btn tiny" on:click={() => (menu = "relaunch")}>Changer la langue et relancer…</button>
+        </div>
+      {/if}
       {#if actionError}<p class="alert" role="alert">{actionError}</p>{/if}
     </div>
+    {#if !hasText}{@render adminConfirm()}{/if}
   {:else if status === "ready" && !hasText && !loading}
     <div class="state-card">
       <span class="state-ico"><Icon name="transcript" size={22} /></span>
       <h3>Transcription vide</h3>
       <p>Aucune parole reconnue.</p>
       {#if admin}
+        <!-- The case a relaunch in another language is for: the menu of a
+             transcript with text is not shown here (audit webcomp06-06). -->
         <div class="state-actions">
-          <button type="button" class="btn ghost" on:click={openSettings}>
-            <Icon name="settings" size={16} /> Ouvrir Réglages
+          <button type="button" class="btn ghost" on:click={() => (menu = "relaunch")}>
+            <Icon name="refresh" size={16} /> Changer la langue et relancer…
           </button>
+          <button type="button" class="btn ghost" on:click={() => (menu = "delete")}>Supprimer</button>
         </div>
       {/if}
+      {#if actionError}<p class="alert" role="alert">{actionError}</p>{/if}
     </div>
+    {@render adminConfirm()}
   {:else if loading && !hasText}
     <div class="state-card" aria-busy="true">
       <p class="status" role="status">Chargement de la transcription…</p>
@@ -1190,40 +1301,7 @@
 
     {#if actionError}<p class="alert" role="alert">{actionError}</p>{/if}
 
-    {#if menu === "relaunch"}
-      <div class="confirm" role="group" aria-label="Relancer la transcription">
-        <p>Relancer ? Le texte sera remplacé.</p>
-        <div class="langs">
-          {#each LANGUAGES as code (code)}
-            <button
-              type="button"
-              class="lang"
-              class:on={relaunchLanguage === code}
-              aria-pressed={relaunchLanguage === code}
-              on:click={() => (relaunchLanguage = code)}
-            >
-              {languageLabel(code)}
-            </button>
-          {/each}
-        </div>
-        <div class="confirm-actions">
-          <button type="button" class="btn primary" on:click={relaunch} disabled={actionBusy || retryLeft > 0}>
-            {actionBusy ? "Envoi…" : retryLeft > 0 ? `Réessayez dans ${retryLeft} s` : "Relancer"}
-          </button>
-          <button type="button" class="btn ghost" on:click={() => (menu = null)}>Annuler</button>
-        </div>
-      </div>
-    {:else if menu === "delete"}
-      <div class="confirm" role="group" aria-label="Supprimer la transcription">
-        <p>Supprimer ? Le texte sera perdu.</p>
-        <div class="confirm-actions">
-          <button type="button" class="btn danger" on:click={removeTranscript} disabled={actionBusy}>
-            {actionBusy ? "Suppression…" : "Supprimer"}
-          </button>
-          <button type="button" class="btn ghost" on:click={() => (menu = null)}>Annuler</button>
-        </div>
-      </div>
-    {/if}
+    {@render adminConfirm()}
 
     {#if searchMode}
       <div class="meta" role="status" aria-live="polite">

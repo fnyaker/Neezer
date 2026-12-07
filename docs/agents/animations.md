@@ -71,7 +71,9 @@ empty.
   peak half a beat apart. A picture is asked for in two halves, `prepare` (the clocks and
   the spectrum, which the drivers read) and `pack` (the block, once they have run). `viz_scope.rs`
   is the oscilloscope's trigger, per-column min/max and auto-range; `viz_bars.rs` the canvas bars'
-  levelling.
+  levelling. The scope's wave buffer holds ONE window of `size` per channel, the right after the
+  left, whatever its capacity: a live Scope's window shrinks (the max over its subscribers), and
+  reading the right at the capacity froze it on stale samples (a silent channel drew a 0.6 trace).
 - What stays in JavaScript is everything that is not arithmetic — which world, the dissolve, the
   flash policy, the resolution governor, the WebGL calls — and the worlds' DRIVERS: a few lines
   each, and crossing into the core and back costs what they do.
