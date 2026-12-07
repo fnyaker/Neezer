@@ -228,3 +228,5 @@ correction rule are the ones above, unchanged:
 - **What a desktop cannot do**: open the host's `/party/<id>` link (it pastes the link or the id into
   the « Rejoindre » pane) and show a QR code for the phones in the room (no camera to scan its own
   screen); the link with « Copier » and the invitation's text are what it has instead.
+- **Expired remote commands are dropped when the channel is touched** (`webui/remote.py`): up to 64
+  stayed for ever, each possibly a whole queue. The queue is cleaned outside the module-wide lock.

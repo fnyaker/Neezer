@@ -28,6 +28,7 @@ run: no numpy means a slower pure-Python comparison on the first half of the
 vector, and no vectors at all means the fallback.
 """
 
+import json
 import logging
 import queue
 import threading
@@ -301,14 +302,22 @@ def rebuild_for(track, *, symmetric=True, index=None):
     vec = emb.load_embedding(track)
     if vec is None:
         return 0
-    row = index.pos.get(track.id)
-    if row is None:
-        if not index.add(track.id, vec, *_served(track.id)):
-            return 0
-        row = index.pos[track.id]
-    scores = index.scores(vec)
-    top = _top(index, row, scores)
-    pairs = [(index.ids[i], s) for i, s in top]
+    served = None if track.id in index.pos else _served(track.id)
+    # One thread at a time from the row to its ranking: the queue worker and a
+    # rebuild share this index, and a row added by one between the other's
+    # scores and its ranking left the two lists one apart (a shape error, and
+    # that track's neighbours not written).
+    with _index_lock:
+        row = index.pos.get(track.id)
+        if row is None:
+            if served is None:
+                served = _served(track.id)
+            if not index.add(track.id, vec, *served):
+                return 0
+            row = index.pos[track.id]
+        scores = index.scores(vec)
+        top = _top(index, row, scores)
+        pairs = [(index.ids[i], s) for i, s in top]
     _put(track.id, pairs)
     if symmetric:
         for n, s in pairs:
@@ -366,6 +375,7 @@ def _ensure_worker():
 
 
 def _drain():
+    global _worker
     from .deezer.workload import quiet_wait, renice
 
     renice(12)
@@ -373,6 +383,14 @@ def _drain():
         try:
             tid = _queue.get(timeout=30)
         except queue.Empty:
+            # Give up under the lock ``_ensure_worker`` takes, and only if the
+            # queue is still empty: an id queued while this thread was on its
+            # way out saw a worker "alive", started none, and waited for the
+            # next track to arrive.
+            with _worker_lock:
+                if not _queue.empty():
+                    continue
+                _worker = None
             drop_index()
             return
         try:
@@ -420,14 +438,68 @@ def run_rebuild(app, job):
             open_connection(reuse=True)
             drop_index()
             job.run()
+            # Written on this thread's connection, before it is closed: after
+            # the close Peewee quietly opened another one that nothing closed.
+            Meta.delete().where(Meta.key == "similar_at").execute()
+            Meta.create(key="similar_at", value=now().isoformat())
         finally:
             drop_index()
             try:
                 close_connection()
             except Exception:  # nosec B110 - the rebuild is over; a close that failed is nothing to raise
                 pass
-    Meta.delete().where(Meta.key == "similar_at").execute()
-    Meta.create(key="similar_at", value=now().isoformat())
+
+
+#: The rebuild a restart resumed, and its thread (``current`` reads it).
+_resumed = None
+_resumed_lock = threading.Lock()
+
+
+def current():
+    """The rebuild resumed at boot while it runs, else None: what the status
+    route needs to show a job it did not start itself."""
+    with _resumed_lock:
+        live = _resumed
+    if live is None or not live[1].is_alive():
+        return None
+    return live[0]
+
+
+def _stored_force():
+    row = Meta.get_or_none(Meta.key == CURSOR_KEY)
+    if row is None:
+        return None
+    try:
+        return bool(json.loads(row.value).get("force"))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def resume_if_interrupted(app):
+    """Pick a rebuild a restart cut back up, as the SAME kind of run.
+
+    It goes through ``run_rebuild`` like the button's (its own connection, the
+    vectors dropped at the end, ``similar_at`` written), it is the job
+    ``current`` answers, and a forced run resumes forced: built unforced, its
+    checkpoint never matched and it was left there. Returns the jobs started.
+    """
+    global _resumed
+    force = _stored_force()
+    if force is None:
+        return []
+    job = rebuild_job(force=force)
+    if job._checkpoint_read() is None:
+        return []
+    with _resumed_lock:
+        if _resumed is not None and _resumed[1].is_alive():
+            return []
+        job._stats["running"] = True
+        thread = threading.Thread(
+            target=run_rebuild, args=(app, job), name="similar-rebuild", daemon=True
+        )
+        _resumed = (job, thread)
+        thread.start()
+    return [job]
 
 
 # -- reading ------------------------------------------------------------------

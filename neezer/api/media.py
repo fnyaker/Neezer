@@ -16,6 +16,7 @@ import re
 import shlex
 import subprocess  # nosec B404 - an argv list from the operator's config, never a shell
 import zlib
+from urllib.parse import quote
 from functools import wraps
 
 from flask import request, Response, send_file
@@ -112,8 +113,14 @@ def _ensure_youtube_archived(res):
         raise ServerError("YouTube fallback is not enabled")
     if not _may_use("youtube", "stream"):
         raise ServerError("You may not use YouTube on this server")
+    from ..deezer import workload
+
     try:
-        yt.ensure_archived(res, archive_dir, yt.recall(res.id, getattr(current_app, "cache", None)))
+        # Same rule as the Deezer first play: somebody is waiting on this.
+        with workload.foreground():
+            yt.ensure_archived(
+                res, archive_dir, yt.recall(res.id, getattr(current_app, "cache", None))
+            )
     except yt.YoutubeError as e:
         logger.warning("YouTube archiving failed for track %s: %s", res.id, e)
         raise ServerError("Could not fetch track from YouTube")
@@ -313,7 +320,9 @@ def stream_media():
         dst_bitrate = prefs.bitrate
 
     if maxBitRate:
-        maxBitRate = int(maxBitRate)
+        # 0 is "no limit"; a negative value is taken as that too (it reached
+        # ffmpeg as "-b:a -5k" and the body came back empty).
+        maxBitRate = max(0, int(maxBitRate))
 
         if dst_bitrate > maxBitRate and maxBitRate != 0:
             dst_bitrate = maxBitRate
@@ -459,7 +468,7 @@ def stream_media():
     # Play bookkeeping + album prefetch only apply to real Tracks; podcast
     # episodes aren't part of the play-history / last_play FK model. A seek is
     # not a new play and must not count twice.
-    if isinstance(res, Track) and not time_offset:
+    if isinstance(res, Track) and not time_offset and _starts_a_play():
         Track.update(
             play_count=Track.play_count + 1,
             last_play=now(),
@@ -473,6 +482,52 @@ def stream_media():
         _prefetch_next(res)
 
     return response
+
+
+def _starts_a_play():
+    """Is this request the start of a listen? A player seeking or resuming in
+    a raw file or a cached transcode sends ``Range: bytes=N-``: that is the
+    same play going on, like a ``timeOffset`` seek, and counted as a new one
+    each time (five seeks, six plays — it feeds the cleanup policy). The
+    request for the first byte, with or without a Range, is the play."""
+    if request.method != "GET":
+        return False
+    ranges = request.range
+    if ranges is None or ranges.units != "bytes" or not ranges.ranges:
+        return True
+    return ranges.ranges[0][0] == 0
+
+
+def _attachment(filename):
+    """``Content-Disposition`` for ``filename``: an ASCII fallback in quotes
+    and the real name RFC 5987-encoded (every current client reads the
+    second)."""
+    plain = "".join(
+        c for c in filename if c.isascii() and c.isprintable() and c not in '"\\;'
+    ).strip()
+    return "attachment; filename=\"{}\"; filename*=UTF-8''{}".format(
+        plain or "download.zip", quote(filename, safe="")
+    )
+
+
+def _zip_tracks(z, tracks):
+    """Add the files of ``tracks`` that are on disk, de-duplicating names."""
+    seen = set()
+    for track in tracks:
+        # A catalogue row not archived yet has a path and no file: add_path
+        # raises on it, and one such track failed the whole download.
+        if not track.path or not os.path.isfile(track.path):
+            continue
+        filename = os.path.basename(track.path)
+        name, ext = os.path.splitext(filename)
+        index = 0
+        while filename in seen:
+            index += 1
+            filename = f"{name} ({index})"
+            if ext:
+                filename += ext
+        z.add_path(track.path, filename)
+        seen.add(filename)
 
 
 @api_routing("/download")
@@ -526,40 +581,19 @@ def download_media():
         # uploads, stray .txt/.log/.conf files, anything an admin happened to
         # keep next to the music — to any logged-in account.
         prefix = rv.path.rstrip(os.sep) + os.sep
-        tracks = Track.visible(
-            Track.select().where(Track.path.startswith(prefix)), request.user
+        _zip_tracks(
+            z,
+            Track.visible(
+                Track.select().where(Track.path.startswith(prefix)), request.user
+            ),
         )
-        seen = set()
-        for track in tracks:
-            filename = os.path.basename(track.path)
-            name, ext = os.path.splitext(filename)
-            index = 0
-            while filename in seen:
-                index += 1
-                filename = f"{name} ({index})"
-                if ext:
-                    filename += ext
-            z.add_path(track.path, filename)
-            seen.add(filename)
 
         cover_path = _cover_from_collection(rv, extract=False, user=request.user)
         if cover_path:
             z.add_path(cover_path)
     else:
         # Add tracks + cover art to the zip, preventing potential naming collisions
-        seen = set()
-        for track in Track.visible(rv.tracks, request.user):
-            filename = os.path.basename(track.path)
-            name, ext = os.path.splitext(filename)
-            index = 0
-            while filename in seen:
-                index += 1
-                filename = f"{name} ({index})"
-                if ext:
-                    filename += ext
-
-            z.add_path(track.path, filename)
-            seen.add(filename)
+        _zip_tracks(z, Track.visible(rv.tracks, request.user))
 
         cover_path = _cover_from_collection(rv, extract=False, user=request.user)
         if cover_path:
@@ -569,7 +603,9 @@ def download_media():
         raise GenericError("Nothing to download")
 
     resp = Response(z, mimetype="application/zip")
-    resp.headers["Content-Disposition"] = f"attachment; filename={rv.name}.zip"
+    # Quoted and RFC 5987-encoded: a name outside latin-1 could not be sent at
+    # all, and a quote or a ";" in it broke the header.
+    resp.headers["Content-Disposition"] = _attachment(f"{rv.name}.zip")
     resp.headers["Content-Length"] = len(z)
     return resp
 
@@ -755,19 +791,33 @@ def lyrics_response_for_track(track, lyrics):
     )
 
 
+#: Rows opened looking for lyrics: an empty or one-letter title matches the
+#: whole library, and each row is a file parsed in the request thread.
+_LYRICS_ROWS = 50
+
+
 @api_routing("/getLyrics")
 def lyrics():
     artist = request.values["artist"]
     title = request.values["title"]
 
-    query = (
+    query = Track.visible(
         Track.select()
         .join(Artist)
-        .where(Track.title.contains(title), Artist.name.contains(artist))
-    )
+        .where(Track.title.contains(title), Artist.name.contains(artist)),
+        request.user,
+    ).limit(_LYRICS_ROWS)
     for track in query:
+        # A catalogue row not archived yet has a path and no file; a file that
+        # cannot be parsed has no lyrics either. Neither is an error (it was a
+        # 500, and the online fallback below was never reached).
+        if not track.path or not os.path.isfile(track.path):
+            continue
         # Read from track metadata
-        lyrics = mediafile.MediaFile(track.path).lyrics
+        try:
+            lyrics = mediafile.MediaFile(track.path).lyrics
+        except (mediafile.UnreadableFileError, OSError):
+            lyrics = None
         if lyrics is not None:
             lyrics = lyrics.replace("\x00", "").strip()
             if lyrics:

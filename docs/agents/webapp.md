@@ -497,6 +497,9 @@ lists while creation stays open to every account, and `ExportSheet` shows the pu
 `can_manage`. `/me/playlists` is refetched at most once a minute on focus. Measured: 2 requests to
 open an editable page, 1 for a reader, 1 GET per 30 s probe, 0 per solo, 1 per mutation; no sideways
 overflow at 360/390/768/1280/1920, 44 px touch targets (40 px pointer) and 60 px rows.
+The sheet has ONE busy flag (`""` | `invite` | `leave` | `member:<id>`) and it disables EVERY
+mutating control (invite, every role select, every remove, leave), not only the one pressed: each
+handler already returns while `busy`, so a control left enabled was a button that did nothing.
 
 **The invitation page** (`routes/Invite.svelte`, `lib/invite.js`) is public and renders before
 the login and before the app shell, exactly like a public playlist: `#/invite/<token>` keeps the
@@ -661,6 +664,9 @@ measured numbers are in [transitions.md](transitions.md)'s inventory (P1, P5, L8
 **occurrence ordinal** in the queue (unique even for a duplicate, stable across an advance) and,
 after a committed swipe, moves `scrollLeft` by exactly the distance the SAME cover node moved —
 so the strip no longer jumps by a whole cover when the queue advances.
+A gesture that interrupts a running settle FINISHES it (`RecapStory#finishSettle`: cancel the
+spring, then run what the settle was to do at its end): cancelling alone dropped the card change it
+carried, because a cancelled `gesture.js#settle` never calls its `done`.
 
 **The drag that is live owns Escape** (`lib/gesture.js`: `claimDrag(cancel)`, `releaseDrag()`,
 `cancelDragIfAny()`). Two drags can be live inside the full-screen player — the phone sheet's
@@ -671,6 +677,11 @@ player as before. `QueueList#cancelReorder` also marks the gesture cancelled, so
 finger still down sends after the key commits nothing. Before this, Escape closed the player
 under a finger, the release landed nowhere and the drag stayed half-applied
 (`node test/queue/run.mjs --phone`, « Escape cancels the drag », red on master until W2).
+A reorder commits by IDENTITY (`QueueList#onUp`): `from` is an index taken at pointer-down, and the
+queue can move under the finger (the title ends, a remote edit, the Flow's refill). Moved blind, the
+drop carried ANOTHER title — the playing one when the list advanced onto the dragged row, and what
+lay between was skipped unheard. A row that is no longer where it was grabbed
+(`items[from] !== item`), or no longer upcoming, stays where it is.
 
 **Swipe a track row right to queue it next** (`components/TrackRow.svelte`, touch only). Same
 gesture language as the now-playing sheet: arm on touchstart, commit to an axis after ~10px, and

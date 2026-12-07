@@ -171,7 +171,10 @@ def _share_path(share_id: str) -> str:
 
 
 def _absolute(path: str) -> str:
-    return request.url_root.rstrip("/") + path
+    """``path`` — which already carries the mount prefix (``script_root``) — as
+    an absolute address. ``url_root`` holds the prefix too: joining on it named
+    every address of the page ``/prefix/prefix/…``, a 404 behind a sub-path."""
+    return request.host_url.rstrip("/") + path
 
 
 def _link_values(share_id, created, expires, last_used) -> dict:
@@ -520,7 +523,14 @@ def _cover_available(track):
 
 def _cover_path(track, width):
     """A resized JPEG of the archived cover, cached by (track, width)."""
-    width = max(64, min(int(width), 1200))
+    # Two widths exist (the page's and the preview's): any other request is
+    # snapped to one of them, so a visitor cannot make the cache keep a resized
+    # file per width (64..1200 was 1 137 entries for one track).
+    try:
+        width = int(width)
+    except (TypeError, ValueError):
+        width = PAGE_COVER_WIDTH
+    width = OG_COVER_WIDTH if width > PAGE_COVER_WIDTH else PAGE_COVER_WIDTH
     cache = current_app.cache
     key = f"trackshare-cover-{track.id}-{width}"
     if cache.has(key):
@@ -1120,7 +1130,7 @@ def track_page(token):
     )
     streamable = bool(track.path and os.path.isfile(track.path))
     audio_tags = _render(_AUDIO_TAGS, src=stream_url) if streamable else ""
-    oembed_url = _absolute("/api/oembed") + "?url=" + quote(page_url, safe="")
+    oembed_url = _absolute(f"{request.script_root.rstrip('/')}/api/oembed") + "?url=" + quote(page_url, safe="")
     background = (
         _render(_BACKGROUND, src=cover) if has_cover else "<div class=bg></div>"
     )

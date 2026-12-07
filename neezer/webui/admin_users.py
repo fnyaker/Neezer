@@ -17,6 +17,7 @@ admin, the caller, or the holder of the server's Deezer account.
 from __future__ import annotations
 
 import hmac
+import unicodedata
 import json
 import logging
 import uuid
@@ -323,8 +324,12 @@ def admin_user_delete(uid):
         return _not_found()
     payload = request.get_json(silent=True)
     asked = payload.get("confirm") if isinstance(payload, dict) else None
+    # Bytes, not str: `hmac.compare_digest` refuses a str with a non-ASCII
+    # character (TypeError), and « Chloé » is a valid account name. NFC on
+    # both sides, so a keyboard that sends the accent decomposed still matches.
     if not isinstance(asked, str) or not hmac.compare_digest(
-        asked.strip(), row.name
+        unicodedata.normalize("NFC", asked.strip()).encode("utf-8"),
+        unicodedata.normalize("NFC", row.name).encode("utf-8"),
     ):
         return (
             jsonify({"error": "confirm_mismatch", "code": "confirm_mismatch"}),

@@ -57,7 +57,7 @@ def build_indexes(source):
         name = item.name
         if pattern:
             name = re.sub(pattern, "", name, flags=re.I)
-        index = name[0].upper()
+        index = (name[:1] or "?").upper()  # an empty name must not break the list
         if index in string.digits:
             index = "#"
         elif index not in string.ascii_letters:
@@ -77,13 +77,15 @@ def list_indexes():
     ifModifiedSince = request.values.get("ifModifiedSince")
     if ifModifiedSince:
         ifModifiedSince = int(ifModifiedSince) / 1000
+    else:
+        ifModifiedSince = None  # "" is "not given", not a number to compare
 
     if musicFolderId is None:
         folders = Folder.select().where(Folder.root)[:]
     else:
         folders = [get_root_folder(musicFolderId)]
 
-    last_modif = max(f.last_scan for f in folders)
+    last_modif = max((f.last_scan for f in folders), default=0)
     if ifModifiedSince is not None and last_modif < ifModifiedSince:
         return request.formatter(
             "indexes",

@@ -202,15 +202,21 @@ def _fetch(title, artist, album, duration, session=None, timeout=None):
     except requests.RequestException as exc:
         logger.debug("LRCLIB lookup failed for %s - %s: %s", artist, title, exc)
         return None, False
-    except ValueError:  # malformed JSON
+    except (ValueError, TypeError, AttributeError, KeyError):
+        # Malformed JSON, or JSON of the wrong SHAPE (a dict where a list was
+        # promised, a non-numeric duration): nonsense, not an answer — and
+        # never an exception in the caller's request.
         return None, False
-    if data and duration and data.get("duration") is not None:
-        try:
-            if abs(float(data["duration"]) - float(duration)) > MAX_DURATION_DELTA:
+    try:
+        if data and duration and data.get("duration") is not None:
+            try:
+                if abs(float(data["duration"]) - float(duration)) > MAX_DURATION_DELTA:
+                    return None, True
+            except (TypeError, ValueError):
                 return None, True
-        except (TypeError, ValueError):
-            return None, True
-    return _lrclib_to_lyrics(data), True
+        return _lrclib_to_lyrics(data), True
+    except (TypeError, AttributeError, KeyError):
+        return None, False
 
 
 # -- a first play's answer, kept for its archive ----------------------------
@@ -354,7 +360,10 @@ def ensure_lyrics(
     if known:
         found, answered = cold, True
     else:
-        if not allow_lrclib or (existing and lyrics_tried(track)):
+        # ``facts.lyrics_tried`` stops repeat searches whether or not a
+        # sidecar exists: a track LRCLIB already answered "nothing" about was
+        # asked again by every pass that reached it.
+        if not allow_lrclib or (not overwrite and lyrics_tried(track)):
             return existing
         artist = _safe_name(lambda: track.artist.name)
         album = _safe_name(lambda: track.album.name)

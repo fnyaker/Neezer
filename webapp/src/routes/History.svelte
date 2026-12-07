@@ -258,6 +258,7 @@
         beforeId: next.before_id,
         limit: PAGE,
         outcome: filter || null,
+        summary: false,
       });
       if (mine !== seq) return;
       // A cursor is exact, but a defensive id check makes a duplicate

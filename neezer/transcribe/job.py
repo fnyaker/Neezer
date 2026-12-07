@@ -891,6 +891,31 @@ def apply_chunk(episode_id, worker, token, start_ms, duration_ms, segments,
     }
 
 
+def _close_lease(lease, eid, updates, extra=None):
+    """Move a LEASED row and drop its lease; only the columns named are written.
+
+    The row is not saved whole: the worker's last chunk, a person's stop and a
+    late sidecar flush all write to it from other threads, and a ``save()`` of
+    the instance read above would put their columns back. A row that left
+    ``leased`` behind the worker's back (a requeue, a revocation) is not the
+    worker's to close any more.
+    """
+    condition = (PodcastTranscript.episode == eid) & (
+        PodcastTranscript.status == "leased"
+    )
+    if extra is not None:
+        condition &= extra
+    moved = PodcastTranscript.update(**updates).where(condition).execute()
+    if moved:
+        lease.delete_instance()
+    return moved
+
+
+def _no_longer_leased(lease):
+    lease.delete_instance()
+    return LeaseError("lease_expired", "ce lease n'est plus actif")
+
+
 def complete(episode_id, worker, token, language=None, engine_name=None,
              model=None, engine_version=None):
     """Mark a leased transcript ready; the caller flushes the sidecar off-request."""
@@ -905,27 +930,33 @@ def complete(episode_id, worker, token, language=None, engine_name=None,
             detail={"done_ms": transcript.done_ms, "duration_ms": transcript.duration_ms},
         )
     when = now()
-    transcript.status = "ready"
-    transcript.finished_at = when
-    transcript.updated = when
-    transcript.error_code = None
-    transcript.error_message = None
-    transcript.cancel_requested = False
-    transcript.language = engine.normalize_language(language) or transcript.language
+    updates = {
+        "status": "ready",
+        "finished_at": when,
+        "updated": when,
+        "error_code": None,
+        "error_message": None,
+        "cancel_requested": False,
+        "source": lease.worker.kind if lease.worker.kind in SOURCES else "server",
+        "worker_name": (lease.worker.name or "")[:64] or None,
+    }
+    spoken = engine.normalize_language(language)
+    if spoken:
+        updates["language"] = spoken
     if engine_name:
-        transcript.engine = str(engine_name)[:16]
+        updates["engine"] = str(engine_name)[:16]
     if model:
-        transcript.model = str(model)[:64]
+        updates["model"] = str(model)[:64]
     if engine_version:
-        transcript.engine_version = str(engine_version)[:32]
-    transcript.source = lease.worker.kind if lease.worker.kind in SOURCES else "server"
-    transcript.worker_name = (lease.worker.name or "")[:64] or None
-    transcript.save()
-    lease.delete_instance()
+        updates["engine_version"] = str(engine_version)[:32]
+    eid = transcript.episode_id
+    if not _close_lease(lease, eid, updates):
+        raise _no_longer_leased(lease)
+    current = PodcastTranscript.get(PodcastTranscript.episode == eid)
     return {
         "status": "ready",
-        "done_ms": transcript.done_ms,
-        "n_segments": transcript.n_segments,
+        "done_ms": current.done_ms,
+        "n_segments": current.n_segments,
     }
 
 
@@ -935,15 +966,23 @@ def fail(episode_id, worker, token, code, message=""):
     if transcript is None:
         raise LeaseError("lease_expired", "transcription absente")
     when = now()
-    transcript.status = "error"
-    transcript.error_code = (str(code or "exit")[:24]) or "exit"
-    transcript.error_message = (str(message or "")[:300]) or None
-    transcript.finished_at = when
-    transcript.updated = when
-    transcript.cancel_requested = False
-    transcript.save()
-    lease.delete_instance()
-    return {"status": "error", "done_ms": transcript.done_ms}
+    eid = transcript.episode_id
+    moved = _close_lease(
+        lease,
+        eid,
+        {
+            "status": "error",
+            "error_code": (str(code or "exit")[:24]) or "exit",
+            "error_message": (str(message or "")[:300]) or None,
+            "finished_at": when,
+            "updated": when,
+            "cancel_requested": False,
+        },
+    )
+    if not moved:
+        raise _no_longer_leased(lease)
+    current = PodcastTranscript.get(PodcastTranscript.episode == eid)
+    return {"status": "error", "done_ms": current.done_ms}
 
 
 def release(episode_id, worker, token):
@@ -952,18 +991,25 @@ def release(episode_id, worker, token):
     if transcript is None:
         raise LeaseError("lease_expired", "transcription absente")
     when = now()
-    if transcript.cancel_requested:
-        transcript.status = "stopped"
-        transcript.finished_at = when
-        status = "stopped"
-    else:
-        transcript.status = "queued"
-        transcript.started_at = None
+    eid = transcript.episode_id
+    # The stop is read in the UPDATE itself: one that lands between a read and
+    # a write would otherwise be requeued instead of stopped.
+    status = "stopped"
+    moved = _close_lease(
+        lease,
+        eid,
+        {"status": "stopped", "finished_at": when, "updated": when},
+        PodcastTranscript.cancel_requested == True,  # noqa: E712
+    )
+    if not moved:
         status = "queued"
-    transcript.updated = when
-    transcript.save()
-    lease.delete_instance()
-    return {"status": status, "done_ms": transcript.done_ms}
+        moved = _close_lease(
+            lease, eid, {"status": "queued", "started_at": None, "updated": when}
+        )
+    if not moved:
+        raise _no_longer_leased(lease)
+    current = PodcastTranscript.get(PodcastTranscript.episode == eid)
+    return {"status": status, "done_ms": current.done_ms}
 
 
 def lease_audio(episode_id, worker, token, app=None):
@@ -1022,60 +1068,84 @@ def drop_worker_leases(worker):
     return released
 
 
+def _write(eid, updates):
+    """A targeted UPDATE of one transcript, then the row as it now is.
+
+    Never ``save()``: Peewee writes every column of the instance, so a row read
+    before the other thread's write (a chunk's ``done_ms``/``n_segments``, a
+    person's ``cancel_requested``) would put the old values back.
+    """
+    moved = (
+        PodcastTranscript.update(**updates)
+        .where(PodcastTranscript.episode == eid)
+        .execute()
+    )
+    return _transcript_of(eid) if moved else None
+
+
 def mark_error(episode_id, code, message="", app=None):
-    transcript = _transcript_of(episode_key(episode_id))
-    if transcript is None:
-        return None
     when = now()
-    transcript.status = "error"
-    transcript.error_code = (str(code or "exit")[:24]) or "exit"
-    transcript.error_message = (str(message or "")[:300]) or None
-    transcript.finished_at = when
-    transcript.updated = when
-    transcript.cancel_requested = False
-    transcript.save()
-    return transcript
+    return _write(
+        episode_key(episode_id),
+        {
+            "status": "error",
+            "error_code": (str(code or "exit")[:24]) or "exit",
+            "error_message": (str(message or "")[:300]) or None,
+            "finished_at": when,
+            "updated": when,
+            "cancel_requested": False,
+        },
+    )
 
 
 def mark_stopped(episode_id):
-    transcript = _transcript_of(episode_key(episode_id))
-    if transcript is None:
-        return None
     when = now()
-    transcript.status = "stopped"
-    transcript.finished_at = when
-    transcript.updated = when
-    transcript.cancel_requested = False
-    transcript.save()
-    return transcript
+    return _write(
+        episode_key(episode_id),
+        {
+            "status": "stopped",
+            "finished_at": when,
+            "updated": when,
+            "cancel_requested": False,
+        },
+    )
 
 
 def mark_ready(episode_id, transcript_path=None, language=None, model=None,
                engine_version=None):
-    transcript = _transcript_of(episode_key(episode_id))
+    eid = episode_key(episode_id)
+    when = now()
+    updates = {
+        "status": "ready",
+        "finished_at": when,
+        "updated": when,
+        "error_code": None,
+        "error_message": None,
+        "cancel_requested": False,
+        "engine": engine.FORMAT_ENGINE,
+    }
+    if transcript_path:
+        updates["transcript_path"] = transcript_path
+    spoken = engine.normalize_language(language) if language else None
+    if spoken:
+        updates["language"] = spoken
+    if model:
+        updates["model"] = str(model)[:64]
+    if engine_version:
+        updates["engine_version"] = str(engine_version)[:32]
+    transcript = _write(eid, updates)
     if transcript is None:
         return None
-    when = now()
-    transcript.status = "ready"
-    transcript.finished_at = when
-    transcript.updated = when
-    transcript.error_code = None
-    transcript.error_message = None
-    transcript.cancel_requested = False
-    if transcript_path:
-        transcript.transcript_path = transcript_path
-    if language:
-        transcript.language = engine.normalize_language(language) or transcript.language
-    if model:
-        transcript.model = str(model)[:64]
-    if engine_version:
-        transcript.engine_version = str(engine_version)[:32]
-    transcript.engine = engine.FORMAT_ENGINE
-    remaining = (transcript.duration_ms or 0) - (transcript.done_ms or 0)
-    if 0 < remaining <= 5000:
-        transcript.done_ms = transcript.duration_ms
-    transcript.save()
-    return transcript
+    # The last few seconds a declared duration overstates are done too.
+    remaining = PodcastTranscript.duration_ms - PodcastTranscript.done_ms
+    closed = (
+        PodcastTranscript.update(done_ms=PodcastTranscript.duration_ms)
+        .where(
+            (PodcastTranscript.episode == eid) & (remaining > 0) & (remaining <= 5000)
+        )
+        .execute()
+    )
+    return _transcript_of(eid) if closed else transcript
 
 
 def append_inline(episode_id, start_ms, duration_ms, segments, language=None,
@@ -1141,37 +1211,46 @@ def append_inline(episode_id, start_ms, duration_ms, segments, language=None,
 
 
 def set_outcome(episode_id, language=None, model=None, engine_version=None):
-    transcript = _transcript_of(episode_key(episode_id))
-    if transcript is None:
-        return None
-    if language:
-        transcript.language = engine.normalize_language(language) or transcript.language
+    updates = {"engine": engine.FORMAT_ENGINE, "updated": now()}
+    spoken = engine.normalize_language(language) if language else None
+    if spoken:
+        updates["language"] = spoken
     if model:
-        transcript.model = str(model)[:64]
+        updates["model"] = str(model)[:64]
     if engine_version:
-        transcript.engine_version = str(engine_version)[:32]
-    transcript.engine = engine.FORMAT_ENGINE
-    transcript.updated = now()
-    transcript.save()
-    return transcript
+        updates["engine_version"] = str(engine_version)[:32]
+    return _write(episode_key(episode_id), updates)
 
 
 def stop(episode_id, app=None):
-    transcript = _transcript_of(episode_key(episode_id))
-    if transcript is None or transcript.status not in ACTIVE:
-        raise QueueError("not_running", "cet épisode n'est pas en cours de transcription")
+    """Stop one job. Two conditional UPDATEs, never a ``save()`` of the row:
+    the runner advances ``done_ms`` and ``n_segments`` on its own thread, and
+    writing back the values read here redid a chunk whose segments were already
+    stored (a duplicate ``(transcript, idx)`` on every later retry)."""
+    eid = episode_key(episode_id)
     when = now()
-    if transcript.status == "queued":
-        transcript.status = "stopped"
-        transcript.finished_at = when
-        transcript.cancel_requested = False
-        transcript.updated = when
-        transcript.save()
-        return {"status": "stopped", "episode_id": str(transcript.episode_id)}
-    transcript.cancel_requested = True
-    transcript.updated = when
-    transcript.save()
-    return {"status": "stopping", "episode_id": str(transcript.episode_id)}
+    stopped = (
+        PodcastTranscript.update(
+            status="stopped", finished_at=when, cancel_requested=False, updated=when
+        )
+        .where(
+            (PodcastTranscript.episode == eid) & (PodcastTranscript.status == "queued")
+        )
+        .execute()
+    )
+    if stopped:
+        return {"status": "stopped", "episode_id": eid}
+    stopping = (
+        PodcastTranscript.update(cancel_requested=True, updated=when)
+        .where(
+            (PodcastTranscript.episode == eid)
+            & PodcastTranscript.status.in_(("running", "leased"))
+        )
+        .execute()
+    )
+    if stopping:
+        return {"status": "stopping", "episode_id": eid}
+    raise QueueError("not_running", "cet épisode n'est pas en cours de transcription")
 
 
 def stop_all(app=None):
@@ -1259,6 +1338,12 @@ def progress(episode_id):
     transcript = _transcript_of(episode_key(episode_id))
     if transcript is None:
         return None
+    return _progress_of(transcript)
+
+
+def _progress_of(transcript):
+    """``progress`` for a row already in hand (a list must not re-read each)."""
+    episode_id = transcript.episode_id
     if transcript.status == "ready":
         return 1.0
     duration = int(transcript.duration_ms or 0)
@@ -1305,7 +1390,7 @@ def episode_status(episode_id):
         "error": transcript.error_code,
         "error_message": transcript.error_message,
         "transcript_path": transcript.transcript_path,
-        "progress": progress(transcript.episode_id),
+        "progress": _progress_of(transcript),
         "queued": transcript.status in ACTIVE,
     }
 
@@ -1322,8 +1407,11 @@ def queue_status(app=None):
     ):
         counts[status] = number
     active = []
+    # The title rides in the same statement and the progress is read off the
+    # row in hand: two statements a row made a full preview cost 100 a poll.
     for transcript in (
-        PodcastTranscript.select()
+        PodcastTranscript.select(PodcastTranscript, PodcastEpisode.title)
+        .join(PodcastEpisode)
         .where(PodcastTranscript.status.in_(ACTIVE))
         .order_by(PodcastTranscript.queued_at)
         .limit(QUEUE_PREVIEW)
@@ -1335,7 +1423,7 @@ def queue_status(app=None):
                 "title": transcript.episode.title,
                 "done_ms": transcript.done_ms,
                 "duration_ms": transcript.duration_ms,
-                "progress": progress(transcript.episode_id),
+                "progress": _progress_of(transcript),
                 "error": transcript.error_code,
             }
         )
@@ -1386,25 +1474,44 @@ def _candidate_query(channel=None, limit=None):
     return query
 
 
-def _blocked_ids():
-    return {
-        str(episode_id)
-        for (episode_id,) in PodcastTranscript.select(
-            PodcastTranscript.episode
-        )
-        .where(PodcastTranscript.status.not_in(("error", "stopped")))
-        .tuples()
-    }
-
-
 def candidates(channel=None, limit=None, app=None):
-    blocked = _blocked_ids()
-    out = []
-    for episode in _candidate_query(channel=channel, limit=limit):
-        if str(episode.id) in blocked:
-            continue
-        out.append(episode)
-    return out
+    # The query itself leaves out what is transcribed or in flight; reading
+    # every transcript id again to filter in Python was one whole-table read
+    # per marked show per pass of the runner.
+    return list(_candidate_query(channel=channel, limit=limit))
+
+
+#: What « les 10 derniers » means.
+RECENT = 10
+
+
+def _recent_candidates(channel=None, wanted=RECENT):
+    """The show's ``wanted`` NEWEST archived episodes that still lack a text.
+
+    Newest of the SHOW, not of what is left to do: ranked over what was left,
+    each pass of the runner found ten older episodes to queue, and « les 10
+    derniers » ended up transcribing the whole show.
+    """
+    newest = (
+        PodcastEpisode.select(PodcastEpisode.id)
+        .join(PodcastChannel)
+        .where(
+            (PodcastChannel.auto_transcribe == True)  # noqa: E712 - a SQL expression
+            & (PodcastEpisode.path.is_null(False))
+            & (PodcastEpisode.status == "completed")
+        )
+        .order_by(
+            fn.COALESCE(PodcastEpisode.publish_date, PodcastEpisode.created).desc(),
+            PodcastEpisode.created.desc(),
+        )
+        .limit(wanted)
+    )
+    if channel is not None:
+        newest = newest.where(PodcastChannel.id == getattr(channel, "id", channel))
+    ids = [row[0] for row in newest.tuples()]
+    if not ids:
+        return []
+    return list(_candidate_query(channel=channel).where(PodcastEpisode.id.in_(ids)))
 
 
 def estimate(channel=None, app=None):
@@ -1443,16 +1550,11 @@ def queue_backlog(channel=None, backlog="all", user=None, app=None, limit=None):
             summary["skipped"]["no_worker"] = 1
             return summary
     if mode == "recent":
-        wanted = 10
-        episodes = candidates(channel=channel, limit=wanted * 3, app=app)
+        wanted = RECENT
+        episodes = _recent_candidates(channel=channel, wanted=wanted)
     else:
         wanted = limit or FILL_BATCH
-        blocked = _blocked_ids()
-        episodes = (
-            episode
-            for episode in _candidate_query(channel=channel).iterator()
-            if str(episode.id) not in blocked
-        )
+        episodes = _candidate_query(channel=channel).iterator()
     for episode in episodes:
         if summary["queued"] >= wanted:
             summary["more"] = mode == "all"

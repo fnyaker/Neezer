@@ -64,6 +64,7 @@ import uuid
 from flask import current_app, jsonify, request, send_file
 
 from ..db import PodcastEpisode, Track
+from . import _json_object
 from . import (
     _may_access_track,
     _valid_id,
@@ -114,6 +115,9 @@ MAX_CONCURRENT_CUTS = 3
 CUT_ACQUIRE_TIMEOUT = 2
 CUT_TIMEOUT = 60
 MASTER_TIMEOUT = 900
+# A copy that could not be made is not tried again before this (seconds); a
+# replaced file has another key and is tried at once.
+MASTER_RETRY = 600
 
 # Containers ffmpeg seeks to the exact sample (measured: FLAC, Ogg Opus and
 # AAC-in-MP4 all land with zero lag). MP3 does not — a VBR file lands up to
@@ -259,6 +263,19 @@ def _media_id(raw) -> "str | None":
         return None
 
 
+def _host_may_fetch() -> bool:
+    """May the host have a title FETCHED from Deezer? The grant ``/api/stream``
+    asks for (``DEEZER_FEATURE``: ``stream``). A title already on disk is
+    everybody's and plays either way; only the download is the host's right —
+    a party must not be the way around a refusal."""
+    from .. import access
+
+    if getattr(current_app, "deezer", None) is None:
+        return True  # no Deezer on this server: nothing to lend, nothing fetched
+    user = getattr(request, "webuser", None)
+    return user is not None and access.can(user, "deezer", "stream")
+
+
 def _resolve_media(mid: str) -> "dict | None":
     """What a published id points at, vetted as the (logged-in) host.
 
@@ -268,7 +285,10 @@ def _resolve_media(mid: str) -> "dict | None":
     podcast episode.
     """
     if _valid_id(mid):
-        return {"id": mid, "kind": "track", "deezer_id": mid, "pk": None}
+        return {
+            "id": mid, "kind": "track", "deezer_id": mid, "pk": None,
+            "may_fetch": _host_may_fetch(),
+        }
     key = uuid.UUID(mid)
     try:
         track = Track[key]
@@ -559,7 +579,7 @@ def party_join(pid):
     party = _get(pid)
     if party is None:
         return _not_found()
-    body = request.get_json(silent=True) or {}
+    body = _json_object()
     name = _text(body.get("name") if isinstance(body, dict) else "", 32) or "Invité"
     now = time.monotonic()
     with _lock:
@@ -612,6 +632,7 @@ _cut_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CUTS)
 _stripes = [threading.Lock() for _ in range(32)]
 _masters_building: set = set()
 _masters_lock = threading.Lock()
+_masters_failed: dict = {}
 
 
 def _media_file(desc: dict):
@@ -646,6 +667,8 @@ def _request_archive(party: Party, desc: dict) -> None:
         return
     if time.monotonic() - desc.get("since", 0) < ARCHIVE_GRACE:
         return
+    if desc["kind"] == "track" and not desc.get("may_fetch", True):
+        return
     pf = getattr(current_app, "deezer_prefetch", None)
     if pf is None:
         return
@@ -674,7 +697,15 @@ def _master_key(key: str, mtime: int) -> str:
 
 
 def _build_master(app, src: str, mkey: str) -> None:
-    """Re-encode a source ffmpeg cannot seek exactly into one it can."""
+    """Re-encode a source ffmpeg cannot seek exactly into one it can.
+
+    Background work: the thread (and the ffmpeg it starts) is reniced, so a
+    multi-hour podcast encoding never takes a time slice from a stream. The
+    output goes straight to the cache's file — held in memory first, an hour
+    was ~115 MB of this process (256 kbit/s). A failure is remembered
+    (``_masters_failed``): the guests' polls must not start it again.
+    """
+    from ..deezer import workload
     from .share import _ffmpeg_slots
 
     cmd = [
@@ -684,18 +715,26 @@ def _build_master(app, src: str, mkey: str) -> None:
         "-map_metadata", "-1", "-f", "ogg", "pipe:1",
     ]
     try:
-        with _ffmpeg_slots:
-            out = subprocess.run(  # nosec B603 - "ffmpeg", then the archived track's own path after "-i"; no shell
+        workload.renice()
+        # Published only when the block ends cleanly: a failed or empty run
+        # raises inside it and the partial file is removed.
+        with _ffmpeg_slots, app.transcode_cache.set_fileobj(mkey) as out:
+            subprocess.run(  # nosec B603 - "ffmpeg", then the archived track's own path after "-i"; no shell
                 cmd,
-                stdout=subprocess.PIPE,
+                stdout=out,
                 stderr=subprocess.DEVNULL,
                 timeout=MASTER_TIMEOUT,
                 check=True,
-            ).stdout
-        if out:
-            app.transcode_cache.set(mkey, out)
+            )
+            if os.fstat(out.fileno()).st_size <= 0:
+                raise RuntimeError("ffmpeg wrote nothing")
     except Exception:
         logger.warning("party: could not prepare a seekable copy of %s", src, exc_info=True)
+        with _masters_lock:
+            now = time.monotonic()
+            for key in [k for k, at in _masters_failed.items() if now - at >= MASTER_RETRY]:
+                del _masters_failed[key]
+            _masters_failed[mkey] = now
     finally:
         with _masters_lock:
             _masters_building.discard(mkey)
@@ -703,7 +742,7 @@ def _build_master(app, src: str, mkey: str) -> None:
 
 def _seekable_source(path: str, key: str):
     """(path to cut from, None) — or (None, response) while an exact-seek copy
-    of an MP3 is being prepared in the background."""
+    of an MP3 is being prepared in the background, or after it failed."""
     if os.path.splitext(path)[1].lower() in _EXACT_SEEK:
         return path, None
     cache = current_app.transcode_cache
@@ -711,6 +750,11 @@ def _seekable_source(path: str, key: str):
     if cache.has(mkey):
         return cache.get(mkey), None
     with _masters_lock:
+        failed = _masters_failed.get(mkey)
+        if failed is not None and time.monotonic() - failed < MASTER_RETRY:
+            # It could not be made a moment ago: "preparing" would have every
+            # guest poll start the whole encode again, for ever.
+            return None, (jsonify({"error": "not found"}), 404)
         if mkey not in _masters_building:
             _masters_building.add(mkey)
             threading.Thread(
@@ -791,6 +835,9 @@ def party_chunk(pid, mid, k):
     if path is None:
         if desc["kind"] == "track" and not desc["deezer_id"]:
             # A local upload whose file is gone: nothing will ever bring it back.
+            return jsonify({"error": "not found"}), 404
+        if desc["kind"] == "track" and not desc.get("may_fetch", True):
+            # The host may not have it fetched: nothing here will bring it.
             return jsonify({"error": "not found"}), 404
         with _lock:
             _request_archive(party, desc)

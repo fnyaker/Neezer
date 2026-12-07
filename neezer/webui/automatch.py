@@ -32,7 +32,7 @@ from flask import current_app, has_app_context, jsonify, request
 from ..db import Meta, Track, now
 from ..deezer import audiomatch
 from ..deezer import automatch as am
-from . import admin_required, login_required, webapi
+from . import _json_object, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,12 @@ def process(app, track_id) -> dict:
     target = _target_row(app, provider, c)
     if target is None or target.id == track.id:
         out.update(status="error", reason="the stand-in's row could not be made")
+        return out
+    if target.owner_id is not None:
+        # The replacement below has the admin's scope (every account's lists):
+        # a private upload there would make the title vanish for everybody but
+        # its owner. Left for a person.
+        out.update(status="skipped", reason="the only match is a private upload")
         return out
     playlists, favorites = replace_everywhere(app, track, target, None, True)
     out["by"] = {"id": str(target.deezer_id or target.id), "title": c.title,
@@ -319,7 +325,7 @@ def automatch_status():
 @login_required
 @admin_required
 def automatch_settings():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if not isinstance(data.get("enabled"), bool):
         return jsonify({"error": "enabled must be a boolean"}), 400
     value = "1" if data["enabled"] else "0"

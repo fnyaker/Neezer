@@ -214,7 +214,7 @@
           class="rolesel"
           value={m.role}
           aria-label={`Rôle de ${m.name}`}
-          disabled={busy === "member:" + m.id || !$online}
+          disabled={!!busy || !$online}
           on:change={(e) => setRole(m, e.currentTarget.value)}
         >
           <option value="editor">Peut modifier</option>
@@ -226,7 +226,7 @@
         type="button"
         class="remove"
         on:click={() => removeMember(m)}
-        disabled={busy === "member:" + m.id || !$online}
+        disabled={!!busy || !$online}
         aria-label={`Retirer ${m.name}`}
       >
         <Icon name="trash" size={17} />
@@ -327,7 +327,7 @@
               <button
                 type="submit"
                 class="btn btn-primary invitebtn"
-                disabled={busy === "invite" || !$online || !username.trim()}
+                disabled={!!busy || !$online || !username.trim()}
               >
                 {busy === "invite" ? "Invitation…" : "Inviter"}
               </button>
@@ -349,7 +349,7 @@
               type="button"
               class="leave"
               on:click={leave}
-              disabled={busy === "leave" || !$online}
+              disabled={!!busy || !$online}
             >
               <Icon name="logOut" size={16} />
               {busy === "leave" ? "Départ…" : "Quitter la playlist"}
@@ -357,7 +357,7 @@
           {/if}
 
           {#if error}<p class="err" role="alert">{error}</p>{/if}
-          {#if !$online && !error}<p class="foot-note">Hors ligne : les modifications attendront le réseau.</p>{/if}
+          {#if !$online && !error}<p class="foot-note">Hors ligne : modification possible au retour du réseau.</p>{/if}
         {/if}
       </div>
     </div>

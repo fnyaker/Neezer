@@ -107,6 +107,15 @@ MODEL_MIN_MARGIN = 0.12
 _slot = threading.BoundedSemaphore(1)
 _inflight: set[str] = set()
 _inflight_lock = threading.Lock()
+# What `queue_analysis` was handed and has not measured yet, oldest first, and
+# the ONE thread that works through it. A thread per archived track, each
+# parked on `_slot`, was an unbounded fan-out: a discography of 3000 titles
+# archives far faster than one reniced analysis runs, and left thousands of
+# threads waiting. Bounded: past QUEUE_MAX a track is simply not queued — the
+# nightly window measures whatever is still unmeasured.
+QUEUE_MAX = 2000
+_pending: OrderedDict = OrderedDict()
+_worker = None
 
 
 def ffmpeg_available() -> bool:
@@ -2166,7 +2175,23 @@ def redecide(row, vec=False, head_id=None):
     else:
         data.pop("styleLevel", None)
     row.data = json.dumps(data, separators=(",", ":"))
-    row.save()
+    # The row may have been read a while ago (reapply_head holds a page of
+    # them). One measured again since then has decided its own style under the
+    # current head, from newer measures: leave it alone rather than write this
+    # page's copy of `data` back over it.
+    fresh = (
+        TrackAnalysis.select(TrackAnalysis.analyzed)
+        .where(TrackAnalysis.track == row.track_id)
+        .tuples()
+        .first()
+    )
+    if fresh is None or fresh[0] != row.analyzed:
+        return False
+    # And only the verdict's own columns: never the measure (version, bpm…).
+    row.save(only=[
+        TrackAnalysis.style, TrackAnalysis.style_confidence, TrackAnalysis.archetype,
+        TrackAnalysis.data, TrackAnalysis.decided_head,
+    ])
     return True
 
 
@@ -2472,7 +2497,7 @@ def queue_analysis(track: Track, provider=None):
 
     Archiving is what makes a track ours, and this is a consequence of it — so
     it is queued there, exactly like the lyrics and the cover. It runs on a
-    daemon thread behind a one-at-a-time semaphore: the analysis has no deadline
+    single worker thread over a bounded queue: the analysis has no deadline
     and must never be the reason a download, a stream or a shutdown waits.
     """
     if not track or not ffmpeg_available():
@@ -2482,20 +2507,49 @@ def queue_analysis(track: Track, provider=None):
         # rule): a job outliving its test decoded files of the next one and
         # held CPU and the analysis slot while other tests ran.
         return
+    global _worker
     key = str(track.id)
     with _inflight_lock:
         if key in _inflight:
             return
+        if len(_pending) >= QUEUE_MAX:
+            logger.debug("analysis: queue full, %s is left to the nightly window", key)
+            return
         _inflight.add(key)
+        _pending[key] = (track, provider)
+        if _worker is not None:
+            return
+        worker = threading.Thread(target=_drain_queue, name="dz-analysis", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            # "can't start new thread": the track must not stay "in flight"
+            # for a job that does not exist.
+            _inflight.discard(key)
+            _pending.pop(key, None)
+            logger.warning("analysis: could not start the worker for %s", key, exc_info=True)
+            return
+        _worker = worker
 
-    def run():
-        # Behind everything else, for the life of this thread — and so for the
-        # ffmpeg it forks, which inherits the thread's niceness. It is queued at
-        # the end of a FIRST PLAY, which is exactly when the same box is
-        # transcoding that play (and the next one's prefetch) for a listener.
-        from .workload import renice
 
-        renice(12)
+def _drain_queue():
+    """The one background analysis thread: lives while there is work."""
+    global _worker
+    # Behind everything else, for the life of this thread — and so for the
+    # ffmpeg it forks, which inherits the thread's niceness. A track is queued
+    # at the end of a FIRST PLAY, which is exactly when the same box is
+    # transcoding that play (and the next one's prefetch) for a listener.
+    from .workload import renice
+
+    renice(12)
+    while True:
+        with _inflight_lock:
+            if not _pending:
+                # Decided under the lock that queues: a track queued after
+                # this starts a new worker, never waits on a dead one.
+                _worker = None
+                return
+            key, (track, provider) = _pending.popitem(last=False)
         try:
             with _slot:
                 analyze_track(track, provider)
@@ -2504,8 +2558,6 @@ def queue_analysis(track: Track, provider=None):
         finally:
             with _inflight_lock:
                 _inflight.discard(key)
-
-    threading.Thread(target=run, name="dz-analysis", daemon=True).start()
 
 
 # -- running something over the whole library --------------------------------

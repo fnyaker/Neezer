@@ -49,6 +49,7 @@ from .. import linkimport
 from ..db import Album, Artist, Playlist, Track
 from ..ratelimit import WindowLimiter
 from ..utils import like_term
+from . import _json_object
 from . import (
     _db_tracks,
     _provider,
@@ -282,14 +283,29 @@ def _public_line(line) -> dict:
     return {k: line[k] for k in ("title", "artists", "album", "duration")}
 
 
-def _run_import(app, job, link, user_id, admin):
+#: "Whatever the server has": what a caller that names no provider gets (a
+#: test driving the worker). The routes always name the PERSON's (or None).
+_SERVER = object()
+
+
+def _deezer_for(user, feature):
+    """The Deezer ``user`` may use for ``feature`` (their own account, the
+    server's, one lent to them), or None — resolved in the request, because
+    the worker has nobody to ask about. The matcher and the save used the
+    server's account for anybody, whatever the grants said."""
+    from ..deezer import accounts as dz_accounts
+
+    return dz_accounts.serving(current_app._get_current_object(), user, feature)[0]
+
+
+def _run_import(app, job, link, user_id, admin, provider=_SERVER):
     from ..db import close_connection, open_connection
 
     try:
         with app.app_context():
             open_connection(reuse=True)
             try:
-                _do_import(app, job, link, user_id, admin)
+                _do_import(app, job, link, user_id, admin, provider)
             finally:
                 close_connection()
     except linkimport.LinkError as exc:
@@ -305,10 +321,11 @@ def _session():
     return _Session()
 
 
-def _do_import(app, job, link, user_id, admin):
+def _do_import(app, job, link, user_id, admin, provider=_SERVER):
     from . import youtube as ytweb
 
-    provider = getattr(app, "deezer", None)
+    if provider is _SERVER:
+        provider = getattr(app, "deezer", None)
     api = None
     if provider is not None and (getattr(provider, "available", None) is None or provider.available()):
         try:
@@ -459,7 +476,7 @@ def _rows_for(provider, ids, user_id, admin) -> list:
     return out
 
 
-def _run_save(app, job, ids, title, user_id, admin):
+def _run_save(app, job, ids, title, user_id, admin, provider=_SERVER):
     from ..db import PlaylistMember, User, close_connection, db, open_connection
     from ..deezer import backfill
 
@@ -467,7 +484,9 @@ def _run_save(app, job, ids, title, user_id, admin):
         with app.app_context():
             open_connection(reuse=True)
             try:
-                rows = _rows_for(getattr(app, "deezer", None), ids, user_id, admin)
+                if provider is _SERVER:
+                    provider = getattr(app, "deezer", None)
+                rows = _rows_for(provider, ids, user_id, admin)
                 if not rows:
                     raise RuntimeError("no playable track")
                 with db.atomic():
@@ -529,19 +548,17 @@ def start_link(text, user):
             "error": "Lien non reconnu : colle le lien d'une playlist Deezer, Spotify, YouTube ou Apple Music",
             "code": "invalid_link",
         }
-    if link["source"] == "deezer" and _provider() is None:
-        return 400, {
-            "error": "Deezer n'est pas configuré sur ce serveur",
-            "code": "deezer_unavailable",
-        }
-
-    allowed, retry_after = hourly.allow(f"u:{user.id}")
-    if not allowed:
-        return 429, {
-            "error": "Trop d'imports lancés : réessaie dans un moment.",
-            "code": "rate_limited",
-            "retry_in": retry_after,
-        }
+    if link["source"] == "deezer":
+        provider = _provider()
+        if provider is None:
+            return 400, {
+                "error": "Deezer n'est pas configuré sur ce serveur",
+                "code": "deezer_unavailable",
+            }
+    else:
+        # Another service's link is matched against the library, YouTube and —
+        # only for somebody who may search it — Deezer.
+        provider = _deezer_for(user, "search")
 
     now = time.time()
     with _lock:
@@ -551,6 +568,15 @@ def start_link(text, user):
             return 429, {
                 "error": "Un import est déjà en cours, attends qu'il finisse",
                 "code": "import_running",
+            }
+        # Counted only now: a start refused just above spent one of the hour's
+        # ten, and retrying while two imports ran locked the person out.
+        allowed, retry_after = hourly.allow(f"u:{user.id}")
+        if not allowed:
+            return 429, {
+                "error": "Trop d'imports lancés : réessaie dans un moment.",
+                "code": "rate_limited",
+                "retry_in": retry_after,
             }
         jid = secrets.token_urlsafe(12)
         job = {
@@ -576,7 +602,7 @@ def start_link(text, user):
         }
         _jobs[jid] = job
     app = current_app._get_current_object()
-    args = (app, job, link, user.id, bool(user.admin))
+    args = (app, job, link, user.id, bool(user.admin), provider)
     _start(_run_import, args, "playlist-import")
     return 200, {"id": jid}
 
@@ -648,7 +674,7 @@ def import_playlist_save(job_id):
     job = _job_for(job_id)
     if job is None:
         return jsonify({"error": "not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     with _lock:
         if job["state"] != "done":
             return jsonify({"error": "not ready", "state": job["state"]}), 409
@@ -675,6 +701,8 @@ def import_playlist_save(job_id):
         job["updated"] = time.time()
     user = request.webuser
     app = current_app._get_current_object()
-    args = (app, job, ids, title, user.id, bool(user.admin))
+    # A Deezer row is made (and later archived) through the account this
+    # person may stream with, like adding a title to a playlist — or not made.
+    args = (app, job, ids, title, user.id, bool(user.admin), _deezer_for(user, "stream"))
     _start(_run_save, args, "playlist-import-save")
     return jsonify({"ok": True})

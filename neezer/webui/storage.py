@@ -32,7 +32,7 @@ from flask import current_app, jsonify, request
 
 from ..db import Track
 from ..deezer import backfill
-from . import _deezer_disabled, admin_required, login_required, webapi
+from . import _deezer_disabled, _json_object, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def archive_backfill():
     Admin-only: this makes the server pull gigabytes onto a shared volume, so it
     belongs to the account that owns the library, not to every guest.
     """
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     scope = str(data.get("scope") or "all")
     if scope not in backfill.SCOPES:
         return jsonify({"error": "invalid scope"}), 400

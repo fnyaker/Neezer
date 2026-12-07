@@ -25,7 +25,7 @@ from .. import access
 from ..db import ProviderAccount, User, UserGroup, UserGroupMember, db
 from ..providers import base
 from ..providers import features as F
-from . import admin_required, login_required, webapi
+from . import _json_object, admin_required, login_required, webapi
 
 NAME_MAX = 64
 
@@ -168,7 +168,7 @@ def access_overview():
 @webapi.route("/access/grants", methods=["PUT"])
 @login_required
 def access_set_grants():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     provider_id = str(data.get("provider") or "")
     account_id = str(data.get("account") if data.get("account") is not None else "")
     feature = str(data.get("feature") or "")
@@ -252,7 +252,7 @@ def _set_members(group, ids):
 @login_required
 @admin_required
 def group_create():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     name = _group_name(data.get("name"))
     if name is None:
         return jsonify({"error": "nom invalide"}), 400
@@ -282,7 +282,7 @@ def group_update(group_id):
     group = _group(group_id)
     if group is None:
         return jsonify({"error": "not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if "name" in data:
         name = _group_name(data.get("name"))
         if name is None:

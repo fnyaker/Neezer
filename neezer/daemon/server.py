@@ -10,10 +10,11 @@ import os
 import stat
 import sys
 
-from multiprocessing.connection import Listener, Client
+from multiprocessing.connection import Listener
 from threading import Thread, Event
 
-from .client import DaemonCommand
+from .client import DaemonCommand, connect
+from .exceptions import DaemonUnavailableError
 from ..db import Folder, open_connection, close_connection
 from ..jukebox import Jukebox
 from ..scanner import Scanner
@@ -116,9 +117,29 @@ class Daemon:
         self.__stopped.wait()
 
     def __listen(self):
+        # This is the ONLY thread that accepts: nothing a client sends, and
+        # nothing a command does, may end it. An exception here used to leave
+        # the socket open with nobody behind it — every later call from the
+        # web waited for ever, and so did terminate().
         while not self.__stopped.is_set():
-            conn = self.__listener.accept()
-            self.__handle_connection(conn)
+            try:
+                conn = self.__listener.accept()
+            except Exception:  # a failed handshake, a client gone mid-way
+                if self.__stopped.is_set():
+                    break
+                logger.warning("Daemon: connection refused", exc_info=True)
+                self.__stopped.wait(0.05)  # a broken listener must not spin
+                continue
+            try:
+                self.__handle_connection(conn)
+            except Exception:
+                # The client gets EOF (DaemonUnavailableError on its side).
+                logger.exception("Daemon: command failed")
+            finally:
+                try:
+                    conn.close()
+                except OSError:  # nosec B110 - already closed by the peer
+                    pass
 
         self.__listener.close()
 
@@ -160,9 +181,14 @@ class Daemon:
             self.__watcher.remove_folder(folder.path)
 
     def terminate(self):
-        with Client(self.__listener.address, authkey=self.__listener._authkey) as c:
-            self.__stopped.set()
-            c.send(None)
+        self.__stopped.set()
+        # Wake accept(). Bounded: a listener that no longer answers must not
+        # hang the shutdown (this runs from the signal handler).
+        try:
+            with connect(self.__listener.address, self.__listener._authkey) as c:
+                c.send(None)
+        except (DaemonUnavailableError, OSError):
+            logger.warning("Daemon: the listener did not answer the stop")
 
         if self.__scanner is not None:
             self.__scanner.stop()

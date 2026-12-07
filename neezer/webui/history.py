@@ -11,8 +11,8 @@ skip). This module only READS them, for the History screen.
 
 Contract:
 
-* ``GET /api/history?before=&before_id=&limit=&outcome=&days=``
-  -> ``{events, next, summary}``
+* ``GET /api/history?before=&before_id=&limit=&outcome=&days=&summary=``
+  -> ``{events, next, summary}`` (``summary=0``: ``summary`` is ``null``)
 
 Only the signed-in person's rows are served; an admin has no view of somebody
 else's history. Newest first, ``at DESC, id DESC``, with a keyset cursor so a
@@ -100,6 +100,10 @@ def _cursor():
     try:
         before_id = int(raw_id)
     except (TypeError, ValueError):
+        raise ValueError("invalid cursor")
+    # An id no integer column holds cannot be bound: the driver's own
+    # OverflowError was the catch-all's 500.
+    if not 0 <= before_id < 2**63:
         raise ValueError("invalid cursor")
     return before, before_id
 
@@ -254,6 +258,11 @@ def listening_history():
     except ValueError:
         return _bad("invalid query")
 
+    # The summary does not depend on the cursor: a client that kept the first
+    # page's says so (``summary=0``) and a « load more » saves its statements.
+    # Saying nothing keeps it on every page (the apps already installed).
+    wants_summary = request.args.get("summary") != "0"
+
     # One row more than the page tells us whether a next one exists WITHOUT a
     # count statement; the cursor is then the last SERVED event, never the
     # probe, so the next page starts exactly where this one stopped.
@@ -273,6 +282,6 @@ def listening_history():
         {
             "events": events,
             "next": following,
-            "summary": _summary(request.webuser, days),
+            "summary": _summary(request.webuser, days) if wants_summary else None,
         }
     )

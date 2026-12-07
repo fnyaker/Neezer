@@ -35,6 +35,7 @@ from flask import jsonify
 from .. import trackcredits
 from ..deezer import library
 from . import (
+    _json_object,
     _dz_live,
     admin_required,
     _may_access_track,
@@ -286,12 +287,18 @@ def _links(contrib: dict) -> dict:
     keys = list(names)[:200]
     if not keys:
         return {}
+    # The names as the credit spells them too: SQLite's LOWER() folds ASCII
+    # only, so « Édith Piaf » never matched its own casefolded key there.
+    spelled = [names[k] for k in keys]
     out: dict[str, dict] = {}
     for rid, did, name in (
         Artist.select(_raw(Artist.id), Artist.deezer_id, Artist.name)
         # An upload's artist is only a page for whoever may read its tracks:
         # the panel links the catalogue's artists only.
-        .where((fn.LOWER(Artist.name) << keys) & Artist.deezer_id.is_null(False))
+        .where(
+            ((fn.LOWER(Artist.name) << keys) | (Artist.name << spelled))
+            & Artist.deezer_id.is_null(False)
+        )
         .tuples()
     ):
         key = name.casefold()
@@ -429,7 +436,7 @@ def credits_backfill():
     from flask import current_app, request
 
     if request.method == "POST":
-        data = request.get_json(silent=True) or {}
+        data = _json_object()
         force = str(data.get("force") or request.args.get("force") or "").lower() in ("1", "true", "yes", "on")
         trackcredits.start(current_app._get_current_object(), force=force)
     return jsonify(trackcredits.status())

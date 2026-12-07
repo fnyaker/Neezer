@@ -116,7 +116,7 @@ def playlist_update(uid, playlist):
             "checked",
         )
         with db.atomic():
-            playlist.save()
+            playlist.save(only=[Playlist.name, Playlist.public])
             placcess.bump_version(playlist, None, request.user)
         flash("Playlist updated.", "success")
 

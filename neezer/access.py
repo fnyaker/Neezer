@@ -175,14 +175,22 @@ def _meta_get(key):
 
 
 def _meta_set(key, value):
-    from .db import Meta
+    from peewee import IntegrityError
 
-    row = Meta.get_or_none(Meta.key == key)
-    if row is None:
-        Meta.create(key=key, value=value)
-    else:
-        row.value = value
-        row.save()
+    from .db import Meta, db
+
+    if Meta.get_or_none(Meta.key == key) is None:
+        # Two first requests after an upgrade both find the key missing. The
+        # loser's INSERT is refused: inside a savepoint, so its transaction
+        # stays usable (PostgreSQL), and it falls through to the UPDATE
+        # instead of failing — which emptied its whole snapshot.
+        try:
+            with db.atomic():
+                Meta.create(key=key, value=value)
+            return
+        except IntegrityError:  # nosec B110 - the other request won: update below
+            pass
+    Meta.update(value=value).where(Meta.key == key).execute()
 
 
 def bump():
@@ -324,7 +332,9 @@ def _server_owner():
     if has_app_context():
         name = (current_app.config.get("DEEZER") or {}).get("sync_user")
     if name:
-        row = User.get_or_none(User.name == name)
+        # str(): IniConfig turns a name that looks numeric into a number, and
+        # PostgreSQL does not compare a text column with one.
+        row = User.get_or_none(User.name == str(name))
         if row is not None:
             return row
     return User.select().where(User.admin == True).order_by(User.name).first()  # noqa: E712

@@ -68,7 +68,7 @@ from flask import current_app, jsonify, request, session
 
 from ..db import RemoteLink, User, now
 from ..ratelimit import RateLimiter
-from . import login_required, webapi
+from . import _json_object, login_required, webapi
 from .party import server_ms
 
 LEVELS = ("queue", "read", "full", "admin")
@@ -735,6 +735,16 @@ _lock = threading.Lock()
 _channels: dict = {}  # (uid, device) -> _Channel
 
 
+def _drop_expired(ch, t):
+    """Under _lock. Forget the commands the player can no longer receive.
+
+    A command older than ``CMD_TTL`` is never delivered, yet the deque only
+    dropped by count: 64 dead commands stayed for the life of the channel, each
+    possibly a whole queue (5.2 MB measured for 4 000 tracks)."""
+    while ch.cmds and t - ch.cmds[0]["at"] >= CMD_TTL:
+        ch.cmds.popleft()
+
+
 def _channel(uid, device, create=True):
     """Under _lock."""
     t = time.monotonic()
@@ -828,7 +838,7 @@ def remote_links():
 @login_required
 def remote_link_create():
     user = request.webuser
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     level = data.get("level")
     if level not in LEVELS:
         return jsonify({"error": "unknown level"}), 400
@@ -941,6 +951,7 @@ def remote_host_poll(device):
             # last few seconds — that is exactly a command sent while it was
             # reconnecting.
             since = 0
+        _drop_expired(ch, t)
         cmds = [
             {k: c[k] for k in ("seq", "op", "args", "link")}
             for c in ch.cmds
@@ -975,19 +986,25 @@ def remote_host_publish(device):
     sv = _text(body.get("sv"), 40) or ""
     queue = body.get("queue")
     settings = body.get("settings")
+    # Cleaned before the lock (51 ms for a 4 000-track queue): the lock is the
+    # module's, shared by every player and every controller.
+    if isinstance(queue, list):
+        queue = clean_tracks(queue, MAX_QUEUE)
+    if isinstance(settings, dict):
+        settings = {
+            k: _clean(v)
+            for k, v in list(settings.items())[:160]
+            if isinstance(k, str) and 0 < len(k) <= 40
+        }
     t = time.monotonic()
     with _lock:
         ch = _channel(uid, device)
         ch.host_seen = t
         if isinstance(queue, list):
-            ch.queue = clean_tracks(queue, MAX_QUEUE)
+            ch.queue = queue
             ch.qv = qv
         if isinstance(settings, dict):
-            ch.settings = {
-                k: _clean(v)
-                for k, v in list(settings.items())[:160]
-                if isinstance(k, str) and 0 < len(k) <= 40
-            }
+            ch.settings = settings
             ch.sv = sv
         state["qv"] = ch.qv
         state["t"] = server_ms()
@@ -1015,7 +1032,7 @@ def remote_claim():
     throttled = not current_app.testing
     if throttled and _claim_limiter.is_blocked(ip):
         return jsonify({"error": "too many attempts, try again later"}), 429
-    token = (request.get_json(silent=True) or {}).get("token")
+    token = _json_object().get("token")
     link_id = _parse_token(token)
     link = live_link(link_id) if link_id else None
     owner = User.get_or_none(User.id == link.user_id) if link else None
@@ -1202,15 +1219,20 @@ def remote_cmd():
     link = _this_link()
     if link is None:
         return jsonify({"error": "not a remote session"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     op = data.get("op")
     raw = data.get("args") if isinstance(data.get("args"), dict) else {}
-    if op not in OPS:
+    if not isinstance(op, str) or op not in OPS:
         return jsonify({"error": "unknown command"}), 400
+    # Only `set` reads the channel (the settings the player published): every
+    # other command — a whole queue included — is cleaned before the lock, so
+    # one big queue never holds up the other players and controllers.
+    args = OPS[op][1](raw, None) if op != "set" else None
     t = time.monotonic()
     with _lock:
         ch = _channel(str(link.user_id), link.device)
-        args = OPS[op][1](raw, ch)
+        if op == "set":
+            args = _a_set(raw, ch)
         if args is None:
             return jsonify({"error": "invalid arguments"}), 400
         if not allows(link.level, op_level(op, args)):
@@ -1220,6 +1242,7 @@ def remote_cmd():
         cid = session.get("rc_cid") or "anon"
         ch.controllers[cid] = {"link": link.id, "seen": t}
         ch.seq += 1
+        _drop_expired(ch, t)
         ch.cmds.append({"seq": ch.seq, "op": op, "args": args, "link": link.id, "at": t})
         return jsonify({"seq": ch.seq})
 

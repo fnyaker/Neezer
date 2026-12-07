@@ -288,7 +288,7 @@ class DeezerImporter:
                 # It answered: whatever we thought before, this show is alive.
                 if channel.gone is not None:
                     channel.gone = None
-                    channel.save()
+                    channel.save(only=[PodcastChannel.gone])
                 self._progress(f"  • {channel.title}")
                 count += 1
             except ShowUnavailable as exc:
@@ -299,10 +299,15 @@ class DeezerImporter:
                     (PodcastChannel.deezer_id == str(sid))
                     & (PodcastChannel.user == self.user)
                 )
-                if channel is not None and channel.gone is None:
+                if channel is not None:
+                    first = channel.gone is None
+                    # Stamped again on every confirmation: a stamp left at the
+                    # first verdict was older than GONE_RECHECK for ever after,
+                    # and the show was asked at every sync.
                     channel.gone = now()
-                    channel.save()
-                    logger.info("Podcast %s is gone from Deezer; kept locally", sid)
+                    channel.save(only=[PodcastChannel.gone])
+                    if first:
+                        logger.info("Podcast %s is gone from Deezer; kept locally", sid)
                 self._progress(f"  • podcast {sid} is gone from Deezer (kept locally)")
             except Exception as exc:  # one bad show shouldn't abort the sync
                 logger.warning("Failed to refresh podcast %s: %s", sid, exc)

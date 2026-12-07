@@ -324,12 +324,15 @@ export const api = {
     req("/discover/prefs", { method: "PUT", body: body({ level }) }),
   // A person's own listening history: the rows the player already reports
   // (neezer/listening.py), newest first, with a summary of the last 30 days.
-  history: ({ before = null, beforeId = null, limit = 50, outcome = null } = {}) => {
+  // `summary: false` on a « load more »: the summary does not depend on the
+  // cursor and the first page already brought it (four statements saved a page).
+  history: ({ before = null, beforeId = null, limit = 50, outcome = null, summary = true } = {}) => {
     const q = new URLSearchParams();
     if (before) q.set("before", before);
     if (beforeId != null) q.set("before_id", String(beforeId));
     q.set("limit", String(limit));
     if (outcome) q.set("outcome", outcome);
+    if (!summary) q.set("summary", "0");
     return req("/history?" + q.toString());
   },
   // A person's year in review (neezer/recap.py): the years that hold at least

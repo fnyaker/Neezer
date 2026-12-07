@@ -30,6 +30,7 @@
   import { online } from "../lib/net.js";
   import { logInfo } from "../lib/log.js";
   import { isDownloaded, getObjectURL, touch } from "../lib/offline.js";
+  import { nativeHas } from "../lib/nativeoffline.js";
   import {
     isCached,
     getCachedAudioURL,
@@ -352,6 +353,7 @@
   let lastAdvance = 0;
   let recovering = false;
   let recoverAttempts = 0;
+  let recoverFloor = 0; // track time a recovery on a slice must get past to count as progress
   let recoverDeadline = null; // hard timeout so a recovery can't wedge forever
   // Has the current track ever produced audio progress? A track that never has
   // (first play of a cold Deezer track being archived/transcoded server-side)
@@ -597,6 +599,9 @@
     el.preload = "auto";
     const wasSlice = audioOffset > 0.05;
     audioOffset = wasSlice ? pos : 0;
+    // A slice reopened at `pos` reports `pos` at its very first timeupdate:
+    // that is the reload, not progress (see onTime).
+    recoverFloor = wasSlice ? pos + 0.25 : 0;
     el.src = curIsBlob && curBlobUrl ? curBlobUrl : sourceUrl(cur, audioOffset);
     el.load();
     const cleanup = () => {
@@ -714,7 +719,15 @@
   $: trackListenState($player.playing);
   // Persist an episode's position the moment it's paused — a pause is often the
   // last thing that runs before the tab is backgrounded and frozen.
-  $: if (!$player.playing) savePodcastProgress(true);
+  // Once per pause, not once per store change while paused: the statement
+  // re-runs on every `$player` update, and a volume drag on a paused episode was
+  // one forced POST per input event.
+  let podWasPlaying = false;
+  $: notePodcastPause($player.playing);
+  function notePodcastPause(p) {
+    if (!p && podWasPlaying) savePodcastProgress(true);
+    podWasPlaying = p;
+  }
   function trackListenState(p) {
     if (p && !listenMark) listenMark = Date.now();
     else if (!p && listenMark) {
@@ -722,24 +735,33 @@
       listenMark = 0;
     }
   }
-  function flushListen(nextId = null) {
-    if (listenId && listenId !== nextId) {
+  // Closed listens waiting for their turn on the link. The COUNT is closed at
+  // the track change itself (closeListen, synchronous); only the request waits
+  // for the ladder's last rung. Closing it at the rung charged a title skipped
+  // before its rung to the title before it, and never reported the skipped one
+  // (the ladder drops the rungs of a track that is left).
+  let pendingListens = [];
+  function closeListen(nextId = null) {
+    if (listenId === nextId) return;
+    if (listenId) {
       const played = listenAccum + (listenMark ? Date.now() - listenMark : 0);
       const listened = Math.max(0, Math.round(played / 1000));
       const s = get(player);
-      noteSession(s, listenId, listened);
-      if (s.context && s.context.kind === "flow") flowHeard(listenId, listened);
-      api.reportListen({
-        id: listenId,
-        listened,
-        next_id: nextId,
-        context: s.context || null,
-        shuffle: s.shuffle,
-      });
+      pendingListens.push({ id: listenId, listened, next_id: nextId, context: s.context || null, shuffle: s.shuffle });
     }
     listenId = nextId;
     listenAccum = 0;
     listenMark = get(player).playing ? Date.now() : 0;
+  }
+  function flushListen(nextId = null) {
+    closeListen(nextId);
+    const due = pendingListens;
+    pendingListens = [];
+    for (const l of due) {
+      noteSession(get(player), l.id, l.listened);
+      if (l.context && l.context.kind === "flow") flowHeard(l.id, l.listened);
+      api.reportListen(l);
+    }
   }
 
   // ReplayGain, preloaded — never fetched from under a playing track.
@@ -833,6 +855,11 @@
   function savePodcastProgress(force = false) {
     const cur = get(current);
     if (!cur || !cur.podcast || !audio) return;
+    // Only while the element CARRIES this episode: during a change of track
+    // (a paused one included: the sleep timer's « fin du titre ») `current` is
+    // already the next episode while the element still holds the one that
+    // ended, and its position would be written onto the next one.
+    if (loadingTrack || trackKey(cur) !== curId) return;
     const now = Date.now();
     if (!force && now - lastPodSave < 5000) return;
     lastPodSave = now;
@@ -868,6 +895,12 @@
   function teardownAudio() {
     cancelCrossfade(false);
     trimmedId = null;
+    loadToken++; // a load still resolving its source must not attach it now
+    loadingTrack = false;
+    // The head's hand-over would go on loading `?start=` on the idle element.
+    cancelHeadHandover();
+    curIsHead = false;
+    flushListen(null); // playback stops here: report the last title
     cancelRecovery();
     cancelSwitch();
     cancelSeekChase();
@@ -1179,6 +1212,11 @@
 
   async function loadTrackInner(track, opts, token) {
     const firstLoad = curId === null;
+    // A quality switch (or a hand-over to a fresh element) still preloading is
+    // for the track that is leaving: left alive, its `loadedmetadata` seeked
+    // the pool's idle element — the one the next crossfade or head hand-over
+    // uses — to the OLD title's position.
+    cancelSwitch();
     // A crossfade in flight is for a track that is no longer where we are
     // going. Do not restore the outgoing element's level: it is about to be
     // given a new source anyway, and the skip ramp below owns it from here.
@@ -1219,6 +1257,7 @@
     }
     curId = trackKey(track);
     audioOffset = 0;
+    closeListen(trackRef(track)); // the outgoing title's play time stops HERE
     // From here, everything that is not the audio itself waits its turn behind
     // it (see lib/ladder.js).
     beginTrack(trackKey(track));
@@ -1270,7 +1309,12 @@
     // meant to be immediate; the overlap is for the end of a track.
     const soften =
       !adopt && !firstLoad && get(crossfadeEnabled) && get(crossfadeOnSkip) && get(player).playing;
-    const srcPromise = adopt ? Promise.resolve({ url: audio.src, blob: false }) : resolveSource(track, curQ);
+    // Not the head when the title resumes past it (a restored session, an
+    // episode): the seek clamped to the head's end and the title resumed at
+    // 0:06 instead of where it was left.
+    const srcPromise = adopt
+      ? Promise.resolve({ url: audio.src, blob: false })
+      : resolveSource(track, curQ, { head: resumeAt < HEAD_SECONDS - 0.5 });
     if (soften) {
       fadeElement(audio, 0, SKIP_FADE);
       // On the fade's own clock, never a bare timer: in the background a
@@ -1279,7 +1323,10 @@
     }
     const src = await srcPromise;
     // A newer load may have superseded us while reading the blob from IndexedDB.
-    if (curId !== trackKey(track)) {
+    // By its TOKEN, not the id: A → B → A leaves the id equal for the first
+    // load of A, which then attached too (two requests for A, and its blob URL
+    // revoked under the element by the second).
+    if (token !== loadToken) {
       if (src.blob) {
         try {
           URL.revokeObjectURL(src.url);
@@ -1575,7 +1622,17 @@
     // Reflect the intent on the bar right away (also stops the thumb snapping
     // back under the pointer between input events while dragging).
     player.setProgress(t, dur);
-    const plan = seekPlan(audio, t, { direct: curIsBlob || isNativeEl(audio) });
+    // Behind the start of a slice: its own zero is the offset, so the element
+    // cannot reach back. Decided BEFORE the plan, which reads the element's
+    // ranges: they are in ELEMENT time, where a track time behind the offset is
+    // just a small number the slice has buffered — the seek went « direct » and
+    // landed on the slice's start. Ask the server for a new one, without
+    // landing on 0.
+    if (audioOffset > 0.05 && t < audioOffset - 0.5) {
+      startSeekChase(t, dur, { hold: true });
+      return;
+    }
+    const plan = seekPlan(audio, elementTime(t), { direct: curIsBlob || isNativeEl(audio) });
     if (plan === "direct") {
       safeSeek(t);
       watchSeek(t, dur);
@@ -1585,9 +1642,7 @@
       seekOnceLoaded(t);
       return;
     }
-    // Behind the start of a slice: its own zero is the offset, so the element
-    // cannot reach back. Ask the server for a new one, without landing on 0.
-    startSeekChase(t, dur, { hold: audioOffset > 0.05 && t < audioOffset - 0.5 });
+    startSeekChase(t, dur);
   }
 
   let seekWatch = null;
@@ -1638,9 +1693,13 @@
     if (!el) return;
     cancelSeekWatch();
     const shown = dur || get(player).duration;
-    const elT = elementTime(t);
     const onAvail = () => {
-      if (!chase || chase.hold || !seekableAt(chase.el, elT)) return;
+      if (!chase || chase.hold) return;
+      // In the time of the source the element carries NOW: the chase's own
+      // reload changes the offset (reloadForChase), and a target computed at
+      // the start landed the old offset too early.
+      const elT = elementTime(t);
+      if (!seekableAt(chase.el, elT)) return;
       const target = chase.el;
       cancelSeekChase();
       try {
@@ -1651,7 +1710,7 @@
       player.setProgress(t, shown);
       if (get(player).playing) target.play().catch(() => {});
     };
-    chase = { t, elT, el, hold: !!opts.hold, onAvail, reloadTimer: null, capTimer: null };
+    chase = { t, el, hold: !!opts.hold, onAvail, reloadTimer: null, capTimer: null };
     chasing = true;
     // Listeners live on the ELEMENT, so they survive the reload's src change.
     el.addEventListener("progress", onAvail);
@@ -1712,7 +1771,14 @@
     audioOffset = at;
     el.src = sourceUrl(cur, at);
     el.load();
-    if (!at) return;
+    if (!at && mine.t > 0.05) {
+      // The whole file, from its start: the target is reachable in it, so the
+      // chase lands it (a « hold » was only about the slice that just left —
+      // kept, it left the element paused until the 90 s cap).
+      mine.hold = false;
+      return;
+    }
+    // A slice opened at the target (or the very start asked for): play it.
     cancelSeekChase();
     lastKnownTime = at;
     player.setProgress(at, get(player).duration);
@@ -1762,8 +1828,12 @@
     }
     cancelSeekChase(); // the swap changes elements — a chase would misfire
     switching = true;
-    const pos = trackTime();
-    audioOffset = 0;
+    const old = audio;
+    // Where the playing element IS, read when it is needed: the preload takes
+    // a moment (replaying it is heard), and a seek made meanwhile must hold.
+    // The offset is the OLD source's and stays until the swap: cleared here it
+    // left a slice that kept playing (preload, cancel, abort) 5.7 s behind.
+    const here = () => (audio === old ? trackTime() : 0);
     incoming.volume = audio.volume;
     incoming.muted = audio.muted;
     incoming.preload = "auto"; // may carry preload=none from a paused restore
@@ -1772,9 +1842,12 @@
 
     let done = false;
     let failTimer = null;
+    // Paused until the swap, so netyield does not see it wanting the link: say
+    // so (the person asked for this), until it is promoted or dropped.
+    needLink(incoming, true);
     const onMeta = () => {
       try {
-        incoming.currentTime = pos;
+        incoming.currentTime = here();
       } catch {
         /* not seekable yet */
       }
@@ -1782,6 +1855,7 @@
     const cleanup = () => {
       clearTimeout(failTimer);
       switchCleanup = null;
+      needLink(incoming, false);
       incoming.removeEventListener("loadedmetadata", onMeta);
       incoming.removeEventListener("canplay", swap);
       incoming.removeEventListener("error", abort);
@@ -1821,13 +1895,21 @@
         switching = false;
         return;
       }
+      if (audio !== old) {
+        switching = false;
+        return;
+      }
+      const target = here();
+      const off = Math.abs(incoming.currentTime - target);
       try {
-        if (Math.abs(incoming.currentTime - pos) > 0.05) incoming.currentTime = pos;
+        // Close the gap the preload opened when the bytes are there; past 1.5 s
+        // it is a seek the person made, honoured whatever it costs.
+        if (off > 0.05 && (bufferedAt(incoming, target) || off > 1.5)) incoming.currentTime = target;
       } catch {
         /* ignore */
       }
-      const old = audio;
       audio = incoming; // make it active BEFORE play so the handlers accept it
+      audioOffset = 0; // the new source is the whole file
       curQ = newQ;
       registerSource(incoming);
       // The idle element still carries the gain of whatever it last played (a
@@ -2277,7 +2359,11 @@
     // the retry delay scaled by that budget, a track the server refused (Deezer
     // switched off or unreachable, never archived) was reloaded every 15 ms,
     // 70 requests a second, for as long as it stayed on screen.
-    if (recoverAttempts && trackTime() > Math.max(lastPos, 0)) recoverAttempts = 0;
+    // On a `?start=` slice the same trap had a second door: the reload reopens
+    // the slice AT the position, so its first timeupdate (element time 0) reads
+    // as track time `pos` > lastPos — the budget was cleared at every attempt
+    // and a broken slice was reloaded every 0.8 s for ever (recoverFloor).
+    if (recoverAttempts && trackTime() > Math.max(lastPos, 0, recoverFloor)) recoverAttempts = 0;
     if (providerSkips && trackTime() > Math.max(lastPos, 0)) providerSkips = 0;
     // A live, on-the-fly transcoded stream (e.g. Opus/ogg piped from ffmpeg)
     // has no Content-Length, so audio.duration is Infinity/NaN. Fall back to
@@ -2623,6 +2709,11 @@
     incoming.load();
     incoming.volume = audio.volume;
     incoming.muted = audio.muted;
+    // A skip's incoming title is what the person just tapped, and it is paused
+    // until it can play: netyield must be told, or a prefetch or a download
+    // shares the link with it for up to SKIP_READY_MS. (The end-of-track
+    // fade's preload is a preload: it takes its turn.)
+    if (skip) needLink(incoming, true);
     setFade(incoming, 0); // silent until the ramp starts
     // Its OWN ReplayGain, snapped before its first audible sample. This is the
     // whole reason the graph carries a gain per source: during the overlap both
@@ -2740,7 +2831,9 @@
     x.phase = "fading";
     const old = audio;
     x.old = old;
-    el.play().catch(() => cancelCrossfade());
+    el.play().catch(() => {
+      if (xfade === x) cancelCrossfade(); // never a fade armed since
+    });
     fadeElement(el, 1, x.fade);
     fadeElement(old, 0, x.fade);
     adoptIncoming(x);
@@ -2822,6 +2915,8 @@
   // hear.
   function adoptIncoming(x, ready = true) {
     const el = x.el;
+    // Promoted: from here its own events say whether it needs the link.
+    if (x.skip) needLink(el, false);
     audio = el;
     curId = trackKey(x.track);
     curQ = x.q;
@@ -2869,6 +2964,7 @@
     if (x.isBlob) touch(trackKey(x.track));
     pushRecent(x.track);
     updateMediaSession(x.track, { art: false });
+    closeListen(trackRef(x.track)); // the outgoing title's play time stops HERE
     trimmedId = null;
     // A crossfade reaches a new current track without going through loadTrack,
     // so the ladder has to be opened and closed here — this element is already
@@ -2943,6 +3039,7 @@
     clearTimeout(x.endTimer);
     clearTimeout(x.giveUp);
     if (x.skip) x.skip.resolve(false); // a no-op once it has resolved true
+    if (x.skip) needLink(x.el, false);
     if (x.onMeta) x.el.removeEventListener("loadedmetadata", x.onMeta);
     if (x.onReady) x.el.removeEventListener("canplay", x.onReady);
 
@@ -3225,7 +3322,11 @@
   async function hintUrl(track) {
     const key = trackKey(track);
     const abs = (u) => new URL(u, window.location.href).href;
-    if (isDownloaded(key)) {
+    // Only a file the APP keeps is of use to it. A download kept by the page
+    // is a blob the app cannot read: asking for its URL read two IndexedDB
+    // records and made an object URL just to revoke it, for up to 200 titles
+    // as the app went to the background.
+    if (isDownloaded(key) && nativeHas(key)) {
       try {
         const u = await getObjectURL(key);
         if (u && u.startsWith("blob:")) URL.revokeObjectURL(u);

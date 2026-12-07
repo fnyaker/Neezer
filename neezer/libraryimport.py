@@ -478,7 +478,23 @@ class YoutubeSource:
         archive_dir = _archive_dir(self.app)
         return [yt.upsert_track(youtube_from_hit(h), archive_dir) for h in hits]
 
-    def _artist(self, ref, name):
+    @staticmethod
+    def _artists_by_name():
+        """``{lowered name: artist id}``, a Deezer artist first, in ONE read.
+
+        Folded in Python, not with SQL ``LOWER``: SQLite's only folds A–Z, so
+        "Édith Piaf" never equalled its lowered form and got a second row. And
+        ``LOWER`` was a table scan per followed channel."""
+        out = {}
+        for aid, name in (
+            Artist.select(Artist.id, Artist.name)
+            .order_by(Artist.deezer_id.is_null(), Artist.id)
+            .tuples()
+        ):
+            out.setdefault((name or "").lower(), aid)
+        return out
+
+    def _artist(self, ref, name, known=None):
         """The library's artist of that name when there is one (the same person
         is not a second row because YouTube spells their id differently), else
         a row of YouTube's own. Either way the ref is remembered."""
@@ -487,12 +503,10 @@ class YoutubeSource:
 
         row = None
         if name:
-            row = (
-                Artist.select()
-                .where(fn.LOWER(Artist.name) == name.lower())
-                .order_by(Artist.deezer_id.is_null(), Artist.id)
-                .first()
-            )
+            if known is None:
+                known = self._artists_by_name()
+            found = known.get(name.lower())
+            row = Artist.get_or_none(Artist.id == found) if found is not None else None
         if row is None:
             aid = ids.youtube_artist_uuid(ref)
             row = Artist.get_or_none(Artist.id == aid) or library.create_or_get(
@@ -511,7 +525,12 @@ class YoutubeSource:
                 tracks = self._tracks(items)
             return _star(StarredTrack, user.id, [t.id for t in tracks])
         if kind == "artists":
-            rows = [self._artist(i["ref"], i.get("name") or "") for i in items]
+            known = self._artists_by_name()
+            rows = []
+            for i in items:
+                row = self._artist(i["ref"], i.get("name") or "", known)
+                known.setdefault((row.name or "").lower(), row.id)
+                rows.append(row)
             return _star(StarredArtist, user.id, [a.id for a in rows])
         if kind == "albums":
             starred = []
@@ -600,6 +619,12 @@ def forget_account(account_id):
 
 _runs: dict = {}  # account id -> live progress of a run in flight
 _runs_lock = threading.Lock()
+_pending: dict = {}  # account id -> {kind: {ref: item}} ticked while its run is in flight
+# The daily watcher finds every person's account due together (at boot, at the
+# same hour): they take turns, so the number of threads working and of database
+# connections does not grow with the number of members.
+DUE_AT_ONCE = 2
+_due_slots = threading.BoundedSemaphore(DUE_AT_ONCE)
 
 
 def status(account_id):
@@ -656,6 +681,14 @@ def _yield():
     time.sleep(PAUSE)
 
 
+class _Unlinked(Exception):
+    """The account was unlinked while its import ran."""
+
+
+def _linked(account_id):
+    return ProviderAccount.select().where(ProviderAccount.id == account_id).exists()
+
+
 def run(app, account_id, kinds=None, only=None) -> dict:
     """Import what is new in the account (``kinds``: those asked, else the ones
     its options import automatically; ``only``: ``{kind: [item]}``, those very
@@ -696,6 +729,10 @@ def run(app, account_id, kinds=None, only=None) -> dict:
             for i in range(0, len(items), step):
                 batch = items[i : i + step]
                 added += source.apply(kind, batch, user) or 0
+                if not _linked(row.id):
+                    # Unlinked while this batch ran: nothing more is imported,
+                    # and nothing is written back for an account that is gone.
+                    raise _Unlinked()
                 _remember(row.id, kind, [x["ref"] for x in batch])
                 report["added"][kind] = added
                 _note(account_id, done=min(i + step, len(items)), added=dict(report["added"]))
@@ -704,6 +741,10 @@ def run(app, account_id, kinds=None, only=None) -> dict:
             report["added"][kind] = added
             _note(account_id, added=dict(report["added"]))
         row.status = "ok"
+    except _Unlinked:
+        logger.info("Library import of account %s stopped: the account was unlinked", row.id)
+        report["error"], report["reason"] = "compte délié", "gone"
+        return report
     except ProviderAuth as exc:
         report["error"], report["reason"] = str(exc)[:200], "auth"
         row.status = "auth"
@@ -718,8 +759,9 @@ def run(app, account_id, kinds=None, only=None) -> dict:
     ProviderAccount.update(status=row.status, checked=now()).where(
         ProviderAccount.id == row.id
     ).execute()
-    if not only:
-        opts = options(ProviderAccount.get_by_id(row.id))  # the default may have moved meanwhile
+    fresh = None if only else ProviderAccount.get_or_none(ProviderAccount.id == row.id)
+    if fresh is not None:
+        opts = options(fresh)  # the default may have moved meanwhile
         opts["last"] = report
         _save_options(row, opts)
     if any(report["added"].values()):
@@ -729,15 +771,36 @@ def run(app, account_id, kinds=None, only=None) -> dict:
     return report
 
 
-def start(app, account_id, kinds=None, only=None) -> bool:
-    """``run`` on a thread, one at a time per account. False when one runs."""
+def _take_pending(key):
+    """The items ticked while the account's run was in flight, or — under the
+    same lock, so none can slip in between — the end of that run."""
+    with _runs_lock:
+        waiting = _pending.pop(key, None)
+        if not waiting:
+            _runs.pop(key, None)
+            return None
+    return {kind: list(items.values()) for kind, items in waiting.items()}
+
+
+def start(app, account_id, kinds=None, only=None, background=False) -> bool:
+    """``run`` on a thread, one at a time per account. False when one runs —
+    the items of ``only`` are then kept, and that run imports them before it
+    ends. ``background``: started by the daily watcher, so it waits its turn
+    (``DUE_AT_ONCE`` at a time) instead of every account running together."""
     key = str(account_id)
     with _runs_lock:
         if key in _runs:
+            for kind, items in (only or {}).items():
+                held = _pending.setdefault(key, {}).setdefault(kind, {})
+                for item in items:
+                    held[str(item["ref"])] = item
             return False
         _runs[key] = {"running": True, "kind": None, "phase": "connect", "done": 0, "total": None, "added": {}}
 
     def work(own_connection=True):
+        waited = background and own_connection
+        if waited:
+            _due_slots.acquire()  # before a connection is opened
         try:
             if own_connection:
                 open_connection(reuse=True)
@@ -748,9 +811,17 @@ def start(app, account_id, kinds=None, only=None) -> bool:
                 except Exception:
                     logger.debug("library import: renice failed", exc_info=True)
             run(app, account_id, kinds=kinds, only=only)
+            while True:
+                more = _take_pending(key)
+                if more is None:
+                    break
+                run(app, account_id, only=more)
         finally:
             with _runs_lock:
                 _runs.pop(key, None)
+                _pending.pop(key, None)
+            if waited:
+                _due_slots.release()
             if own_connection:
                 try:
                     close_connection()
@@ -765,6 +836,7 @@ def start(app, account_id, kinds=None, only=None) -> bool:
         else:
             with _runs_lock:
                 _runs.pop(key, None)
+                _pending.pop(key, None)
         return True
     threading.Thread(target=work, name=f"library-import-{key[:8]}", daemon=True).start()
     return True
@@ -864,7 +936,7 @@ def set_items(app, row, kind, refs, on):
     """Tick or untick items. Unticked: never imported again, and an artist's
     or an album's star comes off (a playlist stays). Ticked: imported now, on
     a thread (``imported`` False when a run already in flight holds the
-    account: the next run takes them). Returns ``{"on", "imported"}``."""
+    account: that run takes them before it ends). Returns ``{"on", "imported"}``."""
     refs = list(dict.fromkeys(str(r)[:64] for r in refs))
     account = str(row.id)
     if on:
@@ -937,7 +1009,7 @@ def run_due(app):
     for mine in rows.values():
         row = _default_of(mine)
         if row is not None and due(row):
-            start(app, row.id)
+            start(app, row.id, background=True)
 
 
 _thread = None

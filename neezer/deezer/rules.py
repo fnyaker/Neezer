@@ -24,6 +24,7 @@ of these may I delete first?". The doing is in ``backfill`` and ``cleanup``.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 
@@ -121,15 +122,18 @@ def _coerce(key, raw):
     if key in _BOOLS:
         return str(raw).strip().lower() in ("1", "true", "yes", "on")
     if key in _INTS:
+        # inf overflows int() and nan slips through every comparison of
+        # ``clamp``: neither is a number anybody set.
         try:
             return int(float(raw))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
     if key in _FLOATS:
         try:
-            return float(raw)
-        except (TypeError, ValueError):
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
             return None
+        return value if math.isfinite(value) else None
     if key in _CHOICES:
         value = str(raw).strip()
         return value if value in _CHOICES[key] else None

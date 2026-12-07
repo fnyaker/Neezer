@@ -96,6 +96,11 @@ _building = {"deezer": False, "youtube": False}
 _progress = {"deezer": (0, 0), "youtube": (0, 0)}
 _errors = {"deezer": None, "youtube": None}
 _attempted = {"deezer": False, "youtube": False}
+# When each kind was last attempted (monotonic). ``_attempted`` alone is set by
+# good builds too and never cleared, so a pool past its 24 h was never rebuilt
+# for the life of the process: a stale pool is retried once per REBUILD_RETRY_S.
+_attempted_at = {"deezer": float("-inf"), "youtube": float("-inf")}
+REBUILD_RETRY_S = 3600.0
 _client_override = None
 _boot_started = False
 
@@ -220,6 +225,7 @@ def reset_state() -> None:
             _progress[kind] = (0, 0)
             _errors[kind] = None
             _attempted[kind] = False
+            _attempted_at[kind] = float("-inf")
     with _related_lock:
         _related_queue.clear()
         _related_queued.clear()
@@ -792,6 +798,7 @@ def _save(app, kind, snapshot) -> bool:
         _progress[kind] = (0, 0)
         _building[kind] = False
         _attempted[kind] = True
+        _attempted_at[kind] = time.monotonic()
     if not accepted:
         logger.info(
             "onboarding: kept the previous %s pool (%d cards); new build: %s",
@@ -831,6 +838,7 @@ def _worker(app, kind) -> None:
             _progress[kind] = (0, 0)
             _errors[kind] = _errors[kind] or "error"
             _attempted[kind] = True
+            _attempted_at[kind] = time.monotonic()
 
 
 def _set_progress(kind, done, total):
@@ -849,7 +857,12 @@ def ensure_build(app, kind="deezer", force=False) -> bool:
     with _lock:
         if _building[kind] and not force:
             return False
-        if not force and _attempted[kind] and snapshot is not None:
+        if (
+            not force
+            and _attempted[kind]
+            and snapshot is not None
+            and time.monotonic() - _attempted_at[kind] < REBUILD_RETRY_S
+        ):
             return False
         _building[kind] = True
         _progress[kind] = (0, 0)
@@ -881,6 +894,7 @@ def ensure_feed(app, user=None, library_count=None, force=False) -> bool:
         with _lock:
             _errors["deezer"] = _errors["deezer"] or "disabled"
             _attempted["deezer"] = True
+            _attempted_at["deezer"] = time.monotonic()
     elif force or not _attempted["deezer"]:
         return ensure_build(app, "deezer", force=force)
     if library_count >= 24:
@@ -1152,14 +1166,14 @@ def _related_worker(app) -> None:
             except Exception:
                 logger.warning("onboarding: related worker failed for %s", ref, exc_info=True)
                 with _related_lock:
-                    _related_status[ref] = {"state": "error", "error": "error"}
+                    _related_status[ref] = _related_error("error")
 
 
 def _run_related(app, ref) -> None:
     client = public_client()
     if client is None:
         with _related_lock:
-            _related_status[ref] = {"state": "error", "error": "deezer-unreachable"}
+            _related_status[ref] = _related_error("deezer-unreachable")
         return
     try:
         payload = client.get_artist_related(str(ref), 0, RELATED_MAX)
@@ -1168,13 +1182,13 @@ def _run_related(app, ref) -> None:
 
         code = "deezer-unreachable" if is_transport_failure(exc) else "error"
         with _related_lock:
-            _related_status[ref] = {"state": "error", "error": code}
+            _related_status[ref] = _related_error(code)
         return
     rows = payload.get("data") if isinstance(payload, dict) else payload
     rows = [row for row in (rows or ()) if isinstance(row, dict) and valid_deezer_ref(row.get("id"))]
     if not rows:
         with _related_lock:
-            _related_status[ref] = {"state": "error", "error": "empty"}
+            _related_status[ref] = _related_error("empty")
         return
     cards = []
     link_rows = []
@@ -1210,7 +1224,7 @@ def _run_related(app, ref) -> None:
         )
     if not link_rows:
         with _related_lock:
-            _related_status[ref] = {"state": "error", "error": "empty"}
+            _related_status[ref] = _related_error("empty")
         return
     from ..db import db
 
@@ -1224,13 +1238,24 @@ def _run_related(app, ref) -> None:
         _related_status.pop(ref, None)
 
 
+#: How long a failed lookup is remembered before it is tried again: the
+#: ``retry_after`` the client is told, so its retry can actually succeed.
+RELATED_RETRY = {"busy": 30.0, "empty": 3600.0}
+RELATED_RETRY_DEFAULT = 15.0
+
+
+def _related_error(code) -> dict:
+    wait = RELATED_RETRY.get(code, RELATED_RETRY_DEFAULT)
+    return {"state": "error", "error": code, "until": time.monotonic() + wait}
+
+
 def request_related(app, ref) -> dict:
     ref = str(ref)
     with _related_lock:
         if ref in _related_queued:
             return {"state": "pending", "retry_after": 1}
         if len(_related_queue) >= RELATED_QUEUE:
-            _related_status[ref] = {"state": "error", "error": "busy"}
+            _related_status[ref] = _related_error("busy")
             return {"state": "error", "error": "busy", "retry_after": 30}
         _related_queue.append(ref)
         _related_queued.add(ref)
@@ -1260,8 +1285,14 @@ def run_related_now(app, ref) -> None:
 def related_state(app, ref) -> dict:
     with _related_lock:
         status = _related_status.get(str(ref))
+        # An error is a fact for as long as the client was told to wait, not
+        # for the life of the process: past that it is forgotten, so the next
+        # call asks again (and the table does not keep every failed ref).
+        if status is not None and status.get("until", float("inf")) <= time.monotonic():
+            _related_status.pop(str(ref), None)
+            status = None
     if status is not None:
-        return dict(status)
+        return {k: v for k, v in status.items() if k != "until"}
     return {"state": "pending", "retry_after": 1}
 
 
@@ -1504,23 +1535,27 @@ def picture(app, entity_id, size=250, fetch=True):
             stream=True,
             headers={"User-Agent": "Neezer/1 onboarding"},
         ) as response:
+            # Every refusal is remembered, not only an exception: a portrait
+            # that answers 404 or a type we refuse was fetched again on every
+            # view of the page.
             if response.status_code != 200:
-                return None
+                gone = 400 <= response.status_code < 500 and response.status_code != 429
+                return _picture_refused(failure_key, PICTURE_REFUSED_S if gone else 60.0)
             content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip()
             if content_type not in ("image/jpeg", "image/png"):
-                return None
+                return _picture_refused(failure_key, PICTURE_REFUSED_S)
             length = int(response.headers.get("Content-Length") or 0)
             if length > PICTURE_MAX:
-                return None
+                return _picture_refused(failure_key, PICTURE_REFUSED_S)
             data = bytearray()
             for chunk in response.iter_content(64 * 1024):
                 data.extend(chunk)
                 if len(data) > PICTURE_MAX:
-                    return None
+                    return _picture_refused(failure_key, PICTURE_REFUSED_S)
             if content_type == "image/jpeg" and bytes(data[:2]) != b"\xff\xd8":
-                return None
+                return _picture_refused(failure_key, PICTURE_REFUSED_S)
             if content_type == "image/png" and bytes(data[:4]) != b"\x89PNG":
-                return None
+                return _picture_refused(failure_key, PICTURE_REFUSED_S)
             extension = ".jpg" if content_type == "image/jpeg" else ".png"
             path = os.path.join(directory, digest + extension)
             temporary = path + ".tmp"
@@ -1535,6 +1570,21 @@ def picture(app, entity_id, size=250, fetch=True):
         with _picture_lock:
             _picture_failures[failure_key] = time.monotonic() + 60.0
         return None
+
+
+#: How long a portrait its host refused (4xx, not an image, too large) is left alone.
+PICTURE_REFUSED_S = 3600.0
+#: Portraits fetched at once: a page of 24 cards used to open 24-48 connections.
+PICTURE_SLOTS = 3
+_picture_slots = threading.BoundedSemaphore(PICTURE_SLOTS)
+
+
+def _picture_refused(failure_key, seconds) -> None:
+    with _picture_lock:
+        if len(_picture_failures) > 2000:
+            _picture_failures.clear()
+        _picture_failures[failure_key] = time.monotonic() + seconds
+    return None
 
 
 _picture_fetching = set()
@@ -1552,7 +1602,8 @@ def request_picture(app, entity_id, size=250):
 
     def work():
         try:
-            picture(app, entity_id, size)
+            with _picture_slots:
+                picture(app, entity_id, size)
         finally:
             with _picture_lock:
                 _picture_fetching.discard(key)
@@ -1582,6 +1633,7 @@ def install_snapshot(app, kind, cards, built_at=None, sources_map=None) -> None:
         _loaded.pop(kind, None)
         _errors[kind] = None
         _attempted[kind] = True
+        _attempted_at[kind] = time.monotonic()
 
 
 def build_now(app, kind="deezer", client=None) -> dict:

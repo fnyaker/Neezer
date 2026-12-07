@@ -40,6 +40,7 @@ from ..services import listfile, match, spotify, ytmusic
 from . import (
     _db_playlist_track_rows,
     _is_admin,
+    _json_object,
     _provider,
     _resolve_db_playlist,
     _user_starred,
@@ -133,7 +134,12 @@ def _client(service, user_id):
             raise ServiceAuthError("Reconnectez le compte Spotify.") from exc
 
         def persist(new):
-            _store(user_id, "spotify", json.dumps(new), None)
+            # Update only: a token refreshed by an export still running must
+            # not bring back a link its owner removed meanwhile (`_store`
+            # creates the row when it is gone).
+            ServiceLink.update(data=encrypt_password(json.dumps(new)), updated=now()).where(
+                (ServiceLink.user == user_id) & (ServiceLink.service == "spotify")
+            ).execute()
 
         return spotify.Client(client_id, creds, on_update=persist)
     return ytmusic.Client(secret)
@@ -189,16 +195,20 @@ def services_spotify_app():
     """The operator's Spotify app (admin): its client id, or none."""
     if not _is_admin():
         return jsonify({"error": "forbidden"}), 403
-    value = str((request.get_json(silent=True) or {}).get("client_id") or "").strip()
+    value = str(_json_object().get("client_id") or "").strip()
     if value and not _CLIENT_ID_RE.fullmatch(value):
         return jsonify({"error": "Un Client ID Spotify fait 32 caractères hexadécimaux."}), 400
-    Meta.delete().where(Meta.key.in_([SPOTIFY_CLIENT_KEY, SPOTIFY_REDIRECT_KEY])).execute()
+    # Refuse BEFORE touching what is saved, and replace it in one transaction:
+    # a refusal (or a crash between the two writes) used to leave Spotify
+    # unconfigured for every user.
     redirect_uri = _redirect_here()
     if len(redirect_uri) > 256:
         return jsonify({"error": "L'adresse de ce serveur est trop longue pour Spotify."}), 400
-    if value:
-        Meta.create(key=SPOTIFY_CLIENT_KEY, value=value)
-        Meta.create(key=SPOTIFY_REDIRECT_KEY, value=redirect_uri)
+    with Meta._meta.database.atomic():
+        Meta.delete().where(Meta.key.in_([SPOTIFY_CLIENT_KEY, SPOTIFY_REDIRECT_KEY])).execute()
+        if value:
+            Meta.create(key=SPOTIFY_CLIENT_KEY, value=value)
+            Meta.create(key=SPOTIFY_REDIRECT_KEY, value=redirect_uri)
     return jsonify({"ok": True, "client_id": value, "redirect_uri": redirect_uri})
 
 
@@ -299,7 +309,7 @@ def services_spotify_callback():
 @webapi.route("/services/youtube/connect", methods=["POST"])
 @login_required
 def services_youtube_connect():
-    raw = (request.get_json(silent=True) or {}).get("headers")
+    raw = _json_object().get("headers")
     try:
         headers_json = ytmusic.parse_headers(raw)
         account = ytmusic.Client(headers_json).account()
@@ -390,6 +400,35 @@ def _source(kind, ident):
 
 
 NOT_FOUND = "Introuvable sur ce serveur."
+EXPORT_FAILED = "L'export a échoué sur ce serveur. Réessayez."
+
+# The list file is built inside the request, and an ISRC comes off the disk
+# (the sidecar, then the audio file's own tags: one or two files per track).
+# The disk is read for this many tracks; the rows after them are listed from
+# the database alone (title, artist, album, length), without their ISRC.
+LIST_DISK_TRACKS = 500
+
+
+def _listed(rows):
+    """The rows as the list file reads them, the disk bounded as said above."""
+    out = []
+    for i, track in enumerate(rows):
+        if i < LIST_DISK_TRACKS or isinstance(track, dict):
+            out.append(match.wanted(track))
+            continue
+        out.append(
+            {
+                "id": str(track.id),
+                "title": track.title or "",
+                "artist": (track.artist.name if track.artist else "") or "",
+                "album": (track.album.name if track.album else "") or "",
+                "duration": int(track.duration or 0),
+                "isrc": None,
+                "deezer_id": None,
+                "youtube_id": None,
+            }
+        )
+    return out
 
 
 def _ascii_name(name, ext):
@@ -410,7 +449,7 @@ def services_list_file(kind, ident):
     name, rows = _source(kind, ident)
     if rows is None:
         return jsonify({"error": NOT_FOUND}), 404
-    wants = [match.wanted(t) for t in rows[:MAX_TRACKS]]
+    wants = _listed(rows[:MAX_TRACKS])
     mime, ext, _label = listfile.FORMATS[fmt]
     body = listfile.render(fmt, name or "playlist", wants)
     resp = current_app.response_class(body, mimetype=mime.split(";")[0])
@@ -444,7 +483,7 @@ def services_export(service):
         return jsonify({"error": "unknown service"}), 404
     if service == "deezer" and not _is_admin():
         return jsonify({"error": "forbidden"}), 403
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     kind, ident = str(data.get("kind") or ""), str(data.get("id") or "")
     if kind not in KINDS:
         return jsonify({"error": "invalid kind"}), 400
@@ -533,9 +572,9 @@ def _run_export(app, job_id, uid, client, title, rows, public):
         _job_update(job_id, running=False, stage="done", error=str(exc), relink=True)
     except ServiceError as exc:
         _job_update(job_id, running=False, stage="done", error=str(exc))
-    except Exception as exc:  # pragma: no cover - reported, never silent
+    except Exception:  # reported, never silent — in words: the cause is in the log
         logger.warning("Export %s failed", job_id, exc_info=True)
-        _job_update(job_id, running=False, stage="done", error=f"Échec : {exc}")
+        _job_update(job_id, running=False, stage="done", error=EXPORT_FAILED)
     finally:
         with _jobs_lock:
             _running.discard(uid)

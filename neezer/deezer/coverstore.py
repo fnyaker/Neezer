@@ -200,6 +200,7 @@ def save_cover(archive_dir, kind, key, data) -> str | None:
             with open(tmp, "wb") as fh:
                 fh.write(data)
             os.replace(tmp, path)
+            _stats_memo.pop(archive_dir, None)
         finally:
             # The staged file is a temp name of ours; a remove that fails (a
             # race with another writer) leaves nothing anybody serves.
@@ -234,6 +235,23 @@ def store_stats(archive_dir) -> dict:
                     total += size
                     files += 1
     return {"files": files, "bytes": total}
+
+
+#: ``status()`` is polled while the job runs; the walk is one stat per sleeve.
+STATS_TTL = 30.0
+_stats_memo = {}
+
+
+def _store_stats_cached(archive_dir) -> dict:
+    """``store_stats`` for the status card: walked again only after a sleeve
+    was written by this process (``save_cover`` forgets it) or ``STATS_TTL``
+    (another process may have written one)."""
+    hit = _stats_memo.get(archive_dir)
+    if hit is not None and time.monotonic() - hit[0] < STATS_TTL:
+        return dict(hit[1])
+    stats = store_stats(archive_dir)
+    _stats_memo[archive_dir] = (time.monotonic(), stats)
+    return dict(stats)
 
 
 # -- fetching bytes for a target --------------------------------------------
@@ -487,7 +505,7 @@ def status(provider=None) -> dict:
         **snap,
         "counts": counts,
         "cache_failures": cache_failures,
-        "store": store_stats(archive_dir),
+        "store": _store_stats_cached(archive_dir),
         "complete": bool(snap["finished"]) or _safe(_already_done, False),
     }
 
@@ -568,3 +586,4 @@ def reset_for_tests():
         _job = None
         _counts = {}
         _failures = []
+    _stats_memo.clear()

@@ -55,6 +55,10 @@ TTL = 120
 ARTIST_HINT = 3
 
 _cache = {}
+# Bumped by ``invalidate``: a list built from a read made BEFORE the person
+# changed their dislikes must not be stored after it (it was, and served for
+# ``TTL``: the title just disliked came back for two minutes).
+_generation = {}
 _lock = threading.Lock()
 
 
@@ -98,17 +102,26 @@ def load(user, fresh=False) -> Dislikes:
             hit = _cache.get(key)
         if hit is not None and time.monotonic() - hit[0] < TTL:
             return hit[1]
+    with _lock:
+        generation = _generation.get(key, 0)
     d = _build(user)
     with _lock:
-        if len(_cache) > 512:
-            _cache.clear()
-        _cache[key] = (time.monotonic(), d)
+        if _generation.get(key, 0) == generation:
+            if len(_cache) > 512:
+                _cache.clear()
+            _cache[key] = (time.monotonic(), d)
     return d
 
 
 def invalidate(user):
+    key = getattr(user, "id", user)
     with _lock:
-        _cache.pop(getattr(user, "id", user), None)
+        if len(_generation) > 4096:
+            # Forgetting the counters is only safe with the lists they guard.
+            _generation.clear()
+            _cache.clear()
+        _generation[key] = _generation.get(key, 0) + 1
+        _cache.pop(key, None)
 
 
 def _build(user) -> Dislikes:

@@ -35,6 +35,7 @@ from flask import Response, current_app, jsonify, request
 from peewee import fn
 
 from ..db import Album, Artist, GenreModel, GenreTag, Track, TrackTag, now
+from . import _json_object
 from . import _valid_id, admin_required, login_required, webapi
 from . import genre as studio
 
@@ -502,7 +503,7 @@ def _redecide_inline(ids):
 def genre_share_import():
     if request.method == "GET":
         return jsonify(_job_json())
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     try:
         f = parse(data.get("file"))
     except ValueError as exc:

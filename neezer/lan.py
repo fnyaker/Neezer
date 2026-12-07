@@ -51,7 +51,7 @@ from datetime import timedelta
 
 from Crypto.Cipher import AES  # nosec B413 - pycryptodome, not the abandoned pyCrypto
 from Crypto.Signature import eddsa  # nosec B413 - pycryptodome, not the abandoned pyCrypto
-from peewee import IntegrityError
+from peewee import JOIN, IntegrityError
 
 from .db import (
     LanDevice,
@@ -94,6 +94,11 @@ CRED_DAYS_DEFAULT = 30
 PREV_KEY_DAYS = 90
 ENROLL_SKEW = 300
 MAX_DEVICES = 20
+# Device rows whose credential may still be valid, revoked ones included: each
+# keeps an entry in the revocation list until it ends, and that list is capped
+# for the whole server. One account enrolling and revoking in a loop must not
+# be able to fill it.
+MAX_DEVICE_ROWS = 3 * MAX_DEVICES
 MAX_NAME = 64
 
 # One domain string per signed object, so a signature can never be replayed as
@@ -128,6 +133,8 @@ META_REV_SERIAL = "lan_revocation_serial"
 META_REV_DIGEST = "lan_revoked_digest"
 META_ENABLED = "lan_enabled"
 META_CRED_DAYS = "lan_credential_days"
+# Stored in place of a roster digest: "changed, whatever the content says".
+ROSTER_DIRTY = "!"
 
 
 class Refused(Exception):
@@ -585,8 +592,21 @@ def _shared_playlists(user, pairs):
             LanFriendPlaylist.friend,
             Playlist.id,
             Playlist.name,
+            Playlist.user,
+            Playlist.public,
+            PlaylistMember.role,
         )
         .join(Playlist, on=(LanFriendPlaylist.playlist == Playlist.id))
+        # The sharer's own member row, in the same statement: a share is
+        # re-checked every time it is read, not only when it was written.
+        .join(
+            PlaylistMember,
+            JOIN.LEFT_OUTER,
+            on=(
+                (PlaylistMember.playlist == Playlist.id)
+                & (PlaylistMember.user == LanFriendPlaylist.owner)
+            ),
+        )
         .where(
             LanFriendPlaylist.owner.in_(owners) & LanFriendPlaylist.friend.in_(friends)
         )
@@ -599,9 +619,22 @@ def _shared_playlists(user, pairs):
         .tuples()
     )
     out = {}
-    for owner, friend, playlist_id, title in rows:
+    admins = None
+    for owner, friend, playlist_id, title, holder, public, role in rows:
         if (owner, friend) not in pairs:
             continue
+        if holder != owner and role not in placcess.ROW_ROLES and not public:
+            # Readable when it was shared, not any more (made private, the
+            # sharer removed from it): only an admin still reads it.
+            if admins is None:
+                admins = {
+                    uid
+                    for (uid,) in User.select(User.id)
+                    .where(User.id.in_(owners) & (User.admin == True))  # noqa: E712
+                    .tuples()
+                }
+            if owner not in admins:
+                continue
         out.setdefault((owner, friend), []).append((playlist_id, title))
     return out
 
@@ -643,17 +676,14 @@ def roster_serial(user):
     return max(0, int(serial or 0))
 
 
-def roster_body(user, *, key=None, issued=None, serial=None):
-    """The canonical body of one account's roster.
+def roster_content(user):
+    """``(shares_to, trusted_by)``: everything in a roster that depends on the
+    library, in at most four statements whatever the number of titles.
 
     ``shares_to`` is what I let others take (each playlist with its own track
-    ids, the server's snapshot at ``issued``); ``trusted_by`` is who may ask my
-    devices. Caps: 64 friends, 20 000 track ids in total.
+    ids, the server's snapshot now); ``trusted_by`` is who may ask my devices.
+    Caps: 64 friends, 20 000 track ids in total.
     """
-    key = key or lan_key()
-    issued = _epoch() if issued is None else int(issued)
-    serial = roster_serial(user) if serial is None else int(serial)
-
     pairs = _friend_rows(user)
     playlists = _shared_playlists(user, {(user.id, friend_id) for friend_id, _ in pairs})
     all_playlist_ids = [
@@ -693,6 +723,16 @@ def roster_body(user, *, key=None, issued=None, serial=None):
         )[:MAX_FRIENDS]
     ]
 
+    return shares, trusted
+
+
+def roster_body(user, *, key=None, issued=None, serial=None, content=None):
+    """The canonical body of one account's roster. ``content`` is
+    :func:`roster_content`'s answer when the caller already has it."""
+    key = key or lan_key()
+    issued = _epoch() if issued is None else int(issued)
+    serial = roster_serial(user) if serial is None else int(serial)
+    shares, trusted = roster_content(user) if content is None else content
     return {
         "v": LAYOUT_VERSION,
         "kid": key.kid.hex(),
@@ -703,6 +743,12 @@ def roster_body(user, *, key=None, issued=None, serial=None):
         "shares_to": shares,
         "trusted_by": trusted,
     }
+
+
+def roster_digest_key(user_id):
+    """The ``Meta`` row one account's roster digest is kept under. ``Meta.key``
+    is 32 characters, so the account is named by a hash of its id."""
+    return "lan_roster:" + hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:21]
 
 
 def subject_hex_id(user_id):
@@ -717,10 +763,29 @@ def subject_hex_id(user_id):
 def roster_state(user):
     """What decides the ETag, before any JSON is built or signed."""
     keys, revocation_serial_value = revocation_state()
+    # What a roster says moves outside this module too: a title added to a
+    # shared playlist, a playlist deleted or made private, a friend's account
+    # deleted or renamed. None of those writers knows about the roster, and a
+    # device only replaces the roster it holds when the serial GREW. So the
+    # serial follows the content, the way the revocation serial follows its
+    # list: a stored digest, compared on every read, bumps it when they differ.
+    content = roster_content(user)
+    digest = hashlib.sha256(_canonical(list(content))).hexdigest()
+    digest_key = roster_digest_key(user.id)
+    stored = _meta(digest_key)
+    if stored != digest:
+        # Never seen (an account from before this digest existed) with nothing
+        # shared: there is no roster a device could hold stale.
+        if stored is not None or content != ([], []):
+            User.update(lan_serial=User.lan_serial + 1).where(
+                User.id == user.id
+            ).execute()
+        _meta_set(digest_key, digest)
     return {
         "serial": roster_serial(user),
         "revocation_serial": revocation_serial_value,
         "revoked": keys,
+        "content": content,
     }
 
 
@@ -731,7 +796,13 @@ def roster_etag(state):
 def roster_answer(user, state):
     key = lan_key()
     issued = _epoch()
-    body = roster_body(user, key=key, issued=issued, serial=state["serial"])
+    body = roster_body(
+        user,
+        key=key,
+        issued=issued,
+        serial=state["serial"],
+        content=state.get("content"),
+    )
     raw = _canonical(body)
     signed = {
         "body": base64.b64encode(raw).decode("ascii"),
@@ -925,7 +996,7 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
             "key_in_use", "Cette clé d'appareil est déjà enrôlée.", 409, field="pubkey"
         )
     retired = (
-        LanDeviceKey.select(LanDevice.revoked, User.disabled)
+        LanDeviceKey.select(LanDevice.revoked, User.disabled, LanDevice.id)
         .join(LanDevice)
         .switch(LanDevice)
         .join(User)
@@ -935,11 +1006,29 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
     )
     if retired is not None and (retired[0] is not None or retired[1]):
         raise Refused("key_revoked", "Cette clé d'appareil a été révoquée.", 409)
+    if retired is not None and (device is None or retired[2] != device.id):
+        # A key has ONE history row, tied to the device that first held it.
+        # Enrolled on another device it would never be named when THAT device
+        # is revoked or its account disabled.
+        raise Refused(
+            "key_in_use", "Cette clé d'appareil est déjà enrôlée.", 409, field="pubkey"
+        )
 
     if device is None and live_device_count(user) >= MAX_DEVICES:
         raise Refused(
             "too_many_devices",
             "Trop d'appareils enrôlés (20 au plus) : révoquez-en un dans Réglages.",
+            409,
+        )
+    if device is None and (
+        LanDevice.select()
+        .where((LanDevice.user == user) & (LanDevice.not_after > now()))
+        .count()
+        >= MAX_DEVICE_ROWS
+    ):
+        raise Refused(
+            "too_many_devices",
+            "Trop d'appareils enrôlés puis révoqués : réessayez dans quelques jours.",
             409,
         )
 
@@ -998,9 +1087,16 @@ def enroll(user, *, pubkey, name, platform, at, proof, device_id=None):
 
 
 def _register_key(pubkey, device_id, not_after):
-    """Keep every key a device ever had, with its own expiry. Insert-if-missing
-    so an older row is never extended."""
-    if LanDeviceKey.get_or_none(LanDeviceKey.pubkey == pubkey) is not None:
+    """Keep every key a device ever had, with its own expiry: until when a
+    credential signed for it may still be presented. A device that renews with
+    the SAME key gets a later credential, so its row follows; it never moves
+    back, and never for another device."""
+    row = LanDeviceKey.get_or_none(LanDeviceKey.pubkey == pubkey)
+    if row is not None:
+        if row.device_id == device_id and row.not_after < not_after:
+            LanDeviceKey.update(not_after=not_after).where(
+                (LanDeviceKey.pubkey == pubkey) & (LanDeviceKey.device == device_id)
+            ).execute()
         return
     try:
         with db.atomic():
@@ -1075,11 +1171,14 @@ def friends_json(user):
 
 
 def bump_serial(*users):
-    """Move the roster serial of each given account: 1 UPDATE per account, and
-    the value is re-read by whoever signs next, never cached here."""
+    """Make the roster serial of each given account move at its next read.
+
+    The serial has ONE writer, :func:`roster_state`, which bumps it when the
+    stored digest is not the content's. A change made here forgets the digest,
+    so the same code path serves it and a change is never counted twice."""
     ids = {u.id for u in users if u is not None}
     for uid in ids:
-        User.update(lan_serial=User.lan_serial + 1).where(User.id == uid).execute()
+        _meta_set(roster_digest_key(uid), ROSTER_DIRTY)
 
 
 def find_account(name):

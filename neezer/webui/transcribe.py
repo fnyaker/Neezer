@@ -222,6 +222,10 @@ def _int_arg(name, default, low, high):
     return max(low, min(high, value))
 
 
+#: Seconds: far above any episode (11 days), far below what a column holds.
+_FLOAT_ARG_MAX = 1_000_000.0
+
+
 def _float_arg(name, default):
     raw = request.args.get(name)
     if raw in (None, ""):
@@ -230,8 +234,14 @@ def _float_arg(name, default):
         value = float(str(raw))
     except (TypeError, ValueError):
         raise _Rejected(f"{name} doit être un nombre", code=name) from None
+    # `nan` and `inf` are floats too, and 1e300 seconds fits no column: each
+    # was an `int()` or a database overflow further down, the catch-all's 500.
+    if value != value or value in (float("inf"), float("-inf")):
+        raise _Rejected(f"{name} doit être un nombre", code=name)
     if value < 0:
         raise _Rejected(f"{name} doit être positif", code=name)
+    if value > _FLOAT_ARG_MAX:
+        raise _Rejected(f"{name} est hors bornes", code=name)
     return value
 
 

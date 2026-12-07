@@ -91,8 +91,10 @@ does not change, so neither does the answer. Measure once, keep it in `track_ana
   of next to nothing used to read 1.00). The converse octave branch — the bass skipping every other
   beat, so halve — is gone on purpose: a kick on one and three does exactly that at the right tempo.
   `ANALYSIS_VERSION` 4.
-- Event-driven like the rest: `archive._finalize_archive` queues it on a daemon thread behind a
-  one-at-a-time semaphore, so it is never why an archive, a stream or a shutdown waits.
+- Event-driven like the rest: `archive._finalize_archive` queues it (`queue_analysis`) for ONE
+  daemon worker draining a bounded FIFO, so it is never why an archive, a stream or a shutdown
+  waits. A thread per track parked behind a semaphore was 300 threads for 300 queued analyses; over
+  `QUEUE_MAX` (2 000) a track is left to the nightly window.
   `deezer analyze` is the catch-up and the way to re-measure after `ANALYSIS_VERSION` moves. The
   endpoint **never measures** — the player asks about tracks it is *about* to play, and a request
   that started a three-second ffmpeg pass would answer long after it mattered while holding a thread.
@@ -312,6 +314,11 @@ genres". The heuristic above knows the styles it was written with; this teaches 
   set or removed re-decides its row at once — a removed tag used to leave the row naming the tag's
   genre with the source "tag", served as somebody's choice by nobody. And a head the server cannot
   read back no longer switches the working one off on the way (it was retired before the check).
+  `redecide` writes only the verdict's own columns (`style`, `style_confidence`, `archetype`,
+  `data`, `decided_head`), and only if the row was not re-measured meanwhile: a whole-row save put
+  an older measure (version, bpm…) back. `genre.active_head` keeps "no head" and "a head that will
+  not parse" for its 5 s too (`_CACHE_TTL`): re-asked on every track, an unusable head was decoded,
+  and logged with its traceback, once per prediction (50 decodes and 50 queries → 1 and 1).
 - **The DEVICES are told** (`analysis.verdict_generation`, `gen` on `/api/analyses`,
   `lib/analysis.js`): the player keeps verdicts in localStorage and never re-asked one it had, so a
   re-decided library never reached a phone. A re-application that changed anything bumps the
@@ -429,7 +436,7 @@ genres". The heuristic above knows the styles it was written with; this teaches 
   sub-genre unless the track already wears a tag — one tag per track, so a sound somebody chose is
   never overwritten — then re-decided in one pass like a bulk tag. Nothing is downloaded (a tagged
   row is archived when played or by the labelled backfill); five Deezer failures in a row stop the
-  run, unrecorded, retried after ten minutes. The user tags more on top. Every pair is looked up on Deezer when shown and offered
+  run, unrecorded, retried after ten minutes. The run yields between pairs (`quiet_wait`) and starts nothing under `app.testing`; the studio screen does not show it yet (`GET /genre/sounds` has no caller in the SPA — to do). The user tags more on top. Every pair is looked up on Deezer when shown and offered
   only if the artist AND the title match (`references.match`: accents and punctuation folded, the
   title at a word start, a live take or a remix only when nothing else is there, never a cover); a
   pair Deezer does not carry reads "introuvable", never whatever the search returned. Answers are
@@ -598,6 +605,7 @@ samples). **Identical to the server on the 28 arranged records (tempo, octave de
 (one track differs in 3 of 178 beat positions, same tempo): the numbers are bit-for-bit what `beats.analyse` gives, so the
 tempo-eval figures in this file hold for the client. Native: ~0.1-0.4 s for 40 s of audio. `tests/test_measure.py::RustTempoTestCase`
 (runs with a native build, `cargo build --release --examples` in `webapp/measure`) and `test/measure.test.mjs` (the wasm) pin it.
+Because the two are pinned bit for bit, a fix to the tracker lands in `beats.py` AND `tempo.rs` in one change, never in one of them.
 
 **The extractor's front-end and aggregation are ported** (`webapp/measure/src/mel.rs`, from `embedding.py`: `patch_offsets`, the Slaney mel
 filterbank, `_log_mel_patches`, `patch_loudness`, `loud_half`, `_aggregate`). Against numpy on 8 real tracks (up to 60 patches each): offsets
@@ -699,3 +707,6 @@ Genre Classification*; *Transfer learning for music classification and regressio
 
 1. Compare the real extractor's vector, browser vs server, on a few real tracks (above).
 2. A worker pool (the runner is one lane on purpose). The run already waits between tracks while this computer plays music (`deps.busy`, the `playing` store; the card says so).
+3. `beat_period` leaves its LAST entry at 0 when the onset function's frame count is a multiple of 128 (the output holds `n // 128 + 1`
+   periods, the loop fills `n / 128`), in both `neezer/deezer/beats.py` and `webapp/measure/src/tempo.rs`: to be fixed in the two in one
+   change, since the port is pinned bit for bit.

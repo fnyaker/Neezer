@@ -47,7 +47,11 @@ def _primed_stars(query):
     for a heavy user — so the per-track credits lookup has to be batched.
     """
     rows = list(query)
-    Track.prime_credits([r.starred for r in rows])
+    tracks = [r.starred for r in rows]
+    Track.prime_credits(tracks)
+    # The caller's star, rating and the average: three statements for the
+    # list instead of three per track (40 favourites: 328 -> 211 statements).
+    Track.prime_subsonic(tracks, request.user)
     return rows
 
 
@@ -268,10 +272,14 @@ def now_playing():
                 {
                     **u.last_play.as_subsonic_child(request.user, request.client),
                     "username": u.name,
-                    "minutesAgo": (now() - u.last_play_date).seconds / 60,
+                    # An xs:int in the Subsonic schema (it went out as "0.0").
+                    "minutesAgo": (now() - u.last_play_date).seconds // 60,
                     "playerId": 0,
                 }
                 for u in query
+                # Somebody else's private upload is not shown (stream and
+                # search already refuse it).
+                if u.last_play.readable_by(request.user)
             ]
         },
     )
@@ -338,8 +346,9 @@ def get_starred_id3():
     )
 
     if root is not None:
-        arq = arq.join(Track).where(Track.root_folder == root)
-        alq = alq.join(Track).where(Track.root_folder == root)
+        # distinct(): one row per star, not one per track of the artist/album.
+        arq = arq.join(Track).where(Track.root_folder == root).distinct()
+        alq = alq.join(Track).where(Track.root_folder == root).distinct()
         trq = trq.where(Track.root_folder == root)
 
     return request.formatter(

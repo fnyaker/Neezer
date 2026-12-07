@@ -49,6 +49,13 @@ def _archive_starred(cls, entity):
         pass
 
 
+def _require_readable(entity):
+    """Somebody else's private upload does not exist for this person: the same
+    answer as an unknown id, as stream and search give."""
+    if isinstance(entity, Track) and not entity.readable_by(request.user):
+        raise NotFound(f"Track {entity.id}")
+
+
 def star_single(cls, starcls, eid):
     """Stars an entity
 
@@ -61,6 +68,7 @@ def star_single(cls, starcls, eid):
         e = cls[eid]
     except cls.DoesNotExist:
         raise NotFound(f"{cls.__name__} {eid}")
+    _require_readable(e)
 
     try:
         starcls[request.user, eid]
@@ -191,6 +199,7 @@ def rate():
     else:
         if tid is not None:
             rated = Track[tid]
+            _require_readable(rated)
             rating_cls = RatingTrack
             uid = tid
         else:
@@ -211,6 +220,7 @@ def rate():
 @api_routing("/scrobble")
 def scrobble():
     res = get_entity(Track)
+    _require_readable(res)
     t, submission = map(request.values.get, ("time", "submission"))
     t = int(t) / 1000 if t else int(time.time())
 

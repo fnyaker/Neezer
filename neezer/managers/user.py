@@ -21,7 +21,7 @@ import uuid
 
 from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error
-from peewee import IntegrityError
+from peewee import IntegrityError, fn
 
 try:  # pycryptodome (the maintained fork of pyCrypto), or pycryptodomex
     from Crypto.Cipher import AES  # nosec B413 - pycryptodome, not the abandoned pyCrypto
@@ -342,7 +342,9 @@ class UserManager:
             user.name = new_name.strip()
             user.name_key = key
             try:
-                user.save()
+                # Only what this call changed: the row may have been read long
+                # before, and a whole-row save would write its old columns back.
+                user.save(only=[User.name, User.name_key])
             except IntegrityError as exc:
                 raise UserNameTaken(f"User '{new_name}' exists") from exc
         return user
@@ -429,7 +431,7 @@ class UserManager:
                 return target
             if demote or disable or enable:
                 target.session_epoch = (target.session_epoch or 0) + 1
-            target.save()
+            target.save(only=[User.admin, User.disabled, User.session_epoch])
             if was_active_admin and (demote or disable):
                 if not UserManager._active_admin_ids(lock=True):
                     raise LastAdmin("Can't remove the last active administrator")
@@ -553,7 +555,7 @@ class UserManager:
         # created before that was added (after one password login).
         if not user.password_clear:
             user.password_clear = encrypt_password(password)
-            user.save()
+            user.save(only=[User.password_clear])
         UserManager.touch_last_login(user)
         return user
 
@@ -582,9 +584,7 @@ class UserManager:
         UserManager.check_password_policy(new_pass)
         user.password, user.salt = UserManager._hash_fields(new_pass)
         user.password_clear = encrypt_password(new_pass)
-        # Revoke every session minted with the old password (see db.User).
-        user.session_epoch = (user.session_epoch or 0) + 1
-        user.save()
+        UserManager._save_password(user)
 
     @staticmethod
     def change_password2(name_or_user, new_pass):
@@ -598,8 +598,20 @@ class UserManager:
         UserManager.check_password_policy(new_pass)
         user.password, user.salt = UserManager._hash_fields(new_pass)
         user.password_clear = encrypt_password(new_pass)
+        UserManager._save_password(user)
+
+    @staticmethod
+    def _save_password(user):
+        """Write a new password and revoke every session minted with the old
+        one (see db.User) — those columns only. The hash above took an argon2
+        round, and the row may be older still: a whole-row save would undo
+        whatever another request wrote meanwhile. The epoch is incremented in
+        SQL for the same reason."""
+        user.save(only=[User.password, User.salt, User.password_clear])
+        User.update(session_epoch=fn.COALESCE(User.session_epoch, 0) + 1).where(
+            User.id == user.id
+        ).execute()
         user.session_epoch = (user.session_epoch or 0) + 1
-        user.save()
 
     # A hash of a value nobody can supply, used to equalise the timing of a
     # login for a nonexistent user. Built lazily so importing this module stays
@@ -638,7 +650,7 @@ class UserManager:
                 return False
             if _hasher.check_needs_rehash(stored):
                 user.password, user.salt = UserManager._hash_fields(password)
-                user.save()
+                user.save(only=[User.password, User.salt])
             return True
 
         # Legacy SHA1(salt + password), constant-time compared.
@@ -647,7 +659,7 @@ class UserManager:
         ):
             return False
         user.password, user.salt = UserManager._hash_fields(password)
-        user.save()
+        user.save(only=[User.password, User.salt])
         return True
 
     @staticmethod

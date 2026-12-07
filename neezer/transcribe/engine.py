@@ -318,6 +318,8 @@ def _preexec():
 
 
 def _terminate(proc):
+    if proc.poll() is not None:
+        return
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGCONT)
     except (OSError, AttributeError):
@@ -345,6 +347,19 @@ def _terminate(proc):
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+
+
+def _asked_to_stop(cancel):
+    """The stop flag, where failing to READ it is not a stop.
+
+    The inline runner's flag is a database read every two seconds: one
+    "database is locked" must not throw away nine minutes of a chunk.
+    """
+    try:
+        return bool(cancel.is_set())
+    except Exception:
+        logger.debug("stop check failed", exc_info=True)
+        return False
 
 
 def run_process(cmd, timeout, cancel=None, on_stderr=None, on_tick=None,
@@ -390,7 +405,7 @@ def run_process(cmd, timeout, cancel=None, on_stderr=None, on_tick=None,
             code = proc.poll()
             if code is not None:
                 break
-            if cancel is not None and cancel.is_set():
+            if cancel is not None and _asked_to_stop(cancel):
                 _terminate(proc)
                 raise Cancelled()
             if on_tick is not None:
@@ -410,6 +425,13 @@ def run_process(cmd, timeout, cancel=None, on_stderr=None, on_tick=None,
                 _terminate(proc)
                 raise TimedOut()
             time.sleep(0.2)
+    except BaseException:
+        # Whatever ends this loop, the child ends with it: left alone it ran
+        # on for up to an hour, outside the gate that pauses it for a listener,
+        # while the runner started the next episode beside it — and closing
+        # the pipe below waited for it, since the reader still held the pipe.
+        _terminate(proc)
+        raise
     finally:
         reader.join(1.0)
         try:

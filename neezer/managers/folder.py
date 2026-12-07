@@ -40,12 +40,20 @@ class FolderManager:
         except Folder.DoesNotExist:
             pass
 
+        # Whole path components: "/srv/music2" is not inside "/srv/music".
+        def inside(child, parent):
+            return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
         if any(
-            path.startswith(p)
+            inside(path, p)
             for (p,) in Folder.select(Folder.path).where(Folder.root).tuples()
         ):
             raise ValueError("This path is already registered")
-        if Folder.select().where(Folder.path.startswith(path)).exists():
+        if (
+            Folder.select()
+            .where(Folder.path.startswith(path.rstrip(os.sep) + os.sep))
+            .exists()
+        ):
             raise ValueError("This path contains a folder that is already registered")
 
         folder = Folder.create(root=True, name=name, path=path)

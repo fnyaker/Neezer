@@ -129,6 +129,17 @@ def reject_cross_site():
 # that waits is still holding the thread it was meant not to hold — and the
 # client simply tries again later. Foreground requests are never gated, so the
 # rest of the pool is always there for somebody who is waiting.
+def _json_object() -> dict:
+    """The request's JSON body when it is an object, else ``{}``.
+
+    ``request.get_json(silent=True) or {}`` let a body that is a list or a
+    string through (``[1]``, ``"x"``), and the ``.get`` that followed was the
+    catch-all's 500. An empty object is what every route already answers a
+    missing field for (its own 400)."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
 def _is_background_request() -> bool:
     if request.headers.get("X-NS-Background") == "1":
         return True
@@ -172,6 +183,11 @@ def _release_priority_slot(_exc=None):
 
         request.ns_slot = False
         workload.release_background()
+    waited = getattr(request, "ns_waited", None)
+    if waited is not None and not waited._handed:
+        # A foreground mark no response carries: an exception path. Left
+        # held, every `quiet_wait` would wait out its timeout for good.
+        waited.release()
 
 
 # Last-resort safety net. Every route below already handles the failures it can
@@ -1701,7 +1717,15 @@ def _deezer_starred():
 
 def _resolve_db_playlist(pid):
     """Return the DB Playlist for a UUID *or* a mappable Deezer numeric id,
-    else None (a non-imported recommendation/editorial playlist)."""
+    else None (a non-imported recommendation/editorial playlist).
+
+    Several accounts may hold a row for the same Deezer playlist (each a
+    private copy; the first one sits under the canonical uuid5). A numeric id
+    therefore names, in this order: the caller's OWN copy, then a row the
+    caller may read (member, public, admin) — the canonical one first — and
+    only then somebody else's private row, which every caller of this function
+    turns into the same answer as "no row" (``role_for`` is None).
+    """
     from ..deezer import ids
 
     sid = str(pid)
@@ -1709,20 +1733,28 @@ def _resolve_db_playlist(pid):
         return Playlist[uuid.UUID(sid)]
     except (ValueError, Playlist.DoesNotExist):
         pass
-    if _valid_id(sid):
-        try:
-            return Playlist[ids.playlist_uuid(sid)]
-        except Playlist.DoesNotExist:
-            pass
-        me = getattr(request, "webuser", None)
-        if me is not None:
-            own = Playlist.select().where(
-                (Playlist.deezer_id == sid) & (Playlist.user == me)
-            ).first()
-            if own is not None:
-                return own
-        return Playlist.select().where(Playlist.deezer_id == sid).first()
-    return None
+    if not _valid_id(sid):
+        return None
+    me = getattr(request, "webuser", None)
+    if me is not None:
+        own = Playlist.select().where(
+            (Playlist.deezer_id == sid) & (Playlist.user == me)
+        ).first()
+        if own is not None:
+            return own
+    canonical = Playlist.get_or_none(Playlist.id == ids.playlist_uuid(sid))
+    if canonical is not None and (me is None or placcess.role_for(canonical, me) is not None):
+        return canonical
+    foreign = canonical
+    others = Playlist.select().where(Playlist.deezer_id == sid)
+    if canonical is not None:
+        others = others.where(Playlist.id != canonical.id)
+    # One row per account at most: bounded by the number of people here.
+    for row in others.limit(50):
+        if me is None or placcess.role_for(row, me) is not None:
+            return row
+        foreign = foreign or row
+    return foreign
 
 
 def _playlist_guard(playlist_id, need="read"):
@@ -1905,6 +1937,10 @@ def _ensure_track_row(provider, deezer_id, root, cache):
     return library.upsert_track(data, root, provider.default_quality, cache=cache)
 
 
+#: Unknown Deezer ids asked per gateway call when a playlist write names them.
+_RESOLVE_BATCH = 50
+
+
 def _resolve_tracks(provider, raw_ids) -> list:
     """Map universal track ids to Track rows: a UUID is a local/DB track, a
     numeric id is a Deezer track whose row is created on demand.
@@ -1920,6 +1956,30 @@ def _resolve_tracks(provider, raw_ids) -> list:
     known = refs.resolve_tracks(raw_ids)
     root = None
     cache = library.ImportCache()
+    # The ids the database has never seen are asked 50 per gateway call
+    # (`song.getListData`), not one call each: a 300-title queue saved as a
+    # playlist was ~295 sequential calls in this request (>= 37 s by the rate
+    # window alone), it is 6. An id the list call leaves out (or a list call
+    # that fails) falls back to the single call.
+    listed = {}
+    if provider is not None:
+        unknown = list(
+            dict.fromkeys(
+                str(raw) for raw, row in zip(raw_ids, known)
+                if row is None and _valid_id(str(raw))
+            )
+        )
+        if len(unknown) > 1:
+            for i in range(0, len(unknown), _RESOLVE_BATCH):
+                chunk = unknown[i : i + _RESOLVE_BATCH]
+                try:
+                    for data in provider.get_tracks(chunk) or []:
+                        sid = str(data.get("SNG_ID") or "")
+                        if sid in chunk and data.get("SNG_TITLE"):
+                            listed.setdefault(sid, data)
+                except Exception:
+                    logger.info("track list call failed, asking one by one", exc_info=True)
+    made = {}
     out = []
     for raw, row in zip(raw_ids, known):
         if row is not None:
@@ -1929,10 +1989,20 @@ def _resolve_tracks(provider, raw_ids) -> list:
         if _valid_id(sid):
             if provider is None:
                 continue
+            if sid in made:
+                out.append(made[sid])
+                continue
             if root is None:
                 root = library.get_root_folder(provider.archive_dir)
             try:
-                out.append(_ensure_track_row(provider, sid, root, cache))
+                if sid in listed:
+                    row = library.upsert_track(
+                        listed[sid], root, provider.default_quality, cache=cache
+                    )
+                else:
+                    row = _ensure_track_row(provider, sid, root, cache)
+                made[sid] = row
+                out.append(row)
             except Exception:
                 logger.warning("could not materialize Deezer track %s", sid, exc_info=True)
             continue
@@ -1949,9 +2019,14 @@ def _resolve_tracks(provider, raw_ids) -> list:
 @webapi.route("/login", methods=["POST"])
 def login():
     throttled = not current_app.testing
-    data = request.get_json(silent=True) or request.form
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = request.form
     username = data.get("username")
     password = data.get("password")
+    if not isinstance(username, str) or not isinstance(password, str):
+        # A name is text: an object here would reach the limiter as a key.
+        username = password = None
     if throttled and auth_limiter.is_blocked_any(request.remote_addr, username):
         return jsonify({"error": "too many attempts, try again later"}), 429
     user = UserManager.try_auth(username, password) if username and password else None
@@ -2310,6 +2385,11 @@ def _attach_local_ids(model, items):
     wanted = {str(x["deezer_id"]) for x in items if x and x.get("deezer_id")}
     have = {}
     wanted = list(wanted)
+    # A playlist row is somebody's: only one the caller may open is named (a
+    # hit carrying another account's private row opened on a 404), and the
+    # caller's own copy wins when several accounts hold the same playlist.
+    if model is Playlist:
+        return _attach_playlist_ids(items, wanted)
     for i in range(0, len(wanted), _IN_CHUNK):
         for rid, did in (
             model.select(_raw(model.id), model.deezer_id)
@@ -2317,6 +2397,36 @@ def _attach_local_ids(model, items):
             .tuples()
         ):
             have[str(did)] = _uuid_text(rid)
+    for x in items:
+        if x and str(x.get("deezer_id")) in have:
+            x["id"] = have[str(x["deezer_id"])]
+    return items
+
+
+def _attach_playlist_ids(items, wanted):
+    """``_attach_local_ids`` for playlists, whose rows are somebody's."""
+    me = getattr(request, "webuser", None)
+    if me is None:
+        return items
+    have = {}
+    for i in range(0, len(wanted), _IN_CHUNK):
+        query = Playlist.select(_raw(Playlist.id), Playlist.deezer_id, Playlist.user).where(
+            Playlist.deezer_id << wanted[i : i + _IN_CHUNK]
+        )
+        if not me.admin:
+            query = query.where(
+                (Playlist.user == me.id)
+                | Playlist.public
+                | Playlist.id.in_(
+                    PlaylistMember.select(PlaylistMember.playlist).where(
+                        (PlaylistMember.user == me.id)
+                        & PlaylistMember.role.in_(list(placcess.ROW_ROLES))
+                    )
+                )
+            )
+        for rid, did, owner in query.tuples():
+            if str(did) not in have or str(owner) == str(me.id):
+                have[str(did)] = _uuid_text(rid)
     for x in items:
         if x and str(x.get("deezer_id")) in have:
             x["id"] = have[str(x["deezer_id"])]
@@ -2568,13 +2678,17 @@ def playlist(playlist_id):
     # A user playlist lives in the DB (editable, may contain local files); a
     # recommendation/editorial playlist is read straight from Deezer (read-only).
     pl = _resolve_db_playlist(playlist_id)
-    if pl is not None:
-        user = request.webuser
-        role = placcess.role_for(pl, user)
-        # A non-member sees the SAME 404 as an unknown id: the answer must not
-        # confirm that a real playlist exists (plan §5, §12).
-        if role is None:
+    user = request.webuser
+    role = placcess.role_for(pl, user) if pl is not None else None
+    if pl is not None and role is None:
+        # A non-member sees the SAME answer as for an id nobody holds: it must
+        # not confirm that a real playlist exists (plan §5, §12). For a UUID
+        # that is a 404; a Deezer NUMERIC id another account imported or
+        # starred stays what it is for everybody else — the Deezer page below.
+        if _is_uuid_text(playlist_id):
             return jsonify({"error": "not found"}), 404
+        pl = None
+    if pl is not None:
         # The caller's VISIBLE rows are the list, the count and the cover: a
         # shared playlist never becomes a side channel for a private upload.
         tracks = _db_tracks(_db_playlist_track_rows(pl, user))
@@ -2618,7 +2732,11 @@ def playlist(playlist_id):
     if _is_uuid_text(playlist_id):
         return jsonify({"error": "not found"}), 404
 
-    if _provider() is None and _deezer_anonymous() and _valid_id(playlist_id):
+    # Neither a UUID nor a Deezer id: nothing Deezer could answer (and two
+    # gateway calls in the person's lane to learn it).
+    if not _valid_id(playlist_id):
+        return jsonify({"error": "not found"}), 404
+    if _provider() is None and _deezer_anonymous():
         return _public_playlist_page(playlist_id)
     provider, err = _need_provider()
     if err:
@@ -2794,7 +2912,7 @@ def track_gains():
     asked. The database is the only source: an unknown gain stays null (that
     track simply isn't normalized).
     """
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = data.get("ids") or []
     if not isinstance(raw, list):
         return jsonify({"error": "ids must be a list"}), 400
@@ -2893,7 +3011,7 @@ def radio_next():
     """The next titles of a radio already playing: the ORIGINAL seed (a track
     or an artist) plus what this session heard through, skipped and queued,
     so the radio follows the listener without drifting off its seed."""
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     seed = data.get("seed") or {}
     if not isinstance(seed, dict):
         return jsonify({"error": "invalid seed"}), 400
@@ -3142,6 +3260,11 @@ def my_favorite_ids():
     return jsonify(out)
 
 
+#: The most titles « Mes fichiers » sends. It was 5 000, cut in silence; the
+#: reference library is 8 000 local titles and the list is windowed.
+MY_LOCAL_MAX = 20000
+
+
 @webapi.route("/me/local")
 @login_required
 def my_local():
@@ -3159,8 +3282,15 @@ def my_local():
         .where(Track.deezer_id.is_null(True) & Track.youtube_id.is_null(True))
     )
     q = q.where(_not_from_podcasts())
-    q = q.order_by(Artist.name, Album.name, Track.disc, Track.number).limit(5000)
-    return jsonify({"tracks": [_local_track(t) for t in q]})
+    q = q.order_by(Artist.name, Album.name, Track.disc, Track.number)
+    # Tuples, not three models per row (`_db_tracks`), and one row past the
+    # bound to know whether it cut: a list that stops says so.
+    tracks = _db_tracks(q.limit(MY_LOCAL_MAX + 1))
+    out = {"tracks": tracks[:MY_LOCAL_MAX]}
+    if len(tracks) > MY_LOCAL_MAX:
+        out["truncated"] = True
+        out["total"] = q.order_by().count()
+    return jsonify(out)
 
 
 @webapi.route("/me/favorites")
@@ -3572,7 +3702,7 @@ def subscribe_podcast():
     provider, err = _need_provider()
     if err:
         return err
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     url = (data.get("url") or "").strip()
     if not url:
         return jsonify({"error": "missing url"}), 400
@@ -3637,7 +3767,7 @@ def podcast_auto_archive(pid):
         c = PodcastChannel[uuid.UUID(str(pid))]
     except (ValueError, PodcastChannel.DoesNotExist):
         return jsonify({"error": "not found"}), 404
-    on = (request.get_json(silent=True) or {}).get("on")
+    on = (_json_object()).get("on")
     if not isinstance(on, bool):
         return jsonify({"error": "on must be true or false"}), 400
     c.auto_archive = on
@@ -3723,14 +3853,14 @@ def podcast_progress():
 def save_podcast_progress():
     """Upsert this user's position in an episode (the player calls it
     periodically while playing, and on pause/track change/page hide)."""
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     episode = _episode_by_id(data.get("episode_id"))
     if episode is None:
         return jsonify({"error": "not found"}), 404
     try:
         position = int(float(data.get("position") or 0))
         duration = int(float(data.get("duration") or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "invalid position"}), 400
     if not (0 <= position <= _MAX_POSITION) or not (0 <= duration <= _MAX_POSITION):
         return jsonify({"error": "invalid position"}), 400
@@ -3754,14 +3884,26 @@ def save_podcast_progress():
         )
         if total >= _MAX_PROGRESS_PER_USER:
             return jsonify({"error": "too many saved positions"}), 429
-        PodcastProgress.create(
-            user=request.webuser,
-            episode=episode,
-            position=position,
-            duration=duration,
-            finished=finished,
-        )
-        created = True
+        try:
+            with db.atomic():
+                PodcastProgress.create(
+                    user=request.webuser,
+                    episode=episode,
+                    position=position,
+                    duration=duration,
+                    finished=finished,
+                )
+            created = True
+        except peewee.IntegrityError:
+            # The periodic save and the pause/pagehide one arrived together:
+            # the other request's row is there now, and this one updates it.
+            row = PodcastProgress.get_or_none(
+                PodcastProgress.user == request.webuser,
+                PodcastProgress.episode == episode,
+            )
+            if row is None:
+                raise
+            created = False
     else:
         created = False
     if not created:
@@ -3821,10 +3963,10 @@ def add_episode_marker(eid):
     episode = _episode_by_id(eid)
     if episode is None:
         return jsonify({"error": "not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     try:
         position = int(float(data.get("position")))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "invalid position"}), 400
     if not (0 <= position <= _MAX_POSITION):
         return jsonify({"error": "invalid position"}), 400
@@ -3886,7 +4028,7 @@ def _record_play(track, listened):
     # what the radios and the Flow learn to steer away from.
     from .. import listening
 
-    ctx = (request.get_json(silent=True) or {}).get("context") or {}
+    ctx = (_json_object()).get("context") or {}
     listening.record(request.webuser, track, listened,
                      ctx.get("kind") if isinstance(ctx, dict) else None)
     if listened < _LISTEN_MIN_SECONDS:
@@ -3908,7 +4050,7 @@ def report_listen():
     indexed lookup and one update."""
     from . import refs
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = str(data.get("deezer_id") or data.get("id") or "")
     track = refs.resolve_track(raw)
     if track is None and not _valid_id(raw):
@@ -3935,11 +4077,21 @@ def report_listen():
 
     # Playing from an album or a playlist can archive the whole thing — off by
     # default; see rules.on_play_context.
-    from ..deezer import backfill
+    # The context is the client's word: only a container id, and only for
+    # somebody who may stream from Deezer (this route itself is not gated on a
+    # feature, so `_provider()` is the server's account whoever asks) — a
+    # person denied Deezer must not be able to queue whole playlists on it.
+    context = data.get("context")
+    if (
+        isinstance(context, dict)
+        and _valid_id(context.get("id"))
+        and access.can(request.webuser, "deezer", "stream")
+    ):
+        from ..deezer import backfill
 
-    backfill.archive_play_context(
-        current_app._get_current_object(), _provider(), data.get("context") or {}
-    )
+        backfill.archive_play_context(
+            current_app._get_current_object(), _provider(), context
+        )
     return ("", 204)
 
 
@@ -3963,7 +4115,7 @@ def _set_star(track, on, star=None):
 def favorite():
     from . import refs
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = str(data.get("deezer_id") or data.get("id") or "")
     on = bool(data.get("on", True))
 
@@ -4045,10 +4197,22 @@ def _name_field(data, key):
     return value or None
 
 
+#: Stub rows one account may create in an hour (a favourite of something the
+#: library does not hold). Far above a person's evening of hearts; a script
+#: cannot fill the album and artist tables through it.
+FAVORITE_STUBS_PER_HOUR = 300
+
+
 def _stub_entity(kind, deezer_id, data):
     """The row a favourite of an album / artist hangs on, made from what the
     client knows when we never imported it (a stub: the importer or the archive
-    fills it in later). ``None`` when the body does not name it."""
+    fills it in later). ``None`` when the body does not name it.
+
+    The names come from the REQUEST: they may only name a row that does not
+    exist yet. An artist the library already holds keeps its name — the
+    importer's ``upsert_artist`` renames, which is right for a name Deezer
+    gave and wrong for one a client typed."""
+    from ..deezer import ids as dz_ids
     from ..deezer import library
 
     if kind == "artist":
@@ -4062,7 +4226,9 @@ def _stub_entity(kind, deezer_id, data):
         return None
     artist_id = data.get("artist_id")
     if _valid_id(artist_id):
-        artist = library.upsert_artist(str(artist_id), artist_name)
+        artist = Artist.get_or_none(
+            Artist.id == dz_ids.artist_uuid(str(artist_id))
+        ) or library.upsert_artist(str(artist_id), artist_name)
     else:
         artist = Artist.select().where(Artist.name == artist_name).first() or Artist.create(
             name=artist_name
@@ -4113,16 +4279,23 @@ def favorite_entity(kind):
     if kind not in kinds:
         return jsonify({"error": "unknown favorite kind"}), 400
     model, star, make_uuid = kinds[kind]
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = str(data.get("deezer_id") or data.get("id") or "")
     on = bool(data.get("on", True))
     row = None
     if _valid_id(raw):
-        row = (
-            model.select()
-            .where((model.deezer_id == raw) | (model.id == make_uuid(raw)))
-            .first()
-        )
+        if kind == "playlist":
+            # The caller's own copy first; another account's private row is no
+            # row for this person (they get their own copy, imported below).
+            row = _resolve_db_playlist(raw)
+            if row is not None and placcess.role_for(row, request.webuser) is None:
+                row = None
+        else:
+            row = (
+                model.select()
+                .where((model.deezer_id == raw) | (model.id == make_uuid(raw)))
+                .first()
+            )
         deezer_id = raw
     else:
         try:
@@ -4130,7 +4303,11 @@ def favorite_entity(kind):
         except ValueError:
             return jsonify({"error": "invalid deezer_id"}), 400
         deezer_id = row.deezer_id if row is not None else None
-        if row is None:
+        # Whoever may read a playlist may star it (owner, member, public,
+        # admin); to anybody else it does not exist.
+        if row is None or (
+            kind == "playlist" and placcess.role_for(row, request.webuser) is None
+        ):
             return jsonify({"error": "not found"}), 404
     provider = _provider()
     app = current_app._get_current_object()
@@ -4145,12 +4322,16 @@ def favorite_entity(kind):
         else:
             if not on:
                 return jsonify({"ok": True, "favorite": False})
+            limited = _rate_limited(
+                _window_limiter("favorite-stub", FAVORITE_STUBS_PER_HOUR, 3600),
+                f"favorite-stub:{request.webuser.id}",
+            )
+            if limited is not None:
+                return limited
             row = _stub_entity(kind, deezer_id, data)
             if row is None:
                 return jsonify({"error": "missing title"}), 400
     if row is not None:
-        if kind == "playlist" and row.user_id != request.webuser.id and not row.public and not _is_admin():
-            return jsonify({"error": "not found"}), 404
         _set_star(row, on, star)
     if on and deezer_id and _is_admin():
         # A favourited album, playlist or artist is now yours: archive everything
@@ -4632,6 +4813,10 @@ def add_playlist_tracks(playlist_id):
     )
 
 
+class _NothingToWrite(Exception):
+    """Raised inside a playlist write's transaction to undo its version bump."""
+
+
 @webapi.route("/playlist/<playlist_id>/tracks", methods=["DELETE"])
 @login_required
 def remove_playlist_tracks(playlist_id):
@@ -4651,30 +4836,38 @@ def remove_playlist_tracks(playlist_id):
     expected, error = _playlist_expected(data, "version")
     if error:
         return error
-    visible = _visible_playlist_rows(pl, request.webuser)
+    indexes = wanted = None
     if "indexes" in data:
         indexes, error = _playlist_indexes(data)
         if error:
             return error
-        stored = [visible[i][1] for i in indexes if i < len(visible)]
     else:
         refs, error = _playlist_refs(data)
         if error:
             return error
         wanted = set(refs)
-        stored = [
-            visible[i][1]
-            for i, (_ptid, _index, tid, dz) in enumerate(visible)
-            if str(tid) in wanted or (dz and str(dz) in wanted)
-        ]
-    if not stored:
-        return jsonify({"error": "no tracks"}), 400
     try:
         with db.atomic():
             new_version = placcess.bump_version(pl, expected, request.webuser)
+            # Read AFTER the CAS took the row's lock: a client that sends no
+            # version must still write from the rows as they are now, not from
+            # a list read before another editor's commit.
+            visible = _visible_playlist_rows(pl, request.webuser)
+            if indexes is not None:
+                stored = [visible[i][1] for i in indexes if i < len(visible)]
+            else:
+                stored = [
+                    visible[i][1]
+                    for i, (_ptid, _index, tid, dz) in enumerate(visible)
+                    if str(tid) in wanted or (dz and str(dz) in wanted)
+                ]
+            if not stored:
+                raise _NothingToWrite()  # rolls the version back
             pl.remove_at_indexes(stored)
     except placcess.VersionConflict as exc:
         return _playlist_conflict(exc.playlist, "content")
+    except _NothingToWrite:
+        return jsonify({"error": "no tracks"}), 400
     return jsonify({"ok": True, "removed": len(stored), "version": new_version})
 
 
@@ -4703,11 +4896,13 @@ def reorder_playlist(playlist_id):
         return error
     if not order:
         return jsonify({"error": "no order"}), 400
-    rows = _reordered_rows(pl, request.webuser, order)
     fields = (PlaylistTrack.playlist, PlaylistTrack.track, PlaylistTrack.index)
     try:
         with db.atomic():
             new_version = placcess.bump_version(pl, expected, request.webuser)
+            # After the CAS (see remove_playlist_tracks): the stored rows are
+            # read under the lock, so a title added meanwhile is kept.
+            rows = _reordered_rows(pl, request.webuser, order)
             PlaylistTrack.delete().where(PlaylistTrack.playlist == pl.id).execute()
             # Bulk insert in chunks: one statement instead of one INSERT per
             # track (a 500-track reorder was 500 round-trips on Postgres/MySQL).
@@ -4731,7 +4926,7 @@ def download():
     provider, err = _need_provider()
     if err:
         return err
-    raw = (request.get_json(silent=True) or {}).get("ids") or []
+    raw = (_json_object()).get("ids") or []
     if not isinstance(raw, list):
         return jsonify({"error": "no ids"}), 400
     # De-duplicate (order-preserving) and cap the batch. The queue behind this is
@@ -4771,7 +4966,7 @@ def download():
     # accident.
     from ..deezer.workload import priority_from_name
 
-    reason = (request.get_json(silent=True) or {}).get("why")
+    reason = (_json_object()).get("why")
     queued = pf.download_ids(ids, priority=priority_from_name(reason))
     if queued < len(ids):
         # The archive queue is bounded (see prefetch.py): tell the client how
@@ -5041,13 +5236,13 @@ def set_settings():
     from ..deezer import DeezerProvider, store_arl, valid_arl
     from ..web import setup_deezer
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if "upload_quota_gb" in data:
         try:
             v = float(data["upload_quota_gb"])
         except (TypeError, ValueError):
             return jsonify({"error": "invalid upload_quota_gb"}), 400
-        if v < 0:
+        if not math.isfinite(v) or v < 0:
             return jsonify({"error": "invalid upload_quota_gb"}), 400
         _set_quota_gb(v)
 
@@ -5343,6 +5538,58 @@ def _not_archived(path=None):
     return resp
 
 
+class _Waited:
+    """Somebody is waiting on a cold first play: ``workload.foreground`` held
+    from the moment the route starts fetching until the body has been sent.
+
+    That mark is what makes the download workers, the imports and the sweeps
+    stand down (``quiet_wait``); only Subsonic's route used to set it, so a
+    first play from the web or native player raced the bulk archive for the
+    link. A request nobody is looking at (``X-NS-Background``, ``bg=1``) marks
+    nothing. ``release`` is idempotent: every error path calls it, and a
+    streamed answer hands it to ``call_on_close`` — run by the WSGI server when
+    the body ends or the listener leaves, started or not.
+    """
+
+    def __init__(self):
+        from ..deezer import workload
+
+        self._mark = workload.foreground(
+            background=bool(getattr(request, "ns_background", False))
+        )
+        self._mark.__enter__()
+        self._held = True
+        self._handed = False
+        # The safety net: a path that neither released it nor handed it to a
+        # response gives it back when the request ends (see the teardown).
+        request.ns_waited = self
+
+    def release(self):
+        if self._held:
+            self._held = False
+            self._mark.__exit__(None, None, None)
+
+    def until_sent(self, response):
+        """Give the mark back when ``response``'s body ends, however it ends:
+        read to its last block, closed by the server (the listener left, or
+        never read a byte), or simply dropped."""
+        import weakref
+
+        self._handed = True
+        body = response.response
+
+        def sent():
+            try:
+                yield from body  # a close() is passed on to `body`
+            finally:
+                self.release()
+
+        response.response = sent()
+        response.call_on_close(self.release)
+        weakref.finalize(response, self.release)
+        return response
+
+
 def _mark_generated(resp):
     """A stream generated as it is sent: no length, no byte range, not cacheable."""
     resp.headers["Accept-Ranges"] = "none"
@@ -5634,22 +5881,34 @@ def _stream_episode(episode, bitrate, start=None):
                 if pf
                 else None
             )
+            waited = _Waited()
             try:
                 mimetype, gen = archive.open_live_episode_stream(
                     provider, episode, on_abort
                 )
             except Exception:
+                waited.release()
                 _log_deezer_failure("Episode live stream failed for %s", episode.id)
                 return jsonify({"error": "episode unavailable"}), 502
-            return _mark_generated(current_app.response_class(gen, mimetype=mimetype))
-        # An Opus transcode needs the whole source on disk first.
+            return waited.until_sent(
+                _mark_generated(current_app.response_class(gen, mimetype=mimetype))
+            )
+        # An Opus transcode needs the whole source on disk first — and ffmpeg:
+        # without it the fetch would be for nothing.
+        if _ffmpeg_missing():
+            return _no_ffmpeg()
+        waited = _Waited()
         try:
             archive.ensure_episode_archived(provider, episode)
         except Exception:
             _log_deezer_failure("Episode fetch failed for %s", episode.id)
             return jsonify({"error": "episode unavailable"}), 502
+        finally:
+            waited.release()
 
     if start is not None:
+        if _ffmpeg_missing():
+            return _no_ffmpeg()
         return _slice_response(
             episode.path, _clamped_offset(start, episode.duration), bitrate
         )
@@ -5658,6 +5917,8 @@ def _stream_episode(episode, bitrate, start=None):
         key = f"episode-{episode.id}-opus{bitrate}.ogg"
         if cache.has(key):
             return send_file(cache.get(key), mimetype="audio/ogg", conditional=True)
+        if _ffmpeg_missing():
+            return _no_ffmpeg()
         return _mark_generated(
             current_app.response_class(
                 cache.set_generated(key, lambda: _opus_generator(episode.path, bitrate)),
@@ -5935,6 +6196,8 @@ def stream_head(deezer_id):
         # Materialised in one go: `cache.set` publishes a COMPLETE value, where
         # `set_generated` would stream the first answer with no length and no
         # ranges — and the contract here is a finished file from the first byte.
+        if _ffmpeg_missing():
+            return _no_ffmpeg()
         try:
             data = b"".join(_opus_generator(track.path, HEAD_KBPS, HEAD_SECONDS))
         except Exception:
@@ -6114,11 +6377,17 @@ def stream(deezer_id):
             # The fallback source: fetched once on this first play, then served
             # from disk for good — as is, unless the client asked for less.
             if not os.path.isfile(track.path):
-                refused = youtube.stream_cold(track)
+                waited = _Waited()
+                try:
+                    refused = youtube.stream_cold(track)
+                finally:
+                    waited.release()
                 if refused is not None:
                     return refused
                 track = Track.get_by_id(track.id)
             if start is not None:
+                if _ffmpeg_missing():
+                    return _no_ffmpeg()
                 return _slice_response(
                     track.path, _clamped_offset(start, track.duration), bitrate
                 )
@@ -6148,15 +6417,23 @@ def stream(deezer_id):
         provider, err = _need_provider()
         if err:
             return err
+        # A person is waiting from here on: everything below their tap stands
+        # down until the body has been sent (or this route gave up).
+        waited = _Waited()
         try:
             if track is None:
                 # Metadata only (the DB row) — no audio download yet.
                 track = archive.import_track(provider, deezer_id)
         except TrackUnavailable:
+            waited.release()
             return _gone(track, deezer_id)
         except Exception:
+            waited.release()
             _log_deezer_failure("Stream metadata fetch failed for %s", deezer_id)
             return jsonify({"error": "track unavailable"}), 502
+
+        if os.path.isfile(track.path):
+            waited.release()
 
         if not os.path.isfile(track.path):
             # Stream the archive AS it downloads so playback starts almost
@@ -6186,26 +6463,33 @@ def stream(deezer_id):
                 # instead of dying with the response half-sent.
                 first = next(gen, None)
             except TrackUnavailable:
+                waited.release()
                 return _gone(track, deezer_id)
             except Exception:
+                waited.release()
                 _log_deezer_failure("Live stream failed for %s", deezer_id)
                 return jsonify({"error": "track unavailable"}), 502
             if not bitrate:
-                return _mark_generated(
-                    current_app.response_class(_then(first, gen), mimetype=mimetype)
+                return waited.until_sent(
+                    _mark_generated(
+                        current_app.response_class(_then(first, gen), mimetype=mimetype)
+                    )
                 )
             # Opus: the same live download, transcoded as it arrives (it
             # used to wait for the whole FLAC). A complete transcode lands
             # in the cache like any other, so the next play is seekable.
             if _ffmpeg_missing():
+                waited.release()
                 return _no_ffmpeg()
             key = _transcode_key(track, bitrate)
-            return _mark_generated(
-                current_app.response_class(
-                    current_app.transcode_cache.set_generated(
-                        key, lambda: _opus_live_generator(first, gen, bitrate)
-                    ),
-                    mimetype="audio/ogg",
+            return waited.until_sent(
+                _mark_generated(
+                    current_app.response_class(
+                        current_app.transcode_cache.set_generated(
+                            key, lambda: _opus_live_generator(first, gen, bitrate)
+                        ),
+                        mimetype="audio/ogg",
+                    )
                 )
             )
 

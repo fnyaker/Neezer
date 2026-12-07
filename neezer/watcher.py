@@ -9,7 +9,7 @@ import logging
 import os.path
 import time
 
-from threading import Thread, Condition, Timer
+from threading import Thread, Condition
 from watchdog.observers import Observer
 from watchdog.events import PatternMatchingEventHandler
 
@@ -125,7 +125,6 @@ class ScannerProcessingQueue(Thread):
 
         self.__timeout = delay
         self.__cond = Condition()
-        self.__timer = None
         self.__queue = {}
         self.__running = True
 
@@ -136,34 +135,58 @@ class ScannerProcessingQueue(Thread):
             logger.critical(e)
             raise e
 
+    def __due_in(self):
+        """Seconds until the oldest queued path has waited its delay, or None
+        when nothing is queued. Called with the condition held."""
+        if not self.__queue:
+            return None
+        oldest = min(event.time for event in self.__queue.values())
+        return oldest + self.__timeout - time.time()
+
     def __run(self):
         while self.__running:
-            time.sleep(0.1)
-
             with self.__cond:
-                # Flag might have flipped during sleep. Check it again before waiting
-                # See issue #263
-                if self.__running:
-                    self.__cond.wait()
+                # Wait for a path to be DUE, not for a notification: the wake-up
+                # used to come from a one-shot timer, and one that fired while
+                # this thread was pruning (not waiting) was lost — the path then
+                # stayed queued until some later file event. A wait that knows
+                # its own deadline cannot be missed.
+                while self.__running:
+                    wait = self.__due_in()
+                    if wait is not None and wait <= 0:
+                        break
+                    self.__cond.wait(wait)
 
                 if not self.__queue:
                     continue
 
             logger.debug("Instantiating scanner")
             open_connection()
-            scanner = Scanner()
-
-            item = self.__next_item()
-            while item:
-                if item.operation & FLAG_COVER:
-                    self.__process_cover_item(scanner, item)
-                else:
-                    self.__process_regular_item(scanner, item)
+            try:
+                scanner = Scanner()
 
                 item = self.__next_item()
+                while item:
+                    # One file that cannot be scanned (a database error, a tag
+                    # nothing can decode) is that file's failure: it used to
+                    # end this thread, and with it every later scan, silently,
+                    # until the daemon was restarted.
+                    try:
+                        if item.operation & FLAG_COVER:
+                            self.__process_cover_item(scanner, item)
+                        else:
+                            self.__process_regular_item(scanner, item)
+                    except Exception:
+                        logger.exception("Watcher: could not process '%s'", item.path)
 
-            scanner.prune()
-            close_connection()
+                    item = self.__next_item()
+
+                try:
+                    scanner.prune()
+                except Exception:
+                    logger.exception("Watcher: could not prune the library")
+            finally:
+                close_connection()
             logger.debug("Freeing scanner")
 
     def __process_regular_item(self, scanner, item):
@@ -219,15 +242,16 @@ class ScannerProcessingQueue(Thread):
                 event.set(previous.operation, src_path=previous.src_path)
                 del self.__queue[kwargs["src_path"]]
 
-            if self.__timer:
-                self.__timer.cancel()
-            self.__timer = Timer(self.__timeout, self.__wakeup)
-            self.__timer.start()
+            self.__cond.notify()
 
     def unschedule_paths(self, basepath):
+        # The folder itself and what is UNDER it: a bare prefix also dropped
+        # the pending files of a sibling ("/music/rock2" for "/music/rock").
+        base = basepath.rstrip(os.path.sep)
+        under = base + os.path.sep
         with self.__cond:
             for path in list(self.__queue):
-                if path.startswith(basepath):
+                if path == base or path.startswith(under):
                     del self.__queue[path]
 
     @property
@@ -235,11 +259,6 @@ class ScannerProcessingQueue(Thread):
         """How many paths are waiting for their delay to elapse."""
         with self.__cond:
             return len(self.__queue)
-
-    def __wakeup(self):
-        with self.__cond:
-            self.__cond.notify()
-            self.__timer = None
 
     def __next_item(self):
         with self.__cond:

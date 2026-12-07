@@ -511,9 +511,12 @@ def archive_play_context(app, provider, context):
 
     if not rules.enabled(app, "on_play_context"):
         return None
-    kind = str((context or {}).get("kind") or "")
-    cid = str((context or {}).get("id") or "")
-    if kind not in ENTITY_KINDS or kind == "artist" or not cid.isdigit():
+    if not isinstance(context, dict):
+        return None
+    kind = str(context.get("kind") or "")
+    cid = str(context.get("id") or "")
+    # ASCII digits only: str.isdigit() also accepts "１０" and "²".
+    if kind not in ENTITY_KINDS or kind == "artist" or not (cid.isascii() and cid.isdigit()):
         # Only a finite, named container. A radio/flow/search queue has no
         # tracklist to archive, and an artist context here would mean pulling a
         # discography because someone pressed play — never implicit.

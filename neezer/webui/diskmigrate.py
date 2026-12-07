@@ -12,6 +12,7 @@ files.
 
 from flask import current_app, jsonify, request
 
+from . import _json_object
 from . import admin_required, login_required, webapi
 
 
@@ -21,7 +22,7 @@ from . import admin_required, login_required, webapi
 def archive_migrate_start():
     from ..deezer import diskmigrate
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     started = diskmigrate.start(current_app._get_current_object(), force=bool(data.get("force")))
     return jsonify({"ok": True, "started": started, **diskmigrate.status()})
 

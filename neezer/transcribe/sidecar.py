@@ -21,6 +21,7 @@ imports the database or Flask.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 
@@ -92,6 +93,10 @@ def _clean_text(raw):
 def _ms(value, what):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SidecarError(f"{what} n'est pas un nombre")
+    if not math.isfinite(value):
+        # json accepts NaN and Infinity; int(round()) of them is a ValueError
+        # or an OverflowError, which ended a whole rebuild on one bad file.
+        raise SidecarError(f"{what} n'est pas un nombre fini")
     milliseconds = int(round(value))
     if milliseconds < 0:
         raise SidecarError(f"{what} est négatif")

@@ -292,7 +292,9 @@ def delete_playlist():
 
     with db.atomic():
         PlaylistTrack.delete().where(PlaylistTrack.playlist == res).execute()
-        res.delete_instance()
+        # Recursive, as the web route does: a star on the playlist (every
+        # imported one has it) has no ON DELETE CASCADE and refused the delete.
+        res.delete_instance(recursive=True)
 
     return request.formatter.empty
 

@@ -88,6 +88,7 @@ def ensure_archived(provider, track: Track) -> None:
     if not track.deezer_id:
         return
     if os.path.isfile(track.path):
+        _stamp_published(provider, track)
         return
 
     with provider.track_lock(track.deezer_id):
@@ -110,6 +111,42 @@ def ensure_archived(provider, track: Track) -> None:
         finally:
             _safe_unlink(staged)
         _finalize_archive(provider, track, fmt, info, cover)
+
+
+def _stamp_published(provider, track: Track) -> None:
+    """Finish a row whose file was published but whose finalize never ran.
+
+    The file is renamed onto its archive path BEFORE the row is written. A
+    database error or a restart in between left ``last_modification`` at 0 for
+    good: every later call found the file and returned, so the track played but
+    was never counted as archived, never analysed, never a cleanup candidate.
+    This needs nothing from Deezer — a file on disk is what archived means —
+    and costs one attribute read for every row that was finalised normally.
+    """
+    if track.last_modification:
+        return
+    with provider.track_lock(track.deezer_id):
+        if not os.path.isfile(track.path):
+            return
+        fmt = "FLAC" if str(track.path).lower().endswith(".flac") else "MP3_320"
+        bitrate = _bitrate_for(track.path, fmt, track.duration or 0)
+        stamp = int(time.time())
+        # Targeted, and only while the row still says "not archived": a
+        # finalize that ran meanwhile (this instance is just stale) wins.
+        changed = (
+            Track.update(bitrate=bitrate, last_modification=stamp, unavailable=None)
+            .where((Track.id == track.id) & (Track.last_modification == 0))
+            .execute()
+        )
+    if not changed:
+        return
+    logger.info("Finished the archive row of %s (file was already on disk)", track.path)
+    try:
+        from . import analysis as analysis_mod
+
+        analysis_mod.queue_analysis(track, provider)
+    except Exception as exc:  # analysis is never a condition for archiving
+        logger.warning("Queueing analysis failed for %s: %s", track.path, exc)
 
 
 def _resolve_or_flag(provider, track: Track):
@@ -190,7 +227,10 @@ def _finalize_archive(provider, track: Track, fmt: str, info: dict, cover=None) 
     # on this track plays without Deezer, forever, whatever Deezer does with it
     # afterwards. So any earlier "unavailable" verdict is void by construction.
     track.unavailable = None
-    track.save()
+    # Only what was assigned above (and by refresh_track_metadata): the row may
+    # have been read hours ago by a sweep, and a whole-row save wrote its stale
+    # play_count / last_play back over what /api/listen recorded meanwhile.
+    track.save(only=track.dirty_fields)
 
     # Measure what the whole track sounds like — its tempo and its style — so
     # the player's animation engine is handed them instead of spending the first
@@ -264,14 +304,14 @@ def ensure_episode_archived(provider, episode: PodcastEpisode) -> None:
             episode.title,
         )
         episode.status = "downloading"
-        episode.save()
+        episode.save(only=[PodcastEpisode.status])
         logger.info("Archiving Deezer episode %s -> %s", episode.deezer_id, path)
         try:
             url = provider.resolve_episode(episode)
             provider.download_episode_to(url, path)
         except Exception:
             episode.status = "error"
-            episode.save()
+            episode.save(only=[PodcastEpisode.status])
             raise
 
         _finalize_episode(episode, path, provider)
@@ -345,7 +385,11 @@ def _finalize_episode(episode: PodcastEpisode, path: str, provider=None) -> None
     episode.path = path
     episode.bitrate = _bitrate_for(path, "MP3_128", episode.duration)
     episode.status = "completed"
-    episode.save()
+    # Targeted: the row can be hours old (the sweep), and the feed refresh may
+    # have rewritten its title, dates or play offset since.
+    episode.save(
+        only=[PodcastEpisode.path, PodcastEpisode.bitrate, PodcastEpisode.status]
+    )
     # A file read, off the play path: the chapters the episode itself carries.
     try:
         from . import chapters
@@ -539,6 +583,11 @@ class _LiveArchive:
                 yield from _read_file(self.dest)
                 return
             self._start()
+            # A download that is stopping (nobody listened for
+            # LIVE_REUSE_SECONDS) will never write the rest of the file: a
+            # listener that joins it now must be told so. Tailing the partial
+            # and ending normally made a short stream look like a whole track.
+            self._raise_if_cut()
             with self._cond:
                 downloading = not self._downloaded and not self._done
             if not downloading:
@@ -586,10 +635,20 @@ class _LiveArchive:
                             self._cond.wait(0.5)
                 if self._error is not None:
                     raise self._error
+                self._raise_if_cut()
             finally:
                 fh.close()
         finally:
             self._leave()
+
+    def _raise_if_cut(self):
+        """Refuse to pass a stopped download off as the whole track."""
+        with self._cond:
+            cut = self._stopping and not self._downloaded
+        if cut and not self.dest.is_file():
+            raise DeezerError(
+                f"the live stream of {self.track.deezer_id} was stopped"
+            )
 
     def _enter(self):
         with self._cond:
@@ -610,9 +669,12 @@ class _LiveArchive:
         with self._cond:
             if self._started:
                 return
+            # Created BEFORE the download is marked started, under the lock: a
+            # second listener arriving in between skipped this and found no
+            # file to tail ("the live stream is gone").
+            self.dest.parent.mkdir(parents=True, exist_ok=True)
+            open(self.tmp, "wb").close()
             self._started = True
-        self.dest.parent.mkdir(parents=True, exist_ok=True)
-        open(self.tmp, "wb").close()
         self._thread = threading.Thread(
             target=self._produce, name="live-archive", daemon=True
         )
@@ -629,12 +691,18 @@ class _LiveArchive:
         file goes to the background queue at BULK (see ``_abort``). An orphan
         must never keep taking the link from the track the person moved on to.
         """
+        # Decided and recorded in ONE critical section: a listener that enters
+        # after the decision sees ``_stopping`` (and is refused), one that
+        # entered before it cancels the decision. Split in two, a reload could
+        # slip in between and tail a download that was about to stop.
         with self._cond:
             abandoned = self._abandoned_at
-            idle = self._readers <= 0
-        if not idle or abandoned is None:
-            return False
-        return (time.monotonic() - abandoned) > LIVE_REUSE_SECONDS
+            if self._readers > 0 or abandoned is None:
+                return False
+            if (time.monotonic() - abandoned) <= LIVE_REUSE_SECONDS:
+                return False
+            self._stopping = True
+            return True
 
     def _wait_published(self, timeout: float) -> None:
         """Wait (bounded) for a download that is finished to be published."""
@@ -676,8 +744,6 @@ class _LiveArchive:
                             self._written += len(chunk)
                             self._cond.notify_all()
                         if self._stop_wanted():
-                            with self._cond:
-                                self._stopping = True
                             stopped = True
                             self._decay()
                             break
@@ -694,13 +760,15 @@ class _LiveArchive:
                 self._error = exc
             logger.warning("Live download of %s failed: %s", self.track.deezer_id, exc)
         finally:
-            with self._cond:
-                idle = self._readers <= 0
-                published = self.published
-            if not published and not self.dest.is_file():
+            if not self.published and not self.dest.is_file():
                 self._abort()
+            # ``idle`` is read in the section that sets ``_done``: sampled
+            # before ``_abort`` (a queue write), a last listener leaving in
+            # between saw "not done" and this thread saw "not idle", and the
+            # ``.part`` stayed on disk for good.
             with self._cond:
                 self._done = True
+                idle = self._readers <= 0
                 self._cond.notify_all()
             _live_release(self._key, self)
             try:

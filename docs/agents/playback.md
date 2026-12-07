@@ -33,6 +33,28 @@ timer, and a pause is effective in under 500 ms in every state, measured by
 `docs/repro/e2e_transport_repro.py`. A visible `playbackStatus` says “reprise”, “changement de
 qualité” or “buffering”, so silence never looks like playing.
 
+**What is saved or reported about a track is read while the ELEMENT carries that track, and closed
+at the track change itself** (`Player.svelte`). During a change of track — a paused one included,
+the sleep timer's « fin du titre » — `current` is already the next title while the element still
+holds the one that ended: `savePodcastProgress` wrote that position onto the next episode
+(measured in Chromium: a `finished: true` POST for an episode never played; 0 now), so it returns
+unless `trackKey(cur) === curId` and no load is running. The listen is closed synchronously at the
+change (`closeListen`), and only its request waits for the ladder's last rung: closed at the rung, a
+title skipped before it was charged to the one before and never reported (A heard 200 s, B skipped
+after 3 s, then C: reported as A 223 s; now A 200 s and B 3 s). A pause is followed as a TRANSITION (`notePodcastPause`), never as a `$:` on the
+store: that statement re-runs on every `$player` update, and a volume drag on a paused episode was
+25 forced POSTs (0 now). A load that was superseded is recognised by its token (`loadToken`,
+checked after every await), never by comparing track ids — a duplicate in the queue carries the
+same id.
+
+**On a `?start=` slice the element's time is not the track's.** Every write to
+`audio.currentTime`, and every range read, goes through `elementTime(t)` (track time minus
+`audioOffset`). A target BEHIND the slice's start is decided before `seekPlan`, which reads the
+element's ranges in element time: there it is just a small number the slice has buffered, so the
+seek went « direct » and landed on the slice's start — it is chased from the server instead. A
+slice reopened at `pos` by a recovery reports `pos` at its first `timeupdate`: progress counts only
+past `recoverFloor = pos + 0.25`, or a broken slice was reloaded every 0.8 s for ever.
+
 **Deezer off or out passes an unarchived title at once, and a queue of them stops.** `<audio>` cannot
 read the stream's `X-NS-Error`, so the probe (`/api/track/<id>/probe`) carries it as `cause`
 (`deezer-disabled`, `deezer-unreachable`), still `available: true` — never a verdict. On a cause,
@@ -74,7 +96,9 @@ carries it) and swaps in the way a quality switch does, before the head runs out
 its end and continues on the same offset; a seek past the head leaves it at once; a new track
 cancels it. The element being loaded is declared to `netyield#needLink`, because it is paused until
 the swap and `elementWants` would otherwise say no: a preload must step aside for the person's own
-next sound. Measured (2026-11-26, `node test/prefetch/run.mjs`, median of 3, 40 s noise tracks on a
+next sound. The same holds for EVERY paused element loaded for the person's own action — a skip's
+or a crossfade's incoming, a recovery — each declared with `needLink(el, true)` and given back with
+`needLink(el, false)`. Measured (2026-11-26, `node test/prefetch/run.mjs`, median of 3, 40 s noise tracks on a
 FLAC archive, CDP 150 ms): at 16 KB/s the head of the next track lands **33.4 s** into the current
 one — the playing element keeps the link until its own file is comfortably ahead, which rule 1
 demands — and the tap then sounds in **0.2 s** against **4.5 s** streaming, with the hand-over

@@ -115,30 +115,41 @@ class Jukebox:
 
     def __play_thread(self):
         proc = None
-        while not self.__stop.is_set():
-            if self.__skip.is_set():
+        try:
+            while not self.__stop.is_set():
+                if self.__skip.is_set():
+                    if proc is not None:
+                        proc.terminate()
+                        proc.wait()
+                    proc = None
+                    self.__skip.clear()
+
+                if proc is not None and proc.poll() is not None:
+                    with self.__lock:
+                        self.__start = None
+                        self.__index += 1
+                    proc = None
+
+                if proc is None:
+                    with self.__lock:
+                        # Also the queue cleared or shortened under the player.
+                        if self.__index >= len(self.__playlist):
+                            break
+                        proc = self.__play_file()
+                        if proc is None:
+                            # The command could not start: that entry is over.
+                            # Asking again every tick would log ten tracebacks
+                            # a second for as long as nobody stops it.
+                            self.__start = None
+                            self.__index += 1
+                            continue
+
+                time.sleep(0.1)
+        finally:
+            if proc is not None:
                 proc.terminate()
                 proc.wait()
-                proc = None
-                self.__skip.clear()
-
-            if proc is None:
-                with self.__lock:
-                    proc = self.__play_file()
-            elif proc.poll() is not None:
-                with self.__lock:
-                    self.__start = None
-                    self.__index += 1
-                    if self.__index >= len(self.__playlist):
-                        break
-
-                    proc = self.__play_file()
-
-            time.sleep(0.1)
-
-        proc.terminate()
-        proc.wait()
-        self.__start = None
+            self.__start = None
 
     def __play_file(self):
         path = self.__playlist[self.__index]

@@ -211,6 +211,7 @@ class InlineRunner(JobQueue):
         self._reason = None
         self._active = None
         self._lock = threading.Lock()
+        self._kept_at = None
 
     def start(self):
         if self._thread is not None:
@@ -284,6 +285,7 @@ class InlineRunner(JobQueue):
         verdict = engine.quick_check(settings.paths(self.app))
         if not verdict["ok"]:
             self._reason = verdict["reason"]
+            self._keep_queue_moving()
             return None
         self._reason = None
         transcript = job.claim_inline(self.app)
@@ -293,6 +295,23 @@ class InlineRunner(JobQueue):
         self._run(transcript)
         job.resume_auto(self.app)
         return transcript
+
+    def _keep_queue_moving(self):
+        """No engine here, but an enrolled device runs the queue: refill it.
+
+        ``resume_auto`` used to be reached only past the local engine's check,
+        so a server whose whisper lives on an enrolled PC queued a marked
+        show's first ``FILL_BATCH`` rows and never the rest. One light pass a
+        minute, like the external scheduler: no engine, a few statements.
+        """
+        moment = time.monotonic()
+        if self._kept_at is not None and moment - self._kept_at < EXTERNAL_POLL_SECONDS:
+            return
+        if not job.worker_ready():
+            return
+        self._kept_at = moment
+        job.expire_leases()
+        job.resume_auto(self.app)
 
     def drain(self, limit=None):
         done = 0
@@ -328,10 +347,20 @@ class InlineRunner(JobQueue):
             job.mark_error(episode_id, exc.code, exc.message)
             self._finish(episode_id)
             return
-        work_dir = tempfile.mkdtemp(
-            prefix=f"{episode_id[:8]}-",
-            dir=self._asr_dir(),
-        )
+        try:
+            work_dir = tempfile.mkdtemp(
+                prefix=f"{episode_id[:8]}-",
+                dir=self._asr_dir(),
+            )
+        except OSError as exc:
+            # The row is already `running`: left there it stayed "en cours"
+            # until a restart, and the loop stranded the next one 5 s later.
+            logger.warning("Transcription of %s: no work directory: %s", episode_id, exc)
+            job.mark_error(
+                episode_id, "work_dir", "dossier de travail indisponible sur le serveur"
+            )
+            self._finish(episode_id)
+            return
         cancel = _CancelWatch(episode_id)
         stop_when = _StopWhenEither(cancel, self._stop)
         gate = ProcessGate()

@@ -114,10 +114,16 @@ class CircuitBreaker:
                 state = self._hosts[host] = _HostState()
             state.last_error = f"{exc.__class__.__name__}: {exc}"[:200]
             state.probe_started = 0.0
-            if probe or state.open_until:
+            if probe:
                 # A failed probe means it is still down: back off further.
                 state.cooldown = min(state.cooldown * 2, self.max_cooldown)
                 state.open_until = now + state.cooldown
+                return
+            if state.open_until:
+                # A request that was already in flight when the circuit opened
+                # (only a probe gets through an open one). It tells nothing
+                # new: eight of them after a 6 s blip used to double the
+                # cooldown five times, 15 s -> 300 s.
                 return
             state.failures += 1
             if state.failures >= self.threshold:

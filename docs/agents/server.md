@@ -51,6 +51,14 @@ duration of a first FLAC fetch would write back a stale `disabled`/`session_epoc
 `last_modification`. Use a targeted `UPDATE` (`Track.update(play_count=Track.play_count + 1,
 …)`) or `save(only=(…))`; the same rule covers `TranscribeWorker` and `PodcastChannel`. A
 revoked worker is checked in the `UPDATE` itself, not only on the instance read earlier.
+`archive._finalize_archive` saves `only=track.dirty_fields`: its whole-row save, on a row a sweep
+had read hours earlier, wrote the old `play_count`/`last_play` back over what `/api/listen` had
+counted meanwhile. The enrichment's cover step writes `Track.update(has_art=True)` after its seconds
+of network, for the same reason. A re-read listing follows the rule too: `library.upsert_track`
+writes only the columns that CHANGED, never puts Deezer's gain back over a stored one (`Track.gain`
+is measured from the file) and never blanks a stored `disc`/`number`/`duration`/`year` with the
+falsy value of a thin listing; `upsert_episode` writes only what changed (an unchanged re-import:
+0 UPDATE, 0 credit rewrite).
 
 **Foreground first on the provider link.** The shared Deezer window (40 calls / 5 s) has lanes:
 `USER` (a tapped page or play), `PREFETCH`, `BULK`; a freed slot goes to the most urgent, and
@@ -86,6 +94,10 @@ unreachable, and the parts that do need Deezer must fail *fast* and *without a v
     instantly instead of paying the timeout, until a cooldown elapses and one probe is let through.
     Per host on purpose (a rate-limited `api.deezer.com` must not stop playback from the CDN); only
     transport failures count (an HTTP error or a gateway error payload is Deezer *answering*).
+    Only a failed PROBE lengthens the cooldown: a request that was already in flight when the
+    circuit opened tells nothing new (eight of them after a 6 s blip doubled it five times,
+    15 s → 300 s). A body cut mid-transfer (`ChunkedEncodingError`) is a transport failure like a
+    refused connection, in `api.py`, `gw.py` and `errors.is_transport_failure`.
   - `api_call` in `api.py`/`gw.py` retries against a **wall-clock budget** (`NET_BUDGET`), not just a
     count, and never retries a short-circuited call. Their non-network replays (CSRF refresh,
     gateway `FALLBACK`) are bounded too — they used to recurse without limit.
@@ -101,6 +113,10 @@ unreachable, and the parts that do need Deezer must fail *fast* and *without a v
   (which walks the `__cause__` chain) is the test; `provider.resolve` downgrades any unconfirmed
   verdict to a plain `DeezerError`, and `_url_from_info` raises rather than reporting "no source"
   when it could not ask.
+  `resolve` trusts a verdict only from the session of the LAST re-login, compared under
+  `_relogin_lock`: an attempt that started on the old session and failed after another thread's
+  re-login has been told nothing by the new one, and the threads failing together wait on the lock
+  and share one login (4 threads: 1 login, was 4).
 - Background work backs off instead of burning through itself: the download queue waits out the
   breaker's cooldown (`prefetch._outage_wait`, and *only* while a circuit is actually open) rather
   than failing every queued id in seconds, and the scheduler postpones a sync while Deezer is
@@ -115,6 +131,8 @@ unreachable, and the parts that do need Deezer must fail *fast* and *without a v
   — and it walks the host's addresses itself, since pinning gives up the fail-over
   `create_connection` does for free. It steps aside when a proxy is configured (the proxy does the
   resolving, and it is the operator's boundary).
+  "Public" is `ip.is_global`, not a list of flags: `is_private` and its neighbours miss
+  100.64.0.0/10 (carrier NAT, and every Tailscale device).
 - `socket.getaddrinfo` takes no timeout, and glibc's defaults make one stalled lookup 20s+.
   `requests` folds DNS into its connect timeout, so the session is covered — but the podcast SSRF
   pre-flight (`check_public_url`) resolves *before* requests is involved, once per redirect hop, on
@@ -285,6 +303,8 @@ guarantee the other way round: their hosts serve every kind of audio, so `iter_e
 is certainly NOT audio — markup or JSON (an error page or a consent wall answered with a 200), or an
 empty body (`looks_like_a_page`) — instead of listing formats it would one day be wrong about, and
 `download_episode_to` drops its partial too.
+`iter_episode` sends constant headers and never reads `provider.dz` (reading it LOGS IN): an episode
+is a file on somebody else's host and plays with Deezer down or the ARL dead.
 
 **Podcasts** are Deezer *shows*/*episodes*, kept in dedicated `PodcastChannel`/`PodcastEpisode` tables
 (not Track rows — episodes have no artist/album and map onto Subsonic's podcast types). The gw methods
@@ -297,6 +317,10 @@ no Blowfish — `provider.download_episode_to` just follows redirects), archived
 second, listing `Track` row; `/api/me/local` and the offline local search leave such rows out too.
 A `Track` an older server's scan made from an episode stays in the database — nothing deletes
 archived audio — it is simply not listed, and the episode keeps its own route.
+The scan prunes NOTHING when `archive_dir` is missing, unreadable or empty: "the file is gone" is
+only a fact while the volume is there, and a disk that did not mount (the scan runs 20 s after
+boot) lists nothing and raises nothing — pruning then deleted every upload row with its playlist
+entries, stars and history. Only rows that live under the archive directory are ever pruned.
 Subsonic endpoints live in `neezer/api/podcast.py`
 (`getPodcasts`, `getNewestPodcasts`, `createPodcastChannel`, `refreshPodcasts`, `delete*`,
 `downloadPodcastEpisode`); `media.py` resolves a stream/download id to a Track **or** a `PodcastEpisode`.
@@ -318,6 +342,8 @@ unknown id, and **2 SELECT warm**. The show payload gains `chapter_count` in one
 (+18.5 B/episode raw, +0.19 B gzip). The publisher URL is fetched only on a BULK worker, validated
 on every redirect hop (public address only, pinned, 256 KiB cap, JSON only, no cookies) and a
 failure is recorded without failing the episode.
+A scan that FAILED (the publisher did not answer) is not "this episode has no chapters": the
+publisher's chapters of an earlier scan stay, and only the scan's date and cause are recorded.
 
 **Podcast transcripts** (`neezer/transcribe/`, tables `podcast_transcript*` schema `20261117`, columns and lease tables schema `20261121`; routes in `webui/transcribe.py`). The text lives on the **data disk**, next to the episode: `<episode>.transcript.json` is canonical (format version, language, engine/model, duration, segments `{start_ms,end_ms,text}`, timestamps) and `<episode>.transcript.srt` is regenerated from it. Both are written temp-file + `os.replace`, only from a runner thread (never a request), and both paths must resolve under `archive_dir/Podcasts/`; audio is never deleted. The DB is the **index**: `podcast_transcript`/`_segment`, plus `podcast_channel.auto_transcribe`/`transcribe_language` and `podcast_transcript.source`/`worker_name`/`transcript_path`. A missing sidecar does not destroy a row and a missing row does not destroy a sidecar; `neezer-cli transcribe rebuild` recreates rows+segments from the sidecars (measured **5 statements per episode**, idempotent).
 
@@ -439,6 +465,11 @@ by default, asked on Enter or when ticked — never per keystroke) and the repla
   minute and a refusal (429, "confirm you're not a bot") for fifteen (`held`), during which nothing
   is asked. The admin switch (Réglages → *Source de secours : YouTube*, `Meta yt.enabled`) turns
   it off for everyone; what is archived keeps playing. `tests/test_youtube.py` counts the requests.
+  The wording is yt-dlp's and is read in order (`youtube._classify`, checked against yt-dlp
+  2026.12.6): a session rate limit says "Video unavailable. … rate-limited by YouTube", so the
+  refusal is tested BEFORE the "unavailable" markers, which condemned the track for it; an age gate
+  ("Sign in to confirm your age") is about that one video — neither a hold on everybody's YouTube
+  plays nor a verdict.
 
 **Importing a shared playlist** (`neezer/linkimport.py` reads the link, `webui/playlist_import.py`
 matches and keeps it, `routes/Import.svelte`; reached from a link pasted into the search box and from
@@ -511,6 +542,12 @@ cumulative sum): its threads would escape the worker's `renice`. Runs on the EVE
 bounded queue; under `app.testing` nothing starts, tests call `drain`) and on the admin's button
 (`/api/automatch/run`, progress, causes tallied, stopped — not failed — when Deezer is unreachable).
 Switch `Meta dz.automatch`, ON by default; nothing runs without numpy + ffmpeg.
+A candidate's whole stream or YouTube download `quiet_wait`s first, like every other bulk download
+(it runs at link speed behind whoever just tapped a track), and a transport failure while hearing
+a candidate stops the run instead of being recorded as "this candidate did not match". The features
+are computed in blocks of 512 frames (`audiomatch._FRAME_BLOCK`): the whole STFT at once was about
+1 GB for a 20-minute candidate in the server's own process, it peaks near 20 MB and the values are
+the same to the bit.
 
 **An archived track carries its whole identity on disk**, which is what makes the above safe:
 `_finalize_archive` writes the audio, `cover.jpg`, the `.lrc` lyrics, the file tags, **refreshes the
@@ -520,6 +557,19 @@ often created from a thinner playlist listing, and it only ever upgrades fields)
 contributor roles and ISRC that no audio tag can hold. That sidecar is a **whitelist** of gw fields —
 the raw payload also carries stream tokens and signed URLs, which must never be written to a file
 that outlives the session.
+The sidecar is read, changed and written back by several threads (the finalize, the lyrics, enrich
+and tag passes): one lock per file around the whole read-modify-write, striped over 64 so the table
+never grows with the library, and a temp file per writer (`<path>.<pid>.<thread>.part`) — the slower
+writer used to drop the other's fact (24 concurrent facts are all kept).
+
+**A file on disk is what archived means, and a stopped download is not one.** The file is renamed
+onto its archive path BEFORE the row is written, so a database error or a restart in between left
+`last_modification` at 0 for good: the track played but was never counted, analysed or cleaned.
+`ensure_archived` finishes such a row (`archive._stamp_published`: one `UPDATE … WHERE
+last_modification = 0`, nothing asked of Deezer, one attribute read for every normal row).
+Conversely, stopping a live download is never a clean end of the stream: a reader of a stopped,
+unpublished download gets `DeezerError` (`_LiveArchive._raise_if_cut`) — before any byte when it
+has read none — so a cut stream is never cached or served as the whole track.
 
 **Archive completeness** (`neezer/deezer/backfill.py`, `neezer/webui/storage.py`) is
 **event-driven, never polled**. Archiving happens the moment something becomes yours:
@@ -587,6 +637,19 @@ user's own requests for thirty seconds behind work they never asked for:
   the thread it was meant not to hold, and the client reads the refusal as "not cached yet". A
   background `/api/stream` of a not-yet-archived track never downloads inline at all: it queues the
   archive at prefetch priority and answers at once.
+  Known gap: the slot is released when the VIEW returns (`_release_priority_slot`, a request
+  teardown), before a streamed body is sent, so a long background body no longer counts against the
+  quarter. Holding it to the end of the body is right for bulk and wrong for the next track's
+  preload, and the two are indistinguishable on the wire: the clients must first say which in
+  `X-NS-Background` (prefetch | bulk).
+- **The foreground mark.** `quiet_wait` and `foreground_busy` only see what entered
+  `workload.foreground`, and only Subsonic's route did: a first play from the web or native player
+  raced the bulk archive for the link. Every route a COLD first play goes through enters
+  `workload.foreground(background=request.ns_background)` — `/api/stream` and its Opus variant
+  (`webui._Waited`), Subsonic's YouTube fallback, a share link's guest play — from the fetch until
+  the BODY ends (`until_sent`: read to its last block, closed by the server, or dropped). A
+  background request marks nothing. A leaked mark makes every gate wait out its timeout for good,
+  so `release` is idempotent, every error path calls it and the request teardown is the net.
 - **Download slots.** `workload.Priority` orders one queue serving three urgencies — `USER` (0),
   `PREFETCH` (5), `BULK` (9, the default). The client says **why** it wants a track (`why` on
   `/api/download`), never how urgent it is, and an unknown reason is bulk, so nothing can claim the
@@ -594,6 +657,9 @@ user's own requests for thirty seconds behind work they never asked for:
   `quiet_wait` while a foreground archive is in flight (one link, one Deezer session, one disk
   head): the track they are hearing is (a), the next track's preload is only (b). At rest the
   workers still run flat out, because `quiet_wait` returns at once when nobody is waiting.
+  The next-track worker (b) waits at most **2 s** (`prefetch._NEXT_YIELD_S`) for a tapped track's
+  download and for nothing else — never for bulk work: the next track must still be there when the
+  current one ends.
 - **CPU.** `workload.renice` puts the archive workers and every batch job behind everything else,
   and `workload.cpu_workers` sizes a library-wide job from the machine (half its cores) rather than
   asking the operator.
@@ -739,6 +805,9 @@ the route searches after answering). Shared building blocks: `library.update_tra
 **Local play counts.** `/api/listen` writes `Track.play_count` / `last_play` (≥20 s counts, a skip
 doesn't). Before that only Subsonic's `scrobble` did, so a library played entirely through the web
 app looked untouched — and the cleanup decides what to drop from exactly this data.
+On `/rest/stream` a play is the request for the FIRST byte (`media._starts_a_play`): a
+`Range: bytes=N-` continuation is the same listen going on, like a `timeOffset` seek — five seeks
+used to count six plays.
 
 **Recommendations, the radio, the Flow and the releases** (`neezer/listening.py`, `neezer/mix.py`,
 `neezer/radio.py`, `neezer/discover.py`, `neezer/releases.py`, `webui/discover.py`). Every screen READS the database: no click asks a provider.
@@ -960,6 +1029,12 @@ the liked card; a cold cache answers `pending` and a single worker fills it. Sea
 call cold (0 cached); the page is 3 statements / ~5 kB. `GET /api/onboarding/artists?limit=24` is
 24 cards, `POST /artists/done` requires one artist unless every source failed, and
 `POST /account/done` finishes the step.
+A `retry_after` is the time after which the retry can SUCCEED, so each cause has its own: a failed
+related lookup is remembered 15 s, 30 s when the queue was full (`busy`), 1 h when the provider
+had nothing (`RELATED_RETRY`). A pool past its 24 h is rebuilt at most once an hour
+(`REBUILD_RETRY_S`; the "attempted" flag alone was never cleared, so it was never rebuilt for the
+life of the process). Portraits are fetched through 3 slots (`PICTURE_SLOTS`) and a refused one is
+left alone for 1 h (`PICTURE_REFUSED_S`).
 
 **The onboarding account step** (`webui/onboarding_account.py`, blueprint
 `onboarding_account_api`): `GET /api/onboarding/account/options` returns what the person can
@@ -1059,6 +1134,35 @@ with byte-identical JSON. Creating or filling a playlist uses `Playlist.add_many
 default 50, keyset `next`): 1 000 episodes cost **7 statements / 28 kB** per page instead of
 553 582 B.
 
+**A playlist row is somebody's, and a request's words name only what does not exist yet.**
+Several accounts may hold a row for the same Deezer playlist, so a numeric id names, in this order,
+the caller's OWN copy, then a row the caller may read (the canonical one first), and only last
+somebody else's private row — which every caller answers like "no row" (`_resolve_db_playlist`). A
+playlist write reads the rows it rewrites AFTER `bump_version`, inside the same transaction: read
+before the compare-and-swap, they were another writer's. The ids a save has never seen are asked
+**50 per gateway call** (`song.getListData`), with the single call as the fallback: 120 unknown ids
+are 3 calls (120 before; a 300-title queue was ≥ 37 s in the request by the rate window alone).
+A favourite of something the library does not hold creates a stub from the REQUEST's names: those
+may only name a row that does not exist yet — an artist already there keeps its name
+(`upsert_artist` renames, which is right for a name Deezer gave and wrong for one a client typed)
+— and an account creates at most **300 stubs an hour** (`FAVORITE_STUBS_PER_HOUR`). A private upload
+is never a stand-in shared with others: an admin may READ somebody's upload, but choosing it as the
+replacement that goes into every playlist is a 404 (`availability.py`).
+
+**A job thread is counted, and a running job is never forgotten.** A replacement or a single
+deletion is one thread with its own connection outside the request pool: **4 per account**
+(`SINGLE_JOBS_PER_USER`), then 429 + `Retry-After: 2`. The job table (`_JOBS_MAX` 40) evicts
+FINISHED jobs only — an evicted running one answered "unknown job" to its own progress poll and
+lost its result. The enrichment catch-up is ONE live job: `backfill.current()` is the one in
+flight, started by the route or resumed at boot, so the screen says it is running after a restart
+and a second POST joins it instead of starting a walk that would overwrite the first's cursor.
+
+**Text compared in the database or in constant time is folded and encoded by us.** SQLite's
+`LOWER()` folds A–Z only (« Édith Piaf » never matched its own casefolded key): fold in Python and
+compare the stored spelling (`webui/credits.py`, `libraryimport`). `hmac.compare_digest` raises
+`TypeError` on a `str` with a non-ASCII character, and « Chloé » is a valid account name: both
+sides are NFC-normalised and encoded to bytes (`admin_users.py`).
+
 **A public playlist link** (`webui/playlist_share.py`, table `playlist_share` schema `20261113`,
 `/pl/<token>` in `spa.py`): the token is `<id>.<hmac>` under the app secret (the remote-link
 pattern), so a copy of the table opens nothing; one live link per playlist, revoked or expired means
@@ -1099,6 +1203,12 @@ play (`last_modification = 0` is what marks it "not archived" everywhere). Confi
 protected (favourites / playlist tracks / podcasts, all on), the staleness window, and the deletion
 priority (`CLEANUP_ORDERS`). `/api/archive/cleanup/preview` shows exactly what would go, in order,
 before anything does.
+A file archived less than **24 h** ago is never a candidate (`FRESH_ARCHIVE_SECONDS`): `last_play`
+is only written by a listen report, so the title playing for the first time, the next one preloaded
+and everything the queue had just downloaded read "never played" and were the FIRST files taken —
+by the run a download itself triggers. "Never played first" is an explicit `CASE` in the
+`ORDER BY`: a bare `last_play` puts NULL first on SQLite and MySQL but LAST on PostgreSQL, where the
+titles nobody listened to went after the ones people play.
 
 **Nothing else deletes an archive.** Unsubscribing from a podcast keeps every archived episode: the
 channel is flagged `subscribed = False` instead of being deleted (only a show with nothing on disk is
@@ -1193,3 +1303,78 @@ were audio. `neezer/media_types.py` lists the closed set of targets; `neezer/api
 (`tests/api/test_transcode_mimetype.py` empties the host table and still requires `audio/ogg`).
 `neezer/db.py`'s `transcodedContentType`, for a song and for a podcast episode, reads the same table:
 it announces the same type to the client, and the same test holds it to `audio/ogg`.
+A RAW file's type is answered by the same table (`Track.mimetype`): Python 3.13's own table knows
+neither `.flac` nor `.ogg` nor `.m4a`, so in the slim image the archive's format was announced
+`application/octet-stream`.
+
+**Subsonic lists are primed, and a folder's hierarchy ends with its separator.**
+`Track.prime_subsonic` loads the caller's stars, their ratings and the averages for a whole list
+(three statements, not three per title); `getStarred` goes through it too — **211 statements for
+40 favourites, 328 before**. "Everything below this folder" is `path + os.sep`
+(`Folder.__hierarchy_prefix`): the bare path also matched its siblings, so deleting "Discovery" took
+the rows, stars and ratings of "Discovery (Live)", and root `/music` the folders of `/music2`.
+
+**A copy to another database is all or nothing, and it carries `meta`** (`db.migrate_database`,
+`neezer-cli db migrate-to`). Each table is committed on its own, so a copy that stopped half-way
+looked finished to the next run ("there are users"), which booted on the partial database. Meta
+`db_copy` says `running` before the first row and `done` after the last; a destination that holds
+an interrupted copy is emptied and copied again, and a boot on one logs it. The source is brought
+to the current schema first, rows are streamed in batches, and `meta` travels — the secrets every
+copied `password_clear`, ARL and worker token is sealed with, every value set in Réglages, the
+one-time flags — all keys but `schema_version` and `db_copy`, the source winning.
+
+**The schema version is recorded after EACH migration**, in the migration's own transaction where
+the engine has transactional DDL (SQLite, PostgreSQL). Recorded once at the end of the chain, a
+failure in migration N+1 left the old version, the next boot replayed 1..N, and the ones older than
+`IDEMPOTENT_SINCE` (26 on SQLite) cannot be replayed ("duplicate column name"): the server no
+longer booted. On MySQL and for a `.py` migration the idempotent replay stays the net.
+
+**The daemon's listener survives everything a client or a command does** (`daemon/server.py`,
+`daemon/client.py`). It is the ONLY thread that accepts: an exception there used to leave the socket
+open with nobody behind it, and every later call from the web waited for ever, as did
+`terminate()`. A failed handshake or a failed command is logged and the loop goes on; the client
+bounds each wait at **10 s** (`TIMEOUT`). Remaining: a client that never answers the handshake
+challenge still holds the accept.
+
+**A generated file is published only by a run that ended well** (`webui/share.py` clips and
+waveforms, `webui/party.py` exact-seek masters). ffmpeg writes to the cache's own temp file and
+the entry appears on exit code 0 with a non-empty output; a generator that fails RAISES, so
+`set_generated` publishes nothing. Before, a failed run was cached as the finished file (0 bytes or
+truncated) and served for ever. A master that failed is remembered **600 s** (`MASTER_RETRY`): six
+polls were six full encodes held in RAM (~115 MB per hour of audio), they are one, reniced.
+
+**A slot taken for a streamed answer is released when the RESPONSE closes** (`webui/export.py`
+`_claim_export`, shared by the transcripts ZIP). Released in the generator's `finally`, a `HEAD`
+never ran the generator: the person's export slot stayed taken and every later export answered 429
+until a restart.
+
+**A public route never reaches a provider** (`webui/share.py` `shared_playlist_cover`: disk only),
+and what a visitor chooses is snapped to a small set (cover widths; the `db` threshold of
+`/api/audio/edges` is quantised and clamped before it becomes a cache key) — one link could mint
+1 137 resized variants. A listen party fetches through the HOST's `stream` grant
+(`party.py`): a member refused Deezer made the server archive any track.
+
+**A body is a JSON object or a 400** (`_json_object`), and a number is finite and fits its column
+before it is used: `[1]`, `"x"`, `1e999` and a 2^70 cursor were the catch-all's 500 on 41
+route/body pairs. A provider failure is never cached as an answer (onboarding search kept it
+300 s, so « Réessayer » answered the failure).
+
+**Transcription queue** (`transcribe/job.py`, `runner.py`, `engine.py`). `recent` means the show's
+10 NEWEST episodes, not « the 10 newest untranscribed » (each pass queued ten older ones: a show of
+25 ended fully transcribed, it stays at 10 rows). State changes are conditional UPDATEs, never a
+whole-row `save()` (a stale `done_ms` then a duplicate `(transcript, idx)`); `complete`/`fail`/
+`release` on a row no longer leased raise `LeaseError`. A poll loop that fails kills its
+whisper/ffmpeg child; a work dir that cannot be made fails the row with `work_dir` instead of
+stranding it in `running`. `/status` costs under 10 statements for 50 active rows (106 before).
+With `GUNICORN_WORKERS > 1` the inline runner does not start: use `runner = external`.
+
+**Threads that serve for the process's life restart their own loop** (`watcher.py`: one exception
+ended the processing thread and no file was scanned again; the daemon listener, above). A rebuild
+resumed at boot is visible to its status route (`similar.current()`, `webui/neighbors.py`) and the
+button never starts a second one. Jobs that need no provider resume without Deezer configured
+(analysis, genre, similar); `diskmigrate`, `coverstore` and `trackcredits` stay behind it.
+
+**The admin pages' static files are `neezer.css` / `neezer.js`** and
+`tests/test_audit_admin_static.py` checks that every file a template names exists: after the
+rebrand the templates asked for files that did not, so the script that carries the CSRF POSTs was
+a 404 and logout, scan, unlink and every delete did nothing.

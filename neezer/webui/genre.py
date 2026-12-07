@@ -41,6 +41,7 @@ from ..db import (
     TrackTag,
     now,
 )
+from . import _json_object
 from . import _is_admin, _valid_id, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
@@ -555,6 +556,26 @@ def _resolve(ident):
         return None
 
 
+def _resolve_many(idents) -> dict:
+    """``{ident: Track}`` for the ids of ``idents`` that name a row — what
+    ``_resolve`` answers for each, in one statement per ``_IN_CHUNK`` ids
+    instead of one per id (200 for a full batch of embeddings)."""
+    from ..deezer import ids as dz_ids
+
+    wanted = {}
+    for ident in idents:
+        try:
+            wanted[ident] = dz_ids.track_uuid(ident) if _valid_id(ident) else UUID(ident)
+        except (ValueError, AttributeError, TypeError):
+            continue
+    uuids = list(dict.fromkeys(wanted.values()))
+    found = {}
+    for i in range(0, len(uuids), _IN_CHUNK):
+        for track in Track.select().where(Track.id.in_(uuids[i : i + _IN_CHUNK])):
+            found[track.id] = track
+    return {ident: found[u] for ident, u in wanted.items() if u in found}
+
+
 def _tag_json(t):
     return {"id": t.id, "name": t.name, "color": t.color, "archetype": t.archetype}
 
@@ -593,6 +614,8 @@ def genre_status():
         # tagging starts by CONFIRMING a guess rather than typing a vocabulary.
         # One-time — see seed_default_tags.
         gen.seed_default_tags()
+        # ...and, once, their default sounds (a background run; see below).
+        start_sounds_if_due(current_app._get_current_object())
 
     from peewee import fn
 
@@ -782,7 +805,7 @@ def genre_embed_start():
         return jsonify({"error": why}), 400
     from ..deezer.analysis import auto_workers
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw_force = data.get("force", request.args.get("force"))
     force = raw_force is True or str(raw_force).strip().lower() in ("1", "true", "yes", "on")
     try:
@@ -858,7 +881,7 @@ def _tree_changed(drop=None):
 @login_required
 @admin_required
 def genre_tag_create():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     name = (data.get("name") or "").strip()[:48]
     if not name:
         return jsonify({"error": "name required"}), 400
@@ -872,6 +895,22 @@ def genre_tag_create():
     return jsonify(_tag_json(tag))
 
 
+def _tag_track_ids(tag) -> list:
+    return [
+        tid for (tid,) in TrackTag.select(TrackTag.track).where(TrackTag.tag == tag).tuples()
+    ]
+
+
+def _retagged(ids) -> None:
+    """The tag of ``ids`` went or changed its name: the prototypes and cached
+    predictions are stale, and the stored verdicts are re-decided on a worker
+    (which tells the devices when one moved) — the bulk tag's own path."""
+    _forget_centroids()
+    invalidate_predictions()
+    if ids:
+        _spawn(_run_redecide, current_app._get_current_object(), ids)
+
+
 @webapi.route("/genre/tags/<int:tag_id>", methods=["PATCH", "DELETE"])
 @login_required
 @admin_required
@@ -882,11 +921,16 @@ def genre_tag_edit(tag_id):
     if request.method == "DELETE":
         # The labels go with it; the trained model does not, because it stays
         # valid for whatever it was trained on until a new one replaces it.
+        # The verdicts that wore it are decided again: a row left naming a
+        # dead tag with the source "tag" was a choice nobody made, for ever,
+        # and no style-based list found its node any more.
+        ids = _tag_track_ids(tag)
         TrackTag.delete().where(TrackTag.tag == tag).execute()
         _tree_changed(drop=tag.name)
         tag.delete_instance()
+        _retagged(ids)
         return jsonify({"deleted": True})
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if "name" in data:
         name = (data.get("name") or "").strip()[:48]
         if not name:
@@ -899,10 +943,14 @@ def genre_tag_edit(tag_id):
         if arch is not None and arch not in ARCHETYPES:
             return jsonify({"error": "unknown archetype"}), 400
         tag.archetype = arch
-    renamed = "name" in data
+    old_name = GenreTag.get(GenreTag.id == tag.id).name
+    renamed = "name" in data and tag.name != old_name
     tag.save()
-    if renamed:
+    if "name" in data:
         _tree_changed()
+    if renamed:
+        # Its tracks' verdicts store the NAME: they follow it.
+        _retagged(_tag_track_ids(tag))
     return jsonify(_tag_json(tag))
 
 
@@ -1019,7 +1067,7 @@ def genre_tree_edge():
     DELETE cuts it. 409 when the link would make a genre its own ancestor."""
     from .. import genretree
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     child, parent = _tree_names(data, "child", "parent")
     if not child or not parent:
         return jsonify({"error": "child and parent required"}), 400
@@ -1041,7 +1089,7 @@ def genre_tree_move():
     ``old_parent`` when given, else out of every parent it had."""
     from .. import genretree
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     child, parent, old = _tree_names(data, "child", "parent", "old_parent")
     if not child or (parent is None and data.get("parent") is not None):
         return jsonify({"error": "child required"}), 400
@@ -1082,7 +1130,7 @@ def genre_label():
     labels describe the same sound, which is the opposite of what tagging it was
     for. If a track genuinely sits between two genres, it is better left out.
     """
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     track = _resolve(data.get("track"))
     if track is None:
         return jsonify({"error": "unknown track"}), 404
@@ -1411,6 +1459,8 @@ BULK_MAX = 1000
 #: this much time the rest of the preview goes out without one.
 BULK_PREVIEW_BUDGET = 3.0
 _IN_CHUNK = 400
+#: Rows per multi-row insert (3 bound parameters each, 999 on an old SQLite).
+_INSERT_CHUNK = 300
 
 
 def _bulk_tracks(data):
@@ -1518,7 +1568,7 @@ def genre_bulk_preview():
     from ..deezer import embedding as emb
     from ..deezer import genre as gen
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     tag = _bulk_tag(data)
     if tag is None:
         return jsonify({"error": "unknown tag"}), 404
@@ -1595,7 +1645,7 @@ def genre_bulk():
     the devices told once it is done."""
     from ..db import db
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     tag = _bulk_tag(data)
     if tag is None:
         return jsonify({"error": "unknown tag"}), 404
@@ -1613,9 +1663,14 @@ def genre_bulk():
     with db.atomic():
         for i in range(0, len(ids), _IN_CHUNK):
             TrackTag.delete().where(TrackTag.track.in_(ids[i : i + _IN_CHUNK])).execute()
-        if ids:
+        # In pieces: three parameters a row, and an SQLite before 3.32 binds
+        # 999 a statement (one insert of 400 rows was a 500, nothing tagged).
+        for i in range(0, len(ids), _INSERT_CHUNK):
             TrackTag.insert_many(
-                [{"track": i, "tag": tag.id, "created": now()} for i in ids]
+                [
+                    {"track": tid, "tag": tag.id, "created": now()}
+                    for tid in ids[i : i + _INSERT_CHUNK]
+                ]
             ).execute()
     _forget_centroids()
     invalidate_predictions()
@@ -1761,7 +1816,7 @@ def genre_reference_import():
     from ..deezer.workload import Priority
     from . import _dz_live, _ensure_track_row
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     did = str(data.get("deezer_id") or "")
     if not _valid_id(did):
         return jsonify({"error": "a Deezer track id is required"}), 400
@@ -1847,6 +1902,7 @@ def _tag_default_sound(dzapi, provider, artist, title, tag):
 def _run_sounds(app):
     from ..db import close_connection, open_connection
     from ..deezer import references as refs
+    from ..deezer import workload
     from ..deezer.workload import renice
     from . import _dz_api, _dz_live
 
@@ -1868,6 +1924,9 @@ def _run_sounds(app):
                 _sounds_job.update(total=len(pairs), done=0, tagged=0, kept=0, not_found=0, failed=0, stopped=False)
             fails = 0
             for genre, artist, title in pairs:
+                # ~1 090 Deezer searches: they stand down while somebody is
+                # waiting on a track (rule 1), bounded so they never stall.
+                workload.quiet_wait()
                 tag = tags.get(genre)
                 if tag is None:
                     # A tag the admin deleted: nothing to add to, and nothing to
@@ -1929,13 +1988,46 @@ def _mark_sounds_done(signature):
         logger.debug("genre: could not store the default-sounds flag", exc_info=True)
 
 
+def _spawn_sounds(app):
+    """Where the run's thread is started (a seam, like ``_spawn``)."""
+    threading.Thread(target=_run_sounds, args=(app,), name="genre-default-sounds", daemon=True).start()
+
+
 def start_sounds(app) -> bool:
     with _sounds_lock:
         if _sounds_job["running"]:
             return False
         _sounds_job.update(running=True, stopped=False, finished=None)
-    threading.Thread(target=_run_sounds, args=(app,), name="genre-default-sounds", daemon=True).start()
+    _spawn_sounds(app)
     return True
+
+
+def start_sounds_if_due(app) -> bool:
+    """Start the default sounds when they are due: nothing running, no stopped
+    run still waiting its ten minutes, a Deezer to ask, and lists that are not
+    the ones the last COMPLETE run recorded. Called on an admin's visit to the
+    studio; it costs that visit one ``Meta`` read.
+
+    Nothing called this: the done flag and the retry clock were written and
+    never read, and a fresh studio had no example in any sub-genre. A test
+    bench (``app.testing``) starts nothing by itself: its database is gone
+    before a stray worker would be through.
+    """
+    if app.testing or getattr(app, "deezer", None) is None:
+        return False
+    with _sounds_lock:
+        if _sounds_job["running"] or time.monotonic() < _sounds_job["retry_at"]:
+            return False
+    try:
+        from ..db import Meta
+
+        row = Meta.get_or_none(Meta.key == SOUNDS_META_KEY)
+        if row is not None and row.value == _sounds_signature():
+            return False
+    except Exception:
+        logger.debug("genre: could not read the default-sounds flag", exc_info=True)
+        return False
+    return start_sounds(app)
 
 
 @webapi.route("/genre/sounds", methods=["GET", "POST"])
@@ -2004,15 +2096,17 @@ def genre_embeddings():
     from ..deezer import construction as cx
     from ..deezer import embedding as emb
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = data.get("ids") or []
     if not isinstance(raw, list):
         return jsonify({"error": "ids must be a list"}), 400
     out = {}
     tracks = {}
     stale = 0
-    for ident in list(dict.fromkeys(str(x) for x in raw))[:EMBED_BATCH_MAX]:
-        track = _resolve(ident)
+    idents = list(dict.fromkeys(str(x) for x in raw))[:EMBED_BATCH_MAX]
+    resolved = _resolve_many(idents)
+    for ident in idents:
+        track = resolved.get(ident)
         if track is None:
             continue
         vec = emb.load_embedding(track)
@@ -2071,7 +2165,7 @@ def genre_model():
         start_relabel(current_app._get_current_object())
         return jsonify({"deleted": True, "relabel": _relabel_json()})
 
-    result, status = store_head(request.get_json(silent=True) or {})
+    result, status = store_head(_json_object())
     if status != 200:
         return jsonify(result), status
     # The new head reaches the whole library from what is already measured.

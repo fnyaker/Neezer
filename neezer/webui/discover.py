@@ -25,6 +25,7 @@ from ..db import (
     Album, Artist, ArtistMute, ArtistRelease, Track, TrackAnalysis, UserTaste, now,
 )
 from ..deezer.analysis import FAMILY_LABEL
+from . import _json_object
 from . import (
     _image, _tracks_in_order, admin_required, login_required, webapi,
 )
@@ -133,7 +134,7 @@ def discover_prefs():
 def discover_prefs_set():
     """``level`` (the discovery slider) and/or ``energy`` (the Flow's
     starting notch, null for "Libre"), each only when sent."""
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     out = {}
     if "level" in data or "energy" not in data:
         try:
@@ -231,7 +232,7 @@ def flow():
     love, the rest at the distance the slider asks for. A refill POSTs what the
     queue holds (``exclude``) and what this session skipped (``skipped``), so
     nothing comes back twice and the session's skips steer the rest."""
-    data = (request.get_json(silent=True) or {}) if request.method == "POST" else {}
+    data = _json_object() if request.method == "POST" else {}
     try:
         if request.method == "POST" and data.get("d") not in (None, ""):
             level = discover.clamp(data.get("d"))
@@ -288,7 +289,7 @@ def flow_next():
     sid = "".join(ch for ch in str(data.get("sid") or "")[:32] if ch.isalnum()) or None
     try:
         n = max(1, min(int(data.get("n") or 1), 2))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         n = 1
     heard_raw = data.get("heard") if isinstance(data.get("heard"), list) else []
     heard_raw = [h for h in heard_raw[-SESSION_HEARD:] if isinstance(h, dict)]
@@ -299,7 +300,7 @@ def flow_next():
             continue
         try:
             secs = max(0, min(int(float(h.get("s") or 0)), 86400))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             secs = 0
         heard.append((row.id, listening.outcome(secs, row.duration)))
     session = discover.Session(
@@ -435,7 +436,7 @@ def recommend():
 @login_required
 def discover_mute():
     """Never recommend this artist again (POST), or again (DELETE)."""
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     provider = str(data.get("provider") or "deezer")
     ref = str(data.get("id") or "").strip()
     if provider not in ("deezer", "local") or not ref or len(ref) > 128:
@@ -485,7 +486,7 @@ def dislike():
     imported first (its metadata), like a star."""
     from . import _deezer_disabled, _provider, _valid_id, refs
 
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     raw = str(data.get("id") or "")[:64]
     on = bool(data.get("on", True))
     track = refs.resolve_track(raw, materialize=True)
@@ -665,7 +666,7 @@ def releases_settings():
 @login_required
 @admin_required
 def releases_settings_set():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     try:
         releases.save_settings(data)
     except ValueError:

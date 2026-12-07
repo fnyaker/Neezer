@@ -32,7 +32,10 @@ import os
 import os.path
 import shutil
 import threading
+import time
 from datetime import timedelta
+
+from peewee import Case
 
 from ..db import PlaylistTrack, StarredTrack, Track, now
 from . import rules
@@ -40,6 +43,13 @@ from . import rules
 logger = logging.getLogger(__name__)
 
 GB = 1024**3
+
+#: A file archived less than this long ago is never a candidate. ``last_play``
+#: is only written by a listen report (20 s in, sent when the track changes),
+#: so the title being played for the first time, the next one preloaded and
+#: everything the queue has just downloaded all read "never played" — and were
+#: the FIRST files a run took, the run a download itself triggers.
+FRESH_ARCHIVE_SECONDS = 24 * 3600
 
 # One cleanup at a time, and never one running under another's feet.
 _lock = threading.Lock()
@@ -121,16 +131,28 @@ def candidates(app, settings=None) -> list:
     # played here", which is stale by definition — those are the discography
     # tracks that nobody has listened to, exactly what this is for.
     query = query.where(Track.last_play.is_null(True) | (Track.last_play < cutoff))
+    # …nor something archived a moment ago (see FRESH_ARCHIVE_SECONDS).
+    query = query.where(
+        Track.last_modification < int(time.time()) - FRESH_ARCHIVE_SECONDS
+    )
 
+    # "Never played" goes first, said explicitly: a bare ORDER BY last_play
+    # puts NULL first on SQLite and MySQL but LAST on PostgreSQL, where the
+    # titles nobody listened to were deleted after the ones people did play.
+    never_first = Case(None, ((Track.last_play.is_null(True), 0),), 1)
     order = settings.get("clean_order") or "oldest_play"
     if order == "least_played":
-        query = query.order_by(Track.play_count.asc(), Track.last_play.asc())
+        query = query.order_by(
+            Track.play_count.asc(), never_first.asc(), Track.last_play.asc()
+        )
     elif order == "oldest":
         query = query.order_by(Track.created.asc())
     elif order == "largest":
         pass  # size isn't in the DB; sorted below, after stat()
     else:  # oldest_play — a plain LRU
-        query = query.order_by(Track.last_play.asc(), Track.play_count.asc())
+        query = query.order_by(
+            never_first.asc(), Track.last_play.asc(), Track.play_count.asc()
+        )
 
     keep = _protected_ids(settings)
     out = []

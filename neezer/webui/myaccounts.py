@@ -44,6 +44,7 @@ from .. import access, libraryimport as li
 from ..db import Meta, ProviderAccount, ServiceLink, db, now
 from ..providers.errors import ProviderAuth, ProviderError, ProviderUnavailable
 from ..ratelimit import WindowLimiter
+from . import _json_object
 from . import login_required, webapi
 
 logger = logging.getLogger(__name__)
@@ -391,7 +392,7 @@ def my_accounts_link_deezer():
         response.status_code = 429
         response.headers["Retry-After"] = str(retry)
         return response
-    status, payload = link_deezer(user, request.get_json(silent=True) or {})
+    status, payload = link_deezer(user, _json_object())
     return jsonify(payload), status
 
 
@@ -413,7 +414,7 @@ def my_accounts_options(account_id):
     row = _row(account_id)
     if row is None:
         return jsonify({"error": "compte inconnu"}), 404
-    auto = (request.get_json(silent=True) or {}).get("auto")
+    auto = _json_object().get("auto")
     if not isinstance(auto, dict) or any(k not in li.KINDS for k in auto):
         return jsonify({"error": "auto invalide"}), 400
     li.set_auto(row, auto)
@@ -428,7 +429,7 @@ def _default_id(user=None):
 @webapi.route("/me/accounts/default", methods=["PUT"])
 @login_required
 def my_accounts_default():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     account = data.get("account")
     if account is not None and _row(account) is None:
         return jsonify({"error": "compte inconnu"}), 404
@@ -442,7 +443,7 @@ def my_accounts_import(account_id):
     row = _row(account_id)
     if row is None:
         return jsonify({"error": "compte inconnu"}), 404
-    kinds = (request.get_json(silent=True) or {}).get("kinds")
+    kinds = _json_object().get("kinds")
     if kinds is not None and (not isinstance(kinds, list) or any(k not in li.KINDS for k in kinds)):
         return jsonify({"error": "kinds invalide"}), 400
     started = li.start(current_app._get_current_object(), row.id, kinds=kinds or None)
@@ -611,7 +612,7 @@ def my_accounts_library_set(account_id, kind):
     row = _row(account_id)
     if row is None or kind not in li.PICKABLE:
         return jsonify({"error": "introuvable"}), 404
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     refs = data.get("refs")
     if refs is None and data.get("ref") is not None:
         refs = [data.get("ref")]
