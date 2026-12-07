@@ -134,7 +134,6 @@
   // own; this page only reads it, and opening it marks it seen.
   import { onMount } from "svelte";
   import { push } from "svelte-spa-router";
-  import { failureCause, isDeezerDenied, isDeezerUnreachable } from "../lib/api.js";
   import { player } from "../lib/stores.js";
   import { toggleEntityFavorite, entityMeta } from "../lib/actions.js";
   import { CAN_KEEP } from "../lib/remote/mode.js";
@@ -301,14 +300,9 @@
   <div class="failure">
     <LoadFailed
       error={loadError}
-      notFound={`Les nouveautés n'ont pas pu être chargées (${failureCause(loadError)}).`}
+      notFound="Les nouveautés n'ont pas pu être chargées."
       on:retry={load}
     />
-    {#if !isDeezerUnreachable(loadError) && !isDeezerDenied(loadError)}
-      <div class="retry">
-        <button class="btn btn-primary" on:click={load}><Icon name="refresh" size={15} /> Réessayer</button>
-      </div>
-    {/if}
   </div>
 {:else if !items.length && !tracks.length}
   <div class="empty">
@@ -606,11 +600,6 @@
   }
   .failure {
     text-align: center;
-  }
-  .retry {
-    display: flex;
-    justify-content: center;
-    margin-top: 16px;
   }
   @media (max-width: 640px) {
     .bar {

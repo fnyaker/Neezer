@@ -6,7 +6,6 @@
   // nothing to rename, reorder, add or remove here.
   import { onDestroy, onMount } from "svelte";
   import { push } from "svelte-spa-router";
-  import { failureCause, isDeezerDenied, isDeezerUnreachable } from "../lib/api.js";
   import { player } from "../lib/stores.js";
   import { duration as fmtDuration } from "../lib/format.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
@@ -53,9 +52,7 @@
   ]
     .filter(Boolean)
     .join(" · ");
-  $: failureText = loadError
-    ? `Cette sélection n'a pas pu être chargée (${failureCause(loadError)}).`
-    : "Cette sélection n'a pas pu être chargée.";
+  const failureText = "Cette sélection n'a pas pu être chargée.";
   $: shown = project(tracks, sort, dir, query);
   $: searching = !!query.trim();
   $: context = { kind: "releases", id: key };
@@ -103,11 +100,6 @@
     notFound={failureText}
     on:retry={load}
   />
-  {#if !isDeezerUnreachable(loadError) && !isDeezerDenied(loadError)}
-    <div class="retry">
-      <button class="btn btn-primary" on:click={load}><Icon name="refresh" size={15} /> Réessayer</button>
-    </div>
-  {/if}
 {:else}
   <div in:fadeIn>
     <header class="banner">
@@ -357,11 +349,6 @@
   }
   .empty .btn {
     margin-top: 6px;
-  }
-  .retry {
-    display: flex;
-    justify-content: center;
-    margin-top: 16px;
   }
 
   @media (max-width: 640px) {

@@ -1166,7 +1166,11 @@ Bibliothèque's « + » at 412 px.
   n'existe plus », « Aucun titre » or an endless skeleton. A poll that fails backs off 2 → 30 s
   (`lib/pollbackoff.js`), stops while the tab is hidden and says « Suivi interrompu ». `LoadFailed` with its own `notFound` line (a list, not a page) prints that line, a colon and the
   cause, then « Réessayer », for every error but a 404: it printed the bare line, so « Indisponibles »
-  on a 502 was a dead end (seen in Chromium) and History added its own button by hand.
+  on a 502 was a dead end (seen in Chromium) and History added its own button by hand. So a caller
+  never puts the cause in `notFound` nor draws a second « Réessayer »; one whose action row holds
+  it beside other actions passes `retryButton={false}`. The cause goes after the text's first
+  sentence (`lib/failtext.js`). Six callers showed the cause twice and two buttons until
+  `test/audit-loadfailed.test.mjs` scanned every `<LoadFailed error=…>` for it.
 - **A playlist edit is checked against the order the server confirmed** (`lib/playlistledger.js`).
   A refused mutation drops the pending queue and puts the screen back on that order; an ambiguous
   refusal (5xx, 429) also re-reads the playlist once. Why: the screen kept its optimistic order

@@ -952,6 +952,7 @@
           <LoadFailed
             error={loadError}
             notFound="Le serveur n'a pas répondu. Votre compte est créé : rien n'est perdu."
+            retryButton={false}
             on:retry={load}
           />
         </div>
@@ -1039,6 +1040,7 @@
               <LoadFailed
                 error={searchError}
                 notFound="Le serveur n'a pas répondu. Votre saisie est conservée."
+                retryButton={false}
                 on:retry={() => runSearch(q)}
               />
             </div>
@@ -1064,6 +1066,7 @@
               <LoadFailed
                 error={listError}
                 notFound="Le serveur n'a pas répondu. Vous pourrez réessayer sans perdre votre compte."
+                retryButton={false}
                 on:retry={retryFeed}
               />
             </div>
