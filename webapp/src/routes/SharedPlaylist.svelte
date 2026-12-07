@@ -226,7 +226,10 @@
 
       {#if data.tracks.length}
         <ol class="tracks">
-          {#each visibleTracks as t (t.mid)}
+          <!-- Keyed by POSITION: `mid` names the track, and a playlist may hold
+               the same title twice — two equal keys make Svelte throw, in
+               production too. The list only ever grows at its end. -->
+          {#each visibleTracks as t, i (i)}
             <li class:current={isCurrent(t)} class:off={!t.streamable}>
               {#if t.streamable}
                 <button

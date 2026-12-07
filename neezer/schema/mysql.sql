@@ -487,7 +487,7 @@ CREATE INDEX index_track_artist_artist_id_fk ON track_artist(artist_id);
 
 CREATE TABLE IF NOT EXISTS remote_link (
     id VARCHAR(24) PRIMARY KEY,
-    user_id CHAR(32) NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    user_id CHAR(32) NOT NULL,
     level VARCHAR(8) NOT NULL,
     device VARCHAR(40) NOT NULL,
     device_name VARCHAR(64),
@@ -495,17 +495,19 @@ CREATE TABLE IF NOT EXISTS remote_link (
     created DATETIME NOT NULL,
     expires DATETIME,
     revoked DATETIME,
-    last_used DATETIME
+    last_used DATETIME,
+    CONSTRAINT remote_link_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE INDEX index_remote_link_user_id_fk ON remote_link(user_id);
 
 CREATE TABLE IF NOT EXISTS service_link (
-    user_id CHAR(32) NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    user_id CHAR(32) NOT NULL,
     service VARCHAR(16) NOT NULL,
     account VARCHAR(128),
     data TEXT NOT NULL,
     updated DATETIME NOT NULL,
-    PRIMARY KEY (user_id, service)
+    PRIMARY KEY (user_id, service),
+    CONSTRAINT service_link_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS starred_playlist (
@@ -518,27 +520,30 @@ CREATE INDEX index_starred_playlist_user_id_fk ON starred_playlist(user_id);
 CREATE INDEX index_starred_playlist_starred_id_fk ON starred_playlist(starred_id);
 
 CREATE TABLE IF NOT EXISTS track_neighbor (
-    track_id CHAR(32) NOT NULL REFERENCES track(id) ON DELETE CASCADE,
-    neighbor_id CHAR(32) NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+    track_id CHAR(32) NOT NULL,
+    neighbor_id CHAR(32) NOT NULL,
     score DOUBLE NOT NULL,
     `rank` INTEGER NOT NULL,
-    PRIMARY KEY (track_id, neighbor_id)
+    PRIMARY KEY (track_id, neighbor_id),
+    CONSTRAINT track_neighbor_track_fk FOREIGN KEY (track_id) REFERENCES track(id) ON DELETE CASCADE,
+    CONSTRAINT track_neighbor_neighbor_fk FOREIGN KEY (neighbor_id) REFERENCES track(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE INDEX index_track_neighbor_track_id_rank ON track_neighbor(track_id, `rank`);
 CREATE INDEX index_track_neighbor_neighbor_id_fk ON track_neighbor(neighbor_id);
 
 CREATE TABLE IF NOT EXISTS track_enrichment (
-    track_id CHAR(32) NOT NULL PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+    track_id CHAR(32) NOT NULL PRIMARY KEY,
     status VARCHAR(16) NOT NULL,
     method VARCHAR(16) NOT NULL,
     mbid VARCHAR(36),
     tried DATETIME NOT NULL,
-    error VARCHAR(255)
+    error VARCHAR(255),
+    CONSTRAINT track_enrichment_track_fk FOREIGN KEY (track_id) REFERENCES track(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- Several sources for one title: see schema/migration/mysql/20261020.sql.
 CREATE TABLE IF NOT EXISTS track_source (
-    track_id CHAR(32) NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+    track_id CHAR(32) NOT NULL,
     provider VARCHAR(16) NOT NULL,
     ref VARCHAR(128) NOT NULL,
     quality SMALLINT,
@@ -548,7 +553,8 @@ CREATE TABLE IF NOT EXISTS track_source (
     seen DATETIME,
     unavailable DATETIME,
     PRIMARY KEY (provider, ref),
-    INDEX index_track_source_track_id_fk (track_id)
+    INDEX index_track_source_track_id_fk (track_id),
+    CONSTRAINT track_source_track_fk FOREIGN KEY (track_id) REFERENCES track(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS entity_ref (
     kind VARCHAR(8) NOT NULL,
@@ -561,7 +567,7 @@ CREATE TABLE IF NOT EXISTS entity_ref (
 CREATE TABLE IF NOT EXISTS provider_account (
     id CHAR(32) PRIMARY KEY,
     provider VARCHAR(16) NOT NULL,
-    user_id CHAR(32) REFERENCES user(id) ON DELETE CASCADE,
+    user_id CHAR(32),
     label VARCHAR(64),
     secret TEXT,
     mode VARCHAR(16),
@@ -569,7 +575,8 @@ CREATE TABLE IF NOT EXISTS provider_account (
     status VARCHAR(12) NOT NULL,
     checked DATETIME,
     created DATETIME NOT NULL,
-    UNIQUE (provider, user_id)
+    UNIQUE (provider, user_id),
+    CONSTRAINT provider_account_user_fk FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS genre_parent (
     child INTEGER NOT NULL,
