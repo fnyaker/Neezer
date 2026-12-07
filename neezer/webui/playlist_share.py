@@ -41,7 +41,7 @@ import uuid
 from collections import deque
 from datetime import timedelta
 
-from flask import current_app, jsonify, request, send_file
+from flask import current_app, jsonify, redirect, request, send_file
 
 from ..db import Album, Artist, Playlist, PlaylistShare, PlaylistTrack, Track, User, now
 from . import (
@@ -193,8 +193,13 @@ class _RequestLimiter:
             if len(dq) >= self.max_requests:
                 return False, max(1, int(self.window - (t - dq[0])) + 1)
             dq.append(t)
-            if len(self._hits) > 4096:  # a bounded table: forget dead keys
-                self._hits = {k: v for k, v in self._hits.items() if v}
+            if len(self._hits) > 4096:
+                # A bounded table: forget the keys whose NEWEST hit left the
+                # window. Testing "non-empty" kept every address that never came
+                # back, for ever, and rebuilt the table on each request.
+                self._hits = {
+                    k: v for k, v in self._hits.items() if v and t - v[-1] <= self.window
+                }
             return True, 0
 
     def clear(self):
@@ -469,6 +474,54 @@ def shared_playlist(token):
     return _no_store(jsonify(payload))
 
 
+def _held_album_cover(share, album):
+    """An album's sleeve from what this server HOLDS, and a 404 otherwise.
+
+    The public page never reaches a provider: `cover_response` ends on a
+    provider fetch for a row that names no art (one gateway call per anonymous
+    request, on the server's own account), so the public route walks the disk
+    itself — the archived ``cover.jpg``, the cover store, the legacy cache
+    entry, then the art embedded in a member track of this album — and, for a
+    row that names a hash, the same 302 to the CDN the app uses (no call)."""
+    from ..deezer import archive
+    from . import _cover_archive_dir, _image, _real_md5, _safe_cover_path, _serve_embedded_cover
+
+    cache = current_app.cache
+    try:
+        path = archive.deezer_cover_path(None, cache, str(album.id), _cover_archive_dir())
+    except Exception:
+        logger.debug("Public cover lookup failed", exc_info=True)
+        path = None
+    safe = _safe_cover_path(path, None, cache) if path else None
+    if safe is None and path:
+        # An archived cover.jpg lives beside the album's files, which may sit
+        # under another music folder than the archive root: the path comes from
+        # the row, never from the visitor.
+        from ..deezer import library
+
+        if path == library.album_cover_file(album):
+            safe = path
+    if safe:
+        return send_file(safe, mimetype="image/jpeg", conditional=True)
+    members = (
+        Track.select()
+        .where(
+            (Track.album == album.id)
+            & Track.id.in_(_visible_members(share))
+            & (Track.last_modification > 0)
+        )
+        .limit(20)
+    )
+    for tr in members:
+        if tr.path and os.path.isfile(tr.path):
+            found = _serve_embedded_cover(tr)
+            if not isinstance(found, tuple):  # (json, 404) when it has none
+                return found
+    if _real_md5(album.cover_md5):
+        return redirect(_image("cover", album.cover_md5, 1000))
+    return _no_store(jsonify({"error": "not found"})), 404
+
+
 @webapi.route("/shared/playlist/<token>/cover/<mid>")
 def shared_playlist_cover(token, mid):
     """A cover, for a track or album that belongs to this playlist and whose
@@ -483,10 +536,18 @@ def shared_playlist_cover(token, mid):
         album = _member_album(share, mid)
         if album is None:
             return _no_store(jsonify({"error": "not found"})), 404
-        return cover_response(mid, vetted=True)
+        return _held_album_cover(share, album)
     if track.deezer_id is not None and (track.last_modification or 0) <= 0:
         return _no_store(jsonify({"error": "not found"})), 404
-    return cover_response(mid, vetted=True)
+    if track.path and os.path.isfile(track.path):
+        # The file is here: its embedded (or folder) art, read from the disk.
+        return cover_response(mid, vetted=True)
+    # The row says archived but the file left the disk, or a YouTube row not
+    # fetched yet: `cover_response` would ask the provider (or YouTube) for it.
+    album = Album.get_or_none(Album.id == track.album_id)
+    if album is None:
+        return _no_store(jsonify({"error": "not found"})), 404
+    return _held_album_cover(share, album)
 
 
 @webapi.route("/shared/playlist/<token>/stream/<mid>")

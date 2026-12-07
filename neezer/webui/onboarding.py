@@ -487,8 +487,11 @@ def _search_payload(app, user, raw_query, limit):
         "partial": error is not None,
         "error": error,
     }
-    ttl = 300 if not ranked else (60 if error is None else 60)
-    search_cache.put(cache_key, payload, ttl)
+    # A provider failure is not an answer: cached, « Réessayer » kept serving
+    # it (five minutes when nothing local matched) after Deezer came back. The
+    # per-person limiter above still bounds the calls.
+    if error is None:
+        search_cache.put(cache_key, payload, 300 if not ranked else 60)
     return dict(payload)
 
 

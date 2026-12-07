@@ -556,6 +556,26 @@ def _resolve(ident):
         return None
 
 
+def _resolve_many(idents) -> dict:
+    """``{ident: Track}`` for the ids of ``idents`` that name a row — what
+    ``_resolve`` answers for each, in one statement per ``_IN_CHUNK`` ids
+    instead of one per id (200 for a full batch of embeddings)."""
+    from ..deezer import ids as dz_ids
+
+    wanted = {}
+    for ident in idents:
+        try:
+            wanted[ident] = dz_ids.track_uuid(ident) if _valid_id(ident) else UUID(ident)
+        except (ValueError, AttributeError, TypeError):
+            continue
+    uuids = list(dict.fromkeys(wanted.values()))
+    found = {}
+    for i in range(0, len(uuids), _IN_CHUNK):
+        for track in Track.select().where(Track.id.in_(uuids[i : i + _IN_CHUNK])):
+            found[track.id] = track
+    return {ident: found[u] for ident, u in wanted.items() if u in found}
+
+
 def _tag_json(t):
     return {"id": t.id, "name": t.name, "color": t.color, "archetype": t.archetype}
 
@@ -873,6 +893,22 @@ def genre_tag_create():
     return jsonify(_tag_json(tag))
 
 
+def _tag_track_ids(tag) -> list:
+    return [
+        tid for (tid,) in TrackTag.select(TrackTag.track).where(TrackTag.tag == tag).tuples()
+    ]
+
+
+def _retagged(ids) -> None:
+    """The tag of ``ids`` went or changed its name: the prototypes and cached
+    predictions are stale, and the stored verdicts are re-decided on a worker
+    (which tells the devices when one moved) — the bulk tag's own path."""
+    _forget_centroids()
+    invalidate_predictions()
+    if ids:
+        _spawn(_run_redecide, current_app._get_current_object(), ids)
+
+
 @webapi.route("/genre/tags/<int:tag_id>", methods=["PATCH", "DELETE"])
 @login_required
 @admin_required
@@ -883,9 +919,14 @@ def genre_tag_edit(tag_id):
     if request.method == "DELETE":
         # The labels go with it; the trained model does not, because it stays
         # valid for whatever it was trained on until a new one replaces it.
+        # The verdicts that wore it are decided again: a row left naming a
+        # dead tag with the source "tag" was a choice nobody made, for ever,
+        # and no style-based list found its node any more.
+        ids = _tag_track_ids(tag)
         TrackTag.delete().where(TrackTag.tag == tag).execute()
         _tree_changed(drop=tag.name)
         tag.delete_instance()
+        _retagged(ids)
         return jsonify({"deleted": True})
     data = _json_object()
     if "name" in data:
@@ -900,10 +941,14 @@ def genre_tag_edit(tag_id):
         if arch is not None and arch not in ARCHETYPES:
             return jsonify({"error": "unknown archetype"}), 400
         tag.archetype = arch
-    renamed = "name" in data
+    old_name = GenreTag.get(GenreTag.id == tag.id).name
+    renamed = "name" in data and tag.name != old_name
     tag.save()
-    if renamed:
+    if "name" in data:
         _tree_changed()
+    if renamed:
+        # Its tracks' verdicts store the NAME: they follow it.
+        _retagged(_tag_track_ids(tag))
     return jsonify(_tag_json(tag))
 
 
@@ -1412,6 +1457,8 @@ BULK_MAX = 1000
 #: this much time the rest of the preview goes out without one.
 BULK_PREVIEW_BUDGET = 3.0
 _IN_CHUNK = 400
+#: Rows per multi-row insert (3 bound parameters each, 999 on an old SQLite).
+_INSERT_CHUNK = 300
 
 
 def _bulk_tracks(data):
@@ -1614,9 +1661,14 @@ def genre_bulk():
     with db.atomic():
         for i in range(0, len(ids), _IN_CHUNK):
             TrackTag.delete().where(TrackTag.track.in_(ids[i : i + _IN_CHUNK])).execute()
-        if ids:
+        # In pieces: three parameters a row, and an SQLite before 3.32 binds
+        # 999 a statement (one insert of 400 rows was a 500, nothing tagged).
+        for i in range(0, len(ids), _INSERT_CHUNK):
             TrackTag.insert_many(
-                [{"track": i, "tag": tag.id, "created": now()} for i in ids]
+                [
+                    {"track": tid, "tag": tag.id, "created": now()}
+                    for tid in ids[i : i + _INSERT_CHUNK]
+                ]
             ).execute()
     _forget_centroids()
     invalidate_predictions()
@@ -2012,8 +2064,10 @@ def genre_embeddings():
     out = {}
     tracks = {}
     stale = 0
-    for ident in list(dict.fromkeys(str(x) for x in raw))[:EMBED_BATCH_MAX]:
-        track = _resolve(ident)
+    idents = list(dict.fromkeys(str(x) for x in raw))[:EMBED_BATCH_MAX]
+    resolved = _resolve_many(idents)
+    for ident in idents:
+        track = resolved.get(ident)
         if track is None:
             continue
         vec = emb.load_embedding(track)
