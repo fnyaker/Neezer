@@ -46,6 +46,15 @@ class MetaStore:
         row = Meta.get_or_none(Meta.key == key)
         return row.value if row is not None else None
 
+    def get_many(self, keys):
+        """``{key: value}`` of the keys that are set, in one statement."""
+        from ..db import Meta
+
+        keys = list(keys)
+        if not keys:
+            return {}
+        return dict(Meta.select(Meta.key, Meta.value).where(Meta.key.in_(keys)).tuples())
+
     def set(self, key, value):
         from ..db import Meta
 
@@ -65,6 +74,9 @@ class MemoryStore:
 
     def get(self, key):
         return self.values.get(key)
+
+    def get_many(self, keys):
+        return {key: self.values[key] for key in keys if key in self.values}
 
     def set(self, key, value):
         self.values[key] = value
@@ -293,11 +305,19 @@ class Registry:
         now = time.monotonic()
         if cached is not None and now - cached[0] < CACHE_SECONDS:
             return cached[1], cached[2]
-        raw = self._store.get(ORDER_KEY) or ""
+        # One read for the order and every switch (it was one per provider).
+        # A store written before ``get_many`` existed is read key by key.
+        keys = [ORDER_KEY] + [_on_key(pid) for pid in self._providers]
+        many = getattr(self._store, "get_many", None)
+        if many is not None:
+            values = many(keys)
+        else:
+            values = {key: self._store.get(key) for key in keys}
+        raw = values.get(ORDER_KEY) or ""
         order = [x for x in raw.split(",") if x]
         flags = {}
         for pid in self._providers:
-            value = self._store.get(_on_key(pid))
+            value = values.get(_on_key(pid))
             flags[pid] = None if value is None else value == "1"
         self._cache = (now, order, flags)
         return order, flags
