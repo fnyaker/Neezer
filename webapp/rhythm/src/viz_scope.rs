@@ -185,9 +185,12 @@ impl Scope {
         let from = 1usize.fmax(last_start.saturating_sub(search));
 
         // --- the trigger --------------------------------------------------------
-        let (left, right) = self.wave.split_at(self.cap);
-        let left = &left[..size];
-        let right = &right[..size];
+        // One window of `size` per channel, `right` right after `left` — where
+        // the page writes them (core.js ScopeCore#update), whatever `cap` is.
+        // Not at `cap`: once a bigger window had been seen, that read a stale
+        // region of the old one, and channel B froze.
+        let left = &self.wave[..size];
+        let right = &self.wave[size..size * 2];
         // The one-pole filter, y += k (x - y), is written as y = a y + k x and
         // advanced TWO samples at a time: y[n+2] = a^2 y[n] + (a k x[n] +
         // k x[n+1]). Nothing about the filter changes; what changes is the
@@ -410,5 +413,45 @@ mod tests {
         // Triggered and interpolated, successive windows of one tone draw the
         // same trace to a small fraction of its amplitude.
         assert!(worst < 0.01, "trace moved by {}", worst);
+    }
+
+    /// Write one window as the page does (lib/viz/core.js ScopeCore#update):
+    /// `left` at 0, `right` at `size`.
+    fn feed(s: &mut Scope, left: &[f32], right: &[f32]) {
+        let size = left.len();
+        let p = s.wave_ptr(size);
+        let buf = unsafe { core::slice::from_raw_parts_mut(p, size * 2) };
+        buf[..size].copy_from_slice(left);
+        buf[size..].copy_from_slice(right);
+        s.update(size, 48000.0, 1.0 / 60.0);
+    }
+
+    /// The window shrinks on a live scope whenever the largest subscriber
+    /// leaves (a projector at ultra closes, the player's tier drops): channel B
+    /// must follow the new window, not a stale region of the old one. It used
+    /// to be read at `cap` (the largest size ever seen) while the page writes
+    /// it at `size`: measured, a silent right channel drew a 0.6 trace.
+    #[test]
+    fn a_shrunk_window_reads_the_right_channel_where_the_page_wrote_it() {
+        let cfg = ScopeCfg { search_ms: 40.0, exact: true, fine: true, interp: false };
+        let (mut a, mut b) = (Scope::new(), Scope::new());
+        for s in [&mut a, &mut b] {
+            s.cfg = cfg;
+            s.set_cols(256);
+        }
+        for f in 0..5 {
+            let w = tone(16384, 220.0, 48000.0, f as f64 * 300.0);
+            feed(&mut a, &w, &w);
+        }
+        let silent = vec![0f32; 4096];
+        for f in 0..20 {
+            let l = tone(4096, 220.0, 48000.0, f as f64 * 77.0);
+            feed(&mut a, &l, &silent);
+            feed(&mut b, &l, &silent);
+            let (ta, tb) = (&a.trace[MAX_COLS * 2..MAX_COLS * 2 + 512], &b.trace[MAX_COLS * 2..MAX_COLS * 2 + 512]);
+            assert!(ta.iter().all(|v| *v == 0.0), "frame {f}: a silent right channel drew {:?}", ta.iter().fold(0f32, |m, v| m.fmax(v.abs())));
+            assert_eq!(ta, tb, "frame {f}: channel B differs from a scope that never saw the big window");
+            assert_eq!(a.trace[..512], b.trace[..512], "frame {f}: channel A differs");
+        }
     }
 }

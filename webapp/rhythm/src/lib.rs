@@ -1467,21 +1467,19 @@ mod tests {
         x
     }
 
-    /// (main kicks, drops, last kickAttack) after the first six seconds of `x`.
+    /// (main kicks, drops, last kickAttack) over the whole of `x`. Counted over
+    /// the whole track, not from a time: the first LOOKAHEAD frames out after a
+    /// reset are still stamped in the old track's frames, which shifts any
+    /// window by 43 ms.
     fn read_track(a: &mut Analyzer, x: &[f32]) -> (usize, usize, f32) {
-        let (sr, hop, fl) = (a.sr as f64, a.hop() as f64, a.frame_len);
-        let mut t0 = None;
+        let fl = a.frame_len;
         let (mut mains, mut drops, mut attack) = (0, 0, 0f32);
         for c in x.chunks(128) {
             let n = a.push(c);
             for i in 0..n {
                 let o = &a.output()[i * fl..(i + 1) * fl];
-                let t = o[at!("frame")] as f64 * hop / sr;
-                let t = t - *t0.get_or_insert(t);
-                if t > 6.0 {
-                    mains += (o[at!("mainKick")] > 0.0) as usize;
-                    drops += (o[at!("drop")] > 0.0) as usize;
-                }
+                mains += (o[at!("mainKick")] > 0.0) as usize;
+                drops += (o[at!("drop")] > 0.0) as usize;
                 attack = o[at!("kickAttack")];
             }
         }
@@ -1489,11 +1487,11 @@ mod tests {
     }
 
     /// A track change (`reset`) must leave the analyser reading the next track
-    /// exactly as a fresh one would. The kick detector used to restart its own
-    /// clock at 0 while the analyser's kept running, so every kick and buzz
-    /// time landed in the wrong time base: measured, 0 main kicks instead of 12
-    /// (first track 12.25 s), 6 false drops instead of 0 (first track 12 s),
-    /// and a kick attack read 12 s long.
+    /// as a fresh one would. The kick detector used to restart its own clock at
+    /// 0 while the analyser's kept running, so every kick and buzz time landed
+    /// in the wrong time base: measured on this 30 s track, 7 main kicks
+    /// instead of 60 (first track 12.25 s), 6 false drops instead of 0 (first
+    /// track 12 s), and a kick attack read 12 s long instead of 0.156 s.
     #[test]
     fn a_reset_reads_the_next_track_like_a_fresh_analyser() {
         let sr = 48000.0;
@@ -1506,9 +1504,7 @@ mod tests {
             a.reset();
             let after = read_track(&mut a, &x2);
             let fresh = read_track(&mut Analyzer::new(sr), &x2);
-            eprintln!("AUDIT first={first} after={after:?} fresh={fresh:?}");
-            assert!(fresh.0 >= 10, "fresh main kicks {}", fresh.0);
-            if std::env::var("AUDIT_ALL").is_ok() { continue; }
+            assert!(fresh.0 >= 50, "fresh main kicks {}", fresh.0);
             assert_eq!(after.0, fresh.0, "main kicks after a reset at {first} s");
             assert_eq!(after.1, fresh.1, "drops after a reset at {first} s");
             assert!((after.2 - fresh.2).abs() < 0.01, "kickAttack {} vs {} after a reset at {first} s", after.2, fresh.2);
