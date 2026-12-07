@@ -5,7 +5,8 @@
   // reads it once on open and never retries in a storm.
   import { onDestroy } from "svelte";
   import { sheet, veil } from "../lib/motion.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { startDownload, refusalText } from "../lib/download.js";
   import { transcriptExportSheet, closeTranscriptExport, toasts } from "../lib/stores.js";
   import { modalFocus } from "../lib/modal.js";
   import Icon from "./Icon.svelte";
@@ -34,11 +35,14 @@
   $: if (!target) {
     loadedFor = null;
     started = false;
+    clearTimeout(timer);
   }
 
   async function open(entry) {
     loadedFor = entry;
     started = false;
+    // The previous export's « close in 1.2 s » must not close this sheet.
+    clearTimeout(timer);
     loading = true;
     error = null;
     groups = [];
@@ -50,16 +54,21 @@
 
   async function load() {
     if (!target) return;
+    // The answer is for the show it was asked for: another show opened since
+    // (a slow link, the sheet closed and reopened) keeps its own seasons.
+    const mine = target;
     loading = true;
     error = null;
     try {
-      const body = await api.transcriptSeasons(target.id);
+      const body = await api.transcriptSeasons(mine.id);
+      if (target !== mine) return;
       groups = body?.seasons || [];
       all = body?.all || { episodes: 0, transcribed: 0 };
       if (season !== "all" && !groups.some((g) => g.key === season && g.transcribed > 0)) {
         season = all.transcribed > 0 ? "all" : groups.find((g) => g.transcribed > 0)?.key || "all";
       }
     } catch (e) {
+      if (target !== mine) return;
       error = e;
     }
     loading = false;
@@ -72,14 +81,20 @@
     return groups.find((g) => g.key === key)?.transcribed || 0;
   }
 
-  // window.location hands the ZIP to the browser's download manager, the same
-  // way the audio export does: no blob, no archive held in this tab, and it
-  // works in the Android WebView.
+  // The ZIP goes to the browser's download manager (no blob, no archive held
+  // in this tab, the Android WebView's DownloadListener takes it), through a
+  // hidden frame (lib/download.js): a refusal — one export at a time per
+  // person (429), nothing ready any more (409) — is said here with its cause,
+  // instead of replacing the app (and the music) with the server's JSON.
   function start() {
     if (!canDownload || !target) return;
     started = true;
-    window.location.href = api.showTranscriptsExportUrl(target.id, season, fmt);
+    startDownload(api.showTranscriptsExportUrl(target.id, season, fmt), {
+      onRefused: (e) =>
+        toasts.push(`Export impossible : ${refusalText(e) || failureCause(e) || "refusé par le serveur"}`, "error"),
+    });
     toasts.push("Export lancé — voir les téléchargements du navigateur");
+    clearTimeout(timer);
     timer = setTimeout(closeTranscriptExport, 1200);
   }
 

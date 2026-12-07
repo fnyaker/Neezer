@@ -4,14 +4,15 @@
   // holds, newest first. A link is a capability (one track, no account) and it
   // is cut here; the public page lives in neezer/webui/trackshare.py.
   import { onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import LoadFailed from "./LoadFailed.svelte";
   import { toasts } from "../lib/stores.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
   let links = [];
   let loading = true;
-  let failed = false;
+  let failed = null; // the error, so its cause can be said
   let busy = null;
   let confirm = null;
 
@@ -19,12 +20,12 @@
 
   async function load() {
     loading = true;
-    failed = false;
+    failed = null;
     try {
       const r = await api.trackShares();
       links = r.links || [];
-    } catch {
-      failed = true;
+    } catch (e) {
+      failed = e || { status: 0 };
     }
     loading = false;
   }
@@ -46,8 +47,14 @@
       links = links.filter((x) => x.id !== l.id);
       confirm = null;
       toasts.push("Lien révoqué");
-    } catch {
-      toasts.push("Révocation impossible", "error");
+    } catch (e) {
+      if (e?.status === 404) {
+        // Already gone (expired, revoked from the share sheet): done.
+        links = links.filter((x) => x.id !== l.id);
+        confirm = null;
+      } else {
+        toasts.push(`Révocation impossible : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
+      }
     }
     busy = null;
   }
@@ -86,10 +93,7 @@
       <span class="spinner" data-motion="status" aria-label="Chargement"></span>
     </div>
   {:else if failed}
-    <div class="state">
-      <span class="muted">Impossible de charger vos liens pour l'instant.</span>
-      <button class="ghost" on:click={load}>Réessayer</button>
-    </div>
+    <LoadFailed inline error={failed} notFound="Impossible de charger vos liens." on:retry={load} />
   {:else if !links.length}
     <div class="state">
       <span class="glyph"><Icon name="link" size={18} /></span>

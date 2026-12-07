@@ -69,6 +69,14 @@ closes the account afterwards stays closed — the key is written once. Enforcem
 `X-NS-Error: deezer-denied`), `webui/youtube.allowed`, and Subsonic's stream (`api/media._may_use`). `/api/me` carries
 `access` and the SPA hides what would be refused (`lib/access.js`). `tests/test_access.py`.
 
+**« The holder only » for ONE feature is a `none` row** (`access.NOBODY`). A feature with no row
+follows `*`, so `set_grants(…, [])` stored nothing and « Seulement le titulaire » came back as
+« Comme le compte »; unticking the last person even WIDENED the feature to everyone the account is
+open to. `none` is in nobody's subjects (`_granted` is unchanged), `grants_of` reads it as `[]`
+(older SPAs and the native core show « none » too), `parse_subject` refuses it from a client, and
+`*` keeps storing no row. The picker's « Certains » sends nothing until a first person is ticked:
+it sent `[]`, which cut every member off the account at the tap (`tests/test_audit_grants.py`).
+
 **No user-scoped Deezer call ever runs for somebody else** (Deezer's own Flow, its user mixes, favourites,
 user playlists, profile tabs — everything under `get_user_*`). The server account's shared grant covers only
 CATALOGUE and SOUND features (search, browse, stream, track_info…): a personal feature is resolved before the grant table

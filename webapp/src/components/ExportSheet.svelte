@@ -11,6 +11,7 @@
   import { push } from "svelte-spa-router";
   import { api, failureCause } from "../lib/api.js";
   import { pollJob } from "../lib/jobpoll.js";
+  import { startDownload, refusalText } from "../lib/download.js";
   import { exportSheet, closeExport, toasts } from "../lib/stores.js";
   import { services, loadServices, linkSpotify, jobSummary } from "../lib/services.js";
   import { online } from "../lib/net.js";
@@ -57,6 +58,7 @@
   function open(t) {
     loadedFor = t;
     started = false;
+    clearTimeout(closeTimer);
     name = t.title || "";
     link = null;
     linkLoading = false;
@@ -155,20 +157,28 @@
     loading = false;
   }
 
-  // Navigating to the URL hands the transfer to the browser's own download
-  // manager — the right tool for something that can be several GB and take
-  // minutes. A fetch+Blob would have to hold the whole archive in memory first.
+  // The browser's own download manager takes the transfer — the right tool for
+  // something that can be several GB and take minutes; a fetch+Blob would hold
+  // the whole archive in memory first. It is started in a hidden frame
+  // (lib/download.js), never by navigating the app: a refusal (one export at a
+  // time, 429; no ffmpeg, 503; a 401) used to REPLACE the app — and stop the
+  // music — with the server's JSON. Now it is a toast with its cause.
+  const refused = (what) => (e) =>
+    toasts.push(`${what} : ${refusalText(e) || failureCause(e) || "refusé par le serveur"}`, "error");
+
+  let closeTimer = null;
   function start() {
     if (!fmt || !target) return;
     started = true;
-    window.location.href = api.exportUrl(target.kind, target.id, fmt);
+    startDownload(api.exportUrl(target.kind, target.id, fmt), { onRefused: refused("Export impossible") });
     toasts.push("Export lancé — voir les téléchargements du navigateur");
-    setTimeout(closeExport, 1200);
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(closeExport, 1200);
   }
 
   function downloadList() {
     if (!target) return;
-    window.location.href = api.listFileUrl(target.kind, target.id, listFmt);
+    startDownload(api.listFileUrl(target.kind, target.id, listFmt), { onRefused: refused("Liste impossible") });
   }
 
   // -- to a service --
@@ -242,7 +252,10 @@
     poll.now();
   }
 
-  onDestroy(() => poll?.stop());
+  onDestroy(() => {
+    poll?.stop();
+    clearTimeout(closeTimer);
+  });
 
   function copyMissing() {
     const text = (job?.missing || []).map((m) => [m.artist, m.title].filter(Boolean).join(" - ")).join("\n");

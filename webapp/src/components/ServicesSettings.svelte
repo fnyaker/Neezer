@@ -4,7 +4,8 @@
   // elsewhere a playlist can be exported to, and (admin) the server's Spotify app.
   import { onMount } from "svelte";
   import { services, loadServices, linkSpotify, unlink } from "../lib/services.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import LoadFailed from "./LoadFailed.svelte";
   import { collapse } from "../lib/motion.js";
   import { toasts, isAdmin } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
@@ -14,9 +15,22 @@
   let clientId = "";
   let savingId = false;
   let clientIdLoaded = false;
+  // Why the list could not be read: lib/services.js keeps the store as it was
+  // on a failure (null on a first load), and this card said « Chargement… »
+  // for ever. Read here so the cause can be said, with « Réessayer ».
+  let loadError = null;
+  async function firstLoad() {
+    loadError = null;
+    try {
+      services.set(await api.services());
+    } catch (e) {
+      if (!$services) loadError = e || { status: 0 };
+    }
+  }
+  const cause = (e) => failureCause(e) || "le serveur ne répond pas";
 
   onMount(() => {
-    loadServices(true);
+    firstLoad();
     // Back from Spotify's consent page: the callback says how it went.
     const m = /[?&]svc=([a-z-]+)/.exec(window.location.hash);
     if (m) {
@@ -46,7 +60,7 @@
       try {
         await linkSpotify();
       } catch (e) {
-        toasts.push(e?.message || "Spotify indisponible");
+        toasts.push(`Spotify indisponible : ${cause(e)}`, "error");
       }
     } else if (s.id === "youtube") openYt = !openYt;
   }
@@ -56,7 +70,7 @@
       await unlink(s.id);
       toasts.push(`${s.name} délié`);
     } catch (e) {
-      toasts.push(e?.message || "Échec");
+      toasts.push(`${s.name} non délié : ${cause(e)}`, "error");
     }
   }
 
@@ -67,7 +81,7 @@
       await loadServices(true);
       toasts.push(clientId.trim() ? "Application Spotify enregistrée" : "Spotify désactivé");
     } catch (e) {
-      toasts.push(e?.message || "Échec");
+      toasts.push(`Application Spotify non enregistrée : ${cause(e)}`, "error");
     }
     savingId = false;
   }
@@ -90,7 +104,9 @@
 <section class="card">
   <h2>Services de streaming</h2>
 
-  {#if !$services}
+  {#if !$services && loadError}
+    <LoadFailed inline error={loadError} notFound="Les services n'ont pas pu être lus." on:retry={firstLoad} />
+  {:else if !$services}
     <p class="muted">Chargement…</p>
   {:else}
     <ul class="svc">

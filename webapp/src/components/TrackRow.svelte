@@ -67,6 +67,17 @@
     else player.playTrack(track);
   }
 
+  // A double-click plays from the row's EMPTY parts (quality, duration, the
+  // gaps): a single click already plays from the title and the play button,
+  // and `dblclick` bubbles up from every control whatever their click handler
+  // stops. It used to fire from the heart (like, unlike — and the list
+  // replaced the queue), « + » and « ⋯ », and on the playing row's title it
+  // was a THIRD toggle after the two clicks' play/pause: the music stopped.
+  function onDblClick(e) {
+    if (e.target?.closest?.("button, a, input, .titles")) return;
+    play();
+  }
+
   function menu(e) {
     // A gesture that has already moved the row owns it: a long press during a
     // swipe must not open a menu on top of it.
@@ -269,7 +280,7 @@
     style={dx ? `transform:translate3d(${dx}px,0,0)` : ""}
     tabindex="-1"
     aria-haspopup="menu"
-    on:dblclick={play}
+    on:dblclick={onDblClick}
     on:contextmenu={menu}
     on:keydown={(e) => menuKey(e, menu)}
   >
@@ -848,7 +859,10 @@
   /* §10: 44 px under a finger. The glyphs keep their size, the hit areas grow
      (and the two columns that hold them widen with them). */
   @media (pointer: coarse) {
-    .track {
+    /* `.track.noalb` too: the narrow rules above set 82 px on it with a higher
+       specificity, and two 44 px targets + their gap need 90. */
+    .track,
+    .track.noalb {
       --play-col: 44px;
       --acts-col: 92px;
     }

@@ -1198,6 +1198,15 @@ Bibliothèque's « + » at 412 px.
 - **A back arrow goes back only to an entry of the app** (`lib/nav.js#canGoBack`: each entry is
   stamped with its depth in `history.state`, 0 where the app was opened). `history.length > 1`
   counted the tab's whole history, so a deep link opened from a message left the app.
+- **A bulk job runs one chunk at a time and follows it with `pollJob`** (`lib/replace.js`,
+  UnavailableList): one lost status read counted a whole 200-track chunk as failed and the next
+  chunk hit the server's one-job-per-user 409 (400 titles: 400 failed → 0, 400 deleted).
+- **Every async reply checks it is still for the screen's item** (TranscriptPanel's episode,
+  ShareSheet's track): a late answer for the previous one was pushed into the shared store.
+- **The transcript page turns while listening**: following stopped on the 200th line of the page.
+- **The visualizer never shows a blank canvas**: a GL scene whose world cannot load
+  (`scene.unavailable`) hands over to the 2D twin; only `smart` worlds sample the cover, so the
+  bars strip fetches no cover texture.
 - **« Hors ligne » means the network is down** (`lib/chapters.js`): a cached chapter list whose
   refresh got a 500 said « Hors ligne — dernière copie »; it now says « actualisation
   impossible : <cause> » with « Réessayer ».

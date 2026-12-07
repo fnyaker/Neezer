@@ -66,7 +66,7 @@
       data = await saveSources(change);
     } catch (e) {
       data = before;
-      toasts.push(e?.message || "Ordre non enregistré", "error");
+      toasts.push(`Ordre non enregistré : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     }
     saving = false;
   }

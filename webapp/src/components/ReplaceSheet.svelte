@@ -9,7 +9,7 @@
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { fadeIn, sheet, veil } from "../lib/motion.js";
   import { onDestroy } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import {
     replaceSheet,
     closeReplace,
@@ -27,6 +27,7 @@
   import { duration as fmtDuration, artistLine } from "../lib/format.js";
   import Icon from "./Icon.svelte";
   import Cover from "./Cover.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
   import { access } from "../lib/access.js";
   import { sources, mainSource, fallbackSources, chain, iconOf, nameOf, sourceTitle } from "../lib/sources.js";
 
@@ -37,6 +38,10 @@
   let busy = false;
   let uploading = false;
   let fileInput;
+  // Why the search for stand-ins failed (null once one lands): a failure is
+  // not « Aucun titre proche trouvé », and it must not lead to « Supprimer ».
+  let loadError = null;
+  let ytError = "";
 
   $: target = $replaceSheet?.track || null;
   $: if (target && loadedFor !== target) load(target);
@@ -71,6 +76,7 @@
     if (!t || yt === "loading") return;
     const mine = seq;
     yt = "loading";
+    ytError = "";
     try {
       const r = await api.replacementCandidates(trackRef(t), { fallbacks: true, q: activeQ });
       if (loadedFor !== t || mine !== seq) return;
@@ -80,8 +86,11 @@
       ytFrom = extra[0]?.source || "";
       candidates = [...candidates, ...extra];
       yt = "done";
-    } catch {
-      if (loadedFor === t && mine === seq) yt = "error";
+    } catch (e) {
+      if (loadedFor === t && mine === seq) {
+        yt = "error";
+        ytError = failureCause(e) || "le serveur ne répond pas";
+      }
     }
   }
 
@@ -90,6 +99,8 @@
     loadedFor = t;
     activeQ = q;
     loading = true;
+    loadError = null;
+    confirming = false;
     candidates = [];
     yt = "idle";
     ytFound = 0;
@@ -111,7 +122,7 @@
         yt = "done";
       }
     } catch (e) {
-      if (mine === seq) toasts.push(e?.message || "Impossible de chercher un remplaçant", "error");
+      if (mine === seq) loadError = e || { status: 0 };
     } finally {
       if (mine === seq) loading = false;
     }
@@ -120,7 +131,7 @@
   function submitSearch() {
     const text = searchText.trim().replace(/\s+/g, " ");
     if (!target || !text) return;
-    if (text === (activeQ || query) && !loading) return;
+    if (text === (activeQ || query) && !loading && !loadError) return;
     load(target, text === query && !activeQ ? "" : text);
   }
 
@@ -138,6 +149,8 @@
     candidates = [];
     busy = false;
     uploading = false;
+    confirming = false;
+    loadError = null;
   }
   onDestroy(teardown);
 
@@ -166,7 +179,7 @@
       }
       await replaceWith(added);
     } catch (e) {
-      toasts.push(e?.message || "Import impossible", "error");
+      toasts.push(`Import impossible : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     } finally {
       uploading = false;
     }
@@ -193,6 +206,7 @@
       invalidatePlaylists();
       loadFavorites(true);
       toasts.push(`« ${target.title} » retiré de la bibliothèque`);
+      confirming = false;
       closeReplace();
       if (r?.job) watchJob(r.job, "La suppression a échoué côté serveur");
     } catch (e) {
@@ -200,7 +214,7 @@
       toasts.push(
         e?.status === 409
           ? "Ce titre est en fait disponible — rien n'a été supprimé"
-          : e?.message || "Suppression impossible",
+          : `Suppression impossible : ${failureCause(e) || "le serveur ne répond pas"}`,
         "error"
       );
       busy = false;
@@ -244,6 +258,14 @@
       <div class="body">
         {#if loading}
           <p class="muted pad">Recherche de titres proches…</p>
+        {:else if loadError}
+          <div class="pad">
+            <LoadFailed
+              inline
+              error={loadError}
+              notFound="La recherche de remplaçants n'a pas abouti."
+              on:retry={() => target && load(target, activeQ)} />
+          </div>
         {:else if !candidates.length}
           <p class="muted pad">
             Aucun titre proche trouvé{query ? ` pour « ${query} »` : ""}{everywhere ? ` (cherché dans : ${everywhere})` : ""}.
@@ -276,7 +298,7 @@
             {/each}
           </ul>
         {/if}
-        {#if !loading && fbs.length}
+        {#if !loading && !loadError && fbs.length}
           {@const from = fbs.find((f) => f.id === ytFrom)}
           <div class="yt">
             {#if yt === "done"}
@@ -295,7 +317,7 @@
                 {yt === "loading" ? `Recherche sur ${chain(fbs)}…` : `Chercher aussi sur ${chain(fbs)}`}
               </button>
               {#if yt === "error"}
-                <p class="muted hint">{chain(fbs)} n'a pas répondu.</p>
+                <p class="muted hint">La recherche sur {chain(fbs)} n'a pas abouti : {ytError}.</p>
               {/if}
             {/if}
           </div>
