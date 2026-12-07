@@ -26,6 +26,7 @@ import { trackEntityRef } from "./entity.js";
 import { reconcileList } from "./reconcile.js";
 import { cacheAge } from "./apicache.js";
 import { online } from "./net.js";
+import { whenClear } from "./netyield.js";
 import { containerIds, idsOf, orderContainer, orderFolders } from "./playlistfolders.js";
 import { createTrackMenus } from "./trackmenu.js";
 import { laneWrite } from "./writelane.js";
@@ -39,19 +40,27 @@ export { DL_QUALITIES, entityMeta } from "./trackmenu.js";
 // it finishes, then refresh the playlist/favorite caches the UI reads. Shared by
 // the sidebar (desktop) and the library page (mobile); guarded against overlap
 // via the `syncing` store. Returns true on success.
+const SYNC_UNKNOWN_AFTER = 5; // failed status polls in a row (each already retried by `req`)
 export async function runDeezerSync() {
   if (get(syncing)) return false;
   syncing.set(true);
   toasts.push("Synchronisation Deezer lancée…");
   try {
     await api.sync();
-    await new Promise((resolve) => {
+    await new Promise((resolve, reject) => {
+      let failed = 0;
       const tick = async () => {
         try {
           const s = await api.syncStatus();
+          failed = 0;
           if (!s.running) return resolve();
-        } catch {
-          return resolve();
+        } catch (e) {
+          // A poll that failed says nothing about the sync: it is still
+          // running on the server, or never ran. It used to count as "done"
+          // (« Bibliothèque à jour » on a dropped link). Ask again; past a few
+          // in a row, say the state is unknown and why — never a success.
+          if (++failed >= SYNC_UNKNOWN_AFTER)
+            return reject({ message: "Synchronisation : état inconnu — " + failureCause(e) });
         }
         setTimeout(tick, 3000);
       };
@@ -541,6 +550,11 @@ const WARM_GAP = 1500; // ms between two warms
 const WARM_MAX = 25;
 // Let the screens the user is actually looking at load first.
 const WARM_START_DELAY = 10000;
+// Nobody is looking at a warm: it says so, so that the server holds it to the
+// background share of its pool (`X-NS-Background`, neezer/webui/__init__.py
+// `_admit_by_priority`) and may refuse it (503) rather than queue it.
+const WARM_REQUEST = { headers: { "X-NS-Background": "1" } };
+const WARM_BUSY_GAP = 5000; // the server's own Retry-After
 let warming = false;
 
 export async function warmPlaylists(list) {
@@ -557,12 +571,20 @@ export async function warmPlaylists(list) {
     for (const path of paths) {
       if (!get(online)) break;
       if ((await cacheAge(path)) < WARM_MAX_AGE) continue;
+      // Rule 1: the title being played and the preload of the next one have
+      // the link first (lib/netyield.js) — a warm only starts once it is free.
+      await whenClear();
+      if (!get(online)) break;
+      let gap = WARM_GAP;
       try {
-        await api.get(path); // caches on success (see api.js)
-      } catch {
+        await api.get(path, WARM_REQUEST); // caches on success (see api.js)
+      } catch (e) {
         /* one unreachable playlist must not stop the rest */
+        // « busy »: the server is keeping its threads for somebody who is
+        // waiting. Leave it alone for a while; this list warms on a later run.
+        if (e && e.status === 503) gap = WARM_BUSY_GAP;
       }
-      await new Promise((r) => setTimeout(r, WARM_GAP));
+      await new Promise((r) => setTimeout(r, gap));
     }
   } finally {
     warming = false;
@@ -575,21 +597,47 @@ let favoritesLoaded = false;
 // on every launch. A caller arriving while it is on its way shares it.
 let favoritesInFlight = null;
 
+// What the person did to a heart (or a « Je n'aime pas ») WHILE a read of the
+// ids was on its way. That read answers with what the server knew when it
+// left: laid over the stores as it is, it switched the heart just set back off
+// although the write had succeeded (a slow boot: 5 s of `/me/favorite-ids`).
+// So a tap made during a read is laid over that read's answer; with no read in
+// flight nothing is kept, and the server's later word wins as before.
+let idReads = 0;
+const heartTouched = new Map(); // id -> on
+const dislikeTouched = new Map();
+function touch(map, id, on) {
+  if (idReads > 0) map.set(id, on);
+}
+function overlaid(ids, map) {
+  const out = new Set(ids);
+  for (const [id, on] of map) {
+    if (on) out.add(id);
+    else out.delete(id);
+  }
+  return out;
+}
+
 export function loadFavorites(force = false) {
   if (favoritesLoaded && !force) return Promise.resolve();
   // A forced reload follows a change: it must not be handed an answer that
   // left before it.
   if (favoritesInFlight && !force) return favoritesInFlight;
   const mine = (async () => {
+    idReads++;
     try {
       const r = await api.favoriteIds();
       // The server may still name a track by its Deezer id: a key is a key.
-      favorites.set(new Set((r.ids || []).map(migrateKey)));
-      disliked.set(new Set((r.disliked || []).map(migrateKey)));
+      favorites.set(overlaid((r.ids || []).map(migrateKey), heartTouched));
+      disliked.set(overlaid((r.disliked || []).map(migrateKey), dislikeTouched));
       favoritesLoaded = true;
     } catch {
       /* ignore */
     } finally {
+      if (--idReads === 0) {
+        heartTouched.clear();
+        dislikeTouched.clear();
+      }
       if (favoritesInFlight === mine) favoritesInFlight = null;
     }
   })();
@@ -662,6 +710,7 @@ export async function toggleFavorite(track) {
   // optimistic
   if (on) favorites.add(id);
   else favorites.remove(id);
+  touch(heartTouched, id, on);
   updateFavTracksCache(track, on);
   try {
     // One lane per heart: two taps reach the server in order, the last wins.
@@ -672,6 +721,7 @@ export async function toggleFavorite(track) {
     if (err?.superseded) return;
     if (on) favorites.remove(id);
     else favorites.add(id);
+    touch(heartTouched, id, !on);
     updateFavTracksCache(track, !on);
     toasts.push("Échec de la mise à jour du favori", "error");
   }
@@ -695,6 +745,7 @@ export async function toggleDislike(track, { quiet = false } = {}) {
   const on = !get(disliked).has(id);
   if (on) disliked.add(id);
   else disliked.remove(id);
+  touch(dislikeTouched, id, on);
   let skipped = false;
   let r = null;
   if (on) {
@@ -734,6 +785,7 @@ export async function toggleDislike(track, { quiet = false } = {}) {
     if (err?.superseded) return;
     if (on) disliked.remove(id);
     else disliked.add(id);
+    touch(dislikeTouched, id, !on);
     toasts.push("Échec, réessayez", "error");
   }
 }
@@ -1060,6 +1112,8 @@ onOwnerChange(() => {
   favoritesLoaded = false;
   favorites.set(new Set());
   disliked.set(new Set());
+  heartTouched.clear();
+  dislikeTouched.clear();
   favTracksInFlight = null;
   favTracks.set(null);
 });

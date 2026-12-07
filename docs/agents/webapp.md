@@ -703,7 +703,9 @@ leave the DOM while the list scrolls under the finger toward the end of a 4 000-
 whose edge zone is capped at a quarter of the list), and `touch-action: none` on the grip alone is what
 leaves the rest of the row to the scroller. `player.move(from, to)` carries the playing track's index along
 and does NOT bump `seq` (a bump is a deliberate navigation: the audio owner would restart the track); under
-shuffle it leaves `_orig` alone. `player.clearUpcoming()` also switches `autoplay` off — a radio refilling the
+shuffle it leaves `_orig` alone, but `playNext` and `removeAt` keep it in step (un-shuffling lost the « Lire
+ensuite » title, brought removed ones back and could cut the playing one). Above 1 000 titles the persisted
+`_orig` holds the titles of the persisted WINDOW, and the window is written again when the index leaves it. `player.clearUpcoming()` also switches `autoplay` off — a radio refilling the
 queue five seconds after it was cleared is the opposite of the request — and a new queue (`playQueue`,
 `shufflePlay`) switches it back on. Both are remote commands (`move`, `clear`, read level, validated server-side).
 
@@ -1157,3 +1159,56 @@ Bibliothèque's « + » at 412 px.
   answer toasts « Rien à proposer pour cette radio » (the native copy), a failure names its `failureCause`.
   The artist page's own `startRadio` swallowed both and did nothing (bughunt, 2026-12).
 
+
+- **Only a 404 is a verdict.** A 5xx, a 429, a timeout or « hors ligne » on Party, the remote
+  claim, the Library's Indisponibles/Téléchargés, Home's sections, Artist « Titres » and Import's
+  status is a failure with its cause and « Réessayer » (`LoadFailed.svelte`), never « Cette party
+  n'existe plus », « Aucun titre » or an endless skeleton. A poll that fails backs off 2 → 30 s
+  (`lib/pollbackoff.js`), stops while the tab is hidden and says « Suivi interrompu ». `LoadFailed` with its own `notFound` line (a list, not a page) prints that line, a colon and the
+  cause, then « Réessayer », for every error but a 404: it printed the bare line, so « Indisponibles »
+  on a 502 was a dead end (seen in Chromium) and History added its own button by hand. So a caller
+  never puts the cause in `notFound` nor draws a second « Réessayer »; one whose action row holds
+  it beside other actions passes `retryButton={false}`. The cause goes after the text's first
+  sentence (`lib/failtext.js`). Six callers showed the cause twice and two buttons until
+  `test/audit-loadfailed.test.mjs` scanned every `<LoadFailed error=…>` for it.
+- **A playlist edit is checked against the order the server confirmed** (`lib/playlistledger.js`).
+  A refused mutation drops the pending queue and puts the screen back on that order; an ambiguous
+  refusal (5xx, 429) also re-reads the playlist once. Why: the screen kept its optimistic order
+  after a 500, and the next index-based removal deleted ANOTHER track on the server. An order PUT
+  captures its order when queued, not when it runs.
+- **A poll that refreshes page 1 merges, it does not replace** (`lib/showmerge.js`, Show): episodes
+  brought by « Charger plus » and their cursor stay, or the next page skipped a block. Every
+  screen's loop checks an `alive` flag set false on destroy: Réglages' job polls stacked one per
+  visit (N end toasts).
+- **A keyed `{#each}` never keys on a value that can repeat** (a playlist holding a title twice):
+  Svelte 5 throws `each_key_duplicate` in production and the public page died. Key by position or
+  by the row's own id.
+- **Global shortcuts** (`lib/shortcuts.js`) ignore any key with Ctrl/Meta/Alt (Ctrl+R cycled repeat
+  before the reload, Ctrl+S reshuffled the queue), and a screen that owns a key (the genre studio's
+  « s », Space) stops it before the player's handler acts.
+- **A lazy chunk that fails shows why and « Réessayer »** (`lib/lazychunk.js`, `ChunkFailed.svelte`)
+  instead of « … » for ever. The service worker no longer deletes the running build's chunks when it
+  stages a new one: they are pruned on a navigation once no other window is open, so a page left
+  open across an update keeps loading Réglages and Genres.
+- **Not fixed, contract change needed: history timestamps.** `/api/history` emits naive
+  server-local times that the web and both native apps read as device-local (off by the offset on a
+  UTC container). Fix order (rule 7): clients accept an offset-aware ISO AND the naive form, then the
+  server emits the offset.
+- **A GET waits for the response headers, not for ever** (`lib/api.js`): with a copy on the device the
+  copy is served at 8 s and the request finishes in the background; without one it fails with its
+  cause. Long calls (uploads, exports, streamed answers, long polls) pass their own deadline. Still
+  unbounded: a stall after the headers (mid-body) and the `net.js` probe.
+- **A saved account without an id is adopted, not treated as a switch** (`lib/account.js`): the first
+  boot after the update matches it by name and keeps the queue, position, cache and downloads (it
+  purged them all).
+- **The native player's `clear` ack is settled in blob/web mode too** (`lib/audio/nativeplayer.js`):
+  unsettled, `nsdesync` fired 1.5 s later, an offline track was re-attached every ~3 s and a paused one
+  switched the app's player off for 24 h.
+- **Offline downloads** (`lib/offline.js`): a dropped connection is resumed only once the link is back
+  (back-off + `online`), keeping the partial — the 3 resumes burned in milliseconds and a 30 MB
+  partial was thrown away on a Wi-Fi → 4G switch. An empty or failed native list (`offList`) is not a
+  verdict: no download record is forgotten unless the native side says the file is gone.
+- **One hung rung cannot block the ladder** (`lib/ladder.js`, `RUNG_BUDGET_MS = 8000`); the rung's work
+  is not dropped. **`gesture.settle`'s cancel calls `done`** (a finger landing mid-settle left a row
+  displaced). Tables keyed by a server-supplied name are read with `Object.hasOwn`
+  (`genreOf("Hard Constructor")` threw).

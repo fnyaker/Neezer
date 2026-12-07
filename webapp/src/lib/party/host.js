@@ -29,8 +29,8 @@ import { AnchorFit } from "./anchor.js";
 import { loadAppCore } from "../appcore/core.js";
 import { positionAt, serverTimeAt } from "./timeline.js";
 import { compressorDelay } from "./latency.js";
-import { HOLD, elementState, hostState } from "./hostrules.js";
-import { HOST_KEY, onPartyPoke, partyHost, partySource } from "./hostbridge.js";
+import { HOLD, elementState, hostState, publishRetryDelay } from "./hostrules.js";
+import { HOST_KEY, hostEntry, onPartyPoke, partyHost, partySource } from "./hostbridge.js";
 
 export { partyHost };
 
@@ -145,8 +145,17 @@ async function begin(view) {
   if (!(await takeLock())) {
     s.elsewhere = true;
     partyHost.update((h) => h && { ...h, elsewhere: true });
+    // …until that tab goes: this one then takes the party over. Left at
+    // "elsewhere" for good, it kept showing the link while nobody published
+    // or sent a heartbeat, and the guests played a dead line until it expired.
+    waitLock(s);
     return;
   }
+  publishFrom(s);
+}
+
+// This tab holds the lock: it is the one that publishes.
+function publishFrom(s) {
   save(s.id);
   s.clock = startClock(`/api/party/${s.id}/clock`, (e) => {
     partyHost.update((h) => h && { ...h, clock: e ? { spread: e.spread, rtt: e.rtt } : null });
@@ -193,6 +202,8 @@ function stop() {
   clearInterval(s.clockTimer);
   clearInterval(s.hb);
   clearTimeout(s.quick);
+  if (s.lockWait) s.lockWait.abort();
+  s.lockWait = null;
   window.removeEventListener("pagehide", onPageHide);
   if (window.__nsParty) delete window.__nsParty.host;
   if (releaseLock) releaseLock();
@@ -216,9 +227,31 @@ function takeLock() {
   });
 }
 
+// Queue for the lock another tab holds; it is granted when that tab closes (or
+// ends its party). Abandoned by stop() through the signal.
+function waitLock(s) {
+  if (!navigator.locks || !navigator.locks.request) return;
+  const ac = typeof AbortController === "function" ? new AbortController() : null;
+  s.lockWait = ac;
+  navigator.locks
+    .request("neezer-party-host", ac ? { signal: ac.signal } : {}, () => {
+      s.lockWait = null;
+      if (session !== s) return undefined; // ended here meanwhile: let it go
+      return new Promise((release) => {
+        releaseLock = release;
+        s.elsewhere = false;
+        partyHost.update((h) => h && { ...h, elsewhere: false });
+        publishFrom(s);
+      });
+    })
+    .catch(() => {
+      /* aborted by stop(), or the API refused: stay "elsewhere" */
+    });
+}
+
 function save(id) {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ id, at: Date.now() }));
+    localStorage.setItem(STORE_KEY, JSON.stringify(hostEntry(id)));
   } catch {
     /* private mode */
   }
@@ -283,8 +316,11 @@ function measure() {
   const source = partySource();
   const el = source && source.element && source.element();
   const tNow = performance.now();
+  // A line that never arrived is said again — once its delay has run out
+  // (hostrules.js#publishRetryDelay), not at every look.
+  const retry = !!s.retry && tNow >= (s.retryAt || 0);
   if (!track || !el) {
-    if (!s.retry && s.pub && s.pub.id === null) return;
+    if (!retry && s.pub && s.pub.id === null) return;
     return send(s, { id: null });
   }
   const ctx = getContext();
@@ -372,7 +408,7 @@ function measure() {
   const norm = get(normalization) || "off";
 
   let need =
-    s.retry ||
+    retry ||
     !pub ||
     pub.id !== id ||
     pub.playing !== playing ||
@@ -468,12 +504,18 @@ async function flush(s) {
         };
   try {
     const view = await api.partyPublish(s.id, body);
+    s.fails = 0;
     if (session === s) listeners(view);
   } catch (e) {
     if (session === s && e && e.status === 404) await recover(s);
     // It never arrived: guests still hold the previous line. The heartbeat
-    // carries no state, so say it again at the next look.
-    else if (session === s) s.retry = true;
+    // carries no state, so say it again — after a delay that doubles with
+    // each failure in a row, never at every look (four a second).
+    else if (session === s) {
+      s.fails = (s.fails || 0) + 1;
+      s.retryAt = performance.now() + publishRetryDelay(s.fails);
+      s.retry = true;
+    }
   } finally {
     s.inflight = false;
     if (session === s && s.dirty) flush(s);

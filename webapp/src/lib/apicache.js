@@ -10,7 +10,8 @@ import { activeOwner, ownerPrefix } from "./account.js";
 
 const DB_NAME = "nsupy-apicache";
 const DB_VERSION = 2;
-const MAX_ENTRIES = 400;
+export const MAX_ENTRIES = 400; // rows that make the library browsable offline
+export const PER_TRACK_MAX = 400; // lyrics and track credits, a few KB each
 let dbPromise = null;
 
 function openDB() {
@@ -226,22 +227,66 @@ export async function cachePurgeOwner(owner) {
   }
 }
 
-// Keep the cache bounded: drop the oldest entries past MAX_ENTRIES. Guarded by
-// a cheap count() so the (heavy) getAll only runs when actually over the cap —
-// this runs after every cached GET, so it must cost ~nothing in the usual case.
-async function prune() {
+// Keep the cache bounded, per CLASS of row, oldest write first.
+//
+// Two classes, because they are written at very different rates and are not
+// worth the same offline: the rows that make the library browsable (playlists,
+// albums, artists, `/me/*`, mixes — MAX_ENTRIES) and the small ones written at
+// every track change (`/lyrics/<id>`, `/track/<id>/credits` — PER_TRACK_MAX).
+// In one shared list, 400 titles played evicted every playlist warmed before
+// them; a per-track row is now only ever paid for with another per-track row.
+//
+// Cost: this runs after every cached GET, so it must cost ~nothing. It used to
+// trim to exactly the bound, so a full store read ALL its bodies (megabytes:
+// the favourites, the big playlists) on every new row. Now the store is looked
+// at once every PRUNE_EVERY writes, by its KEYS only (the class is in the
+// key); bodies are read only for a class that is over its bound, and the trim
+// leaves PRUNE_ROOM free so that does not happen again at the next look. A
+// class may therefore exceed its bound by PRUNE_EVERY rows between two looks.
+const PRUNE_EVERY = 25;
+const PRUNE_ROOM = 40;
+let writes = 0;
+
+const PER_TRACK = /^\/(?:lyrics\/|track\/[^/]+\/credits$)/;
+function perTrackKey(key) {
+  const k = String(key);
+  return PER_TRACK.test(k.slice(k.indexOf("\u0000") + 1).split("?")[0]);
+}
+
+function prune() {
+  if (writes++ % PRUNE_EVERY) return Promise.resolve();
+  return pruneNow();
+}
+
+async function pruneNow() {
   const db = await openDB();
-  const count = await reqp(
-    db.transaction("responses", "readonly").objectStore("responses").count()
-  );
-  if (count <= MAX_ENTRIES) return;
-  const all = await reqp(
-    db.transaction("responses", "readonly").objectStore("responses").getAll()
-  );
-  const doomed = all
-    .sort((a, b) => (a.ts || 0) - (b.ts || 0))
-    .slice(0, all.length - MAX_ENTRIES);
+  const store = db.transaction("responses", "readonly").objectStore("responses");
+  const keys =
+    typeof store.getAllKeys === "function"
+      ? await reqp(store.getAllKeys())
+      : (await reqp(store.getAll())).map((r) => r.key);
+  const small = [];
+  const large = [];
+  for (const key of keys) (perTrackKey(key) ? small : large).push(key);
+  const doomed = [
+    ...(await oldest(db, small, PER_TRACK_MAX)),
+    ...(await oldest(db, large, MAX_ENTRIES)),
+  ];
+  if (!doomed.length) return;
   const t = db.transaction("responses", "readwrite");
-  const store = t.objectStore("responses");
-  for (const r of doomed) store.delete(r.key);
+  const w = t.objectStore("responses");
+  for (const key of doomed) w.delete(key);
+  await done(t);
+}
+
+// The keys to drop so that a class over `cap` is back under it with room.
+async function oldest(db, keys, cap) {
+  if (keys.length <= cap) return [];
+  const store = db.transaction("responses", "readonly").objectStore("responses");
+  const rows = await Promise.all(keys.map((key) => reqp(store.get(key))));
+  return rows
+    .filter(Boolean)
+    .sort((a, b) => (a.ts || 0) - (b.ts || 0))
+    .slice(0, keys.length - Math.max(0, cap - PRUNE_ROOM))
+    .map((r) => r.key);
 }

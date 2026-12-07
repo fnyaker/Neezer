@@ -1214,13 +1214,19 @@ const PARTS = [...new Set([...FAMILIES.map((f) => flatten(f.id)), ...Object.keys
   (k) => k.length >= 5,
 );
 
+// A row of one of the tables above, by a key that comes from the server (a
+// genre name): its OWN rows only. They are plain objects, and "constructor"
+// found `Object.prototype.constructor` — a function, which `genreEntry` then
+// tried to destructure: every reader of a genre so named threw.
+const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
+
 function genreEntry(key, by) {
   const fam = FAMILY_BY_FLAT.get(key);
-  if (fam) return { family: fam, band: TEMPO_BANDS[fam] || null, groove: null, by };
-  const a = GENRE_ALIASES[key];
+  if (fam) return { family: fam, band: own(TEMPO_BANDS, fam) || null, groove: null, by };
+  const a = own(GENRE_ALIASES, key);
   if (a == null) return null;
   const [family, band, groove] = typeof a === "string" ? [a] : a;
-  return { family, band: band === undefined ? TEMPO_BANDS[family] || null : band, groove: groove || null, by };
+  return { family, band: band === undefined ? own(TEMPO_BANDS, family) || null : band, groove: groove || null, by };
 }
 
 const RESOLVED = new Map();
@@ -1629,7 +1635,7 @@ const PROFILE_BY_GENRE = {
 export function profileOf(name) {
   const flat = flatten(name || "");
   const fam = genreOf(name)?.family;
-  const key = PROFILE_BY_GENRE[flat] || PROFILE_OF_FAMILY[fam] || "generic";
+  const key = own(PROFILE_BY_GENRE, flat) || (fam && own(PROFILE_OF_FAMILY, fam)) || "generic";
   const p = PROFILE_BY_ROW.get(key) || PROFILE_BY_ROW.get("generic");
   return { id: PROFILE_ID.get(p.id), lull: p.lull, kicks: (p.flags & FLAG_KICKS) !== 0 };
 }

@@ -42,7 +42,12 @@ function buildStamp() {
         .map((f) => `/app/${f}`)
         .sort();
     },
-    closeBundle() {
+    // Rollup calls closeBundle after a FAILED build too, with the error: nothing
+    // was emitted, the previous bundle is still in outDir, and a manifest
+    // written then names a new build over the old files (every client would be
+    // told to update to what it already runs).
+    closeBundle(error) {
+      if (error || !assets.length) return;
       writeFileSync(
         join(outDir, "version.json"),
         JSON.stringify({ build: BUILD_ID, version: pkg.version, ts: Date.now(), assets })
@@ -70,7 +75,8 @@ function precompress() {
     writeBundle(_options, bundle) {
       const names = new Set(Object.values(bundle).map((f) => f.fileName));
       // index.html and what public/ copied are files too.
-      for (const extra of ["index.html", "sw.js"]) if (existsSync(join(outDir, extra))) names.add(extra);
+      // theme-boot.js is the blocking pre-paint script: 6.8 kB plain, on every first load.
+      for (const extra of ["index.html", "sw.js", "theme-boot.js"]) if (existsSync(join(outDir, extra))) names.add(extra);
       for (const name of names) {
         if (!EXT.test(name) || name === "version.json") continue;
         const path = join(outDir, name);

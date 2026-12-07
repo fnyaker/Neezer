@@ -2,6 +2,7 @@
   import { createEventDispatcher } from "svelte";
   import { isDeezerDenied, isDeezerUnreachable, failureCause } from "../lib/api.js";
   import Icon from "./Icon.svelte";
+  import { withCause } from "../lib/failtext.js";
 
   // F6: the block arrives with a 140 ms fade and a 4 px rise (see the `.failed`
   // rule below), and it replaces whatever was in the flow at once (M7: no
@@ -18,6 +19,9 @@
   export let error = null;
   export let notFound = "Introuvable.";
   export let inline = false;
+  // A caller whose own action row already holds « Réessayer » (beside other
+  // actions) passes false, so the block never shows two of them.
+  export let retryButton = true;
 
   const dispatch = createEventDispatcher();
   $: status = error?.status ?? null;
@@ -34,8 +38,8 @@
     ? offline
       ? "Cette page n'est pas encore enregistrée sur cet appareil. Reconnecte-toi, puis réessaie."
       : `Cette page n'a pas pu être chargée : ${cause}.`
-    : status !== null && status >= 500
-      ? `${notFound} (${cause})`
+    : error
+      ? withCause(notFound, cause)
       : notFound;
 </script>
 
@@ -79,7 +83,14 @@
       </div>
     </div>
   {:else}
-    <p class="muted">{notFound}</p>
+    <div class="note" class:inline role="status">
+      <p class="muted">{notFound}</p>
+      {#if retryButton}
+        <button class="pill ghost" on:click={retry}>
+          <Icon name="refresh" size={16} /> Réessayer
+        </button>
+      {/if}
+    </div>
   {/if}
 {:else if expired}
   <div class="failed" class:inline role="alert">
@@ -110,11 +121,27 @@
       </div>
     </div>
   {:else}
-    <p class="muted">{notFound}</p>
+    <!-- A list that could not load says why and offers to ask again: the
+         plain line alone was a dead end (Library « Indisponibles » on a 502). -->
+    <div class="note" class:inline role="alert">
+      <p class="muted">{detail}</p>
+      {#if retryButton}
+        <button class="pill ghost" on:click={retry}>
+          <Icon name="refresh" size={16} /> Réessayer
+        </button>
+      {/if}
+    </div>
   {/if}
 {/if}
 
 <style>
+  .note {
+    animation: blockIn var(--dur-fast) var(--ease-enter);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
   .failed {
     animation: blockIn var(--dur-fast) var(--ease-enter);
     max-width: 420px;

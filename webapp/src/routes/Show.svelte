@@ -27,6 +27,7 @@
     transcriptNote,
     withRateLimitRetry,
   } from "../lib/transcript.js";
+  import { mergeShowPoll, showEpisodeCount } from "../lib/showmerge.js";
   import Cover from "../components/Cover.svelte";
   import GradientHeader from "../components/GradientHeader.svelte";
   import Skeleton from "../components/Skeleton.svelte";
@@ -95,12 +96,16 @@
     chapterPos = {};
     chapterCap = {};
     sheet = null;
-    loadShowMarkers(pid); // fail-soft, fills the markers store as it lands
+    nextEpisodes = null;
+    loadingEpisodes = false;
     try {
       const r = await api.podcast(pid);
       if (mine === loadSeq) {
         data = r;
         nextEpisodes = r.next || null;
+        // By the ROW's id: the page also opens by Deezer's id, which the
+        // markers route (like every route but this GET) does not take.
+        loadShowMarkers(r.id || pid); // fail-soft, fills the markers store as it lands
         if (hasActiveTranscript(r)) watchTranscript();
       }
     } catch (e) {
@@ -113,10 +118,14 @@
   }
 
   async function loadMoreEpisodes() {
-    if (!nextEpisodes || loadingEpisodes) return;
+    if (!nextEpisodes || loadingEpisodes || !data) return;
+    // A page asked for one show must not land in another (Back between two
+    // shows keeps this component): the answer is dropped when a load ran since.
+    const mine = loadSeq;
     loadingEpisodes = true;
     try {
-      const r = await api.podcast(id, { cursor: nextEpisodes, limit: 50 });
+      const r = await api.podcast(data.id, { cursor: nextEpisodes, limit: 50 });
+      if (mine !== loadSeq) return;
       data = {
         ...data,
         ...r,
@@ -124,9 +133,9 @@
       };
       nextEpisodes = r.next || null;
     } catch {
-      toasts.push("Les épisodes suivants n'ont pas pu être chargés.", "error");
+      if (mine === loadSeq) toasts.push("Les épisodes suivants n'ont pas pu être chargés.", "error");
     } finally {
-      loadingEpisodes = false;
+      if (mine === loadSeq) loadingEpisodes = false;
     }
   }
 
@@ -395,7 +404,7 @@
       return;
     }
     try {
-      const payload = await api.showTranscriptSearch(id, term, 50);
+      const payload = await api.showTranscriptSearch(data?.id || id, term, 50);
       if (mine !== searchSeq) return;
       searchHits = payload.hits || [];
       searchTotal = Number(payload.total) || searchHits.length;
@@ -489,14 +498,23 @@
   let pollTimer = null;
   let stalled = 0;
   let archiving = false;
+  // `alive` ends the chain with the page; `polling` is the request in flight,
+  // during which `pollTimer` is null: a watch asked then arms nothing, the
+  // running poll re-arms itself (with the right delay) when it lands. Without
+  // them a poll answered after the page was left kept asking for the show from
+  // every screen, and a watch asked mid-request started a second chain.
+  let alive = true;
+  let polling = false;
   function watchArchive() {
     clearTimeout(pollTimer);
+    pollTimer = null;
     stalled = 0;
     archiving = true;
+    if (polling) return;
     pollTimer = setTimeout(pollArchive, POLL_MS);
   }
   function watchTranscript() {
-    if (pollTimer) return;
+    if (pollTimer || polling) return;
     pollTimer = setTimeout(pollArchive, TRANSCRIPT_POLL_MS);
   }
   function pollDelay() {
@@ -512,14 +530,21 @@
     }
     const pid = data.id;
     const was = data.archived_count;
+    polling = true;
     try {
       const r = await api.podcast(pid);
-      if (data?.id !== pid) return;
-      data = r;
+      if (!alive || data?.id !== pid) return;
+      // The answer is the FIRST page: it refreshes the list, it does not
+      // replace it (lib/showmerge.js) — `nextEpisodes` keeps pointing after
+      // the last row on screen.
+      data = mergeShowPoll(data, r);
       stalled = r.archived_count > was ? 0 : stalled + 1;
     } catch {
       stalled++;
+    } finally {
+      polling = false;
     }
+    if (!alive || data?.id !== pid) return;
     const archiveDone =
       !archiving ||
       !data.auto_archive ||
@@ -537,6 +562,7 @@
     return Math.max(0, (d?.episode_count || 0) - gone);
   }
   onDestroy(() => {
+    alive = false;
     clearTimeout(pollTimer);
     clearTimeout(searchTimer);
     clearInterval(searchRetryTimer);
@@ -578,25 +604,48 @@
   // archiver both. Already-downloaded episodes are skipped by downloadTrack.
   let dlBusy = false;
   let dlDone = 0;
+  let dlTotal = 0;
   async function downloadAll() {
-    if (dlBusy || !episodes.length) return;
+    if (dlBusy || !episodes.length || !data) return;
     dlBusy = true;
     dlDone = 0;
     let failed = 0;
+    // The list on screen is one page of the show: « tout » follows the cursor
+    // to the end, one page then one episode at a time, on a list of its own
+    // (the screen's list and its cursor are not touched).
+    const show = data.id;
+    let list = episodes.slice();
+    let cursor = nextEpisodes;
+    let unread = false; // a page that could not be read: the rest is unknown
+    dlTotal = showEpisodeCount(data, list.length);
     try {
-      for (const ep of episodes) {
+      for (let i = 0; i < list.length; i++) {
         try {
-          await downloadTrack(ep, null);
+          await downloadTrack(list[i], null);
         } catch {
           failed++;
         }
         dlDone++;
+        if (i === list.length - 1 && cursor) {
+          try {
+            const r = await api.podcast(show, { cursor, limit: 50 });
+            list = list.concat(r.episodes || []);
+            cursor = r.next || null;
+            dlTotal = Math.max(dlTotal, list.length);
+          } catch {
+            unread = true;
+            cursor = null;
+          }
+        }
       }
+      const done = list.length - failed;
       toasts.push(
-        failed
-          ? `${episodes.length - failed} épisode(s) téléchargé(s), ${failed} en échec`
-          : `${episodes.length} épisode(s) disponibles hors-ligne`,
-        failed ? "error" : undefined
+        unread
+          ? `${done} épisode(s) téléchargé(s) ; la suite de la liste n'a pas pu être lue`
+          : failed
+            ? `${done} épisode(s) téléchargé(s), ${failed} en échec`
+            : `${list.length} épisode(s) disponibles hors-ligne`,
+        failed || unread ? "error" : undefined
       );
     } finally {
       dlBusy = false;
@@ -651,7 +700,7 @@
   async function unsubscribe() {
     if (!(await confirmDialog({ title: "Se désabonner de ce podcast ?", confirm: "Se désabonner", danger: true }))) return;
     try {
-      await api.unsubscribePodcast(id);
+      await api.unsubscribePodcast(data?.id || id);
       toasts.push("Désabonné");
       push("/library/podcasts");
     } catch (e) {
@@ -701,7 +750,7 @@
         <span class="kind">Podcast{#if data.local} · Local{/if}</span>
         <h1>{data.title}</h1>
         <div class="sub muted">
-          {episodes.length} épisode{episodes.length > 1 ? "s" : ""}
+          {showEpisodeCount(data, episodes.length)} épisode{showEpisodeCount(data, episodes.length) > 1 ? "s" : ""}
           {#if data.local}
             · {data.archived_count} archivé{data.archived_count > 1 ? "s" : ""} sur le serveur
           {/if}
@@ -717,10 +766,10 @@
       <button class="ghost-btn" on:click={downloadAll} disabled={!episodes.length || dlBusy}
               title="Télécharger tous les épisodes sur cet appareil (écoute hors-ligne)">
         <Icon name={dlBusy ? "downloaded" : "download"} size={17} />
-        {dlBusy ? `${dlDone}/${episodes.length}…` : "Tout télécharger"}
+        {dlBusy ? `${dlDone}/${dlTotal}…` : "Tout télécharger"}
       </button>
       {#if CAN_KEEP}
-        <button class="ghost-btn" on:click={() => openExport("podcast", id, data.title)}
+        <button class="ghost-btn" on:click={() => openExport("podcast", data.id || id, data.title)}
                 disabled={!episodes.length} title="Exporter en ZIP (clé USB, autre lecteur…)">
           <Icon name="archive" size={17} /> Exporter
         </button>
@@ -869,7 +918,7 @@
         <button
           type="button"
           class="tr-btn ghost"
-          on:click={() => openTranscriptExport(id, data.title)}
+          on:click={() => openTranscriptExport(data.id || id, data.title)}
           title="Télécharger le texte des épisodes prêts (TXT, SRT, WebVTT, Markdown)"
         >
           <Icon name="download" size={15} /> Exporter les transcriptions

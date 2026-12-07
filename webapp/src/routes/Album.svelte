@@ -67,6 +67,10 @@
         data = null;
         loadError = e;
       }
+      // The page was painted from the copy on this device and the refresh
+      // failed: nothing will ask Deezer, so its section must not stay a
+      // skeleton for ever.
+      if (mine === loadSeq && data && onDeezer === null) onDeezer = [];
     }
     if (mine === loadSeq) loading = false;
   }

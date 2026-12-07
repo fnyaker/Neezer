@@ -48,3 +48,16 @@ class SearchRetryTestCase(_to.OnboardingApiTestCase):
 for _name in dir(_to.OnboardingApiTestCase):
     if _name.startswith("test"):
         setattr(SearchRetryTestCase, _name, None)
+
+
+class LikeFailureTestCase(_to.OnboardingApiTestCase):
+    def test_a_like_that_failed_is_not_answered_introuvable(self):
+        """A 404 is a verdict (the app unchecks the like for good); a like that
+        failed for any other reason is a 503 the app keeps and sends again."""
+        from unittest import mock
+
+        self._install([deezer_card(5, "Real Artist")])
+        self._login()
+        with mock.patch("neezer.webui.onboarding._row_for_card", side_effect=RuntimeError("down")):
+            rv = self.client.post("/api/onboarding/artists/like", json={"deezer_id": "5"})
+        self.assertEqual(rv.status_code, 503, rv.get_data(as_text=True))

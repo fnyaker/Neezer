@@ -18,7 +18,7 @@
 
   export let id;
 
-  let phase = "loading"; // loading | landing | joining | live | ended | left | missing | unsupported
+  let phase = "loading"; // loading | landing | joining | live | ended | left | missing | failed | unsupported
   let peek = null;
   let name = savedName();
   let session = null;
@@ -57,6 +57,15 @@
       phase = "unsupported";
       return;
     }
+    open();
+  });
+
+  // Only the server's 404 says the party is gone (`peekParty` → null). A
+  // request that did not get through, or the app core's file that did not
+  // load, is a failure with a way out — never "cette party n'existe plus" to
+  // a guest on a bad link while the party plays.
+  async function open() {
+    phase = "loading";
     // The party's clocks are the app core's (Rust): loaded while the landing
     // screen is up, so the tap that joins — which must create the audio
     // context synchronously — finds it there.
@@ -64,13 +73,20 @@
       () => true,
       () => false
     );
+    let found = null;
     try {
-      peek = await peekParty(id);
-      phase = peek ? ((await core) ? "landing" : "unsupported") : "missing";
+      found = await peekParty(id);
     } catch {
-      phase = "missing";
+      phase = "failed";
+      return;
     }
-  });
+    if (!found) {
+      phase = "missing";
+      return;
+    }
+    peek = found;
+    phase = (await core) ? "landing" : "failed";
+  }
 
   onDestroy(() => {
     clearInterval(posTimer);
@@ -99,13 +115,7 @@
   function rejoin() {
     view = null;
     peek = null;
-    phase = "loading";
-    peekParty(id)
-      .then((p) => {
-        peek = p;
-        phase = p ? "landing" : "missing";
-      })
-      .catch(() => (phase = "missing"));
+    open();
   }
 
   function statusLine(v, s) {
@@ -164,6 +174,12 @@
         <p class="muted">
           {phase === "ended" ? "L'hôte l'a arrêtée." : "Lien expiré ou party arrêtée."}
         </p>
+      </div>
+    {:else if phase === "failed"}
+      <div class="center msg" in:fadeIn>
+        <span class="big-ic"><Icon name="cloudOff" size={30} /></span>
+        <h1>Le serveur ne répond pas</h1>
+        <button class="primary" on:click={open}><Icon name="refresh" size={18} /> Réessayer</button>
       </div>
     {:else if phase === "unsupported"}
       <div class="center msg" in:fadeIn>

@@ -19,6 +19,9 @@
 const CACHE = "neezer-shell-v6";
 const SCOPE_PATH = "/app/";
 const SHELL_KEY = "/app/";
+// The asset list of the build the cached shell points at (written by
+// stageBuild, read by pruneUnused). Lives in the cache next to the shell.
+const ASSETS_KEY = "/app/.assets.json";
 
 // Only ever cache a genuine success. Caching a 404/5xx (a transient 502 on a
 // hashed asset, a 503 "not built" notice served as the shell) would pin that
@@ -97,11 +100,43 @@ async function stageBuild() {
     );
   }
   if (results.some((r) => !r)) return false;
-  // Every asset is on disk: NOW the shell may point at them.
-  await cache.put(SHELL_KEY, shellRes);
-  await prune(cache, urls);
+  // Every asset is on disk: NOW the shell may point at them. The previous
+  // build's files are NOT dropped here: the page that asked for this update is
+  // still running that build, and a screen it has not opened yet would ask for
+  // a chunk we had just deleted (and the server no longer has). They go once
+  // no window uses them (pruneUnused). The list is written around the shell so
+  // that, wherever the worker is stopped, it covers the shell on disk.
+  staging += 1;
+  try {
+    const before = (await readKeep(cache)) || [];
+    await writeKeep(cache, [...new Set([...before, ...urls])]);
+    await cache.put(SHELL_KEY, shellRes);
+    await writeKeep(cache, urls);
+  } finally {
+    staging -= 1;
+  }
   await dropOldCaches();
   return true;
+}
+let staging = 0;
+
+async function readKeep(cache) {
+  try {
+    const hit = await cache.match(ASSETS_KEY);
+    const list = hit ? await hit.json() : null;
+    return Array.isArray(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeKeep(cache, urls) {
+  return cache.put(
+    ASSETS_KEY,
+    new Response(JSON.stringify(urls), {
+      headers: { "Content-Type": "application/json" },
+    })
+  );
 }
 
 // A previous worker's cache, kept alive across the upgrade as a fallback (see
@@ -111,19 +146,52 @@ async function dropOldCaches() {
   await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
 }
 
-// Drop hashed assets from previous builds (they're unreachable once the shell
-// stops referencing them), keeping the current build's set.
-async function prune(cache, keep) {
+// Which cached files may go: the hashed assets the CURRENT build does not
+// list — and only when no other window is open, since an open page may still
+// be running the build they belong to. Without a list (a shell cached by an
+// older worker, or by the network fallback) nothing is known to be stale, so
+// nothing goes.
+function staleAssets(cachedPaths, keep, otherWindows) {
+  if (otherWindows > 0) return [];
+  if (!Array.isArray(keep) || !keep.length) return [];
   const keepSet = new Set(keep);
-  const keys = await cache.keys();
-  await Promise.all(
-    keys.map((req) => {
-      const path = new URL(req.url).pathname;
-      if (path.startsWith("/app/assets/") && !keepSet.has(path))
-        return cache.delete(req);
-      return Promise.resolve(false);
-    })
+  return cachedPaths.filter(
+    (path) => path.startsWith("/app/assets/") && !keepSet.has(path)
   );
+}
+
+// Run on a navigation: the page being loaded boots the current shell, so if
+// it is the only window, no page is left on an older build.
+async function pruneUnused(event) {
+  if (staging) return;
+  try {
+    const windows = await self.clients.matchAll({
+      type: "window",
+      includeUncontrolled: true,
+    });
+    const others = windows.filter(
+      (c) => c.id !== event.clientId && c.id !== event.resultingClientId
+    ).length;
+    if (others) return;
+    const cache = await caches.open(CACHE);
+    const keep = await readKeep(cache);
+    const keys = await cache.keys();
+    const stale = new Set(
+      staleAssets(
+        keys.map((req) => new URL(req.url).pathname),
+        keep,
+        others
+      )
+    );
+    if (staging || !stale.size) return;
+    await Promise.all(
+      keys
+        .filter((req) => stale.has(new URL(req.url).pathname))
+        .map((req) => cache.delete(req))
+    );
+  } catch {
+    /* housekeeping only: the next launch tries again */
+  }
 }
 
 self.addEventListener("install", (event) => {
@@ -218,6 +286,7 @@ self.addEventListener("fetch", (event) => {
   // connected-but-dead link that wait was the whole "the app is horrible
   // offline" experience. Falls back to the network when nothing is staged yet.
   if (request.mode === "navigate" || url.pathname === SCOPE_PATH) {
+    if (request.mode === "navigate") event.waitUntil(pruneUnused(event));
     event.respondWith(
       caches.match(SHELL_KEY).then(
         (hit) =>

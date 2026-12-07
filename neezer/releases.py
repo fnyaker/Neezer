@@ -66,6 +66,10 @@ WATCH_MAX = 1500
 CLOSE_MAX = 60
 #: Similar artists and their most played titles are re-read this often.
 LINK_EVERY = datetime.timedelta(days=7)
+#: ... and asked again this soon when the provider answered an ERROR (neither a
+#: list nor "no such artist"): an error condemns nothing, so it is not a week's
+#: verdict, and an artist that errors for good costs one call a day, not a tick.
+LINK_RETRY = datetime.timedelta(days=1)
 #: How many similar artists are kept per favourite, and whose titles are read.
 LINKS_KEPT = 20
 TOPS_OF = 5
@@ -348,10 +352,11 @@ def _providers(app):
     return [p for p in found if reg.is_enabled(p.id)]
 
 
-def _ask(provider, method, ref, stats, **kw):
+def _ask(provider, method, ref, stats, failed=None, **kw):
     """One call, translated: ``None`` when the provider answered there is no
     such artist (it is not asked again before its next turn), ``_Stop`` when
-    it did not answer at all."""
+    it did not answer at all. ``None`` too for an answer that is an error; the
+    caller that wants to tell the two apart passes a list as ``failed``."""
     from .providers.errors import Gone, NotFound, ProviderError, ProviderHeld, ProviderUnavailable
 
     if not provider.available():
@@ -365,6 +370,8 @@ def _ask(provider, method, ref, stats, **kw):
         return None
     except ProviderError as exc:
         logger.info("%s %s(%s): %s", provider.id, method, ref, exc)
+        if failed is not None:
+            failed.append(exc)
         return None
 
 
@@ -642,7 +649,8 @@ def run_once(app, force=False, stats=None) -> dict:
                 at = linked.get(ref)
                 if not force and at is not None and now() - at < LINK_EVERY:
                     continue
-                others = _ask(provider, "similar_artists", ref, stats)
+                failed = []
+                others = _ask(provider, "similar_artists", ref, stats, failed=failed)
                 if others is not None:
                     _store_links(pid, ref, others)
                     near = others[:TOPS_OF]
@@ -660,7 +668,9 @@ def run_once(app, force=False, stats=None) -> dict:
                             quiet = True
                             stats["open_quiet"] = str(exc)
                             logger.info("Releases: %s; the open services wait for the next week", exc)
-                _watch(pid, ref, name, linked=now())
+                # An error is asked again in LINK_RETRY, an answer in LINK_EVERY.
+                stamp = now() - (LINK_EVERY - LINK_RETRY) if failed else now()
+                _watch(pid, ref, name, linked=stamp)
                 _pause(stats)
             # 2. who is watched: the favourites and their nearest
             close = close_refs(pid, favs, conf["close"])
@@ -674,8 +684,16 @@ def run_once(app, force=False, stats=None) -> dict:
             ArtistWatch.delete().where(
                 (ArtistWatch.provider == pid) & ArtistWatch.ref.not_in(list(wanted) or [""])
             ).execute()
+            # One read for the whole watch, not one per artist (up to
+            # WATCH_MAX at every tick): only a new or renamed artist is written.
+            known = dict(
+                ArtistWatch.select(ArtistWatch.ref, ArtistWatch.name)
+                .where(ArtistWatch.provider == pid)
+                .tuples()
+            )
             for ref, name in wanted.items():
-                _watch(pid, ref, name)
+                if ref not in known or (name and known[ref] != name[:255]):
+                    _watch(pid, ref, name)
             # 3. the releases of whoever is due
             due = ArtistWatch.select(ArtistWatch.ref, ArtistWatch.name).where(
                 ArtistWatch.provider == pid

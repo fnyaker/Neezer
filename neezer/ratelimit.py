@@ -33,6 +33,7 @@ bounded so a client cycling keys cannot grow it without limit.
 
 import threading
 import time
+import unicodedata
 from collections import OrderedDict, defaultdict, deque
 
 
@@ -79,7 +80,16 @@ class RateLimiter:
 
     @staticmethod
     def user_key(username):
-        return "user:" + str(username)
+        """The counter of an ACCOUNT, however its name was typed.
+
+        Folded exactly like the login lookup (``managers.user.fold_name``:
+        NFKD, diacritics dropped, trimmed, lowercase — repeated here, that
+        module imports the database): ``Admin``, ``ADMIN`` and `` admin `` are
+        one account, so they share one counter instead of ten attempts each.
+        """
+        name = unicodedata.normalize("NFKD", str(username))
+        name = "".join(char for char in name if not unicodedata.combining(char))
+        return "user:" + name.strip().lower()
 
     def _keys(self, key, username):
         keys = [key] if key is not None else []

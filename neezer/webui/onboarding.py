@@ -627,8 +627,10 @@ def onboarding_like():
     except _Refused:
         raise
     except Exception:
+        # A failure is not a verdict: « introuvable » made the app uncheck the
+        # like for good when it was Deezer, or the database, that did not answer.
         logger.warning("onboarding: like failed for %r", raw, exc_info=True)
-        raise _not_found()
+        raise _unavailable("deezer-unreachable", "Artiste indisponible pour l'instant.")
     try:
         StarredArtist.create(user=user, starred=row, date=now())
     except IntegrityError:

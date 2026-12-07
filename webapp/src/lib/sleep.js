@@ -25,10 +25,18 @@ export const sleepTimer = writable(null);
 export const sleepFade = writable(1);
 
 let tick = null;
+// The deadline's SECOND clock: the player store, which the playing audio
+// updates about four times a second for as long as it plays. A backgrounded
+// page's timers are throttled to once a minute and then not run at all, so the
+// interval alone let the music run past the deadline (and skipped the fade)
+// exactly where the timer is used: a phone left on a bedside table.
+let unwatch = null;
 
 function halt() {
   if (tick !== null) clearInterval(tick);
   tick = null;
+  if (unwatch) unwatch();
+  unwatch = null;
 }
 
 /** The gain for `left` ms still to go: 1 before the fade, 0 at the end. */
@@ -70,6 +78,13 @@ export function sleepIn(minutes, now = Date.now()) {
   sleepFade.set(1);
   sleepTimer.set({ kind: "minutes", minutes, endsAt: now + minutes * 60000 });
   tick = setInterval(step, 250);
+  // step() is a store read and a subtraction; fire() halts first, so the
+  // pause it makes does not come back in here.
+  let first = true;
+  unwatch = player.subscribe(() => {
+    if (first) first = false; // the subscription's own first call
+    else step();
+  });
 }
 
 /** Stop when the playing track ends (and line up the next one). */

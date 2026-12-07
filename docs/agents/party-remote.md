@@ -230,3 +230,15 @@ correction rule are the ones above, unchanged:
   screen); the link with « Copier » and the invitation's text are what it has instead.
 - **Expired remote commands are dropped when the channel is touched** (`webui/remote.py`): up to 64
   stayed for ever, each possibly a whole queue. The queue is cleaned outside the module-wide lock.
+- **One loop per party role, bounded waits** (`lib/party/*`): `soloLoop` keeps a single loop (a
+  `visibilitychange` started a second one); the guest poll and the clock probe give up after 5 s / 6 s
+  so « hors ligne » shows instead of a frozen loop; a refused publish backs off 0.5 → 5 s (18 POSTs in
+  1.6 s before, 1 after); the host republishes on a real change only (6 republishes per 6 progress
+  ticks above 1.5 s RTT, 0 after); the « ailleurs » tab takes over when the host tab goes; `party.host`
+  carries its `owner`, so another account on the device does not resume it.
+- **Remote control: the controller rebinds `skipNext`, `move` and `clearUpcoming`** (« Suivant »,
+  reorder and « Vider » were never sent). No new wire command: `next`, `move`, `clear` already exist in
+  `remote.py` OPS, the web host, desktop `nz-player` and mobile `host.rs`.
+- **Sleep timer with the native Android player**: `sleep.js` checks the deadline on every player update, so
+  a throttled page stops on time; a FROZEN page with the native player still plays on — `NativeAudio.kt` has
+  no sleep op (bridge op + `nativeplayer.js` + `Player.svelte` needed; to do).

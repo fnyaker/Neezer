@@ -1,0 +1,136 @@
+// Audit (slice weblib03): the remote control's two halves agree.
+//
+//   09  the controller rebinds a LIST of player-store methods to "do it here,
+//       then send it". Every « Suivant » button calls `player.skipNext()`, the
+//       queue's handle calls `player.move()` and « Vider » calls
+//       `player.clearUpcoming()` — none of the three was in the list, so on a
+//       remote control they changed the local picture only and the player
+//       being driven never heard of them (the next poll put the picture back).
+//       No new wire command: `next`, `move` and `clear` were already in the
+//       server's table and in every controlled player (web, desktop, mobile).
+//       (10, the controlled side, is in test/audit-remotehost.test.mjs.)
+//
+// This file runs the controller for real: the page is a remote control
+// (`remote.session` in storage) and `fetch` is the wire.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+
+const mem = new Map();
+const storage = {
+  getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+  setItem: (k, v) => mem.set(k, String(v)),
+  removeItem: (k) => mem.delete(k),
+};
+globalThis.localStorage = storage;
+globalThis.sessionStorage = storage;
+globalThis.window = { addEventListener() {}, location: { href: "http://x/app/", hash: "" } };
+globalThis.document = { addEventListener() {}, visibilityState: "visible", hidden: false };
+globalThis.location = globalThis.window.location;
+mem.set("remote.session", JSON.stringify({ level: "full", owner: "ada", device: "d1", label: "Salon" }));
+
+const track = (n) => ({ id: `t${n}`, title: `T${n}`, duration: 200 });
+const hostQueue = [1, 2, 3, 4, 5].map(track);
+const sent = [];
+let seq = 0;
+const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+globalThis.fetch = async (url, init = {}) => {
+  const path = String(url);
+  if (path.startsWith("/api/remote/cmd")) {
+    sent.push(JSON.parse(init.body));
+    return json({ seq: ++seq });
+  }
+  if (path.startsWith("/api/remote/queue")) return json({ queue: hostQueue, qv: "q1" });
+  if (path.startsWith("/api/remote/state"))
+    return json({
+      now: Date.now(),
+      online: true,
+      remote: { level: "full", label: "Salon", device: "d1" },
+      ack: 0,
+      state: { qv: "q1", index: 1, playing: true, p: 10, t: Date.now(), duration: 200, volume: 1, repeat: "off" },
+    });
+  return json({}, 404);
+};
+
+const { get } = await import("svelte/store");
+const { player } = await import("../src/lib/stores.js");
+const { commandFor } = await import("../src/lib/remote/commands.js");
+const controller = await import("../src/lib/remote/controller.js");
+
+controller.startController();
+// Wait on the EVENT: the first read of the controlled player's queue.
+for (let i = 0; i < 500 && get(player).queue.length !== hostQueue.length; i++)
+  await new Promise((r) => setTimeout(r, 2));
+
+const ops = () => sent.map((c) => c.op);
+async function settle() {
+  await new Promise((r) => setTimeout(r, 5));
+}
+
+test("09: the controller shows the controlled player's queue", () => {
+  assert.equal(get(player).queue.length, 5);
+  assert.equal(get(player).index, 1);
+});
+
+test("09: « Suivant » (player.skipNext) is sent to the controlled player", async () => {
+  sent.length = 0;
+  player.skipNext();
+  await settle();
+  assert.deepEqual(ops(), ["next"]);
+  assert.equal(get(player).index, 2, "and it answers at once on the controller");
+});
+
+test("09: a reorder of the queue (player.move) is sent", async () => {
+  sent.length = 0;
+  player.move(4, 3);
+  await settle();
+  assert.deepEqual(ops(), ["move"]);
+  assert.deepEqual(sent[0].args, { i: 4, id: "t5", to: 3 });
+});
+
+test("09: « Vider la file » (player.clearUpcoming) is sent", async () => {
+  sent.length = 0;
+  player.clearUpcoming();
+  await settle();
+  assert.deepEqual(ops(), ["clear"]);
+});
+
+test("09: skipNext is the same command as next", () => {
+  assert.deepEqual(commandFor("skipNext", [], { queue: hostQueue, index: 0 }), { op: "next", args: {} });
+});
+
+test("09: every store verb a screen calls that has a wire command is rebound", () => {
+  // The verbs the app's own code calls on the player store…
+  const root = new URL("../src/", import.meta.url);
+  const files = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(new URL(dir, root), { withFileTypes: true })) {
+      if (e.isDirectory()) walk(`${dir}${e.name}/`);
+      else if (/\.(svelte|js)$/.test(e.name)) files.push(`${dir}${e.name}`);
+    }
+  };
+  walk("");
+  const verbs = new Set();
+  for (const f of files) {
+    if (f === "lib/stores.js" || f.startsWith("lib/remote/")) continue;
+    for (const m of readFileSync(new URL(f, root), "utf8").matchAll(/\bplayer\.([A-Za-z]+)\(/g)) verbs.add(m[1]);
+  }
+  assert.ok(verbs.has("skipNext") && verbs.has("move") && verbs.has("clearUpcoming"));
+  // …and the ones commandFor can put on the wire, whatever the arguments.
+  const state = { queue: hostQueue, index: 1 };
+  const shapes = [[], [0], [0, 1], [[track(9)]], [track(9)], [0.5]];
+  const missing = [];
+  for (const verb of verbs) {
+    const wired = shapes.some((args) => commandFor(verb, args, state));
+    if (wired && !controller.REBOUND.includes(verb)) missing.push(verb);
+  }
+  assert.deepEqual(missing, [], "called by a screen, known to the wire, never sent");
+});
+
+// The loops end the way they do for a person: the server says the loan is over.
+test.after(async () => {
+  globalThis.fetch = async () => json({ error: "remote ended" }, 401);
+  controller.remoteController.poll();
+  for (let i = 0; i < 500 && get(controller.remoteStatus).phase !== "ended"; i++)
+    await new Promise((r) => setTimeout(r, 2));
+});

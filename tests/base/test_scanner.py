@@ -277,6 +277,10 @@ class ScannerDeletionsTestCase(unittest.TestCase):
 
     def test_parent_folder(self):
         shutil.rmtree(self._firstsubdir)
+        # The root still holds something: an EMPTY root is a volume that did not
+        # mount, and nothing is pruned then (tests/test_audit_scanner_safety.py).
+        with open(os.path.join(os.path.dirname(self._firstsubdir), "kept.txt"), "w"):
+            pass
         stats = self._scan()
         self._check_assertions(stats)
 

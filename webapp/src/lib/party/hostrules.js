@@ -79,3 +79,15 @@ export function hostState({ pub, id, onTrack, running, wants, waited, t, heard, 
   const p = running ? fitPos : onTrack ? heard : handover ? pub.next.start || 0 : 0;
   return { playing: phase.playing, buf: phase.buf, p, handover };
 }
+
+/**
+ * How long to wait before saying a line again after `fails` publishes in a row
+ * never arrived (ms): 0.5 s, 1 s, 2 s, 4 s, then every 5 s. The host looks at
+ * its player four times a second, and saying it again at every look was four
+ * POSTs a second for as long as the server answered 502 — on the very uplink
+ * the host's own music comes down.
+ */
+export function publishRetryDelay(fails) {
+  const n = Math.max(1, Math.floor(Number(fails) || 1));
+  return Math.min(5000, 250 * 2 ** Math.min(n, 6));
+}

@@ -76,29 +76,102 @@ const BURST_GAP = 40; // ms between them
 const STEADY = 2000; // ms between probes afterwards
 const HIDDEN = 5000; // ...and while the page is hidden
 
+// A probe that has not answered in this long is worth nothing as a clock
+// sample, and a request that HANGS (a phone that changed network, a captive
+// portal) would otherwise hold the loop for good: the clock stops being
+// corrected and nothing says so.
+const PROBE_TIMEOUT = 5000;
+
+/**
+ * `fetch` that gives up: the request AND the reading of its answer (`read`)
+ * are aborted after `ms`. Rejects like a network failure would.
+ */
+export async function fetchWithin(url, init, ms, read = (res) => res) {
+  const ac = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), ms) : null;
+  try {
+    const res = await fetch(url, ac ? { ...init, signal: ac.signal } : init);
+    return await read(res);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * ONE polling loop, whatever wakes it. `step()` does one round and resolves to
+ * the delay before the next (ms). `kick()` — the page shown again, the network
+ * back — asks for a round NOW: it cuts the wait short, and when a round is in
+ * flight it only marks that another must follow at once. Calling the round
+ * itself from the wake-up, as both party loops did, started a SECOND chain of
+ * timers each time one was in flight, for the rest of the party.
+ */
+export function soloLoop(step) {
+  let stopped = false;
+  let timer = null;
+  let busy = false;
+  let again = false;
+  async function round() {
+    timer = null;
+    if (stopped || busy) return;
+    busy = true;
+    let wait = 0;
+    try {
+      wait = await step();
+    } catch {
+      wait = 1000; // a step handles its own failures; never spin on one that did not
+    } finally {
+      busy = false;
+    }
+    if (stopped) return;
+    if (again) wait = 0;
+    again = false;
+    timer = setTimeout(round, Math.max(0, +wait || 0));
+  }
+  return {
+    kick() {
+      if (stopped) return;
+      if (busy) {
+        again = true;
+        return;
+      }
+      clearTimeout(timer);
+      round();
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      timer = null;
+    },
+    get busy() {
+      return busy;
+    },
+  };
+}
+
 // Probe `url` for as long as the returned stop() is not called. `onUpdate`
 // receives every new estimate. The app core must be loaded. The estimator is returned too, for callers that
 // need to read it synchronously (the scheduler does, many times a second).
-export function startClock(url, onUpdate = () => {}) {
+export function startClock(url, onUpdate = () => {}, { timeout = PROBE_TIMEOUT } = {}) {
   const est = new ClockEstimator();
-  let stopped = false;
-  let timer = null;
   let burst = BURST;
+  let stopped = false;
 
   async function probe() {
     const t0 = performance.now();
-    const res = await fetch(url, { cache: "no-store", credentials: "same-origin" });
-    if (!res.ok) throw Object.assign(new Error("clock"), { status: res.status });
-    const j = await res.json();
+    const j = await fetchWithin(url, { cache: "no-store", credentials: "same-origin" }, timeout, async (res) => {
+      if (!res.ok) throw Object.assign(new Error("clock"), { status: res.status });
+      return res.json();
+    });
     const t3 = performance.now();
+    if (stopped) return; // the estimator was freed while this probe was out
     est.add(probeSample(t0, j.t1, j.t2, t3));
   }
 
-  async function loop() {
-    if (stopped) return;
+  const loop = soloLoop(async () => {
     let wait = burst > 0 ? BURST_GAP : document.hidden ? HIDDEN : STEADY;
     try {
       await probe();
+      if (stopped) return 0;
       if (burst > 0) burst--;
       const e = est.estimate(performance.now());
       if (e) onUpdate(e);
@@ -108,26 +181,25 @@ export function startClock(url, onUpdate = () => {}) {
         wait = STEADY * 2;
       } else wait = STEADY;
     }
-    if (!stopped) timer = setTimeout(loop, wait);
-  }
+    return wait;
+  });
 
   // Coming back from the background: the device may have slept, and
   // performance.now() does not advance through a sleep everywhere. Re-burst.
   const onVis = () => {
     if (document.hidden) return;
     burst = BURST;
-    clearTimeout(timer);
-    loop();
+    loop.kick();
   };
   document.addEventListener("visibilitychange", onVis);
-  loop();
+  loop.kick();
 
   return {
     estimator: est,
     now: () => est.estimate(performance.now()),
     stop() {
       stopped = true;
-      clearTimeout(timer);
+      loop.stop();
       document.removeEventListener("visibilitychange", onVis);
       est.free();
     },

@@ -23,7 +23,7 @@
   import { replace } from "svelte-spa-router";
   import { player } from "../lib/stores.js";
   import { online } from "../lib/net.js";
-  import { api, failureCause } from "../lib/api.js";
+  import { api } from "../lib/api.js";
   import { location } from "../lib/router.js";
   import { loadRecapYears, recapYears } from "../lib/recapyears.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
@@ -99,6 +99,13 @@
 
   onMount(() => {
     mounted = true;
+    // Every guard after an await reads `mounted`: without this the screen that
+    // was LEFT still ran `replace("/recap/<year>")` when /years answered, and
+    // pulled the person back from where they had gone.
+    return () => {
+      mounted = false;
+      seq += 1;
+    };
   });
 
   function parseRoute(path) {
@@ -372,7 +379,8 @@
       <div class="panel card">
         <LoadFailed
           error={error}
-          notFound={`Récap indisponible : ${failureCause(error) || "réessayez dans un instant"}.`}
+          notFound="Récap indisponible."
+          retryButton={false}
           on:retry={retry}
         />
         <div class="panel-actions">

@@ -121,6 +121,14 @@
   // The term the last request was actually sent for. On leaving the screen,
   // only a term that WAS searched is remembered (never half a word typed).
   let searchedFor = saved?.q ?? "";
+  // The term `results` ANSWERS ("" while nothing answered, and after a
+  // failure). The box holds what is typed, which can be ahead of it: a screen
+  // left before the answer came back restored the new query over the previous
+  // results — or over « Aucun résultat » — and asked nothing.
+  let resultsFor = saved?.resultsFor ?? "";
+  function restoredNeedsSearch(term, answered) {
+    return !!term && !playlistLink(term) && answered !== term;
+  }
   // Don't pop the soft keyboard over a restored screen: you came back to read
   // the results, not to retype the query.
   const autofocusBox = !q;
@@ -309,6 +317,7 @@
     q,
     tab,
     results,
+    resultsFor,
     yt,
     ytTracks,
     ytFor,
@@ -475,6 +484,7 @@
     const mine = ++seq;
     if (!term || playlistLink(term)) {
       results = EMPTY;
+      resultsFor = "";
       loading = false;
       searchedFor = "";
       loadError = null;
@@ -487,10 +497,12 @@
       const r = await api.search(term);
       if (mine !== seq) return; // a newer query already started
       results = { ...EMPTY, ...r };
+      resultsFor = term;
       noteLibraryReveal(results);
     } catch (e) {
       if (mine === seq) {
         results = EMPTY;
+        resultsFor = "";
         loadError = e;
       }
     } finally {
@@ -509,6 +521,11 @@
   });
 
   onMount(async () => {
+    // A restored screen whose results are not the answer to its query (left
+    // mid-request, or after a failure) asks once; a complete one asks nothing.
+    const restored = q.trim();
+    if (saved && (scope !== "podcasts" || $isAdmin) && restoredNeedsSearch(restored, resultsFor))
+      run(restored);
     if (!$isAdmin && $transcribeStatus.state === "idle") loadTranscribeStatus();
     cachedPages = (await cacheStats()).pages;
   });
@@ -868,6 +885,11 @@
     <p class="muted hint">Aucun résultat pour « {q} ».</p>
   {/if}
 {:else}
+  {#if loadError}
+    <!-- The fallback answered but the main search did not: say so, above the
+         list, instead of letting three videos read as "nothing in the catalogue". -->
+    <LoadFailed error={loadError} inline on:retry={() => run(searchedFor || q.trim())} />
+  {/if}
   <div class="leadwrap" in:fadeIn={libraryIn ? undefined : { duration: 0 }}><div class="lead" class:withtop={!!top}>
     {#if top}
       <section class="topcol">

@@ -121,6 +121,7 @@
   $: if (accounts) {
     clearTimeout(buildTimer);
     buildTimer = null;
+    stopBuildWake();
     for (const timer of relatedTimers.values()) clearTimeout(timer);
     relatedTimers.clear();
   }
@@ -167,6 +168,7 @@
       destroyed = true;
       clearTimeout(debounce);
       clearTimeout(buildTimer);
+      stopBuildWake();
       clearTimeout(armIfNoScroll);
       window.removeEventListener("scroll", armGrowth, { capture: true });
       for (const timer of relatedTimers.values()) clearTimeout(timer);
@@ -291,11 +293,46 @@
     if (page && page.building) startBuildPoll();
   }
 
+  // The selection is still being built after every try: that is a state with
+  // a cause and a way out, never placeholders for ever.
+  function buildGaveUp() {
+    if (destroyed || artists.length) return;
+    listError = { status: 503, message: "la sélection n'est pas encore prête" };
+  }
+
+  let buildWake = null;
+  function stopBuildWake() {
+    if (buildWake) document.removeEventListener("visibilitychange", buildWake);
+    buildWake = null;
+  }
+  // A hidden page asks nothing, and resumes when it is looked at again.
+  function waitVisible() {
+    if (buildWake) return;
+    buildWake = () => {
+      if (document.visibilityState === "hidden") return;
+      stopBuildWake();
+      startBuildPoll();
+    };
+    document.addEventListener("visibilitychange", buildWake);
+  }
+
   function startBuildPoll() {
-    if (buildTimer || buildTries >= BUILD_TRIES) return;
+    if (buildTimer || buildWake || destroyed) return;
+    if (buildTries >= BUILD_TRIES) {
+      buildGaveUp();
+      return;
+    }
     const tickBuild = async () => {
       buildTimer = null;
-      if (destroyed || document.visibilityState === "hidden" || buildTries >= BUILD_TRIES) return;
+      if (destroyed) return;
+      if (document.visibilityState === "hidden") {
+        waitVisible();
+        return;
+      }
+      if (buildTries >= BUILD_TRIES) {
+        buildGaveUp();
+        return;
+      }
       buildTries += 1;
       try {
         const state = await api.onboardingState();
@@ -310,8 +347,11 @@
         }
         if (feed && feed.state === "unavailable" && !feed.building) return;
       } catch {
+        /* counted as a try: the last one ends on buildGaveUp */
       }
-      if (!destroyed) buildTimer = setTimeout(tickBuild, 2000);
+      if (destroyed) return;
+      if (buildTries >= BUILD_TRIES) buildGaveUp();
+      else buildTimer = setTimeout(tickBuild, 2000);
     };
     buildTimer = setTimeout(tickBuild, 2000);
   }
@@ -320,6 +360,10 @@
     feedAttempts += 1;
     listError = null;
     const seq = ++listSeq;
+    // The page load this supersedes will not clear its own flag (its sequence
+    // is stale now): left set, no page could ever load again.
+    loadingMore = false;
+    buildTries = 0;
     try {
       await api.onboardingFeedRetry();
     } catch (e) {
@@ -543,12 +587,34 @@
   async function flushQueue() {
     if (flushing || !queue.length) return;
     flushing = true;
+    let flushed = 0;
+    let dropped = 0;
     while (queue.length && !destroyed) {
       const entry = queue[0];
       try {
         if (entry.liked) await api.onboardingLike(entry.id, seenIds());
         else await api.onboardingUnlike(entry.id);
       } catch (e) {
+        const plan = queueFailure(e);
+        if (plan === "done") {
+          dropStore("queue");
+          finishToHome();
+          return;
+        }
+        if (plan === "drop") {
+          // The server refused THIS choice for good: it leaves the queue (and
+          // the tile) instead of blocking every choice behind it.
+          const next = new Set(likedIds);
+          if (entry.liked) next.delete(entry.id);
+          else next.add(entry.id);
+          likedIds = next;
+          queue = queue.slice(1);
+          persistQueue();
+          persistLiked();
+          flushed += 1;
+          dropped += 1;
+          continue;
+        }
         flushing = false;
         finishWanted = false;
         actionError = {
@@ -561,8 +627,32 @@
       }
       queue = queue.slice(1);
       persistQueue();
+      flushed += 1;
     }
     flushing = false;
+    if (dropped && !destroyed)
+      actionError = { message: "Un choix n'a pas pu être enregistré. Choisissez-le à nouveau." };
+    // The count on screen was the server's BEFORE the queue went out (a reload
+    // restores the queue, then `load()` reads a count that ignores it).
+    if (flushed && !destroyed) {
+      try {
+        const state = await api.onboardingState();
+        if (!destroyed && state && !queue.length && pendingIds.size === 0)
+          likedTotal = Number(state.liked) || 0;
+      } catch {
+        /* the next action re-reads it */
+      }
+    }
+  }
+
+  // What a refused queued choice means: `retry` keeps it (network, 5xx, 429),
+  // `drop` is a refusal that will not change, `done` an onboarding finished
+  // elsewhere.
+  function queueFailure(e) {
+    const status = e ? e.status : 0;
+    if (e && e.body && e.body.code === "onboarding_done") return "done";
+    if (status === 400 || status === 404 || status === 410 || status === 422) return "drop";
+    return "retry";
   }
 
   function grow() {
@@ -862,6 +952,7 @@
           <LoadFailed
             error={loadError}
             notFound="Le serveur n'a pas répondu. Votre compte est créé : rien n'est perdu."
+            retryButton={false}
             on:retry={load}
           />
         </div>
@@ -949,6 +1040,7 @@
               <LoadFailed
                 error={searchError}
                 notFound="Le serveur n'a pas répondu. Votre saisie est conservée."
+                retryButton={false}
                 on:retry={() => runSearch(q)}
               />
             </div>
@@ -974,6 +1066,7 @@
               <LoadFailed
                 error={listError}
                 notFound="Le serveur n'a pas répondu. Vous pourrez réessayer sans perdre votre compte."
+                retryButton={false}
                 on:retry={retryFeed}
               />
             </div>

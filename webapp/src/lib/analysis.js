@@ -259,7 +259,17 @@ function pollDue() {
       }
     })
     .catch(() => {
-      /* an outage is not a reason to hammer: keep the queue, try again later */
+      // An outage is not a reason to hammer: a failed poll counts like an
+      // unanswered one, so the delay widens and the asking ENDS (it used to
+      // re-arm at 1.5 s for as long as the server was out — 400 POSTs in ten
+      // minutes, measured). It is not a verdict either: nothing is recorded as
+      // a miss, and the next play asks again.
+      for (const id of ids) {
+        if (!awaiting.has(id)) continue;
+        const n = (awaiting.get(id) || 0) + 1;
+        if (n > POLL_DELAYS.length) awaiting.delete(id);
+        else awaiting.set(id, n);
+      }
     })
     .finally(() => {
       schedule();

@@ -32,6 +32,10 @@
   let tab = "overview";
   let allTracks = null; // null = not loaded yet, [] = loaded/empty
   let tracksLoading = false;
+  // Why the list could not be read. A failure is NOT « aucun titre »: the pane
+  // says the cause and offers « Réessayer », and the header keeps its fans
+  // count instead of claiming « 0 titre ».
+  let tracksError = null;
   // Which tab we were on when we left this history entry. load() clears the tab
   // on every artist change, so it is consumed THERE (on the first load) rather
   // than applied here, where it would be overwritten a moment later.
@@ -44,15 +48,17 @@
   }
 
   // Lazily fetch the full track list the first time the "Titres" tab is opened.
-  $: if (tab === "tracks" && allTracks === null && !tracksLoading) loadTracks(id);
+  $: if (tab === "tracks" && allTracks === null && !tracksLoading && !tracksError) loadTracks(id);
 
   async function loadTracks(artistId) {
     tracksLoading = true;
+    tracksError = null;
     try {
       const r = await api.artistTracks(artistId);
       if (artistId === id) allTracks = r.tracks || [];
-    } catch {
-      if (artistId === id) allTracks = [];
+    } catch (e) {
+      // One request per press: the reactive loader above waits for « Réessayer ».
+      if (artistId === id) tracksError = e || { status: 0 };
     }
     if (artistId === id) tracksLoading = false;
   }
@@ -77,6 +83,7 @@
     restoredTab = null;
     allTracks = null;
     tracksLoading = false;
+    tracksError = null;
     try {
       // Cached copy first, fresh one right after — no skeleton on a revisit.
       await api.swr("/artist/" + artistId, (r) => {
@@ -92,6 +99,10 @@
         data = null;
         loadError = e;
       }
+      // The page was painted from the copy on this device and the refresh
+      // failed: nothing will ask Deezer, so its section must not stay a
+      // skeleton for ever.
+      if (mine === loadSeq && data && onDeezer === null) onDeezer = [];
     }
     if (mine === loadSeq) loading = false;
     api
@@ -229,9 +240,11 @@
     {#if tab === "credits" && data.credited}
       <PersonCredits name={data.artist.name} />
     {:else if tab === "tracks"}
-      {#if tracksLoading && allTracks === null}
+      {#if tracksError}
+        <LoadFailed error={tracksError} notFound="Liste des titres introuvable." on:retry={() => loadTracks(id)} />
+      {:else if allTracks === null}
         <Skeleton kind="list" />
-      {:else if !allTracks?.length}
+      {:else if !allTracks.length}
         <p class="muted">Aucun titre trouvé pour cet artiste.</p>
       {:else}
         <div class="bar">

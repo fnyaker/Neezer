@@ -30,6 +30,7 @@ import {
   nativeOfflineAvailable,
   nativeOfflineUrl,
   nativeRemove,
+  nativeTrust,
 } from "./nativeoffline.js";
 import {
   downloads,
@@ -154,11 +155,35 @@ onOwnerChange((next) => {
 // The app's files against this index: a file nobody lists (its record was
 // never written: the page went away mid-download) is dropped, and so is a
 // record whose file is gone — it would claim a download that cannot play.
+//
+// Only a list that NAMES files is a verdict. The bridge answers "[]" for an
+// empty store, for a page it does not trust at that instant
+// (`MainActivity.offList`: `if (!allowed()) "[]"`) and for a directory it
+// could not read (`OfflineStore.list`: `listFiles()` null) alike; taken at its
+// word, it made the page forget every record, and the next launch then dropped
+// the files nobody listed any more — 300 downloads gone for one bad answer
+// (test/audit-native-downloads.test.mjs). So on no answer, or on an empty one
+// while records exist, nothing is forgotten and nothing is removed: the records
+// are trusted for this session and checked again at the next load.
 async function reconcileNative(db, metas) {
   const files = nativeList();
+  const native = metas.filter((m) => m && m.native);
+  if (files === null || (!files.length && native.length)) {
+    nativeTrust(native.map((m) => m.id));
+    if (native.length)
+      logInfo("download", `the app did not list its files: ${native.length} download(s) kept as they are`,
+              null, { important: true });
+    return metas;
+  }
   const listed = new Set(metas.map((m) => String(m.id)));
-  for (const f of files) if (!listed.has(String(f.id))) nativeRemove(f.id);
-  const lost = metas.filter((m) => m.native && !nativeHas(m.id));
+  // A download whose record is not written yet (the gain is still being
+  // fetched) is not an orphan: its file stays.
+  const busy = get(downloading);
+  for (const f of files) {
+    const id = String(f && f.id);
+    if (!listed.has(id) && !busy.has(id)) nativeRemove(id);
+  }
+  const lost = native.filter((m) => !nativeHas(m.id));
   if (!lost.length) return metas;
   const t = tx(db, "meta", "readwrite");
   for (const m of lost) t.objectStore("meta").delete(m.id);
@@ -355,20 +380,27 @@ export async function forgetDownloadedCover(coverUrl) {
   return had;
 }
 
-// Drop a cover blob + its object URL if no remaining download still uses it.
-async function gcCover(coverUrl) {
-  if (!coverUrl) return;
+// Drop the cover blobs (and their object URLs) no remaining download uses. One
+// read of the index and one transaction for the whole list: clearing 201
+// downloads read the index 202 times in 403 transactions when each cover asked
+// on its own; 2 and 4 now (test/audit-offline-store.test.mjs).
+async function gcCovers(urls) {
+  const wanted = [...new Set([...urls].filter(Boolean))];
+  if (!wanted.length) return;
   try {
     const db = await openDB();
     const metas = await reqp(tx(db, "meta", "readonly").objectStore("meta").getAll());
-    if (metas.some((m) => m.track?.album?.cover === coverUrl)) return; // still used
+    const used = new Set(metas.map((m) => m && m.track?.album?.cover).filter(Boolean));
+    const gone = wanted.filter((url) => !used.has(url)); // the others are still used
+    if (!gone.length) return;
     const t = tx(db, "covers", "readwrite");
-    t.objectStore("covers").delete(coverUrl);
+    for (const url of gone) t.objectStore("covers").delete(url);
     await done(t);
-    const key = coverKey(coverUrl);
+    const keys = gone.map((url) => coverKey(url));
     offlineCovers.update((m) => {
       const n = { ...m };
-      if (n[key]) {
+      for (const key of keys) {
+        if (!n[key]) continue;
         try {
           URL.revokeObjectURL(n[key]);
         } catch {
@@ -382,6 +414,8 @@ async function gcCover(coverUrl) {
     /* best effort */
   }
 }
+
+const gcCover = (coverUrl) => gcCovers([coverUrl]);
 
 export async function getMeta(id) {
   const db = await openDB();
@@ -452,18 +486,42 @@ function setDownloading(id, on) {
 // 4 KB/s still took 27 % of a 16 KB/s link — never trickles a non-resumable
 // body: it aborts, drops what it has and asks again from byte 0. The defaults
 // are the download path, unchanged.
+//
+// A YIELD and a DROP are not the same wait. A yield ends when the player lets
+// go (`whenFree`). A drop (the request or the read FAILED) ends when the link is
+// back, which nothing announces: asking again at once spent the three resumes
+// in the same millisecond, against a network still away, and threw the partial
+// file away. So a drop waits `RESUME_WAITS` first, then for `online` if the app
+// knows the server is out of reach; the bytes received are kept throughout, and
+// a resume that brought `RESUME_EARNED` bytes earns the resumes back (a train
+// ride is many short drops, not one fatal one). Measured on a 10 s outage:
+// 3 requests in 0 ms and a failed download before; requests at +1 s and +4 s,
+// then the resume at +12 s from the byte it had, after
+// (test/audit-download-resume.test.mjs). A failure before the first byte still
+// throws at once: there is nothing to protect, and the caller says why.
 export async function fetchYielding(url, onProgress, opts = {}) {
   const {
     headers: baseHeaders = {},
     mustYield = isYielding,
     whenFree = whenClear,
     stillWanted = () => true,
+    resumeWaits = RESUME_WAITS,
   } = opts;
   const chunks = [];
   let received = 0;
   let total = 0;
   let type = "audio/flac";
   let failures = 0;
+  // Bytes read since the last failure: what a resume has to show for itself.
+  let gained = 0;
+  // A drop: counted, then waited out. Throws `e` once the resumes are spent.
+  const dropped = async (e) => {
+    if (!received) throw e;
+    if (gained >= RESUME_EARNED) failures = 0;
+    gained = 0;
+    if (++failures > RESUMES) throw e;
+    await linkBack(resumeWaits[Math.min(failures, resumeWaits.length) - 1] || 0, stillWanted);
+  };
   for (;;) {
     // Never start a request while the player needs the link.
     if (mustYield()) await whenFree();
@@ -474,8 +532,7 @@ export async function fetchYielding(url, onProgress, opts = {}) {
     try {
       res = await fetch(url, { credentials: "include", headers, signal: ctl.signal });
     } catch (e) {
-      if (!received || ++failures > RESUMES) throw e;
-      await whenFree();
+      await dropped(e);
       continue;
     }
     if (received) {
@@ -519,9 +576,17 @@ export async function fetchYielding(url, onProgress, opts = {}) {
           break;
         }
         const { done: rdone, value } = await reader.read();
-        if (rdone) return { blob: new Blob(chunks, { type }) };
+        if (rdone) {
+          // A FILE that ends before its announced length was cut cleanly (a
+          // proxy closing the body): it is a drop, never a download to store.
+          // Only a resumable file is checked: a transcode's length is an
+          // estimate (`estimateContentLength`).
+          if (resumable && received < total) throw new Error("stream truncated");
+          return { blob: new Blob(chunks, { type }) };
+        }
         chunks.push(value);
         received += value.length;
+        gained += value.length;
         if (onProgress) onProgress(total ? received / total : null);
         if (!stillWanted()) {
           ctl.abort();
@@ -537,18 +602,59 @@ export async function fetchYielding(url, onProgress, opts = {}) {
             ctl.abort();
             chunks.length = 0;
             received = 0;
+            gained = 0;
             if (++failures > RESUMES) return null;
             break;
           }
         }
       }
     } catch (e) {
-      if (!received || ++failures > RESUMES) throw e;
+      await dropped(e);
+      continue;
     }
     await whenFree();
   }
 }
 const RESUMES = 3;
+// How long a dropped download waits before each of its resumes (ms).
+const RESUME_WAITS = [1000, 3000, 8000];
+// Bytes a resume must bring for the next drop to count as a first one.
+const RESUME_EARNED = 256 * 1024;
+// How long a resume waits for `online` before asking anyway (ms).
+const OFFLINE_WAIT = 30_000;
+
+// The wait after a drop: `ms`, then for the link if the app knows it is away.
+// Bounded, so a stuck `online` cannot hold a download forever; given up early
+// when the caller no longer wants the bytes.
+async function linkBack(ms, stillWanted) {
+  if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+  if (get(online) || !stillWanted()) return;
+  await new Promise((resolve) => {
+    let unsub = () => {};
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      unsub();
+      resolve();
+    };
+    const timer = setTimeout(end, OFFLINE_WAIT);
+    unsub = online.subscribe((v) => {
+      if (v) end();
+    });
+    if (done) unsub();
+  });
+}
+
+// A download just recorded for `owner` joins what the screen lists — unless the
+// account changed while it was being fetched: the record is the old account's,
+// and the stores now show the new one's, which never downloaded this.
+function shown(owner, id, size) {
+  if (activeOwner() !== owner) return;
+  downloads.update((s) => new Set(s).add(id));
+  downloadsSize.update((n) => n + size);
+}
 
 // Download `track` to the device at `quality` (e.g. "FLAC", "OPUS_320").
 // Returns true on success. Idempotent: a track already stored is skipped.
@@ -580,8 +686,7 @@ export async function downloadTrack(track, quality, onProgress = null) {
         lastPlayedAt: Date.now(),
       });
       await done(t);
-      downloads.update((s) => new Set(s).add(id));
-      downloadsSize.update((n) => n + size);
+      shown(owner, id, size);
       await cacheCover(track.album?.cover, trackRef(track));
       logInfo("download", `ok ${id} ${(size / 1048576).toFixed(1)} MB in ${Date.now() - t0}ms (app storage)`);
       return true;
@@ -610,8 +715,7 @@ export async function downloadTrack(track, quality, onProgress = null) {
     });
     await done(t);
 
-    downloads.update((s) => new Set(s).add(id));
-    downloadsSize.update((n) => n + blob.size);
+    shown(owner, id, blob.size);
     // Also cache the archived cover so the pochette shows offline.
     await cacheCover(track.album?.cover, trackRef(track));
     logInfo("download", `ok ${id} ${(blob.size / 1048576).toFixed(1)} MB in ${Date.now() - t0}ms`);
@@ -670,13 +774,15 @@ export async function clearAll() {
       t.objectStore("audio").delete(diskId(id));
     }
     await done(t);
-    for (const id of ids) {
-      nativeRemove(id);
-      storedAs.delete(id);
-    }
+    for (const id of ids) nativeRemove(id);
+    // `storedAs` is keyed by the UUID and holds the id on DISK, which is what
+    // `ids` are: an old record's entry outlived the record, and the track
+    // downloaded again was looked up under the key that no longer existed.
+    const gone = new Set(ids);
+    for (const [key, old] of [...storedAs]) if (gone.has(String(old))) storedAs.delete(key);
     downloads.set(new Set());
     downloadsSize.set(0);
-    for (const url of covers) await gcCover(url);
+    await gcCovers(covers);
     return true;
   } catch {
     return false;
@@ -751,14 +857,29 @@ async function adoptAll() {
               null, { important: true });
       break;
     }
+    // An empty Blob can never be committed: left as it is, and not in the way.
+    if (!rec.blob.size) continue;
     try {
       await nativeAdopt(m.id, rec.blob);
     } catch (e) {
       logInfo("download", `could not move ${m.id} to the app: ${e && e.message}`, null, { important: true });
+      // What is wrong with THIS record (its key, its size) is no reason to stop:
+      // it blocked every record after it, at every launch. A piece the app
+      // refuses is the app's state (no room, not this page): stop there.
+      if (e && e.own) continue;
       break;
     }
+    // The person may have removed it while it moved: the record is read again
+    // in the transaction that switches it, and a record that is gone is not
+    // written back — its file leaves the app too.
     const t = tx(db, ["meta", "audio"], "readwrite");
-    t.objectStore("meta").put({ ...m, native: true, size: rec.blob.size });
+    const now = await reqp(t.objectStore("meta").get(m.id));
+    if (!now || now.owner !== owner) {
+      await done(t);
+      nativeRemove(m.id);
+      continue;
+    }
+    t.objectStore("meta").put({ ...now, native: true, size: rec.blob.size });
     t.objectStore("audio").delete(m.id);
     await done(t);
     moved++;

@@ -433,7 +433,7 @@ CREATE TABLE IF NOT EXISTS track_analysis (
     bpm DOUBLE PRECISION,
     bpm_confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
     bpm_source VARCHAR(16),
-    style VARCHAR(24),
+    style VARCHAR(64),
     style_confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
     archetype VARCHAR(16),
     embed_version INTEGER NOT NULL DEFAULT 0,

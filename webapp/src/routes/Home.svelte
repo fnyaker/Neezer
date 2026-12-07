@@ -10,7 +10,8 @@
   import { onMount } from "svelte";
   import { get } from "svelte/store";
   import { push } from "svelte-spa-router";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import LoadFailed from "../components/LoadFailed.svelte";
   import { entityRef, trackEntityRef } from "../lib/entity.js";
   import { player, recent, toasts } from "../lib/stores.js";
   import { buildEntityMenu } from "../lib/actions.js";
@@ -86,8 +87,9 @@
     recoLoading = true;
     try {
       reco = await api.recommend(level, seed);
-    } catch {
-      /* the rows simply stay as they were */
+    } catch (e) {
+      // The rows stay as they were — and the press says why nothing changed.
+      if (seed) toasts.push(`Suggestions indisponibles : ${failureCause(e) || "réessaie"}`, "error");
     } finally {
       recoLoading = false;
       recoLoaded = true;
@@ -162,13 +164,24 @@
   $: recap = advertisedYear($recapYears || {});
 
   // -- what could not be loaded ----------------------------------------------
-  let failures = 0;
+  // One flag per section and the last cause. A section that FAILED and has
+  // nothing to show (no copy on this device either) is a failure to say, with
+  // its cause and « Réessayer » — never « ta bibliothèque est vide », which is
+  // a statement about the library made from an error, and never silence
+  // because the local « Écoutés récemment » happened to fill the page.
+  let failed = { releases: false, artists: false, reco: false, moods: false };
+  let loadError = null;
+  function fail(section, e) {
+    failed = { ...failed, [section]: true };
+    loadError = e || { status: 0 };
+  }
   function loadAll() {
     releasesLoaded = artistsLoaded = recoLoaded = moodsLoaded = false;
-    failures = 0;
+    failed = { releases: false, artists: false, reco: false, moods: false };
+    loadError = null;
     loadRecapYears().catch(() => {});
-    api.swr("/releases", takeReleases).catch(() => {
-      failures += 1;
+    api.swr("/releases", takeReleases).catch((e) => {
+      fail("releases", e);
       releasesLoaded = true;
     });
     api
@@ -176,8 +189,8 @@
         artists = d.artists || [];
         artistsLoaded = true;
       })
-      .catch(() => {
-        failures += 1;
+      .catch((e) => {
+        fail("artists", e);
         artistsLoaded = true;
       });
     api
@@ -186,8 +199,8 @@
         moods = d.moods || [];
         moodsLoaded = true;
       })
-      .catch(() => {
-        // The row simply stays absent: the rest of the home is unaffected.
+      .catch((e) => {
+        fail("moods", e);
         moodsLoaded = true;
       });
     loadDiscovery()
@@ -198,8 +211,8 @@
           recoLoaded = true;
         });
       })
-      .catch(() => {
-        failures += 1;
+      .catch((e) => {
+        fail("reco", e);
         recoLoaded = true;
       });
   }
@@ -217,7 +230,14 @@
     !reco?.tracks?.length &&
     !recentAlbums.length &&
     !readyMoods.length;
-  $: allFailed = empty && failures >= 3;
+  // Failed AND nothing on screen for it (a section painted from the device's
+  // copy is not missing, whatever the refresh did).
+  $: missing =
+    everythingLoaded &&
+    ((failed.releases && !newShown.length) ||
+      (failed.artists && !artists.length) ||
+      (failed.reco && !reco?.tracks?.length) ||
+      (failed.moods && !readyMoods.length));
 
   function artistMenu(e, artist) {
     if (keepNativeMenu(e)) return;
@@ -364,16 +384,15 @@
     <Skeleton kind="shelf" count={6} />
   {/if}
 
-  {#if empty}
+  {#if missing}
+    <section class="unloaded" in:fadeIn>
+      <LoadFailed inline error={loadError} notFound="Accueil introuvable." on:retry={loadAll} />
+    </section>
+  {:else if empty}
     <section class="empty card" in:fadeIn>
-      <span class="empty-icon"><Icon name={allFailed ? "server" : "compass"} size={26} /></span>
-      {#if allFailed}
-        <h2>L'accueil n'a pas pu se charger</h2>
-        <button class="btn btn-primary" on:click={loadAll}><Icon name="refresh" size={15} /> Réessayer</button>
-      {:else}
-        <h2>Ta bibliothèque est vide pour l'instant</h2>
-        <a class="btn btn-primary" href="#/search"><Icon name="search" size={15} /> Explorer</a>
-      {/if}
+      <span class="empty-icon"><Icon name="compass" size={26} /></span>
+      <h2>Ta bibliothèque est vide pour l'instant</h2>
+      <a class="btn btn-primary" href="#/search"><Icon name="search" size={15} /> Explorer</a>
     </section>
   {/if}
 </div>

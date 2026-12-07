@@ -53,6 +53,7 @@
   import { carAvailable, carPin } from "../lib/car.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
   import { reconcilePayload } from "../lib/reconcile.js";
+  import { createLedger, refusalPlan } from "../lib/playlistledger.js";
   import { grooveTint, initialsOf } from "../lib/sillon.js";
   import Cover from "../components/Cover.svelte";
   import TrackBrowser from "../components/TrackBrowser.svelte";
@@ -163,12 +164,23 @@
     clearTimeout(orderTimer);
     orderTimer = null;
     pendingOrder = null;
-    orderQueued = false;
+    orderQueued = 0;
+  }
+
+  // The order the SERVER is known to hold (lib/playlistledger.js). A removal
+  // is sent as an index: the list on screen must never keep an operation the
+  // server refused, or the next index names another title.
+  const ledger = createLedger();
+  function restoreConfirmed() {
+    if (!data?.tracks) return;
+    data.tracks = ledger.tracks();
+    data = data;
   }
 
   function applyPayload(r) {
     if (!r?.playlist) return;
     data = reconcilePayload(data, r);
+    ledger.reset(data.tracks);
     fav = !!r.playlist.is_favorite;
     stale = null;
   }
@@ -253,6 +265,7 @@
     editing = false;
     editingMeta = false;
     rollback?.();
+    restoreConfirmed();
     resyncOnce(`${id}:members`, () => pullMembers()).catch(() => {});
     toasts.push("Vous n'avez plus le droit de modifier cette playlist.", "error", 6000);
     return true;
@@ -263,6 +276,7 @@
     if (String(plId) !== String(id)) return false;
     dropQueue();
     rollback?.();
+    restoreConfirmed();
     toasts.push("Hors ligne : la modification n'a pas été enregistrée.", "error", 6000);
     return true;
   }
@@ -275,7 +289,19 @@
       return false;
     }
     if (onNetworkError(err, plId, rollback)) return false;
-    if (String(plId) === String(id)) toasts.push(message, "error");
+    if (String(plId) !== String(id)) return false;
+    // Any other refusal (5xx, 429, a proxy's 502…): nothing says whether the
+    // write happened. What was queued behind it is dropped, the list goes
+    // back to the confirmed order, and ONE GET takes the truth.
+    const plan = refusalPlan(err);
+    dropQueue();
+    rollback?.();
+    if (plan.restore) restoreConfirmed();
+    toasts.push(message, "error");
+    if (plan.resync)
+      resyncOnce(`${id}:content`, () => pullFresh()).catch((e) => {
+        if (e?.status === 404) markGone(id);
+      });
     return false;
   }
 
@@ -346,7 +372,8 @@
     try {
       const r = await api.playlistVersion(plId);
       lastProbeAt = Date.now();
-      readProbe(r);
+      // An answer about the playlist we LEFT says nothing about this one.
+      if (plId === id) readProbe(r);
       return true;
     } catch (e) {
       lastProbeAt = Date.now();
@@ -362,7 +389,7 @@
     if (!p || !r) return;
     const decision = probeDecision(p, r, {
       editing,
-      busy: inflight > 0 || !!pendingOrder || orderQueued,
+      busy: inflight > 0 || !!pendingOrder || orderQueued > 0,
     });
     if (decision.members)
       resyncOnce(`${id}:members`, () => pullMembers(true)).catch((e) => {
@@ -422,6 +449,7 @@
       await api.swr("/playlist/" + plId, (r, isStale) => {
         if (mine !== loadSeq) return;
         data = reconcilePayload(data, r);
+        ledger.reset(data?.tracks);
         fav = !!r.playlist?.is_favorite;
         loading = false;
         // The first edit waits for the fresh copy, never the cached one.
@@ -462,6 +490,16 @@
         recsFor = key;
         recsState = "loading";
       }
+      // The request may belong to the page instance the router destroyed:
+      // its answer paints THAT instance. Read the result here too.
+      const settle = () => {
+        if (recsFor !== key || recsState !== "loading" || recsInflight.has(key)) return;
+        if (recsCache.has(key)) {
+          recs = recsCache.get(key);
+          recsState = "ready";
+        } else loadRecommendations(key, { force: true });
+      };
+      recsInflight.get(key).then(() => Promise.resolve().then(settle));
       return;
     }
     if (recsFor !== key) {
@@ -530,15 +568,14 @@
     const ok = await enqueue(async () => {
       try {
         const r = await api.addToPlaylist(plId, batch.map(trackRef), pl.version ?? null);
-        if (plId === id) adoptVersion(r);
+        if (plId === id) {
+          ledger.added(batch);
+          adoptVersion(r);
+        }
         invalidatePlaylists();
         return true;
       } catch (e) {
-        return failed(e, plId, "Échec de l'ajout des suggestions", () => {
-          const gone = new Set(batch);
-          data.tracks = data.tracks.filter((t) => !gone.has(t));
-          data = data;
-        });
+        return failed(e, plId, "Échec de l'ajout des suggestions");
       }
     });
     recBusy = false;
@@ -597,10 +634,9 @@
     pl.description = description;
     data = data;
     await enqueue(async () => {
-      if (plId !== id) return false;
       try {
         const r = await api.editPlaylist(plId, { title, description }, pl.version ?? null);
-        adoptVersion(r);
+        if (plId === id) adoptVersion(r);
         upsertPlaylistLocal({ id: plId, title }); // rename everywhere, at once
         invalidatePlaylists();
         return true;
@@ -628,30 +664,36 @@
 
   let orderTimer = null;
   let pendingOrder = null;
-  let orderQueued = false;
+  let orderQueued = 0; // order saves queued and not yet run
   function reorder(newTracks) {
     if (!editable || !data?.playlist) return;
     data.tracks = newTracks;
     data = data;
     // Capture the playlist id and the payload object with the order: a quick
     // navigation swaps `data` before the debounce fires.
-    pendingOrder = { plId: id, pl: data.playlist, order: newTracks.map((t) => trackRef(t)) };
+    pendingOrder = { plId: id, pl: data.playlist, tracks: newTracks, order: newTracks.map((t) => trackRef(t)) };
     clearTimeout(orderTimer);
     orderTimer = setTimeout(queueOrder, 400);
   }
   function queueOrder() {
     clearTimeout(orderTimer);
     orderTimer = null;
-    if (!pendingOrder || orderQueued) return; // the queued op sends the latest
-    orderQueued = true;
+    if (!pendingOrder) return;
+    // The order is taken NOW, not when the op runs: an op that read "the
+    // latest order" at run time could send one made AFTER a removal queued
+    // behind it, and that removal's index then named another title. The
+    // 400 ms debounce is what coalesces a burst of drags.
+    const { plId, pl, order, tracks: rows } = pendingOrder;
+    pendingOrder = null;
+    orderQueued++;
     enqueue(async () => {
-      orderQueued = false;
-      if (!pendingOrder) return false;
-      const { plId, pl, order } = pendingOrder;
-      pendingOrder = null;
+      orderQueued = Math.max(0, orderQueued - 1);
       try {
         const r = await api.reorderPlaylist(plId, order, pl?.version ?? null);
-        if (plId === id) adoptVersion(r);
+        if (plId === id) {
+          ledger.reordered(rows);
+          adoptVersion(r);
+        }
         return true;
       } catch (e) {
         // Never replayed: the person sees the server's order and drags again.
@@ -674,7 +716,6 @@
     if (!editable || !data?.playlist) return;
     const plId = id;
     const pl = data.playlist;
-    const removed = data.tracks[index];
     data.tracks = data.tracks.filter((_, i) => i !== index);
     data = data;
     forgetRecommendations(plId); // the suggestions were computed without it
@@ -684,16 +725,14 @@
     enqueue(async () => {
       try {
         const r = await api.removePlaylistIndexes(plId, [index], pl.version ?? null);
-        if (plId === id) adoptVersion(r);
+        if (plId === id) {
+          ledger.removed(index);
+          adoptVersion(r);
+        }
         invalidatePlaylists(); // sidebar/menu track counts
         return true;
       } catch (e) {
-        return failed(e, plId, "Échec de la suppression", () => {
-          if (!removed || !data?.tracks) return;
-          const at = Math.min(index, data.tracks.length);
-          data.tracks = [...data.tracks.slice(0, at), removed, ...data.tracks.slice(at)];
-          data = data;
-        });
+        return failed(e, plId, "Échec de la suppression");
       }
     });
   }
@@ -709,17 +748,15 @@
     return enqueue(async () => {
       try {
         const r = await api.addToPlaylist(plId, [trackRef(track)], pl.version ?? null);
-        if (plId === id) adoptVersion(r);
+        if (plId === id) {
+          ledger.added([track]);
+          adoptVersion(r);
+        }
         invalidatePlaylists();
         forgetRecommendations(plId);
         return true;
       } catch (e) {
-        return failed(e, plId, `Échec de l'ajout de « ${track.title} »`, () => {
-          const at = data?.tracks ? data.tracks.indexOf(track) : -1;
-          if (at < 0) return;
-          data.tracks = [...data.tracks.slice(0, at), ...data.tracks.slice(at + 1)];
-          data = data;
-        });
+        return failed(e, plId, `Échec de l'ajout de « ${track.title} »`);
       }
     });
   }
@@ -849,7 +886,10 @@
       toasts.push(`« ${data.playlist.title} » épinglée pour la voiture`);
     else toasts.push("Impossible d'épingler cette playlist", "error");
   }
-  $: menuItems = data?.playlist ? playlistMenu() : [];
+  // The dependencies are NAMED: Svelte tracks the identifiers of the statement,
+  // not what `playlistMenu()` reads — the folder entry arrives with
+  // `$playlists`, after the payload on a deep link.
+  $: menuItems = (myEntry, canManage, role, $isAdmin, data?.playlist ? playlistMenu() : []);
   function playlistMenu() {
     const items = [];
     if (CAN_KEEP)

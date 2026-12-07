@@ -198,6 +198,11 @@ async function publish() {
   publishing = true;
   try {
     const s = readState();
+    // The line is dated when the position is READ. Dated after the round trip,
+    // it carried the request's latency as if it were playback: past SEEK_JUMP
+    // (1.5 s on a bad uplink) the watcher read its own line as a seek and
+    // published again, round after round.
+    const readAt = Date.now();
     const status = get(playbackStatus);
     const cur = get(current);
     const payload = {
@@ -231,7 +236,7 @@ async function publish() {
       return;
     }
     lastPublishAt = Date.now();
-    line = { p: payload.state.p, at: lastPublishAt, playing: payload.state.playing };
+    line = { p: payload.state.p, at: readAt, playing: payload.state.playing };
     ackSent = applied;
     if (sendQueue) queueDirty = false;
     if (sendSettings) settingsDirty = false;
