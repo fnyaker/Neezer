@@ -87,10 +87,10 @@ def _has_constraint(cursor, table, name):
 def _foreign_key(cursor, table, column, parent, name, nullable):
     if _has_constraint(cursor, table, name):
         return
-    orphan = "`%s` NOT IN (SELECT id FROM `%s`)" % (column, parent)
+    orphan = "`%s` NOT IN (SELECT id FROM `%s`)" % (column, parent)  # nosec B608 - table, column and parent come from FOREIGN_KEYS, this module's own literals
     if nullable:
         orphan = "`%s` IS NOT NULL AND %s" % (column, orphan)
-    cursor.execute("DELETE FROM `%s` WHERE %s" % (table, orphan))
+    cursor.execute("DELETE FROM `%s` WHERE %s" % (table, orphan))  # nosec B608 - table, column and parent come from FOREIGN_KEYS, this module's own literals
     cursor.execute(
         "ALTER TABLE `%s` ADD CONSTRAINT %s FOREIGN KEY (`%s`)"
         " REFERENCES `%s`(id) ON DELETE CASCADE" % (table, name, column, parent)
