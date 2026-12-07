@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import math
 import re
 import secrets
 import threading
@@ -212,6 +213,9 @@ def _number(data, name):
         raise _Rejected(f"{name} est requis", code=name)
     value = data[name]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _Rejected(f"{name} doit être un nombre", code=name)
+    # JSON's 1e999 is `inf`, and int(inf) raises: refused here, not a 500.
+    if isinstance(value, float) and not math.isfinite(value):
         raise _Rejected(f"{name} doit être un nombre", code=name)
     result = int(value)
     if result < 0 or result > 2_147_483_647:

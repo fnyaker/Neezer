@@ -23,9 +23,16 @@ from flask import current_app, has_request_context, jsonify, request, send_file
 from .. import access
 from ..db import Album, Artist, Meta, Track
 from ..deezer import youtube as yt
-from . import admin_required, login_required, webapi
+from ..ratelimit import WindowLimiter
+from . import _json_object, admin_required, login_required, webapi
 
 logger = logging.getLogger(__name__)
+
+# One account's searches: each new query is an outbound call on the server's
+# own address, the one YouTube rate-limits (and then holds for everybody).
+SEARCH_PER_MINUTE = 60
+MAX_QUERY = 200
+_search_limiter = WindowLimiter(SEARCH_PER_MINUTE, 60)
 
 ENABLED_KEY = "yt.enabled"
 NO_RETRY_HEADER = "X-NS-Error"
@@ -208,7 +215,7 @@ def youtube_status():
 @login_required
 @admin_required
 def youtube_settings():
-    data = request.get_json(silent=True) or {}
+    data = _json_object()
     if not isinstance(data.get("enabled"), bool):
         return jsonify({"error": "enabled must be a boolean"}), 400
     value = "1" if data["enabled"] else "0"
@@ -231,6 +238,14 @@ def youtube_search():
         return _disabled()
     if not allowed("search"):
         return _denied()
+    if len(query) > MAX_QUERY:
+        return jsonify({"error": "La recherche est trop longue."}), 400
+    ok, retry_in = _search_limiter.allow(str(request.webuser.id))
+    if not ok:
+        resp = jsonify({"error": "Trop de recherches. Réessayez dans un instant."})
+        resp.status_code = 429
+        resp.headers["Retry-After"] = str(max(1, int(retry_in)))
+        return resp
     try:
         limit = max(1, min(int(request.args.get("limit", yt.SEARCH_LIMIT)), yt.SEARCH_LIMIT))
     except (TypeError, ValueError):
@@ -278,7 +293,7 @@ def stream_cold(track: Track):
 
 def serve(track: Track, bitrate):
     """An archived YouTube file: as it is, unless the client asked for LESS."""
-    from . import _opus_generator
+    from . import _mark_generated, _opus_generator
 
     source = int(track.bitrate or 0)
     if bitrate and source and bitrate < source - TRANSCODE_MARGIN:
@@ -286,9 +301,13 @@ def serve(track: Track, bitrate):
         key = f"youtube-{track.id}-opus{bitrate}.ogg"
         if cache.has(key):
             return send_file(cache.get(key), mimetype="audio/ogg", conditional=True)
-        return current_app.response_class(
-            cache.set_generated(key, lambda: _opus_generator(track.path, bitrate)),
-            mimetype="audio/ogg",
+        # Generated as it is sent: no length and no byte range, and it says so
+        # (the finished file, on the next request, is the one that seeks).
+        return _mark_generated(
+            current_app.response_class(
+                cache.set_generated(key, lambda: _opus_generator(track.path, bitrate)),
+                mimetype="audio/ogg",
+            )
         )
     ext = os.path.splitext(track.path)[1].lower()
     mimetype = "audio/mp4" if ext in (".m4a", ".mp4") else "audio/ogg"

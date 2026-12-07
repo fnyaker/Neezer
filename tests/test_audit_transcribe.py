@@ -338,17 +338,11 @@ class StatusCostTestCase(_Base):
         channel = self._queue(60)
         _ready_all()
         with count_statements() as counts:
-            job.queue_backlog(channel=channel, backlog="all", app=self.config)
-        whole_table = [
-            sql
-            for sql in counts
-            if "podcast_transcript" in sql.lower()
-            and "podcast_episode" not in sql.lower()
-            and sql.lstrip().upper().startswith("SELECT")
-            and " NOT IN " in sql.upper()
-            and "LIMIT" not in sql.upper()
-        ]
-        self.assertEqual(whole_table, [])
+            summary = job.queue_backlog(channel=channel, backlog="all", app=self.config)
+        self.assertEqual(summary["queued"], 0)
+        # Measured on SQLite: 3 before (the `tr.*` read, every transcript id,
+        # the candidates), 2 now.
+        self.assertEqual(sum(counts.values()), 2, counts)
 
 
 if __name__ == "__main__":

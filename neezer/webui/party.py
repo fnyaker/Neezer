@@ -260,6 +260,17 @@ def _media_id(raw) -> "str | None":
         return None
 
 
+def _host_may_fetch() -> bool:
+    """May the host have a title FETCHED from Deezer? The grant ``/api/stream``
+    asks for (``DEEZER_FEATURE``: ``stream``). A title already on disk is
+    everybody's and plays either way; only the download is the host's right —
+    a party must not be the way around a refusal."""
+    from .. import access
+
+    user = getattr(request, "webuser", None)
+    return user is not None and access.can(user, "deezer", "stream")
+
+
 def _resolve_media(mid: str) -> "dict | None":
     """What a published id points at, vetted as the (logged-in) host.
 
@@ -269,7 +280,10 @@ def _resolve_media(mid: str) -> "dict | None":
     podcast episode.
     """
     if _valid_id(mid):
-        return {"id": mid, "kind": "track", "deezer_id": mid, "pk": None}
+        return {
+            "id": mid, "kind": "track", "deezer_id": mid, "pk": None,
+            "may_fetch": _host_may_fetch(),
+        }
     key = uuid.UUID(mid)
     try:
         track = Track[key]
@@ -613,6 +627,7 @@ _cut_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CUTS)
 _stripes = [threading.Lock() for _ in range(32)]
 _masters_building: set = set()
 _masters_lock = threading.Lock()
+_masters_failed: dict = {}
 
 
 def _media_file(desc: dict):
@@ -646,6 +661,8 @@ def _request_archive(party: Party, desc: dict) -> None:
     if desc.get("queued"):
         return
     if time.monotonic() - desc.get("since", 0) < ARCHIVE_GRACE:
+        return
+    if desc["kind"] == "track" and not desc.get("may_fetch", True):
         return
     pf = getattr(current_app, "deezer_prefetch", None)
     if pf is None:
@@ -792,6 +809,9 @@ def party_chunk(pid, mid, k):
     if path is None:
         if desc["kind"] == "track" and not desc["deezer_id"]:
             # A local upload whose file is gone: nothing will ever bring it back.
+            return jsonify({"error": "not found"}), 404
+        if desc["kind"] == "track" and not desc.get("may_fetch", True):
+            # The host may not have it fetched: nothing here will bring it.
             return jsonify({"error": "not found"}), 404
         with _lock:
             _request_archive(party, desc)
