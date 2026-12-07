@@ -689,11 +689,8 @@ def reorder_container(folder_id=None):
             listed.add(pid)
     # A playlist that was in ANOTHER container still has its placement row (the
     # composite key is (user, playlist)): the write below removes it wherever it
-    # was, in the same transaction. That is EVERY id about to be written, not
-    # only the ones the read above saw elsewhere: a resident another request of
-    # this person moved away since that read has its row elsewhere too, and
-    # inserting it again was a key violation — a 500, the new order lost.
-    moved = order
+    # was, in the same transaction.
+    moved = [pid for pid in kept if pid not in resident_ids]
 
     rows = [(user.id, pid, fid, i) for i, pid in enumerate(order)]
     fields = (
@@ -702,22 +699,34 @@ def reorder_container(folder_id=None):
         PlaylistPlacement.folder,
         PlaylistPlacement.position,
     )
-    with db.atomic():
-        if moved:
-            for start in range(0, len(moved), _IN_CHUNK):
+
+    def write(elsewhere_ids):
+        with db.atomic():
+            if elsewhere_ids:
+                for start in range(0, len(elsewhere_ids), _IN_CHUNK):
+                    PlaylistPlacement.delete().where(
+                        (PlaylistPlacement.user == user)
+                        & (
+                            _container_clause(fid)
+                            | PlaylistPlacement.playlist.in_(elsewhere_ids[start : start + _IN_CHUNK])
+                        )
+                    ).execute()
+            else:
                 PlaylistPlacement.delete().where(
-                    (PlaylistPlacement.user == user)
-                    & (
-                        _container_clause(fid)
-                        | PlaylistPlacement.playlist.in_(moved[start : start + _IN_CHUNK])
-                    )
+                    (PlaylistPlacement.user == user) & _container_clause(fid)
                 ).execute()
-        else:
-            PlaylistPlacement.delete().where(
-                (PlaylistPlacement.user == user) & _container_clause(fid)
-            ).execute()
-        for start in range(0, len(rows), _INSERT_CHUNK):
-            PlaylistPlacement.insert_many(rows[start : start + _INSERT_CHUNK], fields=fields).execute()
+            for start in range(0, len(rows), _INSERT_CHUNK):
+                PlaylistPlacement.insert_many(rows[start : start + _INSERT_CHUNK], fields=fields).execute()
+
+    try:
+        write(moved)
+    except IntegrityError:
+        # A resident another request of this person moved away since the read
+        # above has its row elsewhere too: inserting it again was a key
+        # violation — a 500, the new order lost. The transaction was rolled
+        # back; write again, clearing every id about to be written wherever it
+        # is. (Only then: a plain reorder keeps its one DELETE.)
+        write(order)
     return jsonify(
         {
             "ok": True,

@@ -52,6 +52,31 @@ def setup_deezer(app):
             app=app,
         )
 
+    # The library jobs a restart cut work on the files on disk, not on Deezer:
+    # they are resumed whether or not a server account is configured. Inside
+    # the Deezer branch below, a server with no ARL (uploads, the YouTube
+    # fallback, members' own accounts) never resumed its analysis, never ran
+    # the nightly one and left an interrupted neighbours rebuild where it was.
+    #
+    # A library-wide analysis runs for hours on a thread inside this process
+    # and does not get to choose when the container restarts. It checkpoints,
+    # so resuming is cheap — this is what makes it automatic, rather than
+    # leaving two thirds of a library silently unmeasured until somebody
+    # thinks to press the button again.
+    if not app.testing and not getattr(app, "_jobs_resumed", False):
+        app._jobs_resumed = True
+        from .webui import analysis as _wa
+        from .webui import genre as _wg
+
+        _wa.resume_if_interrupted(app)
+        _wa.schedule_loop(app)
+        _wg.resume_if_interrupted(app)
+        _wg.relabel_if_stale(app)
+
+        from . import similar
+
+        similar.resume_if_interrupted(app)
+
     # The sync thread reads app.deezer on every run, so it survives a swap; it
     # just must not be started twice.
     if (
@@ -63,27 +88,11 @@ def setup_deezer(app):
 
         app._deezer_scheduler = maybe_start(app)
 
-        # A library-wide analysis runs for hours on a thread inside this
-        # process and does not get to choose when the container restarts. It
-        # checkpoints, so resuming is cheap — this is what makes it automatic,
-        # rather than leaving two thirds of a library silently unmeasured until
-        # somebody thinks to press the button again.
-        if not getattr(app, "_jobs_resumed", False):
-            app._jobs_resumed = True
-            from .webui import analysis as _wa
-            from .webui import genre as _wg
-
-            _wa.resume_if_interrupted(app)
-            _wa.schedule_loop(app)
-            _wg.resume_if_interrupted(app)
-            _wg.relabel_if_stale(app)
-
-            from . import libjob, similar
-
-            libjob.resume_if_interrupted(
-                app, {similar.CURSOR_KEY: lambda: similar.rebuild_job()}
-            )
-
+        # What moves the ARCHIVE, or asks Deezer, waits for Deezer. The credits
+        # backfill is here on purpose: run with no provider it would count
+        # every Deezer title as answered and mark itself complete for good.
+        if not getattr(app, "_archive_jobs_resumed", False):
+            app._archive_jobs_resumed = True
             from .deezer import diskmigrate as _dm
 
             _dm.resume_if_interrupted(app)

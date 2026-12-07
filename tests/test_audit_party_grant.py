@@ -21,6 +21,14 @@ from . import test_party as _tp
 class PartyGrantTestCase(_tp.PartyTestCase):
     def setUp(self):
         super().setUp()
+        # A server WITH a Deezer account, lent to its admin only.
+        from neezer.deezer.provider import DeezerProvider
+
+        from .test_webui import MockDz
+
+        provider = DeezerProvider("arl", self.archive, "FLAC")
+        provider._dz = MockDz()
+        self.app.deezer = provider
         alice = User.get(User.name == "alice")
         ProviderGrant.delete().execute()
         row = access.ensure_server_account(owner=alice)

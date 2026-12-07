@@ -270,6 +270,8 @@ def _host_may_fetch() -> bool:
     a party must not be the way around a refusal."""
     from .. import access
 
+    if getattr(current_app, "deezer", None) is None:
+        return True  # no Deezer on this server: nothing to lend, nothing fetched
     user = getattr(request, "webuser", None)
     return user is not None and access.can(user, "deezer", "stream")
 

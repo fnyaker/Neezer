@@ -9,7 +9,9 @@ from base64 import b64encode, b64decode
 from hashlib import sha256
 from os import environ, urandom
 
-from neezer.db import Meta
+from peewee import IntegrityError
+
+from neezer.db import Meta, db
 
 
 __key_cache = {}
@@ -94,7 +96,17 @@ def get_secret_key(keyname):
             key = b64decode(Meta[keyname].value)
         except Meta.DoesNotExist:
             key = urandom(128)
-            Meta.create(key=keyname, value=b64encode(key).decode())
+            try:
+                # Its own savepoint: on PostgreSQL a refused insert poisons the
+                # transaction around it, and the read below would fail too.
+                with db.atomic():
+                    Meta.create(key=keyname, value=b64encode(key).decode())
+            except IntegrityError:
+                # Another process (a second worker, the daemon) created it
+                # between the read and the insert. Its key is THE key: dying
+                # here took that process down at its first boot, and keeping
+                # ours would have left two processes with two secrets.
+                key = b64decode(Meta[keyname].value)
 
     __key_cache[keyname] = key
     return key
