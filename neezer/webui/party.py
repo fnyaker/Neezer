@@ -115,6 +115,9 @@ MAX_CONCURRENT_CUTS = 3
 CUT_ACQUIRE_TIMEOUT = 2
 CUT_TIMEOUT = 60
 MASTER_TIMEOUT = 900
+# A copy that could not be made is not tried again before this (seconds); a
+# replaced file has another key and is tried at once.
+MASTER_RETRY = 600
 
 # Containers ffmpeg seeks to the exact sample (measured: FLAC, Ogg Opus and
 # AAC-in-MP4 all land with zero lag). MP3 does not — a VBR file lands up to
@@ -692,7 +695,15 @@ def _master_key(key: str, mtime: int) -> str:
 
 
 def _build_master(app, src: str, mkey: str) -> None:
-    """Re-encode a source ffmpeg cannot seek exactly into one it can."""
+    """Re-encode a source ffmpeg cannot seek exactly into one it can.
+
+    Background work: the thread (and the ffmpeg it starts) is reniced, so a
+    multi-hour podcast encoding never takes a time slice from a stream. The
+    output goes straight to the cache's file — held in memory first, an hour
+    was ~115 MB of this process (256 kbit/s). A failure is remembered
+    (``_masters_failed``): the guests' polls must not start it again.
+    """
+    from ..deezer import workload
     from .share import _ffmpeg_slots
 
     cmd = [
@@ -702,18 +713,26 @@ def _build_master(app, src: str, mkey: str) -> None:
         "-map_metadata", "-1", "-f", "ogg", "pipe:1",
     ]
     try:
-        with _ffmpeg_slots:
-            out = subprocess.run(  # nosec B603 - "ffmpeg", then the archived track's own path after "-i"; no shell
+        workload.renice()
+        # Published only when the block ends cleanly: a failed or empty run
+        # raises inside it and the partial file is removed.
+        with _ffmpeg_slots, app.transcode_cache.set_fileobj(mkey) as out:
+            subprocess.run(  # nosec B603 - "ffmpeg", then the archived track's own path after "-i"; no shell
                 cmd,
-                stdout=subprocess.PIPE,
+                stdout=out,
                 stderr=subprocess.DEVNULL,
                 timeout=MASTER_TIMEOUT,
                 check=True,
-            ).stdout
-        if out:
-            app.transcode_cache.set(mkey, out)
+            )
+            if os.fstat(out.fileno()).st_size <= 0:
+                raise RuntimeError("ffmpeg wrote nothing")
     except Exception:
         logger.warning("party: could not prepare a seekable copy of %s", src, exc_info=True)
+        with _masters_lock:
+            now = time.monotonic()
+            for key in [k for k, at in _masters_failed.items() if now - at >= MASTER_RETRY]:
+                del _masters_failed[key]
+            _masters_failed[mkey] = now
     finally:
         with _masters_lock:
             _masters_building.discard(mkey)
@@ -721,7 +740,7 @@ def _build_master(app, src: str, mkey: str) -> None:
 
 def _seekable_source(path: str, key: str):
     """(path to cut from, None) — or (None, response) while an exact-seek copy
-    of an MP3 is being prepared in the background."""
+    of an MP3 is being prepared in the background, or after it failed."""
     if os.path.splitext(path)[1].lower() in _EXACT_SEEK:
         return path, None
     cache = current_app.transcode_cache
@@ -729,6 +748,11 @@ def _seekable_source(path: str, key: str):
     if cache.has(mkey):
         return cache.get(mkey), None
     with _masters_lock:
+        failed = _masters_failed.get(mkey)
+        if failed is not None and time.monotonic() - failed < MASTER_RETRY:
+            # It could not be made a moment ago: "preparing" would have every
+            # guest poll start the whole encode again, for ever.
+            return None, (jsonify({"error": "not found"}), 404)
         if mkey not in _masters_building:
             _masters_building.add(mkey)
             threading.Thread(

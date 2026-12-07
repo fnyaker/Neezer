@@ -13,6 +13,7 @@ long as the party stayed on that title.
 
 import os
 import subprocess
+import threading
 import unittest
 from unittest import mock
 
@@ -23,21 +24,30 @@ from . import test_party as _tp
 NEED_FFMPEG = os.environ.get("NS_REQUIRE_FFMPEG") == "1"
 
 
-class _NowThread:
-    """The worker run where it is started: the test reads its outcome at once."""
-
-    def __init__(self, target, args=(), **_kw):
-        self._run = lambda: target(*args)
-
-    def start(self):
-        self._run()
-
-
 class PartyMasterTestCase(_tp.PartyTestCase):
     def setUp(self):
         super().setUp()
         P._masters_failed.clear()
         self.addCleanup(P._masters_failed.clear)
+        # The worker stays a real thread; the test waits for its END (an
+        # event, not a clock) before it reads what it left.
+        self.built = threading.Event()
+        real = P._build_master
+
+        def build(*args):
+            try:
+                real(*args)
+            finally:
+                self.built.set()
+
+        patcher = mock.patch.object(P, "_build_master", build)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _first_poll(self, pid, track):
+        rv = self.guest.get(f"/api/party/{pid}/chunk/{track.id}/0")
+        self.assertTrue(self.built.wait(120), "the copy's worker never ended")
+        return rv
 
     def _mp3_party(self, write):
         pid = self._start()
@@ -53,11 +63,10 @@ class PartyMasterTestCase(_tp.PartyTestCase):
             runs.append(kw.get("stdout"))
             raise subprocess.CalledProcessError(1, cmd)
 
-        with mock.patch.object(P.threading, "Thread", _NowThread), \
-                mock.patch.object(P.subprocess, "run", failing):
-            codes = [
+        with mock.patch.object(P.subprocess, "run", failing):
+            codes = [self._first_poll(pid, track).status_code] + [
                 self.guest.get(f"/api/party/{pid}/chunk/{track.id}/{k}").status_code
-                for k in (0, 0, 1, 0, 2, 0)
+                for k in (0, 1, 0, 2, 0)
             ]
         # The first poll starts it ("preparing"); the five after it are told
         # there is nothing to wait for, and start nothing.
@@ -78,17 +87,15 @@ class PartyMasterTestCase(_tp.PartyTestCase):
         def failing(cmd, **kw):
             raise subprocess.CalledProcessError(1, cmd)
 
-        with mock.patch.object(P.threading, "Thread", _NowThread), \
-                mock.patch.object(P.subprocess, "run", failing), \
+        with mock.patch.object(P.subprocess, "run", failing), \
                 mock.patch.object(workload, "renice") as renice:
-            self.guest.get(f"/api/party/{pid}/chunk/{track.id}/0")
+            self._first_poll(pid, track)
         self.assertEqual(renice.call_count, 1)
 
     @unittest.skipUnless(_tp.HAVE_FFMPEG or NEED_FFMPEG, "needs ffmpeg")
     def test_a_real_mp3_gets_its_copy_and_its_chunks(self):
         pid, track = self._mp3_party(write=True)
-        with mock.patch.object(P.threading, "Thread", _NowThread):
-            first = self.guest.get(f"/api/party/{pid}/chunk/{track.id}/0")
+        first = self._first_poll(pid, track)
         self.assertEqual(first.status_code, 503)
         cache = self.app.transcode_cache
         masters = [k for k in cache._files if k.startswith("partysrc-")]
