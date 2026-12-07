@@ -1440,4 +1440,78 @@ mod tests {
         assert!(frames > 80 && frames < 95, "{}", frames);
         assert_eq!(kicks, 0);
     }
+
+    /// A four-on-the-floor kick track: a pitch sweep 230 -> 50 Hz under a
+    /// 120 ms envelope, with a 4 ms click of noise on each onset.
+    fn kick_track(sr: f32, secs: f32, bpm: f32, seed: &mut u32) -> Vec<f32> {
+        let n = (sr * secs) as usize;
+        let mut x = vec![0f32; n];
+        let period = 60.0 / bpm;
+        let mut t0 = 0.0f32;
+        while t0 < secs {
+            let s0 = (t0 * sr) as usize;
+            let mut ph = 0f32;
+            for i in 0..(0.25 * sr) as usize {
+                let t = i as f32 / sr;
+                let f = 50.0 + 180.0 * (-t / 0.03).exp();
+                ph += 2.0 * core::f32::consts::PI * f / sr;
+                let env = (-t / 0.12).exp();
+                *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = ((*seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5) * (-t / 0.004).exp();
+                if s0 + i < n {
+                    x[s0 + i] += 0.8 * env * ph.sin() + 0.5 * noise;
+                }
+            }
+            t0 += period;
+        }
+        x
+    }
+
+    /// (main kicks, drops, last kickAttack) after the first six seconds of `x`.
+    fn read_track(a: &mut Analyzer, x: &[f32]) -> (usize, usize, f32) {
+        let (sr, hop, fl) = (a.sr as f64, a.hop() as f64, a.frame_len);
+        let mut t0 = None;
+        let (mut mains, mut drops, mut attack) = (0, 0, 0f32);
+        for c in x.chunks(128) {
+            let n = a.push(c);
+            for i in 0..n {
+                let o = &a.output()[i * fl..(i + 1) * fl];
+                let t = o[at!("frame")] as f64 * hop / sr;
+                let t = t - *t0.get_or_insert(t);
+                if t > 6.0 {
+                    mains += (o[at!("mainKick")] > 0.0) as usize;
+                    drops += (o[at!("drop")] > 0.0) as usize;
+                }
+                attack = o[at!("kickAttack")];
+            }
+        }
+        (mains, drops, attack)
+    }
+
+    /// A track change (`reset`) must leave the analyser reading the next track
+    /// exactly as a fresh one would. The kick detector used to restart its own
+    /// clock at 0 while the analyser's kept running, so every kick and buzz
+    /// time landed in the wrong time base: measured, 0 main kicks instead of 12
+    /// (first track 12.25 s), 6 false drops instead of 0 (first track 12 s),
+    /// and a kick attack read 12 s long.
+    #[test]
+    fn a_reset_reads_the_next_track_like_a_fresh_analyser() {
+        let sr = 48000.0;
+        for first in [12.0f32, 12.25] {
+            let mut seed = 1u32;
+            let x1 = kick_track(sr, first, 120.0, &mut seed);
+            let x2 = kick_track(sr, 30.0, 120.0, &mut seed);
+            let mut a = Analyzer::new(sr);
+            read_track(&mut a, &x1);
+            a.reset();
+            let after = read_track(&mut a, &x2);
+            let fresh = read_track(&mut Analyzer::new(sr), &x2);
+            eprintln!("AUDIT first={first} after={after:?} fresh={fresh:?}");
+            assert!(fresh.0 >= 10, "fresh main kicks {}", fresh.0);
+            if std::env::var("AUDIT_ALL").is_ok() { continue; }
+            assert_eq!(after.0, fresh.0, "main kicks after a reset at {first} s");
+            assert_eq!(after.1, fresh.1, "drops after a reset at {first} s");
+            assert!((after.2 - fresh.2).abs() < 0.01, "kickAttack {} vs {} after a reset at {first} s", after.2, fresh.2);
+        }
+    }
 }
