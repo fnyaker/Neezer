@@ -42,23 +42,66 @@ function reportServerError(status, path) {
   }
 }
 
-// Refresh a cached GET in the background (stale-while-revalidate): if it
-// succeeds we're back online and the cache gets the fresh copy for next time.
-function refreshInBackground(path) {
-  fetch(BASE + path, { credentials: "include" })
+// HOW LONG A REQUEST MAY STAY SILENT. `fetch` has no deadline of its own, and a
+// mobile link that accepts the connection and then goes quiet (a lift, a
+// tunnel, a captive Wi-Fi) does not reject for minutes — while the cached
+// copy, the « hors ligne » state and « Réessayer » are all reached only
+// through a rejection. So a GET waits for the response HEADERS:
+//  - GET_PATIENCE_MS when this device holds a copy of the answer: the copy is
+//    then served and the request is left to finish (it refreshes the copy);
+//  - GET_DEADLINE_MS otherwise, then it fails like any network failure — once,
+//    with no retry into a link that has just proved dead. 30 s is the server's
+//    own budget for a Deezer call (deezerpy NET_BUDGET, 20 s) plus a margin, so
+//    a cold page that is merely slow is not cut.
+// A mutation has NO default deadline (an import, a sync, an upload may be
+// long, and aborting one does not undo it); `timeout` (ms, 0 = none) sets one
+// per call. The body is not timed: a big library on a slow link is progress.
+export const GET_PATIENCE_MS = 8000;
+export const GET_DEADLINE_MS = 30000;
+
+// A JSON document, by its first character: what tells an API answer from the
+// HTML page a captive portal serves with a 200. Cheap on purpose (no parse).
+const looksJson = (text) => /^\s*[[{"\-0-9tfn]/.test(text);
+
+// Keep the answer of a request nobody is waiting for any more as the cached
+// copy for next time; any response at all proves the server is reachable.
+function storeWhenItLands(path, going) {
+  going
     .then(async (res) => {
-      reportOnline(); // any response at all proves the server is reachable
+      reportOnline();
       if (!res.ok) {
         if (REFUSED.has(res.status)) cacheDelete(path).catch(() => {});
         return;
       }
       const text = await res.text();
-      cachePut(path, null, text).catch(() => {});
+      // Never trade a good copy for a login page.
+      if (looksJson(text)) cachePut(path, null, text).catch(() => {});
     })
     .catch(() => {});
 }
 
+function abortAfter(ms) {
+  const ctl = new AbortController();
+  const state = { ctl, timedOut: false, timer: null };
+  state.timer = setTimeout(() => {
+    state.timedOut = true;
+    ctl.abort();
+  }, ms);
+  return state;
+}
+
+// Refresh a cached GET in the background (stale-while-revalidate): if it
+// succeeds we're back online and the cache gets the fresh copy for next time.
+function refreshInBackground(path) {
+  const limit = abortAfter(GET_DEADLINE_MS);
+  const going = fetch(BASE + path, { credentials: "include", signal: limit.ctl.signal });
+  const clear = () => clearTimeout(limit.timer);
+  going.then(clear, clear);
+  storeWhenItLands(path, going);
+}
+
 const REFUSED = new Set([401, 403, 404]);
+const PATIENCE = Symbol("patience");
 
 // `wasOnline` records whether we believed the network was up when the FIRST
 // attempt started, and is threaded through the retries: a blip that began
@@ -86,17 +129,52 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     }
   }
 
+  const { timeout, signal: outer, ...init } = opts;
+  const ms = timeout != null ? Math.max(0, +timeout || 0) : method === "GET" ? GET_DEADLINE_MS : 0;
+  const limit = ms ? abortAfter(ms) : null;
+  const ctl = limit ? limit.ctl : outer ? new AbortController() : null;
+  if (outer && ctl) {
+    if (outer.aborted) ctl.abort();
+    else outer.addEventListener("abort", () => ctl.abort(), { once: true });
+  }
   let res;
   try {
-    res = await fetch(BASE + path, {
+    const going = fetch(BASE + path, {
       credentials: "include",
-      ...opts,
+      ...init,
       // Spread opts FIRST so its own `headers` (if any) can't clobber the merged
       // header object — then merge, letting a caller override individual headers.
       headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...(ctl ? { signal: ctl.signal } : {}),
     });
+    if (limit) {
+      const clear = () => clearTimeout(limit.timer);
+      going.then(clear, clear);
+    }
+    if (limit && cacheable && ms > GET_PATIENCE_MS) {
+      let soft = null;
+      const first = await Promise.race([
+        going,
+        new Promise((resolve) => {
+          soft = setTimeout(() => resolve(PATIENCE), GET_PATIENCE_MS);
+        }),
+      ]);
+      clearTimeout(soft);
+      if (first === PATIENCE) {
+        const cached = await cacheGet(path);
+        if (cached != null) {
+          storeWhenItLands(path, going);
+          return cached;
+        }
+        res = await going;
+      } else res = first;
+    } else res = await going;
   } catch (e) {
-    // Network-level failure: offline, DNS, reset, CORS-less abort.
+    const timedOut = !!(limit && limit.timedOut);
+    // The caller's own abort is not the network's doing: no « hors ligne ».
+    if (outer && outer.aborted && !timedOut) throw e;
+    // Network-level failure: offline, DNS, reset, CORS-less abort, or a link
+    // that stayed silent past the deadline.
     reportOffline();
     // Serve the last cached copy right away rather than retrying into the void;
     // the next online request refreshes it.
@@ -107,11 +185,13 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     // navigator.onLine === false is definitive (airplane mode): retries are
     // pointless, fail fast so the UI can settle into its offline state.
     const hardOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-    if (retriable && !hardOffline && wasOnline && attempt < 3) {
+    // A deadline that ran out already cost the person the whole wait: asking
+    // three more times would be two more minutes of the same silence.
+    if (retriable && !hardOffline && wasOnline && attempt < 3 && !timedOut) {
       await sleep(backoff(attempt));
       return req(path, opts, attempt + 1, wasOnline);
     }
-    throw { status: 0, message: "network", offline: true };
+    throw { status: 0, message: "network", offline: true, ...(timedOut ? { timeout: true } : {}) };
   }
 
   // We reached the server — we're online (a 401/4xx still proves reachability).
@@ -188,7 +268,20 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
   // comes from res.json(), which parses straight from the bytes (measured,
   // text() + JSON.parse on the critical path cost more than it saved).
   const copy = cacheable ? res.clone() : null;
-  const data = await res.json();
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    // A 200 that is not JSON is not this server's answer (a captive portal's
+    // page, a proxy's, a body cut mid-way): the copy on the device if there is
+    // one, else a network failure the screen can retry — never a SyntaxError,
+    // and never that page stored as the copy.
+    if (cacheable) {
+      const cached = await cacheGet(path);
+      if (cached != null) return cached;
+    }
+    throw { status: 0, message: "network", offline: true, invalid: true };
+  }
   if (copy)
     setTimeout(() => {
       copy
@@ -276,7 +369,7 @@ export const api = {
   peek,
   swr,
   // Raw cached GET, for callers that build their own path (the offline warmer).
-  get: (path) => req(path),
+  get: (path, opts) => req(path, opts),
 
   // auth
   login: (username, password) =>
