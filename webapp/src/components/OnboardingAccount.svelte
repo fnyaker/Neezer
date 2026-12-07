@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { user } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
   import LoadFailed from "./LoadFailed.svelte";
@@ -27,6 +27,16 @@
 
   const POLL_MS = 1500;
   const POLL_MAX = 5 * 60 * 1000;
+  // A linked account's import can outlast the first five minutes (an 8 000
+  // track library): after them its progress is read every 15 s instead of
+  // never, so the card still ends on the result or its cause. A failed read
+  // doubles the wait (up to a minute): a dead link is asked again, never
+  // stormed. Nothing at all is asked while the page is hidden.
+  const ACCOUNT_LATE_MS = 15000;
+  const ACCOUNT_BACKOFF_MAX = 60000;
+  // Consecutive failed reads before the card says the follow-up is stalled
+  // (one lost poll on a weak link is not a verdict).
+  const ACCOUNT_TROUBLE_AFTER = 3;
 
   let opts = options || null;
   let seen = options;
@@ -46,6 +56,9 @@
   let pollStart = 0;
   let capped = false;
   let loadError = null;
+  let accountWatching = false;
+  let accountFails = 0;
+  let accountTrouble = null;
 
   $: if (options !== seen) {
     seen = options;
@@ -77,7 +90,7 @@
   $: runningAccount = !!((dz && dz.account && dz.account.running) || (yt && yt.account && yt.account.running));
   $: importInFlight = runningAccount || isImportRunning(job);
   $: if (runningAccount) watchAccounts();
-  $: if (!runningAccount) stopAccountPoll();
+  $: if (!runningAccount) endAccountWatch();
   $: if (onActivity) onActivity(importInFlight);
 
   onMount(() => {
@@ -85,7 +98,7 @@
     const saved = readStore("import", { maxAge: 3 * 60 * 60 * 1000 });
     const savedSkips = readStore("skipped", { maxAge: null });
     skipped = savedSkips && savedSkips.account === account && Array.isArray(savedSkips.ids) ? savedSkips.ids : [];
-    if (!richOptions(opts)) loadOptions();
+    if (!richOptions(opts)) loadOptions({ retries: 1 });
     if (saved && saved.account === account && saved.id) {
       job = { id: saved.id, state: "reading" };
       lastUrl = saved.url || "";
@@ -112,12 +125,34 @@
     );
   }
 
-  async function loadOptions() {
-    loadError = null;
-    try {
-      opts = await api.onboardingAccountOptions();
-    } catch (e) {
-      loadError = e;
+  // `quiet`: a progress read while the cards are on screen. Its failure is
+  // counted, never put in place of the cards (they would vanish and come back
+  // under the finger on every lost poll). `retries`: the first load asks once
+  // more before it shows a failure — but not for an answer that will not
+  // change (session, access, a server without the route).
+  async function loadOptions({ quiet = false, retries = 0 } = {}) {
+    if (!quiet) loadError = null;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        opts = await api.onboardingAccountOptions();
+        loadError = null;
+        accountFails = 0;
+        accountTrouble = null;
+        return true;
+      } catch (e) {
+        if (quiet && opts) {
+          accountFails += 1;
+          if (accountFails >= ACCOUNT_TROUBLE_AFTER) accountTrouble = e;
+          return false;
+        }
+        const final = e && (e.status === 401 || e.status === 403 || e.status === 404);
+        if (attempt < retries && !final) {
+          await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+          continue;
+        }
+        loadError = e;
+        return false;
+      }
     }
   }
 
@@ -247,21 +282,44 @@
     accountTimer = null;
   }
 
+  function pageHidden() {
+    return typeof document !== "undefined" && document.visibilityState === "hidden";
+  }
+
+  // 1.5 s for the first five minutes of a watch, 15 s after; each failed read
+  // in a row doubles it, up to a minute.
+  function accountDelay() {
+    const base = Date.now() - accountStart > POLL_MAX ? ACCOUNT_LATE_MS : POLL_MS;
+    return accountFails ? Math.min(ACCOUNT_BACKOFF_MAX, base * 2 ** accountFails) : base;
+  }
+
   function watchAccounts(restart = false) {
     if (!runningAccount) {
-      stopAccountPoll();
+      endAccountWatch();
       return;
     }
-    if (restart || !accountTimer) accountStart = Date.now();
-    if (accountTimer) return;
-    accountTimer = setTimeout(pollAccounts, POLL_MS);
+    // The clock of the fast phase starts when a watch starts (or restarts),
+    // not at every poll — it used to be reset by each poll, so the cap below
+    // never applied.
+    if (restart || !accountWatching) {
+      accountWatching = true;
+      accountStart = Date.now();
+    }
+    if (accountTimer || pageHidden()) return; // a hidden page is resumed by onVisibility
+    accountTimer = setTimeout(pollAccounts, accountDelay());
+  }
+
+  function endAccountWatch() {
+    stopAccountPoll();
+    accountWatching = false;
+    accountFails = 0;
+    accountTrouble = null;
   }
 
   async function pollAccounts() {
     accountTimer = null;
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    if (Date.now() - accountStart > POLL_MAX) return;
-    await loadOptions();
+    if (pageHidden()) return;
+    await loadOptions({ quiet: true });
     watchAccounts();
   }
 
@@ -311,8 +369,19 @@
   }
 
   function onVisibility() {
-    if (document.visibilityState === "hidden") stopPolling();
-    else if (job && isImportRunning(job) && !capped) schedule(0);
+    if (document.visibilityState === "hidden") {
+      stopPolling();
+      stopAccountPoll();
+      return;
+    }
+    if (job && isImportRunning(job) && !capped) schedule(0);
+    // Back in front: read the account at once and follow it closely again.
+    // Without this the account's poll, dropped while hidden, never came back
+    // and the card stayed on « Import en cours » for good.
+    if (runningAccount && !accountTimer) {
+      accountStart = Date.now();
+      accountTimer = setTimeout(pollAccounts, 0);
+    }
   }
 
   function failureFor(id) {
@@ -334,12 +403,10 @@
   {#if loadError}
     <div class="failed" in:fadeIn>
       <LoadFailed
-        notFound="Impossible de lire les options de compte. Réessayez dans un instant."
-        on:retry={loadOptions}
+        error={loadError}
+        notFound="Impossible de lire les options de compte"
+        on:retry={() => loadOptions()}
       />
-      <button class="ghost" type="button" on:click={loadOptions}>
-        <Icon name="refresh" size={16} /> Réessayer
-      </button>
     </div>
   {:else if !opts}
     <div class="cards" aria-busy="true">
@@ -357,6 +424,11 @@
       <p class="queued">
         <Icon name="refresh" size={14} />
         <span>Un import est déjà en cours.</span>
+      </p>
+    {/if}
+    {#if accountTrouble && runningAccount}
+      <p class="err" role="alert" in:fadeIn>
+        <Icon name="alert" size={14} /><span>Suivi de l'import interrompu : {failureCause(accountTrouble)}.</span>
       </p>
     {/if}
     <div class="cards" in:fadeIn>

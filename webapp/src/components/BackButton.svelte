@@ -10,12 +10,13 @@
   // are one tap away in the nav, and a back arrow there would have nowhere to
   // go but Home, where you already are.
   import { push } from "svelte-spa-router";
+  import { canGoBack } from "../lib/nav.js";
   import { location } from "../lib/router.js";
   import { DUR, fade } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
 
   function back() {
-    if (window.history.length > 1) window.history.back();
+    if (canGoBack()) window.history.back();
     else push("/");
   }
 

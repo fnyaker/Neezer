@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { pollJob } from "../lib/jobpoll.js";
   import { toasts } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
   import JobFailures from "./JobFailures.svelte";
@@ -9,8 +10,12 @@
   // lyricist, producer) on its own, in the background, as titles are archived
   // or uploaded. This button catches up the library that was archived before.
   let job = null;
-  let timer = null;
   let force = false;
+  let watching = false;
+  // Why the last status read failed (shown while it is retried): a lost read
+  // is not the end of the run, nor a reason to hide it (lib/jobpoll.js).
+  let lost = "";
+  let denied = false;
 
   const METHODS = { isrc: "ISRC", acoustid: "empreinte", search: "recherche" };
 
@@ -22,39 +27,54 @@
     .map(([m, n]) => `${n} par ${METHODS[m] || m}`)
     .join(", ");
 
-  function poll() {
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      try {
-        job = await api.enrichStatus();
-      } catch {
-        job = null;
-        return;
+  // Read on mount, every 1.5 s while the run goes on, and nothing once the card
+  // is gone: a read in flight when Réglages closed used to arm a new timer, poll
+  // the whole run on another screen and toast its end there; and ONE failed read
+  // wiped the running job off the card (audit webcomp02-A/D).
+  const poll = pollJob({
+    read: () => api.enrichStatus(),
+    onData(next) {
+      job = next;
+      lost = "";
+      if (next?.running) {
+        watching = true;
+        return true;
       }
-      if (job?.running) poll();
-      else if (job?.failed) toasts.push(`${job.failed} titre${job.failed > 1 ? "s" : ""} en échec`, "error");
-      else toasts.push("Faits à jour");
-    }, 1500);
-  }
+      if (watching) {
+        watching = false;
+        if (next?.failed) toasts.push(`${next.failed} titre${next.failed > 1 ? "s" : ""} en échec`, "error");
+        else toasts.push("Faits à jour");
+      }
+      return false;
+    },
+    onError(e) {
+      // Not an admin: the bar is not for this account.
+      if (e?.status === 403) {
+        denied = true;
+        return false;
+      }
+      lost = failureCause(e) || "le serveur ne répond pas";
+      return true;
+    },
+  });
 
   async function start() {
     try {
       job = await api.enrichBackfill(force);
-      if (job?.running) poll();
+      lost = "";
+      if (job?.running) {
+        watching = true;
+        poll.later();
+      }
     } catch (e) {
-      toasts.push(e?.message || "Impossible de lancer le rattrapage", "error");
+      toasts.push(`Impossible de lancer le rattrapage : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     }
   }
 
-  onMount(async () => {
-    try {
-      job = await api.enrichStatus();
-      if (job?.running) poll();
-    } catch {
-      /* not an admin, or the server is away: the bar simply does not show */
-    }
+  onMount(() => {
+    poll.now();
   });
-  onDestroy(() => clearTimeout(timer));
+  onDestroy(() => poll.stop());
 </script>
 
 <div class="bar" class:running={job?.running}>
@@ -84,6 +104,12 @@
     {/if}
   {/if}
 </div>
+{#if lost && !denied}
+  <div class="banner bad" role="status">
+    <Icon name="alert" size={16} />
+    <span>{job?.running ? "Suivi du rattrapage interrompu" : "État du rattrapage illisible"} : {lost}. Nouvel essai automatique.</span>
+  </div>
+{/if}
 {#if job?.error}
   <div class="banner bad"><Icon name="alert" size={16} /><span>{job.error}</span></div>
 {/if}

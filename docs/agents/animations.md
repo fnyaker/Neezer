@@ -276,8 +276,9 @@ each of which a world broke once:
 - **The driver gets seconds; it must spend beats.** `dt / m.beat`, `m.overBeats(n)`,
   `m.ease(v, target, beats, dt)`. Events are stamped in beats and aged in the shader against
   `uClock.x`. The two deliberate exceptions are perceptual, not musical: a flash's decay, and a
-  temporal average's time constant (aurora's denoise is 60 ms at any frame rate — a blend of 0.28
-  PER FRAME was a 60 ms average at 60 fps and a 25 ms one at 144).
+  temporal average's time constant (aurora's denoise is 160 ms at any frame rate — a blend of 0.28
+  PER FRAME was a 60 ms average at 60 fps and a 25 ms one at 144; 60 ms itself left the jittered
+  slices as a speckle over the whole sky).
 - **Feedback is a time constant, not a per-frame factor**, for the same reason. The feedback worlds
   (`flow`, `ink`, `aurora`) get their dt from the driver.
 - **Anti-alias against the real footprint, in pixels.** `uFrame.w` is one pixel in p-space. A line's

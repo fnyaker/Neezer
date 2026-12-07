@@ -12,17 +12,28 @@
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import { modalFocus } from "../lib/modal.js";
+  import { failureCause } from "../lib/api.js";
 
   let busy = false;
   let confirmEnd = false;
   let qrPath = "";
   let qrSize = 0;
   let qrFor = null;
+  let qrFailed = false;
 
   $: open = $partySheet;
   $: host = $partyHost;
   $: if (open && host && host.link !== qrFor) makeQr(host.link);
-  $: if (!open) confirmEnd = false;
+  // A QR that could not be drawn (its chunk did not load on a dead link) is
+  // asked for again at the next opening — never in a loop while the sheet is
+  // up (`host` changes four times a second during a party).
+  $: if (!open) {
+    confirmEnd = false;
+    if (qrFailed) {
+      qrFailed = false;
+      qrFor = null;
+    }
+  }
   $: count = host ? host.listeners.length : 0;
 
   // The focus on open, again. `use:modalFocus` focuses once, on mount — and a
@@ -45,6 +56,7 @@
   // The QR library is only needed here, so it is only loaded here.
   async function makeQr(link) {
     qrFor = link;
+    qrFailed = false;
     try {
       const { default: qrcode } = await import("qrcode-generator");
       const qr = qrcode(0, "M");
@@ -58,7 +70,9 @@
       qrSize = n;
       qrPath = d;
     } catch {
+      if (qrFor !== link) return;
       qrPath = "";
+      qrFailed = true;
     }
   }
 
@@ -68,8 +82,9 @@
     try {
       await startParty();
       await tick();
-    } catch {
-      toasts.push("Impossible de démarrer la party", "error");
+    } catch (e) {
+      const cause = failureCause(e);
+      toasts.push(cause ? `Impossible de démarrer la party : ${cause}` : "Impossible de démarrer la party", "error");
     } finally {
       busy = false;
     }
@@ -120,12 +135,18 @@
     return "Connecté";
   }
 
+  // Capture phase, stopped here: the sheet opens from the full-screen
+  // player's button, and the player's own window Escape handler (registered
+  // long before this lazily loaded sheet) closed the player with it.
   function onKey(e) {
-    if (open && e.key === "Escape") closePartySheet();
+    if (!open || e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closePartySheet();
   }
 </script>
 
-<svelte:window on:keydown={onKey} />
+<svelte:window on:keydown|capture={onKey} />
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
@@ -184,6 +205,8 @@
                 <rect x="-2" y="-2" width={qrSize + 4} height={qrSize + 4} fill="#fff" />
                 <path d={qrPath} fill="#0f0d13" />
               </svg>
+            {:else if qrFailed}
+              <span class="qr-ph off">QR indisponible hors ligne</span>
             {:else}
               <span class="qr-ph"></span>
             {/if}
@@ -385,6 +408,16 @@
     width: 100%;
     height: 100%;
     background: linear-gradient(90deg, #eee 0%, #fafafa 50%, #eee 100%);
+  }
+  .qr-ph.off {
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    text-align: center;
+    background: #f2f2f2;
+    color: #4a4650;
+    font-size: 0.78rem;
+    line-height: 1.35;
   }
   .linkcol {
     display: flex;

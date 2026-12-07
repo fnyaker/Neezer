@@ -39,6 +39,11 @@
   let similar = null; // null = loading
   let similarFailed = false;
   let about = null;
+  // The artist `about` describes. While the next artist is being asked for,
+  // the previous one's card stays in place (no jump of the sections below)
+  // but is marked stale — dimmed and inert — and it goes away if the new
+  // answer never comes: the previous artist never sits under a new track.
+  let aboutFor = null;
   let credits = null; // { credits: [{role, label, people}], info } — null until known
   let seqS = 0;
   let seqA = 0;
@@ -101,15 +106,23 @@
     const mine = ++seqA;
     if (!aid) {
       about = null;
+      aboutFor = null;
       return;
     }
     // The page's copy first (it may be in the offline cache), then the fresh one.
     try {
       await api.swr("/artist/" + aid, (d) => {
-        if (mine === seqA) about = d;
+        if (mine !== seqA) return;
+        about = d;
+        aboutFor = aid;
       });
     } catch {
-      /* the card just does not appear */
+      // No answer for THIS artist (and no cached copy): the card goes, rather
+      // than keep the previous artist under the new track.
+      if (mine === seqA && aboutFor !== aid) {
+        about = null;
+        aboutFor = null;
+      }
     }
   }
 
@@ -130,6 +143,7 @@
   onMount(() => window.addEventListener("hashchange", away));
   onDestroy(() => window.removeEventListener("hashchange", away));
 
+  $: aboutStale = !!about && aboutFor !== artistId;
   $: top = about?.top?.slice(0, 5) || [];
   $: related = about?.related || [];
 </script>
@@ -164,8 +178,18 @@
   {/if}
 
   {#if about && about.artist}
-    <section class="sect" in:fadeIn>
+    <section
+      class="sect about"
+      class:stale={aboutStale}
+      inert={aboutStale}
+      aria-hidden={aboutStale ? "true" : undefined}
+      aria-busy={aboutStale}
+      in:fadeIn
+    >
       <h3 class="sec">À propos de l'artiste</h3>
+      <!-- M7: the new artist replaces the old in place, intro only. -->
+      {#key aboutFor}
+      <div in:fadeIn>
       <button class="artist" on:click={() => push("/artist/" + entityRef(about.artist))}>
         <span class="pic"><Cover src={about.artist.picture} alt={about.artist.name} kind="artist" round /></span>
         <span class="ameta">
@@ -182,6 +206,8 @@
         <h4>Artistes similaires</h4>
         <div class="shelf">{#each related as a (entityRef(a))}<Card item={a} kind="artist" />{/each}</div>
       {/if}
+      </div>
+      {/key}
     </section>
   {/if}
 
@@ -219,6 +245,15 @@
     color: var(--tx);
     --tc-dim: var(--dim);
     --tc-line: var(--ln);
+  }
+  /* The previous artist while the next one is asked for: still there (the
+     sections below do not jump), plainly not the current one. Opacity only,
+     on a token (M1/M6); the card it holds has no backdrop of its own (M8). */
+  .about {
+    transition: opacity var(--dur-fast) var(--ease-standard);
+  }
+  .about.stale {
+    opacity: 0.4;
   }
   .head {
     display: flex;

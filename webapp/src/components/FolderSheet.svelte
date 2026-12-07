@@ -52,18 +52,23 @@
       tick().then(() => inputEl?.focus({ preventScroll: true }));
       return;
     }
+    if (mode === "rename") {
+      // The new name is in the list before the request leaves
+      // (actions.js#renameFolder), and a refusal puts the old one back with a
+      // toast: the sheet has nothing left to wait for (rule 4; audit
+      // webcomp02-E — it used to sit there, greyed, for the whole round trip).
+      const id = $folderSheet.folder.id;
+      closeFolderSheet();
+      renameFolder(id, title);
+      return;
+    }
     busy = true;
     try {
-      if (mode === "rename") {
-        const ok = await renameFolder($folderSheet.folder.id, title);
-        if (ok) closeFolderSheet();
-      } else {
-        const payload = $folderSheet;
-        const folder = await createFolder(title);
-        if (folder) {
-          closeFolderSheet();
-          payload.after?.(folder);
-        }
+      const payload = $folderSheet;
+      const folder = await createFolder(title);
+      if (folder) {
+        closeFolderSheet();
+        payload.after?.(folder);
       }
     } finally {
       busy = false;
@@ -139,8 +144,10 @@
         {/if}
         <div class="actions">
           <button type="button" class="btn btn-ghost" on:click={close} disabled={busy}>Annuler</button>
-          <button type="submit" class="btn btn-primary" disabled={busy}>
-            {mode === "rename" ? "Renommer" : "Créer"}
+          <!-- A creation waits for the server (the « move into it » that may
+               follow needs a folder that exists), and says so. -->
+          <button type="submit" class="btn btn-primary" disabled={busy} aria-busy={busy}>
+            {#if busy}<span class="spin" aria-hidden="true" data-motion="status"></span>Création…{:else}{mode === "rename" ? "Renommer" : "Créer"}{/if}
           </button>
         </div>
       </form>
@@ -149,6 +156,22 @@
 {/if}
 
 <style>
+  .spin {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-right: 8px;
+    vertical-align: -2px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
   .overlay {
     position: fixed;
     inset: 0;

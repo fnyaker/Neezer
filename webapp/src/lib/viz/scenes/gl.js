@@ -152,6 +152,23 @@ export function createGLScene(opts = {}) {
   let seed = 0;
   let firstFade = 0;
   let wantKey = "";
+  // A WORLD THAT CANNOT LOAD IS RETRIED, AND THE SCREEN IS NEVER LEFT BLANK.
+  // A chunk fails on a dropped link or after a deploy replaced its hash; a
+  // program fails to link on a driver that rejects it. The first used to be
+  // memoised forever (`wantKey`) and a fixed mode drew a cleared canvas for
+  // the life of the scene. Now each failed world waits on its own exponential
+  // backoff (2, 4, 8 … 60 s: bounded, never a storm; a link failure is not
+  // retried at all, it is the same code next time), a blank screen shows a
+  // fallback world meanwhile, and when not even that can load the scene says
+  // so (`unavailable`) so the host can put its canvas twin up instead.
+  const load = opts.loadWorld || loadWorld;
+  const RETRY_FIRST = 2;
+  const RETRY_MAX = 60;
+  const FALLBACK_WORLDS = ["spectrum", "pulse"];
+  const failures = new Map(); // world id → { n, until } (scene seconds)
+  let retryAt = 0;
+  let unavailable = false;
+  let fallingBack = false;
   // The cover's zones, uploaded per program once a picture: 7 vec4 of sRGB plus
   // a flag. `pack` fills them from the palette; the world that reads them is the
   // spectrum, and every other program simply does not declare `uZone` (the
@@ -363,7 +380,7 @@ export function createGLScene(opts = {}) {
       h.f("uSolidOK", solidOK);
       if (solidOK) h.v4a("uSolid", solidRGB);
     };
-    loadWorld(worldId)
+    load(worldId)
       .then((def) => {
         if (st.dead) return;
         st.def = def;
@@ -486,12 +503,32 @@ export function createGLScene(opts = {}) {
   function want(style) {
     const family = style?.dominant || "";
     const arche = style?.archetype || "";
-    if (wantKey && o.fixed === seenFixed && o.world === seenWorld && family === seenFamily && arche === seenArche) return;
+    // The clock is only read while a failed world is waiting: the common
+    // frame stays four comparisons.
+    const retry = retryAt > 0 && clock() >= retryAt;
+    if (!retry && wantKey && o.fixed === seenFixed && o.world === seenWorld && family === seenFamily && arche === seenArche) return;
+    const t = clock();
+    if (retry) retryAt = nextRetry(t);
     seenFixed = o.fixed;
     seenWorld = o.world;
     seenFamily = family;
     seenArche = arche;
     const r = resolve(style);
+    if (blocked(r.world, t)) {
+      // The wanted world is waiting out its backoff. Whatever is on screen
+      // stays; a blank screen gets a fallback world. Memoised under a key of
+      // its own, so the reading after the backoff asks for the real one again.
+      wantKey = r.key + "|wait";
+      if (!cur && !(pending && !pending.failed)) {
+        const fb = FALLBACK_WORLDS.find((w) => w !== r.world && !blocked(w, t));
+        if (fb) pending = makeStage("!" + fb, fb, { world: fb, p: {} });
+        unavailable = !fb;
+      }
+      fallingBack = true;
+      return;
+    }
+    unavailable = false;
+    fallingBack = false;
     if (r.key === wantKey) return;
     wantKey = r.key;
     if (cur && cur.key === r.key) {
@@ -504,6 +541,27 @@ export function createGLScene(opts = {}) {
     pending = makeStage(r.key, r.world, r.skin);
   }
 
+  function blocked(world, t) {
+    const f = failures.get(world);
+    return !!f && t < f.until;
+  }
+  // The earliest backoff still to run out after `t`, 0 when none.
+  function nextRetry(t) {
+    let at = 0;
+    for (const f of failures.values()) if (Number.isFinite(f.until) && f.until > t && (!at || f.until < at)) at = f.until;
+    return at;
+  }
+  // `permanent`: a program that failed to link is the same source next time.
+  function noteFailure(st, permanent) {
+    const t = clock();
+    const f = failures.get(st.worldId) || { n: 0, until: 0 };
+    f.n++;
+    f.until = permanent ? Infinity : t + Math.min(RETRY_MAX, RETRY_FIRST * 2 ** (f.n - 1));
+    failures.set(st.worldId, f);
+    retryAt = nextRetry(t);
+    wantKey = ""; // re-resolve at the next reading: a fallback, or the next world
+  }
+
   // A pending world that is ready becomes the current one; the old one leaves
   // through the dissolve. A second change while the first is still dissolving
   // drops the one that was leaving: three worlds on screen is a mess, and it
@@ -511,6 +569,7 @@ export function createGLScene(opts = {}) {
   function promote() {
     if (!pending || pending.failed) {
       if (pending?.failed) {
+        noteFailure(pending, false);
         disposeStage(pending);
         pending = null;
       }
@@ -519,11 +578,13 @@ export function createGLScene(opts = {}) {
     if (renderer && pending.def && !pending.prog) build(pending);
     if (!ready(pending)) {
       if (pending.prog?.failed) {
+        noteFailure(pending, true);
         disposeStage(pending);
         pending = null;
       }
       return;
     }
+    failures.delete(pending.worldId);
     if (!cur) {
       cur = pending;
       pending = null;
@@ -896,7 +957,9 @@ export function createGLScene(opts = {}) {
     // flipping it never resets an envelope or recompiles a shader.
     if (next.eco != null && !!next.eco !== o.eco) {
       o.eco = !!next.eco;
-      gqEco = null;
+      // Nothing to invalidate: the eco grades are memoised on the tier's own
+      // object (`ecoGear`), which eco does not change. Resetting the grade but
+      // not its key made the third toggle read null and throw.
       for (const st of [cur, prev, pending]) if (st?.def) resolveParams(st);
       applySize();
     }
@@ -909,8 +972,20 @@ export function createGLScene(opts = {}) {
   // The artwork, for the worlds that draw WITH it. Loaded small (it is a
   // texture, not a picture: 256 px is more than any of them samples) and only
   // uploaded once decoded.
+  // A cover that fails to load, or no cover at all (an empty url), goes back
+  // to the placeholder: keeping the last texture drew the PREVIOUS track's
+  // sleeve on a world that paints with it. A failure also forgets the url, so
+  // the same cover is fetched again once the link is back.
   function setCover(url) {
-    if (!url || url === coverUrl || typeof Image === "undefined") return;
+    if (!url) {
+      if (coverUrl || coverImg) {
+        coverUrl = "";
+        coverImg = null;
+        renderer?.setCover(null);
+      }
+      return;
+    }
+    if (url === coverUrl || typeof Image === "undefined") return;
     coverUrl = url;
     const img = new Image();
     if (!sameOrigin(url)) img.crossOrigin = "anonymous";
@@ -920,7 +995,12 @@ export function createGLScene(opts = {}) {
       coverImg = img;
       renderer?.setCover(img);
     };
-    img.onerror = () => {};
+    img.onerror = () => {
+      if (coverUrl !== url) return;
+      coverUrl = "";
+      coverImg = null;
+      renderer?.setCover(null);
+    };
     img.src = url;
   }
 
@@ -965,6 +1045,14 @@ export function createGLScene(opts = {}) {
     },
     get starved() {
       return starved;
+    },
+    /** Nothing on screen and nothing that can load: the host's canvas twin should take over. */
+    get unavailable() {
+      return unavailable && !cur && !pending;
+    },
+    /** The wanted world is waiting out a failed load; what is drawn is a stand-in. */
+    get fallback() {
+      return fallingBack;
     },
     get flash() {
       return flash;

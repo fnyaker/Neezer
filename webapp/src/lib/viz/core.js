@@ -184,7 +184,15 @@ export class ScopeCore {
     this.h = c.x.viz_scope_new();
     this.maxCols = c.x.viz_scope_max_cols();
     this.trace = viewer(c, () => c.x.viz_scope_trace(this.h), c.x.viz_scope_trace_len());
-    this._state = viewer(c, () => c.x.viz_scope_state(this.h), c.x.viz_scope_state_len());
+    // The state is an array INSIDE the Scope, and the scopes sit unboxed in a
+    // growable table (rhythm/src/viz.rs): a new scope can move every other
+    // one without the memory growing. So its view follows the POINTER the core
+    // hands back on each read, not just the buffer. (The trace is a heap
+    // vector of its own and does not move with its Scope.)
+    this._stateLen = c.x.viz_scope_state_len();
+    this._stateBuf = null;
+    this._statePtr = 0;
+    this._stateView = null;
     this._wave = null;
     this._waveBuf = null;
     this._waveSize = 0;
@@ -217,8 +225,13 @@ export class ScopeCore {
   }
   /** `{ gain, locked }`, read once per frame. */
   state() {
-    this.c.x.viz_scope_state(this.h);
-    const s = this._state();
+    const ptr = this.c.x.viz_scope_state(this.h);
+    if (ptr !== this._statePtr || this._stateBuf !== this.c.memory.buffer) {
+      this._statePtr = ptr;
+      this._stateBuf = this.c.memory.buffer;
+      this._stateView = this.c.f32(ptr, this._stateLen);
+    }
+    const s = this._stateView;
     return { gain: s[0], locked: s[1], signal: s[4] > 0 };
   }
   free() {

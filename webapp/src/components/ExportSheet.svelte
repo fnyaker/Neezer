@@ -9,11 +9,13 @@
   import { onDestroy } from "svelte";
   import { sheet, veil } from "../lib/motion.js";
   import { push } from "svelte-spa-router";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { pollJob } from "../lib/jobpoll.js";
   import { exportSheet, closeExport, toasts } from "../lib/stores.js";
   import { services, loadServices, linkSpotify, jobSummary } from "../lib/services.js";
   import { online } from "../lib/net.js";
   import Icon from "./Icon.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
   import { modalFocus } from "../lib/modal.js";
 
   let formats = [];
@@ -31,6 +33,9 @@
   let job = null;
   let jobId = null;
   let poll = null;
+  // Why the last read of the export's progress failed, while it is read again.
+  let lost = "";
+  let formatsError = null;
   let sending = false;
   let showMissing = false;
 
@@ -136,13 +141,16 @@
 
   async function loadFormats() {
     loading = true;
+    formatsError = null;
     try {
       const r = await api.exportFormats();
       formats = r.formats || [];
       // Keep the user's previous pick when the server still offers it.
       if (!fmt || !formats.some((f) => f.id === fmt)) fmt = r.default || formats[0]?.id;
-    } catch {
+    } catch (e) {
+      // A failure is not « no format on this server »: say why, offer a retry.
       formats = [];
+      formatsError = e || { status: 0 };
     }
     loading = false;
   }
@@ -171,7 +179,9 @@
   $: chosen = svcList.find((s) => s.id === service);
 
   function resetJob() {
-    clearTimeout(poll);
+    poll?.stop();
+    poll = null;
+    lost = "";
     job = null;
     jobId = null;
     showMissing = false;
@@ -193,18 +203,46 @@
     sending = false;
   }
 
-  async function follow() {
+  // The export runs on the server; this follows it. A read that fails is read
+  // again with a doubling delay (lib/jobpoll.js), never every 800 ms into a dead
+  // link; a 404 is a verdict — the server forgot the job (it restarted) — so the
+  // sheet ends on that cause and « Autre export » leads back to « Exporter »
+  // (audit webcomp02-O: before, 150 requests in two minutes and a frozen bar).
+  function follow() {
     if (!jobId) return;
-    try {
-      job = await api.serviceExportJob(jobId);
-    } catch {
-      /* a missed poll: the next one catches up */
-    }
-    if (job?.running) poll = setTimeout(follow, 800);
-    else if (job?.relink) loadServices(true);
+    poll?.stop();
+    const id = jobId;
+    poll = pollJob({
+      read: () => api.serviceExportJob(id),
+      every: 800,
+      onData(next) {
+        job = next;
+        lost = "";
+        if (next?.running) return true;
+        if (next?.relink) loadServices(true);
+        return false;
+      },
+      onError(e) {
+        if (e?.status === 404 || e?.status === 401 || e?.status === 403) {
+          lost = "";
+          job = {
+            ...(job || {}),
+            running: false,
+            error:
+              e.status === 404
+                ? "Le suivi de cet export est perdu : le serveur a redémarré pendant l'export. Relancez-le."
+                : `Le suivi de cet export a été refusé : ${failureCause(e)}.`,
+          };
+          return false;
+        }
+        lost = failureCause(e) || "le serveur ne répond pas";
+        return true;
+      },
+    });
+    poll.now();
   }
 
-  onDestroy(() => clearTimeout(poll));
+  onDestroy(() => poll?.stop());
 
   function copyMissing() {
     const text = (job?.missing || []).map((m) => [m.artist, m.title].filter(Boolean).join(" - ")).join("\n");
@@ -283,6 +321,10 @@
       {#if mode === "audio" || !listable}
         {#if loading}
           <p class="muted pad">Chargement des formats…</p>
+        {:else if formatsError}
+          <div class="pad">
+            <LoadFailed inline error={formatsError} notFound="Les formats d'export n'ont pas pu être chargés." on:retry={loadFormats} />
+          </div>
         {:else if !formats.length}
           <p class="muted pad">Aucun format d'export disponible sur ce serveur.</p>
         {:else}
@@ -365,6 +407,12 @@
             {#if job.running}
               <div class="bar" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100"><span style="transform:scaleX({(job.stage === "create" ? 100 : pct) / 100})"></span></div>
               <p class="muted small">{job.matched} trouvé{job.matched > 1 ? "s" : ""}.</p>
+              {#if lost}
+                <p class="result err" role="status">
+                  <Icon name="alert" size={16} />
+                  <span>Suivi interrompu : {lost}. Nouvel essai automatique.</span>
+                </p>
+              {/if}
             {:else}
               <p class:err={job.error} class="result">
                 <Icon name={job.error ? "alert" : "check"} size={16} />

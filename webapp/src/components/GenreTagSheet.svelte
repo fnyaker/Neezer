@@ -27,6 +27,7 @@
   import { contrast, fromHex } from "../lib/sillon.js";
   import Icon from "./Icon.svelte";
   import Cover from "./Cover.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
 
   // A tag can carry a colour from the server's palette. Its ink cannot be the
   // theme's --bg-card: that pair is readable only while the colour and the
@@ -47,6 +48,11 @@
   let query = "";
   let loadedFor = null;
   let input = null;
+  let loadError = null;
+  // Every load and every close bumps it: an answer for a sheet that was closed
+  // (or reopened on another title) is dropped, never painted over the current
+  // one (audit webcomp02-H).
+  let loadSeq = 0;
 
   $: track = $genreTagSheet?.track || null;
   $: if (track && loadedFor !== track && !loading) load(track);
@@ -59,26 +65,35 @@
   $: scored = ranked.length > 0 && ranked[0].score != null;
 
   async function load(t) {
+    const mine = ++loadSeq;
     loadedFor = t;
     loading = true;
+    loadError = null;
     try {
       // The vocabulary, and this track's own tag and ranking — one row, not the
       // whole labelled set read to find it.
-      const [status, mine] = await Promise.all([
+      const [status, mine2] = await Promise.all([
         api.genreStatus(),
         api.genreTrack(trackRef(t)).catch(() => null),
       ]);
+      if (mine !== loadSeq) return;
       tags = status?.tags || [];
       counts = status?.counts || {};
-      scores = mine?.scores || [];
-      currentTagId = mine?.tag?.id ?? null;
+      scores = mine2?.scores || [];
+      currentTagId = mine2?.tag?.id ?? null;
     } catch (e) {
-      toasts.push(e?.message || "Impossible de lire les genres", "error");
+      if (mine !== loadSeq) return;
+      // A failure is not « no genre in the vocabulary »: the sheet says why
+      // and offers to ask again (rule 3).
       tags = [];
+      loadError = e || { status: 0 };
     } finally {
-      loading = false;
-      loaded = true;
+      if (mine === loadSeq) {
+        loading = false;
+        loaded = true;
+      }
     }
+    if (mine !== loadSeq) return;
     // A keyboard is there to type with; a phone's would cover half the list.
     await tick();
     if (input && window.matchMedia?.("(pointer: fine)").matches) input.focus();
@@ -87,6 +102,8 @@
   let currentTagId = null;
 
   function teardown() {
+    loadSeq++;
+    loadError = null;
     loadedFor = null;
     loaded = false;
     loading = false;
@@ -134,9 +151,16 @@
     }
   }
 
+  // Listened in the CAPTURE phase on the window and stopped there (the same
+  // rule as LyricCard, PartySheet, FlowControls): the sheet opens from the ⋯
+  // menu of the full-screen player, whose own window Escape handler closed the
+  // player under the sheet — even when the key only cleared the search box
+  // (audit webcomp02-F).
   function onKey(e) {
     if (!track) return;
     if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
       if (query) query = "";
       else closeGenreTag();
       return;
@@ -157,7 +181,7 @@
   }
 </script>
 
-<svelte:window on:keydown={onKey} />
+<svelte:window on:keydown|capture={onKey} />
 
 {#if track}
   <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
@@ -179,6 +203,10 @@
       <div class="body">
         {#if loading}
           <p class="muted pad">Chargement des genres…</p>
+        {:else if loadError}
+          <div class="pad">
+            <LoadFailed inline error={loadError} notFound="Les genres n'ont pas pu être chargés." on:retry={() => load(track)} />
+          </div>
         {:else if !tags.length}
           <p class="muted pad">
             Aucun genre dans le vocabulaire.

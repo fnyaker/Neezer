@@ -26,6 +26,11 @@
 // `syncEntry()` first — and nothing here depends on winning a listener race.
 
 const KEY = "nsNav";
+// How many of the APP's entries lie behind this one (0 on the entry the app was
+// opened on). `history.length` counts the tab's whole history: a back arrow that
+// trusted it left the app for the page before it (a deep link opened from
+// a message, a search engine) instead of falling back to the app's own parent.
+const DEPTH = "nsDepth";
 // History entries we keep state for. Deep enough that no realistic back-stack
 // runs out of it, bounded so a long session can't grow without limit (a search
 // screen's scratch holds its result lists).
@@ -46,6 +51,7 @@ const SETTLE_FRAMES = 4;
 let scroller = () => null;
 let seq = 0;
 let currentId = -1;
+let currentDepth = 0;
 // Was the navigation that put us on the current entry a history traversal
 // (back/forward) rather than a fresh push? Only then is remembered state ours
 // to hand back.
@@ -69,10 +75,10 @@ function readId() {
 
 // A brand-new entry (a push, or the very first load) carries no id: give it
 // one, keeping whatever else already lives in history.state.
-function stampId() {
+function stampId(depth) {
   const id = ++seq;
   try {
-    window.history.replaceState({ ...(window.history.state || {}), [KEY]: id }, "");
+    window.history.replaceState({ ...(window.history.state || {}), [KEY]: id, [DEPTH]: depth }, "");
   } catch {
     /* replaceState can throw on exotic URLs; ids just stop being stable */
   }
@@ -88,13 +94,17 @@ function syncEntry() {
   const id = readId();
   if (id === currentId) return false;
   if (id === null) {
-    // No id on this entry: a push, so it never existed before.
-    currentId = stampId();
+    // No id on this entry: a push, so it never existed before. One deeper
+    // than the entry it was pushed from; the very first one is the bottom.
+    currentDepth = currentId === -1 ? 0 : currentDepth + 1;
+    currentId = stampId(currentDepth);
     traversed = false;
   } else {
     // An id we handed out earlier: a back or forward traversal.
     currentId = id;
     traversed = true;
+    const depth = window.history.state?.[DEPTH];
+    currentDepth = Number.isInteger(depth) && depth > 0 ? depth : 0;
     // A reload starts the counter at 0 again while the entries already in the
     // stack keep their old ids. Without this, the first push after a reload
     // handed out id 1 again and two entries shared one scroll offset — back
@@ -244,4 +254,13 @@ export function recallScreen() {
 export function lastNavWasTraversal() {
   syncEntry();
   return traversed;
+}
+
+/**
+ * Is there an entry of the APP to go back to? The back arrows go there with
+ * `history.back()`, and otherwise to their screen's parent: never out of the app.
+ */
+export function canGoBack() {
+  syncEntry();
+  return currentDepth > 0;
 }

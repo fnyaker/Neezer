@@ -437,6 +437,11 @@ export function createRenderer(canvas, { onLost, onRestored } = {}) {
     // Timing starts here and ends in `present`: the whole frame, worlds and
     // post, is what the resolution governor needs to know about.
     pollTimer();
+    // A query still open here belongs to a frame that never reached the end of
+    // present() (its post pass was still compiling): its time spans several
+    // frames, and as the governor's first sample it read "overloaded" and cut
+    // the resolution as a world appeared. Dropped, never measured.
+    abandonQuery();
     if (timer && !frameQuery && queries.length < 4) {
       frameQuery = gl.createQuery();
       gl.beginQuery(timer.TIME_ELAPSED_EXT, frameQuery);
@@ -546,7 +551,10 @@ export function createRenderer(canvas, { onLost, onRestored } = {}) {
     const up = post("up", UP_FS);
     const fin = post("final", FINAL_FS, { uScene: 0, uBloom: 1 });
     const dis = post("dissolve", DISSOLVE_FS, { uA: 0, uB: 1 });
-    if (!pre.ready || !down.ready || !up.ready || !fin.ready || !dis.ready) return false;
+    if (!pre.ready || !down.ready || !up.ready || !fin.ready || !dis.ready) {
+      abandonQuery();
+      return false;
+    }
 
     let src = b ? b.out : a ? a.out : res.black;
     if (a && b && a.out && b.out) {
@@ -566,7 +574,12 @@ export function createRenderer(canvas, { onLost, onRestored } = {}) {
       pass(pre, mips[0].fb, mips[0].w, mips[0].h);
       bindTex(0, src);
       pre.v2("uTexel", 1 / rw, 1 / rh);
-      pre.v2("uThresh", look.threshold, look.knee);
+      // The threshold is in scene light; without float targets the scene is
+      // stored divided by HEADROOM (emit()), so the bright pass compares it in
+      // those units too. Unscaled, a world's 0.7 was 2.8 on an RGBA8 device and
+      // its bloom all but vanished there.
+      const hs = caps.hdr ? 1 : 1 / HEADROOM;
+      pre.v2("uThresh", look.threshold * hs, look.knee * hs);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       for (let i = 1; i < mips.length; i++) {
         pass(down, mips[i].fb, mips[i].w, mips[i].h);
@@ -616,6 +629,13 @@ export function createRenderer(canvas, { onLost, onRestored } = {}) {
       frameQuery = null;
     }
     return true;
+  }
+
+  function abandonQuery() {
+    if (!frameQuery) return;
+    gl.endQuery(timer.TIME_ELAPSED_EXT);
+    gl.deleteQuery(frameQuery);
+    frameQuery = null;
   }
 
   function pollTimer() {

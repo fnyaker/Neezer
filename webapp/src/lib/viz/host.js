@@ -30,8 +30,16 @@ let wantWave = 0;
 let stopStores = [];
 let pruneTimer = null;
 
+// Bumped by every sendMeta(): a colour that comes back for an older call is
+// dropped. The decode is a network fetch, so on a slow link the previous
+// track's answer can land AFTER the current one's — and it used to re-post the
+// previous track's title, artist and cover, which the bridge then cached and
+// replayed to every viewer that joined later.
+let metaSeq = 0;
+
 function sendMeta() {
   if (!pub || !pub.viewers) return;
+  const seq = ++metaSeq;
   const t = get(current);
   if (!t) {
     pub.meta({ title: "", artist: "", cover: "", rgb: null });
@@ -49,7 +57,7 @@ function sendMeta() {
   // it is already cached in this tab for the gradient header, and the projector
   // would otherwise re-download and re-decode every cover on its own.
   dominantColor(cover)
-    .then((rgb) => pub?.viewers && pub.meta({
+    .then((rgb) => seq === metaSeq && pub?.viewers && pub.meta({
       title: t.title || "",
       artist: t.artist?.name || "",
       album: t.album?.title || "",

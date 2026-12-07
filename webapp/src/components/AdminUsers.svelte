@@ -302,7 +302,9 @@
         }
       }
     } finally {
-      if (run === seq) refreshing = false;
+      // Always: a search that overtook this refresh dropped its answer above,
+      // but the button must come back (it stayed disabled for good).
+      refreshing = false;
     }
   }
 
@@ -520,10 +522,14 @@
 
   async function loadDeleteInfo() {
     if (!confirm || confirm.kind !== "delete") return;
+    const id = confirm.row.id;
+    // The answer belongs to THIS account's dialog: one opened for another
+    // account meanwhile must not show these counts, nor lose its row on a 404.
+    const same = () => !!confirm && confirm.kind === "delete" && confirm.row.id === id;
     confirm = { ...confirm, loading: true, error: "" };
     try {
-      const data = await api.adminUser(confirm.row.id);
-      if (!confirm || confirm.kind !== "delete") return;
+      const data = await api.adminUser(id);
+      if (!same()) return;
       confirm = {
         ...confirm,
         loading: false,
@@ -532,9 +538,9 @@
       };
       tick().then(() => typedEl?.focus({ preventScroll: true }));
     } catch (err) {
-      if (!confirm) return;
+      if (!same()) return;
       if (err?.status === 404) {
-        removeUser(confirm.row.id);
+        removeUser(id);
         closeConfirm();
         toasts.push("Ce compte n'existe plus.", "error");
         return;
@@ -684,6 +690,9 @@
 
     if (kind === "revoke") {
       const previous = invites.slice();
+      // The link is only known here, right after its creation: a failed revoke
+      // must hand it back with the row.
+      const link = links.get(row.id);
       invites = invites.filter((invite) => invite.id !== row.id);
       links.delete(row.id);
       try {
@@ -701,6 +710,7 @@
           finishConfirm();
           toasts.push(guardMessage(err), "error");
         } else {
+          if (link) links.set(row.id, link);
           confirm = { ...confirm, busy: false, error: guardMessage(err) };
         }
       }
