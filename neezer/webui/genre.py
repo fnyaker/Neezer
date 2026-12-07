@@ -614,6 +614,8 @@ def genre_status():
         # tagging starts by CONFIRMING a guess rather than typing a vocabulary.
         # One-time — see seed_default_tags.
         gen.seed_default_tags()
+        # ...and, once, their default sounds (a background run; see below).
+        start_sounds_if_due(current_app._get_current_object())
 
     from peewee import fn
 
@@ -1900,6 +1902,7 @@ def _tag_default_sound(dzapi, provider, artist, title, tag):
 def _run_sounds(app):
     from ..db import close_connection, open_connection
     from ..deezer import references as refs
+    from ..deezer import workload
     from ..deezer.workload import renice
     from . import _dz_api, _dz_live
 
@@ -1921,6 +1924,9 @@ def _run_sounds(app):
                 _sounds_job.update(total=len(pairs), done=0, tagged=0, kept=0, not_found=0, failed=0, stopped=False)
             fails = 0
             for genre, artist, title in pairs:
+                # ~1 090 Deezer searches: they stand down while somebody is
+                # waiting on a track (rule 1), bounded so they never stall.
+                workload.quiet_wait()
                 tag = tags.get(genre)
                 if tag is None:
                     # A tag the admin deleted: nothing to add to, and nothing to
@@ -1982,13 +1988,46 @@ def _mark_sounds_done(signature):
         logger.debug("genre: could not store the default-sounds flag", exc_info=True)
 
 
+def _spawn_sounds(app):
+    """Where the run's thread is started (a seam, like ``_spawn``)."""
+    threading.Thread(target=_run_sounds, args=(app,), name="genre-default-sounds", daemon=True).start()
+
+
 def start_sounds(app) -> bool:
     with _sounds_lock:
         if _sounds_job["running"]:
             return False
         _sounds_job.update(running=True, stopped=False, finished=None)
-    threading.Thread(target=_run_sounds, args=(app,), name="genre-default-sounds", daemon=True).start()
+    _spawn_sounds(app)
     return True
+
+
+def start_sounds_if_due(app) -> bool:
+    """Start the default sounds when they are due: nothing running, no stopped
+    run still waiting its ten minutes, a Deezer to ask, and lists that are not
+    the ones the last COMPLETE run recorded. Called on an admin's visit to the
+    studio; it costs that visit one ``Meta`` read.
+
+    Nothing called this: the done flag and the retry clock were written and
+    never read, and a fresh studio had no example in any sub-genre. A test
+    bench (``app.testing``) starts nothing by itself: its database is gone
+    before a stray worker would be through.
+    """
+    if app.testing or getattr(app, "deezer", None) is None:
+        return False
+    with _sounds_lock:
+        if _sounds_job["running"] or time.monotonic() < _sounds_job["retry_at"]:
+            return False
+    try:
+        from ..db import Meta
+
+        row = Meta.get_or_none(Meta.key == SOUNDS_META_KEY)
+        if row is not None and row.value == _sounds_signature():
+            return False
+    except Exception:
+        logger.debug("genre: could not read the default-sounds flag", exc_info=True)
+        return False
+    return start_sounds(app)
 
 
 @webapi.route("/genre/sounds", methods=["GET", "POST"])
