@@ -91,7 +91,7 @@
     started = true;
     startDownload(api.showTranscriptsExportUrl(target.id, season, fmt), {
       onRefused: (e) =>
-        toasts.push(`Export impossible : ${refusalText(e) || failureCause(e) || "refusé par le serveur"}`, "error"),
+        toasts.push(`Export impossible : ${refusalText(e) || failureCause(e) || "refusé par le serveur"}.`, "error"),
     });
     toasts.push("Export lancé — voir les téléchargements du navigateur");
     clearTimeout(timer);

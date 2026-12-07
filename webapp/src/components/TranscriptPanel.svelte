@@ -3,8 +3,9 @@
   import { push } from "svelte-spa-router";
   import { get } from "svelte/store";
   import { online } from "../lib/net.js";
-  import { api } from "../lib/api.js";
-  import { isAdmin, immersiveOpen } from "../lib/stores.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { isAdmin, immersiveOpen, toasts } from "../lib/stores.js";
+  import { startDownload, refusalText } from "../lib/download.js";
   import { CAN_ADMIN } from "../lib/remote/mode.js";
   import { duration as fmtDuration } from "../lib/format.js";
   import { chaptersByEpisode, loadChapters } from "../lib/chapters.js";
@@ -945,12 +946,16 @@
     }
   }
 
-  // A plain download: the server renders the file and the browser's own
-  // download manager takes it (works in the Android WebView, no blob).
+  // The server renders the file and the browser's own download manager takes
+  // it, in a hidden frame (lib/download.js): `location.href` replaced the app
+  // with the JSON of a refusal, and the music stopped.
   function exportTranscript(fmt) {
     exportOpen = false;
     if (!epId) return;
-    window.location.href = api.transcriptExportUrl(epId, fmt);
+    startDownload(api.transcriptExportUrl(epId, fmt), {
+      onRefused: (e) =>
+        toasts.push(`Export impossible : ${refusalText(e) || failureCause(e) || "refusé par le serveur"}.`, "error"),
+    });
     announceText = "Export de la transcription lancé.";
   }
 

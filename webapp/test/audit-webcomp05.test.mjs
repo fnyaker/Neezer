@@ -121,3 +121,89 @@ test("no export sheet navigates the app to an /api URL any more", () => {
     assert.match(src, /onRefused/, `${f}: says why a download was refused`);
   }
 });
+
+test("the neighbours rebuild follows its job through lib/jobpoll.js and says a lost read", () => {
+  const src = script(read("components/SimilarRebuild.svelte"));
+  assert.match(src, /pollJob\(\{/);
+  assert.match(src, /onDestroy\(\(\) => poll\.stop\(\)\)/, "a read landing after destroy arms nothing");
+  assert.doesNotMatch(src, /catch \{\s*job = null;/, "one failed read must not hide the running job");
+  assert.match(src, /failureCause\(e\)/);
+  assert.match(read("components/SimilarRebuild.svelte"), /on:click=\{\(\) => poll\.now\(\)\}>Réessayer/);
+});
+
+test("the share sheet writes a link only for the track it was asked for", () => {
+  const src = script(read("components/ShareSheet.svelte"));
+  for (const fn of ["loadLink", "createLink", "revokeLink", "shareLink"]) {
+    const body = src.slice(src.indexOf(`async function ${fn}(`), src.indexOf("\n  }\n", src.indexOf(`async function ${fn}(`)));
+    assert.match(body, /const mine = initSeq;/, `${fn}: captures the generation`);
+    assert.match(body, /mine !== initSeq/, `${fn}: drops a late answer`);
+  }
+});
+
+test("a share whose activation lapsed keeps the file and offers a fresh tap", () => {
+  const src = script(read("components/ShareSheet.svelte"));
+  const sf = src.slice(src.indexOf("async function shareFile("), src.indexOf("async function share()"));
+  assert.match(sf, /NotAllowedError[\s\S]*ready = \{ key: shareUrl, file \}/);
+  assert.doesNotMatch(src, /e\.name === "AbortError" \|\| e\.name === "NotAllowedError"/, "NotAllowedError is not a cancel");
+  assert.match(read("components/ShareSheet.svelte"), /Partager le fichier prêt/);
+});
+
+test("the remote sheet reads one list at a time, keeps only the newest answer, and says a failure", () => {
+  const full = read("components/RemoteSheet.svelte");
+  const src = script(full);
+  const load = src.slice(src.indexOf("async function load("), src.indexOf("function retryLoad("));
+  assert.match(load, /if \(reading\) return;/);
+  assert.match(load, /if \(mine !== gen\) return;/);
+  assert.match(load, /loadError = e/);
+  for (const fn of ["create", "cut", "cutEverything"]) {
+    const body = src.slice(src.indexOf(`async function ${fn}(`), src.indexOf("\n  }\n", src.indexOf(`async function ${fn}(`)));
+    assert.match(body, /gen\+\+/, `${fn}: voids an older read`);
+  }
+  assert.match(full, /\{:else if loadError && !links\.length\}\s*<LoadFailed/);
+  assert.match(full, /\{#if links\.length \|\| loadError\}/, "« Tout couper » stays when the list is unknown");
+});
+
+test("a row's double-click plays only from its empty parts", () => {
+  const src = read("components/TrackRow.svelte");
+  assert.match(src, /on:dblclick=\{onDblClick\}/);
+  assert.match(script(src), /closest\?\.\("button, a, input, \.titles"\)\) return;/);
+  assert.match(src, /\.track,\s*\.track\.noalb \{\s*--play-col: 44px;\s*--acts-col: 92px;/);
+});
+
+test("the replace sheet says a failed search with its cause and never stays armed to delete", () => {
+  const full = read("components/ReplaceSheet.svelte");
+  const src = script(full);
+  assert.match(full, /\{:else if loadError\}\s*<div class="pad">\s*<LoadFailed/);
+  const teardown = src.slice(src.indexOf("function teardown("), src.indexOf("onDestroy(teardown)"));
+  assert.match(teardown, /confirming = false;/);
+  const load = src.slice(src.indexOf("async function load("), src.indexOf("function submitSearch("));
+  assert.match(load, /confirming = false;/);
+});
+
+test("cards that could not read their list say why and offer Réessayer", () => {
+  assert.match(read("components/ServicesSettings.svelte"), /\{#if !\$services && loadError\}\s*<LoadFailed/);
+  assert.match(read("components/SharedLinks.svelte"), /<LoadFailed inline error=\{failed\}/);
+  assert.match(read("components/Sidebar.svelte"), /\{:else if !\$playlists && \$playlistsError\}/);
+  assert.match(read("components/TranscribeSettings.svelte"), /n'ont pas pu être lus : \{failureCause\(/);
+});
+
+test("a big list is archived in lots the server accepts, and the toast says what was refused", () => {
+  const src = script(read("components/TrackBrowser.svelte"));
+  assert.match(src, /const LOT = 2000;/);
+  assert.match(src, /dropped \+= r\?\.dropped/);
+});
+
+test("a setting changed while another is saving is queued, not dropped", () => {
+  const src = script(read("components/TranscribeSettings.svelte"));
+  assert.doesNotMatch(src, /if \(!data \|\| busy\) return;/);
+  assert.match(src, /chain = chain\.then\(\(\) => send\(key, value, previous\)\)/);
+});
+
+test("the slice's failure toasts carry failureCause, not e.message or a bare « Échec »", () => {
+  for (const f of ["SourceOrder", "TopBar", "ServicesSettings", "RemoteSheet", "ReplaceSheet"]) {
+    const src = script(read(`components/${f}.svelte`));
+    assert.doesNotMatch(src, /toasts\.push\(e\?\.message \|\|/, `${f}: raw e.message`);
+    assert.doesNotMatch(src, /"Échec"\)/, `${f}: bare Échec`);
+    assert.doesNotMatch(src, /ne répond pas, réessayez/, `${f}: a cause-less verdict`);
+  }
+});

@@ -1406,3 +1406,8 @@ account on its first read, several screens read it at once, and the second creat
 reports the cut as `truncated`, apart from `missing` (a 4 000-track playlist read « 3000 pas
 encore dans la bibliothèque »); adding a friend again answers the stored row (`all` included).
 An auto-match failure carries its `track`, or the panel cannot tell two failures apart.
+
+**A job whose route marks it running before its thread starts clears that flag itself on any
+failure** (`similar.run_rebuild`): a failure before `job.run()` (the index not dropped, no
+connection) left `running` up for ever, an endless poll and every press « already running »;
+it now ends with `error` set to the exception's kind.

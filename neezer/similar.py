@@ -442,7 +442,16 @@ def run_rebuild(app, job):
             # the close Peewee quietly opened another one that nothing closed.
             Meta.delete().where(Meta.key == "similar_at").execute()
             Meta.create(key="similar_at", value=now().isoformat())
+        except Exception as exc:
+            # The route set `running` before this thread started; a failure
+            # before `job.run()` (which clears it itself) left it up for ever:
+            # an endless poll, and every press « already running ».
+            logger.exception("similar rebuild failed")
+            with job._lock:
+                job._stats["error"] = job._stats.get("error") or type(exc).__name__
         finally:
+            with job._lock:
+                job._stats["running"] = False
             drop_index()
             try:
                 close_connection()

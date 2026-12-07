@@ -834,7 +834,10 @@ export async function subscribeToPodcast(showDeezerId) {
     toasts.push("Podcast ajouté");
     return c;
   } catch (e) {
-    toasts.push(e?.message || "Échec de l'ajout du podcast", "error");
+    // `e.message` is the server's raw text (often English); the cause is said
+    // the same way as everywhere else.
+    const cause = failureCause(e);
+    toasts.push(`Le podcast n'a pas pu être ajouté${cause ? ` : ${cause}` : ""}.`, "error");
     return null;
   }
 }

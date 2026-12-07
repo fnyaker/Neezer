@@ -1207,6 +1207,15 @@ Bibliothèque's « + » at 412 px.
 - **The visualizer never shows a blank canvas**: a GL scene whose world cannot load
   (`scene.unavailable`) hands over to the 2D twin; only `smart` worlds sample the cover, so the
   bars strip fetches no cover texture.
+- **A server-made file downloads in a hidden frame** (`lib/download.js#startDownload`: export
+  ZIPs, lists, transcripts). `location.href = url` replaced the app with the JSON of a refusal
+  (429 « un export est déjà en cours »), and the music stopped; the frame lets an attachment
+  stream to disk and reads a refusal's status and body for a toast with its cause. Not a fetch
+  plus Blob (a GB export in memory), not `<a download>` (a refusal fails silently).
+- **At most `TOAST_MAX` (4) toasts** (`lib/stores.js`), the oldest plain one dropped first so an
+  « Annuler » on screen survives: a failure per item stacked over the player.
+- **A row's double-click is the row's own** (TrackRow): a double-click on its heart, « + » or
+  « ⋯ » also started it, and on the playing row paused it.
 - **« Hors ligne » means the network is down** (`lib/chapters.js`): a cached chapter list whose
   refresh got a 500 said « Hors ligne — dernière copie »; it now says « actualisation
   impossible : <cause> » with « Réessayer ».
