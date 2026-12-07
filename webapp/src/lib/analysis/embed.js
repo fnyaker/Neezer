@@ -90,3 +90,33 @@ export async function embedSamples(x, session, ort, samples) {
   if (!ptr) throw new Error("aggregation failed");
   return view(x, ptr, EMBED_DIM).slice();
 }
+
+// WHICH model a session was built from. The server serves the extractor at a
+// constant address, so the address says nothing when the operator replaces the
+// file: the key is what the server tells of it (name, size, version).
+export function modelKey(extractor) {
+  const e = extractor || {};
+  return [e.url || "", e.name || "", e.size ?? "", e.version ?? ""].join("|");
+}
+
+// Keeps ONE loaded model: the same key returns it, another key releases it and
+// loads the new one. A load that failed is not remembered.
+export function sessionKeeper(load, release = async () => {}) {
+  let held = null; // { key, value }
+  return async (model) => {
+    const key = model.key || model.url;
+    if (held && held.key === key) return held.value;
+    const old = held;
+    held = null;
+    if (old) {
+      try {
+        await release(old.value);
+      } catch {
+        /* a session that will not close must not block the new one */
+      }
+    }
+    const value = await load(model);
+    held = { key, value };
+    return value;
+  };
+}

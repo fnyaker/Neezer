@@ -60,7 +60,17 @@ function sameTrack(a, b) {
     (a.album?.title ?? null) === (b.album?.title ?? null) &&
     (a.artist?.name ?? null) === (b.artist?.name ?? null) &&
     (a.display_artist ?? null) === (b.display_artist ?? null) &&
-    !!a.explicit === !!b.explicit
+    !!a.explicit === !!b.explicit &&
+    // What a row draws beyond its text (TrackRow.svelte): the "unavailable"
+    // state, the quality badge and where the title comes from. Left out, a
+    // favourite that became unavailable since the cached copy kept its old row
+    // — and, nothing else having changed, the whole cached list was kept.
+    !!a.unavailable === !!b.unavailable &&
+    (a.bitrate ?? null) === (b.bitrate ?? null) &&
+    (a.source ?? null) === (b.source ?? null) &&
+    !!a.local === !!b.local &&
+    // The row's own id: a catalogue result that got its library row since.
+    (a.id ?? null) === (b.id ?? null)
   );
 }
 

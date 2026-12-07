@@ -97,11 +97,103 @@ async function fetchAudio(id, quality, signal) {
   throw new Error("the server stayed busy");
 }
 
+// -- what the last pass already learnt ----------------------------------------
+// Two answers send nothing to the server: "the analyser has nothing to say"
+// (a null summary) and "too long to be one genre". The server keeps listing
+// such a track as missing, so every pass downloaded and decoded it again —
+// ~4 MB and a full decode each, an hour-long mix its whole file — to learn the
+// same thing: 5 passes, 5 downloads; 1 now (test/audit-measure.test.mjs).
+// The verdict is kept on the device: a bounded list, and for 30 days only, so
+// a track is listened to again once the analyser may have changed. A failure
+// (the server out of reach, a file that does not decode) is NOT a verdict and
+// is never kept.
+export const VERDICTS_KEY = "genre.measure.verdicts.v1";
+export const VERDICTS_MAX = 2000;
+const VERDICT_TTL_MS = 30 * 24 * 3600 * 1000;
+const NOTHING = "n";
+const TOO_LONG = "l";
+const TOO_LONG_MESSAGE = "too long to be one genre";
+
+let verdicts = null; // Map id -> [verdict, when], oldest first
+
+function loadVerdicts() {
+  if (verdicts) return verdicts;
+  verdicts = new Map();
+  try {
+    const rows = JSON.parse(localStorage.getItem(VERDICTS_KEY) || "[]");
+    if (Array.isArray(rows))
+      for (const r of rows)
+        if (Array.isArray(r) && typeof r[0] === "string" && (r[1] === NOTHING || r[1] === TOO_LONG) && r[2] > 0)
+          verdicts.set(r[0], [r[1], +r[2]]);
+  } catch {
+    /* no storage, or not ours: start empty */
+  }
+  return verdicts;
+}
+
+function saveVerdicts() {
+  try {
+    localStorage.setItem(VERDICTS_KEY, JSON.stringify([...verdicts].map(([id, [v, at]]) => [id, v, at])));
+  } catch {
+    /* storage full or refused: the verdict lasts the session */
+  }
+}
+
+function remember(id, verdict) {
+  const all = loadVerdicts();
+  all.delete(id); // re-inserted last: the list stays oldest first
+  all.set(id, [verdict, Date.now()]);
+  while (all.size > VERDICTS_MAX) all.delete(all.keys().next().value);
+  saveVerdicts();
+}
+
+function recalled(id) {
+  const hit = loadVerdicts().get(id);
+  if (!hit) return null;
+  if (Date.now() - hit[1] > VERDICT_TTL_MS || hit[1] > Date.now()) {
+    verdicts.delete(id);
+    saveVerdicts();
+    return null;
+  }
+  return hit[0];
+}
+
+/**
+ * What an earlier pass learnt about a track it could send nothing for:
+ * "nothing" (too little groove to summarise), "long" (not one genre), or null.
+ */
+export function measureVerdict(id) {
+  const v = recalled(String(id));
+  return v === NOTHING ? "nothing" : v === TOO_LONG ? "long" : null;
+}
+
+/** Forget every kept verdict: the next pass listens to all of them again. */
+export function forgetMeasureVerdicts() {
+  verdicts = new Map();
+  try {
+    localStorage.removeItem(VERDICTS_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * Measure how one track is built and send the summary to the server.
  * Resolves to the summary (null when the track has too little groove to say).
+ *
+ * `opts.duration` is the track's length in seconds when the caller knows it: a
+ * track too long to be one genre is then refused before a byte is asked for.
+ * A verdict an earlier pass kept is answered the same way, with no request.
  */
-export async function measureTrack(id, bpm, signal) {
+export async function measureTrack(id, bpm, signal, opts = {}) {
+  const key = String(id);
+  const known = recalled(key);
+  if (known === NOTHING) return null;
+  if (known === TOO_LONG) throw new Error(TOO_LONG_MESSAGE);
+  if (+opts.duration > MAX_SECONDS) {
+    remember(key, TOO_LONG);
+    throw new Error(TOO_LONG_MESSAGE);
+  }
   const ctx = new OfflineAudioContext(1, 1, SAMPLE_RATE);
   let audio;
   try {
@@ -111,7 +203,10 @@ export async function measureTrack(id, bpm, signal) {
     if (signal?.aborted || !(err instanceof DOMException) || err.name === "AbortError") throw err;
     audio = await ctx.decodeAudioData(await fetchAudio(id, "FLAC", signal));
   }
-  if (audio.duration > MAX_SECONDS) throw new Error("too long to be one genre");
+  if (audio.duration > MAX_SECONDS) {
+    remember(key, TOO_LONG);
+    throw new Error(TOO_LONG_MESSAGE);
+  }
   const n = audio.length;
   const mono = new Float32Array(n);
   const channels = audio.numberOfChannels;
@@ -130,5 +225,6 @@ export async function measureTrack(id, bpm, signal) {
     );
   });
   if (summary) await api.analysisLive(id, summary);
+  else remember(key, NOTHING);
   return summary;
 }

@@ -64,9 +64,17 @@ export function createTrackMenus(ops) {
   // A queue row is not a place to queue the same title again. Everything else
   // it can do stays; removing is the queue's own verb, and only for a title
   // that is still ahead of the playhead (what the queue's store allows).
-  function removeFromQueue(track) {
+  // `at` is the row the menu was opened on: the same title can be queued
+  // twice, and removing the FIRST copy when the second was tapped is not what
+  // the row's own « × » does. The search by key stays for a queue that moved
+  // while the menu was open.
+  function removeFromQueue(track, at) {
     const s = get(player);
     const key = trackKey(track);
+    if (Number.isInteger(at) && at > s.index && trackKey(s.queue[at]) === key) {
+      player.removeAt(at);
+      return;
+    }
     for (let i = s.index + 1; i < s.queue.length; i++) {
       if (trackKey(s.queue[i]) === key) {
         player.removeAt(i);
@@ -89,7 +97,7 @@ export function createTrackMenus(ops) {
         items.push({
           label: "Retirer de la file",
           icon: "close",
-          action: () => removeFromQueue(ep),
+          action: () => removeFromQueue(ep, options.index),
         });
     } else {
       items.push(
@@ -141,7 +149,7 @@ export function createTrackMenus(ops) {
         items.push({
           label: "Retirer de la file",
           icon: "close",
-          action: () => removeFromQueue(track),
+          action: () => removeFromQueue(track, options.index),
         });
     } else {
       items.push(

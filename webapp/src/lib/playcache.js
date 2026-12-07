@@ -79,6 +79,20 @@ const headKey = (id) => "head:" + id;
 // Entries written before the app keyed on UUIDs sit under their Deezer id until
 // `migrateStoredKeys` renames them; the index answers to the UUID meanwhile.
 const storedAs = new Map(); // key (uuid) -> the id on disk, while it differs
+// The quality each cached track was fetched at. `getCachedAudioURL` refuses a
+// copy at another quality while online (the person changed the setting), so
+// the prefetch must not take that copy for "already here": it did, and after a
+// change of quality every recently played title started cold at each « suivant »
+// until the LRU happened to push its old copy out — up to the whole cache.
+const cachedQuality = new Map(); // key (uuid) -> quality
+
+/** Cached, and at a quality the player will accept (any, when none is asked). */
+function cachedAt(id, quality) {
+  id = String(id);
+  if (!isCached(id)) return false;
+  // An id the index holds but this map never saw is trusted as it was before.
+  return !quality || !cachedQuality.has(id) || cachedQuality.get(id) === quality;
+}
 
 // Load the index at startup: total size, cached-id set, and merge cover object
 // URLs into the shared map (without clobbering permanent-download covers).
@@ -93,7 +107,10 @@ export async function initPlayCache() {
       const key = migrateKey(a.id);
       if (key !== a.id) storedAs.set(key, a.id);
       if (key.startsWith("head:")) cachedHeads.add(key.slice(5));
-      else ids.add(key);
+      else {
+        ids.add(key);
+        cachedQuality.set(key, a.quality);
+      }
       size += a.size || 0;
     }
     const add = {};
@@ -189,7 +206,7 @@ export async function getCachedHeadURL(id) {
 export async function prefetchHead(track, quality, stillWanted = () => true) {
   const id = trackKey(track);
   if (!id || !streamable(track)) return;
-  if (isDownloaded(id) || isCached(id) || cachedHeads.has(id) || headsInFlight.has(id)) return;
+  if (isDownloaded(id) || cachedAt(id, quality) || cachedHeads.has(id) || headsInFlight.has(id)) return;
   headsInFlight.add(id);
   try {
     const got = await holding(() =>
@@ -243,7 +260,9 @@ async function putHead(id, blob, quality) {
 export async function prefetchTrack(track, quality, stillWanted = () => true) {
   const id = trackKey(track);
   if (!id || !streamable(track)) return; // library tracks only (local files are on disk)
-  if (isDownloaded(id) || isCached(id) || inFlight.has(id)) return;
+  // A copy at ANOTHER quality is not this track (see `cachedQuality`): it is
+  // fetched again and replaces the old one.
+  if (isDownloaded(id) || cachedAt(id, quality) || inFlight.has(id)) return;
   inFlight.add(id);
   try {
     // NOBODY IS WAITING FOR THIS. Saying so is what stops a prefetch from
@@ -298,7 +317,7 @@ export async function prefetchUpcoming(tracks, quality, stillWanted = () => true
     if (mine !== batchSeq || !get(online)) return;
     const id = trackKey(track);
     if (!id || !streamable(track)) continue;
-    if (isDownloaded(id) || isCached(id)) continue;
+    if (isDownloaded(id) || cachedAt(id, quality)) continue;
     if (!stillWanted(track)) return;
     const before = get(playCacheSize);
     // The NEXT track is part of what the person is doing (it plays the moment
@@ -368,10 +387,21 @@ async function fetchPrefetch(track, quality, stillWanted) {
 async function putAudio(id, blob, quality, type) {
   const db = await openDB();
   const t = tx(db, "audio", "readwrite");
-  t.objectStore("audio").put({ id, blob, size: blob.size, quality, type, ts: Date.now() });
+  const store = t.objectStore("audio");
+  // A copy that is REPLACED (same track, another quality) gives its bytes
+  // back: the total used to count both, and only a restart put it right. The
+  // record keeps the key it has on disk (an entry not yet renamed to its UUID).
+  const key = storedAs.get(id) ?? id;
+  let replaced = 0;
+  const old = store.get(key);
+  old.onsuccess = () => {
+    replaced = (old.result && old.result.size) || 0;
+    store.put({ id: key, blob, size: blob.size, quality, type, ts: Date.now() });
+  };
   await done(t);
+  cachedQuality.set(id, quality);
   cachedIds.update((s) => new Set(s).add(id));
-  playCacheSize.update((n) => n + blob.size);
+  playCacheSize.update((n) => Math.max(0, n + blob.size - replaced));
 }
 
 // Cache a cover (from the same-origin archived-cover route), unless a permanent
@@ -418,8 +448,20 @@ export async function cacheCoverFor(track) {
 }
 
 // Evict least-recently-used entries (audio + covers) until under `limit` bytes.
+//
+// Called after every prefetch and at every track start (the cover). Reading
+// both stores in full each time — every audio record and every cover, cloned —
+// is the cost of a 1 GB cache on each title, so it is skipped while the running
+// total says the cache fits. That total is exact for this tab's own writes and
+// evictions; only ANOTHER tab's writes escape it, which is why a full look is
+// still taken every ENFORCE_FULL_MS.
+const ENFORCE_FULL_MS = 10 * 60 * 1000;
+let enforcedAt = 0;
 export async function enforce(limit) {
   if (!limit || limit <= 0) return;
+  const now = Date.now();
+  if (get(playCacheSize) <= limit && enforcedAt && now - enforcedAt < ENFORCE_FULL_MS) return;
+  enforcedAt = now;
   try {
     const db = await openDB();
     const audio = await reqp(tx(db, "audio", "readonly").objectStore("audio").getAll());
@@ -539,6 +581,7 @@ async function evictEntry(e) {
     } else {
       const key = migrateKey(e.key); // an entry not yet renamed is indexed by its UUID
       storedAs.delete(key);
+      cachedQuality.delete(key);
       cachedIds.update((s) => {
         const n = new Set(s);
         n.delete(key);
@@ -579,6 +622,7 @@ export async function clearPlayCache() {
     await done(t);
     cachedIds.set(new Set());
     cachedHeads.clear();
+    cachedQuality.clear();
     playCacheSize.set(0);
     offlineCovers.update((m) => {
       const n = { ...m };

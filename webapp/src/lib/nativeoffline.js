@@ -55,18 +55,34 @@ export function nativeHas(key) {
   return stored.has(String(key));
 }
 
-/** What the app holds: [{id, type, size}]. Fills the index nativeHas reads. */
+/**
+ * What the app holds: [{id, type, size}] — or `null` when the app did not
+ * ANSWER: no bridge, a call that throws, text that is not a list. `null` is
+ * "unknown", never "nothing": the index `nativeHas` reads is left as it was,
+ * and the caller must not forget a download on it (offline.js#reconcileNative).
+ * A list fills that index.
+ */
 export function nativeList() {
-  if (!nativeOfflineAvailable()) return [];
-  let rows = [];
+  if (!nativeOfflineAvailable()) return null;
+  let rows;
   try {
-    rows = JSON.parse(bridge().offList() || "[]");
+    rows = JSON.parse(bridge().offList());
   } catch {
-    rows = [];
+    return null;
   }
+  if (!Array.isArray(rows)) return null;
   stored.clear();
   for (const r of rows) if (r && r.id) stored.add(String(r.id));
   return rows;
+}
+
+/**
+ * Takes the page's own records for what the app holds, when the app could not
+ * say (`nativeList()` unknown or empty against records): the downloads keep
+ * playing from the app's files instead of reading as missing for the session.
+ */
+export function nativeTrust(keys) {
+  for (const k of keys) if (KEY_RE.test(String(k))) stored.add(String(k));
 }
 
 if (typeof window !== "undefined") {
@@ -147,16 +163,20 @@ function toBase64(bytes) {
 }
 
 const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+// Marks a failure as this record's own (its key, its bytes): the next record
+// may well move. A refused piece is not marked: that is the app saying no.
+const own = (e) => Object.assign(e, { own: true });
 
 /**
  * Hands a Blob the page holds over to the app as `key`, piece by piece,
  * yielding between pieces so the page stays fluid. Resolves the stored size;
  * rejects when the app refuses a piece (the partial file is the app's to drop:
- * the next try starts it again from zero).
+ * the next try starts it again from zero). An error with `own` set is about
+ * this record alone.
  */
 export async function nativeAdopt(key, blob) {
   key = String(key);
-  if (!KEY_RE.test(key)) throw new Error("bad key");
+  if (!KEY_RE.test(key)) throw own(new Error("bad key"));
   const n = bridge();
   for (let off = 0; off < blob.size; off += PIECE) {
     const buf = new Uint8Array(await blob.slice(off, off + PIECE).arrayBuffer());
@@ -170,7 +190,7 @@ export async function nativeAdopt(key, blob) {
     } catch {
       /* best effort */
     }
-    throw new Error(`stored ${size} of ${blob.size} bytes`);
+    throw own(new Error(`stored ${size} of ${blob.size} bytes`));
   }
   stored.add(key);
   return size;

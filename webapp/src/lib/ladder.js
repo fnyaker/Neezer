@@ -30,6 +30,15 @@ export const TIER = { ART: 0, VERDICT: 1, EXTRA: 2 };
 // will not report anything until somebody presses play.
 const AUDIO_TIMEOUT = 6000;
 
+// How long ONE rung may keep the next one waiting. A rung is a request or two
+// behind audio that already plays: past this it is not slow, it is hung (a
+// cover request left open by a link that froze has no timeout of its own), and
+// it held the tempo, the silence bounds and the play count of the whole track.
+// The rung is not stopped — it finishes whenever it finishes; the next one just
+// stops waiting for it. Longer than `AUDIO_TIMEOUT`: a rung that answers in
+// less is still served alone, which is the point of the ladder.
+export const RUNG_BUDGET_MS = 8000;
+
 /** The id of the track whose audio is ready to play, or null. */
 export const playable = writable(null);
 
@@ -37,6 +46,8 @@ let activeId = null;
 let settled = false;
 let queue = [];
 let timer = null;
+// The wait on the rung being walked: its budget timer, and how to end it early.
+let rungWait = null;
 
 function key(id) {
   return id === null || id === undefined ? null : String(id);
@@ -48,6 +59,9 @@ export function beginTrack(id) {
   settled = false;
   queue = [];
   playable.set(null);
+  // The walk of the previous track stops waiting on its rung now, not at the
+  // end of a budget nobody is listening to any more.
+  if (rungWait) rungWait.end();
   clearTimeout(timer);
   timer = activeId
     ? setTimeout(() => audioReady(activeId), AUDIO_TIMEOUT)
@@ -72,12 +86,34 @@ async function drain(id, due) {
     // A skip while the ladder was walking it: the rest is about a track nobody
     // is listening to any more.
     if (id !== activeId) return;
-    try {
-      await item.fn();
-    } catch {
-      /* every rung is best-effort; one failure must not strand the next */
-    }
+    await rung(item.fn);
   }
+}
+
+// Run one rung and wait for it — for `RUNG_BUDGET_MS` at most. Resolves when
+// the rung settles (either way: every rung is best-effort; one failure must
+// not strand the next), when its budget is spent, or when the track changes.
+function rung(fn) {
+  return new Promise((resolve) => {
+    const wait = {
+      end() {
+        clearTimeout(wait.timer);
+        if (rungWait === wait) rungWait = null;
+        resolve();
+      },
+    };
+    wait.timer = setTimeout(wait.end, RUNG_BUDGET_MS);
+    rungWait = wait;
+    // Started in this very turn, as it always was: the first rung leaves with
+    // the event that made the track playable.
+    let run;
+    try {
+      run = Promise.resolve(fn());
+    } catch {
+      run = Promise.resolve();
+    }
+    run.then(wait.end, wait.end);
+  });
 }
 
 /**

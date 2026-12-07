@@ -9,6 +9,7 @@ import { api } from "../api.js";
 import { playing } from "../stores.js";
 import { createRunner } from "./runner.js";
 import { decodeTrack, decodeMono16 } from "./decode.js";
+import { modelKey } from "./embed.js";
 
 let runner = null;
 
@@ -42,6 +43,7 @@ export function clientAnalysis() {
       const samples = await decodeMono16(bytes);
       const model = {
         url: extractor.url,
+        key: modelKey(extractor),
         wasm: new URL(ortWasmUrl, location.href).href,
         mjs: new URL(ortMjsUrl, location.href).href,
       };

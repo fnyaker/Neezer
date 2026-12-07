@@ -214,13 +214,26 @@ const MAX_SETTLE_MS = 3000;
  * then `done`. Returns a cancel function; call it on a new pointer down so a
  * new gesture interrupts the settle instead of fighting it (M2/S4).
  *
+ * A settle ENDS exactly once, and says so either way: `done()` when it lands on
+ * `to`, `cancelled(value)` when it is interrupted, with the value it stopped at
+ * (nothing is written: the new gesture continues from there). Put the cleanup
+ * both ends share — `settling = false`, the kept cancel function — in both: a
+ * caller that only had it in `done` stayed mid-way for good once a finger
+ * landed during the spring (the track row: 35 px out, its action band showing,
+ * its CSS transition off). `done` is NOT called on a cancel, because it means
+ * "landed": the callers assign the target there, and a sheet re-grabbed
+ * mid-settle would jump to it. An interruption that does want the landing asks
+ * for it: `cancel({ land: true })` writes `to` and calls `done()`.
+ * After either end the cancel function does nothing.
+ *
  * Under reduced motion or eco (`reduce`) the settle lands at once: `apply(to)`
  * then `done()` in the same tick, no rAF, no displacement (transitions.md M13/M14).
  *
  * @param {{from: number, to: number, velocity?: number, response?: number,
  *          damping?: number, reduce?: boolean,
- *          apply?: (v: number) => void, done?: () => void}} opts
- * @returns {() => void} cancel
+ *          apply?: (v: number) => void, done?: () => void,
+ *          cancelled?: (v: number) => void}} opts
+ * @returns {(how?: {land?: boolean}) => void} cancel
  */
 export function settle({
   from,
@@ -231,6 +244,7 @@ export function settle({
   reduce = false,
   apply,
   done,
+  cancelled,
 }) {
   if (reduce) {
     apply?.(to);
@@ -240,23 +254,33 @@ export function settle({
   const s = spring(from, to, velocity, { response, damping });
   const origin = typeof performance !== "undefined" ? performance.now() : Date.now();
   let frame = null;
-  let cancelled = false;
+  let ended = false;
+  let last = from; // what is on screen: the last value written
   const step = (now) => {
-    if (cancelled) return;
+    if (ended) return;
     const t = Math.max(0, now - origin) / 1000;
     if (s.done(t) || now - origin > MAX_SETTLE_MS) {
       frame = null;
+      ended = true;
       apply?.(to);
       done?.();
       return;
     }
-    apply?.(s.value(t));
+    last = s.value(t);
+    apply?.(last);
     frame = requestAnimationFrame(step);
   };
   frame = requestAnimationFrame(step);
-  return () => {
-    cancelled = true;
+  return (how) => {
+    if (ended) return;
+    ended = true;
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
+    if (how && how.land) {
+      apply?.(to);
+      done?.();
+    } else {
+      cancelled?.(last);
+    }
   };
 }

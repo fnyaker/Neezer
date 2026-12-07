@@ -30,7 +30,7 @@ import { loadAppCore } from "../appcore/core.js";
 import { positionAt, serverTimeAt } from "./timeline.js";
 import { compressorDelay } from "./latency.js";
 import { HOLD, elementState, hostState, publishRetryDelay } from "./hostrules.js";
-import { HOST_KEY, onPartyPoke, partyHost, partySource } from "./hostbridge.js";
+import { HOST_KEY, hostEntry, onPartyPoke, partyHost, partySource } from "./hostbridge.js";
 
 export { partyHost };
 
@@ -251,7 +251,7 @@ function waitLock(s) {
 
 function save(id) {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ id, at: Date.now() }));
+    localStorage.setItem(STORE_KEY, JSON.stringify(hostEntry(id)));
   } catch {
     /* private mode */
   }

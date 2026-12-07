@@ -58,6 +58,10 @@ function reportServerError(status, path) {
 // per call. The body is not timed: a big library on a slow link is progress.
 export const GET_PATIENCE_MS = 8000;
 export const GET_DEADLINE_MS = 30000;
+// The few GETs the server answers by doing the work inline: walking the whole
+// archive (`/storage`, the cleanup preview) or asking YouTube (yt-dlp).
+export const SLOW_GET_MS = 120000;
+const SLOW_GET = { timeout: SLOW_GET_MS };
 
 // A JSON document, by its first character: what tells an API answer from the
 // HTML page a captive portal serves with a 200. Cheap on purpose (no parse).
@@ -117,6 +121,11 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
   // Content GETs are mirrored to an offline cache so playlists/albums/etc. stay
   // browsable without a network.
   const cacheable = method === "GET" && isCacheable(path);
+  // A request nobody is looking at (`X-NS-Background`, the cache warmer): the
+  // server may answer « busy » (503) to keep its threads for somebody who is
+  // waiting. That is "not now", not a failure: it is neither asked again here
+  // nor reported, and its caller comes back later.
+  const background = !!(opts.headers && opts.headers["X-NS-Background"] === "1");
 
   // Known offline: serve the cached copy INSTANTLY (no fetch, no retries — the
   // old path burned ~12s of backoff before even looking at the cache), and
@@ -187,7 +196,7 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
     const hardOffline = typeof navigator !== "undefined" && navigator.onLine === false;
     // A deadline that ran out already cost the person the whole wait: asking
     // three more times would be two more minutes of the same silence.
-    if (retriable && !hardOffline && wasOnline && attempt < 3 && !timedOut) {
+    if (retriable && !hardOffline && wasOnline && attempt < 3 && !timedOut && !background) {
       await sleep(backoff(attempt));
       return req(path, opts, attempt + 1, wasOnline);
     }
@@ -241,11 +250,11 @@ async function req(path, opts = {}, attempt = 0, wasOnline = null) {
         body: info,
       };
     }
-    if (retriable && TRANSIENT.has(res.status) && attempt < 3) {
+    if (retriable && TRANSIENT.has(res.status) && attempt < 3 && !background) {
       await sleep(backoff(attempt));
       return req(path, opts, attempt + 1, true); // the server IS reachable
     }
-    if (res.status >= 500) reportServerError(res.status, path);
+    if (res.status >= 500 && !background) reportServerError(res.status, path);
     let info = null;
     try {
       info = await res.json();
@@ -654,7 +663,7 @@ export const api = {
   searchPodcasts: (q) => req("/search/podcasts?q=" + encodeURIComponent(q)),
   // The YouTube fallback: opt-in per search (lib/youtube.js). Its hits are
   // ordinary tracks whose id is the row they become once played or kept.
-  youtubeSearch: (q) => req("/youtube/search?q=" + encodeURIComponent(q)),
+  youtubeSearch: (q) => req("/youtube/search?q=" + encodeURIComponent(q), SLOW_GET),
 
   // A playlist somebody shared (Deezer, Spotify, YouTube, Apple Music): read
   // and matched on the server as a job — see neezer/webui/playlist_import.py.
@@ -1079,14 +1088,14 @@ export const api = {
   setArchiveRules: (fields) =>
     req("/archive/rules", { method: "POST", body: body(fields) }),
   // What a cleanup would delete right now. Deletes nothing.
-  cleanupPreview: () => req("/archive/cleanup/preview"),
+  cleanupPreview: () => req("/archive/cleanup/preview", SLOW_GET),
   runCleanup: () => req("/archive/cleanup", { method: "POST" }),
   // Admin: bring the files already archived to the current format (job + poll).
   archiveMigrate: (force = false) =>
     req("/archive/migrate", { method: "POST", body: body({ force }) }),
   archiveMigrateStatus: () => req("/archive/migrate"),
   // Admin: what the archive costs and what's left of the disk.
-  storage: () => req("/storage"),
+  storage: () => req("/storage", SLOW_GET),
   flushCache: () => req("/cache/flush", { method: "POST" }),
 
   // Availability & replacement. `probe` answers the question the <audio>
@@ -1103,11 +1112,11 @@ export const api = {
     if (fallbacks) qs.set("fallbacks", "1");
     if (q) qs.set("q", q);
     const s = qs.toString();
-    return req("/replace/candidates/" + id + (s ? "?" + s : ""));
+    return req("/replace/candidates/" + id + (s ? "?" + s : ""), SLOW_GET);
   },
   // Only the matches safe enough to apply in one click (same song, artist,
   // version and length), best first — what the library list shows inline.
-  bestReplacements: (id, n = 2) => req("/replace/candidates/" + id + "?best=" + n),
+  bestReplacements: (id, n = 2) => req("/replace/candidates/" + id + "?best=" + n, SLOW_GET),
   replaceTrack: (from, to) =>
     req("/replace", { method: "POST", body: body({ from, to }) }),
   replaceStatus: (job) => req("/replace/status/" + job),

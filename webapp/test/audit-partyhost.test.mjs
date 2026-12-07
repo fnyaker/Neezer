@@ -8,6 +8,11 @@
 //   07  a second tab of the same account shows « animée depuis un autre
 //       onglet » and waited there for ever: when the tab that published
 //       closed, nobody published. It now takes the party over.
+//   08  « the party this browser was hosting » is remembered device-wide, and
+//       the server re-creates a party under any id nobody holds for whoever
+//       asks. The next account to log in on the same browser resumed the
+//       previous account's party — hosting, unasked, under its link. The
+//       entry now says whose it is, and another account's is dropped.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -26,6 +31,7 @@ globalThis.sessionStorage = storage;
 globalThis.window = { addEventListener() {}, removeEventListener() {}, location: { href: "http://x/app/", hash: "", origin: "http://x" } };
 globalThis.document = { addEventListener() {}, removeEventListener() {}, visibilityState: "visible", hidden: false };
 globalThis.location = globalThis.window.location;
+mem.set("auth.user", JSON.stringify({ name: "ada" }));
 
 // Web Locks, the part the host uses: one holder per name, `ifAvailable`, a
 // queue, and a signal that abandons a queued request.
@@ -61,7 +67,7 @@ const locks = {
 const waiting = new Map();
 Object.defineProperty(globalThis, "navigator", { value: { locks, onLine: true }, configurable: true });
 
-const wire = { publishes: [], fail: false, heartbeats: 0 };
+const wire = { publishes: [], fail: false, heartbeats: 0, starts: [] };
 const answer = (data, status = 200) => ({
   ok: status < 400,
   status,
@@ -81,14 +87,20 @@ globalThis.fetch = async (url, init = {}) => {
     else wire.publishes.push(performance.now());
     return wire.fail ? answer({ error: "bad gateway" }, 502) : answer({ id: "p1", listeners: [] });
   }
-  if (/\/party$/.test(path) && init.method === "POST") return answer({ id: "p1", listeners: [] });
+  if (/\/party\/mine/.test(path)) return answer({ party: null });
+  if (/\/party$/.test(path) && init.method === "POST") {
+    const body = JSON.parse(init.body || "{}");
+    wire.starts.push(body);
+    return answer({ id: body.resume || "p1", listeners: [] });
+  }
   if (init.method === "DELETE") return answer({});
   return answer({}, 404);
 };
 
 const { get } = await import("svelte/store");
 const { player } = await import("../src/lib/stores.js");
-const { bindPartySource, partyHost } = await import("../src/lib/party/hostbridge.js");
+const { bindPartySource, partyHost, maybeResumeHosting, HOST_KEY } = await import("../src/lib/party/hostbridge.js");
+const { activeOwner } = await import("../src/lib/account.js");
 const host = await import("../src/lib/party/host.js");
 const { publishRetryDelay } = await import("../src/lib/party/hostrules.js");
 
@@ -168,4 +180,41 @@ test("07: a tab that ends its party while waiting stops waiting", async () => {
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(wire.publishes.length, n);
   assert.equal(held.has("neezer-party-host"), false);
+});
+
+const OTHERS = "aB3dE5fG7hI9jK1lM3nO5pQ7"; // a party id, 24 characters
+test("08: the party is remembered with the account that hosts it", async () => {
+  await host.startParty();
+  const entry = JSON.parse(mem.get(HOST_KEY));
+  assert.equal(entry.id, "p1");
+  assert.equal(entry.owner, activeOwner());
+  assert.ok(entry.owner);
+  await host.endParty();
+  assert.equal(mem.has(HOST_KEY), false);
+});
+
+test("08: a party another account was hosting on this browser is never resumed", async () => {
+  mem.set(HOST_KEY, JSON.stringify({ id: OTHERS, at: Date.now(), owner: "http://x/bob" }));
+  wire.starts.length = 0;
+  await maybeResumeHosting();
+  assert.deepEqual(wire.starts, [], "this account took over the previous account's party link");
+  assert.equal(get(partyHost), null);
+  assert.equal(mem.has(HOST_KEY), false, "the other account's entry is left for the next launch");
+});
+
+test("08: this account's own party is resumed after a reload", async () => {
+  mem.set(HOST_KEY, JSON.stringify({ id: OTHERS, at: Date.now(), owner: activeOwner() }));
+  wire.starts.length = 0;
+  await maybeResumeHosting();
+  assert.deepEqual(wire.starts, [{ resume: OTHERS }]);
+  assert.equal(get(partyHost).id, OTHERS);
+  await host.endParty();
+});
+
+test("08: an entry written by the previous build (no owner) is still resumed", async () => {
+  mem.set(HOST_KEY, JSON.stringify({ id: OTHERS, at: Date.now() }));
+  wire.starts.length = 0;
+  await maybeResumeHosting();
+  assert.deepEqual(wire.starts, [{ resume: OTHERS }]);
+  await host.endParty();
 });
