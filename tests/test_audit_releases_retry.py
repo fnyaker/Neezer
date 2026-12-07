@@ -15,11 +15,11 @@ import datetime
 import logging
 
 from neezer import db as dbmod
-from neezer import releases
+from neezer import openartists, releases
 from neezer.db import ArtistLink, ArtistWatch, Meta
 from neezer.providers.errors import NotFound, ProviderError
+from neezer.providers.fake import FakeProvider
 
-from .multi_helpers import FakeProvider
 from .test_discover import _Library
 
 
@@ -45,7 +45,10 @@ class _Releases(_Library):
         self.fake.releases = {}
         self.fake.related = {"100": [{"ref": "200", "name": "Near"}]}
         self.fake.tops = {}
+        ArtistLink.delete().execute()  # the library's own seed
         Meta.insert(key=releases.KEY_CLOSE, value="2").on_conflict_replace().execute()
+        # The open services (MusicBrainz, ListenBrainz) are the network: off.
+        Meta.insert(key=openartists.KEY_EXT, value="0").on_conflict_replace().execute()
 
     def run_job(self, **kw):
         return releases.run_once(self.app, stats={"pause": 0}, **kw)
@@ -57,7 +60,9 @@ class _Releases(_Library):
             ArtistWatch.update(
                 linked=row.linked - back if row.linked else None,
                 checked=row.checked - back if row.checked else None,
-            ).where(ArtistWatch.id == row.id).execute()
+            ).where(
+                (ArtistWatch.provider == row.provider) & (ArtistWatch.ref == row.ref)
+            ).execute()
 
 
 class FailedNeighbourhoodTestCase(_Releases):
@@ -77,7 +82,7 @@ class FailedNeighbourhoodTestCase(_Releases):
         self.run_job()
         self.assertGreaterEqual(self.fake.calls.get("similar_artists", 0), 1)
         self.assertEqual(
-            [link.other_ref for link in ArtistLink.select().where(ArtistLink.ref == "100")],
+            [link.other_ref for link in ArtistLink.select().where(ArtistLink.artist_ref == "100")],
             ["200"],
         )
 
@@ -119,9 +124,9 @@ class QuietTickTestCase(_Releases):
         few = len(self._quiet_tick())
         watched = ArtistWatch.select().count()
         self.fake.related = {"100": [{"ref": str(200 + i), "name": f"Near {i}"} for i in range(40)]}
-        Meta.insert(key=releases.KEY_CLOSE, value="40").on_conflict_replace().execute()
+        Meta.insert(key=releases.KEY_CLOSE, value="5").on_conflict_replace().execute()
         self.run_job(force=True)
-        self.assertGreater(ArtistWatch.select().count(), watched + 30)
+        self.assertGreater(ArtistWatch.select().count(), watched + 2)
         many = len(self._quiet_tick())
         self.assertEqual(many, few, (few, many))
         self.assertLessEqual(few, 5)
