@@ -207,9 +207,15 @@
   // Ask again a few times rather than leaving the card undecided for ever.
   let probeTries = 0;
   let probeTimer = null;
+  // False once the page is left: every poller below re-arms itself AFTER an
+  // await, so a request in flight at that moment used to start the loop again
+  // with nobody watching (one request a second for a whole re-labelling).
+  let alive = true;
   async function refresh() {
     try {
-      status = await api.genreStatus();
+      const fresh = await api.genreStatus();
+      if (!alive) return;
+      status = fresh;
       error = "";
       clearTimeout(probeTimer);
       probeTimer = null;
@@ -876,6 +882,7 @@
       try {
         shareJob = await api.genreShareStatus();
       } catch {}
+      if (!alive) return;
       if (shareJob?.running) watchShare();
       else refresh();
     }, 1000);
@@ -971,6 +978,7 @@
     } catch {
       return;
     }
+    if (!alive) return;
     if (relabel?.running) relabelTimer = setTimeout(watchRelabel, 1200);
   }
   async function reapply() {
@@ -1027,6 +1035,16 @@
     refresh();
     watchRelabel();
     loadConstruction();
+    // An import of labels started before a reload is still running on the
+    // server: show it, and keep « Importer un fichier » disabled meanwhile.
+    api
+      .genreShareStatus()
+      .then((job) => {
+        if (!alive || shareJob || !job?.running) return;
+        shareJob = job;
+        watchShare();
+      })
+      .catch(() => {});
     // Unconditionally: the extractor is what MEASURES a track, and tagging only
     // needs what was already measured. An archive carried over from a server
     // that had onnxruntime is a perfectly good training set on one that does
@@ -1034,6 +1052,7 @@
     loadCandidates();
   });
   onDestroy(() => {
+    alive = false;
     clearTimeout(shareTimer);
     clearTimeout(probeTimer);
     stopPreview();
@@ -1049,7 +1068,11 @@
     v <= 0 ? "transparent" : `color-mix(in srgb, var(--accent) ${Math.round(v * 100)}%, transparent)`;
 </script>
 
-<svelte:window on:keydown={onKey} />
+<!-- CAPTURE, on purpose: the studio owns these keys while it is open, and the
+     shell's player shortcuts (App.svelte, lib/shortcuts.js) leave alone any key
+     this handler has `preventDefault`ed — in the bubble phase the shell ran
+     FIRST, so « s » also toggled the shuffle and Espace restarted the queue. -->
+<svelte:window on:keydown|capture={onKey} />
 <audio
   bind:this={audio}
   on:ended={stopPreview}

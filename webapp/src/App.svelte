@@ -5,6 +5,12 @@
   import { onboardingTarget, stepFor, stepFromPath } from "./lib/onboarding.js";
   import { user, authChecked, nowPlayingOpen, player } from "./lib/stores.js";
   import { api, failureCause } from "./lib/api.js";
+  import { toasts } from "./lib/stores.js";
+  import { playerShortcut } from "./lib/shortcuts.js";
+  import { failureDelay } from "./lib/pollbackoff.js";
+  import { chunkError, lazyRoute, retryPlan } from "./lib/lazychunk.js";
+  import LoadFailed from "./components/LoadFailed.svelte";
+  import ChunkFailed from "./routes/ChunkFailed.svelte";
   import { switchAccount } from "./lib/account.js";
   import { cachePurgeOwner } from "./lib/apicache.js";
   import { initConnectivity, online } from "./lib/net.js";
@@ -54,8 +60,61 @@
   import PlayerBar from "./components/PlayerBar.svelte";
   // The "controlled by… / Couper" chip, fetched the moment this player is lent.
   let RemoteHostChip = null;
-  $: if ($remoteHost.active && !RemoteHostChip)
-    import("./components/RemoteHostChip.svelte").then((m) => (RemoteHostChip = m.default));
+  $: if ($remoteHost.active && !RemoteHostChip) loadChip(0);
+  // Nobody pressed anything for this one, so there is no button to press
+  // again: three quiet attempts (2, 4, 8 s apart), then it waits for the next
+  // change of the lent state.
+  function loadChip(attempt) {
+    import("./components/RemoteHostChip.svelte")
+      .then((m) => (RemoteHostChip = m.default))
+      .catch(() => {
+        if (attempt < 3) setTimeout(() => !RemoteHostChip && loadChip(attempt + 1), 2000 * 2 ** attempt);
+      });
+  }
+
+  // A SCREEN fetched when this page turns out to be one (the invitation, a
+  // party, a public playlist, the projector, the onboarding). Its chunk can
+  // fail to arrive — these are exactly the pages opened by somebody whose
+  // service worker is not installed yet — and without this the page stayed on
+  // « … » for ever: the failure is kept, shown with its cause, and « Réessayer »
+  // asks again (then reloads, when the file is plainly gone: lib/lazychunk.js).
+  let screenFailure = null; // { error, retry }
+  let screenRetries = 0;
+  function lazyScreen(load, set) {
+    load()
+      .then((m) => {
+        screenFailure = null;
+        set(m.default);
+      })
+      .catch((e) => {
+        const online = navigator.onLine !== false;
+        screenFailure = {
+          error: chunkError(e, online),
+          retry: () => {
+            if (retryPlan(screenRetries, navigator.onLine !== false) === "reload") {
+              window.location.reload();
+              return;
+            }
+            screenRetries += 1;
+            screenFailure = null;
+            lazyScreen(load, set);
+          },
+        };
+      });
+  }
+  // A SHEET fetched on its first opening: a failure is said in a toast and the
+  // sheet's store is closed again, so the same button asks again.
+  function lazySheet(load, set, close) {
+    load()
+      .then((m) => set(m.default))
+      .catch((e) => {
+        close();
+        toasts.push(
+          `Ouverture impossible : ${failureCause(chunkError(e, navigator.onLine !== false)) || "réessaie"}`,
+          "error"
+        );
+      });
+  }
   // What only a REMOTE CONTROL runs (the controller loop, its banner) and what
   // only opening a link shows are fetched when this page turns out to be one:
   // everybody else's first screen does not pay for them.
@@ -65,7 +124,11 @@
   // the first time one is opened, then stays mounted.
   let GenreBulkSheet = null;
   $: if ($genreBulkSheet && !GenreBulkSheet)
-    import("./components/GenreBulkSheet.svelte").then((m) => (GenreBulkSheet = m.default)).catch(() => {});
+    lazySheet(
+      () => import("./components/GenreBulkSheet.svelte"),
+      (c) => (GenreBulkSheet = c),
+      () => genreBulkSheet.set(null)
+    );
   import NetworkIndicator from "./components/NetworkIndicator.svelte";
   import Login from "./routes/Login.svelte";
   import Home from "./routes/Home.svelte";
@@ -103,28 +166,28 @@
     "/podcast/:id": Show,
     // One route for the list and every category, so moving between them
     // updates `params` instead of remounting the page (and refetching it all).
-    "/settings/:section?": wrap({ asyncComponent: () => import("./routes/Settings.svelte") }),
-    "/genres": wrap({ asyncComponent: () => import("./routes/Genres.svelte") }),
-    "/import": wrap({ asyncComponent: () => import("./routes/Import.svelte") }),
-    "/import/:url": wrap({ asyncComponent: () => import("./routes/Import.svelte") }),
-    "/releases": wrap({ asyncComponent: () => import("./routes/Releases.svelte") }),
+    "/settings/:section?": wrap({ asyncComponent: lazyRoute(() => import("./routes/Settings.svelte"), ChunkFailed) }),
+    "/genres": wrap({ asyncComponent: lazyRoute(() => import("./routes/Genres.svelte"), ChunkFailed) }),
+    "/import": wrap({ asyncComponent: lazyRoute(() => import("./routes/Import.svelte"), ChunkFailed) }),
+    "/import/:url": wrap({ asyncComponent: lazyRoute(() => import("./routes/Import.svelte"), ChunkFailed) }),
+    "/releases": wrap({ asyncComponent: lazyRoute(() => import("./routes/Releases.svelte"), ChunkFailed) }),
     // The two shelves opened from Nouveautés' cards: the same page component,
     // told which half of the feed it shows. Not a playlist route — nothing here
     // is editable.
     "/releases/artists": wrap({
-      asyncComponent: () => import("./routes/ReleaseShelf.svelte"),
+      asyncComponent: lazyRoute(() => import("./routes/ReleaseShelf.svelte"), ChunkFailed),
       props: { shelf: "artists" },
     }),
     "/releases/discovery": wrap({
-      asyncComponent: () => import("./routes/ReleaseShelf.svelte"),
+      asyncComponent: lazyRoute(() => import("./routes/ReleaseShelf.svelte"), ChunkFailed),
       props: { shelf: "discovery" },
     }),
     // A person's credits: what they wrote, composed, produced in the library.
-    "/credits/:name": wrap({ asyncComponent: () => import("./routes/Credits.svelte") }),
+    "/credits/:name": wrap({ asyncComponent: lazyRoute(() => import("./routes/Credits.svelte"), ChunkFailed) }),
     // The year in review: one screen for the latest year and for a deep link,
     // so the two URLs share the same chunk (fetched the first time one opens).
-    "/recap": wrap({ asyncComponent: () => import("./routes/Recap.svelte") }),
-    "/recap/:year": wrap({ asyncComponent: () => import("./routes/Recap.svelte") }),
+    "/recap": wrap({ asyncComponent: lazyRoute(() => import("./routes/Recap.svelte"), ChunkFailed) }),
+    "/recap/:year": wrap({ asyncComponent: lazyRoute(() => import("./routes/Recap.svelte"), ChunkFailed) }),
   };
 
   // The eco contract, put on <html> before the shell renders: `data-eco="1"`
@@ -141,7 +204,7 @@
   // it is loaded by hand when this tab turns out to be one.
   let VizScreen = null;
   $: if (isDisplay && !VizScreen)
-    import("./routes/Viz.svelte").then((m) => (VizScreen = m.default));
+    lazyScreen(() => import("./routes/Viz.svelte"), (c) => (VizScreen = c));
 
   // A listen party GUEST is the same kind of screen: whoever opened the link
   // may have no account here at all, so it renders before (and without) the
@@ -149,22 +212,30 @@
   $: partyId = $location.startsWith("/party/") ? $location.slice(7).split("/")[0] : null;
   let PartyScreen = null;
   $: if (partyId && !PartyScreen)
-    import("./routes/Party.svelte").then((m) => (PartyScreen = m.default));
+    lazyScreen(() => import("./routes/Party.svelte"), (c) => (PartyScreen = c));
   // The host's sheet is loaded the first time it is opened (it carries the QR
   // encoder), then kept.
   let PartySheet = null;
   $: if ($partySheet && !PartySheet)
-    import("./components/PartySheet.svelte").then((m) => (PartySheet = m.default));
+    lazySheet(
+      () => import("./components/PartySheet.svelte"),
+      (c) => (PartySheet = c),
+      () => partySheet.set(false)
+    );
   // The remote-control sheet, the same way (it carries the QR encoder too).
   let RemoteSheet = null;
   $: if ($remoteSheet && !RemoteSheet)
-    import("./components/RemoteSheet.svelte").then((m) => (RemoteSheet = m.default));
+    lazySheet(
+      () => import("./components/RemoteSheet.svelte"),
+      (c) => (RemoteSheet = c),
+      () => remoteSheet.set(false)
+    );
 
   // Opening a remote-control link (#/rc/<token>): like a party guest, whoever
   // holds it may have no account here, so it renders before the login.
   $: rcToken = $location.startsWith("/rc/") ? claimToken("#" + $location) : null;
   $: if (rcToken && !RemoteClaim)
-    import("./routes/RemoteClaim.svelte").then((m) => (RemoteClaim = m.default));
+    lazyScreen(() => import("./routes/RemoteClaim.svelte"), (c) => (RemoteClaim = c));
   // A public read-only playlist link (#/shared/playlist/<token>): the holder
   // may have no account here. It renders before the login, with no app shell
   // and no global player — the page owns its own <audio> queue.
@@ -174,14 +245,14 @@
     : null;
   let SharedPlaylist = null;
   $: if (sharedPlaylistToken && !SharedPlaylist)
-    import("./routes/SharedPlaylist.svelte").then((m) => (SharedPlaylist = m.default));
+    lazyScreen(() => import("./routes/SharedPlaylist.svelte"), (c) => (SharedPlaylist = c));
   const INVITE_PREFIX = "/invite/";
   $: inviteToken = $location.startsWith(INVITE_PREFIX)
     ? $location.slice(INVITE_PREFIX.length).split("/")[0]
     : null;
   let Invite = null;
   $: if (inviteToken && !Invite)
-    import("./routes/Invite.svelte").then((m) => (Invite = m.default));
+    lazyScreen(() => import("./routes/Invite.svelte"), (c) => (Invite = c));
   // A brand-new invited account finishes its setup full screen, before the
   // shell: nothing to play yet, and the tabs would lead nowhere. The server's
   // step is the source of truth; the URL only names the step being shown.
@@ -189,7 +260,16 @@
   $: onboardingRequired = !REMOTE && !!$user && stepFor($user.onboarding) !== "done";
   $: onboardingLeaf = stepFromPath($location) || "artists";
   $: if (onboardingRequired && !Onboarding)
-    import("./routes/Onboarding.svelte").then((m) => (Onboarding = m.default));
+    lazyScreen(() => import("./routes/Onboarding.svelte"), (c) => (Onboarding = c));
+  // The screen this page IS has not arrived: the template shows the failure
+  // (when there is one) in place of the « … ».
+  $: screenMissing =
+    (isDisplay && !VizScreen) ||
+    (partyId && !PartyScreen) ||
+    (rcToken && !RemoteClaim) ||
+    (sharedPlaylistToken && !SharedPlaylist) ||
+    (inviteToken && !Invite) ||
+    (onboardingRequired && !Onboarding);
   $: if ($authChecked && !REMOTE) {
     const target = onboardingTarget($user && $user.onboarding, $location);
     if (target) replace(target);
@@ -340,6 +420,9 @@
   async function bootSession() {
     if (booting) return;
     booting = true;
+    // A press on « Réessayer » starts the count again.
+    clearTimeout(revalTimer);
+    revalTries = 0;
     try {
       const saved = savedUser();
       // Airplane-mode launch: if we're offline but have a remembered session, boot
@@ -368,9 +451,13 @@
           user.set(null);
           bootProblem = null;
         } else if (saved) {
+          // The server answered badly (or not at all) while the link is up:
+          // NOT `bootedOffline`, whose watcher would re-ask at once — a second
+          // full retry budget right behind the first — and then never again.
+          // The session is re-checked later, on a bounded backoff.
           user.set(saved);
-          bootedOffline = true;
           bootProblem = e;
+          armRevalidate();
         } else {
           bootProblem = e;
         }
@@ -465,8 +552,28 @@
 
   // Re-validate the session once connectivity returns after an offline boot.
   $: if (bootedOffline && $online) revalidate();
+  // A session kept through a server failure is re-checked by itself: 5, 10,
+  // 20, 40, 60, 60 s apart, never while the page is hidden, and then it is
+  // the banner's « Réessayer » — one request per step, no storm.
+  let revalTimer = null;
+  let revalTries = 0;
+  function armRevalidate() {
+    clearTimeout(revalTimer);
+    if (revalTries >= 6) return;
+    const wait = failureDelay(revalTries + 1, 5000, 60000);
+    revalTimer = setTimeout(() => {
+      if (document.hidden) {
+        armRevalidate();
+        return;
+      }
+      revalTries += 1;
+      revalidate();
+    }, wait);
+  }
+  onDestroy(() => clearTimeout(revalTimer));
   async function revalidate() {
     bootedOffline = false;
+    clearTimeout(revalTimer);
     try {
       const r = await api.me();
       if (r.remote) {
@@ -476,10 +583,14 @@
       }
       user.set(r.user);
       bootProblem = null;
+      revalTries = 0;
       loadFavorites();
     } catch (e) {
       if (e && e.status === 401) user.set(null);
-      else bootProblem = e;
+      else {
+        bootProblem = e;
+        armRevalidate();
+      }
     }
   }
 
@@ -500,33 +611,23 @@
     )
       return;
     if (inviteToken || !$user || onboardingRequired) return;
-    switch (e.key) {
-      case " ":
-        e.preventDefault();
-        player.toggle();
-        break;
-      case "ArrowRight":
-        if (e.ctrlKey || e.metaKey) player.skipNext();
-        break;
-      case "ArrowLeft":
-        if (e.ctrlKey || e.metaKey) player.prev();
-        break;
-      case "m":
-        player.toggleMute();
-        break;
-      case "s":
-        player.toggleShuffle();
-        break;
-      case "r":
-        player.cycleRepeat();
-        break;
-    }
+    // One rule for every shortcut (lib/shortcuts.js): a key held with Ctrl,
+    // Cmd or Alt is the browser's, and a key a screen already consumed
+    // (`preventDefault` from its capture listener) is that screen's.
+    const action = playerShortcut(e);
+    if (!action) return;
+    if (action === "toggle") e.preventDefault();
+    player[action]();
   }
 </script>
 
 <svelte:window on:keydown={onKey} />
 
-{#if isDisplay}
+{#if screenMissing && screenFailure}
+  <div class="boot-retry">
+    <LoadFailed error={screenFailure.error} notFound="Écran introuvable." on:retry={screenFailure.retry} />
+  </div>
+{:else if isDisplay}
   {#if VizScreen}
     <svelte:component this={VizScreen} />
   {:else}

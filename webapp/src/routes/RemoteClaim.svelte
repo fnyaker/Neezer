@@ -13,10 +13,17 @@
 
   export let token;
 
-  let phase = "claiming"; // claiming | ok | invalid | offline
+  let phase = "claiming"; // claiming | ok | invalid | offline | busy
   let info = null;
 
   onMount(claim);
+
+  function claimPhase(e) {
+    const status = e ? e.status : null;
+    if (!e || e.offline || status === 0 || status >= 500) return "offline";
+    if (status === 429) return "busy";
+    return "invalid";
+  }
 
   async function claim() {
     phase = "claiming";
@@ -29,7 +36,9 @@
       // rebuilt as a remote control from the first store up.
       setTimeout(reloadHome, 450);
     } catch (e) {
-      phase = e && e.offline ? "offline" : "invalid";
+      // Only the server's 404 is a verdict about the LINK. A refused burst
+      // (429) or a server that failed says nothing about it.
+      phase = claimPhase(e);
     }
   }
 </script>
@@ -48,6 +57,10 @@
     {:else if phase === "offline"}
       <h1>Pas de connexion</h1>
       <p class="muted">Serveur injoignable.</p>
+      <button class="primary" on:click={claim}><Icon name="refresh" size={17} /> Réessayer</button>
+    {:else if phase === "busy"}
+      <h1>Trop de tentatives</h1>
+      <p class="muted">Réessayez dans un instant.</p>
       <button class="primary" on:click={claim}><Icon name="refresh" size={17} /> Réessayer</button>
     {:else}
       <h1>Ce lien n'est plus valide</h1>

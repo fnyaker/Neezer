@@ -374,25 +374,38 @@
   let local = null;
   let localError = null;
   let offline = null;
+  let offlineError = null;
   // Tracks the server knows can no longer be played. Loaded when the tab is
   // first opened (and refreshed when a replacement lands), not on every page
   // view — it's a rare list, and a query nobody asked for is a query wasted.
   let gone = null;
+  let goneError = null;
   let goneLoaded = false;
   $: if (tab === "gone" && !goneLoaded) loadGone();
   async function loadGone() {
     goneLoaded = true;
+    goneError = null;
     try {
       gone = (await api.unavailableTracks()).tracks || [];
-    } catch {
-      gone = [];
+    } catch (e) {
+      // A failed request is not "no unavailable title": the list already on
+      // screen stays, an empty screen says why and offers to ask again.
+      if (gone === null) goneError = e;
     }
+  }
+  function retryGone() {
+    gone = null;
+    loadGone();
   }
   // Dealing with a track (replaced, deleted, playable again) drops it from the
   // list at once — the server work runs in a worker thread, so refetching here
   // would just re-read the old state and the row would flicker back.
-  $: if ($resolvedUnavailable && gone) {
-    gone = gone.filter((t) => trackKey(t) !== $resolvedUnavailable);
+  // Once per signal: the reload below is the server's truth, and the last
+  // key must not filter it again (a replacement that failed stays listed).
+  let seenResolved = null;
+  $: if ($resolvedUnavailable !== seenResolved) {
+    seenResolved = $resolvedUnavailable;
+    if (seenResolved && gone) gone = gone.filter((t) => trackKey(t) !== seenResolved);
   }
   // …then the truth, once the server says it's done.
   let seenVersion = 0;
@@ -407,7 +420,6 @@
   onMount(() => {
     loadMyFavorites();
     userPlaylists();
-    loadLocal();
     loadUsage();
   });
 
@@ -425,8 +437,20 @@
   }
   async function loadOffline() {
     const mine = ++offlineSeq;
-    const list = (await listDownloads()).map((m) => m.track).filter(Boolean);
-    if (mine === offlineSeq) offline = list;
+    try {
+      const list = (await listDownloads()).map((m) => m.track).filter(Boolean);
+      if (mine !== offlineSeq) return;
+      offline = list;
+      offlineError = null;
+    } catch (e) {
+      // The device's store did not open: say so instead of a skeleton forever.
+      if (mine === offlineSeq && offline === null)
+        offlineError = { status: 500, message: (e && e.message) || "stockage de l'appareil illisible" };
+    }
+  }
+  function retryOffline() {
+    offlineError = null;
+    loadOffline();
   }
   onDestroy(() => clearTimeout(offlineTimer));
 
@@ -434,7 +458,13 @@
     if (offline?.length) player.playQueue(offline, 0, { kind: "downloads" });
   }
 
+  // Asked when the leaf is opened, like Artistes and Albums: the list of
+  // uploads is read by this one tab, and was one request on every open of the
+  // library.
+  let localAsked = false;
+  $: if (tab === "local" && !localAsked) loadLocal();
   async function loadLocal() {
+    localAsked = true;
     localError = null;
     try {
       local = (await api.myLocal()).tracks || [];
@@ -961,8 +991,10 @@
     {/if}
   {/if}
 {:else if tab === "downloaded"}
-  {#if offline === null}
+  {#if offline === null && !offlineError}
     <Skeleton kind="list" />
+  {:else if offline === null}
+    <LoadFailed error={offlineError} notFound="Les téléchargements n'ont pas pu être lus." on:retry={retryOffline} />
   {:else if !offline.length}
     <div class="empty">
       <svg class="rings" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
@@ -979,8 +1011,10 @@
     <TrackBrowser tracks={offline} context={{ kind: "downloads" }} downloadable={false} />
   {/if}
 {:else if tab === "gone"}
-  {#if gone === null}
+  {#if gone === null && !goneError}
     <Skeleton kind="list" />
+  {:else if gone === null}
+    <LoadFailed error={goneError} notFound="Les titres indisponibles n'ont pas pu être chargés." on:retry={retryGone} />
   {:else if !gone.length}
     <div class="empty">
       <svg class="rings" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">

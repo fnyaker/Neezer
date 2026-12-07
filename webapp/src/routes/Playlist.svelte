@@ -389,7 +389,7 @@
     if (!p || !r) return;
     const decision = probeDecision(p, r, {
       editing,
-      busy: inflight > 0 || !!pendingOrder || orderQueued,
+      busy: inflight > 0 || !!pendingOrder || orderQueued > 0,
     });
     if (decision.members)
       resyncOnce(`${id}:members`, () => pullMembers(true)).catch((e) => {

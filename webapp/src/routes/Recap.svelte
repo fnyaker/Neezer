@@ -99,6 +99,13 @@
 
   onMount(() => {
     mounted = true;
+    // Every guard after an await reads `mounted`: without this the screen that
+    // was LEFT still ran `replace("/recap/<year>")` when /years answered, and
+    // pulled the person back from where they had gone.
+    return () => {
+      mounted = false;
+      seq += 1;
+    };
   });
 
   function parseRoute(path) {

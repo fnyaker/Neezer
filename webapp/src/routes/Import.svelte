@@ -6,8 +6,9 @@
   import { nameOf } from "../lib/sources.js";
   import { onDestroy } from "svelte";
   import { push } from "svelte-spa-router";
-  import { api } from "../lib/api.js";
-  import { player, isAdmin, toasts } from "../lib/stores.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { failureDelay, shouldSay } from "../lib/pollbackoff.js";
+  import { player, toasts } from "../lib/stores.js";
   import { invalidatePlaylists, upsertPlaylistLocal } from "../lib/actions.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { duration as fmtDuration } from "../lib/format.js";
@@ -35,6 +36,10 @@
   let starting = false;
   let timer = null;
   let alive = true;
+  // Status polls that failed in a row, and why: the wait between two tries
+  // grows (lib/pollbackoff.js) and from the second one the screen says so.
+  let pollFailures = 0;
+  let pollError = null;
 
   // Keeping it: the name field opens under the header.
   let keeping = false;
@@ -87,10 +92,14 @@
 
   async function poll() {
     if (!alive || !jobId) return;
+    // Nobody is looking: no request. `onVisible` picks the job up again.
+    if (typeof document !== "undefined" && document.hidden) return;
     const mine = jobId;
     try {
       const r = await api.importStatus(mine);
       if (!alive || mine !== jobId) return;
+      pollFailures = 0;
+      pollError = null;
       // A save's polls carry no item list (it does not change while saving):
       // keep the one on screen rather than re-render it every poll.
       job = r.items || !job ? r : { ...r, items: job.items };
@@ -102,12 +111,26 @@
         // The server restarted, or the import sat unsaved for hours.
         job = null;
         jobId = null;
+        pollFailures = 0;
+        pollError = null;
         error = "Cet import a expiré : relance-le.";
       } else {
-        schedule(POLL_MS * 3);
+        pollFailures += 1;
+        pollError = e || { status: 0 };
+        schedule(failureDelay(pollFailures));
       }
     }
   }
+
+  function retryPoll() {
+    pollFailures = 0;
+    pollError = null;
+    schedule(0);
+  }
+  function onVisible() {
+    if (!document.hidden && jobId && job && RUNNING.has(job.state)) schedule(0);
+  }
+  $: pollCause = shouldSay(pollFailures) ? failureCause(pollError) || "le serveur ne répond pas" : "";
 
   onDestroy(() => {
     alive = false;
@@ -121,7 +144,9 @@
   $: total = tracks.reduce((s, t) => s + (t.duration || 0), 0);
   $: ctx = { kind: "import", id: jobId };
   $: progress = job?.total ? Math.min(1, (job.done || 0) / job.total) : 0;
-  $: canKeep = $isAdmin && CAN_KEEP;
+  // The server lets any signed-in account keep an import
+  // (webui/playlist_import.py: `@login_required` only): so does the screen.
+  $: canKeep = CAN_KEEP;
 
   function playAll() {
     if (tracks.length) player.playQueue(tracks, 0, ctx);
@@ -166,6 +191,8 @@
     return (line.artists || []).join(", ");
   }
 </script>
+
+<svelte:document on:visibilitychange={onVisible} />
 
 {#if !job || job.state === "error" || error}
   <div class="intro" in:fadeIn>
@@ -214,6 +241,13 @@
           {#if job.matched}<span class="dot">·</span> {job.matched} trouvés{/if}
         </p>
         <div class="track"><span style={`transform:scaleX(${progress})`}></span></div>
+      {/if}
+      {#if pollCause}
+        <p class="err small stalled" role="alert" in:fadeIn>
+          <Icon name="alert" size={15} />
+          <span>Suivi interrompu : {pollCause}</span>
+          <button class="ghost" on:click={retryPoll}>Réessayer</button>
+        </p>
       {/if}
     </div>
   </div>
@@ -266,6 +300,13 @@
         <button class="pill" type="submit">Enregistrer</button>
         <button class="ghost" type="button" on:click={() => (keeping = false)}>Annuler</button>
       </form>
+    {/if}
+    {#if pollCause && job.state === "saving"}
+      <p class="err small stalled" role="alert" in:fadeIn>
+        <Icon name="alert" size={15} />
+        <span>Suivi interrompu : {pollCause}</span>
+        <button class="ghost" on:click={retryPoll}>Réessayer</button>
+      </p>
     {/if}
     {#if job.error && job.state !== "error"}
       <p class="err small" in:fadeIn><Icon name="info" size={15} /> {job.error}</p>
@@ -365,6 +406,10 @@
     gap: 8px;
     margin: 14px 4px 0;
     color: var(--danger, #ff6b6b);
+  }
+  .err.stalled {
+    flex-wrap: wrap;
+    gap: 8px 10px;
   }
   .err.small {
     font-size: 0.88rem;
