@@ -37,7 +37,7 @@ from .media_types import transcode_mimetype
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "20261204"
+SCHEMA_VERSION = "20261207"
 
 
 def now():
@@ -222,6 +222,12 @@ class Folder(PathMixin, _Model):
         return self.path.rstrip("/" + os.sep) + os.sep
 
     def __delete_hierarchy(self, cond):
+        # One transaction: a statement refused half-way (a foreign key) used to
+        # leave the stars and ratings already deleted and the titles in place.
+        with db.atomic():
+            return self.__delete_hierarchy_rows(cond)
+
+    def __delete_hierarchy_rows(self, cond):
         users = User.select(User.id).join(Track).where(cond)
         User.update(last_play=None).where(User.id.in_(users)).execute()
 
@@ -233,6 +239,19 @@ class Folder(PathMixin, _Model):
         # like the two above, or they'd outlive their track and keep every
         # featured artist pinned against Artist.prune() forever.
         TrackArtist.delete().where(TrackArtist.track.in_(tracks)).execute()
+        # Same for these: the schemas declare no ON DELETE CASCADE for the first
+        # three (the DELETE below was refused as soon as a title had been
+        # analysed, tagged or put in a playlist), and MySQL keeps none of the
+        # foreign keys written inline for the last three, so their rows would
+        # outlive the title there.
+        TrackAnalysis.delete().where(TrackAnalysis.track.in_(tracks)).execute()
+        TrackTag.delete().where(TrackTag.track.in_(tracks)).execute()
+        PlaylistTrack.delete().where(PlaylistTrack.track.in_(tracks)).execute()
+        TrackSource.delete().where(TrackSource.track.in_(tracks)).execute()
+        TrackEnrichment.delete().where(TrackEnrichment.track.in_(tracks)).execute()
+        TrackNeighbor.delete().where(
+            TrackNeighbor.track.in_(tracks) | TrackNeighbor.neighbor.in_(tracks)
+        ).execute()
 
         path_cond = (Folder.id == self.id) | Folder.path.startswith(
             self.__hierarchy_prefix()
@@ -880,7 +899,8 @@ class TrackAnalysis(_Model):
     # exact and free; anything else we measure ourselves.
     bpm_source = CharField(16, null=True)
     # The verdict, and the family it belongs to.
-    style = CharField(24, null=True)
+    # A genre NAME: a studio tag or a model label (48), a file's own genre (64).
+    style = CharField(64, null=True)
     style_confidence = FloatField(default=0)
     archetype = CharField(16, null=True)
     # Which generation of the pipeline produced each stage of this row, so the

@@ -441,7 +441,7 @@ CREATE TABLE IF NOT EXISTS track_analysis (
     bpm DOUBLE,
     bpm_confidence DOUBLE NOT NULL DEFAULT 0,
     bpm_source VARCHAR(16),
-    style VARCHAR(24),
+    style VARCHAR(64),
     style_confidence DOUBLE NOT NULL DEFAULT 0,
     archetype VARCHAR(16),
     embed_version INTEGER NOT NULL DEFAULT 0,
@@ -470,9 +470,9 @@ CREATE TABLE IF NOT EXISTS genre_model (
     active BOOLEAN NOT NULL DEFAULT true,
     kind VARCHAR(16) NOT NULL DEFAULT 'linear',
     hidden INTEGER NOT NULL DEFAULT 0,
-    labels TEXT NOT NULL,
-    weights TEXT NOT NULL,
-    metrics TEXT,
+    labels MEDIUMTEXT NOT NULL,
+    weights LONGTEXT NOT NULL,
+    metrics LONGTEXT,
     dim INTEGER NOT NULL DEFAULT 1280
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 

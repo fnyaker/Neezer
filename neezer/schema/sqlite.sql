@@ -431,7 +431,7 @@ CREATE TABLE IF NOT EXISTS track_analysis (
     bpm REAL,
     bpm_confidence REAL NOT NULL DEFAULT 0,
     bpm_source VARCHAR(16),
-    style VARCHAR(24),
+    style VARCHAR(64),
     style_confidence REAL NOT NULL DEFAULT 0,
     archetype VARCHAR(16),
     embed_version INTEGER NOT NULL DEFAULT 0,

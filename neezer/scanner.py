@@ -18,6 +18,11 @@ from threading import Thread, Event
 from .covers import find_cover_in_folder, CoverFile
 from .db import Folder, Artist, Album, Track, open_connection, close_connection
 
+# The root folder the provider archive lives in (``deezer/library.py``'s
+# DEEZER_ROOT_NAME, kept a literal: importing the provider package from the
+# scanner would make a local scan depend on it).
+ARCHIVE_ROOT_NAME = "Deezer"
+
 
 logger = logging.getLogger(__name__)
 
@@ -97,57 +102,135 @@ class Scanner(Thread):
     def run(self):
         opened = open_connection(True)
 
-        while not self.__stopped.is_set():
+        # Whatever a scan meets, the caller is told it ended and the connection
+        # is given back: a scan that raised used to leave the daemon believing
+        # one was still running.
+        try:
+            while not self.__stopped.is_set():
+                try:
+                    folder_name = self.__queue.get(False)
+                except QueueEmpty:
+                    break
+
+                try:
+                    folder = Folder.get(name=folder_name, root=True)
+                except Folder.DoesNotExist:
+                    continue
+
+                self.__scan_folder(folder)
+
+            self.prune()
+        finally:
             try:
-                folder_name = self.__queue.get(False)
-            except QueueEmpty:
-                break
-
-            try:
-                folder = Folder.get(name=folder_name, root=True)
-            except Folder.DoesNotExist:
-                continue
-
-            self.__scan_folder(folder)
-
-        self.prune()
-
-        if self.__on_done is not None:
-            self.__on_done()
-
-        if opened:
-            close_connection()
+                if self.__on_done is not None:
+                    self.__on_done()
+            finally:
+                if opened:
+                    close_connection()
 
     def stop(self):
         self.__stopped.set()
 
+    @staticmethod
+    def __is_archive_root(folder):
+        """The provider archive: its catalogue rows (albums and titles imported
+        but not downloaded yet) name folders and files that are not on disk,
+        which is exactly what this scanner calls "deleted". It is kept by
+        ``deezer/local.scan_local``, never by this scan."""
+        if folder.name == ARCHIVE_ROOT_NAME:
+            return True
+        return (
+            Track.select(Track.id)
+            .where(
+                (Track.root_folder == folder)
+                & (Track.deezer_id.is_null(False) | Track.youtube_id.is_null(False))
+            )
+            .limit(1)
+            .exists()
+        )
+
+    @staticmethod
+    def __volume_present(path):
+        """Whether ``path`` holds anything at all. A disk that did not mount
+        leaves its mount point empty, and "the file is gone" is only a fact
+        while the volume is there."""
+        try:
+            entries = os.scandir(path)
+        except OSError:
+            return False
+        try:
+            return next(iter(entries), None) is not None
+        except OSError:
+            return False
+        finally:
+            close = getattr(entries, "close", None)
+            if close is not None:
+                close()
+
     def __scan_folder(self, folder):
+        if self.__is_archive_root(folder):
+            logger.info(
+                "Folder %s is the provider archive: not scanned here", folder.name
+            )
+            return
+
         logger.info("Scanning folder %s", folder.name)
 
         if self.__on_folder_start is not None:
             self.__on_folder_start(folder)
 
+        try:
+            self.__scan_folder_content(folder)
+        finally:
+            # The watcher was detached for the scan: it is attached again even
+            # when the scan raised.
+            if self.__on_folder_end is not None:
+                self.__on_folder_end(folder)
+
+    def __scan_folder_content(self, folder):
         # Scan new/updated files
         to_scan = [folder.path]
         scanned = 0
         while not self.__stopped.is_set() and to_scan:
             path = to_scan.pop()
-            for entry in os.scandir(path):
-                if entry.name.startswith("."):
-                    continue
-                if entry.is_symlink() and not self.__follow_symlinks:
-                    continue
-                elif entry.is_dir():
-                    to_scan.append(entry.path)
-                elif entry.is_file() and self.__check_extension(entry.path):
-                    self.scan_file(entry)
-                    self.__stats.scanned += 1
-                    scanned += 1
+            # A directory this user cannot read (lost+found at the root of a
+            # disk) or one removed since it was listed is noted and passed
+            # over; it used to end the whole scan.
+            try:
+                entries = os.scandir(path)
+            except OSError:
+                logger.warning("Cannot read folder %s", path, exc_info=True)
+                self.__stats.errors.append(path)
+                continue
+            try:
+                for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    if entry.is_symlink() and not self.__follow_symlinks:
+                        continue
+                    elif entry.is_dir():
+                        to_scan.append(entry.path)
+                    elif entry.is_file() and self.__check_extension(entry.path):
+                        self.scan_file(entry)
+                        self.__stats.scanned += 1
+                        scanned += 1
 
-                    self.__report_progress(folder.name, scanned)
+                        self.__report_progress(folder.name, scanned)
+            finally:
+                close = getattr(entries, "close", None)
+                if close is not None:
+                    close()
+
+        prune = self.__volume_present(folder.path)
+        if not prune and not self.__stopped.is_set():
+            logger.warning(
+                "Folder %s is missing or empty: nothing is removed", folder.path
+            )
+            if folder.path not in self.__stats.errors:
+                self.__stats.errors.append(folder.path)
 
         # Remove deleted/moved folders
-        folders = [folder]
+        folders = [folder] if prune else []
         while not self.__stopped.is_set() and folders:
             f = folders.pop()
 
@@ -159,7 +242,7 @@ class Scanner(Thread):
 
         # Remove files that have been deleted
         # Could be more efficient if done when walking on the files
-        if not self.__stopped.is_set():
+        if prune and not self.__stopped.is_set():
             for track in Track.select().where(Track.root_folder == folder):
                 if not os.path.exists(track.path) or not self.__check_extension(
                     track.path
@@ -176,9 +259,6 @@ class Scanner(Thread):
         if not self.__stopped.is_set():
             folder.last_scan = int(time.time())
             folder.save()
-
-        if self.__on_folder_end is not None:
-            self.__on_folder_end(folder)
 
     def prune(self):
         if self.__stopped.is_set():
@@ -243,7 +323,11 @@ class Scanner(Thread):
         trdict["number"] = tag.track or 1
         trdict["title"] = (self.__sanitize_str(tag.title) or basename)[:255]
         trdict["year"] = tag.year
-        trdict["genre"] = tag.genre
+        # Cut like the three above: PostgreSQL and MySQL refuse a value longer
+        # than the column, and one such tag used to end the scan there.
+        trdict["genre"] = (self.__sanitize_str(tag.genre) or None) and (
+            self.__sanitize_str(tag.genre)[:255]
+        )
         trdict["duration"] = int(tag.length)
         trdict["has_art"] = bool(tag.images)
 
@@ -384,8 +468,11 @@ class Scanner(Thread):
 
     def __find_root_folder(self, path):
         path = os.path.dirname(path)
+        # With its separator: the bare prefix let root "/music" claim the files
+        # of root "/music2" (the mistake Folder.__hierarchy_prefix documents).
+        here = path.rstrip(os.sep) + os.sep
         for folder in Folder.select().where(Folder.root):
-            if path.startswith(folder.path):
+            if here.startswith(folder.path.rstrip(os.sep) + os.sep):
                 return folder
 
         raise Exception(
