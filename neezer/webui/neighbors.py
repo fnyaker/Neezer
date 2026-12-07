@@ -28,6 +28,9 @@ _started = None
 def _snapshot():
     with _lock:
         job, started = _job, _started
+    if job is None or not job.snapshot()["running"]:
+        # The rebuild a restart resumed was not started here: show it too.
+        job = similar.current() or job
     snap = job.snapshot() if job is not None else {"running": False}
     snap["started"] = started
     snap.update(similar.status())
@@ -42,7 +45,8 @@ def similar_rebuild_start():
     data = _json_object()
     force = True if (data.get("force") or request.args.get("force")) else False
     with _lock:
-        if _job is not None and _job.snapshot()["running"]:
+        if (_job is not None and _job.snapshot()["running"]) or similar.current() is not None:
+            # Already running, started here or resumed at boot: never a second one.
             pass
         else:
             _job = similar.rebuild_job(force=force)

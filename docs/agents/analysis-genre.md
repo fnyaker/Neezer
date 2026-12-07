@@ -436,7 +436,7 @@ genres". The heuristic above knows the styles it was written with; this teaches 
   sub-genre unless the track already wears a tag — one tag per track, so a sound somebody chose is
   never overwritten — then re-decided in one pass like a bulk tag. Nothing is downloaded (a tagged
   row is archived when played or by the labelled backfill); five Deezer failures in a row stop the
-  run, unrecorded, retried after ten minutes. The user tags more on top. Every pair is looked up on Deezer when shown and offered
+  run, unrecorded, retried after ten minutes. The run yields between pairs (`quiet_wait`) and starts nothing under `app.testing`; the studio screen does not show it yet (`GET /genre/sounds` has no caller in the SPA — to do). The user tags more on top. Every pair is looked up on Deezer when shown and offered
   only if the artist AND the title match (`references.match`: accents and punctuation folded, the
   title at a word start, a live take or a remix only when nothing else is there, never a cover); a
   pair Deezer does not carry reads "introuvable", never whatever the search returned. Answers are

@@ -1335,3 +1335,46 @@ open with nobody behind it, and every later call from the web waited for ever, a
 `terminate()`. A failed handshake or a failed command is logged and the loop goes on; the client
 bounds each wait at **10 s** (`TIMEOUT`). Remaining: a client that never answers the handshake
 challenge still holds the accept.
+
+**A generated file is published only by a run that ended well** (`webui/share.py` clips and
+waveforms, `webui/party.py` exact-seek masters). ffmpeg writes to the cache's own temp file and
+the entry appears on exit code 0 with a non-empty output; a generator that fails RAISES, so
+`set_generated` publishes nothing. Before, a failed run was cached as the finished file (0 bytes or
+truncated) and served for ever. A master that failed is remembered **600 s** (`MASTER_RETRY`): six
+polls were six full encodes held in RAM (~115 MB per hour of audio), they are one, reniced.
+
+**A slot taken for a streamed answer is released when the RESPONSE closes** (`webui/export.py`
+`_claim_export`, shared by the transcripts ZIP). Released in the generator's `finally`, a `HEAD`
+never ran the generator: the person's export slot stayed taken and every later export answered 429
+until a restart.
+
+**A public route never reaches a provider** (`webui/share.py` `shared_playlist_cover`: disk only),
+and what a visitor chooses is snapped to a small set (cover widths; the `db` threshold of
+`/api/audio/edges` is quantised and clamped before it becomes a cache key) — one link could mint
+1 137 resized variants. A listen party fetches through the HOST's `stream` grant
+(`party.py`): a member refused Deezer made the server archive any track.
+
+**A body is a JSON object or a 400** (`_json_object`), and a number is finite and fits its column
+before it is used: `[1]`, `"x"`, `1e999` and a 2^70 cursor were the catch-all's 500 on 41
+route/body pairs. A provider failure is never cached as an answer (onboarding search kept it
+300 s, so « Réessayer » answered the failure).
+
+**Transcription queue** (`transcribe/job.py`, `runner.py`, `engine.py`). `recent` means the show's
+10 NEWEST episodes, not « the 10 newest untranscribed » (each pass queued ten older ones: a show of
+25 ended fully transcribed, it stays at 10 rows). State changes are conditional UPDATEs, never a
+whole-row `save()` (a stale `done_ms` then a duplicate `(transcript, idx)`); `complete`/`fail`/
+`release` on a row no longer leased raise `LeaseError`. A poll loop that fails kills its
+whisper/ffmpeg child; a work dir that cannot be made fails the row with `work_dir` instead of
+stranding it in `running`. `/status` costs under 10 statements for 50 active rows (106 before).
+With `GUNICORN_WORKERS > 1` the inline runner does not start: use `runner = external`.
+
+**Threads that serve for the process's life restart their own loop** (`watcher.py`: one exception
+ended the processing thread and no file was scanned again; the daemon listener, above). A rebuild
+resumed at boot is visible to its status route (`similar.current()`, `webui/neighbors.py`) and the
+button never starts a second one. Jobs that need no provider resume without Deezer configured
+(analysis, genre, similar); `diskmigrate`, `coverstore` and `trackcredits` stay behind it.
+
+**The admin pages' static files are `neezer.css` / `neezer.js`** and
+`tests/test_audit_admin_static.py` checks that every file a template names exists: after the
+rebrand the templates asked for files that did not, so the script that carries the CSRF POSTs was
+a 404 and logout, scan, unlink and every delete did nothing.
