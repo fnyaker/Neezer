@@ -10,6 +10,7 @@ id = "generic-api-key"
 # it authenticates nothing on any real server.
 # 0123456789abcdef×2: the sequential placeholder the Last.fm key tests send
 # (tests/test_open_artists.py) to a fake HTTP session; never a real key.
+# genre.measure.verdicts.v1: a localStorage key NAME (webapp/src/lib/genre/measure.js).
 description = "Test fixtures and published test vectors, not credentials"
 regexTarget = "match"
-regexes = ['''Quiet9-Meadow''', '''4e5a4c430156475aa75463474c''', '''0123456789abcdef0123456789abcdef''']
+regexes = ['''Quiet9-Meadow''', '''4e5a4c430156475aa75463474c''', '''0123456789abcdef0123456789abcdef''', '''genre\.measure\.verdicts\.v1''']
