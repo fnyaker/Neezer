@@ -558,7 +558,15 @@ export class NativeAudioElement extends EventTarget {
   }
 
   _onState(s) {
-    if (this._webOn || this._released) return;
+    if (this._released) return;
+    if (this._webOn) {
+      // A blob plays on the inner <audio>, so nothing the app reports may move
+      // the element — but `load()` still told the app to `clear`, and an echo
+      // is an echo: dropping it here made every blob load « out of step » 1.5 s
+      // later (no answer to clear), and left `probe()` unanswerable.
+      this._settleAck(s.ev === "error" ? Infinity : +s.c || 0);
+      return;
+    }
     const c = +s.c || 0;
     // `c` is what the app has RECEIVED; `pc`/`tc` are what it has APPLIED for
     // playWhenReady and for the position. ExoPlayer reports BUFFERING from

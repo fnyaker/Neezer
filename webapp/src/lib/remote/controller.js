@@ -53,6 +53,12 @@ export const remoteStatus = writable({
   since: Date.now(),
 });
 
+// Every player-store verb a screen calls that commands.js#commandFor can put
+// on the wire. A verb left out of this list still runs on the LOCAL store, so
+// the controller's picture changes for a second and the player being driven
+// never hears of it: `skipNext` (every « Suivant » button), `move` (the queue's
+// handle) and `clearUpcoming` (« Vider ») were in that case.
+// test/audit-remote.test.mjs holds the list to what the screens call.
 const METHODS = [
   "playQueue",
   "playTrack",
@@ -62,7 +68,10 @@ const METHODS = [
   "autoExtend",
   "playNext",
   "removeAt",
+  "move",
+  "clearUpcoming",
   "next",
+  "skipNext",
   "prev",
   "jump",
   "toggle",
@@ -74,7 +83,9 @@ const METHODS = [
   "cycleRepeat",
 ];
 // Methods whose local effect lands on another track: the position restarts.
-const MOVES = new Set(["playQueue", "playTrack", "shufflePlay", "next", "jump", "autoExtend"]);
+const MOVES = new Set(["playQueue", "playTrack", "shufflePlay", "next", "skipNext", "jump", "autoExtend"]);
+/** The rebound verbs, for the test that holds them to what the screens call. */
+export const REBOUND = METHODS;
 
 let started = false;
 let ended = false;

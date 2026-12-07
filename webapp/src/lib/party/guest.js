@@ -15,7 +15,7 @@
 
 import { get, writable } from "svelte/store";
 import { outputTrim } from "../stores.js";
-import { startClock } from "./clock.js";
+import { fetchWithin, soloLoop, startClock } from "./clock.js";
 import { appCore, loadAppCore } from "../appcore/core.js";
 import { PartyEngine, makeClockBridge } from "./engine.js";
 import { compressorDelay } from "./latency.js";
@@ -26,6 +26,10 @@ const POLL_FAST_MS = 350; // near a predicted handover, or while the host loads 
 const HANDOVER_SOON = 4000;
 const TICK_MS = 200;
 const OFFLINE_AFTER = 6000; // no answer this long: tell the listener
+// A poll gives up after as long: a request that hangs (a phone that changed
+// network) used to hold the loop for good, so the timeline was never read
+// again and « hors ligne » — tested after the answer — was never shown.
+const POLL_TIMEOUT = OFFLINE_AFTER;
 const MIN_PROBES = 4;
 const FETCH_TIMEOUT = 20_000;
 
@@ -124,7 +128,6 @@ export function joinParty(pid, name) {
   let engine = null;
   let lid = null;
   let stopped = false;
-  let pollTimer = null;
   let tickTimer = null;
   let lastAnswer = performance.now();
   let wake = null;
@@ -237,7 +240,7 @@ export function joinParty(pid, name) {
         patch({ osLatency: osShown });
       }
     }, TICK_MS);
-    poll();
+    pollLoop.kick();
   })();
 
   // The clock is the app core's (Rust). The landing screen loads it before
@@ -284,22 +287,28 @@ export function joinParty(pid, name) {
   }
   takeSeat();
 
+  // One round of the timeline poll; resolves to the delay before the next.
+  // ONE loop (soloLoop): a return to the foreground asks it for a round now
+  // instead of starting a second chain beside the one in flight.
   async function poll() {
-    if (stopped) return;
+    if (stopped) return 0;
     let next = POLL_MS;
     try {
       const q = new URLSearchParams();
       if (lid) q.set("l", lid);
       if (clockEst) q.set("q", clockEst.spread.toFixed(1));
       if (engine) q.set("st", engine.status);
-      const res = await fetch(`${base}?${q}`, { cache: "no-store" });
-      if (res.status === 404) {
+      const { status, st } = await fetchWithin(`${base}?${q}`, { cache: "no-store" }, POLL_TIMEOUT, async (res) => ({
+        status: res.status,
+        st: res.ok ? await res.json() : null,
+      }));
+      if (stopped) return 0;
+      if (status === 404) {
         // Over (or it never existed). Let the music stop as it would at home.
         end("ended");
-        return;
+        return 0;
       }
-      if (res.ok) {
-        const st = await res.json();
+      if (st) {
         lastAnswer = performance.now();
         if (lid && st.me === false) takeSeat(true);
         if (engine) {
@@ -320,8 +329,9 @@ export function joinParty(pid, name) {
       /* the engine keeps playing the timeline it has */
     }
     if (performance.now() - lastAnswer > OFFLINE_AFTER) patch({ offline: true });
-    if (!stopped) pollTimer = setTimeout(poll, next);
+    return next;
   }
+  const pollLoop = soloLoop(poll);
 
   async function keepAwake() {
     try {
@@ -338,8 +348,7 @@ export function joinParty(pid, name) {
     if (document.visibilityState !== "visible") return;
     ctx.resume().catch(() => {});
     keepAwake();
-    clearTimeout(pollTimer);
-    poll();
+    pollLoop.kick();
   };
   document.addEventListener("visibilitychange", onVisible);
   const onHide = () => leaveBeacon();
@@ -358,7 +367,7 @@ export function joinParty(pid, name) {
   function end(phase) {
     if (stopped) return;
     stopped = true;
-    clearTimeout(pollTimer);
+    pollLoop.stop();
     clearInterval(tickTimer);
     if (clock) clock.stop();
     document.removeEventListener("visibilitychange", onVisible);

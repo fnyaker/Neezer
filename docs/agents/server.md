@@ -1378,3 +1378,22 @@ button never starts a second one. Jobs that need no provider resume without Deez
 `tests/test_audit_admin_static.py` checks that every file a template names exists: after the
 rebrand the templates asked for files that did not, so the script that carries the CSRF POSTs was
 a 404 and logout, scan, unlink and every delete did nothing.
+
+**The classic folder scanner never touches an archive root** (`scanner.py`). A root named
+« Deezer », or any root holding a row with a `deezer_id`/`youtube_id` (one indexed EXISTS per root),
+is neither scanned nor pruned: `deezer/local.scan_local` keeps it. Run over it, the scanner deleted
+the catalogue rows not yet archived, with their stars. A scan prunes only a volume it SAW: an empty
+or unreadable root is a volume that did not mount, and nothing is deleted.
+
+**Deleting a folder deletes its children itself** (`Folder.delete_hierarchy`, one transaction):
+`track_analysis`, `track_artist`, `track_tag` and `playlist_track` reference `track` without
+`ON DELETE CASCADE` in the SQLite/PostgreSQL base schemas although the models declare it. A SQLite
+table rebuild of those big tables was judged not safe enough; the explicit delete is portable. On
+MySQL a cascade is only real as a `CONSTRAINT … FOREIGN KEY` clause — written inline it is ignored
+(schema `20261207` adds nine). MySQL `TEXT` is 64 KB: genre model weights (130 KB to 8 MB) are
+`LONGTEXT`. `track_analysis.style` is 64 characters (genre names reach 48–64; PostgreSQL raised
+`DataError` on 24).
+
+**The login limiter counts the account by its folded name** (`ratelimit.py`), as authentication
+matches it: « Admin » and « ADMIN » each had a fresh counter. A provider error in releases is
+retried after a day, never a week's verdict.

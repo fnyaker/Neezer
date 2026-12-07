@@ -53,11 +53,54 @@ export function savedUser() {
   }
 }
 
+// A device that remembered its account before accounts carried an id owns
+// everything under the NAME form (`origin/name`): the scoped keys, the offline
+// API cache rows, every download's `meta.owner`. When /api/me then gives the id
+// this is the same person, not an account switch — treating it as one purged
+// the queue, the position and the cache, and left every download stamped with
+// an owner nobody would ever be again (rule 7). So the name-keyed owner is
+// ADOPTED instead of renamed: it is bound to the id here, once, and stays this
+// device's owner for that id. Nothing is moved, purged or reloaded, the three
+// stores never disagree half-way, and it works offline. Another account that
+// later carries the same name has another id, so it does not inherit it.
+const PIN = "auth.owner";
+
+function readPin() {
+  const ls = area("localStorage");
+  if (!ls) return null;
+  try {
+    const pin = JSON.parse(ls.getItem(PIN) || "null");
+    if (!pin || typeof pin.owner !== "string" || pin.id == null) return null;
+    return pin.owner.startsWith(origin() + "/") ? { id: String(pin.id), owner: pin.owner } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePin(id, ownerName) {
+  const ls = area("localStorage");
+  if (!ls) return false;
+  try {
+    ls.setItem(PIN, JSON.stringify({ id: String(id), owner: ownerName }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function nameOwner(user) {
+  const name = user && user.name ? String(user.name) : "";
+  return name ? origin() + "/" + name : null;
+}
+
 export function accountOwner(user) {
   if (!user || typeof user !== "object") return null;
-  if (user.id != null && String(user.id)) return origin() + "/id:" + String(user.id);
-  const name = user.name ? String(user.name) : "";
-  return name ? origin() + "/" + name : null;
+  if (user.id != null && String(user.id)) {
+    const pin = readPin();
+    if (pin && pin.id === String(user.id)) return pin.owner;
+    return origin() + "/id:" + String(user.id);
+  }
+  return nameOwner(user);
 }
 
 export function ownerPrefix(owner) {
@@ -152,9 +195,19 @@ function purgeLocal(ownerName) {
   } catch {}
 }
 
+// The remembered account had no id and the server now names it: same name,
+// an owner no id is bound to yet.
+function adopts(prev, user) {
+  if (!prev || !user || user.id == null || !String(user.id)) return false;
+  if (prev !== nameOwner(user)) return false;
+  const pin = readPin();
+  return !pin || pin.owner !== prev;
+}
+
 export function switchAccount(user) {
-  const next = accountOwner(user);
   const prev = owner;
+  let next = accountOwner(user);
+  if (next !== prev && adopts(prev, user) && writePin(user.id, prev)) next = prev;
   if (next === prev) {
     if (user) writeSaved(user);
     return { prev, next, action: null };

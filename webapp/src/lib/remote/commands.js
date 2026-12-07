@@ -125,9 +125,13 @@ export function commandFor(method, args, state) {
     case "play":
     case "pause":
     case "toggle":
-    case "next":
     case "prev":
       return { op: method, args: {} };
+    // The owner's own « Suivant » (skipNext) and a plain next are one command:
+    // the controlled player runs it as ITS skipNext either way (runCommand).
+    case "next":
+    case "skipNext":
+      return { op: "next", args: {} };
     case "jump":
     case "removeAt": {
       const t = queue[a];

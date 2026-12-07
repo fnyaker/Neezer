@@ -1157,3 +1157,34 @@ Bibliothèque's « + » at 412 px.
   answer toasts « Rien à proposer pour cette radio » (the native copy), a failure names its `failureCause`.
   The artist page's own `startRadio` swallowed both and did nothing (bughunt, 2026-12).
 
+
+- **Only a 404 is a verdict.** A 5xx, a 429, a timeout or « hors ligne » on Party, the remote
+  claim, the Library's Indisponibles/Téléchargés, Home's sections, Artist « Titres » and Import's
+  status is a failure with its cause and « Réessayer » (`LoadFailed.svelte`), never « Cette party
+  n'existe plus », « Aucun titre » or an endless skeleton. A poll that fails backs off 2 → 30 s
+  (`lib/pollbackoff.js`), stops while the tab is hidden and says « Suivi interrompu ». `LoadFailed` with its own `notFound` line (a list, not a page) prints that line, a colon and the
+  cause, then « Réessayer », for every error but a 404: it printed the bare line, so « Indisponibles »
+  on a 502 was a dead end (seen in Chromium) and History added its own button by hand.
+- **A playlist edit is checked against the order the server confirmed** (`lib/playlistledger.js`).
+  A refused mutation drops the pending queue and puts the screen back on that order; an ambiguous
+  refusal (5xx, 429) also re-reads the playlist once. Why: the screen kept its optimistic order
+  after a 500, and the next index-based removal deleted ANOTHER track on the server. An order PUT
+  captures its order when queued, not when it runs.
+- **A poll that refreshes page 1 merges, it does not replace** (`lib/showmerge.js`, Show): episodes
+  brought by « Charger plus » and their cursor stay, or the next page skipped a block. Every
+  screen's loop checks an `alive` flag set false on destroy: Réglages' job polls stacked one per
+  visit (N end toasts).
+- **A keyed `{#each}` never keys on a value that can repeat** (a playlist holding a title twice):
+  Svelte 5 throws `each_key_duplicate` in production and the public page died. Key by position or
+  by the row's own id.
+- **Global shortcuts** (`lib/shortcuts.js`) ignore any key with Ctrl/Meta/Alt (Ctrl+R cycled repeat
+  before the reload, Ctrl+S reshuffled the queue), and a screen that owns a key (the genre studio's
+  « s », Space) stops it before the player's handler acts.
+- **A lazy chunk that fails shows why and « Réessayer »** (`lib/lazychunk.js`, `ChunkFailed.svelte`)
+  instead of « … » for ever. The service worker no longer deletes the running build's chunks when it
+  stages a new one: they are pruned on a navigation once no other window is open, so a page left
+  open across an update keeps loading Réglages and Genres.
+- **Not fixed, contract change needed: history timestamps.** `/api/history` emits naive
+  server-local times that the web and both native apps read as device-local (off by the offset on a
+  UTC container). Fix order (rule 7): clients accept an offset-aware ISO AND the naive form, then the
+  server emits the offset.

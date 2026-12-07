@@ -877,6 +877,18 @@ function shuffled(arr) {
   return a;
 }
 
+// Where a track sits in `list`: the very object first (the same title can be
+// queued twice, as two rows), then the first row with the same key (a queue
+// restored from storage holds copies, never the same objects).
+function rowOf(list, track) {
+  let at = list.indexOf(track);
+  if (at < 0 && track) {
+    const key = trackKey(track);
+    at = list.findIndex((t) => trackKey(t) === key);
+  }
+  return at;
+}
+
 function createPlayer() {
   const sess = (REMOTE ? null : readSession()) || {};
   const restoredQueue = Array.isArray(sess.queue) ? sess.queue : [];
@@ -931,6 +943,10 @@ function createPlayer() {
   // the position tick has to record its index in the same coordinate space or
   // the restore would land on the wrong track.
   let savedOffset = 0;
+  // How many titles that window holds (0: nothing written yet). A capped queue
+  // whose playhead leaves [savedOffset, savedOffset + savedCount) is written
+  // again — see the subscriber.
+  let savedCount = 0;
   // When the last position tick was written, so the background path can pace
   // itself off the clock rather than off a timer the browser may not run.
   let lastPosAt = 0;
@@ -945,6 +961,17 @@ function createPlayer() {
       queue = queue.slice(start, start + cap);
       index = index - start; // still -1 when nothing was playing (start is 0)
     }
+    // The order un-shuffling goes back to is capped to the SAME titles as the
+    // window, in their original order. A head slice of it was another set of
+    // titles altogether (the window is cut from the SHUFFLED run): after a
+    // reload, turning the shuffle off replaced the queue with the first `cap`
+    // titles of the original list, and three times out of four (4 000 titles)
+    // the one playing was not among them.
+    let _orig = s._orig || null;
+    if (_orig && (start > 0 || _orig.length > cap)) {
+      const kept = new Set(queue.map(trackKey));
+      _orig = _orig.filter((t) => kept.has(trackKey(t))).slice(0, cap);
+    }
     return {
       queue,
       index,
@@ -953,7 +980,7 @@ function createPlayer() {
       context: s.context,
       shuffle: s.shuffle,
       repeat: s.repeat,
-      _orig: s._orig ? s._orig.slice(0, cap) : null,
+      _orig,
       at: Date.now(),
     };
   }
@@ -969,6 +996,7 @@ function createPlayer() {
       writeJSON(key, snap);
     }
     savedOffset = snap.start;
+    savedCount = snap.queue.length;
     logInfo("session", `queue written: n=${snap.queue.length} i=${snap.index} start=${snap.start}`,
             null, { important: true });
   }
@@ -1044,6 +1072,16 @@ function createPlayer() {
       scheduleSave();
     } else if (moved || playChanged) {
       savePos(s);
+      // A capped queue is stored as a window, and the playhead just left it (a
+      // jump far down a 4 000-title queue, or 500 titles played through): the
+      // tick now names an index the stored window does not have, so a resume
+      // would land on the window's LAST title at 0:00. Write the window again
+      // around the new position — once per exit, on the idle path, and never
+      // for a queue that fits (savedCount is then the whole queue).
+      if (moved && savedCount && s.queue.length > savedCount) {
+        const rel = s.index - savedOffset;
+        if (rel < 0 || rel >= savedCount) scheduleSave();
+      }
     } else if (Date.now() - lastPosAt >= 2000) {
       // Plain progress inside a track. Rate-limited off the CLOCK rather than a
       // timer: the store is updated ~4x/second by the audio element's
@@ -1093,6 +1131,7 @@ function createPlayer() {
       const sess = !REMOTE && activeOwner() ? readSession() : null;
       const queue = Array.isArray(sess?.queue) ? sess.queue : [];
       savedOffset = 0;
+      savedCount = 0;
       set({
         queue,
         index:
@@ -1255,9 +1294,20 @@ function createPlayer() {
         const at = s.index < 0 ? 0 : s.index + 1;
         const queue = s.queue.slice();
         queue.splice(at, 0, ...extra);
+        // Under shuffle the title also joins the order un-shuffling goes back
+        // to, right after the one that plays: left out, turning the shuffle
+        // off dropped it from the queue — and when it was the title PLAYING,
+        // swapped it for the first title of the original list.
+        let _orig = s._orig;
+        if (_orig) {
+          const cur = s.index < 0 ? -1 : rowOf(_orig, s.queue[s.index]);
+          _orig = _orig.slice();
+          _orig.splice(cur < 0 ? _orig.length : cur + 1, 0, ...extra);
+        }
         return {
           ...s,
           queue,
+          _orig,
           index: s.index < 0 ? 0 : s.index,
           playing: s.index < 0 ? true : s.playing,
         };
@@ -1269,15 +1319,25 @@ function createPlayer() {
       update((s) => {
         if (i < 0 || i >= s.queue.length) return s;
         const queue = s.queue.slice();
-        queue.splice(i, 1);
+        const [gone] = queue.splice(i, 1);
+        // Removed from the order un-shuffling goes back to as well, or turning
+        // the shuffle off brought the title back.
+        let _orig = s._orig;
+        if (_orig) {
+          const at = rowOf(_orig, gone);
+          if (at >= 0) {
+            _orig = _orig.slice();
+            _orig.splice(at, 1);
+          }
+        }
         // Emptied the queue: stop, don't leave playing=true with index -1 (which
         // kept the <audio> element playing a track no longer in the queue while
         // the UI showed "nothing playing").
-        if (!queue.length) return { ...s, queue, index: -1, playing: false };
+        if (!queue.length) return { ...s, queue, _orig: null, index: -1, playing: false };
         let index = s.index;
         if (i < s.index) index--;
         else if (i === s.index) index = Math.min(index, queue.length - 1);
-        return { ...s, queue, index };
+        return { ...s, queue, _orig, index };
       });
     },
 
@@ -1421,11 +1481,18 @@ function createPlayer() {
           const queue = [cur, ...shuffled(s.queue.filter((_, i) => i !== s.index))];
           return { ...s, shuffle, queue, index: 0, _orig };
         }
-        const base = s._orig || s.queue;
+        let base = s._orig || s.queue;
         // Find the playing track by IDENTITY first — an id lookup could point
         // at another copy when the queue holds the same track twice.
-        let index = base.indexOf(cur);
-        if (index < 0) index = base.findIndex((t) => trackKey(t) === trackKey(cur));
+        let index = cur ? rowOf(base, cur) : -1;
+        if (index < 0 && cur) {
+          // The original order does not hold the title that plays. Falling
+          // back to index 0 made ANOTHER title the current one, and the audio
+          // owner loads whatever is current: the music was cut. The playing
+          // title leads instead.
+          base = [cur, ...base];
+          index = 0;
+        }
         index = Math.max(0, index);
         return { ...s, shuffle, queue: base, index, _orig: null };
       });

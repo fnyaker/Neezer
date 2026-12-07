@@ -452,18 +452,42 @@ function setDownloading(id, on) {
 // 4 KB/s still took 27 % of a 16 KB/s link — never trickles a non-resumable
 // body: it aborts, drops what it has and asks again from byte 0. The defaults
 // are the download path, unchanged.
+//
+// A YIELD and a DROP are not the same wait. A yield ends when the player lets
+// go (`whenFree`). A drop (the request or the read FAILED) ends when the link is
+// back, which nothing announces: asking again at once spent the three resumes
+// in the same millisecond, against a network still away, and threw the partial
+// file away. So a drop waits `RESUME_WAITS` first, then for `online` if the app
+// knows the server is out of reach; the bytes received are kept throughout, and
+// a resume that brought `RESUME_EARNED` bytes earns the resumes back (a train
+// ride is many short drops, not one fatal one). Measured on a 10 s outage:
+// 3 requests in 0 ms and a failed download before; requests at +1 s and +4 s,
+// then the resume at +12 s from the byte it had, after
+// (test/audit-download-resume.test.mjs). A failure before the first byte still
+// throws at once: there is nothing to protect, and the caller says why.
 export async function fetchYielding(url, onProgress, opts = {}) {
   const {
     headers: baseHeaders = {},
     mustYield = isYielding,
     whenFree = whenClear,
     stillWanted = () => true,
+    resumeWaits = RESUME_WAITS,
   } = opts;
   const chunks = [];
   let received = 0;
   let total = 0;
   let type = "audio/flac";
   let failures = 0;
+  // Bytes read since the last failure: what a resume has to show for itself.
+  let gained = 0;
+  // A drop: counted, then waited out. Throws `e` once the resumes are spent.
+  const dropped = async (e) => {
+    if (!received) throw e;
+    if (gained >= RESUME_EARNED) failures = 0;
+    gained = 0;
+    if (++failures > RESUMES) throw e;
+    await linkBack(resumeWaits[Math.min(failures, resumeWaits.length) - 1] || 0, stillWanted);
+  };
   for (;;) {
     // Never start a request while the player needs the link.
     if (mustYield()) await whenFree();
@@ -474,8 +498,7 @@ export async function fetchYielding(url, onProgress, opts = {}) {
     try {
       res = await fetch(url, { credentials: "include", headers, signal: ctl.signal });
     } catch (e) {
-      if (!received || ++failures > RESUMES) throw e;
-      await whenFree();
+      await dropped(e);
       continue;
     }
     if (received) {
@@ -519,9 +542,17 @@ export async function fetchYielding(url, onProgress, opts = {}) {
           break;
         }
         const { done: rdone, value } = await reader.read();
-        if (rdone) return { blob: new Blob(chunks, { type }) };
+        if (rdone) {
+          // A FILE that ends before its announced length was cut cleanly (a
+          // proxy closing the body): it is a drop, never a download to store.
+          // Only a resumable file is checked: a transcode's length is an
+          // estimate (`estimateContentLength`).
+          if (resumable && received < total) throw new Error("stream truncated");
+          return { blob: new Blob(chunks, { type }) };
+        }
         chunks.push(value);
         received += value.length;
+        gained += value.length;
         if (onProgress) onProgress(total ? received / total : null);
         if (!stillWanted()) {
           ctl.abort();
@@ -537,18 +568,50 @@ export async function fetchYielding(url, onProgress, opts = {}) {
             ctl.abort();
             chunks.length = 0;
             received = 0;
+            gained = 0;
             if (++failures > RESUMES) return null;
             break;
           }
         }
       }
     } catch (e) {
-      if (!received || ++failures > RESUMES) throw e;
+      await dropped(e);
+      continue;
     }
     await whenFree();
   }
 }
 const RESUMES = 3;
+// How long a dropped download waits before each of its resumes (ms).
+const RESUME_WAITS = [1000, 3000, 8000];
+// Bytes a resume must bring for the next drop to count as a first one.
+const RESUME_EARNED = 256 * 1024;
+// How long a resume waits for `online` before asking anyway (ms).
+const OFFLINE_WAIT = 30_000;
+
+// The wait after a drop: `ms`, then for the link if the app knows it is away.
+// Bounded, so a stuck `online` cannot hold a download forever; given up early
+// when the caller no longer wants the bytes.
+async function linkBack(ms, stillWanted) {
+  if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+  if (get(online) || !stillWanted()) return;
+  await new Promise((resolve) => {
+    let unsub = () => {};
+    let done = false;
+    const end = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      unsub();
+      resolve();
+    };
+    const timer = setTimeout(end, OFFLINE_WAIT);
+    unsub = online.subscribe((v) => {
+      if (v) end();
+    });
+    if (done) unsub();
+  });
+}
 
 // Download `track` to the device at `quality` (e.g. "FLAC", "OPUS_320").
 // Returns true on success. Idempotent: a track already stored is skipped.

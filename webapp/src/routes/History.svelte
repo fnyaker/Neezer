@@ -14,7 +14,7 @@
   // rows 72 px, so the virtual offsets are exact without measuring the DOM.
   import { onMount, tick } from "svelte";
   import { push } from "svelte-spa-router";
-  import { api, failureCause, isDeezerDenied, isDeezerUnreachable } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { playThenRadio, buildTrackMenu, buildEntityMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
   import { artistLine, duration as fmtDuration } from "../lib/format.js";
@@ -287,10 +287,8 @@
     else loadMore();
   }
 
-  $: failText = error
-    ? `Historique indisponible : ${failureCause(error) || "réessayez dans un instant"}.`
-    : "";
-  $: genericFailure = !!error && !isDeezerUnreachable(error) && !isDeezerDenied(error);
+  // LoadFailed adds the cause and « Réessayer » itself.
+  $: failText = "Historique indisponible.";
 
   function when(ev) {
     const d = parseAt(ev.at);
@@ -418,11 +416,6 @@
 
   {#if error}
     <LoadFailed error={error} notFound={failText} on:retry={retry} />
-    {#if genericFailure}
-      <div class="retry-row">
-        <button class="btn btn-ghost" on:click={retry}><Icon name="refresh" size={16} /> Réessayer</button>
-      </div>
-    {/if}
   {:else if events === null}
     <Skeleton kind="list" count={8} />
   {:else if !events.length}
@@ -684,11 +677,6 @@
   }
 
   /* -- read failure -------------------------------------------------------- */
-  .retry-row {
-    display: flex;
-    justify-content: center;
-    margin-top: 14px;
-  }
   .load-error {
     margin: 8px 0 4px;
     color: var(--dim);
