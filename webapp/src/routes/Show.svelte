@@ -404,7 +404,7 @@
       return;
     }
     try {
-      const payload = await api.showTranscriptSearch(id, term, 50);
+      const payload = await api.showTranscriptSearch(data?.id || id, term, 50);
       if (mine !== searchSeq) return;
       searchHits = payload.hits || [];
       searchTotal = Number(payload.total) || searchHits.length;
@@ -769,7 +769,7 @@
         {dlBusy ? `${dlDone}/${dlTotal}…` : "Tout télécharger"}
       </button>
       {#if CAN_KEEP}
-        <button class="ghost-btn" on:click={() => openExport("podcast", id, data.title)}
+        <button class="ghost-btn" on:click={() => openExport("podcast", data.id || id, data.title)}
                 disabled={!episodes.length} title="Exporter en ZIP (clé USB, autre lecteur…)">
           <Icon name="archive" size={17} /> Exporter
         </button>
@@ -918,7 +918,7 @@
         <button
           type="button"
           class="tr-btn ghost"
-          on:click={() => openTranscriptExport(id, data.title)}
+          on:click={() => openTranscriptExport(data.id || id, data.title)}
           title="Télécharger le texte des épisodes prêts (TXT, SRT, WebVTT, Markdown)"
         >
           <Icon name="download" size={15} /> Exporter les transcriptions

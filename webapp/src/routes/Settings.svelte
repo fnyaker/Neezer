@@ -19,7 +19,7 @@
     offlineOnlyDownloaded,
     toasts,
   } from "../lib/stores.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { lanFeature } from "../lib/lan.js";
   import { fadeIn, rise } from "../lib/motion.js";
   import { listDownloads, removeTrack, clearAll } from "../lib/offline.js";
@@ -212,10 +212,13 @@
   async function refresh() {
     items = await listDownloads();
   }
-  onMount(refresh);
 
   // Admin-only: per-user upload quota (GB) applied to non-admin accounts.
+  // `quotaLoaded` is what shows the card: the bound value itself is null
+  // whenever the field is empty (Svelte's number binding), and using it as the
+  // "loaded" flag removed the card under the person backspacing the old value.
   let quotaGb = null;
+  let quotaLoaded = false;
   let quotaSaving = false;
   // Admin-only: the Deezer account credential (ARL). The server never sends the
   // value back — only whether one is set, where it comes from and its last four
@@ -242,24 +245,52 @@
     try {
       const s = await api.getSettings();
       quotaGb = s.upload_quota_gb;
+      quotaLoaded = true;
       dz = s.deezer || null;
     } catch (e) {
       dzError = e;
+      if (tab === "server") serverError = serverError || e;
     }
   }
+  // The page is still there: every poll loop and late answer checks it, so a
+  // job that runs for hours is not followed from every other screen (and a
+  // second visit does not add a second follower).
+  let alive = true;
+  onDestroy(() => (alive = false));
+  // What failed to load under Serveur: the cards it feeds are not drawn, so
+  // the tab says why and offers one « Réessayer » (it was a page that merely
+  // looked shorter).
+  let serverError = null;
+  function loadServer() {
+    serverError = null;
+    loadSettings();
+    refreshDeezerStatus();
+    loadStorage();
+    loadRules();
+    loadCleanup();
+    loadArchive();
+  }
+  function retryServer() {
+    loadServer();
+  }
   let loaded = { sources: false, server: false, discovery: false };
+  // A card whose code is its own chunk: a chunk that does not arrive (no
+  // service worker on a plain-http address, a tab older than the server's
+  // build) is a failure with a cause and a retry, not an empty pane.
+  let lazyTry = 0;
+  const chunkError = (e) => (e && e.status !== undefined ? e : { status: 0, message: e?.message });
   async function loadArchive() {
     try {
       job = await api.archiveStatus();
       if (job?.running) pollJob();
-    } catch {
-      /* ignore */
+    } catch (e) {
+      serverError = serverError || e;
     }
     try {
       mig = await api.archiveMigrateStatus();
       if (mig?.running) pollMigrate();
-    } catch {
-      /* ignore */
+    } catch (e) {
+      serverError = serverError || e;
     }
   }
   $: if ($user?.admin && CAN_ADMIN) {
@@ -269,13 +300,7 @@
       refreshDeezerStatus();
     } else if (tab === "server" && !loaded.server) {
       loaded = { ...loaded, server: true };
-      loadSettings();
-      refreshDeezerStatus();
-      loadReleases();
-      loadStorage();
-      loadRules();
-      loadCleanup();
-      loadArchive();
+      loadServer();
     } else if (tab === "discovery" && !loaded.discovery) {
       // the Nouveautés and Sources de découverte cards live here
       loaded = { ...loaded, discovery: true };
@@ -287,25 +312,40 @@
   // close artists, how far back — and a button to run it now.
   let rel = null;
   let relSaving = false;
-  let relPoll = null;
+  let relError = null;
+  let relWatching = false;
   async function loadReleases() {
+    relError = null;
     try {
       rel = await api.releasesSettings();
-    } catch {
-      rel = null;
+      // A check already running (the scheduled one, or one started before this
+      // page opened) is followed to its end: the button used to stay on
+      // « Vérification… » until the page was left.
+      if (rel?.running) watchReleases();
+    } catch (e) {
+      // What was on screen stays; with nothing to show, the tab says why.
+      if (!rel) relError = e;
     }
   }
-  async function saveReleases(key, value) {
+  // `restore` puts the control back to the STORED value: after a refusal the
+  // reload brings the same value back, and Svelte does not rewrite a DOM
+  // property whose bound value did not change — the field kept what was typed
+  // while the server held the old setting.
+  async function saveReleases(key, value, restore) {
     relSaving = true;
     try {
       rel = await api.saveReleasesSettings({ [key]: value });
-    } catch {
-      toasts.push("Réglage refusé");
+    } catch (e) {
+      toasts.push(`Réglage refusé : ${failureCause(e)}`, "error");
       await loadReleases();
+      restore?.(rel);
     } finally {
       relSaving = false;
     }
   }
+  const backTo = (el, prop, key) => (r) => {
+    if (r && el) el[prop] = prop === "checked" ? (key === "ext" ? r.ext !== false : !!r[key]) : r[key];
+  };
   let lastfmDraft = "";
   async function saveLastfm() {
     const key = lastfmDraft.trim();
@@ -319,16 +359,32 @@
   async function checkReleases() {
     try {
       rel = await api.releasesCheck();
-    } catch {
+    } catch (e) {
+      toasts.push(`Vérification impossible : ${failureCause(e)}`, "error");
       return;
     }
-    clearInterval(relPoll);
-    relPoll = setInterval(async () => {
-      await loadReleases();
-      if (!rel?.running) clearInterval(relPoll);
-    }, 2000);
+    watchReleases();
   }
-  onDestroy(() => clearInterval(relPoll));
+  // One request at a time, 2 s after the previous ANSWER (an interval stacked
+  // them on a link slower than its period), until the check ends, a read
+  // fails, or the page is left.
+  async function watchReleases() {
+    if (relWatching) return;
+    relWatching = true;
+    try {
+      while (alive && rel?.running) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!alive) break;
+        try {
+          rel = await api.releasesSettings();
+        } catch {
+          break;
+        }
+      }
+    } finally {
+      relWatching = false;
+    }
+  }
 
   async function refreshDeezerStatus(force = false) {
     if (!$user?.admin || !CAN_ADMIN) return;
@@ -424,9 +480,12 @@
     jobPolling = true;
     try {
       for (;;) {
-        job = await api.archiveStatus();
+        const now = await api.archiveStatus();
+        if (!alive) return;
+        job = now;
         if (!job.running) break;
         await new Promise((r) => setTimeout(r, 1500));
+        if (!alive) return;
       }
       if (job && job.total) {
         const bits = [`${job.archived} archivé(s)`];
@@ -463,9 +522,12 @@
     migPolling = true;
     try {
       for (;;) {
-        mig = await api.archiveMigrateStatus();
+        const now = await api.archiveMigrateStatus();
+        if (!alive) return;
+        mig = now;
         if (!mig.running) break;
         await new Promise((r) => setTimeout(r, 2000));
+        if (!alive) return;
       }
       toasts.push(
         mig.failed
@@ -513,8 +575,9 @@
     try {
       rulesMeta = await api.archiveRules();
       rules = { ...rulesMeta.rules };
-    } catch {
+    } catch (e) {
       rules = null;
+      serverError = serverError || e;
     }
   }
 
@@ -576,8 +639,9 @@
     if (!$user?.admin || !CAN_ADMIN) return;
     try {
       store = await api.storage();
-    } catch {
+    } catch (e) {
       store = null;
+      serverError = serverError || e;
     }
   }
   $: diskPct =
@@ -599,7 +663,8 @@
 
   async function saveQuota() {
     const v = Number(quotaGb);
-    if (!Number.isFinite(v) || v < 0) {
+    // An empty field is null, and Number(null) is 0 — « illimité ».
+    if (quotaGb === null || quotaGb === "" || !Number.isFinite(v) || v < 0) {
       toasts.push("Valeur de quota invalide", "error");
       return;
     }
@@ -614,7 +679,9 @@
     }
   }
   // Reload the list whenever the downloaded set changes (add / remove).
-  $: $downloads, refresh();
+  // …and only where the list or its count is on screen: the read is the whole
+  // IndexedDB store, and it ran twice on every mount, whatever the category.
+  $: if (tab === "downloads" || sub === "downloads") $downloads, refresh();
 
   $: qualityLabel = (id) => QUALITIES.find((q) => q.id === id)?.label || id;
   $: cachePct = $playCacheLimit ? Math.min(100, ($playCacheSize / $playCacheLimit) * 100) : 0;
@@ -895,12 +962,19 @@
 {/if}
 
 {#if tab === "users" && $user?.admin && ADMIN()}
-  {#await import("../components/AdminUsers.svelte") then { default: AdminUsers }}
-    <AdminUsers />
-  {/await}
+  {#key lazyTry}
+    {#await import("../components/AdminUsers.svelte") then { default: AdminUsers }}
+      <AdminUsers />
+    {:catch e}
+      <LoadFailed error={chunkError(e)} inline on:retry={() => lazyTry++} />
+    {/await}
+  {/key}
 {/if}
 
 {#if tab === "server"}
+{#if $user?.admin && CAN_ADMIN && serverError}
+  <LoadFailed error={serverError} inline on:retry={retryServer} />
+{/if}
 {#if $user?.admin && CAN_ADMIN}
 <section class="card">
   <h2>Archive du serveur</h2>
@@ -1045,9 +1119,13 @@
 {/if}
 
 {#if $user?.admin && CAN_ADMIN}
-  {#await import("../components/TranscribeSettings.svelte") then { default: TranscribeSettings }}
-    <TranscribeSettings />
-  {/await}
+  {#key lazyTry}
+    {#await import("../components/TranscribeSettings.svelte") then { default: TranscribeSettings }}
+      <TranscribeSettings />
+    {:catch e}
+      <LoadFailed error={chunkError(e)} inline on:retry={() => lazyTry++} />
+    {/await}
+  {/key}
 {/if}
 
 {#if $user?.admin && CAN_ADMIN && rules}
@@ -1228,30 +1306,33 @@
 
 {#if CAN_KEEP}<DislikedTracks />{/if}
 
+{#if $user?.admin && CAN_ADMIN && !rel && relError}
+  <LoadFailed error={relError} inline on:retry={loadReleases} />
+{/if}
 {#if $user?.admin && CAN_ADMIN && rel}
   <section class="card">
     <h2>Nouveautés</h2>
     <label class="rule">
-      <input type="checkbox" checked={rel.on} disabled={relSaving} on:change={(e) => saveReleases("on", e.currentTarget.checked)} />
+      <input type="checkbox" checked={rel.on} disabled={relSaving} on:change={(e) => saveReleases("on", e.currentTarget.checked, backTo(e.currentTarget, "checked", "on"))} />
       <span>Vérifier les nouveautés automatiquement</span>
     </label>
     {#if rel.on}
       <div class="rel-grid">
         <label class="rel-field">
           <span>Vérifier toutes les</span>
-          <span class="rel-input"><input type="number" min="1" max="168" value={rel.every} disabled={relSaving} on:change={(e) => saveReleases("every", e.currentTarget.value)} /> h</span>
+          <span class="rel-input"><input type="number" min="1" max="168" value={rel.every} disabled={relSaving} on:change={(e) => saveReleases("every", e.currentTarget.value, backTo(e.currentTarget, "value", "every"))} /> h</span>
         </label>
         <label class="rel-field">
           <span>Plus écoutés suivis par personne</span>
-          <span class="rel-input"><input type="number" min="0" max="200" value={rel.listened} disabled={relSaving} on:change={(e) => saveReleases("listened", e.currentTarget.value)} /></span>
+          <span class="rel-input"><input type="number" min="0" max="200" value={rel.listened} disabled={relSaving} on:change={(e) => saveReleases("listened", e.currentTarget.value, backTo(e.currentTarget, "value", "listened"))} /></span>
         </label>
         <label class="rel-field">
           <span>Artistes proches par favori</span>
-          <span class="rel-input"><input type="number" min="0" max="5" value={rel.close} disabled={relSaving} on:change={(e) => saveReleases("close", e.currentTarget.value)} /></span>
+          <span class="rel-input"><input type="number" min="0" max="5" value={rel.close} disabled={relSaving} on:change={(e) => saveReleases("close", e.currentTarget.value, backTo(e.currentTarget, "value", "close"))} /></span>
         </label>
         <label class="rel-field">
           <span>Sorties des derniers</span>
-          <span class="rel-input"><input type="number" min="7" max="365" value={rel.window} disabled={relSaving} on:change={(e) => saveReleases("window", e.currentTarget.value)} /> jours</span>
+          <span class="rel-input"><input type="number" min="7" max="365" value={rel.window} disabled={relSaving} on:change={(e) => saveReleases("window", e.currentTarget.value, backTo(e.currentTarget, "value", "window"))} /> jours</span>
         </label>
       </div>
     {/if}
@@ -1270,7 +1351,7 @@
   <section class="card">
     <h2>Sources de découverte</h2>
     <label class="rule">
-      <input type="checkbox" checked={rel.ext !== false} disabled={relSaving} on:change={(e) => saveReleases("ext", e.currentTarget.checked)} />
+      <input type="checkbox" checked={rel.ext !== false} disabled={relSaving} on:change={(e) => saveReleases("ext", e.currentTarget.checked, backTo(e.currentTarget, "checked", "ext"))} />
       <span>Artistes proches selon ListenBrainz et MusicBrainz</span>
     </label>
     <div class="arl-row">
@@ -1368,7 +1449,7 @@
 {/if}
 
 {#if tab === "server"}
-{#if $user?.admin && CAN_ADMIN && quotaGb !== null}
+{#if $user?.admin && CAN_ADMIN && quotaLoaded}
   <section class="card">
     <h2>Quota d'upload (utilisateurs non-admin)</h2>
     <div class="quota-row">
