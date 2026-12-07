@@ -275,6 +275,15 @@ integrate what a shader cannot (a camera's travel, a stepped rotation, a runner'
 floats of `state` and a ring of eight `(birth, power, a, b)` events (`worlds/kit.js`). The rules,
 each of which a world broke once:
 
+- **A phase is integrated, never a clock times a speed that changes.** `phase += speed * dt` in
+  the driver; `uClock.x * speed` jumped on every frame where the speed moved (a drop, a breakdown
+  fade): rain 0.443 per frame, lasers 1.79, slices 5.69 → 0.024 / 0.059 / 0.003. A long clock
+  wraps at the period its shader is exactly periodic in (microwave 945, pixels 1 472 with its
+  hashes keyed to it, warehouse's noise by `mod` on whole rows) — float32 lost the grooves of the
+  vinyl after 47 s and the warehouse normals after ~4 h. A threshold on an eased value is crossed
+  by blending, never by an `if` (stage, shatter: 1.78 in one frame → 0.17). A drop stamp starts
+  as « no drop yet », not -1e9 ago, or a world opened after a drop flashes. No shake above
+  ~15 Hz: a 60 Hz screen cannot show 24–31 Hz.
 - **The driver gets seconds; it must spend beats.** `dt / m.beat`, `m.overBeats(n)`,
   `m.ease(v, target, beats, dt)`. Events are stamped in beats and aged in the shader against
   `uClock.x`. The two deliberate exceptions are perceptual, not musical: a flash's decay, and a

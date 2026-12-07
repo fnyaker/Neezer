@@ -63,6 +63,26 @@ export function readRefusal(frame) {
   return { status, message, code: body?.code || null, body, ...(status === 0 ? { offline: true } : {}) };
 }
 
+// The export routes answer in English (export.py) or with a code
+// (transcribe.py): the refusals a person can act on, in their words. Anything
+// else is left to api.js#failureCause (HTTP status and message).
+const KNOWN = [
+  [(e) => e.code === "export_running" || /export already running/i.test(e.message), "un export est déjà en cours : réessayez quand il sera terminé"],
+  [(e) => e.code === "rate_limited", "trop de demandes : réessayez dans un instant"],
+  [(e) => e.code === "not_ready", "aucune transcription n'est encore prête"],
+  [(e) => /ffmpeg unavailable/i.test(e.message), "la conversion audio est indisponible sur le serveur"],
+  [(e) => e.status === 404 && /^empty$/i.test(e.message), "rien à exporter"],
+  [(e) => e.status === 404, "introuvable sur le serveur"],
+];
+
+/** A refusal in French when it is one of the known ones, else "". */
+export function refusalText(err) {
+  if (!err) return "";
+  const e = { ...err, message: String(err.message || "") };
+  for (const [is, text] of KNOWN) if (is(e)) return text;
+  return "";
+}
+
 /**
  * Start the download of `url` (same origin). Returns `{ cancel }`.
  * @param {string} url

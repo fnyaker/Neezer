@@ -105,11 +105,12 @@ test("a download (no document, no load) reports nothing; cancel drops the frame"
 test("an initial about:blank load is not taken for the answer", () => {
   const { doc, frames } = fakeDoc();
   const got = [];
-  startDownload("/api/x", { doc, onRefused: (e) => got.push(e), keepMs: 1e9 });
+  const d = startDownload("/api/x", { doc, onRefused: (e) => got.push(e), keepMs: 1e9 });
   frames[0].contentDocument = { URL: "about:blank", body: { textContent: "" } };
   frames[0].fire("load");
   assert.equal(got.length, 0);
   assert.equal(frames[0].listening, true);
+  d.cancel();
 });
 
 test("no export sheet navigates the app to an /api URL any more", () => {
