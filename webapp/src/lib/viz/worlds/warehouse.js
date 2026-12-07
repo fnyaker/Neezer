@@ -29,6 +29,14 @@
 //   strobe  kick strobe strength  steps   march budget (x the tier's)
 //   warm    sodium vs the palette  heads   moving-head strength
 
+// Where the camera's travel wraps: 256 pairs of moving-head bays (4 bays,
+// 8.8 units), so the pillars, the lamps, the strobes, the heads' colours and
+// the floor's streaks are all the same one wrap on. A travel that never
+// wrapped reached z = 3.4e4 in eight hours at 128 BPM, where float32 steps of
+// 0.004 are coarser than the normals' 0.003 differences and a fifth of the
+// camera's step per frame.
+const WRAP = 2252.8;
+
 export default {
   id: "warehouse",
   uses: ["noise3"],
@@ -38,6 +46,19 @@ export default {
   fragment: `
 const float BAY = 2.2;   // distance between pillar rows
 const float AISLE = 1.6; // half-width of the aisle
+const float WRAP = ${WRAP.toFixed(1)};
+
+// noise3 at q·s + off, made periodic in q.z with the camera's wrap: over the
+// last few units of each period it crossfades into the noise one period back,
+// so the haze and the concrete are continuous where the travel wraps (only the
+// rays that cross that seam pay a second sample).
+float wnoise(vec3 q, vec3 s, vec3 off) {
+  vec3 a = vec3(q.xy, mod(q.z, WRAP));
+  float n = noise3(a * s + off);
+  float w = smoothstep(WRAP - 6.0, WRAP, a.z);
+  if (w > 0.0) n = mix(n, noise3((a - vec3(0.0, 0.0, WRAP)) * s + off), w);
+  return n;
+}
 
 float sdBoxL(vec3 p, vec3 b) { vec3 q = abs(p) - b; return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0); }
 
@@ -128,7 +149,7 @@ void main() {
     // The haze: denser near the floor, drifting, and thin — fog you only see
     // where light crosses it.
     float dens = (0.016 + 0.014 * exp(-(pos.y + 1.0) * 2.0)) * P_FOG;
-    dens *= 0.5 + 1.0 * noise3(pos * 0.8 + vec3(bars * 0.2, 0.0, bars * 0.05));
+    dens *= 0.5 + 1.0 * wnoise(pos, vec3(0.8), vec3(bars * 0.2, 0.0, bars * 0.05));
     // The nearest lamp over the aisle: a tight cone pointing down.
     float lz = floor(pos.z / BAY + 0.5) * BAY;
     vec3 dl = pos - vec3(0.0, 2.05, lz);
@@ -150,7 +171,7 @@ void main() {
         for (int k = 0; k < 2; k++) {
           float side = k == 0 ? -1.0 : 1.0;
           vec3 O = headAt(row, side);
-          vec3 D = headDir(row, side, bars, cue);
+          vec3 D = headDir(mod(row, WRAP / (2.0 * BAY)), side, bars, cue);
           vec3 v = pos - O;
           float along = dot(v, D);
           if (along > 0.0) {
@@ -184,13 +205,13 @@ void main() {
     // what outlines a pillar against lit fog.
     float rimB = pow(1.0 - max(dot(n, -rd), 0.0), 3.0) * exp(-(farZ - pos.z) * 0.12);
     // Concrete: rough, a little stained.
-    float grime = 0.6 + 0.4 * noise3(pos * vec3(3.0, 1.5, 3.0));
+    float grime = 0.6 + 0.4 * wnoise(pos, vec3(3.0, 1.5, 3.0), vec3(0.0));
     vec3 conc = vec3(0.06) * grime;
     vec3 surf = conc * (sodium * diff * lampK * 1.6 + strobeC * sdiff * strobeK * 2.0) + backC * rimB * backK * 0.05;
     // The wet floor: a sheen that catches the lamps and the far wall.
     if (pos.y < -0.99) {
       vec3 rr = reflect(rd, n);
-      rr.xz += (noise3(pos * 6.0) - 0.5) * 0.04;
+      rr.xz += (wnoise(pos, vec3(6.0), vec3(0.0)) - 0.5) * 0.04;
       surf += sodium * pow(max(dot(rr, normalize(L)), 0.0), 40.0) * lampK * 0.4;
       surf += strobeC * pow(max(dot(rr, normalize(S)), 0.0), 40.0) * strobeK * 0.4;
       surf += backC * backK * 0.03 * smoothstep(0.0, 0.3, rr.z) * exp(-(farZ - pos.z) * 0.1);
@@ -203,7 +224,7 @@ void main() {
           for (int k = 0; k < 2; k++) {
             float side = k == 0 ? -1.0 : 1.0;
             vec3 O = headAt(row, side);
-            vec3 D = headDir(row, side, bars, cue);
+            vec3 D = headDir(mod(row, WRAP / (2.0 * BAY)), side, bars, cue);
             float along = (-1.0 - O.y) / D.y;
             vec3 P = O + D * along;
             float w = 0.03 + along * 0.032;
@@ -244,6 +265,7 @@ void main() {
       step(dt, m) {
         // One bay (2.2 units) every four beats, a little faster as it drives.
         travel += (dt / m.beat) * (2.2 / 4) * (0.7 + 0.5 * m.drive + 0.6 * m.build) * (1 - 0.5 * m.breakdown);
+        if (travel >= WRAP) travel -= WRAP;
         state[0] = travel;
       },
     };

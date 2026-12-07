@@ -18,7 +18,7 @@
   import { openReplace, toasts, clearUnavailable, unavailableChanged, isAdmin } from "../lib/stores.js";
   import { invalidatePlaylists, loadFavorites, buildTrackMenu } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
-  import { previewing, togglePreview, applyReplacement, pollJob } from "../lib/replace.js";
+  import { previewing, togglePreview, applyReplacement, deleteInChunks } from "../lib/replace.js";
   import { artistLine, duration as fmtDuration } from "../lib/format.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -52,7 +52,10 @@
   const MAX_IN_FLIGHT = 2;
 
   function want(id) {
-    if (!CAN_KEEP || sugg.has(id)) return;
+    // "error" is not an answer about the track (Deezer unreachable, offline):
+    // it stays retryable instead of standing as « no safe match » for the
+    // page's life (audit webcomp06-08).
+    if (!CAN_KEEP || (sugg.has(id) && sugg.get(id) !== "error")) return;
     sugg.set(id, "loading");
     suggVersion++;
     waiting.push(id);
@@ -141,7 +144,10 @@
 
   // -- selection -----------------------------------------------------------------
   let selected = new Set();
-  let anchor = null; // the index a shift-click extends from
+  // The ROW a shift-click extends from, by id: an index would point at another
+  // title once rows above it are replaced or the list is refetched (audit
+  // webcomp06-09).
+  let anchorId = null;
 
   // A refetched list may have lost rows: a selection never outlives its row.
   $: {
@@ -157,7 +163,8 @@
   function toggle(i, e) {
     const id = idOf(tracks[i]);
     const on = !selected.has(id);
-    if (e?.shiftKey && anchor !== null && anchor < tracks.length) {
+    const anchor = anchorId === null ? -1 : tracks.findIndex((t) => idOf(t) === anchorId);
+    if (e?.shiftKey && anchor >= 0) {
       const [a, b] = anchor < i ? [anchor, i] : [i, anchor];
       for (let k = a; k <= b; k++) {
         const kid = idOf(tracks[k]);
@@ -166,25 +173,31 @@
       }
     } else if (on) selected.add(id);
     else selected.delete(id);
-    anchor = i;
+    anchorId = id;
     selected = selected;
     confirming = false;
   }
 
   function toggleAll() {
     selected = allOn ? new Set() : new Set(tracks.map(idOf));
-    anchor = null;
+    anchorId = null;
     confirming = false;
   }
 
   // -- bulk deletion -----------------------------------------------------------
-  const CHUNK = 200; // the server's cap per request
   let confirming = false;
-  let progress = null; // { done, total } while a deletion runs
+  let progress = null; // { done, total, stalled } while a deletion runs
 
   const KEPT_WHY = {
     archived: "archivé sur le serveur",
     playable: "de nouveau lisible sur Deezer",
+  };
+  // Why the server kept a title it was asked to delete (availability.py#verify_gone).
+  const KEPT_CAUSE = {
+    "no provider": "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu",
+    inconclusive: "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard",
+    "unknown track": "titre introuvable sur le serveur",
+    error: "erreur du serveur pendant la suppression",
   };
 
   async function deleteSelected() {
@@ -196,31 +209,16 @@
     confirming = false;
     const ids = [...selected];
     setPending(ids, "delete");
-    progress = { done: 0, total: ids.length };
-    const deleted = [];
-    const kept = [];
-    let failed = 0;
-    for (let i = 0; i < ids.length; i += CHUNK) {
-      const part = ids.slice(i, i + CHUNK);
-      const base = i;
-      try {
-        const r = await api.deleteTracks(part);
-        const s = await pollJob(r.job, (st) => {
-          progress = { done: base + (st.done || 0), total: ids.length };
-        }, { every: 700 });
-        if (!s || !s.ok) {
-          failed += part.length - (s?.deleted?.length || 0);
-          deleted.push(...(s?.deleted || []));
-          continue;
-        }
-        deleted.push(...s.deleted);
-        kept.push(...s.kept);
-        failed += (s.missing || []).length;
-      } catch {
-        failed += part.length;
-      }
-      progress = { done: Math.min(ids.length, base + part.length), total: ids.length };
-    }
+    progress = { done: 0, total: ids.length, stalled: false };
+    // One job at a time, followed to its real end: a lost status read is
+    // retried (lib/jobpoll.js), never counted as a failed chunk (audit
+    // webcomp06-07), and the next chunk waits for the server to finish.
+    const { deleted, kept, failed } = await deleteInChunks(ids, {
+      onProgress: (p) => {
+        if (p.stalled !== undefined) progress = { ...progress, stalled: true };
+        else progress = { done: p.done, total: p.total, stalled: false };
+      },
+    });
     setPending(ids, null);
     progress = null;
 
@@ -245,16 +243,16 @@
           : `${playable.length} titres conservés : ils sont en fait lisibles`
       );
     }
-    const unsure = kept.length - playable.length + failed;
-    if (unsure) {
-      const off = kept.some((k) => k.reason === "no provider");
-      toasts.push(
-        `${unsure} titre${unsure > 1 ? "s" : ""} non supprimé${unsure > 1 ? "s" : ""} : ` +
-          (off
-            ? "le proxy Deezer est désactivé, impossible de vérifier qu'ils ont disparu"
-            : "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard"),
-        "error"
-      );
+    // Every other title that is still here, grouped by its own cause.
+    const causes = new Map();
+    for (const k of kept) {
+      if (KEPT_WHY[k.reason]) continue;
+      const cause = KEPT_CAUSE[k.reason] || "Deezer n'a pas pu confirmer qu'ils ont disparu, réessayez plus tard";
+      causes.set(cause, (causes.get(cause) || 0) + 1);
+    }
+    for (const f of failed) causes.set(f.cause, (causes.get(f.cause) || 0) + 1);
+    for (const [cause, n] of causes) {
+      toasts.push(`${n} titre${n > 1 ? "s" : ""} non supprimé${n > 1 ? "s" : ""} : ${cause}`, "error");
     }
     // The truth, now that the server is done: verdicts it cleared on the way
     // (archived, playable) leave the list on the refetch.
@@ -278,7 +276,9 @@
       {#if allOn}<Icon name="check" size={14} />{:else if count}<Icon name="minus" size={14} />{/if}
     </button>
     {#if progress}
-      <span class="bar-txt">Suppression… {progress.done} / {progress.total}</span>
+      <span class="bar-txt">
+        {progress.stalled ? "Connexion perdue, nouvelle tentative…" : `Suppression… ${progress.done} / ${progress.total}`}
+      </span>
       <span class="bar-prog"><span style={`transform:scaleX(${progress.done / progress.total})`}></span></span>
     {:else if count}
       <span class="bar-txt">{count} sélectionné{count > 1 ? "s" : ""}</span>
@@ -371,6 +371,9 @@
                 </button>
               </div>
             {/each}
+          {:else if s === "error"}
+            <span class="sug-note">Suggestions indisponibles</span>
+            <button class="sug-retry" on:click={() => want(id)}>Réessayer</button>
           {:else}
             <span class="sug-note">Pas de correspondance sûre</span>
           {/if}
@@ -720,5 +723,17 @@
   .sug-note {
     font-size: 0.8rem;
     color: var(--text-dim);
+  }
+  .sug-retry {
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--bg-hover);
+    color: var(--text);
+    font-weight: 600;
+    font-size: 0.78rem;
+    transition: border-color var(--dur-instant) var(--ease-standard);
+  }
+  .sug-retry:hover {
+    border-color: var(--accent);
   }
 </style>

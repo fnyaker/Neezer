@@ -45,17 +45,22 @@ float rbox2(vec2 p, vec2 b, float r) {
 }
 
 float standH() { return 0.052; }
+// The height of the free band under the artwork: uHoleR.z is its TOP in
+// p-space (y up, the frame's bottom at -1), so the band is uHoleR.z + 1. The
+// sign was once flipped, which made every band "negative" and pinned the globe
+// to its 0.12 floor whatever room the artwork left.
+float bandH() { return uHoleR.z + 1.0; }
 // The electrode: centred, or in the free band under the artwork on a phone.
 vec2 lampCore() {
   if (uHole.z > 0.0) {
-    float room = max(0.24, -1.0 - uHoleR.z);
+    float room = max(0.24, bandH());
     float R = clamp(room * 0.36, 0.12, 0.42);
     return vec2(0.0, uHoleR.z - R - room * 0.06);
   }
   return vec2(0.0, 0.18);
 }
 float lampR() {
-  if (uHole.z > 0.0) return clamp((-1.0 - uHoleR.z) * 0.36, 0.12, 0.42);
+  if (uHole.z > 0.0) return clamp(bandH() * 0.36, 0.12, 0.42);
   return 0.79;
 }
 

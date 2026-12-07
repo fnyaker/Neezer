@@ -159,6 +159,30 @@ export function segmentAt(segments, seconds) {
   return found;
 }
 
+/**
+ * Where the transcript panel should turn its page while listening, in seconds
+ * (the `at` of the page request), or null to stay. A page is a window of the
+ * transcript (`offset`, `segments.length` of `total` lines): once the voice is
+ * past the page's last line — beyond its end plus `slack`, so a pause after it
+ * is not a turn — and lines exist after it, or before the page's first line on
+ * a later page (a seek back), the page that holds it is the one to show.
+ * Without it the last line stayed « current » for the rest of the episode
+ * (audit webcomp06-05).
+ */
+export function pageTurnAt(segments, offset, total, seconds, slack = 2) {
+  if (!Array.isArray(segments) || !segments.length) return null;
+  const at = Number(seconds);
+  if (!Number.isFinite(at)) return null;
+  const first = segments[0];
+  const last = segments[segments.length - 1];
+  const lastEnd = Number(last.end ?? last.start);
+  const firstStart = Number(first.start);
+  const from = Math.max(0, Math.floor(Number(offset) || 0));
+  if (Number.isFinite(lastEnd) && at > lastEnd + slack && from + segments.length < (Number(total) || 0)) return at;
+  if (Number.isFinite(firstStart) && at < firstStart - slack && from > 0) return at;
+  return null;
+}
+
 export function pageInfo(offset, limit, total) {
   const step = Math.max(1, Math.floor(Number(limit) || 1));
   const count = Math.max(0, Math.floor(Number(total) || 0));

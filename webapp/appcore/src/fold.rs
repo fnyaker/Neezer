@@ -18,7 +18,8 @@
 /// The base letters for U+00C0..U+017F, one or two ASCII bytes each (a
 /// second byte of 0 means one). Latin-1 Supplement and Latin Extended-A:
 /// French, German, Spanish, Portuguese, the Nordic languages, Polish, Czech,
-/// Hungarian, Turkish, Romanian, the Baltic languages.
+/// Hungarian, Turkish, Romanian (its comma-below Ș/Ț, in Latin Extended-B,
+/// are matched in `fold_char`), the Baltic languages.
 const LATIN: [[u8; 2]; 192] = {
     const fn one(c: u8) -> [u8; 2] {
         [c, 0]
@@ -99,6 +100,9 @@ fn fold_char(c: char, out: &mut Vec<u8>) {
         return;
     }
     match u {
+        // Romanian's comma-below letters, past Latin Extended-A: Ș ș Ț ț.
+        0x0218 | 0x0219 => out.push(b's'),
+        0x021A | 0x021B => out.push(b't'),
         // Combining diacritical marks: text that arrives decomposed (NFD)
         // carries its accents as separate characters.
         0x0300..=0x036F => {}
@@ -225,6 +229,10 @@ mod tests {
         assert_eq!(f("ΑΒΓ"), "αβγ");
         assert_eq!(f("Ñandú"), "nandu");
         assert_eq!(f("İstanbul"), "istanbul");
+        // Romanian is written with the comma-below letters (U+0218..U+021B),
+        // which sit past Latin Extended-A; the cedilla forms are in the table.
+        assert_eq!(f("Știri Țară"), "stiri tara");
+        assert_eq!(f("ș ț Ş ţ"), "s t s t");
     }
 
     #[test]

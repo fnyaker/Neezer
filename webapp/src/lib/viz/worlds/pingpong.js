@@ -27,7 +27,10 @@
 
 import { onStamp } from "./kit.js";
 
-const SPARKS = 420;
+// Thirty sparks for each of the two strikes that can be alive at once (a
+// spark lives 1.6 beats, a strike is a beat): it was 420, "the last fourteen
+// strikes", of which 360 instances were always dead.
+const SPARKS = 60;
 
 const SHARED = `
 // The court's half-width and the ball's radius, in p-space.
@@ -211,15 +214,18 @@ void main() {
 void particle(int id, out vec2 pos, out vec2 axis, out float width, out vec4 col, out float kind) {
   float j = float(id);
   col = vec4(0.0); pos = vec2(0.0); axis = vec2(0.0); width = 0.0; kind = 0.0;
-  // Thirty sparks per strike, for the last fourteen strikes; each strike is a
-  // whole beat, so its sparks are born and die on the beat clock.
-  float per = 30.0;
-  float slot = floor(j / per);
+  // Thirty sparks per strike, for the two strikes that can still be alive
+  // (this beat's and the last one's, which dies at 1.6 beats); each strike is
+  // a whole beat, so its sparks are born and die on the beat clock. The two
+  // strikes alternate through the ids, so the quality tier's share (which
+  // keeps the low ids) thins both strikes alike instead of dropping one.
+  float slot = mod(j, 2.0);
+  float sp = floor(j / 2.0);
   float tb = uClock.x * uSpeed;
   float strike = floor(tb) - slot;
   float age = tb - strike;
   if (age > 1.6 || age < 0.0) return;
-  vec3 h = hash31(j * 1.13 + strike * 7.7);
+  vec3 h = hash31(sp * 1.13 + strike * 7.7);
   if (h.z > 0.45 + 0.55 * uFlow.x + 0.3 * uHit.y) return;
   vec2 at = ballAt(strike + 1e-3, 0.0);
   float sx = sign(at.x);

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Build the whole-track measures (webapp/measure) into src/lib/measure/measure.wasm.
-// WIP: nothing in the app loads it yet (docs/claude/client-analysis.md). The binary
-// is committed so building the SPA never needs Rust; test/measure.test.mjs fails if it
-// no longer matches the source next to it.
+// Build the whole-track measures (webapp/measure) into src/lib/measure/measure.wasm,
+// which the client-PC analysis loads (lib/analysis/client.js, measure.js, embed.js;
+// docs/agents/analysis-genre.md, "Analysis on the client PC"). Unlike the other wasm
+// binaries it is NOT committed (gitignored): CI (webapp.yaml) and the Dockerfile build it
+// from this crate, so a local SPA build needs `npm run wasm` first. test/measure.test.mjs
+// fails if the binary on disk no longer matches the source next to it.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";

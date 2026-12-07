@@ -16,6 +16,7 @@ import {
 } from "./stores.js";
 import { invalidatePlaylists, loadFavorites } from "./actions.js";
 import { trackKey, trackRef } from "./trackkey.js";
+import { pollJob as followJob } from "./jobpoll.js";
 
 // -- preview -----------------------------------------------------------------
 // Same pipeline as the player: the /api/stream URL at the quality you listen
@@ -94,20 +95,172 @@ export async function applyReplacement(target, candidate) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Follow a replace/delete job until it ends (lib/jobpoll.js: a read that lands
+ * late is dropped, a failed read is retried with a doubling delay). Resolves
+ *   { status }          the job ended (`status.ok` says how);
+ *   { status, timeout } `max` reads saw it still running;
+ *   { lost }            it cannot be followed any more: the server no longer
+ *                       knows the job (404 — it restarted), the session ended,
+ *                       or `maxFailures` reads in a row failed.
+ * One failed read is never the end: on a phone link one request in a hundred
+ * simply does not come back (audit webcomp06-07).
+ */
+export function followJobToEnd(
+  job,
+  onProgress,
+  {
+    read = (j) => api.replaceStatus(j),
+    every = 1000,
+    max = Infinity,
+    maxFailures = Infinity,
+    maxDelay = 15000,
+    setTimer,
+    clearTimer,
+  } = {}
+) {
+  return new Promise((resolve) => {
+    let reads = 0;
+    const timers = {};
+    if (setTimer) timers.setTimer = setTimer;
+    if (clearTimer) timers.clearTimer = clearTimer;
+    const f = followJob({
+      read: () => read(job),
+      every,
+      maxDelay,
+      ...timers,
+      onData: (s) => {
+        reads += 1;
+        if (!s || !s.running) {
+          resolve({ status: s || null });
+          return false;
+        }
+        onProgress?.(s, null);
+        if (reads >= max) {
+          resolve({ status: s, timeout: true });
+          return false;
+        }
+        return true;
+      },
+      onError: (err, failures) => {
+        const final = err && (err.status === 404 || err.status === 401 || err.status === 403);
+        if (final || failures >= maxFailures) {
+          resolve({ lost: err || { status: 0 } });
+          return false;
+        }
+        onProgress?.(null, err);
+        return true;
+      },
+    });
+    f.later(every);
+  });
+}
+
 /** Poll a replace/delete job until it ends; resolves its final status (or null). */
-export async function pollJob(job, onProgress, { every = 1000, max = 600 } = {}) {
-  for (let i = 0; i < max; i++) {
-    await sleep(every);
-    let s;
-    try {
-      s = await api.replaceStatus(job);
-    } catch {
-      return null;
+export async function pollJob(job, onProgress, { every = 1000, max = 600, maxFailures = 6 } = {}) {
+  const r = await followJobToEnd(job, (s) => s && onProgress?.(s), { every, max, maxFailures });
+  return r.status && !r.timeout ? r.status : null;
+}
+
+// Why a request of the bulk deletion failed, for the person (rule 2: the
+// cause, never a count alone).
+function deletionCause(err) {
+  if (!err || err.status === 0) return "le serveur ne répond pas (réseau)";
+  if (err.status === 401) return "session expirée : reconnectez-vous";
+  if (err.status === 403) return "accès refusé";
+  if (err.status === 404) return "le serveur a perdu la suppression en cours (redémarrage ?)";
+  if (err.status === 409) return "une autre suppression est déjà en cours";
+  if (err.status === 429) return "le serveur est occupé par d'autres suppressions";
+  if (err.status >= 500) return `erreur du serveur (HTTP ${err.status})`;
+  return err.message || `HTTP ${err.status}`;
+}
+
+/**
+ * Delete `ids` in chunks of `chunk` (the server's cap per request), ONE job at
+ * a time: the server runs one deletion per person and answers 409 to a second,
+ * so the next chunk is sent only once the previous job has really ended — a
+ * lost status read is retried, never taken for its end. A 409 that names the
+ * job still running (another tab, or our own POST whose answer was lost) is
+ * followed to its end and this chunk sent once more; a 429 waits once.
+ * Resolves { deleted: [id], kept: [{id, reason}], failed: [{id, cause}] }.
+ */
+export async function deleteInChunks(
+  ids,
+  {
+    chunk = 200,
+    deleteTracks = (part) => api.deleteTracks(part),
+    readStatus = (job) => api.replaceStatus(job),
+    onProgress,
+    wait = (seconds) => sleep(seconds * 1000),
+    every = 700,
+    setTimer,
+    clearTimer,
+  } = {}
+) {
+  const deleted = [];
+  const kept = [];
+  const failed = [];
+  const follow = (job, base) =>
+    followJobToEnd(
+      job,
+      (s, err) => onProgress?.(s ? { done: base + (s.done || 0), total: ids.length } : { stalled: err }),
+      { read: readStatus, every, setTimer, clearTimer }
+    );
+
+  for (let i = 0; i < ids.length; i += chunk) {
+    const part = ids.slice(i, i + chunk);
+    const want = new Set(part);
+    const settle = (s) => {
+      for (const id of s.deleted || []) if (want.delete(id)) deleted.push(id);
+      for (const k of s.kept || []) if (want.delete(k.id)) kept.push(k);
+      for (const id of s.missing || []) if (want.delete(id)) failed.push({ id, cause: "introuvable sur le serveur" });
+    };
+    let started = null;
+    let waitedFor409 = false;
+    let waitedFor429 = false;
+    let refusal = null;
+    while (!started) {
+      try {
+        started = await deleteTracks([...want]);
+      } catch (err) {
+        if (err && err.status === 409 && err.body?.job && !waitedFor409) {
+          waitedFor409 = true;
+          const prev = await follow(err.body.job, i);
+          // It may have been THIS chunk (a POST whose answer was lost): what
+          // it settled is not sent again.
+          if (prev.status) settle(prev.status);
+          if (!want.size) break;
+          continue;
+        }
+        if (err && err.status === 429 && !waitedFor429) {
+          waitedFor429 = true;
+          await wait(Number(err.retryIn) > 0 ? Number(err.retryIn) : 10);
+          continue;
+        }
+        refusal = err || { status: 0 };
+        break;
+      }
     }
-    if (!s.running) return s;
-    onProgress?.(s);
+    if (started?.job) {
+      const end = await follow(started.job, i);
+      if (end.status) {
+        settle(end.status);
+        if (!end.status.ok && want.size) {
+          const why = end.status.error ? `erreur du serveur : ${end.status.error}` : "erreur du serveur";
+          for (const id of want) failed.push({ id, cause: why });
+          want.clear();
+        }
+      } else refusal = end.lost;
+    } else if (started && !started.job && want.size) {
+      refusal = { status: 500, message: "réponse sans suivi" };
+    }
+    if (want.size) {
+      const cause = deletionCause(refusal);
+      for (const id of want) failed.push({ id, cause });
+    }
+    onProgress?.({ done: Math.min(ids.length, i + part.length), total: ids.length });
   }
-  return null;
+  return { deleted, kept, failed };
 }
 
 // The rewrite runs server-side; poll just long enough to report the outcome.

@@ -89,7 +89,10 @@ void main() {
     // The grain's ring spacing is held above two pixels: finer than that it
     // aliases into moire rings instead of reading as brushed metal.
     float gf = min(900.0, 0.45 / max(uFrame.w, 1e-4));
-    float grain = 0.5 + 0.5 * sin(r * gf + fbm(vec2(r * 60.0, ang * 2.0), 2) * 6.0);
+    // The grain's waver is sampled on a circle in the noise (radius 2: the
+    // same two units a radian it had), so it is periodic in the angle — the
+    // blade's angle can wrap, and there is no seam where atan() wraps.
+    float grain = 0.5 + 0.5 * sin(r * gf + fbm(vec2(r * 60.0, 0.0) + 2.0 * vec2(cos(ang), sin(ang)), 2) * 6.0);
     float hl = pow(0.5 + 0.5 * cos(ang * 2.0 + 1.1), 6.0);
     float hl2 = pow(0.5 + 0.5 * cos(ang * 2.0 - 2.0), 12.0);
     vec3 steel = mix(uPalBg.rgb * 0.8 + vec3(0.03), vec3(0.55), hl * 0.6 + hl2 * 0.3);
@@ -185,6 +188,14 @@ vec4 sprite(vec2 q, vec4 c, float k) {
         const turn = (dt / m.beat) * 0.25 * (0.5 + m.drive);
         target += turn;
         spin = m.ease(spin, target, 0.12, dt);
+        // Wrapped at a turn, the target with it so the ease never sees the
+        // jump: the blade reads the angle only through 2π-periodic functions,
+        // and an angle of 3e4 rad (four hours at 170 BPM) moves in float32
+        // steps of 0.002 rad — the teeth would tick instead of turn.
+        if (spin > Math.PI * 2 && target > Math.PI * 2) {
+          spin -= Math.PI * 2;
+          target -= Math.PI * 2;
+        }
         state[0] = spin;
       },
     };

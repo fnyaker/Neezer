@@ -127,7 +127,12 @@ void main() {
   float amp = 0.6 + 0.4 * uCtl.x;
   // The stack shakes on a big kick: a few pixels, decaying in a beat.
   float shake = envB(uSince.y, 0.35) * uHit.z * P_SHAKE * amp;
-  vec2 ps = p0 + vec2(sin(uClock.x * 71.0), cos(uClock.x * 53.0)) * 0.006 * shake;
+  // A jolt down and a sway back, timed from the kick: at most 1.5 cycles a
+  // beat (6 Hz at 250 BPM). It was sin(uClock.x × 71), 11 cycles a beat —
+  // 24 Hz at 128 BPM, 34 at 180 — which a 60 Hz screen draws as random jitter
+  // (and the elapsed clock × 71 lost its float32 precision hours in).
+  float sk = max(uSince.y, 0.0);
+  vec2 ps = p0 + vec2(0.4 * sin(sk * TAU * 1.5), -cos(sk * TAU * 0.75)) * 0.006 * shake;
   // Looking UP at the stack: the verticals converge toward the top.
   float lift = 1.0 + 0.16 * (ps.y + 1.0);
   vec2 p = vec2(ps.x * lift, -1.0 + (ps.y + 1.0) * (1.0 + 0.05 * (ps.y + 1.0)));

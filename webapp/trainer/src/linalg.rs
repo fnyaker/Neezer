@@ -212,6 +212,10 @@ pub fn adam(p: &mut [f32], m: &mut [f32], v: &mut [f32], g: &mut [f32], scale: f
     const B2: f32 = 0.999;
     const EPS: f32 = 1e-8;
     let n = p.len();
+    // The SIMD loop below reads and writes `m`, `v` and `g` through raw
+    // pointers up to `n`: a shorter block must stop here, not run past its
+    // end (once per call, next to a pass over the whole block).
+    assert!(m.len() >= n && v.len() >= n && g.len() >= n, "adam: blocks shorter than the parameters");
     let n4 = n & !3;
     let step_scale = (lr as f64 / bc1 as f64) as f32;
     let rbc2 = (1.0 / (bc2 as f64).sqrt()) as f32;
@@ -271,4 +275,16 @@ pub fn unproject(w: &[f32], p: &[f32], rows: usize, k: usize, d: usize) -> Vec<f
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adam;
+
+    #[test]
+    #[should_panic(expected = "adam: blocks shorter")]
+    fn adam_refuses_a_short_moment_block() {
+        let (mut p, mut m, mut v, mut g) = (vec![0.5f32; 16], vec![0f32; 8], vec![0f32; 16], vec![0.1f32; 16]);
+        adam(&mut p, &mut m, &mut v, &mut g, 1.0, 0.01, 0.0, 0.1, 0.001);
+    }
 }

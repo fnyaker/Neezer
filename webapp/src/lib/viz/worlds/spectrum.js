@@ -288,7 +288,9 @@ void main() {
     const zone = [0.2, 0.2, 0.2];
     const sums = [0, 0, 0];
     const cnt = [0, 0, 0];
-    let drop = -1e9;
+    // Read from the second frame on (see pulse.js): a world created after a
+    // drop must not flash for it.
+    let drop = null;
     const ceiling = Math.max(24, preset.bars || 64);
     const pitch = Math.max(6, params?.pitch ?? 16);
     return {
@@ -318,7 +320,8 @@ void main() {
         const width = c.width || aspect * 100;
         const want = opts?.layout === "strip" ? width / pitch : width / 20.5;
         state[3] = Math.round(Math.min(ceiling, Math.max(18, want)));
-        if (m.stamp.drop !== drop) {
+        if (drop === null) drop = m.stamp.drop;
+        else if (m.stamp.drop !== drop) {
           drop = m.stamp.drop;
           flash(0.5);
         }

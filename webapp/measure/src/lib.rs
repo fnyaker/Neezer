@@ -1,8 +1,11 @@
 //! Neezer's whole-track measures, for analysis on the client PC.
 //!
-//! WIP (preparation): the spectral descriptors and loudness are here and agree with
-//! ffmpeg's (docs/agents/analysis-genre.md, "Analysis on the client PC"); the beat
-//! tracker and the log-mel front-end are not yet. Nothing in the app loads this.
+//! The client-PC analysis runs this in a Worker (lib/analysis/worker.js through
+//! measure.js and embed.js; docs/agents/analysis-genre.md, "Analysis on the client
+//! PC"): the spectral descriptors and loudness (ffmpeg's `ebur128` and spectral
+//! stats, re-done), the low band (the tempo's gate and pulse), the beat tracker and
+//! the log-mel front-end of the extractor. Each must agree with the server's twin,
+//! which `tests/test_measure.py` checks on a native build.
 
 pub mod fft;
 pub mod loudness;
@@ -72,6 +75,10 @@ pub extern "C" fn ms_begin(channels: u32, n: u32, rate: f64) -> u32 {
     }
     #[allow(static_mut_refs)]
     unsafe {
+        // Free the previous track's channels BEFORE allocating this one's: the
+        // other way round, both are alive at once and the memory (which a
+        // WebAssembly instance never gives back) grows by a whole track.
+        CH = Vec::new();
         CH = (0..channels).map(|_| vec![0.0f32; n as usize]).collect();
         RATE = rate;
     }
@@ -224,10 +231,13 @@ pub extern "C" fn mel_plan(n: u32) -> u32 {
     }
     #[allow(static_mut_refs)]
     unsafe {
+        // The previous track's buffers go first (see ms_begin).
+        MEL_SEG = Vec::new();
+        MEL_PATCHES = Vec::new();
+        MEL_ROWS = Vec::new();
         MEL_OFFSETS = mel::patch_offsets(n as usize, mel::MAX_PATCHES);
         let c = MEL_OFFSETS.len();
         MEL_SEG = vec![0.0; c * mel::PATCH_SAMPLES];
-        MEL_PATCHES = Vec::new();
         MEL_ROWS = vec![0.0; c * mel::MODEL_DIM];
         c as u32
     }

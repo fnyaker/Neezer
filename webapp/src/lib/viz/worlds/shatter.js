@@ -383,8 +383,9 @@ vec3 venue(vec2 q, float haze, float punch, float drop, float flashL) {
     float core = exp(-pow(across / (width * 0.38), 2.0)) * exp(-along * 0.18);
     vec3 bc = mix(pal(fract(0.24 + fi * 0.19)), uPalAcc.rgb, 0.15);
     bc = mix(bc, vec3(1.0), 0.25 * hash11(fi * 4.4 + 3.0));
-    float on = 0.55 + 0.45 * uFlow.x;
-    if (quiet > 0.5) on = i == 0 ? 2.6 : 0.0;
+    // A quiet passage keeps one head on, brighter; the crossover follows the
+    // eased breakdown (a threshold on it switched them in one frame).
+    float on = mix(0.55 + 0.45 * uFlow.x, i == 0 ? 2.6 : 0.0, quiet);
     col += bc * (beam * 0.72 + core * 0.34) * haze * punch * on;
     col += mix(bc, vec3(1.0), 0.6) * core * haze * punch * 0.16;
     col += mix(bc, vec3(1.0), 0.5) * glow(length(q - src), 0.016) * punch * 0.40;
