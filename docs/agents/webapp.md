@@ -703,7 +703,9 @@ leave the DOM while the list scrolls under the finger toward the end of a 4 000-
 whose edge zone is capped at a quarter of the list), and `touch-action: none` on the grip alone is what
 leaves the rest of the row to the scroller. `player.move(from, to)` carries the playing track's index along
 and does NOT bump `seq` (a bump is a deliberate navigation: the audio owner would restart the track); under
-shuffle it leaves `_orig` alone. `player.clearUpcoming()` also switches `autoplay` off — a radio refilling the
+shuffle it leaves `_orig` alone, but `playNext` and `removeAt` keep it in step (un-shuffling lost the « Lire
+ensuite » title, brought removed ones back and could cut the playing one). Above 1 000 titles the persisted
+`_orig` holds the titles of the persisted WINDOW, and the window is written again when the index leaves it. `player.clearUpcoming()` also switches `autoplay` off — a radio refilling the
 queue five seconds after it was cleared is the opposite of the request — and a new queue (`playQueue`,
 `shufflePlay`) switches it back on. Both are remote commands (`move`, `clear`, read level, validated server-side).
 
