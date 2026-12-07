@@ -689,8 +689,11 @@ def reorder_container(folder_id=None):
             listed.add(pid)
     # A playlist that was in ANOTHER container still has its placement row (the
     # composite key is (user, playlist)): the write below removes it wherever it
-    # was, in the same transaction.
-    moved = [pid for pid in kept if pid not in resident_ids]
+    # was, in the same transaction. That is EVERY id about to be written, not
+    # only the ones the read above saw elsewhere: a resident another request of
+    # this person moved away since that read has its row elsewhere too, and
+    # inserting it again was a key violation — a 500, the new order lost.
+    moved = order
 
     rows = [(user.id, pid, fid, i) for i, pid in enumerate(order)]
     fields = (
