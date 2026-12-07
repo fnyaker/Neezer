@@ -111,8 +111,12 @@ class TargetedWriteTestCase(_Base):
 
     def test_a_stop_keeps_the_chunk_the_runner_just_wrote(self):
         episode = self._running()
-        with self._between(self._chunk_lands(episode)):
+        lands = self._chunk_lands(episode)
+        with self._between(lands) as read:
             out = job.stop(episode.id, app=self.config)
+        if not read.called:
+            # The stop reads nothing first: the chunk lands right after it.
+            lands()
         self.assertEqual(out["status"], "stopping")
         row = PodcastTranscript.get()
         self.assertTrue(row.cancel_requested)
@@ -329,7 +333,10 @@ class StatusCostTestCase(_Base):
         full = sum(counts.values())
         self.assertEqual(len(one["active"]), 1)
         self.assertEqual(len(fifty["active"]), 50)
-        self.assertEqual(fifty["active"][0]["title"], "Episode 1")
+        self.assertEqual(
+            sorted(row["title"] for row in fifty["active"]),
+            sorted("Episode %d" % n for n in range(1, 51)),
+        )
         # Measured on SQLite before: 8 for one row, 106 for fifty (2 a row).
         self.assertEqual(full, single)
         self.assertLess(full, 10, full)
