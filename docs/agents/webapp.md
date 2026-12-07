@@ -1190,3 +1190,21 @@ Bibliothèque's « + » at 412 px.
   server-local times that the web and both native apps read as device-local (off by the offset on a
   UTC container). Fix order (rule 7): clients accept an offset-aware ISO AND the naive form, then the
   server emits the offset.
+- **A GET waits for the response headers, not for ever** (`lib/api.js`): with a copy on the device the
+  copy is served at 8 s and the request finishes in the background; without one it fails with its
+  cause. Long calls (uploads, exports, streamed answers, long polls) pass their own deadline. Still
+  unbounded: a stall after the headers (mid-body) and the `net.js` probe.
+- **A saved account without an id is adopted, not treated as a switch** (`lib/account.js`): the first
+  boot after the update matches it by name and keeps the queue, position, cache and downloads (it
+  purged them all).
+- **The native player's `clear` ack is settled in blob/web mode too** (`lib/audio/nativeplayer.js`):
+  unsettled, `nsdesync` fired 1.5 s later, an offline track was re-attached every ~3 s and a paused one
+  switched the app's player off for 24 h.
+- **Offline downloads** (`lib/offline.js`): a dropped connection is resumed only once the link is back
+  (back-off + `online`), keeping the partial — the 3 resumes burned in milliseconds and a 30 MB
+  partial was thrown away on a Wi-Fi → 4G switch. An empty or failed native list (`offList`) is not a
+  verdict: no download record is forgotten unless the native side says the file is gone.
+- **One hung rung cannot block the ladder** (`lib/ladder.js`, `RUNG_BUDGET_MS = 8000`); the rung's work
+  is not dropped. **`gesture.settle`'s cancel calls `done`** (a finger landing mid-settle left a row
+  displaced). Tables keyed by a server-supplied name are read with `Object.hasOwn`
+  (`genreOf("Hard Constructor")` threw).
