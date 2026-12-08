@@ -13,6 +13,7 @@ upserted with deterministic ids so re-syncing never duplicates anything.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -350,11 +351,16 @@ def _sidecar_lock(path: str):
     return _SIDECAR_LOCKS[hash(path) % len(_SIDECAR_LOCKS)]
 
 
+_SIDECAR_SEQ = itertools.count()
+
+
 def _write_sidecar(path: str, payload: dict) -> bool:
     """Atomic write (tmp + replace): an exception never leaves a cut file."""
     # A temp name of this writer's own: two threads sharing ``<path>.part``
     # wrote into each other and published a mix of both (invalid JSON).
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.part"
+    # A counter, not the thread id alone: CPython hands a finished thread's id
+    # to the next one, so two writers in a row shared a name.
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.{next(_SIDECAR_SEQ)}.part"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as fh:
