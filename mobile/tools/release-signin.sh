@@ -123,6 +123,11 @@ else
     printf 'release_tls_trusted=0 host=%s\n' "$tls_host"
     note "Android's trust store did not accept $tls_host on the release build"
     note "screen: $(screen_texts)"
+    # Whose fault: the same host from the RUNNER (curl: HTTP code, then
+    # curl's verify result, 0 = trusted) and from the GUEST's resolver. A host
+    # the runner cannot reach either is an outage, not a trust-store verdict.
+    note "runner -> $tls_host: $(curl -sS -o /dev/null -w 'http=%{http_code} verify=%{ssl_verify_result}' --max-time 15 "https://$tls_host/" 2>&1 | tr '\n' ' ')"
+    note "guest -> $tls_host: $(adb_dev shell ping -c 1 -W 5 "$tls_host" 2>&1 | head -n 2 | tr '\n' ' ')"
     # The core's own words for the refusal (tag `neezer`), and the verifier's.
     adb_dev logcat -d 2>/dev/null | grep -iE "rustls|platformverifier|NeezerPlatform|certificate|nz_api" | tail -n 25 >&2 || true
     app_crash_cause >&2
