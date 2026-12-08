@@ -325,6 +325,12 @@ class FakePlaylistService(
     var link: PlaylistShareLink? = null
     var job: PlaylistExportJob = PlaylistFixtures.job()
     var importStatus: PlaylistImportStatus = PlaylistFixtures.importDone()
+
+    /** Answers of `importStatus` served first, in order (a save's polls); empty = [importStatus]. */
+    val importStatusQueue = ArrayDeque<PlaylistImportStatus>()
+
+    /** What `importSave` answers; the server answers `saving` without items. */
+    var importSaveAnswer: PlaylistImportStatus? = null
     var searchHits: List<TrackRow> = listOf(PlaylistFixtures.track(500))
     val likes = mutableListOf<Pair<String, Boolean>>()
     var likeFails = false
@@ -553,8 +559,12 @@ class FakePlaylistService(
         return "job-1"
     }
 
+    /** When set, `exportJob` throws it (a restarted server answers 404). */
+    var exportJobFailure: Throwable? = null
+
     override suspend fun exportJob(job: String): PlaylistExportJob {
         note("exportJob")
+        exportJobFailure?.let { throw it }
         return this.job
     }
 
@@ -580,12 +590,12 @@ class FakePlaylistService(
 
     override suspend fun importStatus(job: String): PlaylistImportStatus {
         note("importStatus")
-        return importStatus
+        return importStatusQueue.removeFirstOrNull() ?: importStatus
     }
 
     override suspend fun importSave(job: String, title: String, keep: List<Int>): PlaylistImportStatus {
         note("importSave")
-        return importStatus.copy(state = "saved", playlistId = "pl-importee")
+        return importSaveAnswer ?: importStatus.copy(state = "saved", playlistId = "pl-importee")
     }
 
     override suspend fun sharedPlaylist(token: String): PlaylistSharedData {

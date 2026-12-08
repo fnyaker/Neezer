@@ -314,6 +314,53 @@ class SearchModelTest {
         )
     }
 
+    /**
+     * MOBILEKT07-19: the fallback still waiting its beat when the chip moves to
+     * « Transcriptions » must not paint its library rows over that scope.
+     */
+    @Test
+    fun theFallbackInFlightNeverLandsOnAnotherScope() = bench { bench ->
+        bench.model.onQuery("daft punk")
+        advanceTimeBy(SearchModel.DEBOUNCE_MS + 1)
+        runCurrent()
+        bench.service.forget()
+        advanceTimeBy(100)
+        bench.model.chooseScope(SearchScope.PODCASTS)
+        advanceUntilIdle()
+        assertEquals("the fallback was dropped", 0, bench.service.fallbacks)
+        assertEquals(SearchScope.PODCASTS, bench.model.state.value.scope)
+        assertEquals(1, bench.model.state.value.answer?.transcripts?.size)
+        assertTrue(bench.model.state.value.youtube is SearchModel.YoutubeUi.Idle)
+    }
+
+    /** MOBILEKT07-20: an older server leaves the library list, not a skeleton. */
+    @Test
+    fun anOlderServerLeavesTheLibraryAnswerOnScreen() = bench { bench ->
+        bench.model.onQuery("memoire")
+        advanceUntilIdle()
+        bench.service.searchFailure = unsupported()
+        bench.service.failScope = SearchScope.PODCASTS
+        bench.model.chooseScope(SearchScope.PODCASTS)
+        advanceUntilIdle()
+        val state = bench.model.state.value
+        assertEquals(SearchScope.LIBRARY, state.scope)
+        assertEquals("memoire", state.answer?.term)
+        assertFalse(state.loading)
+    }
+
+    /** MOBILEKT07-21: a trailing space is the same term, the same list: no request. */
+    @Test
+    fun aKeyThatKeepsTheTrimmedTermAsksNothing() = bench { bench ->
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        bench.service.forget()
+        bench.model.onQuery("daft punk ")
+        advanceUntilIdle()
+        assertEquals(0, bench.service.searches)
+        assertEquals(0, bench.service.fallbacks)
+        assertEquals("daft punk ", bench.model.state.value.query)
+    }
+
     /** « Lancer la radio » plays from the screen's answer and asks nothing. */
     @Test
     fun theRadioPlaysFromTheScreenAndAsksNothing() = bench { bench ->

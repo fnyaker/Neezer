@@ -84,6 +84,16 @@ class WatcherTestBase(unittest.TestCase):
     def _stop(self):
         self.__watcher.stop()
 
+    def _wait_queued(self):
+        """Wait until watchdog has handed the event to the queue (``pending``),
+        without letting a processing pass run: the delay stays unelapsed."""
+        deadline = time.monotonic() + SETTLE_TIMEOUT
+        with self.__cond:
+            while not self.__watcher.pending:
+                if time.monotonic() >= deadline:
+                    self.fail(f"watchdog queued nothing within {SETTLE_TIMEOUT}s")
+                self.__cond.wait(0.01)
+
     def _is_alive(self):
         return self.__watcher.running
 
@@ -166,8 +176,9 @@ class AudioWatcherTestCase(WatcherTestCase):
 
     def test_add_nowait_stop(self):
         self._addfile()
-        # Add a small delay (< wait_delay) so wathdog can pick up that a file was added
-        time.sleep(0.1)
+        # Stop only once watchdog has queued the file (still inside wait_delay):
+        # stop() must flush what is queued, not what the scheduler got to.
+        self._wait_queued()
         self._stop()
         self.assertTrackCountEqual(1)
 

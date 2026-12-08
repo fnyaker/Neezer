@@ -554,6 +554,112 @@ async fn claim_and_leave_give_the_account_back_async() {
     );
 }
 
+/// **A leave the server could not take still ends the loan HERE.**
+///
+/// The POST answers 500: the person must not stay stuck in the friend's session
+/// on this phone (a failure to reach the server is never a verdict). The loan is
+/// over locally, the card names nobody the server did not name, and no error
+/// is thrown at a screen that has nothing to retry.
+#[test]
+fn a_leave_the_server_refuses_still_ends_the_loan_locally() {
+    rt().block_on(async {
+        let _bench = bench();
+        let fake = FakeServer::start();
+        let dir = TempDir::new("leave-fails");
+        let core = phone(&fake, &dir, "friend").await;
+        let link = fake.create_link("full", "deskdev1", "Salon", None);
+        let remote = service(&core);
+        remote.attach_player(FakePlayer::with_queue(&[("abc", "Alpha")]));
+        remote.claim(&link.token).await.expect("le claim");
+        assert!(core.me().and_then(|me| me.remote).is_some(), "prêté");
+
+        fake.fail_leave();
+        let restored = remote
+            .leave()
+            .await
+            .expect("un départ refusé par le serveur est quand même un départ");
+        assert_eq!(restored, None, "le serveur n'a nommé personne");
+        assert!(
+            core.me().and_then(|me| me.remote).is_none(),
+            "le prêt est terminé sur ce téléphone"
+        );
+        assert!(remote.grant().is_none(), "plus de contrôle en cours");
+    });
+}
+
+/// **The roles follow the session's client** (MOBILERS06-03): a new server
+/// replaces the core's client, and the loan and the host must speak with the NEW
+/// one (its cookie jar, its origin), not the first they were built with.
+#[test]
+fn the_roles_follow_the_sessions_client() {
+    rt().block_on(async {
+        let _bench = bench();
+        let fake = FakeServer::start();
+        let other = FakeServer::start();
+        let dir = TempDir::new("follow");
+        let core = phone(&fake, &dir, "friend").await;
+        let remote = service(&core);
+        remote.attach_player(FakePlayer::with_queue(&[("abc", "Alpha")]));
+        let loan = remote.loan().expect("le prêt");
+        let host = remote.host().expect("l'hôte");
+        let (first_loan, first_host) = (loan.api(), host.api());
+        assert!(
+            Arc::ptr_eq(&first_loan, &loan.api()) && Arc::ptr_eq(&first_host, &host.api()),
+            "le même client tant que la session n'a pas bougé"
+        );
+        let _ = core.set_server(other.base()).await;
+        assert!(
+            !Arc::ptr_eq(&first_loan, &loan.api()),
+            "le prêt suit le serveur"
+        );
+        assert!(
+            !Arc::ptr_eq(&first_host, &host.api()),
+            "l'hôte suit le serveur"
+        );
+    });
+}
+
+/// **A `move` from a stale view moves the row it NAMES** (MOBILERS06-04): the
+/// phone's host resolves the key like `jump` and `remove` do.
+#[test]
+fn a_move_names_its_row_by_key() {
+    use nz_player::{Command, MoveArgs};
+    let keys = || ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+    let move_of = |i: i64, id: &str, to: i64| Command::Move {
+        args: MoveArgs {
+            i,
+            id: Some(id.to_owned()),
+            to,
+        },
+    };
+    let moved = |command: Command| match super::host::name_the_moved_row(command, keys) {
+        Command::Move { args } => (args.i, args.to),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        moved(move_of(3, "b", 0)),
+        (1, 0),
+        "the stale index 3 was `d`"
+    );
+    assert_eq!(
+        moved(move_of(1, "b", 3)),
+        (1, 3),
+        "an honest view is untouched"
+    );
+    assert_eq!(
+        moved(move_of(2, "d", 0)),
+        (3, 1),
+        "`to` drifts with the row"
+    );
+    assert_eq!(
+        moved(move_of(0, "gone", 2)),
+        (0, 2),
+        "an unknown key keeps the index"
+    );
+    let kept = super::host::name_the_moved_row(Command::next(), || panic!("no queue clone"));
+    assert!(matches!(kept, Command::Next { .. }));
+}
+
 /// **A level is enforced, and a refusal changes NOTHING.**
 ///
 /// `queue` may not touch a setting (`remote.py#op_level`): the crate refuses
@@ -664,10 +770,155 @@ async fn a_mirrored_setting_written_by_a_controller_lands_in_the_store_async() {
     );
 }
 
+/// **Driving a friend's player never rewrites THIS phone's settings.**
+///
+/// `lib/remote/mode.js`: "a remote control keeps its settings apart from this
+/// device's own (so driving a friend's player never rewrites yours)". The owner
+/// publishes its mirrored settings with its state; the phone reads them on every
+/// `/remote/state` whose `sv` moved — and must keep its own quality, its
+/// « téléchargés seulement » switch and its cache limit untouched.
+#[test]
+fn a_loan_never_writes_the_owners_settings_into_this_phone() {
+    rt().block_on(a_loan_never_writes_the_owners_settings_into_this_phone_async());
+}
+
+async fn a_loan_never_writes_the_owners_settings_into_this_phone_async() {
+    let _bench = bench();
+    let fake = FakeServer::start();
+    let dir = TempDir::new("mirror");
+    let core = phone(&fake, &dir, "friend").await;
+    let mine = core.local_settings();
+    let link = fake.create_link("full", "deskdev1", "Salon", None);
+    let remote = service(&core);
+    remote.claim(&link.token).await.expect("le claim");
+    remote.open_loan().await.expect("le loan");
+
+    let owner = client(&fake, "owner").await;
+    let player = nz_player::PlayerState::new();
+    let mut session = Session::new("deskdev1", host::page_id());
+    let first: Value = owner
+        .get::<Value>(Lane::User, &session.poll_path())
+        .await
+        .expect("a poll")
+        .value;
+    session.absorb_poll(&first);
+    let owners = json!({
+        "player.quality": "OPUS_64",
+        "offline.quality": "OPUS_64",
+        "offline.onlyDownloaded": !mine.offline_only,
+        "cache.limit": mine.cache_limit / 2 + 1,
+    });
+    publish_with(&owner, &session, &player, Some(&owners)).await;
+    remote.step_loan().await.expect("une lecture");
+    remote.step_loan().await.expect("une seconde lecture");
+
+    let after = core.local_settings();
+    assert_eq!(
+        after.offline_only, mine.offline_only,
+        "« téléchargés seulement » reste le mien"
+    );
+    assert_eq!(
+        after.download_quality, mine.download_quality,
+        "la qualité hors ligne reste la mienne"
+    );
+    assert_eq!(
+        after.quality, mine.quality,
+        "la qualité d'écoute reste la mienne"
+    );
+    assert_eq!(
+        after.cache_limit, mine.cache_limit,
+        "la limite du cache reste la mienne"
+    );
+    assert_eq!(
+        remote
+            .owner_settings()
+            .as_ref()
+            .and_then(|s| s.get("player.quality")),
+        Some(&json!("OPUS_64")),
+        "les réglages du propriétaire sont tenus à part, en mémoire"
+    );
+}
+
+/// **The end of a loan is PUSHED, not only computed.**
+///
+/// The owner cuts the link: the phone's next `/remote/state` is a `401`, the
+/// controller's loop ends — and the service thread, which parks once no role
+/// runs, must still push that last status, or the banner keeps « Contrôle de… »
+/// and Kotlin never hears `Ended` (`NzLoan.close`, `RemoteHostKeeper`).
+#[test]
+fn the_end_of_a_loan_reaches_the_listeners() {
+    rt().block_on(the_end_of_a_loan_reaches_the_listeners_async());
+}
+
+async fn the_end_of_a_loan_reaches_the_listeners_async() {
+    let _bench = bench();
+    let fake = FakeServer::start();
+    let dir = TempDir::new("ended");
+    let core = phone(&fake, &dir, "friend").await;
+    let link = fake.create_link("full", "deskdev1", "Salon", None);
+    let remote = service(&core);
+    let heard = Arc::new(Last(Mutex::new(None)));
+    remote.subscribe(heard.clone());
+    remote.claim(&link.token).await.expect("le claim");
+    remote.start_loan().await.expect("le loan");
+    let deadline = Duration::from_secs(10);
+    assert!(
+        wait_until(deadline, || remote.status().phase
+            != nz_remote::controller::Phase::Connecting),
+        "la première lecture a eu lieu"
+    );
+
+    let owner = client(&fake, "owner").await;
+    owner
+        .remote_revoke(&link.id)
+        .await
+        .expect("le lien est coupé");
+    assert!(
+        wait_until(deadline, || remote.status().phase
+            == nz_remote::controller::Phase::Ended),
+        "le prêt est terminé côté service"
+    );
+    assert!(
+        wait_until(deadline, || heard.phase()
+            == Some(nz_remote::controller::Phase::Ended)),
+        "la fin du prêt est poussée aux écrans (dernier statut entendu : {:?})",
+        heard.phase()
+    );
+}
+
+/// A listener that keeps the last status it heard.
+struct Last(Mutex<Option<super::StatusView>>);
+
+impl Last {
+    fn phase(&self) -> Option<nz_remote::controller::Phase> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|status| status.phase)
+    }
+}
+
+impl super::StatusSink for Last {
+    fn status(&self, status: &super::StatusView) {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = Some(status.clone());
+    }
+}
+
 // --- helpers ----------------------------------------------------------------
 
 /// One publish of the owner's player, through `nz-remote`'s own body builder.
 async fn publish(api: &Api, session: &Session, player: &nz_player::PlayerState) -> Value {
+    publish_with(api, session, player, None).await
+}
+
+/// [`publish`], carrying the owner's mirrored settings too.
+async fn publish_with(
+    api: &Api,
+    session: &Session,
+    player: &nz_player::PlayerState,
+    settings: Option<&Value>,
+) -> Value {
     let published = host::Published {
         index: player.index(),
         playing: player.playing(),
@@ -691,7 +942,7 @@ async fn publish(api: &Api, session: &Session, player: &nz_player::PlayerState) 
         context: None,
     };
     let rows = host::queue_values(player.queue());
-    let body = session.publish_body(&published, rows.as_deref(), None);
+    let body = session.publish_body(&published, rows.as_deref(), settings);
     api.send::<Value, Value>(
         Lane::User,
         nz_api::Method::POST,

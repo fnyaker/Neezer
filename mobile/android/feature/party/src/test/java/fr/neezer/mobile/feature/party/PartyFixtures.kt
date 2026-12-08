@@ -258,7 +258,10 @@ class FakePartyService(
         prefsNow = prefsNow.copy(name = name)
     }
 
+    var volumeWrites = 0
+
     override fun setVolume(volume: Double) {
+        volumeWrites += 1
         prefsNow = prefsNow.copy(volume = volume)
     }
 

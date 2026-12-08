@@ -1,5 +1,10 @@
 package fr.neezer.mobile.feature.admin
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,11 +33,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -138,6 +151,20 @@ internal fun AdminGauge(
     indeterminate: Boolean = false,
 ) {
     val colors = Sillon.colors
+    // A job with no total SLIDES a segment along the track: a bar frozen at some
+    // share reads as « 35 % done » or as a hung app (the web keeps its
+    // indeterminate bars moving even in eco, `.bar.indet`). The phase is read in
+    // the DRAW phase only, so a running bar never recomposes the card.
+    val phase = if (indeterminate) {
+        rememberInfiniteTransition(label = "admin-gauge").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1_200, easing = LinearEasing)),
+            label = "admin-gauge-phase",
+        )
+    } else {
+        null
+    }
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
         Box(
             Modifier
@@ -145,16 +172,31 @@ internal fun AdminGauge(
                 .height(8.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .background(colors.s2)
-                .semantics { contentDescription = label },
+                .semantics {
+                    contentDescription = label
+                    if (indeterminate) progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                }
+                .drawBehind {
+                    if (phase != null) {
+                        val segment = size.width * 0.35f
+                        drawRoundRect(
+                            color = colors.acText,
+                            topLeft = Offset(-segment + (size.width + segment) * phase.value, 0f),
+                            size = Size(segment, size.height),
+                            cornerRadius = CornerRadius(size.height / 2f),
+                        )
+                    }
+                },
         ) {
-            val share = if (indeterminate) 0.35f else fraction.coerceIn(0f, 1f)
-            Box(
-                Modifier
-                    .fillMaxWidth(share)
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(colors.acText),
-            )
+            if (!indeterminate) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.acText),
+                )
+            }
         }
         Text(text = label, style = Sillon.type.labelSmall, color = colors.tx)
         if (detail != null) {
@@ -192,7 +234,7 @@ internal fun AdminSwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = NzMinTouchTarget)
-            .clickable(enabled = enabled, role = Role.Switch) { onChange(!checked) },
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
@@ -202,7 +244,11 @@ internal fun AdminSwitchRow(
                 Text(text = hint, style = Sillon.type.bodySmall, color = colors.dim)
             }
         }
-        NzSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        // The row is the one switch TalkBack sees (state + action); the drawn
+        // control only follows it.
+        Box(Modifier.clearAndSetSemantics {}) {
+            NzSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        }
     }
 }
 
@@ -537,4 +583,13 @@ internal fun AdminStaleNote() {
 @Composable
 internal fun AdminIconButton(glyph: NzGlyph, label: String, onClick: () -> Unit) {
     NzIconButton(glyph = glyph, contentDescription = label, onClick = onClick)
+}
+
+/**
+ * « Chargement… » for a card that has neither data nor a cause yet: a cold open
+ * drew eleven cards with only their titles until the answers landed.
+ */
+@Composable
+internal fun AdminLoadingHint(section: AdminModel.Section<*>) {
+    if (section.data == null && section.failure == null) AdminHint("Chargement…")
 }

@@ -141,7 +141,8 @@ pub struct AccessAccount {
     pub mine: bool,
     #[serde(default)]
     pub editable: bool,
-    /// `{user or group id, or "*": [feature ids or "all"]}`.
+    /// `{feature id, or "*" for the whole account: [subjects]}`, each subject
+    /// `"all"`, `"g:<group id>"` or `"u:<user id>"` (`access.grants_of`).
     #[serde(default)]
     pub grants: BTreeMap<String, Vec<String>>,
 }

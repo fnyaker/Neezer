@@ -339,6 +339,7 @@ fn system_verifier(error: rustls::Error) -> ApiError {
         status: 0,
         message: format!("vérificateur de certificats du système indisponible : {error}"),
         code: Some("tls".to_owned()),
+        retry_after: None,
     }
 }
 
@@ -368,6 +369,7 @@ impl crate::Api {
                 status: 0,
                 message: format!("sonde de certificat interrompue : {error}"),
                 code: Some("probe".to_owned()),
+                retry_after: None,
             })?
     }
 }

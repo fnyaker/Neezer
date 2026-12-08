@@ -153,13 +153,13 @@ class InviteModel(
                 }
                 val title = if (status == 429) "Trop de tentatives" else "Impossible de vérifier l'invitation"
                 val text = when {
-                    status == 429 -> "Trop de tentatives. Réessaie dans quelques minutes."
+                    status == 429 -> "Trop de tentatives. Réessaie dans quelques minutes"
                     status == null -> if (online()) {
-                        "Le serveur ne répond pas. Vérifie ta connexion, puis réessaie."
+                        "Le serveur ne répond pas. Vérifie ta connexion, puis réessaie"
                     } else {
-                        "Tu es hors ligne. La vérification reprendra au retour du réseau."
+                        "Tu es hors ligne : la vérification ne peut pas se faire"
                     }
-                    else -> "Le serveur ne répond pas. Ton lien n'est pas en cause. Réessaie dans un instant."
+                    else -> "Le serveur ne répond pas. Ton lien n'est pas en cause. Réessaie dans un instant"
                 }
                 _state.update { it.copy(phase = Phase.Error, failureTitle = title, failure = text) }
             }
@@ -224,7 +224,9 @@ class InviteModel(
         _state.update { it.copy(submitted = true, formError = "", pendingRetry = false) }
         val username = service.usernameMessage(current.username)
         val password = service.passwordMessage(current.password, service.foldUsername(current.username))
-        val confirm = confirmError()
+        // An empty confirmation is a mismatch at the submit (the SPA's rule): the core
+        // sends the one password twice, so the page is the only place it is checked.
+        val confirm = if (current.password != current.confirm) "Les deux mots de passe ne correspondent pas." else ""
         val first = when {
             username.isNotEmpty() -> Field.Username
             password.isNotEmpty() -> Field.Password
@@ -288,7 +290,7 @@ class InviteModel(
                 }
                 val pending = status == null || status >= 500
                 val message = when {
-                    status == 429 -> "Trop de tentatives. Réessaie dans quelques minutes."
+                    status == 429 -> "Trop de tentatives. Réessaie dans quelques minutes"
                     status == 413 -> "Requête trop volumineuse."
                     status == null -> "La connexion s'est interrompue. Réessaie : " +
                         "ton lien reste valable tant que le compte n'est pas créé."

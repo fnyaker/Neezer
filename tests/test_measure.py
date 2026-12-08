@@ -29,6 +29,9 @@ except Exception:  # pragma: no cover - the minimal environment has no numpy
 from neezer.deezer import analysis as ana
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if not shutil.which("ffmpeg") and os.environ.get("NS_REQUIRE_FFMPEG") == "1":  # pragma: no cover
+    raise RuntimeError("NS_REQUIRE_FFMPEG=1 but ffmpeg is not on PATH")
+
 RUST = os.path.join(ROOT, "webapp", "measure", "target", "release", "examples", "measure")
 RUST_MEL = os.path.join(ROOT, "webapp", "measure", "target", "release", "examples", "mel")
 RUST_TEMPO = os.path.join(ROOT, "webapp", "measure", "target", "release", "examples", "tempo")

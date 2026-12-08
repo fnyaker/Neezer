@@ -175,6 +175,36 @@ class PartyGuestModelTest {
         assertEquals("clamped to what a device can be told", -500.0, service.prefsNow.trimMs, 0.001)
     }
 
+    /// MOBILEKT06-N: a drag is one write at its end, the screen follows at once.
+    @Test
+    fun `a drag of the volume is one write`() = runTest {
+        val service = FakePartyService()
+        val guest = PartyGuestModel(service, this, id = "p1", trimDebounceMs = 350, errorText = ::testErrorText)
+        guest.load()
+        advanceUntilIdle()
+        for (step in 1..50) guest.setVolume(step / 50.0)
+        assertEquals(1.0, guest.state.value.volume, 0.001)
+        assertEquals(0, service.volumeWrites)
+        advanceUntilIdle()
+        assertEquals(1, service.volumeWrites)
+        assertEquals(1.0, service.prefsNow.volume, 0.001)
+    }
+
+    /// MOBILEKT06-O: a run of taps is bounded on prefs + draft once, not with the draft twice.
+    @Test
+    fun `a run of taps near the top is bounded once`() = runTest {
+        val service = FakePartyService()
+        service.prefsNow = service.prefsNow.copy(trimMs = 990.0)
+        val guest = PartyGuestModel(service, this, id = "p1", trimDebounceMs = 350, errorText = ::testErrorText)
+        guest.load()
+        advanceUntilIdle()
+        guest.nudge(10)
+        guest.nudge(10)
+        assertEquals(1000, guest.state.value.trimMs)
+        advanceUntilIdle()
+        assertEquals(1000.0, service.prefsNow.trimMs, 0.001)
+    }
+
     /// A push from Rust moves the room: the track, the status line, and the path
     /// a party takes when its host ends it.
     @Test

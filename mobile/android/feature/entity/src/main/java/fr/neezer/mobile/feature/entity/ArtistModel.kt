@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.entity
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.NzToasts
@@ -91,7 +92,7 @@ class ArtistModel(
         val data: ArtistData? get() = (screen as? ScreenState.Ready)?.data
 
         /** What is drawn came from the device and the refresh failed. */
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
 
         /** The heart's state: the optimistic flip wins over the server's answer. */
         val isFavorite: Boolean get() = favorite ?: data?.favorite ?: false
@@ -131,6 +132,7 @@ class ArtistModel(
     private var deezerJob: Job? = null
     private var tracksJob: Job? = null
     private var creditsJob: Job? = null
+    private var creditsRoleJob: Job? = null
 
     /** Reads the page: the device's copy first, then the SPA's requests. */
     fun load(id: String) {
@@ -249,11 +251,17 @@ class ArtistModel(
     fun loadCredits(role: String) {
         val name = _state.value.data?.name?.takeIf { it.isNotBlank() } ?: return
         if (role.isNotEmpty()) {
-            scope.launch {
+            // The chip answers at once; the last tap wins, not the last read to
+            // finish (`PersonModel.selectRole`'s own guard).
+            _state.update { it.copy(creditsRole = role) }
+            creditsRoleJob?.cancel()
+            creditsRoleJob = scope.launch {
                 val source = withContext(io) {
                     runCatching { credits.personCreditsRole(name, role) }.getOrNull()
                 }
-                _state.update { it.copy(creditsRole = role, creditsTracks = source ?: it.creditsTracks) }
+                _state.update {
+                    if (it.creditsRole == role) it.copy(creditsTracks = source ?: it.creditsTracks) else it
+                }
             }
             return
         }
@@ -282,6 +290,7 @@ class ArtistModel(
 
     /** « Tout » on the credits tab: every role again, no request. */
     fun clearCreditsRole() {
+        creditsRoleJob?.cancel()
         _state.update { it.copy(creditsRole = "", creditsTracks = it.creditsPage?.tracks) }
     }
 

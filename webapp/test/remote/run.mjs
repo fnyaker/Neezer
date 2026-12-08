@@ -156,7 +156,7 @@ const ownerState = (page) =>
     let s;
     player.subscribe((v) => (s = v))();
     const t = s.queue[s.index];
-    return { index: s.index, playing: s.playing, title: t && t.title, t: s.currentTime, volume: s.volume };
+    return { index: s.index, playing: s.playing, title: t && t.title, t: s.currentTime, volume: s.volume, queue: s.queue.map((x) => x.title) };
   });
 
 let code = 0;
@@ -256,6 +256,50 @@ try {
   r = await until(async () => (await ownerState(owner)).index === 3);
   check("a jump in the queue lands on the owner's player", !!r.value, `${r.ms} ms`);
 
+  // Reorder and clear: the verbs that were never sent (controller.js METHODS
+  // lacked `move` and `clearUpcoming`: the reorder snapped back after a second
+  // and « Vider la file » did nothing). They are checked on the OWNER's queue.
+  const before = (await ownerState(owner)).queue;
+  check("the owner's queue is long enough to reorder", before.length >= 4 && before.every(Boolean), `${before.length} titles`);
+  const saved = await owner.evaluate(async () => {
+    const { player } = await import("/app/src/lib/stores.js");
+    let s;
+    player.subscribe((v) => (s = v))();
+    return JSON.parse(JSON.stringify(s.queue));
+  });
+  await friend.evaluate(async () => {
+    const { player } = await import("/app/src/lib/stores.js");
+    player.move(1, 2);
+  });
+  r = await until(async () => {
+    const q = (await ownerState(owner)).queue;
+    return q[2] === before[1] && q[1] === before[2] && q;
+  });
+  check("a reorder on the controller moves the row on the owner's queue", !!r.value, `${before[1]}: 1 -> 2, ${r.ms} ms`);
+  await sleep(1500);
+  const kept = (await ownerState(owner)).queue;
+  check("…and it does not snap back", kept[2] === before[1], `${kept[2]} at 2`);
+  await friend.evaluate(async () => {
+    const { player } = await import("/app/src/lib/stores.js");
+    player.jump(1);
+  });
+  r = await until(async () => (await ownerState(owner)).index === 1);
+  await friend.evaluate(async () => {
+    const { player } = await import("/app/src/lib/stores.js");
+    player.clearUpcoming();
+  });
+  r = await until(async () => {
+    const s = await ownerState(owner);
+    return s.queue.length === 2 && s.index === 1 && s;
+  });
+  check("« Vider la file » on the controller empties what follows on the owner's player", !!r.value, r.value ? `${r.value.queue.length} left, ${r.ms} ms` : "");
+  // Put the owner's queue back for the steps below.
+  await owner.evaluate(async (q) => {
+    const { player } = await import("/app/src/lib/stores.js");
+    player.playQueue(q, 3, null);
+  }, saved);
+  await until(async () => (await ownerState(owner)).queue.length === saved.length);
+
   // -- the network drops on the controller ------------------------------------------
   await friendCtx.setOffline(true);
   const down = await until(async () => /Reconnexion/.test((await friend.textContent(".pill .l2")) || ""), { timeout: 12000 });
@@ -346,7 +390,11 @@ try {
   for (const e of errors) console.log("page error:", e);
   await browser.close();
   await vite.close();
+  // Closing stdin is how the server is told to clean up after itself: give it the
+  // time to remove its directory before the SIGTERM.
+  const gone = new Promise((res) => (server.proc.exitCode !== null ? res() : server.proc.once("exit", res)));
   server.proc.stdin.end();
+  await Promise.race([gone, sleep(5000)]);
   server.proc.kill();
 }
 console.log(`\n${results.length - failed}/${results.length} checks passed`);

@@ -140,6 +140,44 @@ pub struct GenreServer {
     state: Arc<Mutex<State>>,
     /// The vectors `/genre/embeddings` answers, by reference, as base64 float16.
     vectors: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    holds: Arc<Holds>,
+}
+
+/// "Answer `held` only once every route of `until` has ARRIVED": the proof that
+/// requests were in flight at once. Sequential code never sends them while it
+/// waits on `held`, so the answer goes out on the guard instead and
+/// `overlapped` stays at zero — a count, not a time.
+#[derive(Default)]
+struct Holds {
+    rules: Mutex<Vec<(String, Vec<String>)>>,
+    overlapped: AtomicUsize,
+}
+
+impl Holds {
+    fn wait(&self, route: &str, log: &Mutex<Vec<Hit>>) {
+        let until = self
+            .rules
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .find(|(held, _)| held == route)
+            .map(|(_, until)| until.clone());
+        let Some(until) = until else { return };
+        // A guard against a test hanging forever on sequential code: 5 s.
+        for _ in 0..500 {
+            let arrived = {
+                let log = log.lock().unwrap_or_else(|err| err.into_inner());
+                until
+                    .iter()
+                    .all(|wanted| log.iter().any(|hit| hit.route() == wanted))
+            };
+            if arrived {
+                self.overlapped.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
 impl GenreServer {
@@ -150,6 +188,8 @@ impl GenreServer {
         let broken = Arc::new(Mutex::new(Vec::new()));
         let state = Arc::new(Mutex::new(State::default()));
         let vectors = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let holds = Arc::new(Holds::default());
+        let shared_holds = Arc::clone(&holds);
         let stop = Arc::new(AtomicBool::new(false));
         let connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>> =
             Arc::new(Mutex::new(Vec::new()));
@@ -166,11 +206,12 @@ impl GenreServer {
                 let broken = Arc::clone(&shared_broken);
                 let state = Arc::clone(&shared_state);
                 let vectors = Arc::clone(&shared_vectors);
+                let holds = Arc::clone(&shared_holds);
                 let handle = std::thread::spawn(move || {
                     let Ok(mut stream) = stream.try_clone() else {
                         return;
                     };
-                    serve(&mut stream, &log, &broken, &state, &vectors);
+                    serve(&mut stream, &log, &broken, &state, &vectors, &holds);
                 });
                 shared_connections
                     .lock()
@@ -190,7 +231,25 @@ impl GenreServer {
             connections,
             state,
             vectors,
+            holds,
         }
+    }
+
+    /// Holds the answer to `held` until every route of `until` has arrived.
+    pub fn hold_until(&self, held: &str, until: &[&str]) {
+        self.holds
+            .rules
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push((
+                held.to_owned(),
+                until.iter().map(|route| (*route).to_owned()).collect(),
+            ));
+    }
+
+    /// How many held answers were released by the others arriving.
+    pub fn overlapped(&self) -> usize {
+        self.holds.overlapped.load(Ordering::SeqCst)
     }
 
     /// `http://127.0.0.1:<port>` — what `set_server` is given.
@@ -574,6 +633,7 @@ fn serve(
     broken: &Mutex<Vec<String>>,
     state: &Mutex<State>,
     vectors: &Mutex<std::collections::HashMap<String, String>>,
+    holds: &Holds,
 ) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -618,6 +678,7 @@ fn serve(
         });
     }
     let route = path.split('?').next().unwrap_or(&path).to_owned();
+    holds.wait(&route, log);
     let refusal = broken
         .lock()
         .unwrap_or_else(|err| err.into_inner())

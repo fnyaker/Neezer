@@ -113,7 +113,9 @@ fun ShowEntry(
         if (ready) EpisodePanelRequests.take(id)?.let { model.openRequested(it.episodeId) }
     }
     val sheetOpen = state.sheet != null
-    val snapshot by rememberPlayerState(player, sheetOpen)
+    // Live for the whole page, not only while a sheet is open: every row's Play/Pause
+    // glyph and highlight come from it (audit MOBILEKT07-07). One in-memory read per 500 ms.
+    val snapshot by rememberPlayerState(player, active = true)
     val export = rememberStandaloneExport()
     val transcripts = rememberTranscriptExport()
     val position by rememberPosition(
@@ -186,7 +188,8 @@ fun ShowEntry(
             isCurrent = currentKeyIs(snapshot, sheet),
             positionS = position,
             admin = isAdmin,
-            onLoadChapters = { model.loadChapters(sheet, force = true) },
+            onLoadChapters = { model.loadChapters(sheet) },
+            onRetryChapters = { model.loadChapters(sheet, force = true) },
             onSeek = { seconds -> model.playAt(sheet, seconds) },
             onResume = { model.playAt(sheet, 0.0) },
             onAddMarker = { seconds -> model.addMarker(sheet, seconds) },
@@ -286,7 +289,7 @@ fun ShowScreen(
     playing: Boolean,
     positionS: Double,
     modifier: Modifier = Modifier,
-    toast: @Composable (String) -> Unit = {},
+    toast: @Composable (String) -> Unit = { message -> ModelMessageToast(message) },
 ) {
     val colors = Sillon.colors
     // The page's phases are one pane (X4's decision note, D2): the body is a
@@ -340,6 +343,16 @@ private fun showPhase(state: ShowModel.State): Phase = when {
     else -> Phase.Content
 }
 
+/** The `LazyColumn` items above episode 0. */
+internal fun showHeadItems(archive: Boolean, transcribe: Boolean, search: Boolean): Int =
+    1 + (if (archive) 1 else 0) + (if (transcribe) 1 else 0) + (if (search) 1 else 0)
+
+/** The EPISODE range the model is told about: lazy indices minus the header items. */
+internal fun visibleEpisodes(firstLazy: Int, shownItems: Int, headItems: Int, len: Int, minRows: Int): Pair<Int, Int> {
+    val from = (firstLazy - headItems).coerceAtLeast(0)
+    return from to minOf(len - 1, from + maxOf(shownItems, minRows))
+}
+
 @Composable
 private fun ShowBody(
     state: ShowModel.State,
@@ -362,16 +375,25 @@ private fun ShowBody(
     // `ShowScreenMotionTest`.
     val specs = Sillon.motion.itemSpecs()
 
-    LaunchedEffect(listState, window) {
+    // The lazy index of episode 0: the header, then the archive and transcription
+    // cards (admin) and the search field, each only when drawn (audit MOBILEKT07-11).
+    val headItems = showHeadItems(
+        archive = isAdmin && !show.local,
+        transcribe = isAdmin && state.transcribeSupported,
+        search = state.showSearch,
+    )
+    LaunchedEffect(listState, window, headItems) {
         if (window == null) return@LaunchedEffect
         snapshotFlow {
-            Triple(
+            listOf(
                 listState.firstVisibleItemIndex,
-                listState.isScrollInProgress,
+                listState.layoutInfo.visibleItemsInfo.size,
+                if (listState.isScrollInProgress) 1 else 0,
                 window.len,
             )
-        }.collect { (first, scrolling, len) ->
-            actions.onVisible(first, minOf(len - 1, first + rowsOnScreen), scrolling)
+        }.collect { (first, shown, scrolling, len) ->
+            val (from, to) = visibleEpisodes(first, shown, headItems, len, rowsOnScreen)
+            actions.onVisible(from, to, scrolling == 1)
         }
     }
 
@@ -1063,7 +1085,17 @@ internal fun UnsubscribeSheet(visible: Boolean, busy: Boolean, onConfirm: () -> 
     }
 }
 
-/** The player's state, refreshed while [active] — the sheet is the only caller. */
+/**
+ * The model's message (a cause, a confirmation) as the app's toast: raised once per
+ * message, before the screen asks the model to forget it. Without it every outcome
+ * the models report was consumed and never shown (audit MOBILEKT07-06).
+ */
+@Composable
+internal fun ModelMessageToast(message: String) {
+    LaunchedEffect(message) { NzToasts.show(message) }
+}
+
+/** The player's state, refreshed while [active]: the show page and the episode panel. */
 @Composable
 internal fun rememberPlayerState(
     player: PodcastsPlayer,

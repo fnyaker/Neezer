@@ -8,7 +8,9 @@
 #   `429 Too Many Requests` to a cold Robolectric runtime download (measured
 #   twice on 2026-11-24, `nativeruntime-dist-compat`). That is not a red test:
 #   the SAME invocation is retried, at most three times, only when the log
-#   carries that 429 — never for a test, lint or compile failure.
+#   carries that 429 AS A RESOLUTION FAILURE and no test, lint or compile
+#   failure — a flaky test that happened to share a log with a resolved 429 must
+#   stay red, not be re-run until it passes.
 # - The Gradle JVM gets the parallel collector and 6 GB on the runner's 16 GB:
 #   Android's build-speed guide ("Optimize your build speed", the heap and
 #   `-XX:+UseParallelGC` sections) and Bitrise's measurement of R8 under GC
@@ -28,7 +30,9 @@ while true; do
     if gradle -p "$project" "-Dorg.gradle.jvmargs=$jvm" -Pnz.testForks=2 --no-daemon "$@" 2>&1 | tee "$log"; then
         exit 0
     fi
-    if ((attempts >= 3)) || ! grep -q "status code 429" "$log"; then
+    if ((attempts >= 3)) || ! grep -q "status code 429" "$log" \
+        || ! grep -qE "Could not (resolve|download|GET|HEAD)" "$log" \
+        || grep -qE "There were failing tests|Compilation error|^e: |Lint found|Execution failed for task '[^']*(test|Test|lint|Lint|compile|Compile)" "$log"; then
         exit 1
     fi
     echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/3 in 60 s"

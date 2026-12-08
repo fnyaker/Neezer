@@ -994,20 +994,22 @@ class ShowModel(
         }
     }
 
-    /** `removeMarker`: the chip goes first and comes back on a refusal. */
+    /**
+     * `removeMarker`: the chip goes first and comes back on a refusal — on the
+     * episode's list AND on its card, which is what the row draws. The list it
+     * starts from is the one the screen shows (the map, else the card's own), so
+     * removing one chip never empties a card the map holds nothing for.
+     */
     fun removeMarker(marker: EpisodeMarkerData) {
-        val previous = _state.value.markers[marker.episodeId]
+        val episodeId = marker.episodeId
+        val before = _state.value
+        val previousList = before.markers[episodeId]
+            ?: before.cards.values.firstOrNull { it.id == episodeId }?.markers.orEmpty()
+        val remaining = previousList.filterNot { it.id == marker.id }
         _state.update { current ->
-            val list = (current.markers[marker.episodeId] ?: emptyList()).filterNot { it.id == marker.id }
             current.copy(
-                markers = current.markers + (marker.episodeId to list),
-                cards = current.cards.mapValues { (_, card) ->
-                    if (card.id == marker.episodeId) {
-                        card.copy(markers = list)
-                    } else {
-                        card
-                    }
-                },
+                markers = current.markers + (episodeId to remaining),
+                cards = current.cards.withMarkers(episodeId, remaining),
                 version = current.version + 1,
             )
         }
@@ -1020,14 +1022,21 @@ class ShowModel(
             } catch (error: Throwable) {
                 _state.update { current ->
                     current.copy(
-                        markers = previous?.let { list -> current.markers + (marker.episodeId to list) }
-                            ?: current.markers,
+                        markers = current.markers + (episodeId to previousList),
+                        cards = current.cards.withMarkers(episodeId, previousList),
                         message = NzErrors.text(error),
                         version = current.version + 1,
                     )
                 }
             }
         }
+    }
+
+    private fun Map<Int, EpisodeData>.withMarkers(
+        episodeId: String,
+        markers: List<EpisodeMarkerData>,
+    ): Map<Int, EpisodeData> = mapValues { (_, card) ->
+        if (card.id == episodeId) card.copy(markers = markers) else card
     }
 
     // -- playing -------------------------------------------------------------

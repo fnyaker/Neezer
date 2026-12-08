@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from neezer.db import init_database, release_database
+from neezer.db import Track, init_database, release_database
 from neezer.managers.folder import FolderManager
 from neezer.scanner import Scanner
 
@@ -37,6 +37,8 @@ class Issue148TestCase(unittest.TestCase):
         scanner = Scanner()
         scanner.queue_folder("folder")
         scanner.run()
+        # The scan survived the odd name AND kept the track.
+        self.assertEqual(Track.select().count(), 1)
 
 
 if __name__ == "__main__":

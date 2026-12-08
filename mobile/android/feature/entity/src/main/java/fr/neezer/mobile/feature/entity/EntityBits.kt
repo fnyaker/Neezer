@@ -446,3 +446,6 @@ internal fun EntityTrackRow(
         }
     }
 }
+
+/** « 1 titre », « 3 titres »: the French agreement, in one place (MOBILEKT03-E3). */
+internal fun titresLabel(count: Int): String = "$count titre" + if (count > 1) "s" else ""

@@ -54,6 +54,7 @@ mod tests {
                 status: 429,
                 message: String::new(),
                 code: None,
+                retry_after: None,
             }),
             "Cette party est complète : demandez un autre lien."
         );
@@ -62,6 +63,7 @@ mod tests {
                 status: 404,
                 message: String::new(),
                 code: None,
+                retry_after: None,
             }),
             "Cette party n'existe plus."
         );

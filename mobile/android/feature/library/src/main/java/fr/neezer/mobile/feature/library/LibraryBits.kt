@@ -98,7 +98,15 @@ internal val SHELL_CLEARANCE = 128.dp
 @Composable
 internal fun windowFor(rows: LibraryRows): ListWindow {
     val handle = rows.handle
-    val source = if (handle != null) handle.asRowSource() else remember(rows) { FakeSource(rows) }
+    // `asRowSource()` is a NEW object per call: as the key it rebuilt the window (its
+    // pages, its `len`) on every recomposition. The key is what really changes: the
+    // handle, its length (a filter) and its version (a sort, a patch).
+    if (handle != null) {
+        val len = rows.len()
+        val version = rows.version()
+        return remember(handle, len, version) { ListWindow(handle.asRowSource()) }
+    }
+    val source = remember(rows) { FakeSource(rows) }
     return remember(source) { ListWindow(source) }
 }
 

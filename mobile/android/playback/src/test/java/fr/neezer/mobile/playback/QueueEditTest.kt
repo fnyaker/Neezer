@@ -74,4 +74,33 @@ class QueueEditTest {
         assertEquals(emptyList<Int>(), QueueEdit.removeRange(4, 4))
         assertEquals(emptyList<Int>(), QueueEdit.removeRange(6, 3))
     }
+
+    /**
+     * MOBILEKT09-13: `handleMoveMediaItems(fromIndex, toIndex, newIndex)` — the range
+     * `[fromIndex, toIndex)` lands with its first title at `newIndex`, in QUEUE indices
+     * (a window starting at 3 shifts all three by 3).
+     */
+    @Test
+    fun moveItems_puts_the_first_title_of_the_range_at_the_new_index() {
+        val items = listOf("A", "B", "C", "D", "E", "F")
+        fun apply(from: Int, count: Int, newIndex: Int): List<String> {
+            var actual = items
+            for ((source, target) in QueueEdit.moveItems(from, count, newIndex)) {
+                actual = singleMove(actual, source, target)
+            }
+            return actual
+        }
+        fun expected(from: Int, count: Int, newIndex: Int): List<String> {
+            val result = items.toMutableList()
+            val moved = result.subList(from, from + count).toList()
+            repeat(count) { result.removeAt(from) }
+            result.addAll(newIndex, moved)
+            return result
+        }
+        for (from in 0..4) for (count in 1..(6 - from)) for (newIndex in 0..(6 - count)) {
+            assertEquals("moveItems($from, $count, $newIndex)", expected(from, count, newIndex), apply(from, count, newIndex))
+        }
+        // A controller's moveMediaItem(5, 2) on a window starting at 3: window 5 -> 2.
+        assertEquals(listOf(8 to 5), QueueEdit.moveItems(from = 3 + 5, count = 1, newIndex = 3 + 2))
+    }
 }

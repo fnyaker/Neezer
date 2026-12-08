@@ -49,6 +49,12 @@ export async function startServer(extra = []) {
   });
   // `stop` is fire-and-forget (a `process.on("exit")` handler cannot await) and
   // a promise at the same time, for the callers that want to see the server go.
+  // A bench most often FAILS by a rejected top-level await, which skips its last
+  // line (`stop()`): the exit handler still sends the SIGTERM (synchronous), so
+  // the server removes its library instead of orphaning it in /tmp (RAM).
+  process.on("exit", () => {
+    stopServer(srv);
+  });
   return { base: `http://127.0.0.1:${ready.port}`, ids: ready.ids, stop: () => stopServer(srv) };
 }
 
@@ -114,18 +120,27 @@ export function silence(seconds = 60) {
   return Buffer.concat([h, Buffer.alloc(n, 128)]);
 }
 
+/**
+ * Sign the page in as the bench account. A refused login THROWS: a bench that
+ * carried on anonymous would pass every « nothing happened » check on the
+ * login screen.
+ */
 export async function login(page, base) {
   await page.goto(base + "/app/");
-  await page.evaluate(async () => {
+  const got = await page.evaluate(async () => {
     const r = await fetch("/api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username: "bench", password: "Bench1" }),
     });
-    if (!r.ok) return;
+    if (!r.ok) return { status: r.status, uid: null };
     const me = await fetch("/api/me").then((x) => x.json());
     if (me?.user?.id) sessionStorage.setItem("__uid", String(me.user.id));
+    return { status: r.status, uid: me?.user?.id ?? null };
   });
+  if (!got || got.status < 200 || got.status >= 300 || got.uid == null) {
+    throw new Error(`login refused by ${base}: status ${got?.status}, account id ${got?.uid}`);
+  }
 }
 
 /** Page script (ctx.addInitScript, BEFORE the injection one): personal values
@@ -138,8 +153,9 @@ export function installSessionPrefix() {
 }
 
 export function checker() {
-  const state = { failed: 0 };
+  const state = { failed: 0, checked: 0 };
   const check = (ok, what, extra = "") => {
+    state.checked++;
     console.log(`${ok ? "ok  " : "FAIL"} ${what}${extra ? "  — " + extra : ""}`);
     if (!ok) state.failed++;
   };

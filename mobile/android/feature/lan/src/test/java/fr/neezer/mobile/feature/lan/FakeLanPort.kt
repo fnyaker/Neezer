@@ -48,6 +48,7 @@ class FakeLanPort(
     var failSettings: Throwable? = null
     var failDownload: Throwable? = null
     var failStart: Throwable? = null
+    var failSubscribe: Throwable? = null
 
     override fun snapshot(): LanSnapshotFfi = snapshotValue
 
@@ -62,6 +63,7 @@ class FakeLanPort(
 
     override fun subscribe(listener: LanListener) {
         calls += "subscribe"
+        failSubscribe?.let { throw it }
     }
 
     override suspend fun start() {

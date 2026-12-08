@@ -32,8 +32,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -144,8 +148,13 @@ fun NzToastHost(modifier: Modifier = Modifier, bottomPadding: Dp = 96.dp) {
                         delay(NzToasts.LingerMs)
                         NzToasts.dismiss(toast.id)
                     }
+                    // Starts hidden and flips on the first frame: an
+                    // AnimatedVisibility composed with `visible = true` starts IN
+                    // its visible state and never plays `enter`.
+                    var shown by remember { mutableStateOf(false) }
+                    LaunchedEffect(toast.id) { shown = true }
                     AnimatedVisibility(
-                        visible = true,
+                        visible = shown,
                         enter = fadeIn(motion.tween(NzDur.Base, NzEase.Enter)) +
                             slideInVertically(motion.tween(NzDur.Base, NzEase.Enter)) { it / 2 },
                         exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) +
@@ -164,6 +173,9 @@ fun NzToastHost(modifier: Modifier = Modifier, bottomPadding: Dp = 96.dp) {
                             val actionLabel = toast.actionLabel
                             val onAction = toast.onAction
                             if (actionLabel != null && onAction != null) {
+                                // The pill is `tx`, so the action sits in a `bg` chip with
+                                // `tx` ink (Toasts.svelte `.act`): `acText` on `tx` was
+                                // 1.0:1 in all three themes, the button was invisible.
                                 Box(
                                     modifier = Modifier
                                         .sizeIn(minWidth = NzMinTouchTarget, minHeight = NzMinTouchTarget)
@@ -173,7 +185,15 @@ fun NzToastHost(modifier: Modifier = Modifier, bottomPadding: Dp = 96.dp) {
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(text = actionLabel, style = Sillon.type.label, color = colors.acText)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(NzRadius.pill))
+                                            .background(colors.bg)
+                                            .padding(horizontal = NzSpacing.m, vertical = NzSpacing.xs),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(text = actionLabel, style = Sillon.type.label, color = colors.tx)
+                                    }
                                 }
                             }
                         }

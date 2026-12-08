@@ -1,0 +1,58 @@
+package fr.neezer.mobile.feature.podcasts
+
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import uniffi.nz_ffi.PlayState
+import uniffi.nz_ffi.PlayerSnapshot
+
+/**
+ * MOBILEKT07-07: the show page's rows draw Play/Pause from the player snapshot, which
+ * the page used to read once (the poll ran only while a sheet was open). With the
+ * page-wide poll a change of the player shows within one 500 ms beat.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PlayerStateFollowTest {
+    @get:Rule
+    val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private fun snapshot(state: PlayState) = PlayerSnapshot(
+        state = state,
+        current = null,
+        index = 0u,
+        len = 0u,
+        shuffle = false,
+        repeat = uniffi.nz_ffi.Repeat.OFF,
+        volume = 1.0f,
+        muted = false,
+        streaming = false,
+        sleep = null,
+        error = null,
+        fault = null,
+        version = 1uL,
+    )
+
+    @Test
+    fun aPlayerChangeReachesThePageWithoutASheet() {
+        val player = FakePodcastsPlayer()
+        player.snapshotAnswer = snapshot(PlayState.PAUSED)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val s by rememberPlayerState(player, active = true)
+            Text(if (s?.state == PlayState.PLAYING) "lecture" else "pause")
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.onNodeWithText("pause").assertExists()
+        player.snapshotAnswer = snapshot(PlayState.PLAYING)
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("lecture").assertExists()
+    }
+}

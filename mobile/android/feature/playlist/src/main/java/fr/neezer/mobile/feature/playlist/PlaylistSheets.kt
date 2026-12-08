@@ -905,6 +905,9 @@ fun AddTracksSheet(
 
             add.loading -> Text("Recherche…", style = Sillon.type.bodySmall, color = colors.dim)
 
+            // Nothing typed (or one letter, which is not searched): no verdict yet.
+            add.term.trim().length < ADD_MIN_TERM -> Unit
+
             add.rows.isEmpty() -> Text(
                 "Aucun titre ne correspond à « ${add.term} ».",
                 style = Sillon.type.bodySmall,
@@ -972,3 +975,6 @@ internal fun privateNote(count: Int): String =
     } else {
         "$count titre privé ne sera pas visible par les autres."
     }
+
+/** The shortest term « Ajouter des titres » searches (`PlaylistModel.searchTracks`). */
+internal const val ADD_MIN_TERM = 2

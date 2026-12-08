@@ -144,6 +144,13 @@ impl Snapshot {
     /// Writes one section and keeps the others: a section's read is the only
     /// thing that may replace it.
     pub(super) fn write(core: &Core, change: impl FnOnce(&mut Snapshot)) {
+        // Read-modify-write under ONE lock: the three *Sources* reads answer
+        // together, and without it two of them read the same file and the later
+        // write dropped the other's section (audit mobilers07-02). The lock is
+        // held for a few kilobytes of local I/O, never across the network.
+        let _held = SNAPSHOT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut snapshot = Snapshot::read(core);
         change(&mut snapshot);
         let path = snapshot_path(core);
@@ -152,12 +159,28 @@ impl Snapshot {
         };
         // One rename: a process killed mid-write leaves the previous copy, never
         // half of one.
-        let temporary = path.with_extension("json.part");
+        // A name of its own per write: no rename can publish a file another
+        // write is still filling.
+        let temporary = path.with_extension(format!(
+            "json.part.{}-{}",
+            std::process::id(),
+            NEXT_PART.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         if std::fs::write(&temporary, &body).is_ok() {
-            let _ = std::fs::rename(&temporary, &path);
+            if std::fs::rename(&temporary, &path).is_err() {
+                let _ = std::fs::remove_file(&temporary);
+            }
+        } else {
+            let _ = std::fs::remove_file(&temporary);
         }
     }
 }
+
+/// Serialises the device's copy's read-modify-write across threads.
+static SNAPSHOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The suffix that makes each temporary file unique within the process.
+static NEXT_PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Where the account's copy lives: the CACHE directory (evictable), never the
 /// app's own data.

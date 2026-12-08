@@ -48,6 +48,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -208,8 +209,21 @@ class Server:
                 self.port = int(port)
                 self.ids = json.loads(ids)
                 self.workdir = self._workdir()
+                # Keep reading after READY: werkzeug logs every request on this
+                # pipe, and a full pipe (~64 KiB, a few hundred requests) blocks
+                # the request thread that logs, which the bench then reads as an
+                # unresponsive app.
+                threading.Thread(target=self._drain_server, daemon=True).start()
                 return
         raise RuntimeError("perf_api.py never said READY")
+
+    def _drain_server(self) -> None:
+        stream = self.process.stdout
+        try:
+            for _ in stream:
+                pass
+        except (OSError, ValueError):
+            pass
 
     def _workdir(self) -> Path | None:
         """The library `perf_api.py` made, from its open SQLite file."""

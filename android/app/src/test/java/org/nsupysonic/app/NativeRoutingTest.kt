@@ -148,4 +148,39 @@ class NativeRoutingTest {
         // No buffered range reported yet: the player is about to read, so it holds.
         assertTrue(LinkNeed.wanted(active = true, network = true, aheadS = Double.NaN, held = false))
     }
+
+    // --- a 4xx is a verdict about the title, not a bad moment (ANDROIDOLD02-H1) ---
+
+    @Test
+    fun aFourXxStatusIsNotRetriedButAFiveXxIs() {
+        val bad = androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        for (status in listOf(401, 404, 410)) assertFalse("$status", NativeRouting.isRetryable(bad, status))
+        assertFalse(NativeRouting.isRetryable(bad, null))
+        assertTrue(NativeRouting.isRetryable(bad, 503))
+    }
+
+    @Test
+    fun aRefusedSourceAndAMissingFileAreVerdictsAndANetworkDropIsNot() {
+        val c = androidx.media3.common.PlaybackException
+        assertFalse(NativeRouting.isRetryable(c.ERROR_CODE_IO_NO_PERMISSION, null))
+        assertFalse(NativeRouting.isRetryable(c.ERROR_CODE_IO_FILE_NOT_FOUND, null))
+        assertTrue(NativeRouting.isRetryable(c.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, null))
+        assertTrue(NativeRouting.isRetryable(c.ERROR_CODE_IO_UNSPECIFIED, null))
+        assertFalse(NativeRouting.isRetryable(c.ERROR_CODE_DECODING_FAILED, null))
+    }
+
+    @Test
+    fun netGetKeepsTheStatusAsANumber() {
+        val server = TestHttpServer { _, _ -> TestHttpServer.Response(404) }
+        try {
+            val prefs = testPrefs("host" to "http://127.0.0.1:${server.port}", "verifySsl" to false)
+            val e = org.junit.Assert.assertThrows(HttpStatusException::class.java) {
+                Net.get(prefs, "http://127.0.0.1:${server.port}/x", null, 2_000, 2_000)
+            }
+            assertEquals(404, e.code)
+            assertEquals("HTTP 404", e.message)
+        } finally {
+            server.stop()
+        }
+    }
 }

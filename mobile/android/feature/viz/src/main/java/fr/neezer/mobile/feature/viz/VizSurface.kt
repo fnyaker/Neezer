@@ -198,6 +198,7 @@ fun VizSurface(
                     srcSize = androidx.compose.ui.unit.IntSize(target.width, target.height),
                     dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
                     dstSize = androidx.compose.ui.unit.IntSize(size.width, size.height),
+                    alpha = spriteAlpha(mode, alpha),
                     filterQuality = androidx.compose.ui.graphics.FilterQuality.Low,
                 )
             } else {
@@ -211,6 +212,15 @@ fun VizSurface(
     }
 }
 
+
+/**
+ * The opacity the sprite is blitted with. The scope already folds [alpha] into its
+ * phosphor (`wash * alpha`), so a second factor would fade it squared; the bars have
+ * no other way to fade, and used to stay at full opacity until `alpha <= 0.01` hid the
+ * whole scene at once (audit MOBILEKT09-08).
+ */
+internal fun spriteAlpha(mode: String, alpha: Float): Float =
+    if (mode == "scope") 1f else alpha.coerceIn(0f, 1f)
 
 /**
  * One paint into the backing store, which KEEPS what the last paint left:

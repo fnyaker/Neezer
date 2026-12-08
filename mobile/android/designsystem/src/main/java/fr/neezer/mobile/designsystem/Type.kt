@@ -45,6 +45,8 @@ private val Instrument = FontFamily(
 private val JetBrainsMono = FontFamily(
     variable(R.font.jetbrains_mono, 400),
     variable(R.font.jetbrains_mono, 500),
+    variable(R.font.jetbrains_mono, 600),
+    variable(R.font.jetbrains_mono, 700),
 )
 
 /** The display face, exposed for a screen that draws its own oversized title. */

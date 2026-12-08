@@ -58,10 +58,33 @@ class RemoteListenerTest {
         runCurrent()
         gone.dispose()
         service.push(FakeRemoteService.statusOf(role = "controlled", who = "Contrôlé par Léa"))
-        assertEquals(null, gone.state.value.status)
+        // It read the status once at subscription (it was idle), and heard nothing after.
+        assertEquals("", gone.state.value.status?.who)
         assertEquals("Contrôlé par Léa", kept.state.value.status?.who)
         kept.dispose()
         assertEquals(0, service.liveListeners)
+    }
+
+    /**
+     * MOBILEKT07-13: Rust pushes a status only on change, so a model subscribing AFTER
+     * the host settled never heard it. It now reads the status once on subscription:
+     * a friend already driving shows on a fresh model that no listener ever called.
+     */
+    @Test
+    fun `a model subscribing after the status settled reads it once`() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.status = FakeRemoteService.statusOf(
+            role = "controlled",
+            who = "Contrôlé par Léa",
+            controllers = listOf(RemoteControllerStub()),
+        )
+        val model = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
+        assertEquals(null, model.state.value.status)
+        model.resumeHostAtStart()
+        runCurrent()
+        assertEquals(1, model.state.value.status?.controllers?.size)
+        assertEquals("Contrôlé par Léa", model.state.value.status?.who)
+        model.dispose()
     }
 
     /**

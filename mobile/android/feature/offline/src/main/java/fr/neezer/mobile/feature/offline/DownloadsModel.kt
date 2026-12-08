@@ -66,6 +66,8 @@ class DownloadsModel(
         val loading: Boolean = true,
         /** The section's `LoadFailed` cause, when nothing could be read at all. */
         val failure: String? = null,
+        /** Why « Titres téléchargés » could not be opened (kept apart from the section's own failure). */
+        val listFailure: String? = null,
         /** What is shown is the device's copy (offline, or a refresh failed). */
         val stale: Boolean = false,
         val version: ULong = 0u,
@@ -184,8 +186,11 @@ class DownloadsModel(
     }
 
     private fun apply(state: OfflineState) {
-        val previous = _state.value
+        // `previous` is the state this very update replaced: two callers (the listener's
+        // Rust thread, `refresh`) can no longer both see the same one and announce twice.
+        var replaced: State? = null
         _state.update {
+            replaced = it
             it.copy(
                 loading = false,
                 failure = null,
@@ -203,6 +208,7 @@ class DownloadsModel(
                 running = state.running,
             )
         }
+        val previous = replaced ?: return
         // A list that is open follows the DEVICE's kept set: a finished title
         // appears without the person leaving and coming back. It followed every
         // `version` — and the worker bumps it for each progress tick (about one
@@ -261,11 +267,12 @@ class DownloadsModel(
             try {
                 val handle = withContext(io) { port.downloads() }
                 _state.update {
-                    it.copy(handle = handle, listRevision = it.listRevision + 1)
+                    it.copy(handle = handle, listFailure = null, listRevision = it.listRevision + 1)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _state.update { it.copy(listFailure = causeText(e)) }
                 toast("Liste des téléchargements indisponible : ${causeText(e)}", "Réessayer") {
                     openDownloads()
                 }

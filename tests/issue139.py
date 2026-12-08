@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import unittest
 
-from neezer.db import init_database, release_database
+from neezer.db import Track, init_database, release_database
 from neezer.managers.folder import FolderManager
 from neezer.scanner import Scanner
 
@@ -32,6 +32,7 @@ class Issue139TestCase(unittest.TestCase):
     def test_null_genre(self):
         shutil.copy("tests/assets/issue139.mp3", self.__dir)
         self.do_scan()
+        self.assertEqual(Track.select().count(), 1)
 
     def test_float_bitrate(self):
         shutil.copy("tests/assets/issue139.aac", self.__dir)

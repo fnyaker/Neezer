@@ -387,6 +387,60 @@ class ShareSheetModelTest {
         harness.model.close()
     }
 
+
+    /**
+     * MOBILEKT09-04: a stop that comes while `play` is still blocked reached a player
+     * that did not exist yet. The clip started afterwards must be paused too.
+     */
+    @Test
+    fun aStopDuringPlayLeavesNothingPlaying() {
+        lateinit var harness: Harness
+        val preview = object : FakePreview() {
+            override fun play(path: String, fromSeconds: Double): Boolean {
+                // The person leaves « Extrait »: stopPreview pauses a player that is not there.
+                harness.model.setMode(ShareSheetModel.Mode.Link)
+                return super.play(path, fromSeconds)
+            }
+        }
+        harness = Harness(preview = preview)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.togglePreview()
+        val playAt = preview.log.indexOfFirst { it.startsWith("play ") }
+        assertTrue(preview.log.toString(), playAt >= 0)
+        assertEquals("the clip that started is paused", "pause", preview.log.last())
+        assertFalse(harness.model.state.value.clip.previewing)
+    }
+
+    /** And a second tap while the first is still opening is a stop, never a second play. */
+    @Test
+    fun aSecondTapWhileOpeningDoesNotPlayTwice() {
+        lateinit var harness: Harness
+        var taps = 0
+        val preview = object : FakePreview() {
+            override fun play(path: String, fromSeconds: Double): Boolean {
+                if (taps++ == 0) harness.model.togglePreview()
+                return super.play(path, fromSeconds)
+            }
+        }
+        harness = Harness(preview = preview)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.togglePreview()
+        assertEquals(1, preview.log.count { it.startsWith("play ") })
+    }
+
+    /** MOBILEKT09-05: a failed timeline can be asked again. */
+    @Test
+    fun aFailedWaveformIsRetried() {
+        val port = FakePort().apply { failWave = IllegalStateException("réseau coupé") }
+        val harness = Harness(port = port)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        assertTrue(harness.model.state.value.clip.waveError)
+        port.failWave = null
+        harness.model.retryWave()
+        assertFalse(harness.model.state.value.clip.waveError)
+        assertEquals(2, port.calls.count { it.startsWith("WAVE") })
+    }
+
     @Test
     fun theFileNameIsTheWebsWithoutWhatAFileSystemRefuses() {
         val row = TrackActionsFixtures.row(title = "A/B: \"live\"?")

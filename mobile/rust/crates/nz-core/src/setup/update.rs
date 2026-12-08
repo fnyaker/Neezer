@@ -162,17 +162,32 @@ impl Core {
                 });
             }
 
-            match std::fs::read(&path) {
+            // Only the HEAD is read (4 KiB covers the archive's magic AND the
+            // server's small JSON): never a 200 MB APK in memory for 4 bytes.
+            match read_head(&path) {
                 Ok(head) if looks_like_apk(&head) && report.bytes >= MIN_APK_BYTES => {
                     return Ok(UpdateFile {
                         path,
                         bytes: report.bytes,
                     });
                 }
-                Ok(_) => {
-                    // The 202 answer, a short body, or something else the
-                    // server sent: wait for its worker and ask again.
+                Ok(head) => {
                     let _ = std::fs::remove_file(&path);
+                    // Only the server's own « not ready » (the 202's JSON) is a
+                    // wait. A page, a short archive or anything else is a
+                    // verdict on THIS answer, named at once: waiting 3 x 5 s
+                    // for a sign-in form would be a false cause.
+                    let waiting = report
+                        .content_type
+                        .as_deref()
+                        .is_some_and(|kind| kind.to_ascii_lowercase().contains("json"))
+                        || serde_json::from_slice::<serde_json::Value>(&head)
+                            .is_ok_and(|value| value.is_object());
+                    if !waiting {
+                        return Err(CoreError::Invalid {
+                            detail: "Le fichier reçu n'est pas une application valide".to_owned(),
+                        });
+                    }
                     preparing += 1;
                     if attempt + 1 < ATTEMPTS {
                         tokio::time::sleep(std::time::Duration::from_secs(PREPARING_WAIT_S)).await;
@@ -195,6 +210,16 @@ impl Core {
             detail: "Le fichier reçu n'est pas une application valide".to_owned(),
         })
     }
+}
+
+/// The first 4 KiB of a downloaded file.
+fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut head = Vec::with_capacity(4096);
+    std::fs::File::open(path)?
+        .take(4096)
+        .read_to_end(&mut head)?;
+    Ok(head)
 }
 
 /// A ZIP carrying Android's BINARY `AndroidManifest.xml` — the check
@@ -429,6 +454,35 @@ mod tests {
         server.join().expect("the server thread");
     }
 
+    /// A `200` that is a PAGE (a reverse proxy's sign-in form, a captive portal,
+    /// a CDN error) is not « the server is preparing the update »: it is refused
+    /// at once, with the cause, on the FIRST attempt (audit mobilers07-03).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_html_page_is_not_an_application_and_is_not_waited_for() {
+        let page = Hop {
+            status: 200,
+            content_type: "text/html; charset=utf-8",
+            body: b"<html><form action=/login>Connexion</form></html>".to_vec(),
+            cut_after: None,
+        };
+        let (base, _seen, server) = server(vec![version(), version(), page]);
+        let dir = TempDir::new("update-html");
+        let started = std::time::Instant::now();
+        let error = fetch(&base, &dir).await.expect_err("a page is no APK");
+        assert_eq!(
+            error,
+            CoreError::Invalid {
+                detail: "Le fichier reçu n'est pas une application valide".to_owned()
+            }
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(PREPARING_WAIT_S),
+            "no 5 s wait before naming the cause"
+        );
+        assert!(!dir.path().join("update").join("neezer-native.apk").exists());
+        server.join().expect("the server thread");
+    }
+
     /// A body too short to be an APK (a truncated archive, a hand-written file)
     /// is refused with its cause, and nothing is left for an installer. A body
     /// that DIES mid-transfer never even gets here: `nz-api`'s download answers
@@ -437,16 +491,15 @@ mod tests {
     async fn a_body_too_short_to_be_an_apk_is_refused_and_removed() {
         let mut hop = apk(8 * 1024);
         hop.cut_after = Some(8 * 1024);
-        let (base, _seen, server) =
-            server(vec![version(), version(), hop.clone(), hop.clone(), hop]);
+        let (base, _seen, server) = server(vec![version(), version(), hop]);
         let dir = TempDir::new("update-short");
         let error = fetch(&base, &dir).await.expect_err("not an APK");
         assert_eq!(
             error,
-            CoreError::NotReady {
-                retry_after_s: PREPARING_WAIT_S as u32
+            CoreError::Invalid {
+                detail: "Le fichier reçu n'est pas une application valide".to_owned()
             },
-            "a short body is retried, then named as a wait, never installed"
+            "a short body that is not the server's JSON wait is named, never installed"
         );
         assert!(!dir.path().join("update").join("neezer-native.apk").exists());
         server.join().expect("the server thread");

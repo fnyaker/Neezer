@@ -196,6 +196,13 @@ class ShareSheetModel(
 
     // -- the clip ---------------------------------------------------------------
 
+    /** « Réessayer » after a failed timeline: one more request (audit MOBILEKT09-05). */
+    fun retryWave() {
+        if (_state.value.clip.waveLoading) return
+        waveAsked = false
+        loadWave()
+    }
+
     /** The timeline: one request, the first time « Extrait » opens (`loadWave`). */
     private fun loadWave() {
         if (waveAsked) return
@@ -276,15 +283,27 @@ class ShareSheetModel(
             0.0
         }
         runCatching(pauseMain)
+        // Loading from the first instant, cached range or not: the guard above is
+        // what makes a second tap a STOP rather than a second concurrent play
+        // (audit MOBILEKT09-04).
+        _state.update { it.copy(clip = it.clip.copy(previewLoading = true)) }
         previewJob = scope.launch {
             try {
                 val path = withContext(io) { files.previewFile() }
                 if (previewed != range) {
-                    _state.update { it.copy(clip = it.clip.copy(previewLoading = true)) }
                     withContext(io) { port.downloadClip(row.id, range.first, range.second, "mp3", path, true) }
                     previewed = range
                 }
-                val started = withContext(io) { preview.play(path, from) }
+                val started = try {
+                    withContext(io) { preview.play(path, from) }
+                } catch (e: CancellationException) {
+                    // `play` blocks (prepare, then start) and the player it creates is
+                    // only reachable AFTER it returns: a stop or a close that came
+                    // meanwhile paused nothing. The clip is playing now — stop it.
+                    runCatching { preview.pause() }
+                    if (_state.value.closed) runCatching { preview.release() }
+                    throw e
+                }
                 if (!started) {
                     _state.update { it.copy(clip = it.clip.copy(previewLoading = false)) }
                     toast("La pré-écoute n'a pas pu démarrer.")

@@ -28,6 +28,10 @@ from .testbase import TestBase
 HAVE_FFMPEG = bool(shutil.which("ffmpeg"))
 
 
+if not HAVE_FFMPEG and os.environ.get("NS_REQUIRE_FFMPEG") == "1":  # pragma: no cover
+    raise RuntimeError("NS_REQUIRE_FFMPEG=1 but ffmpeg is not on PATH")
+
+
 def _need_ffmpeg():
     if HAVE_FFMPEG:
         return

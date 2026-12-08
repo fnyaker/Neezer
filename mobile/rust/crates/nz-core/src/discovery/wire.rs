@@ -227,8 +227,19 @@ pub(super) async fn poll_explorer_discover(
         "/explorer/discover?style={}&level={level}",
         encode_component(style)
     );
-    let fresh = api.get::<DiscoverAnswer>(Lane::User, &path).await?;
-    Ok(fresh.value)
+    // ONE attempt, like the page's `requestDiscover("GET")`: the shared GET's
+    // three tries on a 5xx would knock three times on a server that answered
+    // `503` because it is saturated, and hold the panel 1.2 s longer before it
+    // can say so. The panel polls again on its own clock (MOBILERS02-03).
+    let answer = api
+        .send::<serde_json::Value, DiscoverAnswer>(Lane::User, Method::GET, &path, None)
+        .await?;
+    Ok(answer.unwrap_or(DiscoverAnswer {
+        state: "idle".to_owned(),
+        style: style.to_owned(),
+        level,
+        ..DiscoverAnswer::default()
+    }))
 }
 
 /// `GET /api/flow/styles` — every analysed genre with its counts, which is both

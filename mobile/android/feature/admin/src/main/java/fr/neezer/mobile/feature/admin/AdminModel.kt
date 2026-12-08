@@ -232,6 +232,7 @@ class AdminModel(
 
     private var load: Job? = null
     private var search: Job? = null
+    private var reloadJob: Job? = null
     private val polls = mutableSetOf<String>()
 
     // --- opening ------------------------------------------------------------
@@ -273,13 +274,14 @@ class AdminModel(
     // --- *Utilisateurs* -----------------------------------------------------
 
     private fun loadUsers() {
+        val term = state.term
         load = scope.launch {
             launch {
                 // The account page first: it also brings the count line.
                 screenFlow(
                     cached = { withContext(io) { service.cachedUsers() } },
-                    fresh = { withContext(io) { service.users(state.term, null, AdminCopy.PAGE_SIZE.toUInt()) } },
-                ).collect { screen -> applyUsers(screen) }
+                    fresh = { withContext(io) { service.users(term, null, AdminCopy.PAGE_SIZE.toUInt()) } },
+                ).collect { screen -> applyUsers(screen, term) }
             }
             launch {
                 screenFlow(
@@ -290,7 +292,12 @@ class AdminModel(
         }
     }
 
-    private fun applyUsers(screen: ScreenState<AdminUsersPage>) {
+    /**
+     * [term] is the one the answer was ASKED for: the last answer to ARRIVE must
+     * not win over the last term asked (a slow « Lé » landing after « Léa »).
+     */
+    private fun applyUsers(screen: ScreenState<AdminUsersPage>, term: String) {
+        if (term != state.term) return
         when (screen) {
             is ScreenState.Loading -> state = state.copy(usersLoading = true, usersFailure = null)
             is ScreenState.Ready -> {
@@ -408,11 +415,12 @@ class AdminModel(
     private fun reloadUsers(term: String) {
         if (state.admin != true) return
         state = state.copy(term = term, usersLoading = state.rows.isEmpty())
-        load = scope.launch {
+        reloadJob?.cancel()
+        reloadJob = scope.launch {
             screenFlow(
                 cached = { null },
                 fresh = { withContext(io) { service.users(term, null, AdminCopy.PAGE_SIZE.toUInt()) } },
-            ).collect { screen -> applyUsers(screen) }
+            ).collect { screen -> applyUsers(screen, term) }
         }
     }
 
@@ -421,9 +429,15 @@ class AdminModel(
         val cursor = state.next ?: return
         if (state.moreLoading || state.rows.users().size >= AdminCopy.MAX_ROWS) return
         state = state.copy(moreLoading = true, moreFailure = null)
+        val term = state.term
         scope.launch {
             val answer = withContext(io) {
-                runCatching { service.users(state.term, cursor, AdminCopy.PAGE_SIZE.toUInt()) }
+                runCatching { service.users(term, cursor, AdminCopy.PAGE_SIZE.toUInt()) }
+            }
+            if (term != state.term) {
+                // The cursor belongs to another search: drop the page.
+                state = state.copy(moreLoading = false)
+                return@launch
             }
             answer.fold(
                 onSuccess = { page ->
@@ -448,10 +462,12 @@ class AdminModel(
         if (state.busy) return
         val limit = state.rows.users().size.coerceIn(AdminCopy.PAGE_SIZE, 200).toUInt()
         state = state.copy(usersLoading = state.rows.isEmpty(), usersFailure = null)
+        val term = state.term
         scope.launch {
             val answer = withContext(io) {
-                runCatching { service.users(state.term, null, limit) }
+                runCatching { service.users(term, null, limit) }
             }
+            if (term != state.term) return@launch
             answer.fold(
                 onSuccess = { page ->
                     val users = mergeRows(emptyList(), page)
@@ -821,6 +837,7 @@ class AdminModel(
         scope.launch {
             withContext(io) { runCatching { service.storage() } }
                 .onSuccess { state = state.copy(storage = Section(it)) }
+                .onFailure { state = state.copy(storage = state.storage.copy(loading = false, failure = AdminCopy.guardMessage(it))) }
         }
     }
 
@@ -852,6 +869,7 @@ class AdminModel(
         scope.launch {
             withContext(io) { runCatching { service.cleanup() } }
                 .onSuccess { state = state.copy(cleanup = Section(it)) }
+                .onFailure { state = state.copy(cleanup = state.cleanup.copy(loading = false, failure = AdminCopy.guardMessage(it))) }
         }
     }
 
@@ -978,6 +996,7 @@ class AdminModel(
         scope.launch {
             withContext(io) { runCatching { service.plan() } }
                 .onSuccess { state = state.copy(plan = Section(it)) }
+                .onFailure { state = state.copy(plan = state.plan.copy(loading = false, failure = AdminCopy.guardMessage(it))) }
         }
     }
 
@@ -1058,6 +1077,7 @@ class AdminModel(
         scope.launch {
             withContext(io) { runCatching { service.automatch() } }
                 .onSuccess { state = state.copy(automatch = Section(it)) }
+                .onFailure { state = state.copy(automatch = state.automatch.copy(loading = false, failure = AdminCopy.guardMessage(it))) }
         }
     }
 
@@ -1104,13 +1124,13 @@ class AdminModel(
      * a job is the SERVER's, and closing the screen never stopped it.
      */
     private fun pollIfRunning() {
-        if (state.archive.data?.running == true) poll(JOB_ARCHIVE)
-        if (state.migrate.data?.running == true) poll(JOB_MIGRATE)
-        if (state.analysis.data?.running == true) poll(JOB_ANALYSIS)
-        if (state.enrich.data?.running == true) poll(JOB_ENRICH)
-        if (state.credits.data?.running == true) poll(JOB_CREDITS)
-        if (state.similar.data?.running == true) poll(JOB_SIMILAR)
-        if (state.automatch.data?.running == true) poll(JOB_AUTOMATCH)
+        if (state.archive.data?.running == true && !state.archive.stale) poll(JOB_ARCHIVE)
+        if (state.migrate.data?.running == true && !state.migrate.stale) poll(JOB_MIGRATE)
+        if (state.analysis.data?.running == true && !state.analysis.stale) poll(JOB_ANALYSIS)
+        if (state.enrich.data?.running == true && !state.enrich.stale) poll(JOB_ENRICH)
+        if (state.credits.data?.running == true && !state.credits.stale) poll(JOB_CREDITS)
+        if (state.similar.data?.running == true && !state.similar.stale) poll(JOB_SIMILAR)
+        if (state.automatch.data?.running == true && !state.automatch.stale) poll(JOB_AUTOMATCH)
     }
 
     /**
@@ -1313,14 +1333,16 @@ internal fun previewRule(rules: AdminRules, field: String, value: String): Admin
         "on_fav_track", "on_fav_album", "on_fav_artist", "on_fav_playlist",
         "on_playlist_add", "on_play_context", "on_podcast",
         -> rules.copy(events = rules.events.map { if (it.id == field) it.copy(on = on) else it })
-        "artist_scope" -> rules.copy(rules = set.copy(artistScope = value))
+        // The value is JSON on the wire (`"all"`, quotes included): the preview holds
+        // the bare word, or no pill matches until the server answers.
+        "artist_scope" -> rules.copy(rules = set.copy(artistScope = value.trim('"')))
         "artist_limit" -> rules.copy(rules = set.copy(artistLimit = number?.toInt()?.toUInt() ?: set.artistLimit))
         "chapters" -> rules.copy(rules = set.copy(chapters = on))
         "chapter_urls" -> rules.copy(rules = set.copy(chapterUrls = on))
         "clean_on" -> rules.copy(rules = set.copy(cleanOn = on))
         "clean_min_free_gb" -> rules.copy(rules = set.copy(cleanMinFreeGb = number ?: set.cleanMinFreeGb))
         "clean_stale_days" -> rules.copy(rules = set.copy(cleanStaleDays = number?.toInt()?.toUInt() ?: set.cleanStaleDays))
-        "clean_order" -> rules.copy(rules = set.copy(cleanOrder = value))
+        "clean_order" -> rules.copy(rules = set.copy(cleanOrder = value.trim('"')))
         "clean_keep_fav" -> rules.copy(rules = set.copy(cleanKeepFav = on))
         "clean_keep_playlist" -> rules.copy(rules = set.copy(cleanKeepPlaylist = on))
         "clean_keep_podcast" -> rules.copy(rules = set.copy(cleanKeepPodcast = on))

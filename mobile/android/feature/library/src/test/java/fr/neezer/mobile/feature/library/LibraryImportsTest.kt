@@ -122,6 +122,34 @@ class LibraryImportsTest {
         )
     }
 
+    /** MOBILEKT04-23: every failure is named, not only the first. */
+    @Test
+    fun everyFailureIsNamed() {
+        assertEquals(
+            listOf("Échec de l'import de 2 fichiers. « a.flac » : trop gros · « b.flac » : illisible"),
+            uploadToasts(0, emptyList(), quotaExceeded = false, failures = listOf("« a.flac » : trop gros", "« b.flac » : illisible")),
+        )
+    }
+
+    /** MOBILEKT04-24: a status that cannot be read is not « Bibliothèque à jour ». */
+    @Test
+    fun aSyncWhoseStatusFailsDoesNotClaimToBeDone() = runTest {
+        val toasts = mutableListOf<String>()
+        val port = object : ImportPort {
+            override suspend fun uploadFile(path: String, name: String) = error("unused")
+            override suspend fun deezerSyncStart() = Unit
+            override suspend fun deezerSyncRunning(): Boolean = throw IllegalStateException("réseau coupé")
+        }
+        val imports = imports(toasts)
+
+        imports.syncDeezer(port)
+        advanceUntilIdle()
+
+        assertTrue(toasts.toString(), toasts.none { it == "Bibliothèque à jour" })
+        assertTrue(toasts.toString(), toasts.any { it.startsWith("Suivi de la synchronisation interrompu") })
+        assertNull(imports.state.value.lastChange)
+    }
+
     /** The quota's own toast wins over the « ignored » one, as on the web. */
     @Test
     fun aQuotaHitSaysSo() {

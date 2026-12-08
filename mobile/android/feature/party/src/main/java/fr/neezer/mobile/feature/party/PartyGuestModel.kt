@@ -76,6 +76,7 @@ class PartyGuestModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var trimJob: Job? = null
+    private var volumeJob: Job? = null
 
     /** Read by a push on Rust's thread: visible across threads. */
     @Volatile
@@ -229,7 +230,17 @@ class PartyGuestModel(
     fun setVolume(volume: Double) {
         val clamped = volume.coerceIn(0.0, 1.0)
         _state.update { it.copy(volume = clamped) }
-        service.setVolume(clamped)
+        // A drag sends ~100 values a second and each write is a disk upsert and a push
+        // to every listener: the screen follows at once, the core hears the last one.
+        volumeJob?.cancel()
+        if (trimDebounceMs <= 0) {
+            service.setVolume(clamped)
+            return
+        }
+        volumeJob = scope.launch {
+            delay(VOLUME_DEBOUNCE_MS)
+            service.setVolume(clamped)
+        }
     }
 
     fun toggleTrim() {
@@ -241,9 +252,10 @@ class PartyGuestModel(
      * run of taps is one re-alignment (`Party.svelte#nudge`).
      */
     fun nudge(deltaMs: Int) {
-        val base = _state.value.trimMs + trimDraft
-        trimDraft = (base + deltaMs).coerceIn(-500, 1000) - _state.value.trimMs
-        _state.update { it.copy(trimMs = service.prefs().trimMs.toInt() + trimDraft) }
+        // `trimMs` already holds the draft: the bound applies to prefs + draft + step, once.
+        val prefs = service.prefs().trimMs.toInt()
+        trimDraft = (prefs + trimDraft + deltaMs).coerceIn(-500, 1000) - prefs
+        _state.update { it.copy(trimMs = prefs + trimDraft) }
         trimJob?.cancel()
         trimJob = scope.launch {
             if (trimDebounceMs > 0) delay(trimDebounceMs)
@@ -324,5 +336,9 @@ class PartyGuestModel(
                 trimMs = data.trimMs.toInt() + trimDraft,
             )
         }
+    }
+
+    companion object {
+        const val VOLUME_DEBOUNCE_MS = 120L
     }
 }

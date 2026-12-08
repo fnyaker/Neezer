@@ -46,7 +46,8 @@ class RoutesHaveADoorTest {
 
     private fun sources(): List<File> = File(root, "mobile/android")
         .walkTopDown()
-        .filter { it.isFile && it.extension == "kt" && "/build/" !in it.path }
+        // Production sources only: a `Routes.X` written in a bench is not a door.
+        .filter { it.isFile && it.extension == "kt" && "/build/" !in it.path && "/src/main/" in it.path }
         .toList()
 
     @Test

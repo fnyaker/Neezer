@@ -18,10 +18,10 @@ follow_symlinks = no
 ; Optional cache directory. Default: /tmp/neezer
 cache_dir = /var/neezer/cache
 
-; Main cache max size in MB. Default: 512
+; Main cache max size in MB. Default: 1024
 cache_size = 1024
 
-; Transcode cache max size in MB. Default: 1024 (1GB)
+; Transcode cache max size in MB. Default: 512
 transcode_cache_size = 1024
 
 ; Optional rotating log file. Default: none
@@ -210,7 +210,8 @@ enabled = no
 ; Which events archive. All yes by default, except on_play_context.
 ; NOTE there is no "on_play": playing a Deezer track always archives it, because
 ; that is how playback works here (the Opus transcode reads the archived FLAC).
-;on_play_context = no     ; playing a track also archives its album / playlist
+; playing a track also archives its album / playlist
+;on_play_context = no
 ;on_fav_track = yes
 ;on_fav_album = yes
 ;on_fav_playlist = yes
@@ -237,8 +238,10 @@ enabled = no
 ; never a candidate, whatever these say. The Track row survives a delete, so the
 ; title keeps its place in your playlists and re-archives on the next play.
 ;clean_on = no
-;clean_min_free_gb = 0        ; run only below this much free space (0 = never)
-;clean_stale_days = 180       ; and only for tracks not played for this long
+; Run only below this much free space (0 = never).
+;clean_min_free_gb = 0
+; And only for tracks not played for this long.
+;clean_stale_days = 180
 ;clean_keep_fav = yes
 ;clean_keep_playlist = yes
 ;clean_keep_podcast = yes

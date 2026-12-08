@@ -63,6 +63,9 @@ class FakeGenresService(
     var previewTracks: List<String> = emptyList()
 
     var failures = mutableMapOf<String, String>()
+
+    /** The server runs the extractor check on a thread: its start answers `running`. */
+    var extractorStartsRunning = false
     var caches = false
     var labels = mutableListOf<Pair<String, Long?>>()
     var applied = mutableListOf<Pair<List<String>, String>>()
@@ -128,7 +131,7 @@ class FakeGenresService(
         construction = GenreConstruction(labelled = 74u, measured = 50u, missing = 2u),
     )
 
-    private val trainingListeners = mutableListOf<GenreListener>()
+    val trainingListeners = mutableListOf<GenreListener>()
     private val measureListeners = mutableListOf<GenreMeasureListener>()
 
     // --- reads --------------------------------------------------------------
@@ -388,7 +391,7 @@ class FakeGenresService(
     override suspend fun extractorTestStart(): GenreExtractorTest {
         calls += "POST /genre/extractor/test"
         fail("extractor")
-        return GenreExtractorTest(running = false, ok = true, error = null, progress = emptyList())
+        return GenreExtractorTest(running = extractorStartsRunning, ok = null, error = null, progress = emptyList())
     }
 
     override fun training(): GenreTraining = trainingState

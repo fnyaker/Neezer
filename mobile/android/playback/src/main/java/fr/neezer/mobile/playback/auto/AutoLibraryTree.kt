@@ -32,6 +32,7 @@ class AutoLibraryTree(
     private val screens: Screens,
     private val onChanged: (parent: String, count: Int) -> Unit,
     private val scope: CoroutineScope,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : LibraryTree {
     /**
      * What the device holds, per node, already as Media3 objects: a browse of
@@ -40,6 +41,9 @@ class AutoLibraryTree(
      * counted size stays around a hundred kilobytes for the whole tree.
      */
     private val warm = java.util.concurrent.ConcurrentHashMap<String, List<MediaItem>>()
+
+    /** When each node was last read behind a paint (this process): see [AutoRefresh]. */
+    private val readAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** The nodes a read is already in flight for: one request, never a storm. */
     private val loading = java.util.Collections.newSetFromMap(
@@ -93,7 +97,13 @@ class AutoLibraryTree(
      * server has more.
      */
     private fun painted(parent: String): List<MediaItem> {
-        warm[parent]?.let { return it }
+        warm[parent]?.let {
+            // A copy held for the whole life of the process never saw the 15 minute
+            // rule (audit MOBILEKT09-14): the read behind the paint replaces it when
+            // the device's copy is older than the beat below.
+            if (AutoRefresh.due(readAt[parent], clock())) refresh(parent)
+            return it
+        }
         val copy =
             try {
                 screens.autoCachedChildren(parent).map(AutoItems::mediaItem)
@@ -103,14 +113,11 @@ class AutoLibraryTree(
                 Log.i(TAG, "copie $parent : ${nzErrorText(error)}")
                 emptyList()
             }
-        if (copy.isNotEmpty()) {
-            warm[parent] = copy
-        } else {
-            // Paint nothing, but do not lose the read either: a cold node is one
-            // `Prefetch` request away (rule 3's "never a spinner" becomes "never
-            // an empty list without a cause").
-            refresh(parent)
-        }
+        if (copy.isNotEmpty()) warm[parent] = copy
+        // A disk copy is painted at once AND checked behind the paint; a cold node
+        // is one `Prefetch` request away (rule 3's "never a spinner" becomes "never
+        // an empty list without a cause").
+        if (AutoRefresh.due(readAt[parent], clock())) refresh(parent)
         return copy
     }
 
@@ -121,6 +128,7 @@ class AutoLibraryTree(
      */
     private fun refresh(parent: String) {
         if (!loading.add(parent)) return
+        readAt[parent] = clock()
         scope.launch {
             try {
                 val fresh = screens.autoChildren(parent).map(AutoItems::mediaItem)
@@ -144,4 +152,15 @@ class AutoLibraryTree(
     private companion object {
         const val TAG = "NzAutoTree"
     }
+}
+
+/**
+ * When a node painted from the device is read again behind the paint. Rust answers
+ * from its copy while it is under 15 minutes old (0 requests), so asking at most once
+ * a minute per node keeps a browse free and lets a copy that aged in the car refresh.
+ */
+internal object AutoRefresh {
+    const val EVERY_MS = 60_000L
+
+    fun due(lastReadAt: Long?, now: Long): Boolean = lastReadAt == null || now - lastReadAt >= EVERY_MS
 }

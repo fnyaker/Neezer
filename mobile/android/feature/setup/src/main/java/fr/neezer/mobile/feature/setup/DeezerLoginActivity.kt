@@ -29,6 +29,18 @@ import fr.neezer.mobile.designsystem.NzThemeKind
 import fr.neezer.mobile.designsystem.Sillon
 
 /**
+ * The single sign-on hosts refused inside this WebView (the rule above): Google
+ * forbids its OAuth in an embedded browser and a password typed here would be
+ * read by the app's own view. `facebook.com` and its subdomains too.
+ */
+internal fun isEmbeddedSsoHost(host: String?): Boolean {
+    val name = host?.lowercase() ?: return false
+    return name == "accounts.google.com" ||
+        name == "appleid.apple.com" ||
+        name == "facebook.com" || name.endsWith(".facebook.com")
+}
+
+/**
  * Captures the Deezer ARL by letting the person sign in on **Deezer's own login
  * page**, hosted in a throwaway WebView (lot MB4; ported as it is from
  * `android/app/.../DeezerLoginActivity.kt`, `docs/agents/android.md` *Linking the
@@ -181,6 +193,14 @@ class DeezerLoginActivity : ComponentActivity() {
                 request: WebResourceRequest?,
             ): Boolean {
                 val scheme = request?.url?.scheme?.lowercase()
+                if (isEmbeddedSsoHost(request?.url?.host)) {
+                    Toast.makeText(
+                        this@DeezerLoginActivity,
+                        "Connectez-vous avec l'e-mail et le mot de passe Deezer",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return true
+                }
                 // Keep the whole sign-in journey inside this WebView, but swallow
                 // app links — `intent://`/`market://`/`deezer://` would bounce
                 // the person into the Deezer app or the Play Store mid-login.

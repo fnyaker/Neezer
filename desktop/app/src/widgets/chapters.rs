@@ -534,6 +534,7 @@ mod tests {
                 status: 500,
                 message: "boom".into(),
                 code: None,
+                retry_after: None,
             }),
         );
         assert!(chapters.wants("e2"), "a failure offers Réessayer");

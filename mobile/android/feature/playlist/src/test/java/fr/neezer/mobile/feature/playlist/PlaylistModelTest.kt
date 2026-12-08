@@ -220,6 +220,26 @@ class PlaylistModelTest {
         assertTrue(harness.service.calls.indexOf("cut") < harness.service.calls.indexOf("saveCut"))
     }
 
+    /** The drag mode only exists in the natural order: reversed, « Retirer » would cut another row. */
+    @Test
+    fun the_edit_mode_is_refused_in_descending_order_and_left_when_it_flips() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.toggleDirection()
+        advanceUntilIdle()
+        model.toggleEdit()
+        assertFalse(model.state.value.editing)
+
+        model.toggleDirection()
+        advanceUntilIdle()
+        model.toggleEdit()
+        assertTrue(model.state.value.editing)
+        model.toggleDirection()
+        assertFalse(model.state.value.editing)
+    }
+
     /** A failed removal puts the row back (the core's undo) and offers « Réessayer ». */
     @Test
     fun a_failed_removal_puts_the_row_back() = runTest {
@@ -272,6 +292,32 @@ class PlaylistModelTest {
         assertEquals(4_002, model.state.value.rows?.len() ?: 0)
         val added = (model.state.value.recs as? RecsUi.Ready)?.tracks
         assertEquals(emptyList<Any>(), added)
+    }
+
+    /** MOBILEKT06-Y: a `409` on « Tout ajouter » is said, not announced as a success. */
+    @Test
+    fun adding_all_the_suggestions_on_a_conflict_does_not_claim_success() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        harness.service.writeConflict = PlaylistConflict.CONTENT
+        model.addAllRecommendations()
+        advanceUntilIdle()
+        assertTrue(harness.toasts.toString(), harness.toasts.none { it.contains("titres ajoutés") })
+        assertTrue(harness.toasts.toString(), harness.toasts.any { it.contains("a changé entre-temps") })
+    }
+
+    /** MOBILEKT06-X: « Ajouter des titres » knows the keys of the whole page. */
+    @Test
+    fun the_add_sheet_reads_the_whole_page_keys() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.openAddTracks()
+        advanceUntilIdle()
+        assertEquals(4_000, model.state.value.add!!.existing.size)
     }
 
     /** A rename shows at once and comes back when the request fails. */
@@ -402,6 +448,28 @@ class PlaylistModelTest {
         assertEquals(3u, done.matched)
         assertEquals(1u, done.missingCount)
         assertTrue(done.percent > 0u)
+    }
+
+    /** MOBILEKT06-R: a job the server forgot (404) ends the follow with its cause, no storm. */
+    @Test
+    fun a_lost_export_job_stops_the_follow_with_a_cause() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.openExport()
+        advanceUntilIdle()
+        model.sendExport()
+        runCurrent()
+        harness.service.exportJobFailure = uniffi.nz_ffi.NzException.Server(404u, "introuvable")
+        advanceTimeBy(PlaylistModel.POLL_MS + 1)
+        runCurrent()
+        val job = model.state.value.export!!.job!!
+        assertFalse(job.running)
+        assertTrue(job.error.orEmpty().contains("perdu"))
+        val reads = harness.service.calls.count { it == "exportJob" }
+        advanceTimeBy(60_000)
+        assertEquals("no poll after the verdict", reads, harness.service.calls.count { it == "exportJob" })
     }
 
     /** The public link: read, created, and the URL shared with its origin. */

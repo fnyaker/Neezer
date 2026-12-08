@@ -48,6 +48,8 @@ class RulesTestBase(unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.BASE = dict(self.BASE, database_uri="sqlite:///" + db_path)
+                # DefaultConfig.DEEZER is a class dict: edits would leak into every later test
+                self.DEEZER = dict(self.DEEZER)
                 self.WEBAPP = dict(
                     self.WEBAPP, cache_dir=cache, mount_webui=True, mount_api=True
                 )
@@ -116,6 +118,13 @@ class RulesStorageTestCase(RulesTestBase):
         )
         self.assertEqual(written, {"on_fav_track": False})
         self.assertEqual(rules.load(self.app)["artist_scope"], "all")
+
+    def test_the_fixture_does_not_edit_the_class_defaults(self):
+        """DefaultConfig.DEEZER is a class dict: a fixture that edits the app's
+        section in place would hand its temp archive_dir to every later test of
+        the worker."""
+        self.assertIsNot(self.app.config["DEEZER"], DefaultConfig.DEEZER)
+        self.assertNotEqual(DefaultConfig.DEEZER.get("archive_dir"), self.archive)
 
     def test_values_are_clamped(self):
         """A typo in the staleness window is how you wipe a library."""

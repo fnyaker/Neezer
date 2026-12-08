@@ -307,6 +307,28 @@ class HomeModelTest {
         assertFalse(model.state.value.stale)
     }
 
+    /** MOBILEKT04-12: the Flow's 0.2 notch lights « Proche » — the step the sentence describes. */
+    @Test
+    fun one_discovery_step_is_lit_for_a_level_between_two() {
+        val state = HomeModel.State(
+            screen = fr.neezer.mobile.bridge.ScreenState.Ready(HomeFixtures.home(), stale = false),
+            flow = HomeFixtures.flow().copy(level = 0.2),
+        )
+        assertEquals("Proche", state.litDiscoveryStep?.name)
+    }
+
+    /** MOBILEKT04-10: « Réessayer » on a partial answer reads the home again. */
+    @Test
+    fun retryingAPartialAnswerReadsTheHomeAgain() {
+        val service = FakeService()
+        val harness = Harness(service)
+        val model = harness.loaded()
+        val before = service.freshCalls
+
+        model.retry()
+        assertEquals(before + 1, service.freshCalls)
+    }
+
     @Test
     fun theNotchMovesBeforeItsRequestAndRollsBackWhenTheServerRefuses() {
         val service = FakeService()

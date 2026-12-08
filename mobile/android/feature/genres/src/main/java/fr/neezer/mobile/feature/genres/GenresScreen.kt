@@ -152,7 +152,7 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
         )
         studio.failure != null && studio.data == null -> LoadFailed(
             cause = studio.failure,
-            onRetry = { model.open() },
+            onRetry = { model.retryStudio() },
             modifier = Modifier.padding(NzSpacing.pageX),
         )
         page.data != null && page.data.rows.isEmpty() -> EmptyState(
@@ -451,7 +451,7 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
     if (studio.failure != null && studio.data == null) {
         LoadFailed(
             cause = studio.failure,
-            onRetry = { model.open() },
+            onRetry = { model.retryStudio() },
             modifier = Modifier.padding(NzSpacing.pageX),
         )
         return
@@ -497,7 +497,7 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
         NzCard(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 Text(GenresCopy.EMBED, style = Sillon.type.label, color = Sillon.colors.tx)
-                val embed = state.model.data?.embed
+                val embed = state.embed ?: state.model.data?.embed
                 if (embed != null) {
                     val label = buildString {
                         append(if (embed.running) GenresCopy.EMBED_RUNNING else GenresCopy.EMBED_DONE)
@@ -521,13 +521,13 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
                     onClick = { model.startEmbed(false) },
                     kind = NzButtonKind.Primary,
                     glyph = NzGlyph.Activity,
-                    enabled = !state.busy && state.model.data?.embed?.running != true,
+                    enabled = !state.busy && (state.embed ?: state.model.data?.embed)?.running != true,
                 )
                 NzButton(
                     text = GenresCopy.EMBED_FORCE,
                     onClick = { model.startEmbed(true) },
                     kind = NzButtonKind.Ghost,
-                    enabled = !state.busy && state.model.data?.embed?.running != true,
+                    enabled = !state.busy && (state.embed ?: state.model.data?.embed)?.running != true,
                 )
             }
         }
@@ -638,7 +638,7 @@ private fun ExtractorCard(model: GenresModel, state: GenresModel.State) {
                 text = GenresCopy.EXTRACTOR_TEST,
                 onClick = { model.testExtractor() },
                 kind = NzButtonKind.Secondary,
-                enabled = extractor.available && !state.busy,
+                enabled = extractor.available && !state.busy && state.extractorTest?.running != true,
             )
         }
     }
@@ -656,6 +656,15 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
             modifier = Modifier.padding(NzSpacing.pageX),
         )
         return
+    }
+    // « Arbre d'origine » drops every move the person made: the first tap arms it, a
+    // second within four seconds confirms (the app's own two-tap rule).
+    var resetArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(resetArmed) {
+        if (resetArmed) {
+            kotlinx.coroutines.delay(4_000)
+            resetArmed = false
+        }
     }
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -677,9 +686,16 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
                     enabled = tree.data?.canUndo == true && !state.busy,
                 )
                 NzButton(
-                    text = GenresCopy.TREE_RESET,
-                    onClick = { model.treeReset() },
-                    kind = NzButtonKind.Ghost,
+                    text = if (resetArmed) GenresCopy.TREE_RESET_CONFIRM else GenresCopy.TREE_RESET,
+                    onClick = {
+                        if (resetArmed) {
+                            resetArmed = false
+                            model.treeReset()
+                        } else {
+                            resetArmed = true
+                        }
+                    },
+                    kind = if (resetArmed) NzButtonKind.Danger else NzButtonKind.Ghost,
                     enabled = tree.data?.defaultTree == false && !state.busy,
                 )
             }

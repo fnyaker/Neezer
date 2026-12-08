@@ -62,7 +62,7 @@ class ScreenStateTest {
         assertEquals(
             listOf(
                 ScreenState.Loading,
-                ScreenState.Ready("version mémorisée", stale = true),
+                ScreenState.Ready("version mémorisée", stale = true, refreshing = true),
                 ScreenState.Ready("version fraîche", stale = false),
             ),
             collector.states,
@@ -99,7 +99,7 @@ class ScreenStateTest {
         assertEquals(
             listOf(
                 ScreenState.Loading,
-                ScreenState.Ready("mémorisée", stale = true),
+                ScreenState.Ready("mémorisée", stale = true, refreshing = true),
                 ScreenState.Ready("mémorisée", stale = true),
             ),
             collector.states,
@@ -134,11 +134,13 @@ class ScreenStateTest {
         withTimeout(5_000) { done.await() }
         job.cancel()
 
-        assertEquals("states: $states", 3, states.size)
+        // The retry shows: a `Loading` between the failure and the new answer.
+        assertEquals("states: $states", 4, states.size)
         assertEquals(ScreenState.Loading, states[0])
         val failed = states[1] as ScreenState.Failed
         assertEquals("Le serveur ne répond pas", failed.cause)
-        assertEquals(ScreenState.Ready("enfin", stale = false), states[2])
+        assertEquals(ScreenState.Loading, states[2])
+        assertEquals(ScreenState.Ready("enfin", stale = false), states[3])
         assertEquals("one click, one attempt", 2, attempts.get())
     }
 

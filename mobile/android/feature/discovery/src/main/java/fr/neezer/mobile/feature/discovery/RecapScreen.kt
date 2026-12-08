@@ -169,6 +169,8 @@ fun RecapScreen(
                                 total = data.slides.size,
                                 onTap = actions.tap,
                                 onHold = actions.hold,
+                                onPlayTop = actions.playTop,
+                                onRestart = actions.restart,
                             )
                         }
                         Glance(data)
@@ -244,6 +246,8 @@ private fun SlideCard(
     total: Int,
     onTap: (Boolean) -> Unit,
     onHold: (Boolean) -> Unit,
+    onPlayTop: () -> Unit,
+    onRestart: () -> Unit,
 ) {
     val colors = Sillon.colors
     val type = Sillon.type
@@ -323,9 +327,27 @@ private fun SlideCard(
 
                 "share" -> {
                     PosterPreview(slide.poster)
+                    // The way back to the first card (`RecapSlide.svelte`'s
+                    // « Revoir mon récap »): the story stops on the last one.
+                    NzButton(
+                        text = "Revoir mon récap",
+                        glyph = NzGlyph.Refresh,
+                        kind = NzButtonKind.Ghost,
+                        onClick = onRestart,
+                    )
                 }
 
-                else -> RankRows(slide, bar = false)
+                else -> {
+                    RankRows(slide, bar = false)
+                    if (slide.id == "tracks") {
+                        NzButton(
+                            text = "Lire ces 5 titres",
+                            glyph = NzGlyph.Play,
+                            kind = NzButtonKind.Secondary,
+                            onClick = onPlayTop,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.weight(1f))
             // The progress bar: the card's place, drawn not announced.

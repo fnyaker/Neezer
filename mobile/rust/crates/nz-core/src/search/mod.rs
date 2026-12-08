@@ -364,7 +364,9 @@ impl Core {
         // A fresh answer replaces what the device kept for this term, but keeps
         // the fallback's hits once they arrived: a Réessayer must not make the
         // woven rows disappear for a beat.
-        if let Some(previous) = wire::read_snapshot(self, term, scope) {
+        if let Some(previous) = wire::read_snapshot(self, term, scope)
+            && previous.youtube_failure.is_none()
+        {
             stored.youtube = previous.youtube;
             stored.youtube_answered = previous.youtube_answered;
             stored.youtube_failure = previous.youtube_failure;
@@ -411,10 +413,13 @@ impl Core {
                 stored.youtube_failure = None;
             }
             Err(cause) => {
+                // Told to THIS screen only (`Search.svelte#runYoutube` keeps it
+                // in memory): written down, it would be a verdict on the term.
+                tracing::debug!(%cause, "the fallback added nothing");
                 stored.youtube = Vec::new();
                 stored.youtube_answered = true;
                 stored.youtube_failure = Some(youtube_failure(&cause));
-                tracing::debug!(%cause, "the fallback added nothing");
+                return Ok(self.build(&stored, true));
             }
         }
         if let Err(cause) = wire::write_snapshot(self, &stored) {
@@ -1133,6 +1138,43 @@ mod lot_tests {
             .expect("still an answer");
         assert_eq!(data.youtube_failure, Some(YoutubeFailure::Denied));
         assert_eq!(server.count(), 1, "Réessayer asks ONCE more, no storm");
+    }
+
+    /// MOBILERS06-10: a refusal of the fallback is told to the screen that asked,
+    /// and never kept as the term's answer: the next visit asks again, and a
+    /// repaired route weaves its videos in with ONE request.
+    #[tokio::test]
+    async fn a_refused_fallback_is_not_kept_as_an_answer() {
+        let (server, _dir, core) = testing::configured().await;
+        core.search("daft punk", Scope::Library, true)
+            .await
+            .expect("a search");
+        server.break_route("/api/youtube/search", 503);
+        let told = core.youtube_hits("daft punk").await.expect("an answer");
+        assert_eq!(told.youtube_failure, Some(YoutubeFailure::Unavailable));
+        assert!(told.youtube_answered, "the screen that asked is told");
+
+        let again = core
+            .search("daft punk", Scope::Library, true)
+            .await
+            .expect("the next visit");
+        assert!(
+            !again.youtube_answered,
+            "a failure is no verdict on the term"
+        );
+        assert_eq!(again.youtube_failure, None);
+
+        // The visit that wants the fallback asks for it again.
+        server.forget();
+        let retried = core.youtube_hits("daft punk").await.expect("an answer");
+        assert_eq!(retried.youtube_failure, Some(YoutubeFailure::Unavailable));
+        assert!(
+            server
+                .routes()
+                .iter()
+                .all(|route| route == "GET /api/youtube/search"),
+            "only the fallback is asked again, never the catalogue"
+        );
     }
 
     /// The podcasts scope is ONE transcript read, and the words that were typed

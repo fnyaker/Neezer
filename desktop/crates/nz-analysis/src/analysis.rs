@@ -1072,7 +1072,8 @@ mod tests {
             cause_of(&ApiError::Http {
                 status: 404,
                 message: "unknown track".to_owned(),
-                code: None
+                code: None,
+                retry_after: None,
             }),
             "HTTP 404 : unknown track"
         );

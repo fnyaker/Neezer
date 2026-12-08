@@ -55,7 +55,8 @@ fun PlayerEpisodePanel(
         isCurrent = playingThis,
         positionS = position,
         admin = isAdmin,
-        onLoadChapters = { model?.loadChapters(episodeId, force = true) },
+        onLoadChapters = { model?.loadChapters(episodeId) },
+        onRetryChapters = { model?.loadChapters(episodeId, force = true) },
         onSeek = { seconds ->
             if (playingThis) player.seek(seconds) else model?.playAt(episodeId, seconds)
         },

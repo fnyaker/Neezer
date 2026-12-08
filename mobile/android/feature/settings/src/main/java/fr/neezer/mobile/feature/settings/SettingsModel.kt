@@ -193,7 +193,12 @@ class SettingsModel(
                     val restored = runCatching {
                         fr.neezer.mobile.feature.admin.AppAdmin.service()?.restoreSession()
                     }.getOrNull() == true
-                    if (restored) {
+                    // A restored session is any session, a member's included: only
+                    // the identity it brings back says whether it is the administrator's.
+                    val admin = restored && runCatching {
+                        fr.neezer.mobile.feature.admin.AppAdmin.service()?.identity()
+                    }.getOrNull()?.admin == true
+                    if (admin) {
                         state = state.copy(sessionAdmin = true)
                         if (state.section == "discovery" && state.releases == null) loadReleases()
                     }
@@ -354,14 +359,21 @@ class SettingsModel(
     }
 
     fun setSourceEnabled(id: String, on: Boolean) = serverWrite {
-        val before = state.sources.data
-        if (before != null) {
+        val before = state.sources
+        val data = before.data
+        if (data != null) {
             state = state.copy(
-                sources = Section(before.copy(sources = before.sources.map { if (it.id == id) it.copy(enabled = on) else it })),
+                sources = Section(data.copy(sources = data.sources.map { if (it.id == id) it.copy(enabled = on) else it })),
             )
         }
-        val answered = Section(service.setSourceEnabled(id, on))
-        state = state.copy(sources = answered)
+        try {
+            val answered = Section(service.setSourceEnabled(id, on))
+            state = state.copy(sources = answered)
+        } catch (e: Exception) {
+            // A refused write puts what the server holds back (as `saveSourceOrder`).
+            state = state.copy(sources = before)
+            throw e
+        }
     }
 
     /** `SourceOrder.svelte#byBestQuality`: the fallbacks, best quality first. */
@@ -430,29 +442,36 @@ class SettingsModel(
 
     /** `MyAccounts.svelte#chooseDefault`: instant, and the server's answer replaces it. */
     fun chooseDefault(id: String?) = serverWrite {
-        val before = state.accounts.data
-        if (before != null) {
+        val before = state.accounts
+        val data = before.data
+        if (data != null) {
             state = state.copy(
                 accounts = Section(
-                    before.copy(
+                    data.copy(
                         default = id,
-                        accounts = before.accounts.map { it.copy(isDefault = it.id == id) },
+                        accounts = data.accounts.map { it.copy(isDefault = it.id == id) },
                     ),
                 ),
             )
         }
-        val answered = Section(service.setDefaultAccount(id))
-        state = state.copy(accounts = answered)
+        try {
+            val answered = Section(service.setDefaultAccount(id))
+            state = state.copy(accounts = answered)
+        } catch (e: Exception) {
+            state = state.copy(accounts = before)
+            throw e
+        }
     }
 
     fun toggleAccountAuto(account: AccountData, kind: String) = serverWrite {
         val next = kind !in account.autoOn
-        val before = state.accounts.data
-        if (before != null) {
+        val before = state.accounts
+        val data = before.data
+        if (data != null) {
             state = state.copy(
                 accounts = Section(
-                    before.copy(
-                        accounts = before.accounts.map {
+                    data.copy(
+                        accounts = data.accounts.map {
                             if (it.id != account.id) it else it.copy(
                                 autoOn = if (next) it.autoOn + kind else it.autoOn - kind,
                             )
@@ -461,8 +480,13 @@ class SettingsModel(
                 ),
             )
         }
-        val answered = Section(service.setAccountAuto(account.id, listOf(kind), next))
-        state = state.copy(accounts = answered)
+        try {
+            val answered = Section(service.setAccountAuto(account.id, listOf(kind), next))
+            state = state.copy(accounts = answered)
+        } catch (e: Exception) {
+            state = state.copy(accounts = before)
+            throw e
+        }
     }
 
     /** « Choisir les artistes… »: the sheet over this account's listing. */
@@ -520,11 +544,16 @@ class SettingsModel(
             access = Section(
                 before.copy(
                     providers = before.providers.map { p ->
-                        if (p.id != provider) p else p.copy(
-                            accounts = p.accounts.map { a ->
-                                if (a.id != account) a else a.copy(grants = grants)
-                            },
-                        )
+                        when {
+                            p.id != provider -> p
+                            // « Sans compte » has no account row: its grants sit on the provider.
+                            account.isEmpty() -> p.copy(anonymousGrants = grants)
+                            else -> p.copy(
+                                accounts = p.accounts.map { a ->
+                                    if (a.id != account) a else a.copy(grants = grants)
+                                },
+                            )
+                        }
                     },
                 ),
             ),
@@ -1153,6 +1182,9 @@ fun SettingsModel.Section<SourcesData>.previews(order: List<String>): SettingsMo
     val data = data ?: return this
     val ranked = order.withIndex().associate { (index, id) -> id to index }
     val sources = data.sources.map { source ->
+        // A reorder never switches a source on or off: the `off` ones ride at the
+        // tail of the order and stay « Coupée » (the web's `arranged`).
+        if (source.place == "off") return@map source
         val index = ranked[source.id] ?: return@map source.copy(place = "off", rank = null)
         if (index == 0) source.copy(place = "main", rank = 0L) else source.copy(place = "fallback", rank = index.toLong())
     }.sortedBy { ranked[it.id] ?: Int.MAX_VALUE }

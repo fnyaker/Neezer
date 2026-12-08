@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -257,6 +259,40 @@ class SwipeRowTest {
         settle()
         assertEquals("a cancel is never a decision", 0, queued)
         assertEquals("a cancel springs back to rest", before, restLeft(), 0.5f)
+    }
+
+    /**
+     * MOBILEKT02-07: the gesture coroutine outlives recompositions, so the
+     * callback must be read at COMMIT time. A row whose slot keeps its place
+     * while the list behind it changes (Accueil, « Pour toi ») queued the OLD
+     * track. Fails on a first-composition capture (`a` instead of `b`).
+     */
+    @Test
+    fun theSwipeQueuesTheCurrentCallbackNotTheFirstOne() {
+        val swiped = mutableListOf<String>()
+        var current by androidx.compose.runtime.mutableStateOf("a")
+        rule.setContent {
+            NzTheme(motion = NzMotionLevel.Full) {
+                val id = current
+                SwipeRow(onQueue = { swiped += id }) { rowModifier ->
+                    Row(rowModifier.height(56.dp)) { Text(TITLE) }
+                }
+            }
+        }
+        fun drag() {
+            rule.onNodeWithText(TITLE).performTouchInput {
+                down(center)
+                advanceEventTime(400)
+                moveBy(Offset(60.dp.toPx() + viewConfiguration.touchSlop + 4f, 0f))
+                up()
+            }
+            settle()
+        }
+        drag()
+        current = "b"
+        rule.waitForIdle()
+        drag()
+        assertEquals(listOf("a", "b"), swiped)
     }
 
     private companion object {

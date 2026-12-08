@@ -119,7 +119,7 @@ fun OfflineSettingsSection(
             when (phase) {
                 OFFLINE_FAILED -> LoadFailed(
                     cause = state.failure.orEmpty(),
-                    onRetry = model::refresh,
+                    onRetry = { model.start(); model.refresh() },
                     title = "Téléchargements indisponibles",
                 )
 
@@ -616,10 +616,15 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
             }
         }
 
-        NzSwap(targetState = downloadsPagePhase(state.failure, handle), label = "liste-telecharges") { phase ->
+        NzSwap(targetState = downloadsPagePhase(state.failure ?: state.listFailure, handle), label = "liste-telecharges") { phase ->
             when (phase) {
+                OFFLINE_DOWNLOADS_LOADING -> fr.neezer.mobile.designsystem.Skeleton(
+                    kind = fr.neezer.mobile.designsystem.NzSkeletonKind.List,
+                    count = 6,
+                )
+
                 OFFLINE_DOWNLOADS_FAILED -> LoadFailed(
-                    cause = state.failure.orEmpty(),
+                    cause = (state.failure ?: state.listFailure).orEmpty(),
                     onRetry = model::openDownloads,
                     title = "Liste indisponible",
                 )
@@ -645,11 +650,14 @@ private const val WIPE_CONFIRM_MS = 4_000L
 
 internal const val OFFLINE_DOWNLOADS_FAILED = "echec"
 internal const val OFFLINE_DOWNLOADS_EMPTY = "vide"
+internal const val OFFLINE_DOWNLOADS_LOADING = "chargement"
 internal const val OFFLINE_DOWNLOADS_LIST = "liste"
 
 internal fun downloadsPagePhase(failure: String?, handle: uniffi.nz_ffi.ListHandle?): String = when {
     failure != null && handle == null -> OFFLINE_DOWNLOADS_FAILED
-    handle == null || handle.len().toInt() == 0 -> OFFLINE_DOWNLOADS_EMPTY
+    // No handle and no failure: the page is not opened YET (never « Aucun titre »).
+    handle == null -> OFFLINE_DOWNLOADS_LOADING
+    handle.len().toInt() == 0 -> OFFLINE_DOWNLOADS_EMPTY
     else -> OFFLINE_DOWNLOADS_LIST
 }
 

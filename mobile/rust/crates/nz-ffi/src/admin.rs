@@ -858,9 +858,11 @@ impl Screens {
     /// `GET /api/me` — re-reads the session INTO the core (the setup's own
     /// `restore()`). One request, and only when a screen found no session in
     /// memory: a launch made offline leaves it empty, and this is how the
-    /// administrator categories come back once the link is.
+    /// administrator categories come back once the link is. True ONLY when the
+    /// restored session is an administrator's: a member's session comes back
+    /// too, and Réglages must not then show categories the server refuses.
     pub async fn admin_restore_session(&self) -> bool {
-        matches!(self.core().restore().await, Ok(Some(_)))
+        matches!(self.core().restore().await, Ok(Some(me)) if me.user.admin)
     }
 
     // --- people ------------------------------------------------------------
@@ -1431,6 +1433,108 @@ mod tests {
         .expect("a core");
         // No session yet: no identity, and nothing asked.
         assert!(core.screens().admin_identity().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A loopback server that knows ONE person (`admin` decides which kind) and
+    /// answers the three routes a sign-in and a restore ask. Counts every
+    /// request so a test can say how many a restore cost.
+    struct Server {
+        base: String,
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Server {
+        fn start(admin: bool) -> Server {
+            use std::io::{Read, Write};
+            use std::sync::atomic::Ordering;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let base = format!("http://{}", listener.local_addr().expect("addr"));
+            let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = std::sync::Arc::clone(&asked);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let mut buffer = [0u8; 4096];
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                    let first = request.lines().next().unwrap_or_default().to_owned();
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or_default();
+                    let path = parts.next().unwrap_or_default();
+                    let route = path.split('?').next().unwrap_or(path);
+                    let person =
+                        format!(r#"{{"user":{{"id":"u1","name":"Nadia","admin":{admin}}}}}"#);
+                    let (status, body, cookie) = match (method, route) {
+                        ("GET", "/api/version") => {
+                            ("200 OK", r#"{"version":"1.9.9"}"#.to_owned(), "")
+                        }
+                        ("POST", "/api/login") => {
+                            ("200 OK", person, "Set-Cookie: session=abc123; Path=/\r\n")
+                        }
+                        ("GET", "/api/me") => ("200 OK", person, ""),
+                        _ => ("404 Not Found", "{}".to_owned(), ""),
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            });
+            Server { base, asked }
+        }
+    }
+
+    async fn signed_in(server: &Server, tag: &str) -> (std::sync::Arc<NzCore>, std::path::PathBuf) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/nz-ffi-admin-tests")
+            .join(format!("{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let core = NzCore::new(CoreConfig {
+            data_dir: dir.join("data").display().to_string(),
+            cache_dir: dir.join("cache").display().to_string(),
+            app_version: "0.0.0-test".to_owned(),
+            version_code: 1,
+            sdk_int: 35,
+            device_name: "test".to_owned(),
+        })
+        .expect("a core");
+        core.set_server(server.base.clone()).await.expect("server");
+        core.login("nadia".into(), "secret".into())
+            .await
+            .expect("login");
+        (core, dir)
+    }
+
+    /// MOBILERS08-01: Réglages reads the answer as « administrateur ». A MEMBER
+    /// whose session comes back must not get the admin categories (each of
+    /// their cards would fail with a 403); an administrator must.
+    #[tokio::test]
+    async fn a_restored_member_is_not_an_administrator() {
+        use std::sync::atomic::Ordering;
+        let member = Server::start(false);
+        let (core, dir) = signed_in(&member, "restore-member").await;
+        let before = member.asked.load(Ordering::SeqCst);
+        assert!(
+            !core.screens().admin_restore_session().await,
+            "a member's restored session is not an administrator's"
+        );
+        assert_eq!(
+            member.asked.load(Ordering::SeqCst) - before,
+            1,
+            "the restore costs one GET /api/me"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let admin = Server::start(true);
+        let (core, dir) = signed_in(&admin, "restore-admin").await;
+        assert!(
+            core.screens().admin_restore_session().await,
+            "an administrator's restored session brings the categories back"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

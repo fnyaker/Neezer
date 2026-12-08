@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.discovery
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -101,7 +102,7 @@ class ExplorerModel(
 
         val tiles: List<StyleTileData> get() = data?.tiles.orEmpty()
 
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
 
         val aim: ExplorerLevelData? get() = levels.firstOrNull { it.level == level.toUInt() }
 
@@ -176,9 +177,17 @@ class ExplorerModel(
         }
     }
 
+    /**
+     * « Réessayer »: a failed read collects again; a kept copy whose refresh
+     * failed re-reads (the flow had ended, so no `Failed` held a retry and the
+     * button did nothing).
+     */
     fun retry() {
-        val failed = _state.value.screen as? ScreenState.Failed ?: return
-        failed.retry()
+        when (val screen = _state.value.screen) {
+            is ScreenState.Failed -> screen.retry()
+            is ScreenState.Ready -> if (screen.keptAfterFailure) load()
+            else -> Unit
+        }
     }
 
     // -- the discovery sheet -------------------------------------------------
@@ -193,7 +202,7 @@ class ExplorerModel(
                 if (station.trackCount == 0) {
                     toast("Cette station n'a encore rien à jouer.")
                 } else {
-                    player.play(station.rows, 0, station.kind, station.id)
+                    player.playList(withContext(io) { station.rows.all() }, 0, station.kind, station.id)
                     if (fromSheet) closeStations()
                 }
             } catch (e: CancellationException) {
@@ -374,8 +383,10 @@ class ExplorerModel(
             toast("Cette playlist n'a pas de titre vérifié.")
             return
         }
-        player.play(playlist.rows, 0, CONTEXT_PLAYLIST, playlist.id)
-        close()
+        scope.launch {
+            player.playList(withContext(io) { playlist.rows.all() }, 0, CONTEXT_PLAYLIST, playlist.id)
+            close()
+        }
     }
 
     private fun apply(ask: Ask, answer: DiscoverResult) {
@@ -387,6 +398,9 @@ class ExplorerModel(
             "empty" -> Phase.Empty
             "busy" -> Phase.Busy
             "pending" -> Phase.Pending
+            // The core's own failure phase (Deezer unreachable, a sweep that
+            // failed): the cause and « Réessayer », never a silent Idle.
+            "error" -> Phase.Error
             else -> Phase.Idle
         }
         _state.update {
@@ -396,7 +410,11 @@ class ExplorerModel(
                 busyStatus = answer.busyStatus,
                 retryAfter = answer.retryAfterS,
                 retryLeft = answer.retryAfterS,
-                cause = answer.busyCause,
+                cause = if (phase == Phase.Error && answer.busyCause.isEmpty()) {
+                    "La découverte n'a pas abouti."
+                } else {
+                    answer.busyCause
+                },
                 retryMode = if (phase == Phase.Busy) it.retryMode else RETRY_POST,
                 asking = false,
             )
@@ -464,7 +482,7 @@ class ExplorerModel(
                 null
             }
             if (kept != null && _state.value.allRows !is ScreenState.Ready) {
-                _state.update { it.copy(allRows = ScreenState.Ready(kept, stale = true)) }
+                _state.update { it.copy(allRows = ScreenState.Ready(kept, stale = true, refreshing = true)) }
             }
             try {
                 val rows = withContext(io) { service.stationStyles() }

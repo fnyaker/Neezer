@@ -264,21 +264,46 @@ class ExportController(
     private fun follow(job: String) {
         pollJob?.cancel()
         pollJob = scope.launch {
+            var failures = 0
             while (true) {
-                val answer = runCatching { withContext(io) { service.exportJob(job) } }.getOrNull()
+                val result = runCatching { withContext(io) { service.exportJob(job) } }
+                val answer = result.getOrNull()
                 if (answer != null) {
+                    failures = 0
                     edit { it.copy(job = answer) }
                     if (!answer.running) {
                         if (answer.relink) loadServices()
                         return@launch
                     }
+                } else {
+                    val cause = result.exceptionOrNull()
+                    if (cause is CancellationException) throw cause
+                    val gone = cause is uniffi.nz_ffi.NzException.Server &&
+                        cause.status.toInt() in intArrayOf(401, 403, 404)
+                    if (gone) {
+                        // The server forgot the job (it restarted): say so, stop asking
+                        // (the SPA's `jobpoll`: before, 150 requests in two minutes).
+                        edit {
+                            it.copy(
+                                job = (it.job ?: pendingJob("")).copy(
+                                    running = false,
+                                    error = "Le suivi de cet export est perdu : le serveur a redémarré pendant l'export. Relancez-le.",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    failures += 1
                 }
                 // One poll every 800 ms (the SPA's beat); a missed poll is not the
-                // export's failure — the next one catches up.
-                delay(POLL_MS)
+                // export's failure — the next one catches up, farther apart each time.
+                delay(pollDelay(failures))
             }
         }
     }
+
+    private fun pollDelay(failures: Int): Long =
+        if (failures == 0) POLL_MS else minOf(POLL_MAX_MS, POLL_MS shl minOf(failures, 5))
 
     fun resetJob() {
         pollJob?.cancel()
@@ -413,6 +438,7 @@ class ExportController(
     companion object {
         /** The export job's poll period (`ExportSheet.svelte`: 800 ms). */
         const val POLL_MS = 800L
+        const val POLL_MAX_MS = 15_000L
     }
 }
 

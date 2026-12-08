@@ -4582,6 +4582,7 @@ mod tests {
             status: 409,
             message: "cet épisode est déjà en cours de transcription".into(),
             code: None,
+            retry_after: None,
         };
         assert!(conflict_running(&error));
         assert!(transcribe_cause(&error).contains("déjà en cours"));
@@ -4589,6 +4590,7 @@ mod tests {
             status: 409,
             message: "something else".into(),
             code: None,
+            retry_after: None,
         };
         assert!(!conflict_running(&other));
     }

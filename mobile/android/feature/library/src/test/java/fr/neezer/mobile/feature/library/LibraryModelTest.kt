@@ -946,6 +946,27 @@ class LibraryModelTest {
         )
     }
 
+    /** MOBILEKT05-01: the answer to the first write must not replace the order asked since. */
+    @Test
+    fun theAnswerOfTheFirstWriteDoesNotOverwriteTheLatestGesture() {
+        val service = FakeLibrary()
+        val gate = CompletableDeferred<Unit>()
+        service.gateOrder = gate
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        harness.model.openOrganizer()
+        val original = harness.state.treeData!!.folders.map { it.id }
+
+        harness.model.organizeMove(1, -1)
+        harness.model.organizeMove(1, -1) // back to the original order, while the first write flies
+        service.gateOrder = null
+        gate.complete(Unit)
+
+        assertEquals(2, service.orders.size)
+        assertEquals("the second write carries the latest gesture", original, service.orders.last())
+        assertEquals(original, harness.state.treeData!!.folders.map { it.id })
+    }
+
     /** « Organiser » shows the folders, then a container's playlists. */
     @Test
     fun theOrganizerMovesBetweenItsContainers() {

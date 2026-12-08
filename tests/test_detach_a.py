@@ -12,6 +12,7 @@ import sqlite3
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 
 from neezer import db as dbmod
 from neezer.config import DefaultConfig
@@ -184,6 +185,29 @@ class LocalCycleTestCase(_AppCase):
 
     def test_podcast_subscription_and_position_write_nothing(self):
         # The old switch is on; the routes must not read it.
+        from neezer.db import PodcastChannel, PodcastEpisode
+
+        alice = User.get(name="alice")
+        channel = PodcastChannel.create(
+            user=alice, url="https://feed.example/x", title="Show", deezer_id="99", subscribed=True
+        )
+        ep = PodcastEpisode.create(channel=channel, title="E1", duration=1800, deezer_id="555")
+        c = self.client
+        # Subscribing through the route (the show import is stubbed: the mock
+        # gateway has no show page)...
+        with mock.patch("neezer.deezer.archive.import_show", return_value=channel):
+            rv = c.post("/api/podcasts", json={"url": "https://www.deezer.com/show/99"})
+        self.assertEqual(rv.status_code, 200, rv.get_data(as_text=True))
+        # ... saving a position, flipping the archive switch, unsubscribing.
+        rv = c.post(
+            "/api/podcast/progress",
+            json={"episode_id": str(ep.id), "position": 300, "duration": 1800},
+        )
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(PodcastEpisode[ep.id].play_offset, 300)
+        rv = c.post(f"/api/podcast/{channel.id}/auto_archive", json={"on": True})
+        self.assertEqual(rv.status_code, 200, rv.get_data(as_text=True))
+        self.assertEqual(c.delete(f"/api/podcast/{channel.id}").status_code, 204)
         assert_no_deezer_writes(self, self.writes)
 
 

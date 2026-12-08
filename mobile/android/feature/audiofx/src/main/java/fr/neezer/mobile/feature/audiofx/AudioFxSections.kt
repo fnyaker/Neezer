@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -95,6 +96,19 @@ fun AudioFxSections(modifier: Modifier = Modifier) {
         model.start()
         model.openMeter()
         onDispose { model.closeMeter() }
+    }
+    // The route watcher had no caller: the engine's route stayed `default` for the
+    // life of the process, so no headset ever showed and a verdict taken on a
+    // speaker still applied to it. It is the card's for now (the media service
+    // owning it is the note's « still owed »).
+    val appContext = LocalContext.current.applicationContext
+    DisposableEffect(backend) {
+        val watcher = AudioRouteWatcher(appContext) { route ->
+            runCatching { backend.setRoute(route) }
+            model.reloadState()
+        }
+        watcher.start()
+        onDispose { watcher.stop() }
     }
     AudioFxPanel(model, modifier)
 }
@@ -412,9 +426,16 @@ private fun MeterBlock(model: AudioFxModel, state: FxState) {
     }
     // The three readings get their own line: beside the title they were squeezed
     // into a 40 dp column and wrapped letter by letter (the first capture).
+    val note = FxCopy.meterNote(
+        hasFrame = frame != null,
+        available = frame?.available ?: false,
+        measured = frame?.measured ?: false,
+        reason = frame?.reason.orEmpty(),
+        eqEnabled = state.eqEnabled,
+    )
     when {
-        frame == null || !frame.available -> Text(
-            text = if (!state.eqEnabled) FxCopy.METER_IDLE else FxCopy.METER_PENDING,
+        note != null || frame == null -> Text(
+            text = note.orEmpty(),
             style = Sillon.type.bodySmall,
             color = Sillon.colors.dim,
         )

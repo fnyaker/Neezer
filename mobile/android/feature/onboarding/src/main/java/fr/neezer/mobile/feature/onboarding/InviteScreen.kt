@@ -230,22 +230,8 @@ private fun Invalid(accountName: String?, onOpenApp: () -> Unit) {
 
 @Composable
 private fun Failed(title: String, cause: String, onRetry: () -> Unit) {
-    val colors = Sillon.colors
-    Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
-        Text(
-            title,
-            style = Sillon.type.title.copy(color = colors.tx),
-            modifier = Modifier.semantics { heading() },
-        )
-        LoadFailed(cause = cause, onRetry = onRetry)
-        NzButton(
-            text = "Réessayer",
-            onClick = onRetry,
-            kind = NzButtonKind.Secondary,
-            glyph = NzGlyph.Refresh,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
+    // One block: its own title, the cause and ONE « Réessayer ».
+    LoadFailed(cause = cause, onRetry = onRetry, title = title)
 }
 
 @Composable
@@ -330,6 +316,7 @@ private fun Form(
             onValue = actions.username,
             error = if (feedback.usernameError.isNotEmpty()) feedback.usernameError else "",
             keyboardType = KeyboardType.Ascii,
+            onBlur = { actions.blur(InviteModel.Field.Username) },
         )
         PasswordField(state, feedback, actions)
         NzField(
@@ -339,6 +326,7 @@ private fun Form(
             onValue = actions.confirm,
             masked = !state.showPassword,
             error = feedback.confirmError,
+            onBlur = { actions.blur(InviteModel.Field.Confirm) },
         )
         if (state.formError.isNotEmpty()) {
             Row(
@@ -424,6 +412,7 @@ private fun PasswordField(
                 ),
                 modifier = Modifier
                     .weight(1f)
+                    .blurWatch { actions.blur(InviteModel.Field.Password) }
                     .semantics { contentDescription = "Mot de passe" },
                 decorationBox = { inner ->
                     CompositionLocalProvider(LocalContentColor provides colors.tx) { inner() }

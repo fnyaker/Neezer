@@ -132,7 +132,7 @@ class LanModel(
                 portDraft = runCatching { port.settings() }.getOrNull()?.port?.toString().orEmpty(),
             )
         }
-        port.subscribe(LanFeed.listener)
+        runCatching { port.subscribe(LanFeed.listener) }
         scope.launch {
             LanFeed.version.collect { publish() }
         }

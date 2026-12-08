@@ -65,6 +65,19 @@ class CarPlaylistSourceTest {
     }
 
     @Test
+    fun searchAndUpdaterNeverGoThroughTheAppPath() {
+        assertEquals(
+            "https://h/musique/api/search?q=ab&limit=5",
+            CarPlaylistSource.apiUrlFor("https://h/musique/app/", "/api/search?q=ab&limit=5"),
+        )
+        assertEquals(
+            "https://h/api/android/apk",
+            CarPlaylistSource.apiUrlFor("https://h/app", "/api/android/apk"),
+        )
+        assertNull(CarPlaylistSource.apiUrlFor("", "/api/search?q=ab"))
+    }
+
+    @Test
     fun theFavoritesEndpointIsBuiltFromTheSameRoot() {
         assertEquals(
             "https://music.example/api/me/favorite-ids",

@@ -151,6 +151,9 @@ try {
   await p2.locator("footer.player .pp").click();
   await p2.waitForFunction(() => /0:0[1-9]/.test(document.querySelector("footer.player")?.innerText || ""), null, { timeout: 15000 });
   await p2.locator("footer.player .info").first().click();
+  // The count below means nothing unless the full-screen player (`.d`, the
+  // visualizer's stage) is really open: a missed click would read as « 0 asked ».
+  await p2.waitForSelector(".d", { timeout: 10000 });
   await p2.waitForTimeout(500);
   let covers = 0;
   let missing = 0;

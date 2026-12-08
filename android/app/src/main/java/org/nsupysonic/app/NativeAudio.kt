@@ -194,6 +194,9 @@ class NativeAudio(
         return slot.transport(cmd, value)
     }
 
+    /** Whether one of the app's own players is playing (or told to): false when the sound is the page's. */
+    fun isPlaying(): Boolean = onMain { slots.values.any { it.player.isPlaying || it.player.playWhenReady } }
+
     /** Runs [block] on the main looper (where every player lives), bounded. */
     private fun onMain(block: () -> Boolean): Boolean {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
@@ -711,20 +714,9 @@ class NativeAudio(
 
         /** Whether a Media3 playback error is worth reopening the same source. */
         private fun isRetryable(e: PlaybackException): Boolean {
-            val code = e.errorCode
-            // 2000..2999 is Media3's IO family. File-not-found, cleartext
-            // refused and a 4xx are verdicts, not a bad moment: fail fast.
-            if (code !in 2000..2999) return false
-            if (code == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) return false
-            if (code == PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED) return false
-            if (code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
-                val status = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
-                    ?.responseCode ?: return false
-                // A 4xx (or an answer we cannot read) is a verdict; a 5xx is a
-                // bad moment and may succeed on the next connection.
-                return status >= 500
-            }
-            return true
+            val status = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
+                ?.responseCode
+            return NativeRouting.isRetryable(e.errorCode, status)
         }
 
         /** The app's list is low: ask the page, at most once every REFILL_MS. */
@@ -1300,7 +1292,9 @@ class ServerDataSource(
         fromStart = dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()
         transferInitializing(dataSpec)
         val url = dataSpec.uri.toString()
-        if (!prefs.isServerUrl(url)) throw IOException("not the server")
+        if (!prefs.isServerUrl(url)) {
+            throw androidx.media3.datasource.DataSourceException(PlaybackException.ERROR_CODE_IO_NO_PERMISSION)
+        }
         val unset0 = C.LENGTH_UNSET.toLong()
         localFile(url)?.let { f ->
             val raf = RandomAccessFile(f, "r")
@@ -1321,7 +1315,15 @@ class ServerDataSource(
             val end = if (dataSpec.length == unset) "" else (dataSpec.position + dataSpec.length - 1).toString()
             headers["Range"] = "bytes=${dataSpec.position}-$end"
         }
-        val c = Net.get(prefs, url, cookieFor(url), CONNECT_MS, READ_MS, headers)
+        val c = try {
+            Net.get(prefs, url, cookieFor(url), CONNECT_MS, READ_MS, headers)
+        } catch (e: HttpStatusException) {
+            // Media3 files a bare IOException under "unspecified IO" (retried);
+            // the typed one lets isRetryable see a 4xx as a verdict.
+            throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                e.code, null, e, emptyMap(), dataSpec, ByteArray(0),
+            )
+        }
         conn = c
         val stream = c.inputStream
         input = stream

@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.party
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -33,10 +37,15 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -315,18 +324,19 @@ private fun Live(
     val colors = Sillon.colors
     // The playhead, read only while this composable draws: `withFrameMillis` is
     // the screen's own beat and disappears with it (no timer keeps running).
-    val shown: Double = if (liveReads) {
-        val hot by produceState(initialValue = model.positionNow(), model) {
+    // The position is a STATE read only where it is drawn (the bar's draw phase, the
+    // clock's own `Text`): reading it here recomposed this whole column every frame.
+    val position: State<Double> = if (liveReads) {
+        produceState(initialValue = model.positionNow(), model) {
             while (true) {
                 withFrameMillis { value = model.positionNow() }
             }
         }
-        hot
     } else {
-        data?.positionS ?: 0.0
+        rememberUpdatedState(data?.positionS ?: 0.0)
     }
     val duration = data?.durationS ?: 0.0
-    val progress = if (duration > 0.0) ((shown / duration) * 100.0).coerceIn(0.0, 100.0) else 0.0
+    val clock = remember(position) { derivedStateOf { nzClock(position.value) } }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -360,15 +370,19 @@ private fun Live(
                 .clip(RoundedCornerShape(3.dp))
                 .background(colors.s2),
         ) {
+            val barColor = colors.acMark
             Box(
                 Modifier
-                    .fillMaxWidth((progress / 100.0).toFloat())
+                    .fillMaxWidth()
                     .height(5.dp)
-                    .background(colors.acMark),
+                    .drawBehind {
+                        val fraction = if (duration > 0.0) (position.value / duration).coerceIn(0.0, 1.0) else 0.0
+                        drawRect(barColor, size = Size((size.width * fraction).toFloat(), size.height))
+                    },
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(nzClock(shown), style = Sillon.type.mono, color = colors.dim)
+            Text(clock.value, style = Sillon.type.mono, color = colors.dim)
             Text(nzClock(duration), style = Sillon.type.mono, color = colors.dim)
         }
 
@@ -575,8 +589,20 @@ private fun PartyVolume(
     Box(
         modifier = modifier
             .height(48.dp)
-            .semantics { contentDescription = PartyCopy.VOLUME }
+            .semantics {
+                contentDescription = PartyCopy.VOLUME
+                progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                setProgress { target ->
+                    onChange(target.coerceIn(0f, 1f).toDouble())
+                    true
+                }
+            }
             .onSizeChanged { widthPx = it.width.toFloat() }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    if (widthPx > 0f) onChange((offset.x / widthPx).coerceIn(0f, 1f).toDouble())
+                }
+            }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures { change, _ ->
                     if (widthPx > 0f) {

@@ -77,6 +77,15 @@ class PlayerService : Service() {
         const val ART_BYTES_MAX = 8 * 1024 * 1024
         /** Ceiling on one JS expression handed to the page (car mode). */
         const val JS_MAX = 16 * 1024
+
+        /**
+         * Whether OUR player (native or the page's `<audio>`) is playing, as the
+         * last published state says. Process-wide so the car watch reads it
+         * without a binding; `AudioManager.isMusicActive` is true for any app.
+         */
+        @Volatile
+        var ownPlaying = false
+            private set
     }
 
     inner class LocalBinder : Binder() {
@@ -117,6 +126,10 @@ class PlayerService : Service() {
 
     /** Last state published by the page (or by the native player), for a late binder. */
     private var lastState: State? = null
+        set(value) {
+            field = value
+            ownPlaying = value != null && value.active && value.playing
+        }
 
     /** One observer (the car mode service); called on the main thread. */
     private var stateListener: ((State) -> Unit)? = null
@@ -627,6 +640,7 @@ class PlayerService : Service() {
         // Set BEFORE releasing the session: a queued art callback runs update(),
         // and setMetadata on a released MediaSession throws.
         released = true
+        lastState = null
         jsSink = null
         commandSink = null
         nativeSkip = null

@@ -1,7 +1,6 @@
 package fr.neezer.mobile.app
 
 import android.app.Application
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
@@ -220,7 +219,7 @@ class AppGraph(private val application: Application) : NzNavigator {
     override fun openLibrary(tab: String?) {
         val nav = controller ?: return
         nav.navigate(Routes.Library(tab)) {
-            popUpTo(nav.graph.findStartDestination().id) { saveState = false }
+            popUpTo<Routes.Home> { saveState = false }
             launchSingleTop = true
             restoreState = false
         }
@@ -231,6 +230,8 @@ class AppGraph(private val application: Application) : NzNavigator {
      * Spotify URL) opened through [resolveLink] (MB2 owns the rule).
      */
     fun openLink(url: String) {
-        resolveLink(url)?.let(::go)
+        // A hostile or malformed link must never take the app down: the Rust
+        // resolver can throw across the FFI, and this runs on the main thread.
+        runCatching { resolveLink(url) }.getOrNull()?.let(::go)
     }
 }

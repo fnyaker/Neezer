@@ -118,6 +118,10 @@ object CarPositions {
 
     fun packageOf(key: String): String? = parse(key)?.first
 
+    /** The stored position keys that belong to [pkg] (null = the no-app slot); other keys never match. */
+    fun keysFor(keys: Collection<String>, pkg: String?): List<String> =
+        keys.filter { key -> parse(key)?.let { it.first == pkg } == true }
+
     fun encode(slot: CarSlot): String = "${slot.xDp},${slot.bottomDp}"
 
     fun decode(raw: String?): CarSlot? {
@@ -310,9 +314,7 @@ class CarPrefs(context: Context) {
     /** Forget every size of one navigation app (null = the no-app slot). */
     fun clearPosition(pkg: String?) {
         val edit = sp.edit()
-        for (key in sp.all.keys) {
-            if (CarPositions.parse(key)?.first == pkg) edit.remove(key)
-        }
+        for (key in CarPositions.keysFor(sp.all.keys, pkg)) edit.remove(key)
         edit.apply()
     }
 

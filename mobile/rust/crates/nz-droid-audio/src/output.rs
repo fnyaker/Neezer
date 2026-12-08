@@ -59,6 +59,36 @@ impl std::fmt::Display for DroidOutputError {
 
 impl std::error::Error for DroidOutputError {}
 
+/// A start that failed, and the engine's sink it did NOT keep.
+///
+/// The sink is handed out once per process (`Player::take_sink`): swallowing it
+/// with the error left every later attempt answering « déjà prise » and the
+/// player mute until the process died (audit mobilers07-10, mobilers09-02). The
+/// caller keeps `sink` and may start again — with the same device, or with the
+/// API-26 `AudioTrack` pull.
+pub struct StartFailure {
+    /// Why the output did not open.
+    pub error: DroidOutputError,
+    /// The engine's sink, intact.
+    pub sink: ExternalSink,
+}
+
+impl std::fmt::Debug for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for StartFailure {}
+
 /// Where the output stands on this build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
@@ -230,17 +260,26 @@ impl DroidOutput {
     /// `sdk_int` is `Build.VERSION.SDK_INT`: below 27 the answer is
     /// [`DroidOutputError::NeedsAudioTrack`] and the caller keeps its sink for
     /// the `AudioTrack` pull (ask [`output_for`] before calling this).
+    ///
+    /// A failure gives the sink back ([`StartFailure::sink`]): nothing is lost
+    /// by a refused open.
     pub fn start(
         engine: &Engine,
         sink: ExternalSink,
         prefs: OutputPrefs,
         sdk_int: u32,
-    ) -> Result<Self, DroidOutputError> {
+    ) -> Result<Self, Box<StartFailure>> {
         match output_for(sdk_int) {
-            Output::Track => Err(DroidOutputError::NeedsAudioTrack),
-            Output::Unsupported => Err(DroidOutputError::Open(format!(
-                "API {sdk_int} est sous le minSdk 26 : aucune sortie"
-            ))),
+            Output::Track => Err(Box::new(StartFailure {
+                error: DroidOutputError::NeedsAudioTrack,
+                sink,
+            })),
+            Output::Unsupported => Err(Box::new(StartFailure {
+                error: DroidOutputError::Open(format!(
+                    "API {sdk_int} est sous le minSdk 26 : aucune sortie"
+                )),
+                sink,
+            })),
             Output::Aa => {
                 #[cfg(target_os = "android")]
                 {
@@ -249,10 +288,13 @@ impl DroidOutput {
                 }
                 #[cfg(not(target_os = "android"))]
                 {
-                    let _ = (engine, sink, prefs);
-                    Err(DroidOutputError::Open(
-                        "AAudio n'existe que sur Android (cible hôte)".to_string(),
-                    ))
+                    let _ = (engine, prefs);
+                    Err(Box::new(StartFailure {
+                        error: DroidOutputError::Open(
+                            "AAudio n'existe que sur Android (cible hôte)".to_string(),
+                        ),
+                        sink,
+                    }))
                 }
             }
         }

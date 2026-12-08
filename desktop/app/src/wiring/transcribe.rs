@@ -2773,6 +2773,7 @@ mod tests {
                 status: 404,
                 message: "Entry not found".to_owned(),
                 code: None,
+                retry_after: None,
             },
         );
         assert!(missing.contains(models::BASE), "{missing}");
@@ -2789,6 +2790,7 @@ mod tests {
                 status: 410,
                 message: String::new(),
                 code: None,
+                retry_after: None,
             },
         );
         assert!(
@@ -2810,6 +2812,7 @@ mod tests {
                 status: 503,
                 message: "trop de monde".to_owned(),
                 code: None,
+                retry_after: None,
             },
         );
         assert!(other.contains(models::SMALL), "{other}");

@@ -555,6 +555,10 @@ fn run(shared: Arc<Shared>) {
                 tap.clear();
                 drop(tap);
                 shared.dropped.fetch_add(lost, Ordering::AcqRel);
+                // A frame this thread finished AFTER `clear_frame` (it was between
+                // reading `live` and publishing) must not outlive the hiding: a
+                // re-opened screen starts blank, not on the last session's image.
+                *shared.published.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             pacer.reset();
             wait(&shared, HIDDEN_POLL);

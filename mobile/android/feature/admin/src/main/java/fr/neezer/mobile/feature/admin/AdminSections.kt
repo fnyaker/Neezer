@@ -1000,6 +1000,7 @@ private fun MigrateCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Mise à niveau des fichiers",
     ) {
+        AdminLoadingHint(section)
         section.data?.let { migrate -> MigrateBody(model, migrate) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("migrate") }) }
     }
@@ -1038,6 +1039,7 @@ private fun EnrichCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Faits complétés par MusicBrainz",
     ) {
+        AdminLoadingHint(section)
         section.data?.let { enrich -> EnrichBody(model, enrich) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("enrich") }) }
     }
@@ -1093,6 +1095,7 @@ private fun CreditsCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Crédits des titres",
     ) {
+        AdminLoadingHint(section)
         section.data?.let { credits -> CreditsBody(model, credits) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("credits") }) }
     }
@@ -1135,6 +1138,7 @@ private fun RulesCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Règles d'archivage",
     ) {
+        AdminLoadingHint(section)
         section.data?.let { rules -> RulesBody(model, rules) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("rules") }) }
     }
@@ -1197,6 +1201,10 @@ private fun CleanupCard(model: AdminModel, state: AdminModel.State) {
             if (rules.rules.cleanOn) {
                 CleanupPolicy(model, rules)
                 CleanupPreview(model, section.data)
+                // The preview's own state: it said nothing while it ran, and
+                // nothing when it failed (the button seemed dead).
+                if (section.loading) AdminHint("Calcul de l'aperçu…")
+                section.failure?.let { AdminCardFailure(it, { model.retryCard("cleanup") }) }
             }
         } else {
             section.failure?.let { AdminCardFailure(it, { model.retryCard("cleanup") }) }
@@ -1332,6 +1340,9 @@ private fun AnalysisCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Analyse de la bibliothèque",
     ) {
+        if (plan.data == null && plan.failure == null && analysis.data == null && analysis.failure == null) {
+            AdminHint("Chargement…")
+        }
         plan.data?.let { view -> PlanBody(model, view) }
         plan.failure?.let { AdminCardFailure(it, { model.retryCard("plan") }) }
         analysis.data?.let { job -> AnalysisBody(model, job) }
@@ -1442,6 +1453,7 @@ private fun SimilarCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Voisins sonores",
     ) {
+        AdminLoadingHint(section)
         section.data?.let { similar -> SimilarBody(model, similar) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("similar") }) }
     }
@@ -1475,6 +1487,7 @@ private fun AutomatchCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Remplacement automatique",
     ) {
+        AdminLoadingHint(section)
         section.data?.let { status -> AutomatchBody(model, status) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("automatch") }) }
     }
@@ -1552,6 +1565,7 @@ private fun TranscribeCard(model: AdminModel, state: AdminModel.State) {
     AdminCard(
         title = "Transcription des podcasts",
     ) {
+        AdminLoadingHint(section)
         settings?.let { TranscribeBody(model, it, section.loading) }
         section.failure?.let { AdminCardFailure(it, { model.retryCard("transcribe") }) }
     }
@@ -1588,12 +1602,19 @@ private fun TranscribeBody(model: AdminModel, settings: AdminTranscribe, probing
         selected = settings.maxMinutes.toString(),
         onSelect = { minutes -> model.saveTranscribe("max_minutes", minutes) },
     )
+    var minutesDraft by remember(settings.maxMinutes) { mutableStateOf(settings.maxMinutes.toString()) }
     AdminField(
         label = "Durée maximale d'un épisode (minutes)",
-        value = settings.maxMinutes.toString(),
-        onValue = {},
+        value = minutesDraft,
+        onValue = { minutesDraft = it.filter(Char::isDigit).take(4) },
         suffix = "min",
         hint = "Entre 5 et ${AdminCopy.MAX_MINUTES_MAX}.",
+        onDone = {
+            AdminCopy.maxMinutes(minutesDraft)?.let { minutes ->
+                minutesDraft = minutes.toString()
+                if (minutes != settings.maxMinutes.toInt()) model.saveTranscribe("max_minutes", minutes.toString())
+            }
+        },
     )
     AdminSubtitle("Budget automatique par jour")
     AdminChips(

@@ -42,8 +42,7 @@ class Updater(
 
     fun start() {
         if (running) return
-        val base = prefs.baseUrl()
-        val url = "$base/api/android/apk"
+        val url = CarPlaylistSource.apiUrlFor(prefs.baseUrl(), "/api/android/apk") ?: return
         if (!prefs.isServerUrl(url)) return
         running = true
         val cookie = cookieFor(url)

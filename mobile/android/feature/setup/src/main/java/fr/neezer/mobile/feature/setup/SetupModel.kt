@@ -104,6 +104,9 @@ internal fun ProbeResult.needsAcceptance(): Boolean = pin != null && (!systemTru
  *   remembered, the cause is on screen, and "Continuer quand même" exists for a
  *   LAN server on another link (the old app's escape hatch).
  */
+/** The sentence for an address the core cannot build an origin from. */
+private const val INVALID_ADDRESS = "Adresse du serveur invalide"
+
 class SetupModel(
     private val service: SetupService,
     private val scope: CoroutineScope,
@@ -137,9 +140,11 @@ class SetupModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    fun onHost(value: String) = _state.update { it.copy(host = value, cause = null) }
+    // A probe belongs to the address it was made for: an edit drops it, with its
+    // certificate card, so « Accepter » can never pin one server and save another.
+    fun onHost(value: String) = _state.update { it.copy(host = value, cause = null, probe = null) }
 
-    fun onPort(value: String) = _state.update { it.copy(port = value, cause = null) }
+    fun onPort(value: String) = _state.update { it.copy(port = value, cause = null, probe = null) }
 
     fun onVerifySsl(value: Boolean) = _state.update { it.copy(verifySsl = value) }
 
@@ -190,6 +195,12 @@ class SetupModel(
     fun continueAnyway(onDone: () -> Unit = {}) {
         val state = _state.value
         if (state.host.isBlank()) return
+        // An address that is no address saves nothing: the escape hatch is for a
+        // server that does not ANSWER, and the cause stays on the server card.
+        if (service.serverUrl(state.host, state.port) == null) {
+            _state.update { it.copy(cause = INVALID_ADDRESS) }
+            return
+        }
         _state.update { it.copy(checking = true) }
         scope.launch {
             try {

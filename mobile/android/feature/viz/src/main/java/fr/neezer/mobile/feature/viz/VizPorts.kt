@@ -73,7 +73,7 @@ interface VizService {
     suspend fun flashAck(): Long? = null
 
     /** Enregistre l'acceptation (`viz.flash.ack`), une fois. Défaut : rien. */
-    suspend fun ackFlash() {}
+    suspend fun ackFlash(): Boolean = true
 }
 
 /** La clé du SPA (`lib/stores.js:253`), telle quelle : un appareil migré la garde. */
@@ -103,13 +103,16 @@ class NzVizService(private val api: VizApi) : VizService {
     // The local key, through the core's own SettingsApi: `get` is the disk-only
     // read Réglages already makes (one indexed SELECT), `set` writes it. A test
     // double inherits the interface's `null`/no-op defaults.
-    override suspend fun flashAck(): Long? = runCatching {
-        fr.neezer.mobile.bridge.NzBridge.core?.settings()?.get(FLASH_ACK_KEY)?.toLongOrNull()
-    }.getOrNull()
+    override suspend fun flashAck(): Long? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            fr.neezer.mobile.bridge.NzBridge.core?.settings()?.get(FLASH_ACK_KEY)?.toLongOrNull()
+        }.getOrNull()
+    }
 
-    override suspend fun ackFlash() {
-        val settings = fr.neezer.mobile.bridge.NzBridge.core?.settings() ?: return
-        runCatching { settings.set(FLASH_ACK_KEY, System.currentTimeMillis().toString()) }
+    /** False when the device's store refused the write: the sheet will come back. */
+    override suspend fun ackFlash(): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val settings = fr.neezer.mobile.bridge.NzBridge.core?.settings() ?: return@withContext false
+        runCatching { settings.set(FLASH_ACK_KEY, System.currentTimeMillis().toString()) }.isSuccess
     }
 }
 

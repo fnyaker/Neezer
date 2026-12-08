@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -331,7 +333,7 @@ fun NzSegmented(
                     .sizeIn(minHeight = NzMinTouchTarget)
                     .clip(RoundedCornerShape(NzRadius.chip))
                     .background(fill)
-                    .clickable(role = Role.Tab) { onSelect(index) },
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) }),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -380,12 +382,13 @@ fun NzSwitch(
     Row(
         modifier = modifier
             .sizeIn(minHeight = NzMinTouchTarget, minWidth = NzMinTouchTarget)
-            .clickable(
+            .toggleable(
+                value = checked,
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onValueChange = onCheckedChange,
             )
             .padding(vertical = NzSpacing.s),
         verticalAlignment = Alignment.CenterVertically,

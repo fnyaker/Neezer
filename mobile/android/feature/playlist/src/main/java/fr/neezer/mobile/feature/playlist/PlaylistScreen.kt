@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -489,11 +490,19 @@ private fun Tracks(
     // A row's insert / remove plays X0's `itemSpecs()`: no mount fade (M4), a
     // 200 ms placement, a 140 ms fade-out (the removal is the person's own act).
     val specs = Sillon.motion.itemSpecs()
-    LaunchedEffect(window, state.wake) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
-            .collect { (first, scrolling) ->
-                window.onVisible(first, first + VISIBLE_ROWS, scrolling)
-            }
+    // The lazy index of row 0: the band, and the column heads outside edit mode.
+    val headItems = playlistHeadItems(state.trackCount, state.editing)
+    LaunchedEffect(window, state.wake, headItems) {
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.layoutInfo.visibleItemsInfo.size,
+                listState.isScrollInProgress,
+            )
+        }.collect { (first, shown, scrolling) ->
+            val (from, to) = visibleRowRange(first, shown, headItems)
+            window.onVisible(from, to, scrolling)
+        }
     }
     val colors = Sillon.colors
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
@@ -705,6 +714,11 @@ private fun EditRow(
     val density = LocalDensity.current
     val step = with(density) { 76.dp.toPx() }
     var dragged by remember(row.key) { mutableFloatStateOf(0f) }
+    // A move changes this row's index: the gesture is keyed on the TITLE and reads the
+    // live position, or each step would restart the handler and end the drag.
+    val liveIndex by rememberUpdatedState(index)
+    val liveCount by rememberUpdatedState(count)
+    val liveActions by rememberUpdatedState(actions)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -717,18 +731,19 @@ private fun EditRow(
         Box(
             modifier = Modifier
                 .size(NzMinTouchTarget)
-                .pointerInput(row.key, index, count) {
+                .pointerInput(row.key) {
                     detectDragGesturesAfterLongPress(
                         onDragEnd = { dragged = 0f },
                         onDragCancel = { dragged = 0f },
                         onDrag = { change, amount ->
                             change.consume()
                             dragged += amount.y
-                            if (dragged > step && index < count - 1) {
-                                actions.move(index, index + 1)
+                            val at = liveIndex
+                            if (dragged > step && at < liveCount - 1) {
+                                liveActions.move(at, at + 1)
                                 dragged = 0f
-                            } else if (dragged < -step && index > 0) {
-                                actions.move(index, index - 1)
+                            } else if (dragged < -step && at > 0) {
+                                liveActions.move(at, at - 1)
                                 dragged = 0f
                             }
                         },
@@ -947,6 +962,20 @@ private fun RecommendationRow(
 
 /** How many rows a 600 dp viewport shows: what the window asks for per report. */
 private const val VISIBLE_ROWS = 12
+
+/** The `LazyColumn` items above row 0: the band, plus the column heads outside edit mode. */
+internal fun playlistHeadItems(trackCount: Int, editing: Boolean): Int =
+    if (trackCount > 0 && !editing) 2 else 1
+
+/**
+ * The ROW range the window is told about: the lazy indices minus the header items
+ * (audit MOBILEKT07-02), as many rows as the list really shows on a tall screen,
+ * never fewer than [VISIBLE_ROWS].
+ */
+internal fun visibleRowRange(firstLazy: Int, shownItems: Int, headItems: Int): Pair<Int, Int> {
+    val from = (firstLazy - headItems).coerceAtLeast(0)
+    return from to from + maxOf(shownItems, VISIBLE_ROWS)
+}
 
 /**
  * A row's `LazyColumn` key, stable across a removal.

@@ -280,13 +280,17 @@ class AlbumSongsTestCase(ApiTestBase):
     def test_get_starred(self):
         self._create_starred_info()
 
-        self._make_request("getStarred", tag="starred")
+        rv, child = self._make_request("getStarred", tag="starred")
+        # v1: the starred folder is an "album" entry, the starred track a "song"
+        self.assertEqual(sorted(c.tag.split("}")[1] for c in child), ["album", "song"])
         self._make_request("getStarred", {"musicFolderId": 1}, tag="starred")
 
     def test_get_starred2(self):
         self._create_starred_info()
 
-        self._make_request("getStarred2", tag="starred2")
+        rv, child = self._make_request("getStarred2", tag="starred2")
+        tags = [c.tag.split("}")[1] for c in child]
+        self.assertEqual((tags.count("song"), tags.count("artist"), tags.count("album")), (1, 1, 1))
         self._make_request("getStarred2", {"musicFolderId": 1}, tag="starred2")
 
     def test_get_songs_by_genre(self):

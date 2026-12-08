@@ -109,6 +109,8 @@ class NzMediaService : MediaLibraryService() {
         // A destroyed service is a clean stop (a system kill never calls this).
         battery?.noteCleanPause()
         battery = null
+        // Its Rust listener cannot be removed: it goes silent instead.
+        nzPlayer?.detach()
         nzPlayer = null
         api = null
         super.onDestroy()
@@ -182,22 +184,30 @@ class NzMediaService : MediaLibraryService() {
             }
         output = handle
         outputHandle = handle
-        if (handle.needsAudioTrack()) {
-            // API 26: AAudio can crash after close on Android 8.0, so one Kotlin
-            // thread pulls into an AudioTrack (MB3a). ONE pull per process, like
-            // the session it drains: a recreated service keeps the running one.
-            if (pull == null) {
-                pull =
-                    AudioTrackPull(
-                        handle.handle(),
-                        handle.sampleRate().toInt(),
-                        handle.bufferMs().toInt(),
-                    ) { cause ->
-                        lastOutputFailure = cause
-                        Log.w(TAG, "AudioTrack : $cause")
-                    }.also { it.start(this) }
-            }
-        }
+        needsPull = handle.needsAudioTrack()
+        ensurePull(handle)
+    }
+
+    /**
+     * API 26: AAudio can crash after close on Android 8.0, so one Kotlin thread pulls
+     * into an AudioTrack (MB3a). ONE pull per process, like the session it drains: a
+     * recreated service keeps the running one. A pull that FAILED is dropped by its own
+     * callback, and the next playing state starts a new one over the same session
+     * instead of showing « Lecture » over silence for the life of the process (audit
+     * MOBILEKT09-15).
+     */
+    private fun ensurePull(handle: OutputHandle) {
+        if (!needsPull || pull != null) return
+        pull =
+            AudioTrackPull(
+                handle.handle(),
+                handle.sampleRate().toInt(),
+                handle.bufferMs().toInt(),
+            ) { cause ->
+                lastOutputFailure = cause
+                Log.w(TAG, "AudioTrack : $cause")
+                pull = null
+            }.also { it.start(this) }
     }
 
     private fun notificationProvider(): DefaultMediaNotificationProvider {
@@ -247,7 +257,7 @@ class NzMediaService : MediaLibraryService() {
             // opened to browse holds no audio stream, and a stream opened for a
             // screen that plays nothing is battery the plan's rule 1 puts behind
             // the person's own tap. `startOutput` is idempotent (MB3c).
-            if (output == null) api?.let(::startOutput)
+            if (output == null) api?.let(::startOutput) else output?.let(::ensurePull)
             // The flag is what proves a system kill (it never calls onDestroy).
             battery?.notePlaying()
             focus?.request()
@@ -437,6 +447,10 @@ class NzMediaService : MediaLibraryService() {
          */
         @Volatile
         private var pull: AudioTrackPull? = null
+
+        /** Whether this device's output needs the Kotlin pull (API 26), known once the output opened. */
+        @Volatile
+        private var needsPull: Boolean = false
 
         /** The flag store the offer reads, shared with the shell (MB16/MB-SWAP). */
         fun flags(context: Context): FlagStore = SharedPreferencesFlags(context)

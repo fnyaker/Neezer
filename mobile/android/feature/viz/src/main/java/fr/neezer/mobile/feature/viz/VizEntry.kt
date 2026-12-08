@@ -124,11 +124,14 @@ fun VizEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
                 visible = true,
                 subtitle = VizCopy.FLASH_VIZ_SUBTITLE,
                 body = VizCopy.FLASH_VIZ_BODY,
+                spaPromises = false,
                 // L'éco ne clignote pas et l'écran le dit déjà (`VizNotice(ECO_*)`).
                 reduced = false,
                 onAccept = {
                     scope.launch {
-                        service?.ackFlash()
+                        // The screen opens either way (the person accepted); a refused
+                        // write is said, since the sheet will be back next time.
+                        if (service?.ackFlash() == false) NzToasts.show(VizCopy.SETTING_FAILED)
                         ack = true
                     }
                 },

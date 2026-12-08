@@ -41,6 +41,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   apk:
     name: Build APK
@@ -48,11 +51,15 @@ jobs:
     # Bounded in time, like mobile's apk (measured max 29.7 min there): this job
     # is the other workflow that had no ceiling at all.
     timeout-minutes: 45
+    # Read only: this job runs npm scripts, build.rs and Gradle plugins. The
+    # release is written by `publish`, once the emulator has driven the APK.
     permissions:
-      contents: write # attach the APK to releases on tags
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -237,41 +244,6 @@ jobs:
           name: neezer-apk
           path: neezer.apk
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: neezer.apk
-
-      - name: Verify the release asset
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          for _ in 1 2 3 4 5 6; do
-            names=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
-            if echo "$names" | grep -qx neezer.apk; then break; fi
-            sleep 5
-          done
-          echo "$names"
-          if ! echo "$names" | grep -qx neezer.apk; then
-            echo "neezer.apk is not attached to $TAG" >&2
-            exit 1
-          fi
-          if echo "$names" | grep -qx nsupysonic.apk; then
-            echo "$TAG still carries nsupysonic.apk" >&2
-            exit 1
-          fi
-          rm -rf "$RUNNER_TEMP/asset" && mkdir -p "$RUNNER_TEMP/asset"
-          gh release download "$TAG" --pattern neezer.apk --dir "$RUNNER_TEMP/asset"
-          cmp neezer.apk "$RUNNER_TEMP/asset/neezer.apk"
-          size=$(stat -c%s "$RUNNER_TEMP/asset/neezer.apk")
-          [ "$size" -gt 1000000 ]
-          echo "release asset $TAG/neezer.apk: $size bytes, sha256 $(sha256sum "$RUNNER_TEMP/asset/neezer.apk" | cut -d' ' -f1)"
-
   # --- the release APK, installed and driven -------------------------------
   # The `apk` job proves the FILE: an archive, a signature, alignment, a package
   # id. It never INSTALLED it, so a crash at the first Activity shipped on a
@@ -290,6 +262,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # The documented recipe: /dev/kvm must be readable by the runner user.
       - name: Enable KVM
@@ -398,3 +372,54 @@ jobs:
           if [ -f "$RUNNER_TEMP/android-server.pid" ]; then
             kill -TERM "$(cat "$RUNNER_TEMP/android-server.pid")" 2>/dev/null || true
           fi
+
+  # THE ONLY JOB THAT WRITES A RELEASE: after `apk` proved the file and
+  # `emulator` installed and drove it, never before (a crash at the first
+  # Activity used to be attached, then found red).
+  publish:
+    name: Publish neezer.apk (tags only)
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [apk, emulator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # attach the APK to the release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: neezer-apk
+          path: .
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: neezer.apk
+
+      - name: Verify the release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          for _ in 1 2 3 4 5 6; do
+            names=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            if echo "$names" | grep -qx neezer.apk; then break; fi
+            sleep 5
+          done
+          echo "$names"
+          if ! echo "$names" | grep -qx neezer.apk; then
+            echo "neezer.apk is not attached to $TAG" >&2
+            exit 1
+          fi
+          if echo "$names" | grep -qx nsupysonic.apk; then
+            echo "$TAG still carries nsupysonic.apk" >&2
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/asset" && mkdir -p "$RUNNER_TEMP/asset"
+          gh release download "$TAG" --pattern neezer.apk --dir "$RUNNER_TEMP/asset"
+          cmp neezer.apk "$RUNNER_TEMP/asset/neezer.apk"
+          size=$(stat -c%s "$RUNNER_TEMP/asset/neezer.apk")
+          [ "$size" -gt 1000000 ]
+          echo "release asset $TAG/neezer.apk: $size bytes, sha256 $(sha256sum "$RUNNER_TEMP/asset/neezer.apk" | cut -d' ' -f1)"

@@ -56,15 +56,25 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "image/png", PNG_1X1)
             return
         if path.startswith("/api/stream/"):
-            start, end = 0, len(self.flac) - 1
+            size = len(self.flac)
+            start, end = 0, size - 1
             code = 200
             header = self.headers.get("Range", "")
             if header.startswith("bytes="):
                 first, _, last = header[len("bytes=") :].partition("-")
                 if first.isdigit():
                     start = int(first)
-                if last.isdigit():
-                    end = min(int(last), end)
+                    if last.isdigit():
+                        end = min(int(last), end)
+                elif last.isdigit() and int(last) > 0:
+                    # RFC 9110: `bytes=-N` is the LAST N bytes.
+                    start = max(0, size - int(last))
+                if start >= size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 code = 206
             body = self.flac[start : end + 1]
             self.send_response(code)

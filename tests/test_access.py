@@ -184,11 +184,27 @@ class UpgradeBehaviourTestCase(_Case):
     def test_a_check_costs_no_statement_within_the_second(self):
         self.as_bob()
         self.client.get("/api/me")
-        with self.app.test_request_context():
-            with count_statements() as c:
-                for _ in range(50):
-                    access.can(self.bob, "deezer", "stream")
+        # Pin the clock to the snapshot's own stamp: "within the second" must
+        # not depend on how long the runner stalls between the lines below.
+        stamp = access._state[0]
+        frozen = mock.Mock(monotonic=lambda: stamp, time=access.time.time, time_ns=access.time.time_ns)
+        with mock.patch.object(access, "time", frozen):
+            with self.app.test_request_context():
+                with count_statements() as c:
+                    for _ in range(50):
+                        access.can(self.bob, "deezer", "stream")
         self.assertEqual(sum(c.values()), 0, dict(c))
+
+    def test_a_check_after_the_second_reads_the_version_key_once(self):
+        self.as_bob()
+        self.client.get("/api/me")
+        stamp = access._state[0]
+        late = mock.Mock(monotonic=lambda: stamp + access.CACHE_SECONDS + 1)
+        with mock.patch.object(access, "time", late):
+            with self.app.test_request_context():
+                with count_statements() as c:
+                    access.can(self.bob, "deezer", "stream")
+        self.assertGreaterEqual(sum(c.values()), 1, dict(c))
 
 
 class LegacyServerGrantTestCase(_Case):

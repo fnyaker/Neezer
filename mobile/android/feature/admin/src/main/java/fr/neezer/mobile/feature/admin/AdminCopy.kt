@@ -144,6 +144,9 @@ object AdminCopy {
 
     /** `Settings.svelte#MAX_MINUTES_MAX` et les raccourcis de durée. */
     const val MAX_MINUTES_MAX: Int = 1440
+
+    /** The typed « durée maximale » as the server accepts it (5..1440), or null. */
+    fun maxMinutes(text: String): Int? = text.trim().toIntOrNull()?.coerceIn(5, MAX_MINUTES_MAX)
     val MINUTE_SHORTCUTS: List<Int> = listOf(30, 60, 120, 180, 240, 360)
 
     /** Les heures proposées pour la fenêtre nocturne (`GenreLibrary.svelte`). */

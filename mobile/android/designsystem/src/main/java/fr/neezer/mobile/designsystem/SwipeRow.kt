@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,9 +111,14 @@ fun SwipeRow(
     val tracker = remember { VelocityTracker() }
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val moves = Sillon.motion.moves
-    val commitPx = with(density) { CommitDistance.toPx() }
-    val commitVelocityPx = with(density) { CommitVelocity.toPx() }
+    // The pointer-input coroutine below outlives recompositions: a plain read
+    // would keep the FIRST composition's callback (queueing the row's old track
+    // after the list changed under the same slot), so each is read through a
+    // State, like `NzFader` does.
+    val moves by rememberUpdatedState(Sillon.motion.moves)
+    val commitPx by rememberUpdatedState(with(density) { CommitDistance.toPx() })
+    val commitVelocityPx by rememberUpdatedState(with(density) { CommitVelocity.toPx() })
+    val currentOnQueue by rememberUpdatedState(onQueue)
 
     // One coroutine per gesture, cancelled by the next `down`: the return
     // continues from the finger's offset with the finger's velocity.
@@ -225,7 +231,7 @@ fun SwipeRow(
                         val vx = tracker.calculateVelocity().x.let { if (it.isNaN()) 0f else it }
                         if (offset > commitPx || vx > commitVelocityPx) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onQueue()
+                            currentOnQueue()
                         }
                         settleToRest(velocity = vx, damping = SettleDamping)
                     }

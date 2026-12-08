@@ -23,7 +23,7 @@ it to a proven cause and, when asked, to a fix.
 
 - `android/app/src/main/java/org/nsupysonic/app/**` for lifecycle, service, MediaSession, player
   state and WebView handoff.
-- `webapp/src/lib/nativeplayer.js`, `webapp/src/lib/nsshim.js`, the native branch of
+- `webapp/src/lib/audio/nativeplayer.js`, `android/app/src/main/assets/nsshim.js`, the native branch of
   `webapp/src/lib/offline.js`, and the playback handoff in `webapp/src/components/Player.svelte`
   when the defect is on the page side.
 - Diagnostics: `adb shell dumpsys media_session`, `dumpsys activity services`, `logcat`,

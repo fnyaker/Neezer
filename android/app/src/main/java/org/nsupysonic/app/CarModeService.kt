@@ -1200,9 +1200,9 @@ class CarModeService : Service(), CarHost {
                 toast(R.string.car_favorites_unavailable)
                 return@runMain
             }
-            // __nsCarFav returns the new state, or is absent: only claim a
-            // favourite changed when the page actually said so.
-            service.evalJs("window.__nsCarFav && window.__nsCarFav()") { ok ->
+            // __nsCarFav returns the NEW state (false = just removed), so the
+            // answer is not "did it work": succeed when the hook exists.
+            service.evalJs(CAR_FAV_JS) { ok ->
                 runMain { if (!ok) toast(R.string.car_favorites_unavailable) }
             }
         }

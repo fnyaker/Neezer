@@ -107,7 +107,13 @@ impl SetupAddress {
             None => "",
         };
         let port = self.port.trim();
-        let authority = if !port.is_empty() && !authority.contains(':') {
+        // « Already carries a port »: after the `]` of a bracketed IPv6 literal,
+        // whose own colons are not a port.
+        let has_port = match authority.rfind(']') {
+            Some(end) => authority[end..].contains(':'),
+            None => authority.contains(':'),
+        };
+        let authority = if !port.is_empty() && !has_port {
             format!("{authority}:{port}")
         } else {
             authority.to_owned()
@@ -245,6 +251,15 @@ mod tests {
             ),
             // A host that already carries a port keeps its own.
             (("https://host:9000", "5722"), Some("https://host:9000")),
+            // An IPv6 literal's colons are not a port (audit mobilers07-04).
+            (
+                ("https://[fd00::5]", "4533"),
+                Some("https://[fd00::5]:4533"),
+            ),
+            (
+                ("https://[fd00::5]:9000", "4533"),
+                Some("https://[fd00::5]:9000"),
+            ),
             (("  https://host/  ", " "), Some("https://host")),
             (("", "5722"), None),
             (("   ", ""), None),

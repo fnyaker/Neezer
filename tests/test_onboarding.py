@@ -1116,38 +1116,48 @@ class OnboardingApiTestCase(OnboardingTestCase):
         )
 
     def test_a_cold_picture_never_holds_the_request_on_the_cdn(self):
-        import time
-
         ref = "UC" + "c" * 22
         card = youtube_card(ref, "Slow Pic")
         self._install([card], kind="youtube")
         self._login()
+
+        release = threading.Event()
+        entered = threading.Event()
+        left = threading.Event()
 
         class Slow:
             status_code = 200
             headers = {"Content-Type": "image/jpeg", "Content-Length": "4"}
 
             def __enter__(self):
-                time.sleep(1.2)
+                entered.set()
+                release.wait(10)  # the third party is slow until the test lets it go
                 return self
 
             def __exit__(self, *exc):
+                left.set()
                 return False
 
             def iter_content(self, size):
                 yield b"\xff\xd8\xff\xe0"
 
-        started = time.monotonic()
+        self.addCleanup(release.set)
+        # yt-dlp may not be installed here: the fetch would then never start and
+        # the test would prove nothing.
+        usable = {"error": None}
         with mock.patch(
             "neezer.deezer.onboarding_pool.requests.get", return_value=Slow()
-        ):
+        ), mock.patch("neezer.deezer.onboarding_pool.youtube_status", return_value=usable):
             response = self.client.get(f"/api/onboarding/picture/{card.entity_id}")
-        elapsed = time.monotonic() - started
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.mimetype, "image/png")
-        self.assertLess(elapsed, 0.8, elapsed)
-        response.close()
-        time.sleep(1.3)
+            self.assertTrue(entered.wait(5), "the background fetch never started")
+            # The answer came while the real picture was still being fetched:
+            # an event, not a stopwatch.
+            self.assertFalse(left.is_set(), "the response waited for the slow fetch")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, "image/png")
+            response.close()
+            release.set()
+            self.assertTrue(left.wait(5), "the background fetch never finished")
 
     def test_a_starred_artist_survives_prune_and_leaves_after_unlike(self):
         self._install([deezer_card(5, "Kept")])

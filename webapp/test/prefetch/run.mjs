@@ -72,7 +72,7 @@
 // the third tap, at 64 KB/s that head is faster than a blob — and cost 313 KB
 // more on LAN. Lot 6 keeps depth 1 and the 6 s head (47 KB).
 
-import { mkdtempSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, writeFileSync, statSync, rmSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,6 +132,8 @@ const FLAC_BYTES = statSync(audioPath).size;
 // The lot-2 table keeps the WAV it was measured with; the head case gets a FLAC
 // (see `audioPath` above) so its `?start=` hand-over is answerable.
 const TRACK_BYTES = 44 + LEN * 8000;
+// The WAV and the FLAC are RAM on a tmpfs: removed whatever way the bench ends.
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
 const { base, ids, stop } = await startServer(["--audio", wavPath]);
 const { check, state } = checker();
 const TRACKS = ids.ids.slice(0, 6);
@@ -268,7 +270,7 @@ async function run({
     }, 20);
     for (const ev of ["waiting", "playing"]) {
       window.addEventListener(
-        "capture",
+        ev,
         (e) => {
           if (!(e.target instanceof HTMLMediaElement) || !window.__probe.armed) return;
           if (ev === "waiting") window.__probe.waits.push({ start: performance.now(), dur: 0 });
@@ -482,11 +484,18 @@ async function run({
     window.__probe.since = performance.now();
   });
   await page.waitForTimeout(8000);
-  const probe = await page.evaluate(() => ({
-    hole: Math.round(window.__probe.hole),
-    waits: window.__probe.waits.map((w) => Math.round(w.dur)),
-    srcs: window.__els.map((e) => ({ src: e.currentSrc || e.src || "", ct: +(+e.currentTime || 0).toFixed(1) })),
-  }));
+  // A silence still open when the window closes, and a `waiting` that never
+  // ended, are folded in: a hand-over that goes quiet for good must read as a
+  // long hole, not as 0 ms.
+  const probe = await page.evaluate(() => {
+    const p = window.__probe;
+    const now = performance.now();
+    return {
+      hole: Math.round(Math.max(p.hole, p.silent ? now - p.since : 0)),
+      waits: p.waits.map((w) => Math.round(w.dur || now - w.start)),
+      srcs: window.__els.map((e) => ({ src: e.currentSrc || e.src || "", ct: +(+e.currentTime || 0).toFixed(1) })),
+    };
+  });
   const hole = probe.hole;
   const longWait = probe.waits.filter((d) => d > 100).length;
   const onStream = probe.srcs.some((s) => /\/api\/stream\//.test(s.src) && /start=/.test(s.src));
@@ -847,5 +856,11 @@ if (head.length) {
 
 await browser.close();
 stop();
+// An env filter (PREFETCH=on, KBPS=32, HEAD=1) can leave nothing to compare: a
+// bench that asserted nothing must not say « all passed ».
+if (!state.checked) {
+  console.log("\nFAILED: no bound was checked (the PREFETCH / KBPS / HEAD filters left nothing to compare)");
+  process.exit(1);
+}
 console.log(state.failed ? `\n${state.failed} FAILED` : "\nall passed");
 process.exit(state.failed ? 1 : 0);

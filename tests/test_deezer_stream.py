@@ -505,6 +505,13 @@ class DownloadToTestCase(_CdnMixin, unittest.TestCase):
         self.assertEqual(self.dest.read_bytes(), FLAC)
 
 
+# What the CDN stand-in releases before holding the rest, for the tests that wait
+# for Opus. ffmpeg 6.1 buffers more than 256 KB of a piped FLAC before its first
+# Ogg page (measured: 256 KB nothing, 512 KB a page); 640 KB is still under a
+# third of the 2.2 MB file, so "before the download ended" stays proved.
+LIVE_HEAD = 640 * 1024
+
+
 class LiveStreamTestCase(_CdnMixin, TestBase):
     """``open_live_stream``: a cold track, played while it downloads."""
 
@@ -876,9 +883,9 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         music = self._music_flac()
         self.cdn.gate.clear()
         self.cdn.rest_sent.clear()
-        # The CDN sends the first 256 KB (1.6 s of this audio) and holds the rest.
+        # The CDN sends the first LIVE_HEAD bytes and holds the rest.
         self._resolve_to(
-            self.cdn.serve("live-opus", encrypt_like_deezer(music, self.SID), "gated", head=256 * 1024)
+            self.cdn.serve("live-opus", encrypt_like_deezer(music, self.SID), "gated", head=LIVE_HEAD)
         )
         opus, _aborted = self._opus()
         got = []
@@ -908,7 +915,7 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.cdn.gate.clear()
         # Held back mid-file: the listener leaves while it is still downloading.
         self._resolve_to(
-            self.cdn.serve("live-opus-leave", encrypt_like_deezer(self._music_flac(), self.SID), "gated", head=256 * 1024)
+            self.cdn.serve("live-opus-leave", encrypt_like_deezer(self._music_flac(), self.SID), "gated", head=LIVE_HEAD)
         )
         opus, _aborted = self._opus()
         next(opus)
@@ -1172,6 +1179,7 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
             def __init__(self):
                 super().__init__()
                 self.BASE = dict(self.BASE, database_uri="sqlite:///" + db_path)
+                self.DEEZER = dict(self.DEEZER)  # not the class dict: no leak
                 self.WEBAPP = dict(self.WEBAPP, cache_dir=cache, mount_webui=True, mount_api=True)
 
         self.app = create_application(Config())

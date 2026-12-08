@@ -124,10 +124,19 @@ impl From<ApiError> for CoreError {
                     message
                 },
             },
+            // A throttle the server dated (`Retry-After`, or the body's
+            // `retry_after`) is the same "wait exactly this long" as a `409`
+            // that carries one: the caller waits as told (MOBILERS02-03).
+            ApiError::Http {
+                retry_after: Some(retry_after_s),
+                status: 429 | 503,
+                ..
+            } => CoreError::NotReady { retry_after_s },
             ApiError::Http {
                 status,
                 message,
                 code,
+                ..
             } => CoreError::Server {
                 status,
                 detail: match code {
@@ -186,6 +195,30 @@ mod tests {
             CoreError::from(ApiError::Busy { retry_after: 12 }),
             CoreError::NotReady { retry_after_s: 12 }
         );
+    }
+
+    /// A `429`/`503` that names its wait stays a wait; one that does not is a
+    /// plain server refusal, and no other status ever becomes a wait.
+    #[test]
+    fn a_dated_throttle_is_a_wait() {
+        let http = |status, retry_after| {
+            CoreError::from(ApiError::Http {
+                status,
+                message: String::new(),
+                code: None,
+                retry_after,
+            })
+        };
+        assert_eq!(http(503, Some(9)), CoreError::NotReady { retry_after_s: 9 });
+        assert_eq!(http(429, Some(4)), CoreError::NotReady { retry_after_s: 4 });
+        assert!(matches!(
+            http(503, None),
+            CoreError::Server { status: 503, .. }
+        ));
+        assert!(matches!(
+            http(500, Some(9)),
+            CoreError::Server { status: 500, .. }
+        ));
     }
 
     /// SC3's two refusals cross the boundary with their own payload: the leaf

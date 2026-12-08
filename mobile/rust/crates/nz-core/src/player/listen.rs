@@ -621,6 +621,7 @@ mod tests {
             status,
             message: String::new(),
             code: None,
+            retry_after: None,
         };
         assert!(refused_for_good(&http(404)), "the episode is gone");
         assert!(refused_for_good(&http(400)), "a position it rejects");

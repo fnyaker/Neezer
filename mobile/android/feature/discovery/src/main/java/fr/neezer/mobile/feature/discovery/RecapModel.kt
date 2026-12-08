@@ -123,7 +123,9 @@ class RecapModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(loading = false, failure = Failure.Cause(NzErrors.text(e))) }
+                // A known offline is a STATE (the dedicated panel), as in `openYear`.
+                val failure = failureOf(e).takeIf { it == Failure.Offline } ?: Failure.Cause(NzErrors.text(e))
+                _state.update { it.copy(loading = false, failure = failure) }
             }
         }
     }

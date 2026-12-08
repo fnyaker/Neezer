@@ -414,6 +414,7 @@ pub(super) async fn post_redeem(
             status: 400,
             message,
             code,
+            ..
         }) => {
             let field = match code.as_deref().unwrap_or_default() {
                 "password_weak" => InviteField::Password,

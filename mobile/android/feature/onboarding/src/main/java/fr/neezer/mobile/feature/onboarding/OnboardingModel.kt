@@ -179,6 +179,7 @@ class OnboardingModel(
             try {
                 val fresh = service.load()
                 apply(fresh, stale = false)
+                _state.update { it.copy(online = true) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -374,6 +375,7 @@ class OnboardingModel(
             )
         }
         setActive(rules.removeSimilar(activeList(), id, _state.value.likedIds))
+        val after = _state.value
         track(scope.launch {
             try {
                 service.unlike(id)
@@ -382,8 +384,13 @@ class OnboardingModel(
                 throw e
             } catch (e: Exception) {
                 _state.update {
-                    before.copy(
-                        pendingIds = before.pendingIds - id,
+                    // Only this gesture is undone: what was done meanwhile stays.
+                    it.copy(
+                        likedIds = it.likedIds + id,
+                        liked = it.liked + 1,
+                        tiles = if (it.tiles == after.tiles) before.tiles else it.tiles,
+                        searchItems = if (it.searchItems == after.searchItems) before.searchItems else it.searchItems,
+                        pendingIds = it.pendingIds - id,
                         actionError = ActionError(
                             "Votre choix n'a pas été enregistré.",
                             retry = { toggle(artistById(id)) },
@@ -426,9 +433,15 @@ class OnboardingModel(
     fun onQuery(raw: String) {
         _state.update { it.copy(query = raw) }
         debounceJob?.cancel()
+        searchJob?.cancel()
         val normalized = rules.normalizeQuery(raw)
-        if (normalized.length < rules.searchMin) {
+        if (normalized.isEmpty()) {
             clearSearch()
+            return
+        }
+        if (normalized.length < rules.searchMin) {
+            // One character asks nothing, and the box keeps what the person typed.
+            dropSearch()
             return
         }
         debounceJob = track(scope.launch {
@@ -442,7 +455,7 @@ class OnboardingModel(
         debounceJob?.cancel()
         val normalized = rules.normalizeQuery(_state.value.query)
         if (normalized.length < rules.searchMin) {
-            clearSearch()
+            if (normalized.isEmpty()) clearSearch() else dropSearch()
             return
         }
         track(scope.launch { runSearch(normalized) })
@@ -454,9 +467,10 @@ class OnboardingModel(
         searchJob = track(scope.launch {
             try {
                 val found = service.search(term, rules.pageFirst)
+                // A key typed meanwhile: that answer is for a term no longer asked.
+                if (rules.normalizeQuery(_state.value.query) != term) return@launch
                 _state.update {
                     it.copy(
-                        query = found.query.ifEmpty { term },
                         searchItems = found.items,
                         searching = false,
                         searchFailure = null,
@@ -480,6 +494,15 @@ class OnboardingModel(
     fun retrySearch() {
         val term = rules.normalizeQuery(_state.value.query)
         if (term.length >= rules.searchMin) track(scope.launch { runSearch(term) })
+    }
+
+    /** Forgets the results, keeps the typed text. */
+    private fun dropSearch() {
+        debounceJob?.cancel()
+        searchJob?.cancel()
+        _state.update {
+            it.copy(searchItems = null, searching = false, searchFailure = null, searchNote = null)
+        }
     }
 
     fun clearSearch() {
@@ -556,7 +579,23 @@ class OnboardingModel(
             } catch (e: Exception) {
                 _state.update { it.copy(notice = describe(e)) }
             }
+            recomputePass()
         })
+    }
+
+    /** `canPass` follows the attempts, the feed and the count, as the SPA derives it. */
+    private fun recomputePass() {
+        _state.update {
+            it.copy(
+                canPass = rules.canPass(
+                    it.feedAttempts,
+                    it.feed.state,
+                    it.feed.building,
+                    it.liked,
+                    it.minArtists,
+                ),
+            )
+        }
     }
 
     private fun pollBuild() {
@@ -607,6 +646,7 @@ class OnboardingModel(
     /** « Terminé »: the page's own gate, then ONE request. */
     fun finish() {
         val current = _state.value
+        if (current.finishing) return
         val blocked = rules.finishBlocked(
             current.liked,
             current.pendingIds.size,
@@ -869,6 +909,7 @@ class OnboardingModel(
 
     /** « Terminer »: a first press during an import only arms the second. */
     fun accountDone() {
+        if (_state.value.finishing) return
         if (!_state.value.online) {
             _state.update { it.copy(accountNotice = "Hors ligne : terminez quand la connexion revient.") }
             return

@@ -81,4 +81,14 @@ class TransferNotesTest {
         val settled = working.copy(sets = listOf(set("album:1", 9u, 10u, listOf("Titre 3 — HTTP 404"), false)))
         assertFalse("a set whose last title failed is settled", OfflineStartup.keepAlive(settled))
     }
+
+    /** MOBILEKT06-A: a pause ends the foreground work (its sets stay `running` on the Rust side). */
+    @Test
+    fun a_pause_settles_the_transfer_even_though_its_sets_still_run() {
+        val working = DownloadsModel.State(loading = false, sets = listOf(set("album:1", 3u, 10u, emptyList(), true)))
+        assertFalse(OfflineTransfer.settled(working))
+        assertTrue(OfflineTransfer.settled(working.copy(paused = true)))
+        assertFalse(OfflineTransfer.settled(working.copy(loading = true, paused = true)))
+        assertTrue(OfflineTransfer.settled(working.copy(sets = emptyList())))
+    }
 }

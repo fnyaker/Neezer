@@ -75,6 +75,11 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
             .onFailure { failure = it.message ?: it::class.java.simpleName }
     }
 
+    /** The output changed (a headset in or out): read the card's state again. */
+    fun reloadState() {
+        runCatching { backend.state() }.onSuccess { state = it }
+    }
+
     /** The card is on screen: the meter may run. */
     fun openMeter() {
         if (meterOpen) return
@@ -110,10 +115,14 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
         runCatching {
             backend.setVolume(next)
             backend.noteChange("volume")
+            failure = null
         }.onFailure { error ->
             readVolume()
-            failure = error.message ?: error::class.java.simpleName
-            NzToasts.show(failure ?: "Réglage impossible")
+            val cause = error.message ?: error::class.java.simpleName
+            // One toast per distinct cause: a drag raises dozens of refusals a
+            // second, and each used to push the last one out.
+            if (cause != failure) NzToasts.show(cause)
+            failure = cause
         }
     }
 
@@ -258,8 +267,11 @@ internal class AudioFxModel(private val backend: AudioFxBackend) {
             backend.noteChange(key)
         }.onFailure { error ->
             state = before
-            failure = error.message ?: error::class.java.simpleName
-            NzToasts.show(failure ?: "Réglage impossible")
+            val cause = error.message ?: error::class.java.simpleName
+            // One toast per distinct cause: a drag raises dozens of refusals a
+            // second, and each used to push the last one out.
+            if (cause != failure) NzToasts.show(cause)
+            failure = cause
         }
         busy = false
     }

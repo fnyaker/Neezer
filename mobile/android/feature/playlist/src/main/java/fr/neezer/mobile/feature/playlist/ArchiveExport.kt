@@ -251,7 +251,7 @@ class FileArchiveScratch(private val dir: File) : ArchiveScratch {
 /** The SAF document, written through the [ContentResolver]. */
 class ContentArchiveDestination(private val resolver: ContentResolver) : ArchiveDestination {
     override fun copy(from: String, to: String, progress: (Long) -> Unit) {
-        val out = resolver.openOutputStream(Uri.parse(to))
+        val out = resolver.openOutputStream(Uri.parse(to), "wt")
             ?: throw java.io.IOException("le dossier choisi refuse l'écriture")
         out.use { sink ->
             File(from).inputStream().use { source ->

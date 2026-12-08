@@ -33,7 +33,9 @@ from . import test_webui as _tw
 from .test_deezer import count_statements
 
 raw_track = _tw.raw_track
-HAS_FFMPEG = bool(shutil.which("ffmpeg"))
+# Skipped only where ffmpeg is optional: with NS_REQUIRE_FFMPEG=1 (the CI image
+# job) a missing ffmpeg must fail these, not skip the archive-migration suite.
+HAS_FFMPEG = bool(shutil.which("ffmpeg")) or os.environ.get("NS_REQUIRE_FFMPEG") == "1"
 
 
 def make_audio(path, kind="flac"):
@@ -165,6 +167,14 @@ class DatesTest(_c.LyricsTestCase):
 
 
 class BpmTest(_c.LyricsTestCase):
+    def setUp(self):
+        super().setUp()
+        # Process-wide caches: left populated, a later test on another DB would
+        # read this one's tempo from memory.
+        for cache in (analysis._hints, analysis._hint_queue, analysis._hint_queued):
+            cache.clear()
+            self.addCleanup(cache.clear)
+
     def test_deezer_is_asked_once_for_ever(self):
         t = self._archived_track(5)
         prov = FakeProvider(174)
@@ -235,11 +245,12 @@ class StudioAndGenreTest(_c.WebUITestCase):
         from neezer.webui import genre as wg
 
         with self.app.app_context():
+            root = library.get_root_folder(self.archive)
+            library.upsert_track(raw_track(1), root, "FLAC")
             t = Track.select().first()
-        rows = []
-        if t is not None:
             rows = [wg._track_json(t)]
-        self.assertTrue(all("deezer_bpm" in r and "bpm_source" in r for r in rows))
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(all("deezer_bpm" in r and "bpm_source" in r for r in rows), rows)
 
     def test_a_tags_genre_applies_to_a_deezer_row_too(self):
         class T:

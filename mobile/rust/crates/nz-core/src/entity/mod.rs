@@ -356,25 +356,34 @@ impl Core {
     ) -> Result<Discography, CoreError> {
         let api = self.api()?.with_tag(TAG_ENTITY);
         let before = totals(&api);
+        // The half just asked comes from the ANSWER, the other half from the
+        // device's copy: a copy that could not be written (cache emptied, disk
+        // full) must not turn a good answer into an empty page (MOBILERS02-07).
         let answer = async {
+            let mut discography = self.cached_discography(id).unwrap_or_default();
             match kind {
                 DiscographyKind::Groups => {
                     let body = wire::fetch_discography(&api, id).await?;
-                    wire::discography(id, &body)?;
+                    let fresh = wire::discography(id, &body)?;
                     self.keep(store::DISCOGRAPHY, id, &body);
+                    discography = Discography {
+                        on_deezer: std::mem::take(&mut discography.on_deezer),
+                        on_deezer_loaded: discography.on_deezer_loaded,
+                        ..fresh
+                    };
                 }
                 DiscographyKind::OnDeezer => {
                     let body = wire::fetch_artist_on_deezer(&api, id).await?;
-                    wire::album_cards(&body)?;
+                    discography.on_deezer = wire::album_cards(&body)?;
+                    discography.on_deezer_loaded = true;
                     self.keep(store::ARTIST_ON_DEEZER, id, &body);
                 }
             }
-            Ok::<(), CoreError>(())
+            Ok::<Discography, CoreError>(discography)
         }
         .await;
         self.book(&api, before);
-        answer?;
-        Ok(self.cached_discography(id).unwrap_or_default())
+        answer
     }
 
     /// Every title of this artist the library holds — the « Titres » tab. Disk
@@ -776,6 +785,31 @@ mod tests {
 mod lot_tests {
     use super::*;
     use crate::core::NetworkState;
+
+    /// The page draws what the server ANSWERED, not what the device managed to
+    /// keep: with the cache directory gone (the system or « Vider le cache »
+    /// emptied it) the copy cannot be written, and the answer still paints both
+    /// halves (MOBILERS02-07).
+    #[tokio::test]
+    async fn a_discography_paints_the_answer_even_when_it_cannot_be_kept() {
+        let (server, dir, core) = testing::configured().await;
+        std::fs::remove_dir_all(dir.cache_dir()).expect("the cache emptied");
+        server.forget();
+        let groups = core
+            .discography("42", DiscographyKind::Groups, None)
+            .await
+            .expect("a discography");
+        assert_eq!(groups.albums.len(), 1, "{groups:?}");
+        assert_eq!(groups.singles.len(), 1);
+        assert_eq!(groups.featured.len(), 1);
+        let with_deezer = core
+            .discography("42", DiscographyKind::OnDeezer, None)
+            .await
+            .expect("the provider's part");
+        assert_eq!(with_deezer.on_deezer.len(), 1);
+        assert!(with_deezer.on_deezer_loaded);
+        assert_eq!(server.count(), 2, "one request each");
+    }
 
     /// A cold artist page costs the SPA's THREE requests and not one more —
     /// `/artist/<id>`, `/artist/<id>/discography`, `/artist/<id>/on-deezer` — and

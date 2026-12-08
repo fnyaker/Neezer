@@ -69,6 +69,44 @@ pub struct DiscoveryServer {
     thread: Option<std::thread::JoinHandle<()>>,
     connections: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     accepted: Arc<AtomicUsize>,
+    holds: Arc<Holds>,
+}
+
+/// "Answer `held` only once `until` has ARRIVED": the proof that two requests
+/// were in flight at once. Sequential code never sends `until` while it waits
+/// on `held`, so the answer goes out on the guard instead, and `overlapped`
+/// stays at zero — a count, not a time.
+#[derive(Default)]
+pub struct Holds {
+    rules: Mutex<Vec<(String, String)>>,
+    overlapped: AtomicUsize,
+}
+
+impl Holds {
+    fn wait(&self, route: &str, log: &Mutex<Vec<Hit>>) {
+        let until = self
+            .rules
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .find(|(held, _)| held == route)
+            .map(|(_, until)| until.clone());
+        let Some(until) = until else { return };
+        // A guard against a test hanging forever on sequential code: 5 s, then
+        // the answer goes out and the count says it did not overlap.
+        for _ in 0..500 {
+            let arrived = log
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .iter()
+                .any(|hit| hit.route() == until);
+            if arrived {
+                self.overlapped.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
 
 impl DiscoveryServer {
@@ -80,6 +118,8 @@ impl DiscoveryServer {
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::new(AtomicUsize::new(0));
+        let holds = Arc::new(Holds::default());
+        let shared_holds = Arc::clone(&holds);
 
         let shared_log = Arc::clone(&log);
         let shared_broken = Arc::clone(&broken);
@@ -92,11 +132,12 @@ impl DiscoveryServer {
                 counter.fetch_add(1, Ordering::SeqCst);
                 let log = Arc::clone(&shared_log);
                 let broken = Arc::clone(&shared_broken);
+                let holds = Arc::clone(&shared_holds);
                 let handle = std::thread::spawn(move || {
                     let Ok(mut stream) = stream.try_clone() else {
                         return;
                     };
-                    serve(&mut stream, &log, &broken);
+                    serve(&mut stream, &log, &broken, &holds);
                 });
                 shared_connections
                     .lock()
@@ -115,7 +156,23 @@ impl DiscoveryServer {
             thread: Some(thread),
             connections,
             accepted,
+            holds,
         }
+    }
+
+    /// Holds the answer to `held` until a request for `until` has arrived
+    /// (see [`Holds`]).
+    pub fn hold_until(&self, held: &str, until: &str) {
+        self.holds
+            .rules
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push((held.to_owned(), until.to_owned()));
+    }
+
+    /// How many held answers were released by the other request arriving.
+    pub fn overlapped(&self) -> usize {
+        self.holds.overlapped.load(Ordering::SeqCst)
     }
 
     /// `http://127.0.0.1:<port>` — what `set_server` is given.
@@ -205,7 +262,12 @@ impl Drop for DiscoveryServer {
 }
 
 /// One request, one answer, one closed connection (every client reopens).
-fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<(String, u16)>>) {
+fn serve(
+    stream: &mut TcpStream,
+    log: &Mutex<Vec<Hit>>,
+    broken: &Mutex<Vec<(String, u16)>>,
+    holds: &Holds,
+) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
     while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -248,6 +310,7 @@ fn serve(stream: &mut TcpStream, log: &Mutex<Vec<Hit>>, broken: &Mutex<Vec<(Stri
     log.lock().unwrap_or_else(|err| err.into_inner()).push(hit);
 
     let route = path.split('?').next().unwrap_or(&path).to_owned();
+    holds.wait(&route, log);
     let broken_status = broken
         .lock()
         .unwrap_or_else(|err| err.into_inner())
@@ -421,6 +484,12 @@ impl TempDir {
         std::fs::create_dir_all(path.join("data")).expect("data dir");
         std::fs::create_dir_all(path.join("cache")).expect("cache dir");
         TempDir { path }
+    }
+
+    /// The core's cache directory (a test empties it the way the system or
+    /// « Vider le cache » does).
+    pub fn cache_dir(&self) -> std::path::PathBuf {
+        self.path.join("cache")
     }
 
     /// A core over this directory, built the way `NzBridge.install` builds it.

@@ -83,6 +83,16 @@ def _body_json(content):
         return None
 
 
+def _redact_text_body(text):
+    """A non-JSON request body (form-urlencoded...): its fields are parsed and
+    redacted like a dict, anything else is described, never copied (it may hold
+    an access token)."""
+    fields = parse_qs(text, keep_blank_values=True)
+    if fields and all(k for k in fields):
+        return _redact({k: v[0] if len(v) == 1 else v for k, v in fields.items()})
+    return f"<non-json body, {len(text)} bytes>"
+
+
 def _classify(entry):
     """Return (host_group, method_key, request_payload) for a Deezer call, or None."""
     req = entry.get("request", {})
@@ -98,7 +108,7 @@ def _classify(entry):
         try:
             payload = json.loads(post["text"])
         except Exception:
-            payload = post.get("text")[:200]
+            payload = _redact_text_body(post["text"])
 
     if "gw-light.php" in path:
         method = (qs.get("method") or ["?"])[0]

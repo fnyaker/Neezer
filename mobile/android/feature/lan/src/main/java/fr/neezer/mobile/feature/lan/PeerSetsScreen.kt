@@ -76,7 +76,7 @@ fun PeerSetsSection(
         state.groups.forEach { (head, rows) ->
             PeerGroupHeader(
                 head = head,
-                selectedCount = rows.count { PeerSetsModel.keyOf(it) in state.selected },
+                allSelected = rows.all { PeerSetsModel.keyOf(it) in state.selected },
                 onTogglePeer = { built.togglePeer(head.peer) },
             )
             rows.forEach { set ->
@@ -186,7 +186,7 @@ private fun PeerSetsListBody(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun PeerGroupHeader(head: PeerSetFfi, selectedCount: Int, onTogglePeer: () -> Unit) {
+private fun PeerGroupHeader(head: PeerSetFfi, allSelected: Boolean, onTogglePeer: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -202,7 +202,8 @@ private fun PeerGroupHeader(head: PeerSetFfi, selectedCount: Int, onTogglePeer: 
             modifier = Modifier.weight(1f),
         )
         NzButton(
-            text = if (selectedCount == 0) "Tout choisir" else "Tout retirer",
+            // The control ticks every set unless every set is ticked already (`togglePeer`).
+            text = if (allSelected) "Tout retirer" else "Tout choisir",
             onClick = onTogglePeer,
             kind = NzButtonKind.Ghost,
         )

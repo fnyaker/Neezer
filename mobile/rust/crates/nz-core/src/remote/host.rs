@@ -96,18 +96,23 @@ pub(crate) struct Host {
     core: Arc<Core>,
     player: Arc<dyn HostPlayer>,
     /// The client every loop request goes through (tagged `remote`).
-    api: Arc<Api>,
+    api: super::wire::Follow,
     /// The queue version whose rows were last handed to the wire: the ONE thing
     /// that decides whether 4 000 rows are cloned.
     held_queue: std::sync::Mutex<u64>,
 }
 
 impl Host {
+    /// The client of the session as it is NOW (see [`super::wire::Follow`]).
+    pub(crate) fn api(&self) -> Arc<Api> {
+        self.api.current(&self.core)
+    }
+
     pub(crate) fn new(core: Arc<Core>, player: Arc<dyn HostPlayer>, api: Arc<Api>) -> Host {
         Host {
             core,
             player,
-            api,
+            api: super::wire::Follow::new(api),
             held_queue: std::sync::Mutex::new(0),
         }
     }
@@ -143,7 +148,7 @@ impl Host {
     /// area's tests inherit a loop they do not drive.
     pub(crate) fn ensure(&self, runtime: tokio::runtime::Handle) {
         let host = RemoteHost::ensure(
-            Arc::clone(&self.api),
+            self.api(),
             self.core.cache().clone(),
             self.device(),
             runtime,
@@ -186,7 +191,7 @@ impl Host {
         if let Some(host) = RemoteHost::get() {
             host.stop();
         }
-        let answer = super::wire::revoke_device(&self.api, &self.device()).await;
+        let answer = super::wire::revoke_device(&self.api(), &self.device()).await;
         if let Some(host) = RemoteHost::get() {
             host.hand_over_settings(self.core.cache());
         }
@@ -212,6 +217,13 @@ impl Host {
             match item {
                 host::Pending::Command(command) => {
                     let shuffle_now = self.player.now().shuffle;
+                    let command = name_the_moved_row(command, || {
+                        self.player
+                            .queue_rows()
+                            .into_iter()
+                            .map(|row| row.key)
+                            .collect()
+                    });
                     self.player.apply(&core_commands(command, shuffle_now))
                 }
                 host::Pending::Setting { key, value } => {
@@ -353,6 +365,35 @@ pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
         });
     }
     entry
+}
+
+/// A `move` names its row by index AND key, because the controller's view may be
+/// behind (`commands.js#runCommand`): the row is looked up by its key, and `to`
+/// (an index in the caller's view) is carried over by however far the row itself
+/// moved, as the desktop host does. `keys` is read only for a move that names a
+/// row, so an ordinary command never clones the queue (MOBILERS06-04).
+pub(crate) fn name_the_moved_row(
+    command: WireCommand,
+    keys: impl FnOnce() -> Vec<String>,
+) -> WireCommand {
+    use nz_player::Command as Wire;
+    let Wire::Move { mut args } = command else {
+        return command;
+    };
+    let Some(id) = args.id.clone().filter(|id| !id.is_empty()) else {
+        return Wire::Move { args };
+    };
+    let keys = keys();
+    let named = |at: usize| keys.get(at) == Some(&id);
+    let at = args.i.max(0) as usize;
+    if !named(at)
+        && let Some(found) = keys.iter().position(|key| *key == id)
+    {
+        let to = args.to + (found as i64 - args.i);
+        args.i = found as i64;
+        args.to = to.clamp(0, keys.len() as i64 - 1);
+    }
+    Wire::Move { args }
 }
 
 /// A command that came over the wire, as this player's own commands.

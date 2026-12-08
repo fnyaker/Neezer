@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.remote
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzLoan
+import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -59,6 +60,12 @@ class RemoteModel(
     private val service: RemoteService,
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * The process's scope, for the one write that must finish when the screen goes:
+     * « Quitter » (the screen's own scope is cancelled by the very `back()` that
+     * follows the tap, and the request that gives the account back with it).
+     */
+    private val writes: CoroutineScope = NzWrites.scope,
     private val toast: (String, (() -> Unit)?) -> Unit = { text, retry ->
         NzToasts.show(text, if (retry != null) "Réessayer" else null, retry)
     },
@@ -97,6 +104,8 @@ class RemoteModel(
         val rows: RemoteRows? = null,
         /** A command is in flight (a second tap on a refused link still answers). */
         val sending: Boolean = false,
+        /** « Quitter » is on its way: the banner says so and ignores a second tap. */
+        val leaving: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())
@@ -523,18 +532,40 @@ class RemoteModel(
         send(RemoteCommand.Volume(v))
     }
 
-    /** « Quitter » — the loan ends here, and the account comes back. */
-    fun leave() {
-        scope.launch {
-            NzLoan.close()
-            val restored = runCatching { withContext(io) { service.leave() } }.getOrNull()
-            _state.update {
-                it.copy(claim = ClaimPhase.Idle, control = null, rows = null, ended = restored ?: "")
+    /**
+     * « Quitter » — the loan ends here, and the account comes back. The request runs
+     * on [writes] and [onDone] (leaving the screen) runs only once the server
+     * answered; a failure keeps the screen, names its cause and offers « Réessayer »
+     * instead of reporting an end that did not happen.
+     */
+    fun leave(onDone: () -> Unit = {}) {
+        if (_state.value.leaving) return
+        _state.update { it.copy(leaving = true) }
+        writes.launch {
+            try {
+                val restored = withContext(io) { service.leave() }
+                NzLoan.close()
+                _state.update {
+                    it.copy(
+                        claim = ClaimPhase.Idle,
+                        control = null,
+                        rows = null,
+                        ended = restored ?: "",
+                        leaving = false,
+                    )
+                }
+                toast(
+                    if (restored.isNullOrEmpty()) "Contrôle terminé" else "De retour sur le compte de $restored",
+                    null,
+                )
+                onDone()
+            } catch (e: CancellationException) {
+                _state.update { it.copy(leaving = false) }
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(leaving = false) }
+                toast("Impossible de quitter : ${NzErrors.text(e)}") { leave(onDone) }
             }
-            toast(
-                if (restored.isNullOrEmpty()) "Contrôle terminé" else "De retour sur le compte de $restored",
-                null,
-            )
         }
     }
 
@@ -566,6 +597,27 @@ class RemoteModel(
                     }
                 })
             }.getOrNull()
+            // Rust pushes a status only when it CHANGES, whoever heard the last one:
+            // a listener added after it settled would hear nothing until the next
+            // change. Read it once here (audit MOBILEKT07-13).
+            if (subscription != null) {
+                runCatching { service.status().toFi() }.getOrNull()?.let { read ->
+                    _state.update { if (it.status == null) it.copy(status = read) else it }
+                }
+            }
+        }
+    }
+
+    /**
+     * Listens for the status without opening anything: the player bar's button
+     * badge and the host chip need the count before the sheet is ever opened.
+     */
+    fun attachStatus() {
+        scope.launch {
+            withContext(io) {
+                runCatching { service.ready() }
+                subscribe()
+            }
         }
     }
 

@@ -23,6 +23,9 @@ internal class FakeAudioFx(
     /** Every frame the fake meter will push, once per [tick] call. */
     var frame: FxMeterFrame? = null
     var meterSubscribed = false
+
+    /** How many times the model asked for a subscription (one per visit, never two). */
+    var subscribeCalls = 0
     var meterStopped = false
     var ticks = 0L
     var failure: Throwable? = null
@@ -111,6 +114,7 @@ internal class FakeAudioFx(
     }
 
     override fun subscribeMeter(onFrame: (FxMeterFrame) -> Unit) {
+        subscribeCalls += 1
         meterSubscribed = true
         meterStopped = false
         listener = onFrame

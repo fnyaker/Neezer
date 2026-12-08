@@ -200,8 +200,11 @@ impl Core {
         answer?;
         pages::forget(self, id);
         // One re-read: the server decides whether the row survived (an archived
-        // show stays listed with `subscribed: false`).
-        self.podcasts().await?;
+        // show stays listed with `subscribed: false`). The unsubscribe HAPPENED:
+        // a re-read that fails says nothing against it.
+        if let Err(cause) = self.podcasts().await {
+            tracing::debug!(%cause, "the list was not re-read after an unsubscribe");
+        }
         Ok(())
     }
 
@@ -325,12 +328,12 @@ impl Core {
     /// (and queue the ones it lists). Optimistic: the switch moves first, and a
     /// refusal puts it back.
     pub async fn auto_archive(&self, id: &str, on: bool) -> Result<ShowArchiveAnswer, CoreError> {
+        let api = self.podcasts_api()?;
         let previous = self.cached_show(id);
         if let Some(mut page) = previous.clone() {
             page.show.auto_archive = on;
             store_page(self, &page);
         }
-        let api = self.podcasts_api()?;
         let before = wire::totals(&api);
         let answer = wire::auto_archive(&api, id, on).await;
         self.note_podcasts_traffic(&api, before);
@@ -600,8 +603,9 @@ impl Core {
             position_ms,
             label: label.clone(),
         };
-        markers::insert(self, local.clone());
+        // The client first: offline, nothing was written and nothing is undone.
         let api = self.podcasts_api()?;
+        markers::insert(self, local.clone());
         let before = wire::totals(&api);
         let label_ref = (!label.is_empty()).then_some(label.as_str());
         let answer = wire::add_marker(&api, id, position_ms, label_ref).await;
@@ -623,8 +627,8 @@ impl Core {
     /// `DELETE /api/podcast/marker/<id>` — optimistic, with the previous marker
     /// put back exactly where it was on a refusal.
     pub async fn remove_marker(&self, marker_id: &str) -> Result<(), CoreError> {
-        let removed = markers::remove(self, marker_id);
         let api = self.podcasts_api()?;
+        let removed = markers::remove(self, marker_id);
         let before = wire::totals(&api);
         let answer = wire::delete_marker(&api, marker_id).await;
         self.note_podcasts_traffic(&api, before);

@@ -204,8 +204,9 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
         limit: Int,
         offset: Int,
         at: Double?,
-    ): TranscriptPageData? =
+    ): TranscriptPageData? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         screens.cachedPodcastTranscript(episodeId, limit.c, offset.coerceAtLeast(0).c, at)
+    }
 
     override suspend fun transcript(
         episodeId: String,
@@ -220,7 +221,9 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
         episodeId: String,
         q: String,
         limit: Int,
-    ): List<TranscriptSegmentData> = screens.podcastLocalSearch(episodeId, q, limit.c)
+    ): List<TranscriptSegmentData> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        screens.podcastLocalSearch(episodeId, q, limit.c)
+    }
 
     override suspend fun showSearch(id: String, q: String, limit: Int): TranscriptSearchData =
         screens.podcastShowSearch(id, q, limit.c)

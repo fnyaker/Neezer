@@ -51,6 +51,9 @@ class FakeSearchService(
     /** A failure the next `search` throws. */
     var searchFailure: Throwable? = null
 
+    /** When set, `searchFailure` is thrown for this scope only. */
+    var failScope: SearchScope? = null
+
     /** A failure the next `youtubeHits` throws. */
     var fallbackFailure: Throwable? = null
 
@@ -87,7 +90,7 @@ class FakeSearchService(
             cancelled += 1
             throw e
         }
-        searchFailure?.let { throw it }
+        if (failScope == null || failScope == scope) searchFailure?.let { throw it }
         return fresh[term] ?: when (scope) {
             SearchScope.LIBRARY -> SearchFixtures.answer(term = term)
             SearchScope.PODCASTS -> SearchFixtures.podcastsAnswer(term)

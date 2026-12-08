@@ -198,8 +198,13 @@ private fun PlayerColumn(
 
     // The rail reads the position once per visible FRAME, and touches no binding
     // at all once the surface is gone (the acceptance's count).
-    LaunchedEffect(visible, state.current?.key, liveReads) {
+    LaunchedEffect(visible, state.current?.key, liveReads, state.playing) {
         if (!visible || !liveReads) return@LaunchedEffect
+        if (!state.playing) {
+            // Paused: the position cannot move (a seek writes it itself): one read, no frame loop.
+            model.framePosition(drawn = true)
+            return@LaunchedEffect
+        }
         while (true) {
             androidx.compose.runtime.withFrameNanos { }
             model.framePosition(drawn = true)

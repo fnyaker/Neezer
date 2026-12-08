@@ -31,6 +31,7 @@ class RemoteModelTest {
             service = service,
             scope = backgroundScope,
             io = dispatcher,
+            writes = backgroundScope,
             toast = { text, retry -> toasts += text to (retry != null) },
         )
         return model to toasts
@@ -409,9 +410,63 @@ class RemoteModelTest {
         assertTrue(text, text.contains("https://neezer.test/rc/abc"))
         model.close()
     }
+
+    /**
+     * MOBILEKT07-15: a refused « Quitter » is not an end. The screen stays (`onDone` is
+     * not called), the cause comes with « Réessayer », and the retry leaves for real.
+     */
+    @Test
+    fun a_refused_leave_keeps_the_screen_and_offers_a_retry() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.grant = FakeRemoteService.grant("full")
+        service.now = FakeRemoteService.nowOf()
+        service.failLeave = "le serveur ne répond pas (réseau)"
+        val (model, toasts) = model(service)
+        model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+        runCurrent()
+        var done = 0
+        model.leave { done += 1 }
+        runCurrent()
+        assertEquals(0, done)
+        assertNull(model.state.value.ended)
+        assertFalse(model.state.value.leaving)
+        assertEquals(ClaimPhase.Connected, model.state.value.claim)
+        assertTrue(toasts.toString(), toasts.any { it.first.contains("le serveur ne répond pas") && it.second })
+        assertFalse(toasts.any { it.first == "Contrôle terminé" })
+
+        service.failLeave = null
+        model.leave { done += 1 }
+        runCurrent()
+        assertEquals(1, done)
+        assertEquals(1, service.left)
+        assertEquals("friend", model.state.value.ended)
+    }
+
+    /** The leave waits for the answer, and a second tap meanwhile sends nothing. */
+    @Test
+    fun leaving_is_one_request_and_the_screen_goes_after_the_answer() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.grant = FakeRemoteService.grant("full")
+        service.now = FakeRemoteService.nowOf()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.leaveGate = gate
+        val (model, _) = model(service)
+        model.claim("abcd1234efgh5678.abcdefghijklmnopqrstuvwx")
+        runCurrent()
+        var done = 0
+        model.leave { done += 1 }
+        model.leave { done += 1 }
+        runCurrent()
+        assertTrue(model.state.value.leaving)
+        assertEquals(0, done)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(1, done)
+        assertEquals(1, service.calls.count { it == "leave" })
+    }
 }
 
-private fun RemoteControllerStub() = uniffi.nz_ffi.RemoteController(
+internal fun RemoteControllerStub() = uniffi.nz_ffi.RemoteController(
     link = "a",
     level = "read",
     levelLabel = "Lecture seule",

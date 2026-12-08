@@ -14,8 +14,10 @@
 //! - [`Loan::send`], one transport command from that screen: applied locally at
 //!   once (a tap answers in the same frame), then POSTed; a level that refuses it
 //!   changes NOTHING and returns the sentence the toast prints;
-//! - [`Loan::tick`]: what the owner said (adopted), the playhead along the
-//!   published line, and the owner's mirrored settings — the changed ones only.
+//! - [`Loan::tick`]: what the owner said (adopted) and the playhead along the
+//!   published line. The owner's mirrored settings are KEPT IN MEMORY
+//!   ([`Loan::owner_settings`]) and never written to this device's store
+//!   (`mode.js`: driving a friend's player never rewrites yours).
 //!
 //! # Why a screen rather than rebinding the whole app
 //!
@@ -49,21 +51,30 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The controller side of the service.
 pub(crate) struct Loan {
     core: Arc<Core>,
-    api: Arc<Api>,
+    api: super::wire::Follow,
     /// The owner's player as this device sees it. Replaced wholesale by every
     /// read (`nz_remote::controller::adopt`), never mutated in place.
     view: Mutex<PlayerState>,
     /// The queue `/remote/queue` last answered, and the version it belongs to.
     queue: Mutex<(String, u64, Vec<Row>)>,
+    /// The owner's mirrored settings as its last read published them: the
+    /// owner's, held apart from this device's own store.
+    owner_settings: Mutex<Option<serde_json::Value>>,
 }
 
 impl Loan {
+    /// The client of the session as it is NOW (see [`super::wire::Follow`]).
+    pub(crate) fn api(&self) -> Arc<Api> {
+        self.api.current(&self.core)
+    }
+
     pub(crate) fn new(core: Arc<Core>, api: Arc<Api>) -> Loan {
         Loan {
             core,
-            api,
+            api: super::wire::Follow::new(api),
             view: Mutex::new(PlayerState::new()),
             queue: Mutex::new((String::new(), 0, Vec::new())),
+            owner_settings: Mutex::new(None),
         }
     }
 
@@ -78,14 +89,15 @@ impl Loan {
     /// banner paints before the first read, and a test drives `flush` /
     /// `read_once` itself.
     pub(crate) fn wire(self: &Arc<Self>, grant: Grant, runtime: tokio::runtime::Handle) {
-        Controller::ensure(Arc::clone(&self.api), runtime, grant);
+        Controller::ensure(self.api(), runtime, grant);
     }
 
     /// Start (or resume) the traffic for this grant: the process's one controller,
     /// on the session's client, with the rules of the crate's own loop.
     pub(crate) fn start(self: &Arc<Self>, grant: Grant, runtime: tokio::runtime::Handle) {
-        let controller = Controller::ensure(Arc::clone(&self.api), runtime, grant);
-        controller.spawn(Arc::clone(&self.api));
+        let api = self.api();
+        let controller = Controller::ensure(Arc::clone(&api), runtime, grant);
+        controller.spawn(api);
     }
 
     pub(crate) fn controller(&self) -> Option<Controller> {
@@ -205,7 +217,7 @@ impl Loan {
     /// and is reported, never retried.
     pub(crate) async fn flush(&self) {
         if let Some(controller) = Controller::get() {
-            controller.flush(&self.api).await;
+            controller.flush(&self.api()).await;
         }
     }
 
@@ -215,7 +227,7 @@ impl Loan {
         let Some(controller) = Controller::get() else {
             return controller::ReadStep::Failed;
         };
-        let step = controller.read_once(&self.api).await;
+        let step = controller.read_once(&self.api()).await;
         self.adopt();
         step
     }
@@ -236,18 +248,21 @@ impl Loan {
         changed
     }
 
-    /// Adopt the owner's state and the owner's mirrored settings. The settings
-    /// come back from the crate for the caller to apply, because the store is
-    /// this app's; only the ones that DIFFER are written, so a 1 Hz read costs
-    /// zero writes.
+    /// Adopt the owner's state, and hold the owner's mirrored settings apart.
+    ///
+    /// The settings are the OWNER's: on the phone the loan is a screen and this
+    /// device's own player keeps playing with its own Réglages, so they are kept
+    /// in memory ([`Loan::owner_settings`]) and never written to the device's
+    /// store (`lib/remote/mode.js`, "driving a friend's player never rewrites
+    /// yours"). A read costs zero writes.
     fn adopt(&self) -> bool {
         let Some(controller) = Controller::get() else {
             return false;
         };
         let now = controller::now_ms().max(0) as u64;
         let outcome = controller.take_read(&mut lock(&self.view), now);
-        if let Some(settings) = outcome.settings {
-            self.mirror_settings(&settings);
+        if let Some(settings) = outcome.settings.filter(serde_json::Value::is_object) {
+            *lock(&self.owner_settings) = Some(settings);
         }
         // The queue only when its version moved: 4 000 rows are cloned once per
         // change, never once per read.
@@ -262,22 +277,11 @@ impl Loan {
         outcome.adopted
     }
 
-    /// The owner's device settings, applied here: the same keys, validated by the
-    /// same `check` Réglages uses. A key this build does not lend, or a value of
-    /// the wrong shape, is dropped — the controller's card then shows what this
-    /// device really holds on its next read.
-    fn mirror_settings(&self, settings: &serde_json::Value) {
-        let current = super::settings::snapshot(&self.core);
-        for key in super::settings::changed(&current, settings) {
-            let Some(value) = settings.get(&key) else {
-                continue;
-            };
-            if let Some(applied) = super::settings::apply(&self.core, &key, value)
-                && let Err(error) = applied
-            {
-                tracing::debug!(%key, %error, "réglage du lecteur piloté refusé");
-            }
-        }
+    /// The owner's mirrored settings as its player last published them, for a
+    /// screen that shows « Réglages du lecteur de … ». `None` before the first
+    /// read that carried them.
+    pub(crate) fn owner_settings(&self) -> Option<serde_json::Value> {
+        lock(&self.owner_settings).clone()
     }
 
     /// `POST /api/remote/leave`: the loan ends here, and nothing is sent anywhere
@@ -287,10 +291,22 @@ impl Loan {
         if let Some(controller) = Controller::get() {
             controller.stop();
         }
-        let left = super::wire::leave(&self.api).await?;
-        Ok(left
-            .restored
-            .or_else(|| self.grant().map(|grant| grant.owner)))
+        let left = super::wire::leave(&self.api()).await?;
+        // Only the account the SERVER names: with none, the person has no
+        // session of their own to go back to, and the owner's name is not it.
+        Ok(left.restored)
+    }
+
+    /// The loan ends on THIS device whatever the server said: a leave that could
+    /// not be delivered (a 500, a cut link) must not keep the person inside the
+    /// friend's session here. The loop is stopped (by [`Loan::leave`]) and the
+    /// grant is dropped from the session in memory; the server's own end of the
+    /// loan lapses with its token.
+    pub(crate) fn end_locally(&self) {
+        if let Some(mut me) = self.core.me() {
+            me.remote = None;
+            self.core.set_me(Some(me));
+        }
     }
 
     /// Stop the loop without touching the server (a logout, a cut).

@@ -78,12 +78,32 @@ struct Target<'a> {
     api: bool,
 }
 
+/// The `<destination>.part` of a download in flight. Dropping it removes the
+/// file, so a future dropped between two chunks leaves nothing behind;
+/// [`PartFile::keep`] is for the one path where the file has been renamed.
+struct PartFile(Option<PathBuf>);
+
+impl PartFile {
+    fn keep(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// An IO failure, said in the words a screen can print.
 fn write_error(error: std::io::Error) -> ApiError {
     ApiError::Http {
         status: 0,
         message: format!("écriture impossible : {error}"),
         code: Some("io".to_owned()),
+        retry_after: None,
     }
 }
 
@@ -102,6 +122,7 @@ fn external_error(status: u16, body: &str) -> ApiError {
         status,
         message,
         code: None,
+        retry_after: None,
     }
 }
 
@@ -208,6 +229,7 @@ impl Answer {
                 status: 304,
                 message: "not modified".to_owned(),
                 code: None,
+                retry_after: None,
             }),
         }
     }
@@ -854,6 +876,7 @@ impl Api {
                     status,
                     message: err.to_string(),
                     code: None,
+                    retry_after: None,
                 }
             }
         })?;
@@ -906,6 +929,7 @@ impl Api {
             status: 0,
             message: format!("adresse de vignette invalide ({url}) : {error}"),
             code: Some("bad_url".to_owned()),
+            retry_after: None,
         })?;
         if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback_url(&parsed)) {
             return Err(ApiError::Http {
@@ -915,6 +939,7 @@ impl Api {
                     parsed.scheme()
                 ),
                 code: Some("insecure_url".to_owned()),
+                retry_after: None,
             });
         }
         if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -922,6 +947,7 @@ impl Api {
                 status: 0,
                 message: "adresse de vignette refusée : identifiants dans l’URL".to_owned(),
                 code: Some("credentialed_url".to_owned()),
+                retry_after: None,
             });
         }
         let attempts = match lane {
@@ -953,6 +979,7 @@ impl Api {
                                     status,
                                     message: error.to_string(),
                                     code: None,
+                                    retry_after: None,
                                 }
                             }
                         })
@@ -980,6 +1007,7 @@ impl Api {
                             status: 0,
                             message: error.to_string(),
                             code: None,
+                            retry_after: None,
                         })
                     }
                 }
@@ -1116,6 +1144,7 @@ impl Api {
             status: 0,
             message: format!("adresse du fichier invalide ({url}) : {error}"),
             code: Some("bad_url".to_owned()),
+            retry_after: None,
         })?;
         if parsed.scheme() != "https" {
             return Err(ApiError::Http {
@@ -1125,6 +1154,7 @@ impl Api {
                     parsed.scheme()
                 ),
                 code: Some("insecure_url".to_owned()),
+                retry_after: None,
             });
         }
         if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -1132,6 +1162,7 @@ impl Api {
                 status: 0,
                 message: "adresse du fichier refusée : identifiants dans l’URL".to_owned(),
                 code: Some("credentialed_url".to_owned()),
+                retry_after: None,
             });
         }
         self.download_from(
@@ -1217,6 +1248,7 @@ impl Api {
                             status: 0,
                             message: err.to_string(),
                             code: None,
+                            retry_after: None,
                         }
                     };
                 }
@@ -1266,6 +1298,9 @@ impl Api {
             Ok(file) => file,
             Err(error) => return Err(write_error(error)),
         };
+        // Whatever ends this function — an error, a cancel, or the CALLER
+        // dropping the future mid-body — takes the half file with it.
+        let mut leftover = PartFile(Some(partial.clone()));
         let mut written = 0u64;
         loop {
             if cancel.load(Ordering::Relaxed) {
@@ -1275,6 +1310,7 @@ impl Api {
                     status: 0,
                     message: "téléchargement annulé".to_owned(),
                     code: Some("cancelled".to_owned()),
+                    retry_after: None,
                 });
             }
             let next = tokio::time::timeout(STALL_TIMEOUT, response.chunk()).await;
@@ -1309,9 +1345,9 @@ impl Api {
         }
         drop(file);
         if let Err(error) = std::fs::rename(&partial, destination) {
-            let _ = std::fs::remove_file(&partial);
             return Err(write_error(error));
         }
+        leftover.keep();
         drop(guard);
         Ok(DownloadReport {
             path: destination.to_path_buf(),
@@ -1581,6 +1617,7 @@ impl Api {
                         status,
                         message: err.to_string(),
                         code: None,
+                        retry_after: None,
                     }
                 }
             })?;
@@ -1679,6 +1716,7 @@ impl Api {
                 status: 0,
                 message: error.to_string(),
                 code: None,
+                retry_after: None,
             }
         }
     }
@@ -1782,10 +1820,22 @@ impl Api {
             .get("code")
             .and_then(|v| v.as_str())
             .map(str::to_owned);
+        // A throttle that is not for a background request (those are `Busy`):
+        // the wait is kept, from the header or from the body.
+        let retry_after = if matches!(status, 429 | 503) {
+            retry_after.or_else(|| {
+                let seconds = parsed.get("retry_after")?.as_f64()?;
+                (seconds.is_finite() && seconds >= 0.0)
+                    .then(|| seconds.ceil().min(f64::from(u32::MAX)) as u32)
+            })
+        } else {
+            None
+        };
         ApiError::Http {
             status,
             message,
             code,
+            retry_after,
         }
     }
 }
@@ -1850,6 +1900,7 @@ impl ApiBuilder {
             status: 0,
             message: format!("adresse du serveur invalide ({base}) : {err}"),
             code: None,
+            retry_after: None,
         })?;
         let jar = match self.session {
             Some(jar) => jar,
@@ -1883,6 +1934,7 @@ impl ApiBuilder {
             status: 0,
             message: format!("client HTTP impossible : {err}"),
             code: None,
+            retry_after: None,
         })?;
         // The model hosts' client: the same timeouts, NO cookie jar (a neezer
         // session never leaves the server it belongs to), the redirects spelled
@@ -1892,6 +1944,7 @@ impl ApiBuilder {
             status: 0,
             message: format!("client HTTP impossible : {err}"),
             code: None,
+            retry_after: None,
         })?;
         // The loopback one (`Api::bytes_url`): plaintext is allowed only to
         // this machine, and only the policy below can follow it.
@@ -1899,6 +1952,7 @@ impl ApiBuilder {
             status: 0,
             message: format!("client HTTP impossible : {err}"),
             code: None,
+            retry_after: None,
         })?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2524,5 +2578,111 @@ mod tests {
         assert!(api.is_online(), "a third-party failure is not our server");
         server.join().expect("the server thread");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DESKCRATES02-06 / MOBILERS01-I: a download whose future is DROPPED in the
+    /// middle of the body (a screen closed, a task aborted) used to leave
+    /// `<destination>.part` behind for ever. The server below sends ten bytes of
+    /// a thousand and then holds the connection open; the future is dropped once
+    /// the first chunk is on disk.
+    #[tokio::test]
+    async fn a_dropped_download_leaves_no_part_file() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => head.push(byte[0]),
+                }
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(&[7u8; 10]);
+            let _ = stream.flush();
+            let _ = hold.recv();
+        });
+        let api = Api::new(&base).expect("a client");
+        let dir = scratch("dropped");
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let destination = dir.join("model.bin");
+        let (first, mut got_first) = tokio::sync::mpsc::unbounded_channel::<u64>();
+        let client = pinned_client(false).expect("the test client");
+        let cancel = AtomicBool::new(false);
+        let download = api.download_from(
+            Target {
+                http: &client,
+                api: false,
+            },
+            format!("{base}/model.bin"),
+            Lane::User,
+            &destination,
+            |written, _| {
+                let _ = first.send(written);
+            },
+            &cancel,
+        );
+        tokio::select! {
+            _ = download => panic!("the body never ends: the download cannot finish"),
+            written = got_first.recv() => assert_eq!(written, Some(10)),
+        }
+        // The future is dropped by the end of the select: nothing may remain.
+        assert!(!destination.exists());
+        assert!(
+            !dir.join("model.bin.part").exists(),
+            "a dropped download left its .part file"
+        );
+        let _ = release.send(());
+        server.join().expect("the server thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MOBILERS02-03: a `429`/`503` on the person's own lane keeps the wait the
+    /// server named — the `Retry-After` header first, else the body's
+    /// `retry_after` (`webui/explorer.py`) — so a caller can wait as told.
+    #[test]
+    fn a_throttled_answer_keeps_the_wait_it_was_told() {
+        let api = Api::new("http://127.0.0.1:1").expect("a client");
+        let none = HeaderMap::new();
+        let mut header = HeaderMap::new();
+        header.insert(RETRY_AFTER, "12".parse().expect("a header value"));
+        let wait = |status: u16, headers: &HeaderMap, body: &str| match api.classify(
+            status,
+            headers,
+            body,
+            Lane::User,
+        ) {
+            ApiError::Http {
+                status: got,
+                retry_after,
+                ..
+            } => {
+                assert_eq!(got, status);
+                retry_after
+            }
+            other => panic!("a user-lane throttle stays an Http failure: {other:?}"),
+        };
+        assert_eq!(wait(503, &header, ""), Some(12), "the header");
+        assert_eq!(wait(429, &header, "{\"retry_after\": 3}"), Some(12));
+        assert_eq!(
+            wait(429, &none, "{\"error\":\"slow\",\"retry_after\":7}"),
+            Some(7),
+            "the body, when there is no header"
+        );
+        assert_eq!(wait(429, &none, "{\"retry_after\":2.2}"), Some(3));
+        assert_eq!(wait(503, &none, ""), None, "nothing said, nothing kept");
+        assert_eq!(
+            wait(500, &header, ""),
+            None,
+            "only a throttle carries a wait"
+        );
     }
 }

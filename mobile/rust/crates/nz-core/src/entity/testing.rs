@@ -406,6 +406,12 @@ impl TempDir {
         TempDir { path }
     }
 
+    /// The core's cache directory (a test empties it the way « Vider le cache »
+    /// or the system does).
+    pub fn cache_dir(&self) -> std::path::PathBuf {
+        self.path.join("cache")
+    }
+
     /// A core over this directory, built the way `NzBridge.install` builds it.
     pub fn core(&self) -> super::Core {
         super::Core::new(crate::core::CoreConfig {

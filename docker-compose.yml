@@ -20,8 +20,6 @@ services:
       DEEZER_QUALITY: ${DEEZER_QUALITY:-FLAC}
       # Auto-sync runs on startup + daily at 04:00 by default; override the time here.
       DEEZER_SYNC_AT: ${DEEZER_SYNC_AT:-}
-      # Report what you play back to Deezer so recommendations/Flow keep learning.
-      # Off by default (opt-in). Set to "yes" to enable.
       # Database: PostgreSQL, out of the box, served by the `db` service below.
       # POSTGRES_PASSWORD (set it in .env) is the single source of truth — this
       # URI reuses it, so there's nothing to keep in sync by hand. Override
@@ -33,7 +31,7 @@ services:
       # migrated across automatically on first boot (one-shot, transparent).
       DATABASE_URI: ${DATABASE_URI:-postgresql://supysonic:${POSTGRES_PASSWORD:-supysonic}@db:5432/supysonic}
       # Optional concurrency tuning for the web server (defaults: 1 worker /
-      # 8 threads / 120s timeout). Raise threads for more simultaneous streams.
+      # 16 threads / 120s timeout). Raise threads for more simultaneous streams.
       # GUNICORN_THREADS: ${GUNICORN_THREADS:-}
       # GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-}
       # Behind a reverse proxy / TLS? Uncomment these to harden:

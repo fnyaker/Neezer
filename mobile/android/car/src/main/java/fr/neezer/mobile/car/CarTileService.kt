@@ -35,8 +35,7 @@ class CarTileService : TileService() {
             if (!CarPermissions.hasOverlay(this)) {
                 openOverlaySettings()
             } else {
-                CarModeService.start(this)
-                render(true)
+                render(CarModeService.start(this))
             }
         }
     }

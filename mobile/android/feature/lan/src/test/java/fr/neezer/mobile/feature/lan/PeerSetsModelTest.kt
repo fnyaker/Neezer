@@ -32,6 +32,19 @@ class PeerSetsModelTest {
         assertEquals(1, model.state.value.peers)
     }
 
+    /** MOBILEKT04-18: a connected PC that shares nothing is still counted. */
+    @Test
+    fun a_connected_peer_without_sets_is_counted() = runTest {
+        val port = FakeLanPort(
+            snapshotValue = sampleSnapshot(peers = listOf(samplePeer())),
+            peerSetsValue = emptyList(),
+        )
+        val model = model(port, backgroundScope)
+        model.reload()
+        assertEquals(1, model.state.value.peers)
+        assertEquals(0, model.state.value.sets.size)
+    }
+
     @Test
     fun a_tap_ticks_one_set_and_the_key_is_the_ffi_spelling() = runTest {
         val port = FakeLanPort()

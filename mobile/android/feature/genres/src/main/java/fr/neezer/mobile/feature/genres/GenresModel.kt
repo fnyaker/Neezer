@@ -141,6 +141,8 @@ class GenresModel(
         val mode: String = "auto",
         val selfTrain: Boolean = true,
         val extractorTest: GenreExtractorTest? = null,
+        /** Le calcul des empreintes, lu ou lancé depuis n'importe quel onglet. */
+        val embed: GenreEmbedJob? = null,
         val measure: GenreMeasure? = null,
         val relabelRunning: Boolean = false,
         // -- les feuilles ----------------------------------------------------
@@ -194,7 +196,9 @@ class GenresModel(
 
     private var opened = false
     private var candidatesJob: Job? = null
-    private var pollJob: Job? = null
+    private var relabelJob: Job? = null
+    private var embedJob: Job? = null
+    private var extractorJob: Job? = null
     private var measureJob: Job? = null
 
     // --- opening ------------------------------------------------------------
@@ -208,8 +212,12 @@ class GenresModel(
         loadCandidates()
     }
 
+    private var studioJob: Job? = null
+    private var modelJob: Job? = null
+
     private fun loadStudio() {
-        scope.launch {
+        studioJob?.cancel()
+        studioJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedStudio() } },
                 fresh = { withContext(io) { service.studio() } },
@@ -219,7 +227,10 @@ class GenresModel(
 
     private fun applyStudio(incoming: ScreenState<GenreStudio>) {
         state = when (incoming) {
-            is ScreenState.Loading -> state.copy(studio = Section(loading = true))
+            // What is on screen stays while it is read again (no blank frame).
+            is ScreenState.Loading -> state.copy(
+                studio = state.studio.copy(loading = state.studio.data == null, failure = null),
+            )
             is ScreenState.Ready -> state.copy(
                 studio = Section(data = incoming.data, stale = incoming.stale),
             ).reranked()
@@ -349,6 +360,11 @@ class GenresModel(
     fun skip() {
         val size = state.candidates.data?.rows?.size ?: 0
         if (size == 0) return
+        // The last candidate: the page asks for another set (`Genres.svelte`), no dead button.
+        if (state.cursor >= size - 1) {
+            loadCandidates()
+            return
+        }
         state = state.copy(
             cursor = (state.cursor + 1).coerceAtMost(size - 1),
             query = "",
@@ -518,13 +534,16 @@ class GenresModel(
             model = state.model.copy(loading = state.model.data == null),
             training = runCatching { service.training() }.getOrDefault(state.training),
         )
-        scope.launch {
+        modelJob?.cancel()
+        modelJob = scope.launch {
             screenFlow(
                 cached = { withContext(io) { service.cachedModelTab() } },
                 fresh = { withContext(io) { service.modelTab() } },
             ).collect { incoming ->
                 state = when (incoming) {
-                    is ScreenState.Loading -> state.copy(model = Section(loading = true))
+                    is ScreenState.Loading -> state.copy(
+                        model = state.model.copy(loading = state.model.data == null, failure = null),
+                    )
                     is ScreenState.Ready -> state.copy(
                         model = Section(data = incoming.data, stale = incoming.stale),
                         relabelRunning = incoming.data.relabel?.running == true,
@@ -574,38 +593,65 @@ class GenresModel(
      * (`training()`) reste sur le fil de l'écouteur.
      */
     private fun subscribe() {
-        runCatching {
-            service.subscribeTraining(object : uniffi.nz_ffi.GenreListener {
-                override fun progress(stage: String, fraction: Double) {
-                    onMain {
-                        state = state.copy(
-                            training = state.training.copy(
-                                running = true,
-                                stage = stage,
-                                fraction = fraction.coerceIn(0.0, 1.0),
-                            ),
-                        )
+        // The core keeps every listener for the life of the process and has no way to drop
+        // one: it is registered ONCE per service, and relays to the model on screen now.
+        Relay.model = this
+        if (Relay.service !== service) {
+            runCatching {
+                service.subscribeTraining(object : uniffi.nz_ffi.GenreListener {
+                    override fun progress(stage: String, fraction: Double) {
+                        Relay.model?.onTrainProgress(stage, fraction)
                     }
-                }
 
-                override fun finished(ok: Boolean, cause: String?) {
-                    val head = runCatching { service.training() }.getOrNull()
-                    onMain {
-                        state = state.copy(
-                            training = head ?: state.training.copy(running = false, cause = cause),
-                            actionError = cause,
-                        )
-                        if (!ok && cause != null) toast(cause)
+                    override fun finished(ok: Boolean, cause: String?) {
+                        Relay.model?.onTrainFinished(ok, cause)
                     }
-                }
-            })
-            service.subscribeMeasure(object : GenreMeasureListener {
-                override fun changed(state: GenreMeasure) {
-                    onMain { this@GenresModel.state = this@GenresModel.state.copy(measure = state) }
-                }
-            })
+                })
+                service.subscribeMeasure(object : GenreMeasureListener {
+                    override fun changed(state: GenreMeasure) {
+                        Relay.model?.onMeasure(state)
+                    }
+                })
+                Relay.service = service
+            }
         }
         state = state.copy(training = runCatching { service.training() }.getOrDefault(state.training))
+    }
+
+    internal fun onTrainProgress(stage: String, fraction: Double) {
+        onMain {
+            state = state.copy(
+                training = state.training.copy(
+                    running = true,
+                    stage = stage,
+                    fraction = fraction.coerceIn(0.0, 1.0),
+                ),
+            )
+        }
+    }
+
+    internal fun onTrainFinished(ok: Boolean, cause: String?) {
+        val head = runCatching { service.training() }.getOrNull()
+        onMain {
+            state = state.copy(
+                training = head ?: state.training.copy(running = false, cause = cause),
+                actionError = cause,
+            )
+            if (!ok && cause != null) toast(cause)
+        }
+    }
+
+    internal fun onMeasure(measure: GenreMeasure) {
+        onMain { state = state.copy(measure = measure) }
+    }
+
+    /** The process's one registration, and the model it currently serves. */
+    private object Relay {
+        @Volatile
+        var model: GenresModel? = null
+
+        @Volatile
+        var service: GenresService? = null
     }
 
     /** A listener's update, applied on the screen's own thread, in arrival order. */
@@ -651,16 +697,23 @@ class GenresModel(
         }
     }
 
+    private fun showRelabel(job: GenreRelabelJob) {
+        state = state.copy(
+            relabelRunning = job.running,
+            model = state.model.copy(data = state.model.data?.copy(relabel = job)),
+        )
+    }
+
     fun relabelNow() {
-        pollJob?.cancel()
-        pollJob = scope.launch {
+        relabelJob?.cancel()
+        relabelJob = scope.launch {
             try {
                 var job = withContext(io) { service.relabelStart() }
-                state = state.copy(relabelRunning = job.running)
+                showRelabel(job)
                 while (job.running) {
                     delay(pollMs)
                     job = withContext(io) { service.relabel() }
-                    state = state.copy(relabelRunning = job.running)
+                    showRelabel(job)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -672,15 +725,15 @@ class GenresModel(
 
     /** Le reclassement se sonde SEULEMENT tant qu'il dit `running`. */
     private fun watchRelabel() {
-        pollJob?.cancel()
-        pollJob = scope.launch {
+        relabelJob?.cancel()
+        relabelJob = scope.launch {
             try {
                 var job = withContext(io) { service.relabel() }
-                state = state.copy(relabelRunning = job.running)
+                showRelabel(job)
                 while (job.running) {
                     delay(pollMs)
                     job = withContext(io) { service.relabel() }
-                    state = state.copy(relabelRunning = job.running)
+                    showRelabel(job)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -690,16 +743,24 @@ class GenresModel(
         }
     }
 
+    private fun showEmbed(job: GenreEmbedJob) {
+        state = state.copy(
+            embed = job,
+            model = state.model.copy(data = state.model.data?.copy(embed = job)),
+        )
+    }
+
     fun startEmbed(force: Boolean = false) {
-        pollJob?.cancel()
-        pollJob = scope.launch {
+        if (state.embed?.running == true && embedJob?.isActive == true) return
+        embedJob?.cancel()
+        embedJob = scope.launch {
             try {
                 var job = withContext(io) { service.embedStart(force) }
-                state = state.copy(model = state.model.copy(data = state.model.data?.copy(embed = job)))
+                showEmbed(job)
                 while (job.running) {
                     delay(pollMs)
                     job = withContext(io) { service.embed() }
-                    state = state.copy(model = state.model.copy(data = state.model.data?.copy(embed = job)))
+                    showEmbed(job)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -711,10 +772,17 @@ class GenresModel(
     }
 
     fun testExtractor() {
-        scope.launch {
+        if (extractorJob?.isActive == true) return
+        extractorJob = scope.launch {
             try {
-                val test = withContext(io) { service.extractorTestStart() }
+                var test = withContext(io) { service.extractorTestStart() }
                 state = state.copy(extractorTest = test)
+                // The server runs the check on a thread and answers at once: follow it to its verdict.
+                while (test.running) {
+                    delay(pollMs)
+                    test = withContext(io) { service.extractorTest() }
+                    state = state.copy(extractorTest = test)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -790,6 +858,9 @@ class GenresModel(
         val reference = state.sheetReference ?: return
         val title = state.sheetTitle
         val previous = state.sheetTagId
+        if (sheetWriting) return
+        sheetWriting = true
+        state = state.copy(sheetTagId = tagId)
         scope.launch {
             try {
                 withContext(io) { service.label(reference, tagId) }
@@ -809,9 +880,14 @@ class GenresModel(
             } catch (e: Exception) {
                 state = state.copy(sheetTagId = previous, actionError = causeText(e))
                 toast(causeText(e))
+            } finally {
+                sheetWriting = false
             }
         }
     }
+
+    /** One label write at a time: a second tap while one flies would race it. */
+    private var sheetWriting = false
 
     fun closeSheet() {
         state = state.copy(

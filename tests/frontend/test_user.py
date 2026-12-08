@@ -118,13 +118,20 @@ class UserTestCase(FrontendTestBase):
 
     def test_change_mail_get(self):
         self._login("alice", "Alic3")
-        self.client.get("/user/me/changemail")
-        # whatever
+        rv = self.client.get("/user/me/changemail")
+        self.assertEqual(rv.status_code, 200)
+        self.assertIn('name="mail"', rv.data)
 
     def test_change_mail_post(self):
         self._login("alice", "Alic3")
+        rv = self.client.post(
+            "/user/me/changemail", data={"mail": "alice@example.org"}, follow_redirects=True
+        )
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(User[self.users["alice"]].mail, "alice@example.org")
+        # No form field: the stored address is emptied, not left half-written.
         self.client.post("/user/me/changemail")
-        # whatever
+        self.assertEqual(User[self.users["alice"]].mail, "")
 
     def test_change_password_get(self):
         self._login("alice", "Alic3")

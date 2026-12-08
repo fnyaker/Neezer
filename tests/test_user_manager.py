@@ -50,10 +50,12 @@ class UserManagerAccountTestCase(unittest.TestCase):
     def tearDown(self):
         db.release_database()
         os.close(self.fd)
-        try:
-            os.remove(self.path)
-        except OSError:
-            pass
+        # An SQLite WAL database leaves -wal / -shm files next to the main one.
+        for path in (self.path, self.path + "-wal", self.path + "-shm"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
     def test_add_folds_the_key_and_keeps_the_password_working(self):
         user = UserManager.add("Élodie", "Alic3pass")

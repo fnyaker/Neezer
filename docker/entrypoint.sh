@@ -184,12 +184,32 @@ bootstrap_admin() {
     fi
 
     # The documented placeholder is the password that actually ships to
-    # production more often than any other. Refuse to start with it.
+    # production more often than any other, so it must never CREATE an account.
+    # It is refused only when the account is about to be created: this runs on
+    # every boot, and a server upgraded from before the guard (compose file or
+    # .env still carrying the placeholder, real password long since changed in
+    # the UI) must keep starting, not restart-loop. An existing account just
+    # gets a warning. If the user list cannot be read the database has a bigger
+    # problem than the password, and `user add` reports it below.
     case "$NEEZER_ADMIN_PASSWORD" in
         changeme|neezer|password|admin|123456)
-            echo "Refusing to create the admin account with the placeholder password" >&2
-            echo "'$NEEZER_ADMIN_PASSWORD'. Set NEEZER_ADMIN_PASSWORD to a real secret." >&2
-            exit 1
+            if users=$(neezer-cli user list 2>/dev/null); then
+                # Rows are "<name padded to 16><*>?<TAB>…" (neezer/cli.py).
+                pat=$(printf '%s' "$NEEZER_ADMIN_USER" | sed 's/[][\\.*^$/+?(){}|-]/\\&/g')
+                if printf '%s\n' "$users" | sed -n '3,$p' \
+                    | grep -Eq "^$pat *\*?$(printf '\t')"; then
+                    echo "WARNING: NEEZER_ADMIN_PASSWORD is the placeholder password" >&2
+                    echo "'$NEEZER_ADMIN_PASSWORD' (ignored: '$NEEZER_ADMIN_USER' already exists)." >&2
+                    echo "Remove it from the environment." >&2
+                    return 0
+                fi
+                echo "Refusing to create the admin account with the placeholder password" >&2
+                echo "'$NEEZER_ADMIN_PASSWORD'. Set NEEZER_ADMIN_PASSWORD to a real secret." >&2
+                exit 1
+            fi
+            echo "WARNING: could not read the user list; not creating '$NEEZER_ADMIN_USER'" >&2
+            echo "with the placeholder password." >&2
+            return 0
             ;;
     esac
 

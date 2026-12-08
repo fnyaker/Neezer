@@ -61,7 +61,12 @@ class PeerSetsModel(
         _state.update { current ->
             current.copy(
                 sets = rows,
-                peers = rows.map(PeerSetFfi::peer).distinct().size,
+                // The peers CONNECTED, not only those that expose a set: a PC that shares
+                // nothing is still there (« Aucun appareil connecté » would be false).
+                peers = maxOf(
+                    rows.map(PeerSetFfi::peer).distinct().size,
+                    runCatching { port.snapshot().peers.size }.getOrDefault(0),
+                ),
                 // A set a peer no longer exposes leaves the selection with it.
                 selected = current.selected.intersect(rows.map(::keyOf).toSet()),
             )

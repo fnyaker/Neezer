@@ -123,10 +123,8 @@ internal fun RemoteControlContent(
         RemoteBanner(
             status = status,
             grant = state.grant ?: status?.grant,
-            onLeave = {
-                model.leave()
-                onLeave()
-            },
+            leaving = state.leaving,
+            onLeave = { model.leave(onLeave) },
         )
         OwnerTransport(model = model, state = state)
         OwnerQueue(model = model, state = state, modifier = Modifier.weight(1f))
@@ -148,6 +146,7 @@ fun RemoteBanner(
     grant: RemoteGrantFi?,
     onLeave: () -> Unit,
     modifier: Modifier = Modifier,
+    leaving: Boolean = false,
 ) {
     val colors = Sillon.colors
     val phase = status?.phase ?: RemotePhase.CONNECTING
@@ -194,10 +193,11 @@ fun RemoteBanner(
                 )
             }
             NzButton(
-                text = "Quitter",
+                text = if (leaving) "Déconnexion…" else "Quitter",
                 kind = NzButtonKind.Ghost,
                 glyph = NzGlyph.LogOut,
                 onClick = onLeave,
+                enabled = !leaving,
             )
         }
     }
@@ -324,6 +324,10 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
         shown = (x / width).coerceIn(0f, 1f).toDouble()
         onVolume(shown)
     }
+    // `shown` is a NEW state object each time the owner's volume changes; a gesture
+    // handler keyed on Unit would keep writing the first one (audit MOBILEKT07-16),
+    // so it calls the CURRENT `pick`.
+    val pickNow by androidx.compose.runtime.rememberUpdatedState<(Float) -> Unit>({ x -> pick(x) })
     // The glyph lines up with the seek bar's left edge (it sat 16 dp in at 360 dp):
     // the whole row starts VOLUME_OVERHANG to the left, into the card's padding,
     // so the mute button keeps its full 48 dp. It used to overhang the volume bar
@@ -351,9 +355,9 @@ private fun VolumeLine(volume: Double, muted: Boolean, onVolume: (Double) -> Uni
                 .weight(1f)
                 .heightIn(min = NzMinTouchTarget)
                 .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(Unit) { detectTapGestures { pick(it.x) } }
+                .pointerInput(Unit) { detectTapGestures { pickNow(it.x) } }
                 .pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, _ -> pick(change.position.x) }
+                    detectHorizontalDragGestures { change, _ -> pickNow(change.position.x) }
                 }
                 .semantics {
                     contentDescription = "Volume du lecteur ${(shown * 100).roundToInt()} %"
@@ -434,6 +438,13 @@ private fun ProgressLine(position: Double, duration: Double, onSeek: (Double) ->
                     detectTapGestures { offset ->
                         if (duration > 0) {
                             onSeek((offset.x / width).coerceIn(0f, 1f) * duration)
+                        }
+                    }
+                }
+                .pointerInput(duration) {
+                    detectHorizontalDragGestures { change, _ ->
+                        if (duration > 0) {
+                            onSeek((change.position.x / width).coerceIn(0f, 1f) * duration)
                         }
                     }
                 }
