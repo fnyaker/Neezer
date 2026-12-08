@@ -863,6 +863,8 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
+          # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
+          mobile/tools/pin-emulator.sh
           echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
             -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
 
@@ -995,6 +997,8 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
+          # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
+          mobile/tools/pin-emulator.sh
           echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
             -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
 
@@ -1104,6 +1108,8 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64"
+          # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
+          mobile/tools/pin-emulator.sh
           echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
             -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
 
@@ -1198,6 +1204,8 @@ jobs:
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64" \
             "build-tools;36.0.0"
+          # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
+          mobile/tools/pin-emulator.sh
           echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
             -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
 
@@ -1405,6 +1413,8 @@ jobs:
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" "emulator" "system-images;android-35;default;x86_64" \
             "build-tools;36.0.0"
+          # One emulator revision, not "latest stable on the day" (pin-emulator.sh).
+          mobile/tools/pin-emulator.sh
           echo no | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd \
             -n nz35 -k "system-images;android-35;default;x86_64" --device pixel_6 --force
 

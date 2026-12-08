@@ -174,12 +174,21 @@ never committed; Rust 1.99.1):
   (the `CoilCovers.Image` shape of crash) is not visible this way — that one was a
   Compose compiler plugin, refused at compile time by `checkComposeCompiler` — so the keep check
   guards the name, and the release journey guards the runtime.
+- **The CI drives ONE emulator revision, and an outside host is never a verdict by itself.**
+  sdkmanager's `emulator` package is "latest stable on the day": on 2026-12-07 it became 37.3.10 and,
+  with nothing changed in the repo, `master` and PR #512 lost the qemu process during
+  `:feature:nowplaying` on every attempt. `mobile/tools/pin-emulator.sh` runs after every
+  `sdkmanager` install (mobile, bughunt) and puts 37.2.12 in place, its SHA-1 checked before anything
+  is unpacked; `emu.sh` names the revision it started. The same evening Let's Encrypt's
+  `valid-isrgrootx1.letsencrypt.org` stopped resolving (runner: « Could not resolve host »): phase 1
+  of the release sign-in takes the first test host that resolves, and on a failure prints what the
+  runner and the guest each reach, so a DNS outage reads as one.
 - **A release is proved signed in, not only opened.** v1.6.5 (verifier stripped by R8) and v1.6.6
   (a crash on the home's first cover) both passed every CI job, because the emulator smoke walked a
   shell with no server. `ci-emulator.sh` now runs `mobile/tools/release-signin.sh` on the universal
   RELEASE APK the job publishes, through the accessibility tree, as a person does first: (1) the setup
-  screen with « Vérifier le certificat » ON against `valid-isrgrootx1.letsencrypt.org` (Let's
-  Encrypt's own test host, chain leaf ← YR1 ← Root YR ← ISRG Root X1, the shape a 2026 certificate
+  screen with « Vérifier le certificat » ON against `valid-isrgrootx1.letsencrypt.org` (or
+  `valid.x1.test-certs.letsencrypt.org` when it does not resolve; Let's Encrypt's own test hosts, chain leaf ← YR1 ← Root YR ← ISRG Root X1, the shape a 2026 certificate
   has) must read « Le serveur a répondu 404 » — the handshake was accepted by Android's store, the
   404 is that host not being a Neezer server; (2) a sign-in over HTTPS to `tools/perf_api.py --serve
   --tls-cert/--tls-key` (self-signed, accepted on screen), `bench`/`Bench1`, then the home's marker
