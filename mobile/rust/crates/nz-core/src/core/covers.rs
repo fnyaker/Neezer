@@ -17,8 +17,6 @@
 //! into a probe of the person's own network. A refused URL opens **no socket**
 //! and says so in French (`Invalid`), which is what the cover acceptance counts.
 
-use std::sync::atomic::AtomicBool;
-
 use nz_api::Lane;
 
 use super::{Core, CoreError, TAG_COVER, Url};
@@ -131,32 +129,21 @@ impl Core {
     }
 
     /// One cover from a third-party HTTPS host: no cookie (a session never
-    /// leaves the server it belongs to), redirects followed by `nz-api`, and the
-    /// body written to a `.part` file it renames when whole.
+    /// leaves the server it belongs to), in memory.
+    ///
+    /// `Api::bytes_url` is the entry point made for these sleeves: the
+    /// cookieless external client, HTTPS only, no URL credentials, the lane
+    /// gate and the `User` lane's tries. The body never touches the disk before
+    /// `covers().put`, so a cover scrolled away (its future dropped mid-body)
+    /// leaves nothing behind. The old path went through a `fetch-*` temporary
+    /// whose `.part` stayed in the cover directory on every cancel, uncounted
+    /// by the cap and never swept.
     async fn fetch_external(&self, url: &str) -> Result<Vec<u8>, CoreError> {
         let api = self.api()?;
-        let dir = self.cache().covers_dir();
-        self.ensure_dir(&dir)?;
-        // One name per request, so two grids asking at once never collide.
-        let destination = dir.join(format!(
-            "fetch-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.subsec_nanos())
-                .unwrap_or(0)
-        ));
-        let cancel = AtomicBool::new(false);
-        let report = api
-            .download_url_to(Lane::User, url, &destination, |_, _| {}, &cancel)
-            .await?;
-        let bytes = std::fs::read(&destination).map_err(|error| CoreError::Internal {
-            detail: format!("pochette lue : {error}"),
-        })?;
-        let _ = std::fs::remove_file(&destination);
+        let bytes = api.bytes_url(Lane::User, url).await?;
         if bytes.is_empty() {
             return Err(CoreError::Internal {
-                detail: format!("pochette vide ({} octets annoncés)", report.bytes),
+                detail: "pochette vide".to_owned(),
             });
         }
         Ok(bytes)
@@ -340,6 +327,69 @@ mod tests {
             .expect_err("protocol-relative is another host");
         assert!(matches!(error, CoreError::Invalid { .. }), "{error:?}");
         assert_eq!(requests(&core), 1, "a refused cover is not a request");
+    }
+
+    /// A cover scrolled away drops its future mid-body (Coil cancels the fetch,
+    /// `bridge/Covers.kt`). Nothing of it may stay in the cover directory: the
+    /// cap counts the INDEXED rows only, so a stray file there would never be
+    /// counted or evicted. The host is a loopback stand-in for the CDN that
+    /// sends the headers and the first kilobyte, then holds the body.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_external_cover_leaves_no_file_behind() {
+        use std::io::{Read, Write};
+        let bench = Bench::start(false);
+        let dir = TempDir::new("covers-cancel");
+        let core = dir.core("test");
+        core.set_server(&bench.base()).await.expect("server");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let url = format!(
+            "http://{}/images/cover/ab/264x264.jpg",
+            listener.local_addr().expect("addr")
+        );
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let host = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the cover request");
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 200000\r\n\r\n",
+            );
+            let _ = stream.write_all(&[0xFF; 1024]);
+            let _ = stream.flush();
+            let _ = started_tx.send(());
+            // Hold the body until the test is done: the client is mid-transfer.
+            let _ = stop_rx.recv();
+        });
+
+        // An upper bound on an EVENT, not a measured time: it only keeps a
+        // broken fetch from parking the runtime's blocking pool forever.
+        let started = tokio::task::spawn_blocking(move || {
+            started_rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .is_ok()
+        });
+        let in_flight = tokio::select! {
+            outcome = core.fetch_external(&url) => {
+                panic!("the fetch must still be in flight when its body starts: {outcome:?}")
+            }
+            started = started => started.expect("the host thread"),
+        };
+        assert!(in_flight, "the stand-in host sent the first kilobyte");
+        // The `select!` above dropped the fetch future: that is the cancel.
+        let _ = stop_tx.send(());
+        host.join().expect("the host");
+
+        let strays: Vec<String> = std::fs::read_dir(core.cache().covers_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(strays.is_empty(), "a cancelled cover left {strays:?}");
     }
 
     fn again_path(dir: &TempDir, url: &str) -> Option<String> {

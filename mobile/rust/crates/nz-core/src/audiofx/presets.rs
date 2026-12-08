@@ -337,8 +337,13 @@ pub fn parse_presets(json: Option<&str>) -> Vec<Preset> {
     let Some(json) = json else {
         return Vec::new();
     };
-    let parsed: Vec<Preset> = serde_json::from_str(json).unwrap_or_default();
-    parsed.into_iter().filter(|p| !p.id.is_empty()).collect()
+    // Row by row: one malformed preset is dropped, never the whole list (the
+    // next save rewrites the list it read).
+    let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|row| serde_json::from_value::<Preset>(row).ok())
+        .filter(|p| !p.id.is_empty())
+        .collect()
 }
 
 pub fn presets_json(presets: &[Preset]) -> String {
@@ -348,6 +353,20 @@ pub fn presets_json(presets: &[Preset]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One malformed preset is dropped, never the whole list: « Enregistrer
+    /// comme… » rewrites the list it read, so an all-or-nothing parse deleted
+    /// every other preset of the person's.
+    #[test]
+    fn one_malformed_preset_drops_only_itself() {
+        let stored = r#"[{"id":"p1","name":"Route","eq":true,"bands":[0,1,2,3,4,5,6,7,8,9]},
+            {"id":"p2","name":"Cassé","bass":"x"},
+            {"name":"Sans id"}]"#;
+        let presets = parse_presets(Some(stored));
+        let ids: Vec<&str> = presets.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["p1"]);
+        assert!(parse_presets(Some("{}")).is_empty(), "not a list: nothing");
+    }
 
     fn chain<'a>(bands: &'a [f32], bass: f32, eq: bool, norm: &'a str) -> Chain<'a> {
         Chain {

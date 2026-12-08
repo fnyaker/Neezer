@@ -27,6 +27,10 @@ use crate::core::{Core, CoreError};
 
 /// The kv key of the last playlist a title was added to.
 const KEY_LAST_PLAYLIST: &str = "actions.last-playlist";
+/// When the shortcut was remembered (ns since the epoch), in its own key so the
+/// shortcut's own format is unchanged for an older build. A playlist copy
+/// written AFTER it is newer knowledge about that list than the add was.
+const KEY_LAST_PLAYLIST_AT: &str = "actions.last-playlist.at";
 
 /// The stored playlist list of the signed-in account, or `None` the first time.
 pub(super) fn read_playlists(core: &Core) -> Option<String> {
@@ -47,7 +51,10 @@ pub(super) fn write_playlists(core: &Core, body: &str) -> Result<(), CoreError> 
         Ok(())
     };
     match inner() {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let _ = core.cache().kv().set(&playlists_at_key(core), &now_ns());
+            Ok(())
+        }
         Err(cause) => {
             let _ = std::fs::remove_file(&temporary);
             tracing::debug!(%cause, "the picker's playlist copy was not written");
@@ -81,6 +88,41 @@ pub(super) fn write_last_playlist(core: &Core, id: &str, title: &str, editable: 
     if let Err(cause) = core.cache().kv().set(KEY_LAST_PLAYLIST, &raw) {
         tracing::debug!(%cause, "the last playlist was not remembered");
     }
+    let _ = core.cache().kv().set(KEY_LAST_PLAYLIST_AT, &now_ns());
+}
+
+/// When the shortcut was remembered, or `0` for one stored by an older build
+/// (any copy is then newer, and checks it).
+pub(super) fn last_playlist_at(core: &Core) -> u64 {
+    core.cache().kv().get(KEY_LAST_PLAYLIST_AT).unwrap_or(0)
+}
+
+/// Drops the shortcut: its list is gone or no longer writable.
+pub(super) fn forget_last_playlist(core: &Core) {
+    let _ = core.cache().kv().delete(KEY_LAST_PLAYLIST);
+    let _ = core.cache().kv().delete(KEY_LAST_PLAYLIST_AT);
+}
+
+/// When this account's playlist copy was written (ns since the epoch, the same
+/// clock as [`last_playlist_at`]; a file's mtime is too coarse on Linux to order
+/// two writes a few milliseconds apart). `None` for a copy an older build wrote.
+pub(super) fn playlists_written_ns(core: &Core) -> Option<u64> {
+    core.cache().kv().get(&playlists_at_key(core))
+}
+
+fn playlists_at_key(core: &Core) -> String {
+    format!(
+        "actions.playlists.at.{:016x}",
+        fnv1a(owner(core).as_bytes())
+    )
+}
+
+fn now_ns() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_nanos()).ok())
+        .unwrap_or(0)
 }
 
 /// Where the account's playlist list lives.

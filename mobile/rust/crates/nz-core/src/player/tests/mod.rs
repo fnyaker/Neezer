@@ -159,6 +159,9 @@ pub struct BenchState {
     /// mobile round trip (the listen is recorded AFTER the wait, when the server
     /// really has it).
     pub listen_delay_ms: std::sync::atomic::AtomicU64,
+    /// How many of the next `POST /api/gains` the server answers `503` (a
+    /// server busy for a moment, a link that dropped one request).
+    pub gains_failures: AtomicUsize,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -306,6 +309,11 @@ impl Bench {
         if let Some(track) = tracks.get_mut(id) {
             track.throttle = bytes_per_s;
         }
+    }
+
+    /// The next `count` `POST /api/gains` answer `503`.
+    pub fn fail_gains(&self, count: usize) {
+        self.state.gains_failures.store(count, Ordering::SeqCst);
     }
 
     /// `POST /api/listen` answers after `ms` (a slow link's round trip).
@@ -558,6 +566,15 @@ fn route(
         }
         ("GET", "/api/podcast/progress") => json(200, r#"{"progress":{}}"#.to_owned()),
         ("POST", "/api/gains") => {
+            let left = state.gains_failures.load(Ordering::SeqCst);
+            if left > 0
+                && state
+                    .gains_failures
+                    .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return json(503, r#"{"error":"busy"}"#.to_owned());
+            }
             let ids: Vec<String> = body
                 .split('"')
                 .filter(|part| {

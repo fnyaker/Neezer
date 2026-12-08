@@ -4,7 +4,9 @@
 //! Every call goes through `nz-api`'s TYPED genre endpoints (`endpoints/admin.rs`
 //! — the same records the desktop's D16 decodes), on [`Lane::User`]: the screen
 //! being opened is the action just taken, never behind a prefetch or a job
-//! (rule 1). Nothing here decides a rule; the shapes are `nz-model`'s and the
+//! (rule 1). The three reads a TRAINING RUN makes (`labelled`, `pool`,
+//! `embeddings`) are the exception: a run is background work, so they go on
+//! [`Lane::Bulk`] like the desktop studio's. Nothing here decides a rule; the shapes are `nz-model`'s and the
 //! SPA components name which route each one is (`docs/agents/mobile.md`, MB18).
 //!
 //! Two routes have no typed wrapper because their answer is what the screen
@@ -353,9 +355,14 @@ pub(super) async fn tags_defaults(api: &Api) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// `GET /api/genre/labelled` — every hand-labelled track, newest first.
+/// `GET /api/genre/labelled` — every hand-labelled track, newest first. Read by
+/// a training run only, so on the `Bulk` lane (rule 1, c: it waits for a quiet
+/// link and says it is background), like the desktop's studio.
 pub(super) async fn labelled(api: &Api) -> Result<GenreLabelled, CoreError> {
-    Ok(api.genre_labelled().await?)
+    Ok(api
+        .get::<GenreLabelled>(Lane::Bulk, "/genre/labelled")
+        .await?
+        .value)
 }
 
 /// `GET /api/genre/tree` — nodes, edges, roots, version.
@@ -416,15 +423,31 @@ pub(super) async fn tree_reset(api: &Api) -> Result<GenreTree, CoreError> {
 }
 
 /// `GET /api/genre/pool?limit=` — untagged tracks that have a vector (the
-/// self-training pool).
+/// self-training pool). A training run's read: `Bulk`.
 pub(super) async fn pool(api: &Api, limit: u32) -> Result<GenrePool, CoreError> {
-    Ok(api.genre_pool(limit).await?)
+    Ok(api
+        .get::<GenrePool>(Lane::Bulk, &format!("/genre/pool?limit={limit}"))
+        .await?
+        .value)
 }
 
 /// `POST /api/genre/embeddings` — the stored vectors of these tracks. The route
 /// NEVER extracts, so a track without one is simply absent from the answer.
+///
+/// ≈ 1 MB per batch of 200, and only a training run asks: `Bulk`, so a tapped
+/// track never shares the link with a matrix (audit 2026-12-08, MOBILERS03-01).
 pub(super) async fn embeddings(api: &Api, ids: &[String]) -> Result<EmbeddingsWire, CoreError> {
-    let answer = api.genre_embeddings(ids).await?;
+    let answer = api
+        .send::<Value, Value>(
+            Lane::Bulk,
+            Method::POST,
+            "/genre/embeddings",
+            Some(&serde_json::json!({ "ids": ids })),
+        )
+        .await?
+        .ok_or_else(|| CoreError::Internal {
+            detail: "empreintes : le serveur n'a rien répondu".to_owned(),
+        })?;
     serde_json::from_value(answer).map_err(|error| CoreError::Internal {
         detail: format!("empreintes illisibles: {error}"),
     })
@@ -554,7 +577,15 @@ impl Snapshot {
 
     /// Writes one card and keeps the others: a card's read is the only thing
     /// that may replace it.
+    ///
+    /// The read, the change and the write hold one lock: the studio loads its
+    /// cards in parallel, and two unlocked read-modify-writes lose one card
+    /// (measured: 72 of 400 cards left by 2 threads × 200 writes). The process
+    /// is the only writer of its cache directory, so a process-wide lock is
+    /// enough.
     pub(super) fn write(core: &Core, change: impl FnOnce(&mut Snapshot)) {
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = WRITING.lock().unwrap_or_else(|error| error.into_inner());
         let mut snapshot = Snapshot::read(core);
         change(&mut snapshot);
         let path = snapshot_path(core);
@@ -564,6 +595,8 @@ impl Snapshot {
         let temporary = path.with_extension("json.part");
         if std::fs::write(&temporary, &body).is_ok() {
             let _ = std::fs::rename(&temporary, &path);
+        } else {
+            let _ = std::fs::remove_file(&temporary);
         }
     }
 }
@@ -633,6 +666,40 @@ mod tests {
         assert_ne!(fnv1a(b"1"), fnv1a(b"2"));
         let path = format!("genres-{:016x}.json", fnv1a(b"42"));
         assert!(!path.contains("42"), "{path}");
+    }
+
+    /// Two cards written at the same time both survive: the studio's screens
+    /// load the status, the tree and the candidates in parallel, and an
+    /// unlocked read-modify-write lost one of them (audit 2026-12-08,
+    /// MOBILERS03-02). 2 threads × 200 writes, counted.
+    #[test]
+    fn two_cards_written_together_both_survive() {
+        let dir = crate::genres::testing::TempDir::new("genres-snapshot-race");
+        let core = Arc::new(dir.core());
+        let writers: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|side| {
+                let core = Arc::clone(&core);
+                std::thread::spawn(move || {
+                    for index in 0..200 {
+                        Snapshot::write(&core, |snapshot| {
+                            snapshot
+                                .candidates
+                                .insert(format!("{side}{index}"), CandidatesCopy::default());
+                        });
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("a writer");
+        }
+        let snapshot = Snapshot::read(&core);
+        assert_eq!(
+            snapshot.candidates.len(),
+            400,
+            "cards were lost by a concurrent write"
+        );
     }
 
     /// One card written is one card read back, and it never blanks the others:

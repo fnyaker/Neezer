@@ -341,12 +341,19 @@ impl std::ops::DerefMut for Verdicts {
     }
 }
 
-/// Read the stored map; a malformed row is dropped rather than fought over.
+/// Read the stored map; a malformed row is dropped rather than fought over,
+/// row by row (the next write persists what was read).
 pub fn parse_verdicts(json: Option<&str>) -> Verdicts {
     let Some(json) = json else {
         return Verdicts::default();
     };
-    Verdicts(serde_json::from_str(json).unwrap_or_default())
+    let rows: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(json).unwrap_or_default();
+    Verdicts(
+        rows.into_iter()
+            .filter_map(|(key, row)| Some((key, serde_json::from_value(row).ok()?)))
+            .collect(),
+    )
 }
 
 pub fn verdicts_json(verdicts: &Verdicts) -> String {
@@ -511,6 +518,24 @@ mod tests {
 
     fn bt() -> Route {
         normalize_route("bluetooth", "KMM  BT309 ", "12-3", "native")
+    }
+
+    /// One malformed row is dropped, never the whole map: the next write
+    /// persists what was read, so an all-or-nothing parse lost every other
+    /// output's verdict.
+    #[test]
+    fn one_malformed_verdict_drops_only_itself() {
+        let stored = format!(
+            r#"{{"bt:a":{{"at":{NOW},"conn":"12-3","why":"x"}},"bt:b":{{"conn":"12-3"}},"usb:c":{{"at":"hier"}}}}"#
+        );
+        let verdicts = parse_verdicts(Some(&stored));
+        assert_eq!(verdicts.len(), 1, "{verdicts:?}");
+        assert_eq!(verdicts["bt:a"].conn, "12-3");
+        assert!(
+            parse_verdicts(Some("[1,2]")).is_empty(),
+            "not a map: nothing"
+        );
+        assert!(parse_verdicts(Some("{")).is_empty(), "not JSON: nothing");
     }
 
     /// The route: a known kind, a bounded one-line name, the key the verdicts

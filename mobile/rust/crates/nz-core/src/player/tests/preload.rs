@@ -488,3 +488,54 @@ fn a_title_downloaded_with_its_set_plays_from_the_device() {
     );
     player.shutdown();
 }
+
+/// **`streaming` stays true while ANY body is still read from the network.**
+/// The snapshot's flag holds the Wi-Fi lock on Android and makes the Bulk lane
+/// yield (rule 1). It was one boolean for every voice: the preloaded row's
+/// short body ended and cleared it while the playing row was still streaming
+/// on a slow link (measured on the old code: the flag false for most samples
+/// after « b »'s preload, with « a »'s body 18 s from its end).
+#[test]
+fn streaming_holds_while_the_playing_row_still_reads_after_the_preload_ends() {
+    let dir = TempDir::new("streaming-flag");
+    let bench = Bench::start();
+    let a = Fixture::Noise45.write(dir.path());
+    let b = Fixture::First.write(dir.path());
+    bench.track("a", &a);
+    bench.track("b", &b);
+    // 729 KB at 40 kB/s: « a »'s body is read for ~18 s, more than it plays.
+    bench.slow("a", 40_000);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 45), track_ref_of("b", 1)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    // The event: the engine holds « b »'s voice (its 70 KB body is read whole
+    // inside the preload's read-ahead).
+    let _ = pump_until(&mut sink, &player, 15.0, |_| {
+        player.engine.preloaded_id().as_deref() == Some("b")
+    });
+    let mut samples = 0;
+    let mut cleared = 0;
+    for _ in 0..150 {
+        let _ = pump_buffers(&mut sink, 1);
+        samples += 1;
+        if !player.snapshot().streaming {
+            cleared += 1;
+        }
+    }
+    println!(
+        "MEASURE streaming flag after the preload: false in {cleared}/{samples} samples, « a » still streaming"
+    );
+    assert_eq!(
+        cleared, 0,
+        "« a » is still read from the network: the flag must hold"
+    );
+    player.shutdown();
+}

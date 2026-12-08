@@ -280,8 +280,21 @@ impl Core {
     }
 
     /// The last playlist a title was added to, for the one-tap shortcut.
+    ///
+    /// Checked against the playlist copy when that copy is newer than the add
+    /// (`trackmenu.js`: the shortcut shows only while `playlists` still holds
+    /// the list and it is `editable`): a list since deleted offers nothing, and
+    /// a list now read-only is no target. Disk only, no request.
     pub fn last_playlist(&self) -> Option<LastPlaylist> {
-        store::read_last_playlist(self)
+        let mut last = store::read_last_playlist(self)?;
+        let newer = store::playlists_written_ns(self)
+            .is_some_and(|written| written > store::last_playlist_at(self));
+        if newer && let Some(choices) = self.cached_menu_playlists() {
+            let entry = choices.into_iter().find(|choice| choice.id == last.id)?;
+            last.editable = entry.editable;
+            last.title = entry.title;
+        }
+        Some(last)
     }
 
     /// Who is asking: the admin flag from the restored session, and the last
@@ -376,7 +389,25 @@ impl Core {
                 let keys = keys.to_vec();
                 async move { wire::add_to_playlist(&api, playlist_id, &keys).await }
             })
-            .await?;
+            .await;
+        let added = match added {
+            Ok(added) => added,
+            Err(cause) => {
+                // The list is gone (404) or no longer writable (403): its
+                // shortcut must not offer the same refusal on every title.
+                if matches!(
+                    cause,
+                    CoreError::Server {
+                        status: 403 | 404,
+                        ..
+                    }
+                ) && store::read_last_playlist(self).is_some_and(|last| last.id == playlist_id)
+                {
+                    store::forget_last_playlist(self);
+                }
+                return Err(cause);
+            }
+        };
         store::write_last_playlist(self, playlist_id, title, true);
         Ok(added)
     }
@@ -1270,6 +1301,58 @@ mod tests {
             .collect();
         assert!(labels.contains(&"Ajouter à « Route du soir »".to_owned()));
         assert_eq!(server.count(), 0);
+    }
+
+    /// The one-tap shortcut follows the playlist (`trackmenu.js`: shown only
+    /// while the list still holds it AND it is editable): a list deleted or no
+    /// longer writable drops it, and so does a `404`/`403` on the add itself.
+    #[tokio::test]
+    async fn the_last_playlist_shortcut_follows_the_playlist() {
+        let (server, _dir, core) = testing::configured().await;
+        let route = "11111111-1111-4111-8111-111111111111";
+        core.add_to_playlist(route, "Route du soir", &["deezer:9001".to_owned()])
+            .await
+            .expect("added");
+        assert!(core.last_playlist().is_some_and(|last| last.editable));
+
+        // The picker reads the list again later: « Route du soir » is now
+        // someone else's and only readable.
+        let viewer = r#"{"folders":[],"playlists":[
+ {"id":"11111111-1111-4111-8111-111111111111","title":"Route du soir (June)","cover":null,
+  "editable":false,"role":"viewer","nb_tracks":4,"version":3}]}"#;
+        store::write_playlists(&core, viewer).expect("the copy");
+        let last = core.last_playlist().expect("still in the list");
+        assert!(!last.editable, "a viewer's list is no target");
+        assert_eq!(last.title, "Route du soir (June)", "the list's own name");
+        assert!(
+            core.actor()
+                .last_playlist
+                .is_some_and(|last| !last.editable)
+        );
+
+        // ... and then it is gone from the list.
+        store::write_playlists(&core, r#"{"folders":[],"playlists":[]}"#).expect("the copy");
+        assert_eq!(
+            core.last_playlist(),
+            None,
+            "a deleted list offers no shortcut"
+        );
+
+        // A newer add remembers again, whatever the older copy says.
+        core.add_to_playlist(route, "Route du soir", &["deezer:9002".to_owned()])
+            .await
+            .expect("added");
+        assert!(
+            core.last_playlist().is_some(),
+            "the add is newer than the copy"
+        );
+
+        // The server says the list is gone: the shortcut goes with it.
+        server.break_route(&format!("/api/playlist/{route}/tracks"), 404);
+        core.add_to_playlist(route, "Route du soir", &["deezer:9003".to_owned()])
+            .await
+            .expect_err("refused");
+        assert_eq!(core.last_playlist(), None, "a 404 forgets the shortcut");
     }
 
     /// Creating from the picker: one POST carrying the title and the title being

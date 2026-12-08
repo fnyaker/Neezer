@@ -312,18 +312,15 @@ fn decode(raw: &str) -> String {
     let mut index = 0;
     while index < bytes.len() {
         match bytes[index] {
-            b'%' if index + 2 < bytes.len() => {
-                let hex = &raw[index + 1..index + 3];
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        index += 3;
-                    }
-                    Err(_) => {
-                        out.push(b'%');
-                        index += 1;
-                    }
-                }
+            // The two digits are read as BYTES: slicing the `str` here would
+            // cut a multi-byte character in half after `%a` (a panic, which
+            // UniFFI hands the shell as an exception it does not catch).
+            b'%' if index + 2 < bytes.len()
+                && bytes[index + 1].is_ascii_hexdigit()
+                && bytes[index + 2].is_ascii_hexdigit() =>
+            {
+                out.push(hex_value(bytes[index + 1]) << 4 | hex_value(bytes[index + 2]));
+                index += 3;
             }
             b'+' => {
                 out.push(b' ');
@@ -336,6 +333,15 @@ fn decode(raw: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One ASCII hex digit's value (the caller checked `is_ascii_hexdigit`).
+fn hex_value(digit: u8) -> u8 {
+    match digit {
+        b'0'..=b'9' => digit - b'0',
+        b'a'..=b'f' => digit - b'a' + 10,
+        _ => digit - b'A' + 10,
+    }
 }
 
 #[cfg(test)]
@@ -538,5 +544,38 @@ mod tests {
         assert_eq!(decode("100%"), "100%");
         assert_eq!(decode("%zz"), "%zz");
         assert_eq!(decode("caf%C3%A9"), "café");
+    }
+
+    /// A `%` followed by one ASCII character and the first byte of a multi-byte
+    /// one used to slice a `str` mid-character: a panic, which UniFFI turns into
+    /// an exception the shell's `openLink` does not catch — an app crash from any
+    /// shared text or `neezer://` intent (audit 2026-12-08, MOBILERS03-13).
+    #[test]
+    fn a_broken_escape_before_a_wide_character_is_kept_not_a_panic() {
+        assert_eq!(decode("%aé"), "%aé");
+        assert_eq!(decode("50%oé"), "50%oé");
+        assert_eq!(decode("%é"), "%é");
+        assert_eq!(decode("%a"), "%a");
+        assert_eq!(decode("%"), "%");
+        assert_eq!(decode("%4"), "%4");
+        assert_eq!(decode("%41%e9"), "A\u{FFFD}");
+        assert_eq!(
+            parse("neezer://search/%aé"),
+            Some(AppLink::Search {
+                q: Some("%aé".into())
+            })
+        );
+        assert_eq!(
+            parse("https://neezer.example/app/#/search/50%oé"),
+            Some(AppLink::Search {
+                q: Some("50%oé".into())
+            })
+        );
+        // Every prefix of a hostile string: never a panic.
+        let hostile = "%\u{e9}%a\u{e9}%%\u{1F600}%f\u{1F600}%ff";
+        for end in (0..=hostile.len()).filter(|end| hostile.is_char_boundary(*end)) {
+            let _ = decode(&hostile[..end]);
+            let _ = parse(&format!("neezer://search/{}", &hostile[..end]));
+        }
     }
 }

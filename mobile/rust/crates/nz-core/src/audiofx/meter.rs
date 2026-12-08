@@ -312,6 +312,9 @@ pub struct MeterSession {
     frames: Arc<AtomicU64>,
     changes: Sender<String>,
     handle: Option<std::thread::JoinHandle<()>>,
+    /// Run once when the session ends (stopped or dropped): what the card
+    /// switched on for its own reading, it switches off.
+    on_stop: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl MeterSession {
@@ -422,7 +425,16 @@ impl MeterSession {
             frames,
             changes,
             handle,
+            on_stop: None,
         }
+    }
+
+    /// What to undo when the session ends, run exactly once: after the join in
+    /// [`MeterSession::stop_and_join`], or on drop.
+    #[must_use]
+    pub fn on_stop(mut self, undo: Box<dyn FnOnce() + Send>) -> MeterSession {
+        self.on_stop = Some(undo);
+        self
     }
 
     /// A deliberate change (a band, the switch, a preset, the bass, the level):
@@ -449,6 +461,9 @@ impl MeterSession {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
+        if let Some(undo) = self.on_stop.take() {
+            undo();
+        }
     }
 }
 
@@ -458,6 +473,9 @@ impl Drop for MeterSession {
         // enough, the thread leaves at its next wake-up with no join needed (it
         // borrows no runtime, worker rule 5).
         self.stop.store(true, Ordering::Release);
+        if let Some(undo) = self.on_stop.take() {
+            undo();
+        }
     }
 }
 

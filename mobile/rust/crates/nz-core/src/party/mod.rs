@@ -113,6 +113,8 @@ struct Inner {
     phase: Mutex<Phase>,
     /// The dead-link or failure sentence, kept while no `nz-party` view exists.
     error: Mutex<Option<String>>,
+    /// The host tick's copy of the queue's rows, rebuilt on a queue change only.
+    host_rows: Mutex<host::NextRows>,
 }
 
 static SERVICE: OnceLock<Arc<Party>> = OnceLock::new();
@@ -143,6 +145,7 @@ pub fn attach(core: &Arc<Core>, player: Option<Arc<Player>>) -> Arc<Party> {
             prefs: Mutex::new(store::load(core.cache())),
             phase: Mutex::new(Phase::Idle),
             error: Mutex::new(None),
+            host_rows: Mutex::new(host::NextRows::default()),
         });
         if let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -414,6 +417,12 @@ impl Party {
         if self.host_running() {
             self.end_host().await;
         }
+        // One seat per device: a second « Rejoindre » (a double tap, another
+        // party) gives the first seat back BEFORE taking a new one, as the SPA
+        // leaves its session when its page goes (`Party.svelte#onDestroy`).
+        // `Guest::start` would otherwise stop the old loops and forget its
+        // `lid` without the `POST /leave`: the room counted a ghost.
+        self.leave_guest();
         let Some(state) = guest::peek(&api, id).await? else {
             lock(&self.inner.phase).clone_from(&Phase::Missing);
             self.publish_now();
@@ -529,7 +538,12 @@ impl Party {
             return false;
         };
         let gaps = host.gaps();
-        let snapshot = host::snapshot(player, &player.party(), &gaps);
+        let snapshot = host::snapshot_with(
+            player,
+            &player.party(),
+            &gaps,
+            &mut lock(&self.inner.host_rows),
+        );
         host.tick(snapshot.as_ref())
     }
 

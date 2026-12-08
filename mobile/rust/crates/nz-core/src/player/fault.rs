@@ -308,6 +308,31 @@ mod tests {
         assert_eq!(faults.failed(Some(&not_found()), true, false), Action::Skip);
     }
 
+    /// A command of the person (a tap, « Réessayer ») gives the link a fresh
+    /// 2/5/10 s ladder, as the old app's `cancelRetry()` did on every command
+    /// (`NativeAudio.kt`); the skip streak is only cleared by a title that
+    /// plays (`faultSkips = 0` on `STATE_READY`), so a list of unplayable rows
+    /// still stops. The caller is `Player::command` (MOBILERS04-07).
+    #[test]
+    fn a_command_gives_the_link_a_fresh_ladder_and_keeps_the_streak() {
+        let mut faults = Faults::new();
+        faults.failed(Some(&not_found()), true, false);
+        for _ in 0..3 {
+            faults.failed(Some(&SourceError::Offline), true, false);
+        }
+        assert_eq!(
+            faults.failed(Some(&SourceError::Offline), true, false),
+            Action::Stall
+        );
+        faults.reloaded();
+        assert_eq!(
+            faults.failed(Some(&SourceError::Offline), true, false),
+            Action::Retry(Duration::from_secs(2)),
+            "the person's retry is retried, not stalled at once"
+        );
+        assert_eq!(faults.skips(), 1, "the streak survives a command");
+    }
+
     /// The 5xx/4xx distinction is the whole point of keeping the typed cause.
     #[test]
     fn only_a_server_failure_over_500_is_retryable() {

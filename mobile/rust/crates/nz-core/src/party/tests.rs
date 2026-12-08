@@ -628,6 +628,27 @@ fn the_party_costs_the_pages_requests_and_never_more() {
         println!(
             "MEASURE party join: {party_requests} requests (the card + the seat), phase Joining"
         );
+        // MOBILERS04-06: a second « Rejoindre » (a double tap, another party)
+        // gives the first seat back BEFORE taking a new one — the SPA leaves
+        // its session when the page goes (`Party.svelte#onDestroy`). It used to
+        // drop the first guest without its `POST /leave`: two seats held.
+        server.forget();
+        party.join(LIVE, "Salon").await.expect("the second seat");
+        let leave = format!("POST /api/party/{LIVE}/leave");
+        assert!(
+            wait_route(&server, &leave, Duration::from_secs(5)),
+            "the first seat is given back: {:?}",
+            server.routes()
+        );
+        let routes = server.routes();
+        let seats = |needle: &str| {
+            routes
+                .iter()
+                .filter(|route| route.ends_with(needle))
+                .count()
+        };
+        assert_eq!((seats("/join"), seats("/leave")), (1, 1), "{routes:?}");
+        println!("MEASURE party join twice: 1 seat taken, 1 given back");
         party.leave().await.expect("leaving is a request");
         assert_eq!(party.view().phase, Phase::Left);
         println!("MEASURE party leave: 1 request (the seat goes), phase Left");

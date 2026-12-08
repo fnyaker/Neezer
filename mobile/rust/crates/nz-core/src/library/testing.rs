@@ -402,6 +402,7 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("GET", "/api/me/dislikes") => ok(DISLIKES),
         ("GET", "/api/unavailable") => ok(UNAVAILABLE),
         ("GET", "/api/upload/usage") => ok(USAGE),
+        ("POST", "/api/upload") => ok(r#"{"count":1,"skipped":[]}"#),
         ("GET", "/api/history") => {
             if path.contains("outcome=skip") {
                 ok(EMPTY_HISTORY)
@@ -460,6 +461,11 @@ impl TempDir {
         std::fs::create_dir_all(path.join("data")).expect("data dir");
         std::fs::create_dir_all(path.join("cache")).expect("cache dir");
         TempDir { path }
+    }
+
+    /// The directory itself (a test's own files go here).
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
     }
 
     /// A core over this directory, built the way `NzBridge.install` builds it.

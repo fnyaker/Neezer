@@ -65,9 +65,11 @@ impl StreamOpener for Delegate {
 /// The engine's opener: the server's, or a peer's when one has the track.
 pub struct PlayerSource {
     inner: Arc<dyn StreamOpener>,
-    /// Built on first use, once a node exists, and kept: the sticky map of a
-    /// listening session lives in it.
-    peer: RwLock<Option<Arc<dyn StreamOpener>>>,
+    /// Built on first use, once a node exists, and kept while THAT node runs
+    /// (the sticky map of a listening session lives in it): the number is the
+    /// node's [`LanCore::generation`](super::LanCore::generation), so a node
+    /// stopped or replaced (a logout, another account) is never asked again.
+    peer: RwLock<Option<(u64, Arc<dyn StreamOpener>)>>,
     /// The node this source was pinned to, for a test that owns two in one
     /// process. `None` means "the process's own", looked up when it is used.
     fixed: Option<Lan>,
@@ -103,25 +105,41 @@ impl PlayerSource {
         })
     }
 
-    /// The peer-first opener, built the first time a node exists.
+    /// The peer-first opener over the node that runs NOW, built once per node.
     ///
-    /// `None` is not an error: no node yet means the server answers, exactly like
-    /// the desktop's "no connected peer has it, 0 ms added".
+    /// `None` is not an error: no node (or a node whose session ended) means the
+    /// server answers, exactly like the desktop's "no connected peer has it,
+    /// 0 ms added".
     fn peer(&self) -> Option<Arc<dyn StreamOpener>> {
+        // A pinned node is generation 0 for ever; the process's node is looked
+        // up on every use, which is one short lock (`super::get`).
+        let node = match &self.fixed {
+            Some(_) => None,
+            None => Some(super::get()?),
+        };
+        let generation = node.as_ref().map_or(0, |node| node.generation());
         if let Ok(guard) = self.peer.read()
-            && let Some(peer) = guard.as_ref()
+            && let Some((built_for, peer)) = guard.as_ref()
+            && *built_for == generation
         {
             return Some(Arc::clone(peer));
         }
-        let lan = match &self.fixed {
-            Some(lan) => lan.clone(),
-            None => super::get()?.lan(),
+        let lan = match (&self.fixed, &node) {
+            (Some(lan), _) => lan.clone(),
+            (None, Some(node)) => node.lan(),
+            (None, None) => return None,
         };
         let adapter: Arc<dyn StreamOpener> =
             Arc::new(PeerFirstOpener::new(Delegate(Arc::clone(&self.inner)), lan));
         let mut guard = self.peer.write().unwrap_or_else(|error| error.into_inner());
-        let chosen = guard.get_or_insert(Arc::clone(&adapter));
-        Some(Arc::clone(chosen))
+        match guard.as_ref() {
+            // Another caller built it for the same node meanwhile: keep theirs.
+            Some((built_for, peer)) if *built_for == generation => Some(Arc::clone(peer)),
+            _ => {
+                *guard = Some((generation, Arc::clone(&adapter)));
+                Some(adapter)
+            }
+        }
     }
 
     /// Whether a peer is consulted for the next load (a screen's diagnostic, and

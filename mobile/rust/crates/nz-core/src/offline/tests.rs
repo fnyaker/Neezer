@@ -441,6 +441,10 @@ async fn clearing_every_download_leaves_nothing_on_the_device() {
         "no label survives to a restart"
     );
     assert!(
+        set_blob(&core, "playlist:42").is_none(),
+        "the set's own blob goes with it (MOBILERS04-02)"
+    );
+    assert!(
         api.stats().iter().all(|row| row.requests == 0),
         "clearing is local: {:?}",
         api.stats()
@@ -987,6 +991,12 @@ async fn a_row_uuid_reaches_the_title_stored_by_its_stream_id() {
         offline.is_downloaded("row-601"),
         "the UUID says « téléchargé »"
     );
+    // MOBILERS04-03: the « titres téléchargés seulement » filter agrees with
+    // `is_downloaded` — a queue keyed by UUID keeps its titles.
+    assert_eq!(
+        offline.keep_downloaded(&["row-601".to_owned(), "row-999".to_owned(), "602".to_owned()]),
+        vec!["row-601".to_owned(), "602".to_owned()]
+    );
 
     let asked = server.hits("601");
     let single = offline
@@ -1097,4 +1107,127 @@ async fn a_setting_written_in_reglages_reaches_the_worker() {
         .await
     );
     offline.shutdown();
+}
+
+/// MOBILERS04-04: a request that rings while the loop is busy (between two
+/// waits) is KEPT, so the next wait ends on it rather than on its poll timeout.
+/// The event is the answer of `wait`, never a clock: with the old bare
+/// `Condvar`, the same sequence answered "timed out" (see the fixed report).
+#[test]
+fn a_ring_before_the_wait_is_not_lost() {
+    let bell = super::Doorbell::default();
+    bell.ring();
+    assert!(
+        bell.wait(Duration::from_secs(60)),
+        "the ring that came first ends the wait"
+    );
+    // Consumed: the next wait is a plain poll.
+    assert!(!bell.wait(Duration::from_millis(1)));
+    // And a ring from another thread wakes a sleeping loop.
+    let bell = std::sync::Arc::new(super::Doorbell::default());
+    let ringer = {
+        let bell = std::sync::Arc::clone(&bell);
+        std::thread::spawn(move || bell.ring())
+    };
+    assert!(bell.wait(Duration::from_secs(60)));
+    ringer.join().expect("the ringer");
+}
+
+/// The set's labels as they sit in `kv` (`offline.set.<context>`).
+fn set_blob(core: &Core, context: &str) -> Option<QueuedSet> {
+    core.cache()
+        .kv()
+        .get::<QueuedSet>(&format!("{KEY_SET_PREFIX}{context}"))
+}
+
+/// MOBILERS04-02: taking a set back (or binning its last title) deletes its
+/// `offline.set.<context>` blob. Only the index forgot it, so every removed
+/// set's labels stayed in SQLite for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_set_leaves_no_blob_behind() {
+    let scratch = Scratch::new("blob");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["101", "102"], 4 * 1024),
+        playlist_json("42", "Nuit", &["101", "102"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline
+        .add_set("playlist", "42", "OPUS_320", "", "")
+        .await
+        .expect("queued");
+    assert!(set_blob(&core, "playlist:42").is_some(), "labelled at once");
+    assert!(
+        wait_until(Duration::from_secs(30), || offline.state().storage.tracks
+            == 2)
+        .await,
+        "both titles land"
+    );
+
+    // Binning the titles one by one: the blob shrinks, then goes.
+    offline.remove_download("101").await.expect("binned");
+    assert_eq!(
+        set_blob(&core, "playlist:42").map(|set| set.tracks.len()),
+        Some(1)
+    );
+    offline.remove_download("102").await.expect("binned");
+    assert!(
+        set_blob(&core, "playlist:42").is_none(),
+        "a set with no title left has no blob"
+    );
+
+    // Queued again, then taken back as a set.
+    offline
+        .add_set("playlist", "42", "OPUS_320", "", "")
+        .await
+        .expect("queued again");
+    assert!(set_blob(&core, "playlist:42").is_some());
+    offline
+        .remove_set("playlist", "42")
+        .await
+        .expect("taken back");
+    assert!(
+        set_blob(&core, "playlist:42").is_none(),
+        "remove_set deletes it"
+    );
+    assert!(load_labels(core.cache()).is_empty());
+    offline.shutdown();
+}
+
+/// MOBILERS04-O2: the one-pass label index answers, title for title, what the
+/// per-title scan answered — including a title two sets both label (the first
+/// set in the map's own order wins in both) — over 40 sets × 200 titles.
+#[test]
+fn the_label_index_agrees_with_the_scan() {
+    let mut labels: HashMap<String, QueuedSet> = HashMap::new();
+    for set in 0..40 {
+        let tracks = (0..200)
+            .map(|n| TrackLabel {
+                // Half the ids are shared with the next set.
+                id: format!("{}", set * 100 + n),
+                title: format!("set {set} title {n}"),
+                ..TrackLabel::default()
+            })
+            .collect();
+        labels.insert(
+            format!("playlist:{set}"),
+            QueuedSet {
+                title: format!("set {set}"),
+                tracks,
+            },
+        );
+    }
+    let index = label_index(&labels);
+    let mut compared = 0;
+    for id in (0..4_200).map(|n| n.to_string()) {
+        assert_eq!(
+            index.get(id.as_str()).copied(),
+            find_label(&labels, &id),
+            "{id}"
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 4_200);
+    assert_eq!(index.len(), 4_100, "every labelled id once");
 }

@@ -456,6 +456,125 @@ mod tests {
         assert!(!gate.get());
     }
 
+    /// What one request of the matrix looked like on the wire.
+    #[derive(Debug, Clone)]
+    struct Seen {
+        method: String,
+        path: String,
+        background: bool,
+    }
+
+    /// A server that answers the matrix's three routes and records whether each
+    /// request announced itself as background (`X-NS-Background: 1`, which
+    /// `nz-api` sends for the Prefetch and Bulk lanes and never for User).
+    fn matrix_server() -> (String, Arc<std::sync::Mutex<Vec<Seen>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<Seen>::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    loop {
+                        let mut head = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") {
+                            match stream.read(&mut byte) {
+                                Ok(1) => head.push(byte[0]),
+                                _ => return,
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&head).to_string();
+                        let mut lines = text.split("\r\n");
+                        let request: Vec<&str> =
+                            lines.next().unwrap_or_default().split(' ').collect();
+                        let mut length = 0usize;
+                        let mut background = false;
+                        for line in lines {
+                            let Some((name, value)) = line.split_once(':') else {
+                                continue;
+                            };
+                            if name.eq_ignore_ascii_case("content-length") {
+                                length = value.trim().parse().unwrap_or(0);
+                            }
+                            if name.eq_ignore_ascii_case("x-ns-background") {
+                                background = value.trim() == "1";
+                            }
+                        }
+                        let mut body = vec![0u8; length];
+                        if stream.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        let method = request.first().copied().unwrap_or_default().to_owned();
+                        let path = request.get(1).copied().unwrap_or_default().to_owned();
+                        let route = path.split('?').next().unwrap_or_default().to_owned();
+                        log.lock().unwrap_or_else(|e| e.into_inner()).push(Seen {
+                            method: method.clone(),
+                            path: route.clone(),
+                            background,
+                        });
+                        let answer = match (method.as_str(), route.as_str()) {
+                            ("GET", "/api/genre/labelled") => {
+                                r#"{"labelled":[{"id":"1","title":"Un","artist":"A","tag":{"name":"Techno"}},{"id":"2","title":"Deux","artist":"B","tag":{"name":"House"}}]}"#
+                            }
+                            ("POST", "/api/genre/embeddings") => r#"{"embeddings":{}}"#,
+                            ("GET", "/api/genre/pool") => r#"{"ids":[]}"#,
+                            _ => r#"{}"#,
+                        };
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
+                            answer.len(),
+                            answer
+                        );
+                        if stream.write_all(reply.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    /// **A training run's network is background work** (rule 1, c): the
+    /// labelled list and every batch of vectors (≈ 1 MB each) go on the Bulk
+    /// lane, which waits for a quiet link and announces itself to the server —
+    /// never on the User lane a tapped track uses (audit 2026-12-08,
+    /// MOBILERS03-01; the desktop's studio already sends them on Bulk).
+    #[tokio::test]
+    async fn the_training_matrix_is_read_on_the_bulk_lane() {
+        let (base, seen) = matrix_server();
+        let api = nz_api::Api::builder(base).build().expect("a client");
+        // The vectors are absent, so preparing fails after the reads: what this
+        // test measures is the reads themselves.
+        let _ = read_matrix(&api, true).await;
+        let seen = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let matrix: Vec<&Seen> = seen
+            .iter()
+            .filter(|hit| hit.path.starts_with("/api/genre/"))
+            .collect();
+        assert!(
+            matrix
+                .iter()
+                .any(|hit| hit.method == "GET" && hit.path == "/api/genre/labelled"),
+            "the labelled list was read: {seen:?}"
+        );
+        assert!(
+            matrix
+                .iter()
+                .any(|hit| hit.method == "POST" && hit.path == "/api/genre/embeddings"),
+            "the vectors were asked: {seen:?}"
+        );
+        let foreground: Vec<&&Seen> = matrix.iter().filter(|hit| !hit.background).collect();
+        assert!(
+            foreground.is_empty(),
+            "the training matrix went on the User lane: {foreground:?}"
+        );
+    }
+
     /// A stored mode key names a mode, and an unknown one is the default: a
     /// setting edited by hand never panics a training run.
     #[test]

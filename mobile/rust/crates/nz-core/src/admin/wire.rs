@@ -30,7 +30,8 @@
 //!   process killed mid-write leaves the previous copy rather than half of one.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use nz_api::{Api, Lane, Method};
 use nz_model::{
@@ -446,16 +447,31 @@ impl Snapshot {
 
     /// Writes one card and keeps the others: a card's read is the only thing
     /// that may replace it.
+    ///
+    /// *Serveur* reads its eleven cards in parallel, so this read-modify-write
+    /// is serialised: without the lock two writers read the same old copy and
+    /// the second rename drops the first card (172 rounds of 200 lost one in
+    /// `concurrent_card_writes_keep_every_card`). Every writer also has its own
+    /// temporary, so two bodies never interleave in one `.part` file. The lock
+    /// covers a small synchronous file write and nothing awaits inside it.
     pub(super) fn write(core: &Core, change: impl FnOnce(&mut Snapshot)) {
+        static LOCK: Mutex<()> = Mutex::new(());
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let _guard = LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let mut snapshot = Snapshot::read(core);
         change(&mut snapshot);
         let path = snapshot_path(core);
         let Ok(body) = serde_json::to_vec(&snapshot) else {
             return;
         };
-        let temporary = path.with_extension("json.part");
-        if std::fs::write(&temporary, &body).is_ok() {
-            let _ = std::fs::rename(&temporary, &path);
+        let temporary = path.with_extension(format!(
+            "json.{}-{}.part",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::write(&temporary, &body).is_err() || std::fs::rename(&temporary, &path).is_err()
+        {
+            let _ = std::fs::remove_file(&temporary);
         }
     }
 
@@ -559,5 +575,70 @@ mod tests {
         assert_eq!(snapshot.storage.expect("storage").archive_bytes, 42);
         assert_eq!(snapshot.credits.expect("credits").tracks, 7);
         assert!(snapshot.transcribe.is_none());
+    }
+
+    /// *Serveur* reads its cards IN PARALLEL (`AdminModel.loadServer`, eleven
+    /// `card()` on `Dispatchers.IO`), so three writers of three different cards
+    /// that land together must leave the three cards: no lost update, no torn
+    /// file that parses as an empty copy. Counted over many rounds, each one
+    /// released by a barrier so the writers really overlap.
+    #[test]
+    fn concurrent_card_writes_keep_every_card() {
+        let dir = crate::admin::testing::TempDir::new("admin-snapshot-race");
+        let core = std::sync::Arc::new(dir.core());
+        let rounds = 200;
+        let mut lost = 0;
+        for round in 0..rounds {
+            let _ = std::fs::remove_file(snapshot_path(&core));
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+            let writers: Vec<std::thread::JoinHandle<()>> = (0..3)
+                .map(|card| {
+                    let core = std::sync::Arc::clone(&core);
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        Snapshot::write(&core, |snapshot| match card {
+                            0 => {
+                                snapshot.storage = Some(Storage {
+                                    archive_bytes: round,
+                                    ..Storage::default()
+                                });
+                            }
+                            1 => {
+                                snapshot.credits = Some(CreditsBackfill {
+                                    tracks: round as u32,
+                                    ..CreditsBackfill::default()
+                                });
+                            }
+                            _ => snapshot.analysis = Some(super::super::AnalysisJob::default()),
+                        });
+                    })
+                })
+                .collect();
+            for writer in writers {
+                writer.join().expect("a writer");
+            }
+            let snapshot = Snapshot::read(&core);
+            if snapshot.storage.is_none()
+                || snapshot.credits.is_none()
+                || snapshot.analysis.is_none()
+            {
+                lost += 1;
+            }
+        }
+        assert_eq!(lost, 0, "{lost} of {rounds} rounds lost a card");
+        let leftovers: Vec<_> = std::fs::read_dir(dir_of(&core))
+            .expect("the cache dir")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temporary left: {leftovers:?}");
+    }
+
+    fn dir_of(core: &Core) -> PathBuf {
+        snapshot_path(core)
+            .parent()
+            .expect("the copy has a directory")
+            .to_path_buf()
     }
 }

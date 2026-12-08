@@ -65,6 +65,16 @@ impl Sleep {
         }
     }
 
+    /// A minutes timer whose deadline is `ends_at_ms` on the player's clock: a
+    /// test cannot wait the minute the public command's smallest step is.
+    #[cfg(test)]
+    pub fn ending_at(ends_at_ms: u64) -> Sleep {
+        Sleep {
+            ends_at_ms: Some(ends_at_ms),
+            end_of_track: false,
+        }
+    }
+
     pub fn at_end_of_track(&self) -> bool {
         self.end_of_track
     }

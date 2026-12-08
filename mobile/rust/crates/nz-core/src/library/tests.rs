@@ -733,3 +733,121 @@ async fn a_missing_copy_of_the_hearts_is_looked_for_once() {
         "the answer lands"
     );
 }
+
+/// **A refused folder write puts the device's copy back** (the module note's
+/// promise: « sends, and puts the previous body back on failure »). Before the
+/// fix the refused folder stayed in the kept tree: the next open — and every
+/// offline open — painted a folder the server never made, and a later move into
+/// it sent its phantom id (audit 2026-12-08, MOBILERS03-09).
+#[tokio::test]
+async fn a_refused_folder_write_puts_the_kept_tree_back() {
+    let (server, _dir, core) = configured().await;
+    core.library_playlists().await.expect("the tree");
+    let before = core.cached_library_playlists().expect("the copy");
+    assert_eq!(before.folders.len(), 2);
+
+    server.break_route("/api/playlist-folders", 500);
+    assert!(
+        core.create_folder("Fantôme").await.is_err(),
+        "the server refused"
+    );
+    let kept = core.cached_library_playlists().expect("the copy");
+    assert_eq!(
+        kept.folders.len(),
+        2,
+        "the refused folder must not stay on the device"
+    );
+
+    // A refused move: the copy still holds the playlist where the server has it.
+    let folder = "ffffffff-1111-4111-8111-000000000002";
+    let route = format!("/api/playlist-folders/{folder}/order");
+    server.break_route(&route, 503);
+    let moved = "aaaaaaaa-1111-4111-8111-000000000002";
+    assert!(core.move_playlist_to(moved, Some(folder)).await.is_err());
+    let kept = core.cached_library_playlists().expect("the copy");
+    let row = kept
+        .playlists
+        .iter()
+        .find(|playlist| playlist.id == moved)
+        .expect("the playlist");
+    let was = before
+        .playlists
+        .iter()
+        .find(|playlist| playlist.id == moved)
+        .expect("the playlist");
+    assert_eq!(
+        row.folder_id, was.folder_id,
+        "the refused move must not stay on the device"
+    );
+}
+
+/// **A reorder aimed at a folder that no longer exists loses no playlist**:
+/// the rows it names stay in the tree (in « Sans dossier »), and the reorder
+/// itself is refused with a cause before any request (MOBILERS03-10).
+#[tokio::test]
+async fn a_reorder_into_a_vanished_folder_drops_nothing() {
+    let (server, _dir, core) = configured().await;
+    let tree = core.library_playlists().await.expect("the tree");
+    let count = tree.playlists.len();
+    let ids: Vec<String> = tree.playlists.iter().map(|row| row.id.clone()).collect();
+    let kept = order_container(&tree.playlists, &tree.folders, Some("zz-gone"), &ids[..1]);
+    assert_eq!(
+        kept.len(),
+        count,
+        "a row named for an unknown folder vanished"
+    );
+
+    server.forget();
+    let refused = core.reorder_container(Some("zz-gone"), &ids[..1]).await;
+    assert!(
+        matches!(refused, Err(CoreError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        server.count(),
+        0,
+        "nothing is asked for a folder that is gone"
+    );
+    assert_eq!(
+        core.cached_library_playlists()
+            .map(|tree| tree.playlists.len()),
+        Some(count)
+    );
+}
+
+/// **The history's most-played titles are not hearts**: the summary carries no
+/// star, so a row says « aimé » only when the person liked it — not because it
+/// was played often (audit 2026-12-08, MOBILERS03-11).
+#[tokio::test]
+async fn the_most_played_titles_are_not_marked_liked() {
+    let (_server, _dir, core) = configured().await;
+    let page = core
+        .history(None, None, None, HISTORY_PAGE)
+        .await
+        .expect("the first page");
+    assert!(!page.summary.top_tracks.is_empty(), "the fixture has one");
+    assert!(
+        page.summary.top_tracks.iter().all(|top| !top.row.liked),
+        "a most-played title was drawn as liked"
+    );
+}
+
+/// **An upload forgets the copy of « Mes fichiers »**: the next open asks the
+/// server instead of painting a list without the new file (MOBILERS03-12).
+#[tokio::test]
+async fn an_upload_forgets_the_kept_local_files() {
+    let (server, dir, core) = configured().await;
+    core.local().await.expect("« Mes fichiers »");
+    assert!(core.cached_local().is_some(), "kept for the next visit");
+    let file = dir.path().join("titre.flac");
+    std::fs::write(&file, b"fLaC-not-really").expect("a file to send");
+    server.forget();
+    core.upload_file(&file.to_string_lossy(), "titre.flac")
+        .await
+        .expect("imported");
+    assert_eq!(server.routes(), ["POST /api/upload"]);
+    assert!(
+        core.cached_local().is_none(),
+        "the copy without the new file must not be painted"
+    );
+}

@@ -144,9 +144,13 @@ pub fn parse(media_id: &str) -> Option<(Request, &str)> {
 }
 
 /// `true` for an id made of the characters every route argument here uses.
+///
+/// An argument made of dots only is refused: `..` and `.` are dot segments the
+/// URL parser resolves, so `/playlist/..` would be a GET on `/api/`.
 fn valid(argument: &str) -> bool {
     !argument.is_empty()
         && argument.len() <= 160
+        && argument.chars().any(|c| c != '.')
         && argument
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
@@ -400,7 +404,9 @@ impl Core {
                     return Ok(items);
                 }
                 let items = self.auto_fetch(request, argument, Lane::Prefetch).await?;
-                store::write(self, &self.auto_owner(), parent, &items)?;
+                // The answer is in hand: a copy that cannot be written (a full
+                // cache directory) never costs the car (`store`'s contract).
+                let _ = store::write(self, &self.auto_owner(), parent, &items);
                 Ok(items)
             }
         }
@@ -431,7 +437,7 @@ impl Core {
                     _ if request == Request::Downloads => self.auto_downloads(),
                     _ => {
                         let items = self.auto_fetch(request, argument, Lane::User).await?;
-                        store::write(self, &self.auto_owner(), media_id, &items)?;
+                        let _ = store::write(self, &self.auto_owner(), media_id, &items);
                         items
                     }
                 };
