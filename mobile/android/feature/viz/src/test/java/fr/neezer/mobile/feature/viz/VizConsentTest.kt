@@ -35,7 +35,7 @@ class VizConsentTest {
     val rule = createAndroidComposeRule<ComponentActivity>()
 
     /** The sheet with the visualiser's own words, and what a tap counted. */
-    private fun show(accepted: () -> Unit) {
+    private fun show(spaPromises: Boolean = true, accepted: () -> Unit) {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre) {
@@ -44,6 +44,7 @@ class VizConsentTest {
                     subtitle = VizCopy.FLASH_VIZ_SUBTITLE,
                     body = VizCopy.FLASH_VIZ_BODY,
                     reduced = false,
+                    spaPromises = spaPromises,
                     onAccept = accepted,
                     onDismiss = {},
                 )
@@ -80,5 +81,17 @@ class VizConsentTest {
         rule.waitForIdle()
         rule.onNodeWithText(VizCopy.FLASH_ACCEPT).assertIsEnabled().performClick()
         assertEquals("le consentement est parti une fois", 1, accepted)
+    }
+
+    /**
+     * MOBILEKT09-09: the visualiser's sheet must not promise a separate screen nor that
+     * the system's « réduire les animations » cuts it off: neither is true here.
+     */
+    @Test
+    fun theVisualiserSheetMakesNoPromiseTheScreenDoesNotKeep() {
+        show(spaPromises = false) {}
+        rule.onNodeWithText(VizCopy.FLASH_ROOM).assertDoesNotExist()
+        rule.onNodeWithText(VizCopy.FLASH_REVERSIBLE).assertDoesNotExist()
+        rule.onNodeWithText(VizCopy.FLASH_VIZ_BODY).assertIsDisplayed()
     }
 }

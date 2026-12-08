@@ -105,7 +105,7 @@ private enum class HistoryPhase { Loading, Failed, Empty, Content }
 
 private fun historyPhase(state: HistoryModel.State): HistoryPhase = when {
     state.failure != null -> HistoryPhase.Failed
-    state.screen is ScreenState.Loading && state.summary == null -> HistoryPhase.Loading
+    state.screen is ScreenState.Loading -> HistoryPhase.Loading
     state.events.isEmpty() -> HistoryPhase.Empty
     else -> HistoryPhase.Content
 }
@@ -256,7 +256,7 @@ fun rememberHistoryItems(
                     modifier = Modifier.nzPaneEnter(pane).padding(horizontal = NzSpacing.pageX),
                 )
             }
-        } else if (state.screen is ScreenState.Loading && state.summary == null) {
+        } else if (state.screen is ScreenState.Loading) {
             item(key = "history-skeleton") {
                 Skeleton(
                     kind = NzSkeletonKind.List,

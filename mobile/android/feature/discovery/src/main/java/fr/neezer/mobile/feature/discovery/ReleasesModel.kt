@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.discovery
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -71,7 +72,7 @@ class ReleasesModel(
     ) {
         val data: ReleasesData? get() = (screen as? ScreenState.Ready)?.data
 
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
 
         val shelves: List<ReleaseShelfData> get() = data?.shelves.orEmpty()
 
@@ -145,7 +146,8 @@ class ReleasesModel(
         if (count == 0) return
         scope.launch {
             val rows = withContext(io) { service.releasesTracks() }
-            player.play(rows, 0, CONTEXT_RELEASES, "")
+            // `rows.all()` pages through FFI: off the main thread, like the read.
+            player.playList(withContext(io) { rows.all() }, 0, CONTEXT_RELEASES, "")
         }
     }
 
@@ -182,7 +184,7 @@ class ReleasesModel(
                 toast("Cette sortie n'a pas encore ses titres.")
                 return@launch
             }
-            player.play(rows, start, CONTEXT_ALBUM, group.release.key)
+            player.playList(withContext(io) { rows.all() }, start, CONTEXT_ALBUM, group.release.key)
         }
     }
 
@@ -240,7 +242,7 @@ class ReleaseShelfModel(
     ) {
         val page: ShelfPage? get() = (screen as? ScreenState.Ready)?.data
 
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
 
         val searching: Boolean get() = query.isNotBlank()
     }

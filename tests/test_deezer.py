@@ -1133,7 +1133,10 @@ class DeezerTestCase(TestBase):
 
         self.provider.resolve = lambda sng_id, quality=None: ("u", "FLAC", info, sng_id)
 
+        downloads = []
+
         def fake_dl(url, tid, dest):
+            downloads.append(tid)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as fh:
                 fh.write(b"\x00" * 2048)
@@ -1147,6 +1150,7 @@ class DeezerTestCase(TestBase):
         pf._queue.join()
 
         self.assertTrue(os.path.isfile(track.path))
+        self.assertEqual(len(downloads), 1, downloads)
 
 
 if __name__ == "__main__":

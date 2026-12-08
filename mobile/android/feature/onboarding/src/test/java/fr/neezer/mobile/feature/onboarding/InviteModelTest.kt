@@ -146,6 +146,25 @@ class InviteModelTest {
         assertTrue(service.calls.isEmpty())
     }
 
+    /** MOBILEKT06-I: an empty confirmation is a mismatch, not a pass. */
+    @Test
+    fun an_empty_confirmation_is_refused() = runTest {
+        val service = FakeInviteService()
+        val model = model(service)
+        model.start()
+        runCurrent()
+        service.calls.clear()
+        model.onUsername("elodie")
+        model.onPassword("une phrase de passe simple")
+        model.submit()
+        runCurrent()
+        assertTrue(service.calls.isEmpty())
+        assertEquals(
+            "Les deux mots de passe ne correspondent pas.",
+            model.state.value.fieldErrors[InviteModel.Field.Confirm],
+        )
+    }
+
     @Test
     fun a_valid_form_sends_the_folded_name_and_lands_where_the_account_says() = runTest {
         val service = FakeInviteService()

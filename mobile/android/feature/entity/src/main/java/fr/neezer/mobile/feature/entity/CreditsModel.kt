@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.entity
 
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.NzToasts
@@ -122,7 +123,7 @@ class TrackCreditsModel(
         val screen: ScreenState<TrackCreditsView> = ScreenState.Loading,
     ) {
         val data: TrackCreditsView? get() = (screen as? ScreenState.Ready)?.data
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
     }
 
     private val _state = MutableStateFlow(State())
@@ -181,7 +182,7 @@ class PersonModel(
         val shown: NzRowSource? = null,
     ) {
         val data: PersonView? get() = (screen as? ScreenState.Ready)?.data
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
         val tracks: NzRowSource? get() = shown ?: data?.tracks
 
         /** The header's subtitle: « 3 titres de la bibliothèque ». */

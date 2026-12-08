@@ -659,7 +659,9 @@ else
     done
     step "build the test APKs (no device work yet)"
     nz_gradle_android "${build_tasks[@]}" "${gradle_args[@]}"
-    pkill -f 'KotlinCompileDaemon' 2>/dev/null || true
+    # Only on a CI runner: elsewhere the pattern would kill other lots' Kotlin
+    # daemons on a shared machine (emu.sh: never pkill).
+    [[ -z ${CI:-} ]] || pkill -f 'KotlinCompileDaemon' 2>/dev/null || true
     printf 'memory_before_suites_mb=%s\n' "$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
 
     step "instrumented suites"

@@ -98,6 +98,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Rust
         run: |
@@ -148,6 +150,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Rust and the Android targets
         run: |
@@ -200,8 +204,11 @@ jobs:
             'mobile/rust/bindgen/**',
             'desktop/crates/**',
             'webapp/appcore/**',
-            'webapp/rhythm/**'
-            ) }}
+            'webapp/rhythm/**',
+            'webapp/measure/**',
+            'webapp/trainer/**',
+            'android/nscore/**'
+            ) }}-ndk${{ env.NDK_VERSION }}-cargo-ndk-4.1.2
 
       - name: Cache the cargo registry, binaries and target dir
         uses: actions/cache/restore@v4
@@ -347,10 +354,14 @@ jobs:
     # Bounded in time: this job measured max 29.7 min and p90 24.9 min; the worst
     # run of the sample lasted 165 min overall (run 45253172024, two attempts).
     timeout-minutes: 45
+    # Read only: this job runs npm/cargo/Gradle build scripts and holds the
+    # signing key. The release is written by `publish`, once every test is green.
     permissions:
-      contents: write # attach the native APKs to releases on tags
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -413,8 +424,10 @@ jobs:
       # graph. The tasks, their order and their failure semantics are unchanged:
       # `assembleRelease` alone only runs `lintVitalRelease`, which ignores an
       # error-level check (the old app's lesson, android.yaml), so the full
-      # `lintDebug` is still asked for explicitly, and a red test or lint error
-      # still stops the job before an APK exists.
+      # `lintDebug` is still asked for explicitly. The tests and the lint run in
+      # their own jobs now, so this job proves nothing about them: NOTHING is
+      # attached to a release until `publish` (below) sees `jvm`, `lint`,
+      # `emulator` and `instrumented` green.
       #
       # T3: `-Proborazzi.test.verify=true` makes every committed golden in
       # `mobile/android/screenshots` an INPUT of this job — a 1 dp change fails
@@ -606,7 +619,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: neezer-mobile-apk
-          path: mobile/android/app/build/outputs/apk/release/app-*.apk
+          path: |
+            mobile/android/app/build/outputs/apk/release/app-*.apk
+            mobile/android/app/build/outputs/apk/release/neezer-native*.apk
           if-no-files-found: error
 
       # A TAG SHIPS ALL THREE ABIs, and the check says so instead of trusting
@@ -629,54 +644,6 @@ jobs:
           fi
           echo "   tag build: all three ABIs ($wanted)"
 
-      # The release carries the native app under ITS OWN names, beside the
-      # WebView app's `neezer.apk` (android.yaml): a person must be able to tell
-      # which APK is which, and each app's updater asks its own route.
-      - name: Attach the native APKs to the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: |
-            mobile/android/app/build/outputs/apk/release/neezer-native.apk
-            mobile/android/app/build/outputs/apk/release/neezer-native-arm64-v8a.apk
-            mobile/android/app/build/outputs/apk/release/neezer-native-armeabi-v7a.apk
-            mobile/android/app/build/outputs/apk/release/neezer-native-x86_64.apk
-
-      - name: Verify the release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          wanted="neezer-native.apk neezer-native-arm64-v8a.apk neezer-native-armeabi-v7a.apk neezer-native-x86_64.apk"
-          for _ in 1 2 3 4 5 6; do
-            names=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
-            missing=""
-            for name in $wanted; do
-              echo "$names" | grep -qx "$name" || missing="$missing $name"
-            done
-            [ -z "$missing" ] && break
-            sleep 5
-          done
-          echo "$names"
-          if [ -n "$missing" ]; then
-            echo "::error::missing from $TAG:$missing"
-            exit 1
-          fi
-          rm -rf "$RUNNER_TEMP/assets" && mkdir -p "$RUNNER_TEMP/assets"
-          gh release download "$TAG" --pattern 'neezer-native*.apk' --dir "$RUNNER_TEMP/assets"
-          for name in $wanted; do
-            cmp "mobile/android/app/build/outputs/apk/release/$name" "$RUNNER_TEMP/assets/$name"
-            printf '   %-36s %s octets\n' "$name" "$(stat -c %s "$RUNNER_TEMP/assets/$name")"
-          done
-          # The WebView app's asset is android.yaml's, not this job's: its
-          # absence here proves nothing, but its presence under our names would.
-          if echo "$names" | grep -qx "neezer-native.apk" && echo "$names" | grep -qx "neezer.apk"; then
-            echo "   both apps' assets are on $TAG (neezer.apk is the WebView one)"
-          fi
-
   # The JVM suite (Robolectric, the Roborazzi goldens) beside `apk` and `lint`,
   # not before them on the same runner.
   jvm:
@@ -686,6 +653,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -727,6 +696,21 @@ jobs:
       - name: The JVM suite
         run: mobile/tools/ci-gradle.sh testDebugUnitTest -Proborazzi.test.verify=true -PskipRust
 
+      # A golden that changed ON PURPOSE is re-recorded from the image the run
+      # drew. A cloud container has no Android SDK and cannot download artifacts,
+      # but it can read this log: each new image is printed in base64 (decode,
+      # LOOK at it, then commit it under mobile/android/screenshots).
+      - name: Changed goldens, in base64 (failure only)
+        if: failure()
+        run: |
+          find mobile/android -path '*/build/outputs/roborazzi/*' \
+            \( -name '*_actual.png' -o -name '*_compare.png' \) -print0 |
+            while IFS= read -r -d '' png; do
+              echo "::group::golden $(basename "$png")"
+              base64 -w0 "$png"; echo
+              echo "::endgroup::"
+            done
+
       - name: Keep the test reports (failure only)
         if: failure()
         uses: actions/upload-artifact@v4
@@ -745,6 +729,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -783,6 +769,8 @@ jobs:
     needs: apk
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Check for the harness
         id: harness
@@ -928,6 +916,8 @@ jobs:
             except: ":feature:lan :app"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Check for the harness
         id: harness
@@ -1070,6 +1060,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # The documented recipe: /dev/kvm must be readable by the runner user.
       - name: Enable KVM
@@ -1165,6 +1157,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # The documented recipe: /dev/kvm must be readable by the runner user.
       - name: Enable KVM
@@ -1376,6 +1370,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Enable KVM
         run: |
@@ -1486,3 +1482,70 @@ jobs:
       - name: Stop the emulator
         if: always()
         run: mobile/tools/emu.sh stop --port 5580 || true
+
+  # THE ONLY JOB THAT WRITES A RELEASE. A tag's APKs are attached after the JVM
+  # suite, the lint, the emulator's release journey (the minified, signed APK
+  # installed over the previous one) and the instrumented tests all passed: a
+  # shipped artifact is tested in its shipped form BEFORE it is served to phones
+  # by `/api/android/native-apk`, not 15 minutes after.
+  publish:
+    name: Publish the native APKs (tags only)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [apk, jvm, lint, emulator, instrumented]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # attach the native APKs to the release
+    steps:
+      # The very files the emulator installed, not a rebuild.
+      - uses: actions/download-artifact@v4
+        with:
+          name: neezer-mobile-apk
+          path: native-apks
+
+      # The release carries the native app under ITS OWN names, beside the
+      # WebView app's `neezer.apk` (android.yaml): a person must be able to tell
+      # which APK is which, and each app's updater asks its own route.
+      - name: Attach the native APKs to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            native-apks/neezer-native.apk
+            native-apks/neezer-native-arm64-v8a.apk
+            native-apks/neezer-native-armeabi-v7a.apk
+            native-apks/neezer-native-x86_64.apk
+
+      - name: Verify the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          wanted="neezer-native.apk neezer-native-arm64-v8a.apk neezer-native-armeabi-v7a.apk neezer-native-x86_64.apk"
+          for _ in 1 2 3 4 5 6; do
+            names=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            missing=""
+            for name in $wanted; do
+              echo "$names" | grep -qx "$name" || missing="$missing $name"
+            done
+            [ -z "$missing" ] && break
+            sleep 5
+          done
+          echo "$names"
+          if [ -n "$missing" ]; then
+            echo "::error::missing from $TAG:$missing"
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/assets" && mkdir -p "$RUNNER_TEMP/assets"
+          gh release download "$TAG" --pattern 'neezer-native*.apk' --dir "$RUNNER_TEMP/assets"
+          for name in $wanted; do
+            cmp "native-apks/$name" "$RUNNER_TEMP/assets/$name"
+            printf '   %-36s %s octets\n' "$name" "$(stat -c %s "$RUNNER_TEMP/assets/$name")"
+          done
+          # The WebView app's asset is android.yaml's, not this job's: its
+          # absence here proves nothing, but its presence under our names would.
+          if echo "$names" | grep -qx "neezer-native.apk" && echo "$names" | grep -qx "neezer.apk"; then
+            echo "   both apps' assets are on $TAG (neezer.apk is the WebView one)"
+          fi

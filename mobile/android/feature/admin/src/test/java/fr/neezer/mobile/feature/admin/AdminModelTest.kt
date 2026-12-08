@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -557,5 +558,63 @@ class AdminModelTest {
         assertTrue(ended.exceptionOrNull() is kotlinx.coroutines.CancellationException)
         assertEquals(1, reads)
         assertEquals(0, misses)
+    }
+
+    /**
+     * MOBILEKT02-11: the wire value is JSON (`"all"`, quotes included). The
+     * optimistic preview must hold the bare word, or no pill matches until the
+     * server answers and the « N » field flashes in.
+     */
+    @Test
+    fun the_rule_preview_holds_the_bare_word_not_the_json() {
+        val rules = AdminFixtures.rules()
+        assertEquals("all", previewRule(rules, "artist_scope", "\"all\"").rules.artistScope)
+        assertEquals("largest", previewRule(rules, "clean_order", "\"largest\"").rules.cleanOrder)
+    }
+
+    /** MOBILEKT02-13: a failed preview says why and stops « en cours ». */
+    @Test
+    fun a_failed_cleanup_preview_names_its_cause_and_stops_loading() = runTest {
+        val service = FakeAdminService()
+        val model = model(service)
+        model.open(AdminModel.SECTION_SERVER)
+        service.failures["cleanup"] = IllegalStateException("Le serveur ne répond pas")
+
+        model.previewCleanup()
+
+        assertFalse(model.state.cleanup.loading)
+        assertNotNull(model.state.cleanup.failure)
+    }
+
+    /**
+     * MOBILEKT02-10: two searches in flight, the OLD one answering last, must not
+     * overwrite the rows of the term the person last asked.
+     */
+    @Test
+    fun a_slow_answer_for_an_old_term_does_not_replace_the_new_one() = runTest {
+        val service = FakeAdminService()
+        val model = model(service)
+        model.open(AdminModel.SECTION_USERS)
+        val late = CompletableDeferred<Unit>()
+        service.usersGate = late
+        service.page = AdminFixtures.usersPage(
+            users = listOf(AdminFixtures.user(id = "u-8", name = "Léo")),
+            total = 1u,
+            next = null,
+        )
+        model.setQuery("Lé")
+        advanceTimeBy(400)
+        service.usersGate = null
+        service.page = AdminFixtures.usersPage(
+            users = listOf(AdminFixtures.user(id = "u-9", name = "Léa")),
+            total = 1u,
+            next = null,
+        )
+        model.setQuery("Léa")
+        advanceTimeBy(400)
+        late.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Léa", model.state.term)
+        assertEquals(listOf("u-9"), model.state.rows.users().map { it.id })
     }
 }

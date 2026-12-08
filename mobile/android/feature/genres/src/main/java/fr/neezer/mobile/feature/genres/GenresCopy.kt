@@ -61,6 +61,7 @@ internal object GenresCopy {
     const val TREE_SEARCH = "Chercher dans l'arbre"
     const val TREE_UNDO = "Annuler"
     const val TREE_RESET = "Arbre d'origine"
+    const val TREE_RESET_CONFIRM = "Perdre mes rangements ?"
     const val TREE_ADD = "Ranger sous…"
     const val TREE_CUT = "Couper ce lien"
     const val TREE_CREATE = "Créer un genre ici"

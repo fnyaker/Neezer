@@ -46,6 +46,8 @@ jobs:
         working-directory: webapp
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -134,6 +136,8 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Check for the harness
         id: harness
@@ -209,9 +213,13 @@ jobs:
         if: steps.harness.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          APK_RUN_ID: ${{ github.event.inputs.apk_run_id }}
         run: |
           set -euo pipefail
-          run_id="${{ github.event.inputs.apk_run_id }}"
+          run_id="$APK_RUN_ID"
+          case "$run_id" in
+            "" | *[!0-9]*) [ -z "$run_id" ] || { echo "::error::apk_run_id must be a run number"; exit 1; } ;;
+          esac
           if [ -z "$run_id" ]; then
             run_id=$(gh run list --workflow mobile.yaml --branch master --status success \
               --limit 1 --json databaseId --jq '.[0].databaseId')

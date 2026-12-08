@@ -406,15 +406,18 @@ pub struct AccessAccountData {
     pub owner: Option<String>,
     pub mine: bool,
     pub editable: bool,
-    /// `subject` (a user id, a group id, or `*`) → the features it may use.
+    /// `feature` (or `*`, the whole account) → the subjects it is lent to; no
+    /// row for a feature means it follows the account.
     pub grants: Vec<GrantData>,
 }
 
-/// One grant: who, and which features.
+/// One grant row, as the server writes it: a feature (or `*`, the whole
+/// account) and its subjects — `all`, `g:<group id>` or `u:<user id>`; an empty
+/// list is « the holder only ».
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct GrantData {
-    pub subject: String,
-    pub features: Vec<String>,
+    pub feature: String,
+    pub subjects: Vec<String>,
 }
 
 /// A person a grant may name.
@@ -435,7 +438,7 @@ pub struct ProviderData {
     pub accounts: Vec<AccessAccountData>,
     /// The features THIS person may use, already resolved by the server.
     pub allowed: Vec<String>,
-    /// Who may use it without any account.
+    /// Who may use it without any account (`*` is the whole of it).
     pub anonymous_grants: Vec<GrantData>,
     pub anonymous_editable: bool,
     /// Every feature the provider offers.
@@ -464,8 +467,8 @@ pub struct AccessData {
 impl From<core_settings::GrantView> for GrantData {
     fn from(grant: core_settings::GrantView) -> Self {
         GrantData {
-            subject: grant.subject,
-            features: grant.features,
+            feature: grant.feature,
+            subjects: grant.subjects,
         }
     }
 }
@@ -905,7 +908,8 @@ impl SettingsApi {
     }
 
     /// `PUT /api/access/grants` — grant or revoke one feature for a set of
-    /// subjects. Answers the account's new grants as `[subject, features…]`.
+    /// subjects. Answers the account's new grants as `[feature, subjects…]` rows. Each
+    /// subject is `all`, `g:<id>` or `u:<id>`: the server refuses a bare id.
     pub async fn set_grants(
         &self,
         provider: String,

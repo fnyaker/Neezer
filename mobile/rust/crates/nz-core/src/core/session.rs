@@ -118,6 +118,9 @@ impl Core {
 
     /// `POST /api/logout`, then the cookie is gone whatever the link did.
     pub async fn logout(&self) -> Result<(), CoreError> {
+        // The LAN identity is this session's: revoked and wiped while the session
+        // can still say so (lan-nodes.md, *Logout*).
+        crate::lan::end_session(self).await;
         // The next account's hearts are not this one's.
         self.forget_liked();
         let had_session = self
@@ -196,6 +199,9 @@ impl Core {
             )
         };
         let (announce, store) = changed;
+        if let Some(me) = me.as_ref() {
+            self.claim_liked(me.user.id.as_str());
+        }
         // The client keys its copies (and the downloads worker its queue) by
         // the person: a logout must not leave the last one's id on it.
         if let Some(api) = self.api_snapshot() {
@@ -212,6 +218,9 @@ impl Core {
     /// Forget the person, in memory and on the device; `announce` tells the
     /// shell (a new server does, a dead cookie at launch does not).
     pub(crate) fn forget_me(&self, announce: bool) {
+        // Another server, or a launch whose cookie died: nobody's hearts are
+        // known any more (MOBILERS02-01).
+        self.forget_liked();
         self.me_confirmed
             .store(false, std::sync::atomic::Ordering::SeqCst);
         *self.me.write().unwrap_or_else(|err| err.into_inner()) = None;

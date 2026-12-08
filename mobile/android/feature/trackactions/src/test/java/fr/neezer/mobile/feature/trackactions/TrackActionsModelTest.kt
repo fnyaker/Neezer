@@ -148,6 +148,10 @@ class TrackActionsModelTest {
         var statusGate: CompletableDeferred<Unit>? = null
         var jobOk = true
         var jobError: String? = null
+        var keptTitles: List<uniffi.nz_ffi.KeptTitle> = emptyList()
+        var deletedKeys: List<String> = emptyList()
+        /** Polls of a job status that fail before one answers. */
+        var statusFailures = 0
         val deleteStatuses = mutableListOf<String>()
         /** Whether each read of the picker's copy ran on the `io` dispatcher. */
         val cachedOnIo = mutableListOf<Boolean>()
@@ -255,6 +259,10 @@ class TrackActionsModelTest {
 
         private suspend fun status(job: String): MutationReport {
             statusGate?.await()
+            if (statusFailures > 0) {
+                statusFailures--
+                throw java.io.IOException("réseau coupé")
+            }
             jobsLeft--
             return MutationReport(
                 job = job,
@@ -262,8 +270,8 @@ class TrackActionsModelTest {
                 ok = jobOk,
                 playlists = 2u,
                 favorites = 1u,
-                deleted = emptyList(),
-                kept = emptyList(),
+                deleted = deletedKeys,
+                kept = keptTitles,
                 missing = emptyList(),
                 done = 0u,
                 total = 0u,
@@ -419,6 +427,7 @@ class TrackActionsModelTest {
             downloads = downloads,
             markPosition = context.markPosition,
             genreDoor = genreDoor,
+            watchBeatMs = 0L,
         )
 
         init {
@@ -894,10 +903,88 @@ class TrackActionsModelTest {
         refusedHarness.model.openReplace()
         refusedHarness.model.deleteTarget()
         refusedHarness.model.deleteTarget()
+        // The only 409 of /tracks/delete: a deletion is ALREADY running (audit MOBILEKT09-01).
+        assertEquals("Une suppression est déjà en cours", refusedHarness.toasts.last().text)
+    }
+
+    /// MOBILEKT09-01: the title the job KEPT (playable again) is never reported removed.
+    @Test
+    fun a_kept_title_is_not_reported_removed() {
+        val service = FakeService()
+        service.keptTitles = listOf(uniffi.nz_ffi.KeptTitle(TrackActionsFixtures.KEY, "playable"))
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.deleteTarget()
+        harness.model.deleteTarget()
+        assertTrue(harness.toasts.texts().none { it.contains("retiré de la bibliothèque") })
+        assertTrue(harness.toasts.last().text, harness.toasts.last().text.contains("est en fait disponible"))
+    }
+
+    /// And a title it removed is said removed, only at the job's end.
+    @Test
+    fun a_removed_title_is_said_at_the_end_of_the_job() {
+        val service = FakeService()
+        service.deletedKeys = listOf(TrackActionsFixtures.KEY)
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.deleteTarget()
+        harness.model.deleteTarget()
+        assertEquals(2, harness.toasts.entries.size)
+        assertTrue(harness.toasts.texts().first().contains("en cours"))
+        assertTrue(harness.toasts.last().text.startsWith("« Ouverture » retiré de la bibliothèque"))
+    }
+
+    /// MOBILEKT09-03: one dropped poll does not end the watch; three do, and it says so.
+    @Test
+    fun a_dropped_poll_is_tolerated_and_a_dead_link_is_named() {
+        val service = FakeService()
+        service.statusFailures = 2
+        val harness = Harness(service = service)
+        harness.model.openReplace()
+        harness.model.commitReplace(TrackActionsFixtures.candidate())
+        assertEquals("Mis à jour dans 2 playlists et favoris", harness.toasts.last().text)
+
+        val dead = FakeService()
+        dead.statusFailures = 10
+        val deadHarness = Harness(service = dead)
+        deadHarness.model.openReplace()
+        deadHarness.model.commitReplace(TrackActionsFixtures.candidate())
         assertEquals(
-            "Ce titre est en fait disponible — rien n'a été supprimé",
-            refusedHarness.toasts.last().text,
+            "Le travail continue sur le serveur ; son résultat n'a pas pu être lu : réseau coupé",
+            deadHarness.toasts.last().text,
         )
+    }
+
+    /// MOBILEKT09-02: the menu stays up until the answer; the same tap twice is ONE request.
+    @Test
+    fun the_last_playlist_entry_pressed_twice_adds_once() {
+        val service = FakeService()
+        val gate = CompletableDeferred<Unit>()
+        service.addGate = gate
+        val harness = Harness(service = service)
+        val action = MenuAction.AddToLastPlaylist(TrackActionsFixtures.PLAYLIST_ID, "Route du soir")
+        harness.model.run(action)
+        harness.model.run(action)
+        gate.complete(Unit)
+        assertEquals(1, service.adds.size)
+        assertEquals(listOf("Ajouté à « Route du soir »"), harness.toasts.texts())
+    }
+
+    /// The pure sentences of a finished deletion.
+    @Test
+    fun the_deletion_verdict_names_each_outcome() {
+        fun report(kept: List<uniffi.nz_ffi.KeptTitle>, deleted: List<String>) = MutationReport(
+            job = "j", running = false, ok = true, playlists = 0u, favorites = 0u,
+            deleted = deleted, kept = kept, missing = emptyList(), done = 1u, total = 1u, error = null,
+        )
+        val key = TrackActionsFixtures.KEY
+        assertEquals("« T » retiré de la bibliothèque", deleteVerdict("T", key, report(emptyList(), listOf(key))))
+        assertEquals(
+            "« T » est en fait disponible — rien n'a été supprimé",
+            deleteVerdict("T", key, report(listOf(uniffi.nz_ffi.KeptTitle(key, "playable")), emptyList())),
+        )
+        assertTrue(deleteVerdict("T", key, report(listOf(uniffi.nz_ffi.KeptTitle(key, "archived")), emptyList())).contains("archivé"))
+        assertTrue(deleteVerdict("T", key, report(listOf(uniffi.nz_ffi.KeptTitle(key, "error")), emptyList())).contains("vérifié"))
     }
 
     // -- sharing ---------------------------------------------------------------
@@ -1088,9 +1175,13 @@ class TrackActionsModelTest {
         // New: deleteStatuses [job-delete], statuses [].
         assertEquals(listOf("job-delete"), service.deleteStatuses)
         assertTrue(service.statuses.isEmpty())
-        // Old: 1 toast (the watch was cancelled by close()). New: 2.
-        assertEquals("Mis à jour dans 2 playlists et favoris", harness.toasts.last().text)
+        // « en cours… » first (nothing is deleted yet), then the job's verdict.
         assertEquals(2, harness.toasts.entries.size)
+        assertTrue(harness.toasts.texts().first().contains("en cours"))
+        assertEquals(
+            "La suppression de « Ouverture » est terminée · Mis à jour dans 2 playlists et favoris",
+            harness.toasts.last().text,
+        )
     }
 
     /// A job that failed on the server says its cause, not only that it failed.

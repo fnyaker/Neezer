@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,7 @@ fun RemoteButton(
     DisposableEffect(owned) {
         onDispose { if (model == null) owned.dispose() }
     }
+    LaunchedEffect(owned) { if (model == null) owned.attachStatus() }
     var open by remember { mutableStateOf(false) }
     val state by owned.state.collectAsState()
     val live = state.status?.controllers?.size ?: 0

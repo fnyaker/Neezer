@@ -61,6 +61,17 @@ fun UpdateCard(modifier: Modifier = Modifier) {
     DisposableEffect(updater) {
         onDispose { updater?.shutdown() }
     }
+    // Back from Android's « applications inconnues » screen: the APK already
+    // downloaded and verified goes to the installer — a second download of it
+    // would be ~10 MB over the mobile link for nothing (rule 3).
+    DisposableEffect(updater, activity) {
+        val host = activity as? androidx.activity.ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, lifecycleEvent ->
+            if (lifecycleEvent == androidx.lifecycle.Lifecycle.Event.ON_RESUME) updater?.resume()
+        }
+        host?.lifecycle?.addObserver(observer)
+        onDispose { host?.lifecycle?.removeObserver(observer) }
+    }
 
     NzCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {

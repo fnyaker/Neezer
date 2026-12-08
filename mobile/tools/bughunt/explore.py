@@ -1939,6 +1939,11 @@ def load_run(out: Path) -> dict:
 
 def new_run(out: Path, head: str) -> dict:
     run = load_run(out)
+    if run and run.get("head") != head:
+        # A reused out/ from ANOTHER head: its identity (head, date, run id) and
+        # every verdict in it belong to that commit. The chained calls of one
+        # full pass share a head, so they keep accumulating scenarios as before.
+        run = {}
     run.setdefault("app", APP)
     run.setdefault("run_id", str(int(time.time())))
     run.setdefault("tool", f"{TOOL}@{git_sha()}")
@@ -2182,7 +2187,9 @@ def main(argv: list[str]) -> int:
               flush=True)
         if verdict.get("line"):
             print(verdict["line"], flush=True)
-        return 0
+        # A FAIL (a crash included) must turn the step red: explore.sh and the
+        # nightly job only see this exit code.
+        return 0 if verdict.get("verdict") == "PASS" else 1
 
     if args.only:
         # Rejouer UN écran : ses chemins sont ceux de la passe précédente, lue

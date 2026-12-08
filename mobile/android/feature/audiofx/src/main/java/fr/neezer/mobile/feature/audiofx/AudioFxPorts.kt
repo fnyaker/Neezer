@@ -64,6 +64,9 @@ internal interface AudioFxBackend {
     fun isMuted(): Boolean
     fun setVolume(volume: Float)
     fun toggleMute()
+
+    /** The output the sound leaves by; a backend with no route to report ignores it. */
+    fun setRoute(route: AudioRoute) {}
 }
 
 /**
@@ -119,6 +122,8 @@ internal class PlayerAudioFx(private val player: PlayerApi) : AudioFxBackend {
     override fun toggleMute() {
         player.command(PlayerCommand.ToggleMute, 0uL)
     }
+
+    override fun setRoute(route: AudioRoute) = player.setRoute(route)
 }
 
 /** The player behind the ONE bridge, or `null` before the core is built. */

@@ -36,7 +36,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 // of this crate (it keeps the API-26 JNI entry points alive, MB3a); MB3c is what
 // finally STARTS it, so the sink `Player::take_sink` hands out has a consumer.
 use nz_droid_audio::Output as PlatformOutput;
-use nz_droid_audio::{DroidOutput, OutputPrefs, PullSession, output_for};
+use nz_droid_audio::{
+    DroidOutput, Engine as DroidEngine, ExternalSink as DroidSink, OutputPrefs, PullSession,
+    output_for,
+};
 
 use nz_core::player as core;
 use nz_core::player::{Player, PlayerError, Sink};
@@ -336,6 +339,11 @@ pub struct PlayerApi {
     /// recreated service answered "la sortie audio a déjà été prise" and the
     /// engine's clock stayed at 0 while the state said PLAYING.
     output: Mutex<Option<Arc<OutputHandle>>>,
+    /// The engine's sink while NO output holds it: `Player::take_sink` hands it
+    /// out once, so a refused open (AAudio busy, a route that just went away)
+    /// puts it back here and the next `start_output` tries again with the same
+    /// mixer instead of answering « déjà prise » for the life of the process.
+    spare: Mutex<Option<(DroidEngine, DroidSink)>>,
 }
 
 impl PlayerApi {
@@ -348,6 +356,7 @@ impl PlayerApi {
             core,
             listeners: OnceLock::new(),
             output: Mutex::new(None),
+            spare: Mutex::new(None),
         })
     }
 
@@ -766,18 +775,29 @@ impl PlayerApi {
         })?;
         // `take_sink` is the one-shot hand-over (MB3b): a second call is a bug,
         // and it says so instead of rendering silence for ever.
-        let (engine, sink) = player.take_sink().ok_or_else(|| NzError::Internal {
-            detail: "la sortie audio a déjà été prise".into(),
-        })?;
+        let mut spare = self
+            .spare
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (engine, sink) = match spare.take() {
+            Some(kept) => kept,
+            None => player.take_sink().ok_or_else(|| NzError::Internal {
+                detail: "la sortie audio a déjà été prise".into(),
+            })?,
+        };
         let prefs = OutputPrefs::default();
         match output_for(sdk_int) {
             PlatformOutput::Aa => {
-                let output =
-                    DroidOutput::start(&engine, sink, prefs, sdk_int).map_err(|error| {
-                        NzError::Internal {
-                            detail: error.to_string(),
-                        }
-                    })?;
+                let output = match DroidOutput::start(&engine, sink, prefs, sdk_int) {
+                    Ok(output) => output,
+                    Err(failure) => {
+                        // Nothing was started: the sink goes back on the shelf,
+                        // and the device's own cause is what the caller reads.
+                        let detail = failure.to_string();
+                        *spare = Some((engine, failure.sink));
+                        return Err(NzError::Internal { detail });
+                    }
+                };
                 let handle = Arc::new(OutputHandle::new(
                     OutputDevice::Aa(Box::new(output)),
                     prefs,
@@ -793,9 +813,12 @@ impl PlayerApi {
                 *started = Some(Arc::clone(&handle));
                 Ok(handle)
             }
-            PlatformOutput::Unsupported => Err(NzError::Internal {
-                detail: format!("l'API {sdk_int} n'a pas de sortie audio (minSdk 26)"),
-            }),
+            PlatformOutput::Unsupported => {
+                *spare = Some((engine, sink));
+                Err(NzError::Internal {
+                    detail: format!("l'API {sdk_int} n'a pas de sortie audio (minSdk 26)"),
+                })
+            }
         }
     }
 }
@@ -1187,9 +1210,9 @@ mod tests {
     }
 
     /// A host has no AAudio at all, the failure names the driver, and the sink
-    /// is gone after a failed attempt (nothing was started to adopt).
+    /// is still there after a failed attempt (mobilers07-10, mobilers09-02).
     #[test]
-    fn a_host_has_no_aaudio_and_a_failed_start_keeps_nothing() {
+    fn a_host_has_no_aaudio_and_a_failed_start_gives_the_sink_back() {
         let core = test_core("aa");
         let player = core.player();
         let error = player
@@ -1200,14 +1223,20 @@ mod tests {
             error.to_string().contains("AAudio"),
             "the driver's own cause: {error}"
         );
+        // A refused open hands the sink back: asking again names the SAME
+        // cause (not « déjà prise »), and the API-26 pull can still take it.
         let again = player
             .start_output(35)
             .err()
-            .expect("the sink is gone for good");
+            .expect("AAudio still does not exist");
         assert!(
-            again.to_string().contains("déjà été prise"),
-            "a failed open consumed the sink: {again}"
+            again.to_string().contains("AAudio") && !again.to_string().contains("déjà"),
+            "a failed open keeps the sink and the real cause: {again}"
         );
+        let output = player
+            .start_output(26)
+            .expect("the sink survived two refused opens");
+        assert!(output.needs_audio_track());
         core.shutdown();
     }
 

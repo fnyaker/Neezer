@@ -94,12 +94,8 @@ object CarWatch {
      */
     private fun carMusic(context: Context): Boolean {
         if (!interactive(context)) return false
-        val audio = context.getSystemService(AudioManager::class.java) ?: return false
-        val playing = try {
-            audio.isMusicActive
-        } catch (_: Exception) {
-            false
-        }
+        // OUR player, not isMusicActive: Spotify playing in the car is no reason to wake.
+        val playing = PlayerService.ownPlaying
         return playing && plugged(context)
     }
 

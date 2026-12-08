@@ -269,6 +269,13 @@ def compare(
             "perf_gate=incomparable "
             f"device={fingerprint} baseline_device={base_fingerprint}"
         )
+        # Green is not "checked": a system-image revision bump makes every night
+        # incomparable, and the gate then guards nothing until somebody reads
+        # the log. The annotation puts it on the run's summary page.
+        print(
+            "::warning title=Perf gate::incomparable, NOTHING was gated — "
+            f"device {fingerprint} vs baseline {base_fingerprint}; re-record the baseline"
+        )
         return 0
 
     if device.get("cpu_name") and base_device.get("cpu_name"):

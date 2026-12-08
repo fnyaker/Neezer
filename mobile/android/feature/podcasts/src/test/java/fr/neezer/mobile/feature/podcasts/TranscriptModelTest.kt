@@ -1,6 +1,8 @@
 package fr.neezer.mobile.feature.podcasts
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -51,7 +53,7 @@ class TranscriptModelTest {
         val model = TranscriptModel(service, this)
 
         model.search("maison")
-        runCurrent()
+        advanceUntilIdle() // past the search debounce
 
         val state = model.state.value
         assertEquals(1, state.hits.size)
@@ -66,7 +68,7 @@ class TranscriptModelTest {
         val model = TranscriptModel(service, this)
 
         model.search("maison")
-        runCurrent()
+        advanceUntilIdle() // past the search debounce
 
         assertNotNull(model.state.value.searchFailure)
         assertTrue(model.state.value.hits.isEmpty())
@@ -83,6 +85,66 @@ class TranscriptModelTest {
 
         assertEquals("a search needs two characters", 0, service.count("transcript"))
         assertFalse(model.state.value.searching2.not())
+    }
+
+    /**
+     * MOBILEKT07-09: the card's status moves (the show model started, stopped or
+     * finished the job); `open` on the same episode used to ignore it.
+     */
+    @Test
+    fun `the panel follows the status the card now carries`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+
+        model.open("ep-0", "queued")
+        runCurrent()
+        assertEquals("queued", model.state.value.status)
+        assertFalse(model.state.value.hasText)
+
+        model.open("ep-0", "ready")
+        runCurrent()
+        assertEquals("ready", model.state.value.status)
+        assertEquals("the text loads once it is ready", 200, model.state.value.segments.size)
+        assertEquals(1, service.count("transcript:ep-0:0:"))
+    }
+
+    /** The 10 s poll is armed for an active job, and a ready answer loads the text. */
+    @Test
+    fun `an active job is polled and its text loads when it is ready`() = runTest {
+        val service = FakePodcastService()
+        service.transcripts["ep-0"] = transcriptPage("ep-0", 0, 200).copy(status = "running", segments = emptyList(), total = 0u)
+        val model = TranscriptModel(service, backgroundScope)
+
+        model.open("ep-0", "running")
+        runCurrent()
+        assertEquals("running", model.state.value.status)
+        assertFalse(model.state.value.hasText)
+
+        service.transcripts["ep-0"] = transcriptPage("ep-0", 0, 200)
+        advanceTimeBy(TranscriptModel.TRANSCRIPT_POLL_MS + 1)
+        runCurrent()
+        assertEquals("ready", model.state.value.status)
+        assertTrue(model.state.value.hasText)
+    }
+
+    /** MOBILEKT07-10: six keystrokes, one request, for the final term. */
+    @Test
+    fun `typing waits for a pause and sends one request`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        service.calls.clear()
+
+        "bonjou".indices.forEach { i ->
+            model.search("bonjou".substring(0, i + 1))
+            advanceTimeBy(50)
+        }
+        advanceTimeBy(TranscriptModel.SEARCH_DELAY_MS + 1)
+        runCurrent()
+
+        assertEquals("one request for six keystrokes", 1, service.calls.count { it.startsWith("transcript:ep-0:0:b") })
+        assertEquals(1, service.calls.count { it == "transcript:ep-0:0:bonjou" })
     }
 }
 

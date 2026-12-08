@@ -72,12 +72,15 @@ fun PartyButton(
         modifier = modifier,
         tint = if (state.hosting) Sillon.colors.acMark else null,
     )
-    if (state.open) {
-        Dialog(
-            onDismissRequest = { bound.close() },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Box(Modifier.fillMaxSize()) { PartySheet(model = bound, current = current) }
+    // The window stays until the sheet's exit has played (`NzSheetWindow`): a bare
+    // `Dialog` behind `if (open)` removed the sheet the frame it started to leave.
+    fr.neezer.mobile.designsystem.NzSheetWindow(visible = state.open, onDismiss = { bound.close() }) {
+        LaunchedEffect(state.message) {
+            state.message?.let { message ->
+                fr.neezer.mobile.designsystem.NzToasts.show(message)
+                bound.consumeMessage()
+            }
         }
+        PartySheetContent(model = bound, current = current)
     }
 }

@@ -369,11 +369,14 @@ private fun ImportBody(
                 )
             }
         }
-        val matched = job.items.filter { it.track != null }
-        items(matched, key = { item -> "ok-${item.track?.key ?: item.line.title}" }) { item ->
-            ImportRow(item, streamable = true, onSearch = onSearch)
+        // Keys are the line's position in the job, never its content: the server keeps
+        // duplicate lines, and two rows with one key crash the lazy list.
+        val indexed = job.items.withIndex().toList()
+        val matched = indexed.filter { it.value.track != null }
+        items(matched, key = { row -> "ok-${row.index}" }) { row ->
+            ImportRow(row.value, streamable = true, onSearch = onSearch)
         }
-        val unsure = matched.filter { !it.sure }
+        val unsure = matched.filter { !it.value.sure }
         if (unsure.isNotEmpty()) {
             item(key = "unsure-title") {
                 Text(
@@ -383,11 +386,11 @@ private fun ImportBody(
                     modifier = Modifier.padding(top = NzSpacing.m),
                 )
             }
-            items(unsure, key = { "unsure-${it.track?.key}" }) { item ->
-                ImportRow(item, streamable = true, onSearch = onSearch, unsure = true)
+            items(unsure, key = { "unsure-${it.index}" }) { row ->
+                ImportRow(row.value, streamable = true, onSearch = onSearch, unsure = true)
             }
         }
-        val missing = job.items.filter { it.track == null }
+        val missing = indexed.filter { it.value.track == null }
         if (missing.isNotEmpty()) {
             item(key = "missing-title") {
                 Text(
@@ -397,8 +400,8 @@ private fun ImportBody(
                     modifier = Modifier.padding(top = NzSpacing.m),
                 )
             }
-            items(missing, key = { "missing-${it.line.title}-${it.line.artists.joinToString()}" }) { item ->
-                ImportRow(item, streamable = false, onSearch = onSearch)
+            items(missing, key = { "missing-${it.index}" }) { row ->
+                ImportRow(row.value, streamable = false, onSearch = onSearch)
             }
         }
     }
@@ -547,6 +550,7 @@ class ImportModel(
         val failure: String? = null,
         val starting: Boolean = false,
         val keeping: Boolean = false,
+        val saving: Boolean = false,
         val title: String = "",
     ) {
         /** The source a recognised link names, when it is one (`linkimport.js`). */
@@ -620,7 +624,7 @@ class ImportModel(
                 }
                 _state.update {
                     it.copy(
-                        job = status,
+                        job = keepItems(status, it.job),
                         failure = null,
                         // A save's polls carry no item list: keep the one on screen.
                         keeping = it.keeping || status.state == "saving",
@@ -649,22 +653,35 @@ class ImportModel(
         val state = _state.value
         val job = state.job ?: return
         val title = state.title.trim()
-        if (title.isEmpty()) return
+        if (title.isEmpty() || state.saving || job.state == "saving") return
+        _state.update { it.copy(saving = true) }
         scope.launch {
             try {
                 val saved = withContext(io) { service.importSave(job.id, title, emptyList()) }
-                _state.update { it.copy(job = saved, keeping = false) }
+                _state.update { it.copy(job = keepItems(saved, it.job), keeping = false) }
+                // The server saves in the background: follow it to « saved ».
+                if (saved.running) poll(saved.id) else if (saved.state == "saved") onSaved(saved)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 toast("Impossible d'enregistrer la playlist : ${NzErrors.text(e)}")
+            } finally {
+                _state.update { it.copy(saving = false) }
             }
         }
     }
 
+    /** A save's answers carry no item list (the server holds it back): the one on screen stays. */
+    private fun keepItems(status: PlaylistImportStatus, shown: PlaylistImportStatus?): PlaylistImportStatus =
+        if (status.items.isEmpty() && shown != null && shown.id == status.id && shown.items.isNotEmpty()) {
+            status.copy(items = shown.items)
+        } else {
+            status
+        }
+
     private fun onSaved(status: PlaylistImportStatus) {
         toast("Playlist enregistrée dans ta bibliothèque")
-        _state.update { it.copy(job = status, keeping = false) }
+        _state.update { it.copy(job = keepItems(status, it.job), keeping = false) }
     }
 
     fun playAll() {

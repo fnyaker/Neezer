@@ -139,7 +139,9 @@ class HistoryModel(
     /** Reads the first page of [filter] — the copy first, then the answer. */
     fun load(filter: HistoryFilter = _state.value.filter) {
         if (firstJob?.isActive == true) return
-        if (_state.value.filter == filter && (_state.value.screen as? ScreenState.Ready)?.data != null) {
+        // A device copy shown for want of a network (`stale`) is read again on the next visit.
+        val shown = _state.value.screen as? ScreenState.Ready
+        if (_state.value.filter == filter && shown?.data != null && !shown.stale) {
             return
         }
         // `loading` too: a « Charger plus » cancelled by a chip change never

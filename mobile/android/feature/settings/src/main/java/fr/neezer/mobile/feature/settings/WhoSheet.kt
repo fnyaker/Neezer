@@ -39,9 +39,10 @@ import uniffi.nz_ffi.AccessData
 /**
  * `WhoPicker.svelte`: who may use one feature of one account.
  *
- * The SPA's own model — `*` is everyone, an empty set is nobody, and a set of
- * people and groups is exactly that — so what is saved here is what the server
- * already understands (`PUT /api/access/grants`'s `subjects`). Checking
+ * The SPA's own model — `["all"]` is everyone, an empty set is the holder only,
+ * and a set of `g:<group id>` / `u:<user id>` is exactly that — so what is saved
+ * here is what the server's `access.parse_subject` accepts (`PUT
+ * /api/access/grants`'s `subjects`); a bare id or `*` is answered 400. Checking
  * *Tout le monde* clears the named set, because both at once would be two
  * answers to one question.
  */
@@ -53,9 +54,9 @@ internal fun WhoSheet(
     onConfirm: (List<String>) -> Unit,
 ) {
     val colors = Sillon.colors
-    var everyone by remember(target) { mutableStateOf(target.subjects.contains("*")) }
+    var everyone by remember(target) { mutableStateOf(target.subjects.contains(ALL_SUBJECTS)) }
     var chosen by remember(target) {
-        mutableStateOf(target.subjects.filter { it != "*" })
+        mutableStateOf(target.subjects.filter { it != ALL_SUBJECTS })
     }
     // A window of its own: it is opened from inside the settings' scrolled page.
     fr.neezer.mobile.designsystem.NzSheetWindow(visible = true, onDismiss = onDismiss) {
@@ -84,7 +85,11 @@ internal fun WhoSheet(
         LazyColumn(Modifier.fillMaxWidth().height(260.dp)) {
             items(people.size + groups.size) { index ->
                 val isGroup = index >= people.size
-                val id = if (isGroup) groups[index - people.size].id else people[index].id
+                val id = if (isGroup) {
+                    groupSubject(groups[index - people.size].id)
+                } else {
+                    userSubject(people[index].id)
+                }
                 val name = if (isGroup) groups[index - people.size].name else people[index].name
                 ChoiceRow(
                     label = name,
@@ -100,12 +105,23 @@ internal fun WhoSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
             NzButton(
                 text = "Enregistrer",
-                onClick = { onConfirm(if (everyone) listOf("*") else chosen) },
+                onClick = { onConfirm(grantSubjects(everyone, chosen)) },
             )
             NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Ghost)
         }
     }
 }
+
+/** The server's word for « everyone » (`WhoPicker.svelte`: `["all"]`). */
+internal const val ALL_SUBJECTS = "all"
+
+internal fun groupSubject(id: String) = "g:$id"
+
+internal fun userSubject(id: String) = "u:$id"
+
+/** What the sheet saves: `["all"]`, or exactly the ticked `g:`/`u:` subjects. */
+internal fun grantSubjects(everyone: Boolean, chosen: List<String>): List<String> =
+    if (everyone) listOf(ALL_SUBJECTS) else chosen
 
 /** One line of the picker: a box, a name, and the kind when it is a group. */
 @Composable

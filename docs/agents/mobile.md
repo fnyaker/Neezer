@@ -651,6 +651,9 @@ Maven repo that an init script OUTSIDE the repo adds first (`beforeSettings { it
 `gradle --offline -I <init> -PskipRust :feature:<m>:recordRoborazziDebug --tests '*GoldenTest*'` records and
 `-Proborazzi.test.verify=true :feature:<m>:testDebugUnitTest` verifies, ~1 min per module warm. A screen
 change is LOOKED at that way before it is pushed (lot D1, 2026-12-03: Apparence, Import, Explorer).
+Without a Gradle cache (no SDK, nothing to record with), the `jvm` job prints every changed golden's
+`_actual.png` and `_compare.png` in base64 under `::group::golden <name>`: decode them from the job log,
+LOOK at the compare, then commit the actual (2026-12-08: the two *Sources et accès* goldens).
 A new FFI field compiles here too: `-PskipRust` reads the Kotlin left in
 `bridge/build/generated/uniffi`, and that file is regenerated WITHOUT the NDK from the host library —
 `cd mobile/rust && cargo build --offline --locked -p nz-ffi && cargo run --offline --quiet --locked -p
@@ -9994,3 +9997,19 @@ Signalé par le propriétaire : la couleur des barres ne suivait ni la pochette 
   - Réglages propose l'exemption de batterie.
   - Un démarrage automatique bloqué par Android affiche une notification.
 - **Règle :** une valeur d'apparence (couleur de pochette, accent, pochette des animations) se suit à l'échelle du PROCESSUS, pas d'un écran. Un suiveur attaché à un écran se fige dès que l'app passe en arrière-plan, et c'est justement là que le mode voiture sert.
+
+## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
+
+- **Un rôle qui s'arrête hors de son fil** (service, job) pousse un dernier tick (front descendant) ; sinon le statut final n'est jamais publié.
+- **Un client HTTP gardé dans un singleton de service suit `core.api_snapshot()`** (`Arc::ptr_eq`), il n'est jamais figé : un `set_server` ou un `logout` le rendrait périmé.
+- **Écriture optimiste APRÈS l'obtention du client** : hors ligne, il n'y a rien à défaire.
+- **Un échec de fournisseur n'est jamais écrit comme une réponse sur disque** (règle « un échec n'est pas un verdict »).
+- **`ApiError::Http` a un champ de plus** (`Retry-After`, repris par `busy_or_error` → `retry_after_s`) : les motifs des tests prennent `..`, sinon chaque ajout casse toute l'arbo.
+- **Disque** : `mobile/rust/target/debug/incremental` pèse ~11 Go ; `CARGO_INCREMENTAL=0` pour les runs de contrôle.
+- **`end_session` (lan) ne doit retirer le nœud que s'il appartient au `Core` qui se déconnecte** (`Arc::ptr_eq` ou même `data_dir`) : les tests des autres modules se déconnectent aussi et retireraient le nœud d'un test lan en cours (ceux-ci ne se sérialisent qu'entre eux).
+- **Une `LazyColumn` ne clé jamais une ligne par son contenu** (le serveur garde les doublons) ; `manualView` (édition) = ordre naturel seulement.
+- **Fin d'un transfert hors ligne = vide OU pause** : une pause laisse `running = true`.
+- **Un geste Compose indexé sur une valeur qui change pendant le geste** (`pointerInput(index)`) est abandonné en plein glissement : clé sur l'identité, valeurs vivantes via `rememberUpdatedState`.
+- **Un message du modèle consommé par un `toast` par défaut sans effet est un échec silencieux** : le défaut l'affiche.
+- **L'acceptation d'un job serveur n'est pas son verdict** : afficher « en cours », puis ce que le job a gardé ou supprimé.
+- **Les indices d'une `LazyColumn` comptent les items d'en-tête** : les soustraire avant de dire à une fenêtre quelles LIGNES sont visibles.

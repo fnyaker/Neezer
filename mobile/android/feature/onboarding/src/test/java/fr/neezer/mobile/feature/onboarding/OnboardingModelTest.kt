@@ -200,7 +200,7 @@ class OnboardingModelTest {
     }
 
     @Test
-    fun a_term_under_two_characters_asks_nothing_and_clears() = runTest {
+    fun a_term_under_two_characters_asks_nothing_and_keeps_the_typed_text() = runTest {
         val service = FakeOnboardingService()
         val model = model(service)
         model.start()
@@ -210,7 +210,7 @@ class OnboardingModelTest {
         advanceTimeBy(400)
         runCurrent()
         assertTrue(service.calls.isEmpty())
-        assertEquals("", model.state.value.query)
+        assertEquals("a", model.state.value.query)
         assertNull(model.state.value.searchItems)
     }
 
@@ -512,6 +512,60 @@ class OnboardingModelTest {
         assertTrue(service.calls.contains("feedRetry"))
         assertTrue(model.state.value.notice!!.contains("Une reconstruction vient d'être demandée."))
         assertEquals(1, model.state.value.feedAttempts)
+    }
+
+    /** MOBILEKT06-F: two « Réessayer » on an unavailable feed open « Passer pour l'instant ». */
+    @Test
+    fun two_retries_on_an_unavailable_feed_let_the_person_pass() = runTest {
+        val service = FakeOnboardingService()
+        // Nobody liked yet: « Passer » exists only while the count is short of the minimum.
+        // `start()` reads `load()`; the retries re-read `page()`.
+        val unavailable = OnboardingFixtures.state(
+            liked = 0,
+            feed = OnboardingFixtures.feed(state = "unavailable"),
+        )
+        val empty = OnboardingFixtures.page(items = emptyList())
+        service.loadValue = OnboardingFixtures.data(state = unavailable, page = empty)
+        service.stateValue = unavailable
+        service.pageValue = empty
+        val model = model(service)
+        model.start()
+        runCurrent()
+        assertFalse(model.state.value.canPass)
+        model.retryFeed()
+        runCurrent()
+        model.retryFeed()
+        runCurrent()
+        assertEquals(2, model.state.value.feedAttempts)
+        assertTrue(model.state.value.canPass)
+    }
+
+    /** MOBILEKT06-E: the answer never rewrites what the person typed. */
+    @Test
+    fun a_search_answer_keeps_the_typed_text() = runTest {
+        val service = FakeOnboardingService()
+        val model = model(service)
+        model.start()
+        runCurrent()
+        model.onQuery("aya ")
+        advanceTimeBy(351)
+        runCurrent()
+        assertEquals("aya ", model.state.value.query)
+    }
+
+    /** MOBILEKT06-G: a load that succeeds after an offline one brings `online` back. */
+    @Test
+    fun a_successful_reload_restores_online() = runTest {
+        val service = FakeOnboardingService()
+        service.loadError = uniffi.nz_ffi.NzException.Offline()
+        val model = model(service)
+        model.start()
+        runCurrent()
+        assertFalse(model.state.value.online)
+        service.loadError = null
+        model.start()
+        runCurrent()
+        assertTrue(model.state.value.online)
     }
 
     @Test

@@ -61,6 +61,29 @@ internal object FxCopy {
     const val METER_DIRECT = "Mesure indisponible : le son ne traverse pas l'égaliseur."
     const val METER_NATIVE = "Mesure indisponible avec le lecteur de l'application."
 
+    /**
+     * The sentence under « Niveau par bande » when there are no readings to show,
+     * or null when there are. The core always says `available`; what says « no
+     * sound yet » is `measured = false` (the SPA's `pending`), and `reason`
+     * `direct` says the sound does not cross the equalizer at all.
+     */
+    fun meterNote(
+        hasFrame: Boolean,
+        available: Boolean,
+        measured: Boolean,
+        reason: String,
+        eqEnabled: Boolean,
+    ): String? = when {
+        !hasFrame -> if (!eqEnabled) METER_IDLE else METER_PENDING
+        !available -> when {
+            reason == "direct" -> METER_DIRECT
+            !eqEnabled -> METER_IDLE
+            else -> METER_PENDING
+        }
+        !measured -> METER_PENDING
+        else -> null
+    }
+
     const val TRANSITIONS_TITLE = "Transitions"
     const val CROSSFADE = "Fondu enchaîné"
     const val CROSSFADE_DURATION = "Durée"

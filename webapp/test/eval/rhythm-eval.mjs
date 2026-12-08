@@ -36,7 +36,7 @@
 //   brk / bld   mean breakdown / build reading inside the true sections, and
 //               (after the slash) in the drops, where it should be ~0.
 
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,8 +77,14 @@ export function loadSong(def) {
     return { pcm: new Float32Array(pcm), truth: JSON.parse(readFileSync(base + ".json", "utf8")) };
   }
   const { pcm, truth } = renderSong(def);
-  writeFileSync(base + ".f32", Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
-  writeFileSync(base + ".json", JSON.stringify(truth));
+  // `npm test` runs the test files in parallel processes that all read this
+  // cache: a file is written under a private name and renamed (atomic on one
+  // filesystem), the .json last, so a reader that sees both sees them whole.
+  const tmp = `.${process.pid}.tmp`;
+  writeFileSync(base + ".f32" + tmp, Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+  renameSync(base + ".f32" + tmp, base + ".f32");
+  writeFileSync(base + ".json" + tmp, JSON.stringify(truth));
+  renameSync(base + ".json" + tmp, base + ".json");
   return { pcm, truth };
 }
 

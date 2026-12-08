@@ -391,7 +391,9 @@ class LibraryModel(
 
     /** One order write at a time: the SPA's 400 ms debounce, as one in flight. */
     private var orderJob: Job? = null
-    private var orderPending = false
+
+    /** The writes asked while one flew, by kind (folders / one container): each runs once, on the LATEST local order. */
+    private val orderPending = LinkedHashMap<String, () -> Unit>()
 
     /**
      * Opens the library on [leaf] (a route's tab, or the SPA's default) and reads
@@ -871,7 +873,7 @@ class LibraryModel(
     /** One write of the folders' order, the latest order winning. */
     private fun writeFolderOrder() {
         if (orderJob?.isActive == true) {
-            orderPending = true
+            orderPending["folders"] = { writeFolderOrder() }
             return
         }
         val ids = _state.value.treeData?.folders?.map { it.id }.orEmpty()
@@ -879,7 +881,8 @@ class LibraryModel(
         orderJob = scope.launch {
             try {
                 val next = withContext(io) { service.reorderFolders(ids) }
-                _state.update { it.copy(tree = ScreenState.Ready(next)) }
+                // A later gesture waits to be sent: the answer carries the older order.
+                if (orderPending.isEmpty()) _state.update { it.copy(tree = ScreenState.Ready(next)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -889,18 +892,20 @@ class LibraryModel(
                 // (checking `isActive` from inside the job's own `finally` would
                 // always be true and the pending order would be lost).
                 orderJob = null
-                if (orderPending) {
-                    orderPending = false
-                    writeFolderOrder()
-                }
+                runNextPendingOrder()
             }
         }
+    }
+
+    private fun runNextPendingOrder() {
+        val key = orderPending.keys.firstOrNull() ?: return
+        orderPending.remove(key)?.invoke()
     }
 
     /** The same, for one container's playlists. */
     private fun writeContainerOrder(container: String) {
         if (orderJob?.isActive == true) {
-            orderPending = true
+            orderPending["container:$container"] = { writeContainerOrder(container) }
             return
         }
         val tree = _state.value.treeData ?: return
@@ -910,17 +915,14 @@ class LibraryModel(
         orderJob = scope.launch {
             try {
                 val next = withContext(io) { service.reorderContainer(folder, ids) }
-                _state.update { it.copy(tree = ScreenState.Ready(next)) }
+                if (orderPending.isEmpty()) _state.update { it.copy(tree = ScreenState.Ready(next)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 toast("Ordre non enregistré : ${NzErrors.text(e)}. Réessayer.")
             } finally {
                 orderJob = null
-                if (orderPending) {
-                    orderPending = false
-                    writeContainerOrder(container)
-                }
+                runNextPendingOrder()
             }
         }
     }

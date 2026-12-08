@@ -53,6 +53,15 @@ object QueueEdit {
     }
 
     /**
+     * The single-title `Move`s of Media3's `moveMediaItems(fromIndex, toIndex,
+     * newIndex)`, in QUEUE indices: the [count] titles from [from] land so that the
+     * first one sits at [newIndex] (its index once the range has left the list).
+     * `moveMediaItems(5, 6, 2)` on a window starting at 3 is `moveItems(8, 1, 5)`.
+     */
+    fun moveItems(from: Int, count: Int, newIndex: Int): List<Pair<Int, Int>> =
+        moveRange(from, if (newIndex < from) newIndex else newIndex + count, count)
+
+    /**
      * The order a range removal must be issued in: from the END, because every
      * removal shifts the indices after it.
      */

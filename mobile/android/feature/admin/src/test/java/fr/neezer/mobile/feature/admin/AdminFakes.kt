@@ -376,8 +376,11 @@ class FakeAdminService(
 
     override suspend fun users(q: String, after: String?, limit: UInt): AdminUsersPage {
         record("users")
+        // The answer is fixed when the request is MADE (a server answers what it
+        // was asked), not when a held gate opens.
+        val answer = if (after == null) page else secondPage
         usersGate?.await()
-        return if (after == null) page else secondPage
+        return answer
     }
 
     override suspend fun user(id: String): AdminUserDetail {
@@ -466,7 +469,7 @@ class FakeAdminService(
 
     override suspend fun saveRule(field: String, value: String): AdminRules {
         record("saveRule:$field")
-        rules = previewRule(rules, field, value.trim('"'))
+        rules = previewRule(rules, field, value)
         return rules
     }
 

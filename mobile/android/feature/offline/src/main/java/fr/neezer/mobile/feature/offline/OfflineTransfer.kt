@@ -265,6 +265,13 @@ object OfflineStartup {
     /** The queue holds work the person asked for and is not paused. */
     fun keepAlive(state: DownloadsModel.State): Boolean =
         !state.loading && !state.paused && state.sets.any { it.running }
+
+    /**
+     * The transfer's end: the queue emptied OR was paused (a paused set stays
+     * `running` on the Rust side — `pending > 0` — so « nothing running » alone
+     * kept the foreground work held for up to 6 h behind a pause).
+     */
+    fun settled(state: DownloadsModel.State): Boolean = !state.loading && !keepAlive(state)
 }
 
 /** Which platform path keeps the process alive (`docs/agents/mobile.md`). */
@@ -337,7 +344,7 @@ class OfflineTransferJobService : JobService() {
             // …and the queue's own state is the end: nothing here is a clock.
             val settled = runCatching {
                 withTimeout(6 * 60 * 60 * 1000L) {
-                    model.state.first { state -> !state.loading && state.sets.none { it.running } }
+                    model.state.first { state -> OfflineStartup.settled(state) }
                 }
             }
             progress.cancel()
@@ -411,9 +418,7 @@ class OfflineTransferWorker(
             // …and the state's own changes are the end; a settled queue ends the work.
             val settled = runCatching {
                 withTimeout(6 * 60 * 60 * 1000L) {
-                    model.state.first { state ->
-                        !state.loading && state.sets.none { it.running }
-                    }
+                    model.state.first { state -> OfflineStartup.settled(state) }
                 }
             }
             progress.cancel()

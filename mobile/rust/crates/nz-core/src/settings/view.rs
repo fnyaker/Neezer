@@ -72,11 +72,13 @@ pub struct AccountView {
     pub pickable: Vec<String>,
 }
 
-/// One grant: who, and which features.
+/// One grant row, as the server writes it (`access.grants_of`): a feature (or
+/// `*`, the whole account) and the subjects it is lent to — `all`,
+/// `g:<group id>`, `u:<user id>`. An empty list is « nobody but the holder ».
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantView {
-    pub subject: String,
-    pub features: Vec<String>,
+    pub feature: String,
+    pub subjects: Vec<String>,
 }
 
 /// A person a grant may name.
@@ -362,12 +364,13 @@ pub fn accounts_view(accounts: &MyAccounts) -> AccountsView {
     }
 }
 
-/// One grant map, screen-shaped, in the subject's alphabetical order.
+/// One grant map (`{feature | "*": [subjects]}`), screen-shaped, in the
+/// features' alphabetical order.
 pub fn grants(map: &BTreeMap<String, Vec<String>>) -> Vec<GrantView> {
     map.iter()
-        .map(|(subject, features)| GrantView {
-            subject: subject.clone(),
-            features: features.clone(),
+        .map(|(feature, subjects)| GrantView {
+            feature: feature.clone(),
+            subjects: subjects.clone(),
         })
         .collect()
 }

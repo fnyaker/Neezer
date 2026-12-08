@@ -283,11 +283,11 @@ const ACCESS: &str = r#"{"me":"u-settings","admin":true,"groups":[
  "providers":[
   {"id":"deezer","name":"Deezer","role":"main","account":true,"accounts":[
     {"id":"acc-1","mode":"server","label":"serveur","server":true,"owner":null,"mine":true,
-     "editable":true,"grants":{"*":["search","stream"]}}],
+     "editable":true,"grants":{"*":["all"],"search":["g:g1"],"stream":[]}}],
    "allowed":["search","stream"],"anonymous":false,"anonymous_use":null,
    "auth_modes":[],"features":[{"id":"search","label":"Recherche","auth":"none","scope":"shared"},{"id":"stream","label":"Écoute","auth":"account","scope":"shared"}]},
   {"id":"youtube","name":"YouTube","role":"fallback","account":false,"accounts":[],
-   "allowed":[],"anonymous":true,"anonymous_use":{"editable":true,"grants":{"*":["search"]}},
+   "allowed":[],"anonymous":true,"anonymous_use":{"editable":true,"grants":{"*":["u:u2"]}},
    "auth_modes":[],"features":[{"id":"search","scope":"shared"}]}]}"#;
 
 /// The export targets, as `services.py` lists them.
@@ -327,6 +327,8 @@ fn answer_for(method: &str, route: &str) -> (u16, String, Vec<u8>) {
         | ("POST", "/api/me/accounts/deezer")
         | ("PUT", "/api/me/accounts/default") => ACCOUNTS,
         ("GET", "/api/access") => ACCESS,
+        // `access_set_grants`: the account's grants once the change is in.
+        ("PUT", "/api/access/grants") => r#"{"grants":{"*":["all"],"stream":["u:u2"]}}"#,
         ("GET", "/api/services") => SERVICES,
         ("POST", "/api/services/youtube/connect") => r#"{"ok":true,"account":"nadia"}"#,
         ("GET", "/api/settings") | ("POST", "/api/settings") => SERVER_SETTINGS,

@@ -142,10 +142,25 @@ fun countsText(counts: List<CountData>): String {
     return if (parts.isEmpty()) "rien de nouveau" else parts.joinToString(", ") + " ajoutés"
 }
 
-/** `MyAccounts.svelte#ago`, from an ISO instant and a reference clock (testable). */
-fun ago(iso: String?, nowMillis: Long = System.currentTimeMillis()): String {
+/**
+ * `MyAccounts.svelte#ago`, from an ISO time and a reference clock (testable).
+ *
+ * The server writes `last.at` as a NAIVE local time (`db.now().isoformat()`,
+ * `2026-12-08T10:00:00`), which `Instant.parse` refuses; the browser reads it as
+ * local, so does this (audit mobilekt08-07). An offset or a `Z` is honoured.
+ */
+fun ago(
+    iso: String?,
+    nowMillis: Long = System.currentTimeMillis(),
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): String {
     if (iso.isNullOrBlank()) return ""
-    val then = runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull() ?: return ""
+    val then = runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull()
+        ?: runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrNull()
+        ?: runCatching {
+            java.time.LocalDateTime.parse(iso).atZone(zone).toInstant().toEpochMilli()
+        }.getOrNull()
+        ?: return ""
     val seconds = ((nowMillis - then) / 1000.0).coerceAtLeast(0.0)
     return when {
         seconds < 90 -> "à l'instant"

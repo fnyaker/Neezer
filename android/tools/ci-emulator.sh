@@ -218,6 +218,7 @@ while (( SECONDS - started < 20 )); do
         page="1"
         break
     fi
+    sleep 0.5
 done
 if [[ -z "$page" ]]; then
     note "no /app bundle request in the server log: the WebView did not run the SPA"

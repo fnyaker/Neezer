@@ -337,13 +337,13 @@ object Journey {
 
     /**
      * The account the journey stands on: the home greets the person by NAME only
-     * when `restore()`/`/api/me` answered (`BONJOUR, BENCH · LUNDI`). Without it
+     * when `restore()`/`/api/me` answered (`BONJOUR, BENCH · LUNDI`, or `BONSOIR, …` from 18 h to 4 h 59). Without it
      * the app is a fresh install with no server, and every step below measures an
      * empty screen — so the run is SKIPPED with its cause, which is what keeps
      * the CI emulator job green (it has no bench server) without pretending.
      */
     fun requireBenchAccount(device: UiDevice) {
-        val named = device.wait(Until.findObject(By.textContains("BONJOUR,")), 10_000) != null
+        val named = device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?s)^(BONJOUR|BONSOIR), .*"))), 10_000) != null
         Assume.assumeTrue(
             "the app has no signed-in bench account: MQ2's journey measures an app configured " +
                 "against mobile/tools/perf-server.sh (8 000 titles, 8 000 favourites)",

@@ -18,9 +18,7 @@ use super::*;
 struct Bench {
     dir: TempDir,
     server: Arc<GenreServer>,
-    /// Kept alive for the studio's own reads; the tests name it through
-    /// `studio.core()`.
-    #[allow(dead_code)]
+    /// Kept alive for the studio's own reads; a test switches the person on it.
     core: Arc<Core>,
     studio: Arc<Studio>,
     runtime: tokio::runtime::Runtime,
@@ -201,6 +199,43 @@ fn the_tag_sheet_is_one_request_and_then_local() {
     assert_eq!(bench.server.count(), 1);
 }
 
+/// The studio outlives the person: another account signing in (or another
+/// server) never ranks the last one's genres, never sends its tag ids, never
+/// pushes its head. The vocabulary is read again for the new person
+/// (MOBILERS02-12).
+#[test]
+fn another_person_never_sees_the_last_ones_vocabulary() {
+    let bench = Bench::start("studio-owner").with_vectors();
+    bench
+        .runtime
+        .block_on(bench.studio.studio())
+        .expect("the status");
+    bench
+        .runtime
+        .block_on(bench.studio.candidates(SORT_PLAYS, None))
+        .expect("the candidates");
+    assert_eq!(bench.studio.ranked("1001", "").len(), 7);
+
+    let other: crate::core::Me =
+        serde_json::from_str(r#"{"user":{"id":"u-other","name":"Autre","admin":true}}"#)
+            .expect("a person");
+    bench.core.set_me(Some(other));
+    assert!(
+        bench.studio.ranked("1001", "").is_empty(),
+        "the last person's genres are not ranked for this one"
+    );
+    bench.server.forget();
+    bench
+        .runtime
+        .block_on(bench.studio.track("1002"))
+        .expect("the sheet");
+    assert_eq!(
+        bench.server.routes(),
+        ["GET /api/genre/status", "GET /api/genre/track/1002"],
+        "the new person's vocabulary is read before the sheet ranks it"
+    );
+}
+
 /// Every tree write answers the WHOLE tree, and undo puts it back — the screen
 /// paints the server's answer, never its own guess.
 #[test]
@@ -316,6 +351,61 @@ fn the_model_tab_costs_three_requests_then_nothing() {
     let warm = bench.studio.cached_model_tab();
     assert_eq!(warm.construction.expect("the copy").measured, 50);
     assert_eq!(bench.server.count(), 0);
+}
+
+/// The tab's three reads go out TOGETHER, as the page's `onMount` fires them:
+/// the fake holds `/genre/relabel` until the two others have arrived, which
+/// only concurrent code sends (MOBILERS02-09). One round trip, not three.
+#[test]
+fn the_model_tab_asks_its_three_reads_together() {
+    let bench = Bench::start("model-tab-together");
+    bench.server.hold_until(
+        "/api/genre/relabel",
+        &["/api/genre/embed", "/api/genre/construction"],
+    );
+    let tab = bench
+        .runtime
+        .block_on(bench.studio.model_tab())
+        .expect("the tab");
+    assert!(tab.relabel.is_some() && tab.embed.is_some() && tab.construction.is_some());
+    assert_eq!(
+        bench.server.overlapped(),
+        1,
+        "the three were in flight at once"
+    );
+    assert_eq!(bench.server.count(), 3);
+}
+
+/// One card's read failing does not blank the two others: each card stands on
+/// its own answer, as each of the page's loaders has its own `catch`.
+#[test]
+fn a_failed_card_leaves_the_other_two() {
+    let bench = Bench::start("model-tab-partial");
+    bench.server.break_code("/api/genre/relabel", 500, "boom");
+    let tab = bench
+        .runtime
+        .block_on(bench.studio.model_tab())
+        .expect("two cards out of three");
+    assert!(tab.relabel.is_none());
+    assert_eq!(tab.embed.expect("embed").failed, 1);
+    assert_eq!(tab.construction.expect("construction").missing, 2);
+    let warm = bench.studio.cached_model_tab();
+    assert!(warm.embed.is_some() && warm.construction.is_some(), "kept");
+
+    // All three failing is the tab's own failure, with its cause.
+    let bench = Bench::start("model-tab-down");
+    for route in [
+        "/api/genre/relabel",
+        "/api/genre/embed",
+        "/api/genre/construction",
+    ] {
+        bench.server.break_code(route, 403, "forbidden");
+    }
+    let error = bench
+        .runtime
+        .block_on(bench.studio.model_tab())
+        .expect_err("nothing to show");
+    assert!(format!("{error}").contains("administrateurs"), "{error}");
 }
 
 /// The embed job says what it is doing while it runs, and its failures keep their
@@ -532,6 +622,40 @@ fn a_second_run_is_refused_while_one_is_going() {
     assert_eq!(waiter.wait(), None);
 }
 
+/// A job thread that cannot start (a process out of threads) leaves the job
+/// NOT running, with its cause: the next start is accepted instead of being
+/// refused « déjà en cours » until the app is killed (MOBILERS02-11).
+#[test]
+fn a_job_that_could_not_start_can_be_started_again() {
+    let bench = Bench::start("spawn-failure");
+    let studio = Arc::clone(&bench.studio);
+    bench.runtime.block_on(async {
+        super::FAIL_NEXT_SPAWN.with(|fail| fail.set(true));
+        let refused = studio.start_measure().expect_err("no thread");
+        assert_eq!(refused.kind(), "internal");
+        assert!(
+            !studio.measure().running,
+            "a pass with no thread is not running"
+        );
+        assert!(studio.measure().stopped.is_some(), "its cause is kept");
+
+        super::FAIL_NEXT_SPAWN.with(|fail| fail.set(true));
+        studio
+            .start_training(TrainMode::Linear, false)
+            .expect_err("no thread");
+        let training = studio.training();
+        assert!(!training.running);
+        assert_eq!(training.stage, "échec");
+        assert!(training.cause.expect("a cause").contains("n'a pas démarré"));
+    });
+    let waiter = Arc::new(MeasureWaiter::default());
+    studio.subscribe_measure(Arc::clone(&waiter) as Arc<dyn MeasureSink>);
+    bench.runtime.block_on(async {
+        studio.start_measure().expect("the next start is accepted");
+    });
+    waiter.wait();
+}
+
 /// A training run with no labels says so in French, as a CAUSE.
 #[test]
 fn a_run_without_labels_names_its_cause() {
@@ -637,6 +761,120 @@ fn the_measure_pass_ends_on_an_empty_todo_list() {
         "{:?}",
         bench.server.routes()
     );
+}
+
+/// A screen opened AFTER the pass started (the person left the studio and came
+/// back: a new model, a new listener) still sees it move and end. The pass is
+/// held on its first event by a gate, the late listener subscribes, then the
+/// gate opens: an event, not a clock (MOBILERS02-08).
+#[test]
+fn a_listener_subscribed_during_the_pass_sees_it_end() {
+    let bench = Bench::start("measure-late");
+    let gate = Arc::new(Gate::default());
+    bench
+        .studio
+        .subscribe_measure(Arc::clone(&gate) as Arc<dyn MeasureSink>);
+    bench.runtime.block_on(async {
+        bench.studio.start_measure().expect("the measure starts");
+    });
+    gate.wait_entered();
+    let late = Arc::new(MeasureWaiter::default());
+    bench
+        .studio
+        .subscribe_measure(Arc::clone(&late) as Arc<dyn MeasureSink>);
+    gate.open();
+    late.wait();
+    assert!(!bench.studio.measure().running);
+}
+
+/// A screen that closed takes its listener away: the next pass never calls it
+/// (each studio visit is a new screen; without this every visit leaked one).
+#[test]
+fn an_unsubscribed_listener_is_never_called_again() {
+    let bench = Bench::start("measure-unsubscribe");
+    let gone = Arc::new(CountingMeasure::default());
+    let token = bench
+        .studio
+        .subscribe_measure(Arc::clone(&gone) as Arc<dyn MeasureSink>);
+    let kept = Arc::new(MeasureWaiter::default());
+    bench
+        .studio
+        .subscribe_measure(Arc::clone(&kept) as Arc<dyn MeasureSink>);
+    bench.studio.unsubscribe_measure(token);
+    bench.studio.unsubscribe_measure(token);
+    bench.runtime.block_on(async {
+        bench.studio.start_measure().expect("the measure starts");
+    });
+    kept.wait();
+    assert_eq!(
+        gone.0.load(Ordering::SeqCst),
+        0,
+        "a closed screen was called"
+    );
+
+    let training = Arc::new(Counting(Arc::new(AtomicUsize::new(0))));
+    let token = bench
+        .studio
+        .subscribe_training(Arc::clone(&training) as Arc<dyn TrainingSink>);
+    bench.studio.unsubscribe_training(token);
+    assert!(bench.studio.inner.train_sinks.lock().unwrap().is_empty());
+}
+
+#[derive(Default)]
+struct CountingMeasure(AtomicUsize);
+
+impl MeasureSink for CountingMeasure {
+    fn changed(&self, _state: &MeasureState) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A listener that parks the pass on its first event until the test opens it.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+impl MeasureSink for Gate {
+    fn changed(&self, _state: &MeasureState) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.0 = true;
+        self.changed.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !state.1 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|err| err.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Gate {
+    fn wait_entered(&self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        while !state.0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the pass never reported");
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(|err| err.into_inner())
+                .0;
+        }
+    }
+
+    fn open(&self) {
+        self.state.lock().unwrap_or_else(|err| err.into_inner()).1 = true;
+        self.changed.notify_all();
+    }
 }
 
 #[derive(Default)]

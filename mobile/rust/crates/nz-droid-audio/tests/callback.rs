@@ -22,8 +22,8 @@ use nz_audio::{
     StreamOpener, StreamReady,
 };
 use nz_droid_audio::{
-    DroidOutput, DroidOutputError, Handback, Output, OutputPrefs, Pull, PullSession, buffer_frames,
-    output_for,
+    DroidOutput, DroidOutputError, Handback, Output, OutputPrefs, Pull, PullSession, StartFailure,
+    buffer_frames, output_for,
 };
 
 // --- the counting allocator --------------------------------------------------------
@@ -253,14 +253,18 @@ fn the_output_split_is_the_planned_one() {
     // 26 is the AudioTrack pull: `start` refuses so the caller keeps its sink and
     // goes to `PullSession` (Oboe #40 — AAudio can crash after close on 8.0).
     assert_eq!(
-        DroidOutput::start(&idle_engine("split-26"), idle_sink(), prefs, 26).unwrap_err(),
+        DroidOutput::start(&idle_engine("split-26"), idle_sink(), prefs, 26)
+            .unwrap_err()
+            .error,
         DroidOutputError::NeedsAudioTrack
     );
     // A host build has no AAudio at all, and says so instead of pretending.
-    assert!(matches!(
-        DroidOutput::start(&idle_engine("split-host"), idle_sink(), prefs, 35),
-        Err(DroidOutputError::Open(_))
-    ));
+    // ... and hands the sink back: a refused open loses nothing.
+    let failure: Box<StartFailure> =
+        DroidOutput::start(&idle_engine("split-host"), idle_sink(), prefs, 35)
+            .expect_err("a host has no AAudio");
+    assert!(matches!(failure.error, DroidOutputError::Open(_)));
+    let _sink: ExternalSink = failure.sink;
 }
 
 /// **A reopen is the same mixer**: the stream's `Pull` gives the sink back, the

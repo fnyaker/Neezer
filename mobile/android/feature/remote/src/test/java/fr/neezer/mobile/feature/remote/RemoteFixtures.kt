@@ -120,8 +120,16 @@ class FakeRemoteService(
         started += 1
     }
 
+    /** Makes « Quitter » fail, with this cause. */
+    var failLeave: String? = null
+
+    /** Holds « Quitter » until completed: the request still on its way. */
+    var leaveGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun leave(): String? {
         record("leave")
+        leaveGate?.await()
+        failLeave?.let { throw IllegalStateException(it) }
         left += 1
         return "friend"
     }

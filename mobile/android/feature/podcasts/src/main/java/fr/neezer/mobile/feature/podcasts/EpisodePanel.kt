@@ -49,9 +49,11 @@ import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +94,8 @@ fun EpisodePanelSheet(
     positionS: Double,
     admin: Boolean,
     onLoadChapters: () -> Unit,
+    /** « Réessayer » : la seule lecture forcée ; l'ouverture n'en demande aucune de plus. */
+    onRetryChapters: () -> Unit = onLoadChapters,
     onSeek: (Double) -> Unit,
     onResume: () -> Unit,
     onAddMarker: (Double) -> Unit,
@@ -143,6 +147,7 @@ fun EpisodePanelSheet(
             positionS = positionS,
             admin = admin,
             onLoadChapters = onLoadChapters,
+            onRetryChapters = onRetryChapters,
             onSeek = onSeek,
             onResume = onResume,
             onAddMarker = onAddMarker,
@@ -169,6 +174,8 @@ private fun EpisodePanelBody(
     positionS: Double,
     admin: Boolean,
     onLoadChapters: () -> Unit,
+    /** « Réessayer » : la seule lecture forcée ; l'ouverture n'en demande aucune de plus. */
+    onRetryChapters: () -> Unit = onLoadChapters,
     onSeek: (Double) -> Unit,
     onResume: () -> Unit,
     onAddMarker: (Double) -> Unit,
@@ -188,7 +195,7 @@ private fun EpisodePanelBody(
             if (canTranscript && (transcriptFirst || !hasChapters)) 1 else 0,
         )
     }
-    LaunchedEffect(episode.id, chapters?.chapters?.size) { onLoadChapters() }
+    LaunchedEffect(episode.id) { onLoadChapters() }
 
     Column(
         modifier = Modifier
@@ -225,7 +232,7 @@ private fun EpisodePanelBody(
                     isCurrent = isCurrent,
                     positionS = positionS,
                     onSeek = onSeek,
-                    onRetry = onLoadChapters,
+                    onRetry = onRetryChapters,
                 )
             } else if (canTranscript) {
                 TranscriptBlock(
@@ -291,7 +298,7 @@ private fun EpisodePanelBody(
             InfoRow("Archivé", if (episode.archived) "Oui" else "Non")
             if (isCurrent) {
                 NzButton(
-                    text = "Reprendre ici (${PodcastsCopy.duration(positionS.toInt())})",
+                    text = "Marquer cette position (${PodcastsCopy.duration(positionS.toInt())})",
                     onClick = { onAddMarker(positionS) },
                     kind = NzButtonKind.Ghost,
                     glyph = NzGlyph.BookmarkPlus,
@@ -712,6 +719,8 @@ class TranscriptModel(
     private val service: PodcastService,
     private val scope: CoroutineScope,
     private val pageSize: Int = 200,
+    /** The SPA's `SEARCH_DELAY`: the pause after a keystroke before one request. */
+    private val searchDelayMs: Long = SEARCH_DELAY_MS,
 ) {
     data class State(
         val episodeId: String = "",
@@ -740,11 +749,25 @@ class TranscriptModel(
 
     private var job: Job? = null
 
+    /** The 10 s status poll, apart from [job] so a page load never cancels it. */
+    private var watchJob: Job? = null
+
+    /** The search in flight (or waiting out its pause): a newer keystroke replaces it. */
+    private var searchJob: Job? = null
+
     /** Opens an episode: the copy first (0 requests), then the page it covers. */
     fun open(episodeId: String, knownStatus: String?) {
-        if (_state.value.episodeId == episodeId) return
+        if (_state.value.episodeId == episodeId) {
+            // The show model moved the episode's status (start, stop, delete): the
+            // panel follows it instead of keeping the one it opened with.
+            follow(knownStatus)
+            return
+        }
         job?.cancel()
+        watchJob?.cancel()
+        searchJob?.cancel()
         _state.value = State(episodeId = episodeId, status = knownStatus ?: "none", loading = true)
+        if (active(_state.value.status)) watch()
         job = scope.launch {
             val cached = runCatching { service.cachedTranscript(episodeId, pageSize, 0, 0.0) }
                 .getOrNull()
@@ -779,6 +802,8 @@ class TranscriptModel(
             try {
                 val page = service.transcript(episodeId, pageSize, offset, at, null)
                 apply(page, cached = false)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 _state.update {
                     it.copy(
@@ -807,9 +832,14 @@ class TranscriptModel(
         load(offset = previous, at = null)
     }
 
-    /** A search inside the episode: the server, or the pages held when offline. */
+    /**
+     * A search inside the episode: the server, or the pages held when offline. One
+     * request per pause, not per keystroke; an older answer never replaces a newer
+     * query's (the SPA's `SEARCH_DELAY`).
+     */
     fun search(query: String) {
         val term = query.trim()
+        searchJob?.cancel()
         _state.update { it.copy(query = query, version = it.version + 1) }
         if (term.length < PodcastsModel.MIN_CHARACTERS) {
             _state.update {
@@ -818,10 +848,12 @@ class TranscriptModel(
             return
         }
         val episodeId = _state.value.episodeId
-        scope.launch {
+        searchJob = scope.launch {
+            delay(searchDelayMs)
             _state.update { it.copy(searching = true, searchFailure = null, version = it.version + 1) }
             try {
                 val page = service.transcript(episodeId, 100, 0, null, term)
+                if (_state.value.query.trim() != term) return@launch
                 _state.update {
                     it.copy(
                         hits = page.segments,
@@ -831,9 +863,13 @@ class TranscriptModel(
                         version = it.version + 1,
                     )
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Throwable) {
                 val local = runCatching { service.localSearch(episodeId, term, 100) }
                     .getOrDefault(emptyList())
+                ensureActive()
+                if (_state.value.query.trim() != term) return@launch
                 _state.update {
                     it.copy(
                         hits = local,
@@ -852,6 +888,7 @@ class TranscriptModel(
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
         _state.update {
             it.copy(query = "", hits = emptyList(), searchFailure = null, searching = false, version = it.version + 1)
         }
@@ -873,10 +910,10 @@ class TranscriptModel(
 
     /** The panel's 10 s poll, armed only while the job is active. */
     fun watch() {
-        job = scope.launch {
+        if (watchJob?.isActive == true) return
+        watchJob = scope.launch {
             while (true) {
-                val status = _state.value.status
-                if (status != "queued" && status != "running" && status != "leased") break
+                if (!active(_state.value.status)) break
                 delay(TRANSCRIPT_POLL_MS)
                 pollStatus()
             }
@@ -885,6 +922,28 @@ class TranscriptModel(
 
     fun stop() {
         job?.cancel()
+        watchJob?.cancel()
+        searchJob?.cancel()
+    }
+
+    private fun active(status: String) = status == "queued" || status == "running" || status == "leased"
+
+    /** The status the card now carries, for an episode this model already shows. */
+    private fun follow(known: String?) {
+        val status = known ?: return
+        val before = _state.value
+        if (status == before.status) return
+        _state.update {
+            it.copy(
+                status = status,
+                segments = if (status == "none") emptyList() else it.segments,
+                total = if (status == "none") 0 else it.total,
+                hits = if (status == "none") emptyList() else it.hits,
+                version = it.version + 1,
+            )
+        }
+        if (status == "ready" && !before.hasText) load(offset = 0, at = null)
+        if (active(status)) watch()
     }
 
     private fun apply(page: TranscriptPageData, cached: Boolean) {
@@ -907,6 +966,9 @@ class TranscriptModel(
     companion object {
         /** `TranscriptPanel`'s `POLL_MS`. */
         const val TRANSCRIPT_POLL_MS = 10_000L
+
+        /** `TranscriptPanel`'s `SEARCH_DELAY`. */
+        const val SEARCH_DELAY_MS = 300L
     }
 }
 

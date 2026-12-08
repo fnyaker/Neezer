@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.LanFriendFfi
@@ -59,6 +60,15 @@ class LanModelTest {
         runCurrent()
         assertEquals(1, port.calls.count { it == "devices" })
         assertEquals(1, port.calls.count { it == "subscribe" })
+    }
+
+    /** MOBILEKT04-17: a build without the native core opens the screen, it does not crash it. */
+    @Test
+    fun a_missing_core_does_not_crash_the_screen() = runTest {
+        val port = FakeLanPort().apply { failSubscribe = IllegalStateException("noyau absent") }
+        val model = model(port)
+        assertTrue(port.calls.contains("subscribe"))
+        assertNotNull(model.state.value)
     }
 
     @Test

@@ -139,7 +139,7 @@ fun PodcastsScreen(
     actions: PodcastsActions,
     isAdmin: Boolean,
     modifier: Modifier = Modifier,
-    toast: @Composable (String) -> Unit = {},
+    toast: @Composable (String) -> Unit = { message -> ModelMessageToast(message) },
 ) {
     val colors = Sillon.colors
     Box(

@@ -141,7 +141,7 @@ class PlaylistModel(
         val role: PlaylistRole get() = page?.role ?: PlaylistRole.VIEWER
         val collaborative: Boolean get() = page?.collaborative == true
         /** The sort/search that coexist with the drag-reorder edit mode. */
-        val manualView: Boolean get() = sort == PlaylistSort.Position && query.isBlank()
+        val manualView: Boolean get() = sort == PlaylistSort.Position && !descending && query.isBlank()
         /** The number of rows the list draws NOW (after a filter). */
         val trackCount: Int get() = rows?.len() ?: 0
         val displayTitle: String get() = title ?: page?.meta?.title.orEmpty()
@@ -237,7 +237,9 @@ class PlaylistModel(
         val stamp = changedElsewhere(id)
         loadJob = scope.launch {
             screenFlow(
-                cached = { withContext(io) { service.cachedPlaylist(id) } },
+                // A page already on screen is refreshed, not re-opened: its memory copy
+                // would flash « Hors ligne · version mémorisée » for the whole request.
+                cached = { if (_state.value.page != null) null else withContext(io) { service.cachedPlaylist(id) } },
                 fresh = { withContext(io) { service.playlist(id) } },
             ).collect { answer ->
                 when (answer) {
@@ -254,7 +256,9 @@ class PlaylistModel(
                     }
 
                     is ScreenState.Failed -> _state.update {
-                        it.copy(loading = false, failure = answer.cause, stale = false)
+                        // The page kept on screen is the memorised one; none: the cause.
+                        if (it.page != null) it.copy(loading = false, stale = true)
+                        else it.copy(loading = false, failure = answer.cause, stale = false)
                     }
                 }
             }
@@ -494,7 +498,11 @@ class PlaylistModel(
     }
 
     fun toggleDirection() {
-        _state.update { it.copy(descending = !it.descending) }
+        val wasEditing = _state.value.editing
+        // The drag mode works on the natural order (indexes go to the core as they are):
+        // reversing the view leaves it, and the pending order is sent first.
+        _state.update { it.copy(descending = !it.descending, editing = false) }
+        if (wasEditing) flushOrder()
         applyProjection()
     }
 
@@ -503,6 +511,7 @@ class PlaylistModel(
         val state = _state.value
         if (!state.editable) return
         val next = !state.editing
+        if (next && !state.manualView) return
         _state.update { it.copy(editing = next) }
         if (!next) flushOrder()
     }
@@ -620,7 +629,7 @@ class PlaylistModel(
                 toast("L'ajout a échoué.") { addTracks(tracks) }
                 return@launch
             }
-            _state.update { it.copy(rows = order.rows, wake = it.wake + 1) }
+            showRows(order.rows)
             dropRecommendations()
             enqueue {
                 try {
@@ -704,7 +713,7 @@ class PlaylistModel(
                 toast("L'ajout a échoué.") { addRecommendation(track) }
                 return@launch
             }
-            _state.update { it.copy(rows = order.rows, wake = it.wake + 1) }
+            showRows(order.rows)
             enqueue {
                 try {
                     val write = withContext(io) { service.saveAppend(state.id) }
@@ -741,22 +750,23 @@ class PlaylistModel(
                 toast("L'ajout des suggestions a échoué.") { addAllRecommendations() }
                 return@launch
             }
-            _state.update {
-                it.copy(
-                    rows = order.rows,
-                    wake = it.wake + 1,
-                    recs = RecsUi.Ready(emptyList()),
-                )
-            }
+            _state.update { it.copy(recs = RecsUi.Ready(emptyList())) }
+            showRows(order.rows)
             enqueue {
                 try {
                     val write = withContext(io) { service.saveAppend(state.id) }
                     adopt(write.page)
-                    toast(
-                        if (batch.size > 1) "${batch.size} titres ajoutés à la playlist"
-                        else "Titre ajouté à la playlist",
-                        null,
-                    )
+                    if (write.conflict != null) {
+                        // A `409`: nothing was applied, the page was read again.
+                        conflicted(write.conflict)
+                        retryRecommendations()
+                    } else {
+                        toast(
+                            if (batch.size > 1) "${batch.size} titres ajoutés à la playlist"
+                            else "Titre ajouté à la playlist",
+                            null,
+                        )
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -970,20 +980,29 @@ class PlaylistModel(
     // -- the add-tracks sheet ---------------------------------------------------
 
     fun openAddTracks() {
-        val rows = _state.value.rows
-        val existing = if (rows == null) emptySet() else {
-            buildSet {
-                var start = 0
-                while (start < rows.len()) {
-                    val page = rows.source.window(start, 64)
-                    if (page.isEmpty()) break
-                    page.forEach { add(it.key) }
-                    start += page.size
+        val id = _state.value.id
+        _state.update { it.copy(add = AddState(existing = emptySet())) }
+        searchTracks("")
+        // The keys of the WHOLE page — a fresh, unfiltered handle — read off the main
+        // thread: the shown rows are the filtered view and miss titles the filter hides.
+        scope.launch {
+            val existing = withContext(io) {
+                val rows = service.rows(id) ?: _state.value.rows
+                if (rows == null) emptySet() else buildSet {
+                    var start = 0
+                    while (start < rows.len()) {
+                        val page = rows.source.window(start, 64)
+                        if (page.isEmpty()) break
+                        page.forEach { add(it.key) }
+                        start += page.size
+                    }
                 }
             }
+            _state.update { current ->
+                val sheet = current.add ?: return@update current
+                current.copy(add = sheet.copy(existing = sheet.existing + existing))
+            }
         }
-        _state.update { it.copy(add = AddState(existing = existing)) }
-        searchTracks("")
     }
 
     fun closeAddTracks() {
@@ -1141,8 +1160,14 @@ class PlaylistModel(
         val id = _state.value.id
         scope.launch {
             val rows = withContext(io) { service.rows(id) } ?: return@launch
-            _state.update { it.copy(rows = rows, wake = it.wake + 1) }
+            showRows(rows)
         }
+    }
+
+    /** The rows a write answered, drawn through the filter and the sort the person has set. */
+    private fun showRows(rows: PlaylistRows) {
+        _state.update { it.copy(rows = rows, wake = it.wake + 1) }
+        applyProjection()
     }
 
     private fun applyProjection() {

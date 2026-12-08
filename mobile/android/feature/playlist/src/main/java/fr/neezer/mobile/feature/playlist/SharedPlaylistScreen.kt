@@ -39,6 +39,7 @@ import fr.neezer.mobile.designsystem.LoadFailed
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDuration
 import kotlinx.coroutines.CoroutineDispatcher
@@ -91,7 +92,14 @@ fun SharedPlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modif
         state = state,
         onBack = nav::back,
         onRetry = model::retry,
-        onPlay = { row -> row.streamPath?.let { context.playShared(it) } },
+        onPlay = { row ->
+            row.streamPath?.let { path ->
+                val origin = runCatching { NzBridge.core?.server()?.origin }.getOrNull().orEmpty()
+                if (!openSharedStream(context, origin, path)) {
+                    NzToasts.show("Aucune application ne peut lire ce lien")
+                }
+            }
+        },
         modifier = modifier,
     )
 }
@@ -181,7 +189,7 @@ fun SharedPlaylistScreen(
                             )
                         }
                     }
-                    items(data.rows, key = { row -> row.row.key }) { row ->
+                    items(data.rows, key = { row -> sharedRowKey(row) }) { row ->
                         SharedRowView(row, onPlay)
                     }
                     item(key = "tail") {
@@ -285,5 +293,29 @@ class SharedModel(
     }
 }
 
-/** A context that opens a capability URL (`SharedPlaylistEntry`'s one gesture). */
-internal fun playSharedOn(context: Context, url: String) = openStream(context, url)
+/**
+ * The list key of a public row. `row.key` is `<source>:<id>`, the same for a title
+ * the owner added twice (the server allows it), and a lazy list throws on a repeated
+ * key: the position, set by the core in playlist order, is unique.
+ */
+internal fun sharedRowKey(row: PlaylistSharedRow): String = "${row.row.key}#${row.row.position}"
+
+/**
+ * The capability URL the core hands out is a server-relative PATH
+ * (`/api/shared/playlist/<token>/stream/<mid>`); the platform viewer needs an
+ * absolute one. A blank origin (no server configured) yields `null`.
+ */
+internal fun sharedStreamUrl(origin: String, path: String): String? {
+    if (path.startsWith("http://") || path.startsWith("https://")) return path
+    val root = origin.trim().trimEnd('/')
+    if (root.isEmpty()) return null
+    return root + (if (path.startsWith("/")) path else "/$path")
+}
+
+/** Opens a public row's stream in the platform viewer; false when nothing can. */
+internal fun openSharedStream(context: Context, origin: String, path: String): Boolean {
+    val url = sharedStreamUrl(origin, path) ?: return false
+    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(intent) }.isSuccess
+}

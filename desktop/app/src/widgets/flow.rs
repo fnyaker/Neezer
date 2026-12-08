@@ -1639,10 +1639,12 @@ mod playing {
                 status,
                 message,
                 code,
+                retry_after,
             } => ApiError::Http {
                 status: *status,
                 message: message.clone(),
                 code: code.clone(),
+                retry_after: *retry_after,
             },
             other => other.clone(),
         }
@@ -1858,6 +1860,7 @@ mod playing {
             status: 503,
             message: "Service Unavailable".into(),
             code: None,
+            retry_after: None,
         };
         for attempt in 1..=RETRY_DELAYS_MS.len() + 1 {
             cx.update(|_, cx| {

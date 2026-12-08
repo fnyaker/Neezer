@@ -568,7 +568,7 @@ private fun LazyListScope.artistTracks(
                 glyph = NzGlyph.Play,
             )
             Text(
-                text = "$count titres",
+                text = titresLabel(count),
                 style = Sillon.type.labelMono,
                 color = Sillon.colors.dim,
             )
@@ -692,7 +692,7 @@ internal fun PersonCreditsBar(
                 glyph = NzGlyph.Play,
                 enabled = count > 0,
             )
-            Text(text = "$count titres", style = Sillon.type.mono, color = colors.dim)
+            Text(text = titresLabel(count), style = Sillon.type.mono, color = colors.dim)
         }
         if (page.roles.size > 1) {
             Row(

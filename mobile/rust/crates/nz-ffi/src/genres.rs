@@ -1070,11 +1070,18 @@ impl Screens {
         self.studio().stop_training();
     }
 
-    /// Subscribes a listener to the run's progress (one per screen; the screen
-    /// must drop it when it closes).
-    pub fn genre_subscribe_training(&self, listener: Box<dyn GenreListener>) {
+    /// Subscribes a listener to the run's progress (one per screen). The answer
+    /// is the token [`Screens::genre_unsubscribe_training`] takes when that
+    /// screen closes: the studio lives as long as the process, and a listener
+    /// left behind keeps its dead screen alive and is still called.
+    pub fn genre_subscribe_training(&self, listener: Box<dyn GenreListener>) -> u64 {
         self.studio()
-            .subscribe_training(Arc::new(TrainingRelay(listener)));
+            .subscribe_training(Arc::new(TrainingRelay(listener)))
+    }
+
+    /// Takes a training listener away (an unknown token is a no-op).
+    pub fn genre_unsubscribe_training(&self, token: u64) {
+        self.studio().unsubscribe_training(token);
     }
 
     /// `PUT /api/genre/model` — store the head the trainer built, with each
@@ -1109,10 +1116,16 @@ impl Screens {
         self.studio().stop_measure();
     }
 
-    /// Subscribes a listener to the measure pass (one per screen).
-    pub fn genre_subscribe_measure(&self, listener: Box<dyn GenreMeasureListener>) {
+    /// Subscribes a listener to the measure pass (one per screen); the token is
+    /// for [`Screens::genre_unsubscribe_measure`] when that screen closes.
+    pub fn genre_subscribe_measure(&self, listener: Box<dyn GenreMeasureListener>) -> u64 {
         self.studio()
-            .subscribe_measure(Arc::new(MeasureRelay(listener)));
+            .subscribe_measure(Arc::new(MeasureRelay(listener)))
+    }
+
+    /// Takes a measure listener away (an unknown token is a no-op).
+    pub fn genre_unsubscribe_measure(&self, token: u64) {
+        self.studio().unsubscribe_measure(token);
     }
 
     /// Rule 1: while a person waits for sound, both jobs park. The screen raises
@@ -1136,3 +1149,72 @@ impl Screens {
 /// The row type the tree's list hands out is the app's own: this re-export keeps
 /// the FFI file self-describing for a reader looking for `TrackRow`.
 pub type GenreTreeRow = TrackRow;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{CoreConfig, NzCore};
+
+    /// Holds a probe: while the studio keeps this listener, the probe's count
+    /// stays above one.
+    struct Probe(#[allow(dead_code)] Arc<()>);
+
+    impl GenreListener for Probe {
+        fn progress(&self, _stage: String, _fraction: f64) {}
+        fn finished(&self, _ok: bool, _cause: Option<String>) {}
+    }
+
+    impl GenreMeasureListener for Probe {
+        fn changed(&self, _state: GenreMeasure) {}
+    }
+
+    /// MOBILERS08-03: each visit to Genres subscribes two listeners to a studio
+    /// that lives as long as the process. Ten visits must leave none behind once
+    /// each screen has closed: the probe is released, so nothing keeps a dead
+    /// screen alive or calls it again.
+    #[test]
+    fn a_closed_screen_leaves_no_listener_behind() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/nz-ffi-genres-tests")
+            .join(format!("listeners-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let core = NzCore::new(CoreConfig {
+            data_dir: dir.join("data").display().to_string(),
+            cache_dir: dir.join("cache").display().to_string(),
+            app_version: "0.0.0-test".to_owned(),
+            version_code: 1,
+            sdk_int: 35,
+            device_name: "test".to_owned(),
+        })
+        .expect("a core");
+        let screens = core.screens();
+        let probe = Arc::new(());
+        let mut tokens = Vec::new();
+        for _ in 0..10 {
+            let training = screens.genre_subscribe_training(Box::new(Probe(Arc::clone(&probe))));
+            let measure = screens.genre_subscribe_measure(Box::new(Probe(Arc::clone(&probe))));
+            tokens.push(training);
+            tokens.push(measure);
+            assert_eq!(
+                Arc::strong_count(&probe),
+                3,
+                "this visit's two listeners only"
+            );
+            screens.genre_unsubscribe_training(training);
+            screens.genre_unsubscribe_measure(measure);
+            assert_eq!(
+                Arc::strong_count(&probe),
+                1,
+                "the closed screen is released"
+            );
+        }
+        tokens.sort_unstable();
+        tokens.dedup();
+        assert_eq!(tokens.len(), 20, "every subscription has its own token");
+        // An unknown or repeated token is a no-op.
+        screens.genre_unsubscribe_training(u64::MAX);
+        screens.genre_unsubscribe_measure(tokens[0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

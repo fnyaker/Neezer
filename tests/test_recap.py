@@ -25,11 +25,15 @@ from neezer import db as dbmod
 from neezer import genretree, recap
 from neezer.db import Album, Artist, ListenEvent, Track, TrackAnalysis, User
 from neezer.managers.user import UserManager
+from neezer.webui import recap as webui_recap
 
 from .test_deezer import count_statements
 from .test_detach_a import _AppCase
 
-NOW = dbmod.now()
+#: The instant every read below sees as "now". The test used to read the wall
+#: clock at import: from 1 January to 1 February 08:00 its "current year"
+#: event (written on 1 February) was in the future and the chip vanished.
+NOW = datetime.datetime(2026, 6, 15, 12, 0, 0)
 YEAR = NOW.year
 LAST_YEAR = YEAR - 1
 EMPTY_YEAR = YEAR - 2
@@ -50,6 +54,11 @@ CARD_ORDER = [
 class _RecapCase(_AppCase):
     def setUp(self):
         super().setUp()
+        for target in (recap, webui_recap):
+            clock = mock.patch.object(target, "now", lambda: NOW)
+            clock.start()
+            self.addCleanup(clock.stop)
+        self.assertEqual(recap.now(), NOW)  # the pin is on the name the routes read
         from neezer.deezer import library
 
         self.root = library.get_root_folder(self.archive)
@@ -155,7 +164,7 @@ class BoundaryTestCase(_RecapCase):
         current = self._recap(YEAR).get_json()
         self.assertTrue(current["partial"])
         self.assertEqual(current["period"]["from"], f"{YEAR}-01-01")
-        self.assertEqual(current["period"]["to"], dbmod.now().date().isoformat())
+        self.assertEqual(current["period"]["to"], NOW.date().isoformat())
         self.assertEqual(current["timezone"], "server-local")
 
         finished = self._recap(LAST_YEAR).get_json()

@@ -221,6 +221,28 @@ impl ListHandle {
             .collect()
     }
 
+    /// The `key` of EVERY row, in display order. `window` stops at
+    /// [`MAX_WINDOW`] rows, so a screen that means « the whole list » (a bulk
+    /// genre, « tout sélectionner ») asks here instead: strings only, one lock,
+    /// one pass, never the rows themselves.
+    pub fn keys(&self) -> Vec<String> {
+        self.list
+            .window(0, u32::MAX)
+            .into_iter()
+            .map(|row| row.key)
+            .collect()
+    }
+
+    /// The server `id` of EVERY row, in display order (see [`ListHandle::keys`]);
+    /// a row the server has no id for answers an empty string, as `window` does.
+    pub fn ids(&self) -> Vec<String> {
+        self.list
+            .window(0, u32::MAX)
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    }
+
     /// The row carrying `key`, or `None` when the filter hid it.
     pub fn index_of(&self, key: String) -> Option<u32> {
         self.list.index_of(&key)
@@ -297,6 +319,33 @@ mod tests {
         let before = handle.version();
         core.lists().update_rows("test:3", |row| row.liked = true);
         assert!(handle.version() > before, "a patch bumps the version");
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    /// MOBILERS08-04: `window` stops at 128 rows, and four screens took that
+    /// page for « toute la liste ». `keys` and `ids` answer all of it, in the
+    /// display order, after a filter or a sort too.
+    #[test]
+    fn keys_and_ids_answer_the_whole_list() {
+        let (path, core) = core("whole");
+        let rows: Vec<TrackRow> = (0..8_000)
+            .map(|number| TrackRow::test_row(number, &format!("Titre {number}")))
+            .collect();
+        let handle = open_rows(&core, rows.into_iter().map(Row::from).collect());
+        assert_eq!(handle.window(0, handle.len()).len(), 128, "the page");
+        let keys = handle.keys();
+        assert_eq!(keys.len(), 8_000);
+        assert_eq!(keys[0], "test:0");
+        assert_eq!(keys[7_999], "test:7999");
+        assert_eq!(handle.ids().len(), 8_000);
+        let shown = handle.filter("titre 7".into());
+        assert_eq!(handle.keys().len(), shown as usize, "the filter applies");
+        handle.sort(SortKey::Title, true);
+        let page = handle.window(0, 128);
+        assert_eq!(
+            handle.keys()[..128],
+            page.iter().map(|row| row.key.clone()).collect::<Vec<_>>()[..]
+        );
         let _ = std::fs::remove_dir_all(path);
     }
 

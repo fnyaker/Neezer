@@ -422,7 +422,7 @@ class MainActivity : AppCompatActivity() {
                 // what made a renderer kill look like "the next track never
                 // started" until the app was reopened.
                 disposeWebView(releaseAudio = false)
-                if (nativeAudio == null || !(pendingState?.playing == true)) {
+                if (nativeAudio?.isPlaying() != true) {
                     // Nothing of ours is playing: the old card would be dead.
                     dropPlayback()
                 }
@@ -834,9 +834,10 @@ class MainActivity : AppCompatActivity() {
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
             } else {
-                val dir = Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_DOWNLOADS
-                )
+                // No WRITE_EXTERNAL_STORAGE before Android 10: the app's own
+                // external folder needs none.
+                val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: throw java.io.IOException("no downloads dir")
                 dir.mkdirs()
                 java.io.File(dir, safe).writeBytes(bytes)
             }
@@ -849,7 +850,8 @@ class MainActivity : AppCompatActivity() {
     private fun startDownload(
         url: String, userAgent: String?, contentDisposition: String?, mimeType: String?
     ) {
-        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val fileName = DispositionName.parse(contentDisposition)
+            ?: URLUtil.guessFileName(url, contentDisposition, mimeType)
         try {
             val cookie = CookieManager.getInstance().getCookie(url)
             val request = DownloadManager.Request(Uri.parse(url)).apply {
@@ -857,7 +859,13 @@ class MainActivity : AppCompatActivity() {
                 if (!userAgent.isNullOrEmpty()) addRequestHeader("User-Agent", userAgent)
                 setMimeType(mimeType?.takeIf { it.isNotEmpty() } ?: "application/octet-stream")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                } else {
+                    // Before Android 10 the public Downloads folder needs
+                    // WRITE_EXTERNAL_STORAGE, which the app does not ask for.
+                    setDestinationInExternalFilesDir(this@MainActivity, Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
                 setTitle(fileName)
             }
             (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
@@ -899,7 +907,8 @@ class MainActivity : AppCompatActivity() {
                 // The name comes from a response header: keep it a plain file
                 // name inside the share directory, whatever it says.
                 val fileName =
-                    URLUtil.guessFileName(rawUrl, conn.getHeaderField("Content-Disposition"), mimeType)
+                    (DispositionName.parse(conn.getHeaderField("Content-Disposition"))
+                        ?: URLUtil.guessFileName(rawUrl, conn.getHeaderField("Content-Disposition"), mimeType))
                         .replace(Regex("[^A-Za-z0-9._ -]"), "_").trimStart('.').take(120)
                         .ifEmpty { "neezer" }
 

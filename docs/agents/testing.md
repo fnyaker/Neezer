@@ -263,3 +263,13 @@ are the supply side of the rule, not a place to look for a released file.
   one-title queue as a jump back from 2 s. It now takes the max `currentTime` and expects a pass every `end − fade`
   seconds when repeat-all fades a title into itself (36/37 → 37/37, the product was right).
 
+
+## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
+
+- **« publish » est le seul job qui écrit une release** (mobile, android, release), après emulator/instrumented ; l'image est poussée sous `ci-<sha>`, smokée amd64 + arm64, puis copiée par manifeste. Tout `path =` de `mobile/rust` doit figurer dans la clé du cache natif (`test_workflows`).
+- **Une fixture qui écrit `app.config["DEEZER"][...]` modifie `DefaultConfig.DEEZER`** (dict de classe) pour tout le worker partest : copier la section dans `Config.__init__`. Mesuré : l'`archive_dir` d'un dossier temporaire supprimé survivait à un seul test.
+- **ffmpeg 6.1 veut plus de 256 Ko de FLAC en pipe avant la première page Ogg** : les tests Opus en direct se déclenchent à 640 Ko.
+- **Un banc enregistre `process.on("exit", stop)` dans `startServer` lui-même** : nettoyer à la dernière ligne seulement fuit le serveur au premier échec.
+- **Compter ce qu'un banc a vérifié** (`state.checked`) et échouer à zéro.
+- **Une sonde qui n'enregistre qu'à la reprise lit 0 quand la reprise ne vient jamais** : replier l'intervalle ouvert à la lecture.
+- **Mesurer les restes temporaires** en lançant le module avec `TMPDIR` sur un dossier vide ; SQLite WAL laisse `-wal`/`-shm` tant que la base n'est pas relâchée.

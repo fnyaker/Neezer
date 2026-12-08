@@ -2434,6 +2434,7 @@ mod tests {
             status: 500,
             message: "boom".into(),
             code: None,
+            retry_after: None,
         });
         assert!(empty.failed.is_some());
     }

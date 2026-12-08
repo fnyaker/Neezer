@@ -206,6 +206,15 @@ async function main() {
     return;
   }
 
+  if (!want.length) {
+    // worldList() parses the source with a regex: if LOADERS is renamed or
+    // reshaped it finds nothing, and zero renders must not read as « all hold ».
+    console.log("FAIL: no world to render (worldList() found none in worlds/index.js)");
+    await browser.close();
+    await server.close();
+    process.exit(1);
+  }
+
   for (const world of want) {
     const t0 = Date.now();
     const r = { world };

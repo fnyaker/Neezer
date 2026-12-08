@@ -57,6 +57,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # Only a multi-arch build needs emulation. A PR builds amd64 alone: the
       # arm64 half runs under QEMU and was most of a PR's Docker time, for an
@@ -122,7 +124,19 @@ jobs:
             | awk '{printf "Uncompressed image size: %.0f MB\n", $1 / 1e6}' \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Build and push (all platforms)
+      # STAGED, NOT PUBLISHED. The multi-arch image is pushed under a tag nobody
+      # follows (`ci-<sha>`), smoked in BOTH architectures as a person pulls it,
+      # and only then given its public tags (`latest`, `X.Y.Z`, `X.Y`, `master`,
+      # the pre-rebrand name) by copying the manifest: no rebuild, the same
+      # digest. A broken image is a red check, never a `latest`.
+      - name: Name the staging tag
+        id: stage
+        if: github.event_name != 'pull_request'
+        run: |
+          ref="${REGISTRY}/${IMAGE_NAME}:ci-${GITHUB_SHA}"
+          echo "ref=${ref,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push the staging image (all platforms)
         if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
         with:
@@ -131,7 +145,7 @@ jobs:
           build-args: |
             APP_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.stage.outputs.ref }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           # Only the branch/tag builds publish cache. A PR run writes the SAME
@@ -140,26 +154,44 @@ jobs:
           # though it built the image perfectly. PRs still read the cache.
           cache-to: type=gha,mode=max
 
-      # THE IMAGE PEOPLE PULL IS THE ONE THAT ANSWERED.
+      # THE IMAGE PEOPLE PULL IS THE ONE THAT ANSWERED, IN EACH ARCHITECTURE.
       #
       # `Smoke test` runs `neezer:smoke`, the amd64 image this job built and
-      # loaded. The push above is a SEPARATE buildx invocation (amd64 + arm64,
-      # written to the registry): it reuses the layers, but nothing yet proves the
-      # manifest a person pulls boots. So the published tag is pulled back, amd64
-      # (the architecture the smoke just exercised), and put through the same
-      # `docker/smoke.sh` — the boot, the admin bootstrap, `/app/` and a real
-      # `/rest/ping` login. A registry that lost a layer, a wrong manifest list,
-      # or a tag that points elsewhere is red here, not on a user's machine.
-      - name: The published image is the one that answers
+      # loaded. The push above is a SEPARATE buildx invocation: nothing yet proves
+      # the manifest a person pulls boots. So the staged tag is pulled back per
+      # platform and put through the same `docker/smoke.sh` — the boot, the admin
+      # bootstrap, `/app/` and a real `/rest/ping` login. arm64 runs under QEMU
+      # (Raspberry Pi and Ampere users pull it): a wheel with no aarch64 build or
+      # a binary of the wrong architecture is red here, not on their machine.
+      - name: The staged image answers (amd64)
         if: github.event_name != 'pull_request'
         env:
+          REF: ${{ steps.stage.outputs.ref }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/amd64 "$REF"
+          DOCKER_DEFAULT_PLATFORM=linux/amd64 docker/smoke.sh "$REF"
+
+      - name: The staged image answers (arm64, under QEMU)
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ steps.stage.outputs.ref }}
+          SMOKE_BOOT_WAIT: "300"
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/arm64 "$REF"
+          DOCKER_DEFAULT_PLATFORM=linux/arm64 docker/smoke.sh "$REF"
+
+      - name: Publish the tags (manifest copy of the smoked image)
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ steps.stage.outputs.ref }}
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
-          ref="$(printf '%s\n' "$TAGS" | head -1)"
-          test -n "$ref" || { echo "::error::the metadata step named no tag"; exit 1; }
-          echo "   pulling the published $ref (linux/amd64)"
-          docker pull --platform linux/amd64 "$ref"
-          docker/smoke.sh "$ref"
-          echo "published_image_smoked=$ref"
-
+          test -n "$TAGS" || { echo "::error::the metadata step named no tag"; exit 1; }
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "   $REF -> $tag"
+            docker buildx imagetools create --tag "$tag" "$REF"
+          done <<< "$TAGS"

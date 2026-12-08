@@ -7,13 +7,15 @@
 // (direct); after, 0.14-0.21 s (the bench's own polling included).
 //
 //   npm run build && node test/skip/run.mjs
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadPlaywright, startServer, silence, login, checker, installSessionPrefix } from "../harness.mjs";
 const { chromium } = await loadPlaywright();
 const LEN = 40;
-const wavPath = join(mkdtempSync(join(tmpdir(), "nsskip-")), "track.wav");
+const wavDir = mkdtempSync(join(tmpdir(), "nsskip-"));
+process.on("exit", () => rmSync(wavDir, { recursive: true, force: true }));
+const wavPath = join(wavDir, "track.wav");
 writeFileSync(wavPath, silence(LEN));
 const { base, ids, stop } = await startServer(["--audio", wavPath]);
 const { check, state } = checker();
@@ -77,10 +79,13 @@ async function run(output) {
   const lat = [];
   for (let k = 1; k <= 4; k++) {
     // land a little into a 20 s slot, as a real press would
-    await page.waitForTimeout(1000 + Math.random() * 3000);
+    // Fixed offsets into the 20 s slot (a random one made a failure unrepeatable).
+    await page.waitForTimeout([1000, 2500, 4000, 1700][k - 1]);
     const old = await page.evaluate(() => window.__els.filter((e) => !e.paused).map((e) => e.src));
     const t0 = Date.now(); if (process.env.TRACE) console.log("CLICK", t0 % 100000);
-    await page.evaluate(() => navigator.mediaSession && document.querySelector("footer.player .next").click());
+    // Unconditional: a click that silently did nothing would wait the full 60 s and
+    // report a misleading latency. A missing button throws instead.
+    await page.evaluate(() => document.querySelector("footer.player .next").click());
     while (Date.now() - t0 < 60000) {
       const ok = await page.evaluate((old) => window.__els.some((e) => !e.paused && e.currentTime > 0.1 && e.src && !old.includes(e.src)), old);
       if (ok) break;

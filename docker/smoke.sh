@@ -13,6 +13,9 @@
 set -euo pipefail
 
 IMAGE="${1:?usage: docker/smoke.sh IMAGE}"
+# Seconds to wait for a boot. Under QEMU (the arm64 image on an amd64 runner,
+# DOCKER_DEFAULT_PLATFORM=linux/arm64) a boot is several times slower.
+BOOT_WAIT="${SMOKE_BOOT_WAIT:-60}"
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 step() { echo "== $*"; }
@@ -85,13 +88,19 @@ cid="$(docker run -d -p 127.0.0.1::5722 \
     -e NEEZER_ADMIN_USER=smoke \
     -e NEEZER_ADMIN_PASSWORD="$password" \
     "$IMAGE")"
+cid2=""
 cleanup() {
     status=$?
     if [ "$status" -ne 0 ]; then
         echo "---- container log (last 60 lines) ----" >&2
         docker logs --tail 60 "$cid" >&2 || true
+        if [ -n "$cid2" ]; then
+            echo "---- restarted container log (last 60 lines) ----" >&2
+            docker logs --tail 60 "$cid2" >&2 || true
+        fi
     fi
-    docker rm -f "$cid" >/dev/null 2>&1 || true
+    [ -z "$cid2" ] || docker rm -f "$cid2" >/dev/null 2>&1 || true
+    docker rm -fv "$cid" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -99,7 +108,7 @@ mapping="$(docker port "$cid" 5722/tcp)"
 port="$(sed -n '1s/.*://p' <<<"$mapping")"
 [ -n "$port" ] || fail "no host port was published: $mapping"
 base="http://127.0.0.1:$port"
-for _ in $(seq 1 60); do
+for _ in $(seq 1 "$BOOT_WAIT"); do
     if curl -fsS -o /dev/null "$base/app/" 2>/dev/null; then
         break
     fi
@@ -125,3 +134,28 @@ grep -q "Created admin user 'smoke'" <<<"$logs" \
     || fail "the entrypoint did not report creating the admin"
 
 step "healthy"
+
+# UPGRADING JUST WORKS. A server whose compose file or .env still carries the
+# documented placeholder password (and whose real password was changed in the
+# UI long ago) must start again on its existing /data, not restart-loop: the
+# placeholder is refused only when it would CREATE the account.
+step "an existing server whose environment still says 'changeme' starts again"
+docker stop "$cid" >/dev/null
+cid2="$(docker run -d -p 127.0.0.1::5722 --volumes-from "$cid" \
+    -e DATABASE_URI=sqlite:////data/db/smoke.db \
+    -e NEEZER_ADMIN_USER=smoke \
+    -e NEEZER_ADMIN_PASSWORD=changeme \
+    "$IMAGE")"
+port2="$(sed -n '1s/.*://p' <<<"$(docker port "$cid2" 5722/tcp)")"
+[ -n "$port2" ] || fail "no host port was published for the restarted container"
+for _ in $(seq 1 "$BOOT_WAIT"); do
+    curl -fsS -o /dev/null "http://127.0.0.1:$port2/app/" 2>/dev/null && break
+    [ "$(docker inspect -f '{{.State.Running}}' "$cid2")" = "true" ] \
+        || fail "the restarted container exited: the placeholder password locked out an existing server"
+    sleep 1
+done
+ping2="$(curl -fsS "http://127.0.0.1:$port2/rest/ping.view?u=smoke&p=$password&c=smoke&v=1.16.0&f=json")"
+grep -q '"status": *"ok"' <<<"$ping2" || fail "the existing admin lost its password on restart: $ping2"
+logs2="$(docker logs "$cid2" 2>&1)"
+grep -q "placeholder" <<<"$logs2" || fail "the entrypoint did not warn about the placeholder password"
+step "upgrade path ok"

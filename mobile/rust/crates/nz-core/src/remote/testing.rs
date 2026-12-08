@@ -109,6 +109,8 @@ struct World {
     channels: HashMap<String, Channel>, // device -> channel
     next_link: u64,
     next_seq: u64,
+    /// `POST /remote/leave` answers a 500 (the server could not hand the loan back).
+    fail_leave: bool,
 }
 
 /// A loopback server that answers the remote-control routes.
@@ -182,6 +184,11 @@ impl FakeServer {
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// From now on `POST /remote/leave` answers a 500 and ends nothing.
+    pub fn fail_leave(&self) {
+        lock(&self.world).fail_leave = true;
     }
 
     pub fn base(&self) -> &str {
@@ -694,6 +701,9 @@ fn route(
                     "user": user_json("owner", true),
                 }),
             )
+        }
+        ("POST", "/remote/leave") if world.fail_leave => {
+            json(500, None, &serde_json::json!({"error": "boom"}))
         }
         ("POST", "/remote/leave") => match session(world, sid) {
             Some(session) => {

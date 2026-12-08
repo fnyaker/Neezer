@@ -100,6 +100,16 @@ class RecapModelTest {
         assertEquals(2026, model.state.value.data?.year)
     }
 
+    /** MOBILEKT03-R3: `#/recap` with no year (the latest) says offline too. */
+    @Test
+    fun theLatestYearOfflineIsItsOwnPanelToo() = runTest {
+        val service = FakeDiscoveryService(failure = { RuntimeException("Hors ligne") })
+        val (model, _, _) = harness(service)
+        model.open(null)
+        advanceUntilIdle()
+        assertEquals(RecapModel.Failure.Offline, model.state.value.failure)
+    }
+
     /** A year too thin to tell a story is the empty panel, with its own words. */
     @Test
     fun aThinYearIsTheEmptyPanel() = runTest {

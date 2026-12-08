@@ -20,13 +20,27 @@ sealed interface ScreenState<out T> {
 
     /**
      * Something to draw. [stale] is true while what is shown is the copy kept on
-     * the device (offline, or a refresh that failed).
+     * the device (offline, or a refresh that failed). [refreshing] is true on the
+     * copy painted BEFORE the network answered: the read is still in flight, so
+     * nothing has failed and « Hors ligne » would be a lie (it was shown, then
+     * withdrawn, on every warm open — and TalkBack announced it).
      */
-    data class Ready<T>(val data: T, val stale: Boolean = false) : ScreenState<T>
+    data class Ready<T>(
+        val data: T,
+        val stale: Boolean = false,
+        val refreshing: Boolean = false,
+    ) : ScreenState<T>
 
     /** Nothing to draw and a failure to name. [retry] collects the read again. */
     data class Failed(val cause: String, val retry: () -> Unit) : ScreenState<Nothing>
 }
+
+/**
+ * The kept copy is on screen BECAUSE the refresh failed (not because it is still
+ * running): the only state in which a screen says « version mémorisée ».
+ */
+val ScreenState<*>.keptAfterFailure: Boolean
+    get() = this is ScreenState.Ready<*> && stale && !refreshing
 
 /**
  * The one way a screen loads (docs/agents/mobile.md, MB2's contract): [cached]
@@ -75,7 +89,7 @@ fun <T> screenFlow(
             null
         }
         if (kept != null) {
-            send(ScreenState.Ready(kept, stale = true))
+            send(ScreenState.Ready(kept, stale = true, refreshing = true))
         }
 
         try {
@@ -92,6 +106,9 @@ fun <T> screenFlow(
             }
             send(ScreenState.Failed(NzErrors.text(e)) { retries.trySend(Unit) })
             retries.receive()
+            // The tap must show: without a new `Loading` the screen kept the
+            // failure on display for the whole attempt (MOBILEKT01-03).
+            announced = false
         }
     }
 }

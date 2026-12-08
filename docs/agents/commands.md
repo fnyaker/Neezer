@@ -419,3 +419,7 @@ second copy of it.
   - Avant de pousser du Rust, lancer `rustup toolchain install stable --profile minimal -c clippy`, puis `cargo +stable clippy ... -- -D warnings`.
 - **Formatage du Rust mobile** : utiliser `cargo fmt -p nz-core -p nz-ffi -- --check`, jamais `cargo fmt --all` dans `mobile/rust`. `--all` reformate aussi les crates voisines (webapp, `android/nscore`), qui ont leurs propres règles.
 - **Tests Kotlin du mode voiture et des palettes** : un test JVM qui touche `android.graphics.Color` doit tourner sous Robolectric (`@RunWith(RobolectricTestRunner::class)`). Le stub JVM simple lève « Method parseColor … not mocked » (`CarStyleFollowTest`, 2026-12-08).
+
+## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
+
+- **Un banc qui sème des dates relatives à « aujourd'hui » se teste à date simulée** (cf. `test_perf_api_recap_clock`) : sinon il passe un jour et échoue le suivant.

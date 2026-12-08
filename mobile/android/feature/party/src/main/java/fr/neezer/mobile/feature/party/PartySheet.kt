@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,44 +68,52 @@ fun PartySheet(
     }
 
     NzSheet(visible = state.open, onDismiss = { model.close() }, modifier = modifier) {
-        // --- header ---------------------------------------------------------
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+        PartySheetContent(model, current)
+    }
+}
+
+/** The sheet's content alone: [PartyButton] hosts it in an `NzSheetWindow` so the exit plays. */
+@Composable
+internal fun ColumnScope.PartySheetContent(model: PartyModel, current: PartyStateData?) {
+    val state by model.state.collectAsStateWithLifecycle()
+    val colors = Sillon.colors
+    // --- header ---------------------------------------------------------
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (state.hosting) colors.ac else colors.s2),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (state.hosting) colors.ac else colors.s2),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    glyph = NzGlyph.Party,
-                    size = 22.dp,
-                    tint = if (state.hosting) colors.onac else colors.tx,
-                )
-            }
-            Column(Modifier.weight(1f)) {
-                Text(PartyCopy.TITLE, style = Sillon.type.title, color = colors.tx)
-                // The live line only: before a party exists the title says enough.
-                state.data?.audience?.takeIf { state.hosting }?.let { audience ->
-                    Text(audience, style = Sillon.type.labelSmall, color = colors.dim)
-                }
-            }
-            NzIconButton(
-                glyph = NzGlyph.Close,
-                contentDescription = PartyCopy.CLOSE,
-                onClick = { model.close() },
+            Icon(
+                glyph = NzGlyph.Party,
+                size = 22.dp,
+                tint = if (state.hosting) colors.onac else colors.tx,
             )
         }
-
-        if (state.hosting) {
-            HostBody(model, state.data)
-        } else {
-            IntroBody(model, current)
+        Column(Modifier.weight(1f)) {
+            Text(PartyCopy.TITLE, style = Sillon.type.title, color = colors.tx)
+            // The live line only: before a party exists the title says enough.
+            state.data?.audience?.takeIf { state.hosting }?.let { audience ->
+                Text(audience, style = Sillon.type.labelSmall, color = colors.dim)
+            }
         }
+        NzIconButton(
+            glyph = NzGlyph.Close,
+            contentDescription = PartyCopy.CLOSE,
+            onClick = { model.close() },
+        )
+    }
+
+    if (state.hosting) {
+        HostBody(model, state.data)
+    } else {
+        IntroBody(model, current)
     }
 }
 

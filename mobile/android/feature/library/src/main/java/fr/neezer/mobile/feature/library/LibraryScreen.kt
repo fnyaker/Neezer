@@ -216,7 +216,13 @@ fun LibraryScreen(
         else -> null
     }
     if (listWindow != null) {
-        ReportWindow(listState, listWindow, WINDOW_OFFSET)
+        // Items above the first row: head, leaves, tools, plus the import strip, the
+        // Musique/Podcasts selector and the unavailable leaf's bar when they are drawn.
+        val above = WINDOW_OFFSET +
+            (if (imports.busy) 1 else 0) +
+            (if (podcasts != null) 1 else 0) +
+            (if (state.leaf == LibraryLeaf.Unavailable) 1 else 0)
+        ReportWindow(listState, listWindow, above)
     }
 
     // The leaf's CONTENT is one pane: its key is the leaf AND its phase, so a leaf
@@ -1239,6 +1245,11 @@ fun DislikedSection(
 ) {
     val colors = Sillon.colors
     val window = windowFor(rows)
+    // Nothing else reports a viewport for this short card (no `ReportWindow`): the
+    // window loads its pages here, or every row stays « not loaded » and is skipped.
+    LaunchedEffect(window) {
+        window.onVisible(0, (window.len - 1).coerceAtLeast(0), false)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()

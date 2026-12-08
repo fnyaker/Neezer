@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -296,6 +297,12 @@ internal fun QueueRow(
     val colors = Sillon.colors
     val density = LocalDensity.current
     var dragY by remember { mutableStateOf(0f) }
+    // The drag coroutine below outlives recompositions: it must call the CURRENT
+    // callbacks (the playing index and the queue length they close over move
+    // while the sheet is open), not the ones of the row's first composition.
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     Row(
         modifier
             .fillMaxWidth()
@@ -367,21 +374,21 @@ internal fun QueueRow(
                     .pointerInput(index) {
                         detectDragGestures(
                             onDragStart = {
-                                onDragStart()
+                                currentOnDragStart()
                                 dragY = 0f
                             },
                             onDragEnd = {
                                 dragY = 0f
-                                onDragEnd()
+                                currentOnDragEnd()
                             },
                             onDragCancel = {
                                 dragY = 0f
-                                onDragEnd()
+                                currentOnDragEnd()
                             },
                         ) { change, amount ->
                             change.consume()
                             dragY += amount.y
-                            onDrag(dragY)
+                            currentOnDrag(dragY)
                         }
                     },
                 contentAlignment = Alignment.Center,

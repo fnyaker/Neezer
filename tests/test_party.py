@@ -32,6 +32,10 @@ from neezer.webui import party as P
 HAVE_FFMPEG = shutil.which("ffmpeg") is not None
 
 
+if not HAVE_FFMPEG and os.environ.get("NS_REQUIRE_FFMPEG") == "1":  # pragma: no cover
+    raise RuntimeError("NS_REQUIRE_FFMPEG=1 but ffmpeg is not on PATH")
+
+
 class _Prefetch:
     def __init__(self):
         self.ids = []

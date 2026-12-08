@@ -45,7 +45,7 @@ class SetupModelTest {
         val events = mutableListOf<String>()
 
         override fun serverUrl(host: String, port: String): String? =
-            if (host.isBlank()) null else "https://$host"
+            if (host.isBlank() || host.contains(' ')) null else "https://$host"
 
         override suspend fun probe(host: String, port: String, verifySsl: Boolean): ProbeResult {
             probes++
@@ -270,6 +270,45 @@ class SetupModelTest {
         assertTrue(model.state.value.canSubmit)
     }
 
+    // Audit mobilekt08-11/12/13 (run in CI only: no Android SDK in the audit container).
+
+    @Test
+    fun editingTheAddressDropsTheCertificateCardOfTheOldOne() {
+        val fake = Fake(probe = { probeResult(pin = "ab", systemTrusted = false) })
+        val model = SetupModel(fake, scope())
+        model.onHost("music.example.com")
+        model.check()
+        assertTrue(model.state.value.needsAcceptance)
+
+        model.onHost("music.example.org")
+        assertNull(model.state.value.probe)
+        model.acceptPin()
+        assertEquals("nothing is pinned for a probe of another address", 0, fake.pins.size)
+        assertEquals(0, fake.commits)
+    }
+
+    @Test
+    fun continueAnywayOnAnInvalidAddressSavesNothingAndKeepsTheCause() {
+        val fake = Fake()
+        val model = SetupModel(fake, scope())
+        model.onHost("exemple .org")
+        var done = false
+        model.continueAnyway { done = true }
+        assertFalse(done)
+        assertFalse(model.state.value.saved)
+        assertEquals(0, fake.commits)
+        assertEquals("Adresse du serveur invalide", model.state.value.cause)
+    }
+
+    @Test
+    fun singleSignOnHostsAreRefusedInsideTheWebView() {
+        assertTrue(isEmbeddedSsoHost("accounts.google.com"))
+        assertTrue(isEmbeddedSsoHost("appleid.apple.com"))
+        assertTrue(isEmbeddedSsoHost("m.facebook.com"))
+        assertFalse(isEmbeddedSsoHost("www.deezer.com"))
+        assertFalse(isEmbeddedSsoHost(null))
+    }
+
     private companion object {
         fun me(name: String) = Me(
             id = "42",
@@ -332,3 +371,4 @@ class MigrationNoticeTest {
         assertEquals("org.nsupysonic.app", OldApp.PACKAGE)
     }
 }
+

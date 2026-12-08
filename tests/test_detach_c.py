@@ -223,7 +223,7 @@ class FileTagsTest(unittest.TestCase):
     def test_flac(self):
         import shutil, subprocess
 
-        if not shutil.which("ffmpeg"):
+        if not shutil.which("ffmpeg") and os.environ.get("NS_REQUIRE_FFMPEG") != "1":
             self.skipTest("ffmpeg")
         p = os.path.join(self.dir, "a.flac")
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", p], check=True)
@@ -253,7 +253,7 @@ class FileTagsTest(unittest.TestCase):
     def test_ogg(self):
         import shutil, subprocess
 
-        if not shutil.which("ffmpeg"):
+        if not shutil.which("ffmpeg") and os.environ.get("NS_REQUIRE_FFMPEG") != "1":
             self.skipTest("ffmpeg")
         p = os.path.join(self.dir, "a.ogg")
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1",
@@ -269,7 +269,7 @@ class FileTagsTest(unittest.TestCase):
     def test_mp3(self):
         import shutil, subprocess
 
-        if not shutil.which("ffmpeg"):
+        if not shutil.which("ffmpeg") and os.environ.get("NS_REQUIRE_FFMPEG") != "1":
             self.skipTest("ffmpeg")
         p = os.path.join(self.dir, "a.mp3")
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", p], check=True)
@@ -480,11 +480,17 @@ class LrclibRulesTest(LyricsTestCase):
         self.assertTrue(res["synced"])
         self.assertTrue(lyrics.read_sidecar(t)["synced"])
         self.assertTrue(lyrics.lyrics_tried(t))
-        # Synced stays, whatever LRCLIB would say now.
+        # Synced stays, whatever LRCLIB would say now: it is not even asked.
+        synced = lyrics.read_sidecar(t)["synced"]
         sess2 = FakeSession({"get": FakeResp(200, {"plainLyrics": "p"})})
-        res = lyrics.ensure_lyrics(None, t, session=sess2, embed=False, overwrite=True)
-        self.assertTrue(lyrics.read_sidecar(t)["synced"] or not res["synced"])
-        self.assertEqual(sess2.calls[0][0], "get")
+        res = lyrics.ensure_lyrics(None, t, session=sess2, embed=False)
+        self.assertEqual(res["synced"], synced)
+        self.assertEqual(lyrics.read_sidecar(t)["synced"], synced)
+        self.assertEqual(sess2.calls, [])
+        # `_better` itself never trades a synced answer for a plain one.
+        plain, rich = {"synced": [], "text": "p"}, {"synced": synced, "text": "s"}
+        self.assertIs(lyrics._better(rich, plain), rich)
+        self.assertIs(lyrics._better(plain, rich), rich)
 
     def test_tried_plain_is_not_searched_again(self):
         t = self._archived_track()

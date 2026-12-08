@@ -16,13 +16,30 @@
 
 use appcore::fold::fold_into;
 
-/// `appcore`'s fold as an owned `String` (the table is `fold_into`'s, so a
-/// genre named "Électro" is reached by "electro" — the same bytes the lists
-/// search on).
+/// `rank.js#fold`: case and accents dropped (`appcore`'s table, so "Électro"
+/// is reached by "electro"), then every run of anything but `a-z0-9` becomes
+/// ONE space, trimmed — "Hip-hop" is "hip hop" and "R&B / soul" is "r b soul",
+/// as on the page (MOBILERS02-10). `appcore`'s fold alone keeps the
+/// punctuation, which made "hip hop" miss "Hip-hop" and sorted it after
+/// "Hip house". Where the two differ is outside the vocabulary: the table
+/// spells "ß" or "ø" out ("ss", "o") where the page's NFD leaves a space.
 fn fold(text: &str) -> String {
-    let mut out = Vec::with_capacity(text.len());
-    fold_into(text.as_bytes(), &mut out);
-    String::from_utf8(out).unwrap_or_default()
+    let mut folded = Vec::with_capacity(text.len());
+    fold_into(text.as_bytes(), &mut folded);
+    let mut out = String::with_capacity(folded.len());
+    let mut gap = false;
+    for byte in folded {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
+            if gap && !out.is_empty() {
+                out.push(' ');
+            }
+            gap = false;
+            out.push(char::from(byte));
+        } else {
+            gap = true;
+        }
+    }
+    out
 }
 
 /// One genre, with whatever either opinion had to say about it.
@@ -81,12 +98,14 @@ pub fn rank(tags: &[Tag], scores: &[Score]) -> Vec<RankedTag> {
         .collect();
     rows.sort_by(|a, b| {
         // A genre with an opinion outranks one without, whatever the score.
+        // Equal scores fall through to use, then name (`rank.js:48`).
         let by_score = match (a.score, b.score) {
-            (Some(left), Some(right)) => Some(
+            (Some(left), Some(right)) if left != right => Some(
                 right
                     .partial_cmp(&left)
                     .unwrap_or(std::cmp::Ordering::Equal),
             ),
+            (Some(_), Some(_)) => None,
             (Some(_), None) => Some(std::cmp::Ordering::Less),
             (None, Some(_)) => Some(std::cmp::Ordering::Greater),
             (None, None) => None,
@@ -168,6 +187,56 @@ mod tests {
         let ranked = rank(&tags, &[]);
         assert_eq!(ranked[0].name, "Easy");
         assert_eq!(search(&ranked, "ELECTRO")[0].name, "Électro");
+    }
+
+    /// The page's fold turns every run of punctuation into ONE space
+    /// (`rank.js#fold`): the seeded "Hip-hop", "Lo-fi", "R&B / soul" answer
+    /// "hip hop", "hiphop", "lofi", "r b" as they do on the page, and the
+    /// alphabetical tie-break is the page's too (MOBILERS02-10).
+    #[test]
+    fn punctuation_folds_like_the_page() {
+        let tags = vec![
+            tag(1, "Hip house", 0),
+            tag(2, "Hip-hop", 0),
+            tag(3, "Lo-fi", 0),
+            tag(4, "Lofi hiphop", 0),
+            tag(5, "R&B / soul", 0),
+        ];
+        let ranked = rank(&tags, &[]);
+        let names: Vec<&str> = ranked.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Hip-hop", "Hip house", "Lo-fi", "Lofi hiphop", "R&B / soul"]
+        );
+        let find = |query: &str| -> Vec<&str> {
+            search(&ranked, query)
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect()
+        };
+        assert_eq!(find("hip hop"), ["Hip-hop", "Lofi hiphop"]);
+        assert_eq!(find("hiphop"), ["Lofi hiphop", "Hip-hop"]);
+        assert_eq!(find("lofi"), ["Lofi hiphop", "Lo-fi"]);
+        assert_eq!(find("r b"), ["R&B / soul"]);
+        assert_eq!(find("  Hip--Hop "), ["Hip-hop", "Lofi hiphop"]);
+        assert_eq!(find("-"), names, "a query of punctuation alone is empty");
+    }
+
+    /// Two EQUAL scores fall through to the library's use, then the name — the
+    /// page's comparator (`rank.js:47-50`), not the vocabulary's order.
+    #[test]
+    fn equal_scores_fall_through_to_use_then_name() {
+        let tags = vec![tag(1, "Zouk", 1), tag(2, "Acid", 1), tag(3, "Gabber", 9)];
+        let scores = vec![
+            ("Zouk".to_owned(), 0.3, None, None),
+            ("Acid".to_owned(), 0.3, None, None),
+            ("Gabber".to_owned(), 0.3, None, None),
+        ];
+        let names: Vec<String> = rank(&tags, &scores)
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(names, ["Gabber", "Acid", "Zouk"]);
     }
 
     /// Three tiers, rank order kept inside each: the page's own promise.

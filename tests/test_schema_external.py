@@ -17,6 +17,7 @@ missing URI into a failure instead of a skip.
 import importlib
 import os
 import re
+import shutil
 import unittest
 
 from datetime import datetime, timedelta
@@ -31,11 +32,13 @@ from neezer.db import (
     LanDeviceKey,
     LanFriend,
     LanFriendPlaylist,
+    GenreModel,
     Meta,
     Playlist,
     PlaylistFolder,
     PlaylistMember,
     PlaylistPlacement,
+    PlaylistShare,
     PodcastChannel,
     PodcastChapter,
     PodcastChapterScan,
@@ -45,6 +48,7 @@ from neezer.db import (
     PodcastTranscriptSegment,
     SCHEMA_VERSION,
     Track,
+    TrackAnalysis,
     TrackShare,
     TranscribeWorker,
     User,
@@ -63,13 +67,20 @@ LOT = (
     "20261117",
     "20261118",
     "20261121",
+    "20261122",
+    "20261123",
     "20261124",
     "20261125",
     "20261203",
     "20261204",
+    "20261207",
 )
 
 EXPECTED_SHAPE = {
+    "audit_log": ("id", "at", "actor", "action", "target", "detail", "result"),
+    "genre_model": ("id", "labels", "weights"),
+    "playlist_share": ("id", "playlist_id", "user_id", "revoked"),
+    "track_analysis": ("track_id", "style", "bpm"),
     "artist_link": ("fans", "source"),
     "artist_match": ("kind", "name_key", "value", "fans", "checked"),
     "playlist": (
@@ -933,13 +944,19 @@ class CascadeTestCase(_ExternalDatabaseTestCase):
             user=alice, playlist=playlist, folder=folder, position=0
         )
 
+        PlaylistShare.create(id="pshare-one", playlist=playlist, user=alice)
         playlist.delete_instance()
         self.assertEqual(PlaylistMember.select().count(), 0)
         self.assertEqual(PlaylistPlacement.select().count(), 0)
+        # 20261122 is a real repair on MySQL: the link goes with its playlist.
+        self.assertEqual(PlaylistShare.select().count(), 0)
         self.assertEqual(PlaylistFolder.select().count(), 1)
         self.assertEqual(User.select().count(), 2)
 
         kept = Playlist.create(user=alice, name="Kept")
+        PlaylistShare.create(id="pshare-two", playlist=kept, user=bob)
+        bob.delete_instance()
+        self.assertEqual(PlaylistShare.select().count(), 0)
         PlaylistPlacement.create(user=alice, playlist=kept, folder=folder, position=0)
         folder.delete_instance()
         self.assertEqual(PlaylistPlacement.select().count(), 0)
@@ -1007,7 +1024,9 @@ class CascadeTestCase(_ExternalDatabaseTestCase):
         from neezer.deezer import library
 
         alice, bob = _seed_users()
-        root = library.get_root_folder(tempfile.mkdtemp())
+        archive = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, archive, ignore_errors=True)
+        root = library.get_root_folder(archive)
         raw = {
             "SNG_ID": "770001",
             "SNG_TITLE": "Partagée",
@@ -1157,6 +1176,76 @@ class UpgradeFrom20261203TestCase(_ExternalDatabaseTestCase):
             _replay("20261204")
         self.assertEqual(ArtistMatch.select().count(), 1)
         self.assertEqual(ArtistLink.get(ArtistLink.other_ref == "2").source, "listenbrainz")
+
+
+class UpgradeFrom20261206TestCase(_ExternalDatabaseTestCase):
+    """A 20261206 server keeps genre names in a VARCHAR(24): the analysis of a
+    48-character name was refused. 20261207 widens it without rewriting a row,
+    and the genre model must hold what a trained head weighs (> 64 KB)."""
+
+    def _style_width(self):
+        where = (
+            "current_schema()" if _CONFIG["provider"] == "postgres" else "DATABASE()"
+        )
+        return db.execute_sql(
+            "SELECT character_maximum_length FROM information_schema.columns "
+            f"WHERE table_schema = {where} AND table_name = 'track_analysis' "  # nosec B608
+            "AND column_name = 'style'"
+        ).fetchone()[0]
+
+    def test_an_upgraded_server_stores_a_long_genre_and_keeps_its_rows(self):
+        import tempfile
+
+        from neezer.deezer import library
+
+        archive = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, archive, ignore_errors=True)
+        root = library.get_root_folder(archive)
+        track = library.upsert_track(
+            {
+                "SNG_ID": "880001",
+                "SNG_TITLE": "Titre",
+                "ART_NAME": "A",
+                "ART_ID": "880002",
+                "ALB_TITLE": "B",
+                "ALB_ID": "880003",
+                "DURATION": "10",
+                "TRACK_NUMBER": "1",
+                "DISK_NUMBER": "1",
+            },
+            root,
+        )
+        TrackAnalysis.create(track=track, style="rock", bpm=120.0)
+        if _CONFIG["provider"] == "postgres":
+            db.execute_sql(
+                "ALTER TABLE track_analysis ALTER COLUMN style TYPE VARCHAR(24)"
+            )
+        else:
+            db.execute_sql("ALTER TABLE track_analysis MODIFY style VARCHAR(24)")
+        self.assertEqual(self._style_width(), 24)
+        _rewind("20261206")
+        release_database()
+        init_database(URI)
+
+        self.assertEqual(Meta["schema_version"].value, SCHEMA_VERSION)
+        self.assertEqual(self._style_width(), 64)
+        _assert_shape(self)
+        row = TrackAnalysis.get(TrackAnalysis.track == track.id)
+        self.assertEqual((row.style, row.bpm), ("rock", 120.0))
+        long_name = "Musique électronique expérimentale et improvisée"
+        self.assertEqual(len(long_name), 48)
+        row.style = long_name
+        row.save()
+        self.assertEqual(
+            TrackAnalysis.get(TrackAnalysis.track == track.id).style, long_name
+        )
+        big = "A" * 130_000
+        model = GenreModel.create(labels="rock,jazz", weights=big)
+        self.assertEqual(len(GenreModel.get(GenreModel.id == model.id).weights), 130_000)
+        for _ in range(2):
+            _replay("20261207")
+        self.assertEqual(self._style_width(), 64)
+        self.assertEqual(TrackAnalysis.select().count(), 1)
 
 
 class RepairPathTestCase(_ExternalDatabaseTestCase):

@@ -93,7 +93,24 @@ class OfflineStore private constructor(
             val headers = HashMap<String, String>()
             headers["Accept-Encoding"] = "identity"
             if (got > 0) headers["Range"] = "bytes=$got-"
-            val c = Net.get(prefs, url, cookieFor(url), CONNECT_MS, READ_MS, headers)
+            val c = try {
+                Net.get(prefs, url, cookieFor(url), CONNECT_MS, READ_MS, headers)
+            } catch (e: IOException) {
+                // The first connection fails fast; a RECONNECTION (a phone
+                // switching networks) keeps the partial file and tries again.
+                if (got == 0L || key in cancelled) throw e
+                when (OfflineResume.afterReconnectFailure(e, got, total)) {
+                    OfflineResume.Action.COMPLETE -> break
+                    OfflineResume.Action.FAIL -> throw e
+                    OfflineResume.Action.RETRY -> {
+                        if (++failures > RESUMES) throw e
+                        if (!OfflineResume.sleepUnless(failures) { key in cancelled }) {
+                            throw IOException("cancelled")
+                        }
+                        continue
+                    }
+                }
+            }
             var paused = false
             try {
                 if (got > 0) {
@@ -324,5 +341,39 @@ class OfflineStore private constructor(
         private const val RESUMES = 3
         private val KEY = Regex("[A-Za-z0-9:_-]{1,96}")
         fun keyOk(key: String) = KEY.matches(key)
+    }
+}
+
+/** What a failed RECONNECTION of a resumed download means (pure, held by a JVM test). */
+object OfflineResume {
+    enum class Action { COMPLETE, FAIL, RETRY }
+
+    /**
+     * 416 with every byte in hand: the cut fell at the very end, the file is whole.
+     * Any other HTTP status below 500 is a verdict (401, 404): fail now. Network
+     * errors and 5xx are a bad moment: retry within the budget.
+     */
+    fun afterReconnectFailure(e: IOException, got: Long, total: Long): Action {
+        if (e is HttpStatusException) {
+            if (e.code == 416 && total > 0 && got == total) return Action.COMPLETE
+            if (e.code < 500) return Action.FAIL
+        }
+        return Action.RETRY
+    }
+
+    /** Backoff before reconnect number [attempt]; false when [cancelled] became true. */
+    fun sleepUnless(attempt: Int, cancelled: () -> Boolean): Boolean {
+        var left = minOf(2_000L * attempt, 10_000L)
+        while (left > 0) {
+            if (cancelled()) return false
+            val step = minOf(left, 200L)
+            try {
+                Thread.sleep(step)
+            } catch (_: InterruptedException) {
+                return false
+            }
+            left -= step
+        }
+        return !cancelled()
     }
 }

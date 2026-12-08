@@ -103,6 +103,28 @@ class ExplorerModelTest {
         assertEquals("12 titres vérifiés sur 60", model.state.value.playlists[0].countLabel)
     }
 
+    /** MOBILEKT03-D1: the core's `error` phase names its cause and offers a re-POST; unknown phases stay Idle. */
+    @Test
+    fun anErrorAnswerNamesItsCauseAndRetriesByPost() = runTest {
+        val service = FakeDiscoveryService(
+            discoverAnswers = mutableListOf(
+                DiscoveryFixtures.discover("error", playlists = 0).copy(busyCause = "Deezer injoignable"),
+                DiscoveryFixtures.discover("whatever", playlists = 0),
+            ),
+        )
+        val (model, _, _) = harness(service)
+        model.load()
+        assertTrue("the tiles never painted", settle("the tiles") { model.state.value.tiles.isNotEmpty() })
+        model.chooseStyle(model.state.value.tiles.first())
+        model.discover()
+        assertTrue("no error phase: ${model.state.value}", settle("error") { model.state.value.phase == ExplorerModel.Phase.Error })
+        assertEquals("Deezer injoignable", model.state.value.cause)
+        assertEquals(ExplorerModel.RETRY_POST, model.state.value.retryMode)
+
+        model.retryDiscover()
+        assertTrue("an unknown phase is Idle", settle("idle") { model.state.value.phase == ExplorerModel.Phase.Idle })
+    }
+
     /** A busy server: a named wait, a countdown, and the retry the mode names. */
     @Test
     fun aBusyServerIsANamedWait() = runTest {

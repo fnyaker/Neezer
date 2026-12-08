@@ -22,6 +22,9 @@ import java.net.URL
  *    link) can hold the whole redirect chain to an allow-list. The default
  *    (null) keeps the old behaviour for the callers that already own the URL.
  */
+/** A non-2xx answer; the status is kept as a number so callers can tell a verdict (4xx) from a bad moment. */
+class HttpStatusException(val code: Int) : IOException("HTTP $code")
+
 object Net {
     private const val MAX_REDIRECTS = 5
 
@@ -74,7 +77,7 @@ object Net {
             }
             if (code !in 200..299) {
                 conn.disconnect()
-                throw IOException("HTTP $code")
+                throw HttpStatusException(code)
             }
             return conn
         }

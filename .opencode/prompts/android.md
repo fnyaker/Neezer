@@ -22,7 +22,7 @@ and return a report.
   manifest, `nsshim.js`.
 - `android/app/src/test/**`, `android/nscore/**` (the Rust DSP crate; `audio` owns the formulas,
   you own the JNI, the build and the device integration).
-- `webapp/src/lib/nativeplayer.js`, `nativeoffline.js`, `nativeDeezer.js`, `lib/native*.js`,
+- `webapp/src/lib/audio/nativeplayer.js`, `nativeoffline.js`, `nativeDeezer.js`, `lib/native*.js`,
   `lib/appversion.js`'s Android check, `lib/offline.js`'s native branch.
 - `neezer/webui/androidapk.py` for the APK delivery route; `api` owns the server contract.
 - `tests` and benches: `webapp/test/nativeplayer.test.mjs`, `nativeoffline.test.mjs`,

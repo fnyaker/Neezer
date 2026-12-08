@@ -138,7 +138,9 @@ class GateTestCase(unittest.TestCase):
         self.assertEqual(ana.gate_tempo(100, None, 0.3)[0], None)
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+@unittest.skipUnless(
+    shutil.which("ffmpeg") or os.environ.get("NS_REQUIRE_FFMPEG") == "1", "needs ffmpeg"
+)
 class TodoTestCase(_Library):
     def setUp(self):
         super().setUp()
@@ -216,11 +218,13 @@ class WhereTestCase(_Archived):
         self.assertIsNone(wa._analysis_job["error"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ClientEmbeddingTestCase(_Archived):
+    """The vector a client computes with its own copy of the extractor: validated like
+    every other number, stored as the sidecar the server's own pass writes, stamped, and the
+    style decided again from it. The model itself is served to the admin only."""
+
     def test_a_client_that_can_embed_makes_the_vector_step_due_without_onnxruntime(self):
         from neezer.deezer import embedding as emb
         from neezer.webui import analysis as web
@@ -236,10 +240,6 @@ class ClientEmbeddingTestCase(_Archived):
         self.assertEqual(p["stale_embed"], TrackAnalysis.select().where(TrackAnalysis.embed_version < emb.EMBED_VERSION).count())
         self.assertGreaterEqual(p["stale_embed"], 1)  # the track measured above has no vector yet
         self.assertGreaterEqual(p["todo"], 1)
-
-    """The vector a client computes with its own copy of the extractor: validated like
-    every other number, stored as the sidecar the server's own pass writes, stamped, and the
-    style decided again from it. The model itself is served to the admin only."""
 
     def vec(self, **kw):
         import base64
@@ -316,3 +316,7 @@ class ClientEmbeddingTestCase(_Archived):
                 self.assertEqual(self.app.test_client().get("/api/analysis/extractor/model").status_code, 401)
         finally:
             os.unlink(fp.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

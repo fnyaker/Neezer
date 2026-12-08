@@ -417,6 +417,48 @@ async fn a_marker_is_optimistic_and_rolls_back() {
     assert_eq!(core.episode_markers(EPISODE)[0].id, target.id);
 }
 
+/// MOBILERS06-07: with the link down, a marker gesture, an archive switch and a
+/// marker removal fail BEFORE anything is written: no phantom `local-…` marker
+/// the server never heard of, no switch moved for a request never sent.
+#[tokio::test]
+async fn an_offline_gesture_leaves_nothing_on_the_disk() {
+    let (_server, _dir, core) = configured("offline-gestures").await;
+    core.show(BIG_SHOW).await.expect("the show");
+    let markers = core.episode_markers(EPISODE);
+    let archive = core
+        .cached_show(BIG_SHOW)
+        .expect("a copy")
+        .show
+        .auto_archive;
+    core.set_network(NetworkState::None);
+
+    assert!(core.add_marker(EPISODE, 42_000, None).await.is_err());
+    assert_eq!(core.episode_markers(EPISODE), markers, "no phantom marker");
+    assert!(core.remove_marker(&markers[0].id).await.is_err());
+    assert_eq!(core.episode_markers(EPISODE), markers, "the marker is kept");
+    assert!(core.auto_archive(BIG_SHOW, !archive).await.is_err());
+    assert_eq!(
+        core.cached_show(BIG_SHOW)
+            .expect("a copy")
+            .show
+            .auto_archive,
+        archive,
+        "the copy still says what the server last said"
+    );
+}
+
+/// MOBILERS06-08: the `DELETE` succeeded; a failed re-read of the list is not a
+/// failed unsubscribe.
+#[tokio::test]
+async fn an_unsubscribe_that_happened_is_not_an_error() {
+    let (server, _dir, core) = configured("unsub-reread").await;
+    core.podcasts().await.expect("the list");
+    server.break_route("/api/podcasts", 500);
+    core.unsubscribe_podcast(BIG_SHOW)
+        .await
+        .expect("the show was unsubscribed, whatever the re-read said");
+}
+
 /// Subscribing is one request and lands on a page that is already loaded.
 #[tokio::test]
 async fn subscribing_returns_the_page_it_just_read() {

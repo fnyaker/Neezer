@@ -131,6 +131,16 @@ class ImportScreenMotionTest {
         }
     }
 
+    /** MOBILEKT06-T: a playlist that holds one track twice composes (keys are positions, not contents). */
+    @Test
+    fun duplicateLinesComposeWithoutACrash() {
+        val base = doneState()
+        val items = PlaylistFixtures.importDone().items
+        val twice = items + items
+        host(base.copy(job = base.job!!.copy(items = twice)), NzMotionLevel.Full)
+        rule.waitForIdle()
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "w600dp-h900dp-xhdpi")
     fun theThreeActionsStayOnOneLineAt600Dp() {

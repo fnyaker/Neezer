@@ -116,7 +116,8 @@ object SettingsFixtures {
         isDefault: Boolean = true,
         status: String = "ok",
         runningPhase: String? = null,
-        lastAt: String? = "2026-11-17T10:00:00Z",
+        // The server writes a NAIVE local time (`db.now().isoformat()`), never a `Z`.
+        lastAt: String? = "2026-11-17T10:00:00",
     ) = AccountData(
         id = id,
         provider = provider,
@@ -168,7 +169,13 @@ object SettingsFixtures {
                         owner = null,
                         mine = true,
                         editable = true,
-                        grants = listOf(GrantData("*", listOf("search", "stream"))),
+                        // `access.grants_of`: the whole account to everyone, « Recherche » to the
+                        // group, « Écoute » to the holder only (a `none` row).
+                        grants = listOf(
+                            GrantData("*", listOf("all")),
+                            GrantData("search", listOf("g:g1")),
+                            GrantData("stream", emptyList()),
+                        ),
                     ),
                 ),
                 allowed = listOf("search", "stream"),
@@ -238,6 +245,9 @@ class FakeSettingsService(
 
     /** When set, a server READ waits on it: the kept copy is observable first. */
     var readGate: CompletableDeferred<Unit>? = null
+
+    /** `(account, feature, subjects)` of every `setGrants`, as they travelled. */
+    val grantWrites: MutableList<Triple<String, String, List<String>>> = java.util.concurrent.CopyOnWriteArrayList()
 
     /** The values written, in order, for a test that reads what travelled. */
     val writes: MutableList<Pair<String, String>> = java.util.concurrent.CopyOnWriteArrayList()
@@ -375,7 +385,9 @@ class FakeSettingsService(
         subjects: List<String>,
     ): List<GrantData> {
         record("setGrants")
-        return subjects.map { GrantData(it, listOf(feature)) }
+        grantWrites.add(Triple(account, feature, subjects))
+        // What the server answers: the account's grants, `{feature: subjects}` as rows.
+        return listOf(GrantData(feature, subjects))
     }
 
     override suspend fun createGroup(name: String): String {

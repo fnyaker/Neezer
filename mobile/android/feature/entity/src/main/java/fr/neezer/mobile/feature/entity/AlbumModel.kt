@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.entity
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzWrites
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.bridge.screenFlow
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
@@ -60,7 +61,7 @@ class AlbumModel(
     ) {
         val data: AlbumView? get() = (screen as? ScreenState.Ready)?.data
 
-        val stale: Boolean get() = (screen as? ScreenState.Ready)?.stale == true
+        val stale: Boolean get() = screen.keptAfterFailure
 
         val isFavorite: Boolean get() = favorite ?: data?.favorite ?: false
 

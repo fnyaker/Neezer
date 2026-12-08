@@ -83,7 +83,7 @@ for (const wait of [1200, 1200, 150, 150, 150, 1200]) {
   await page.waitForTimeout(wait);
   s = await shown();
   seen.push(s.title);
-  check(s.cover === s.title, `after a tap the cover follows the title (${wait} ms)`, `${s.cover} / ${s.title}`);
+  check(Boolean(s.title) && s.cover === s.title, `after a tap the cover follows the title (${wait} ms)`, `${s.cover} / ${s.title}`);
   check(asked.length - before <= 1, `one tap, at most one request (${wait} ms)`, asked.length - before);
 }
 await page.waitForTimeout(1500);

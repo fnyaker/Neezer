@@ -71,6 +71,13 @@ fun FlashWarningSheet(
     onDismiss: () -> Unit,
     subtitle: String = VizCopy.FLASH_SUBTITLE,
     body: String = VizCopy.FLASH_BODY,
+    /**
+     * The SPA's two lines about a separate screen and about reverting: true for the
+     * « Débridé » level they describe, false where the caller has neither (the phone's
+     * visualiser has no second screen and nothing that revokes the consent), so a
+     * safety sentence never promises a protection the screen does not apply.
+     */
+    spaPromises: Boolean = true,
 ) {
     val colours = Sillon.colors
     var agreed by remember(visible) { mutableStateOf(false) }
@@ -125,15 +132,17 @@ fun FlashWarningSheet(
                         Text(VizCopy.FLASH_WARN_BODY, style = Sillon.type.bodySmall, color = colours.tx)
                     }
                 }
-                Row(verticalAlignment = Alignment.Top) {
-                    Icon(NzGlyph.Cast, contentDescription = null, tint = colours.dim)
-                    Spacer(Modifier.width(NzSpacing.s))
-                    Text(VizCopy.FLASH_ROOM, style = Sillon.type.bodySmall, color = colours.dim)
-                }
-                Row(verticalAlignment = Alignment.Top) {
-                    Icon(NzGlyph.Settings, contentDescription = null, tint = colours.dim)
-                    Spacer(Modifier.width(NzSpacing.s))
-                    Text(VizCopy.FLASH_REVERSIBLE, style = Sillon.type.bodySmall, color = colours.dim)
+                if (spaPromises) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Icon(NzGlyph.Cast, contentDescription = null, tint = colours.dim)
+                        Spacer(Modifier.width(NzSpacing.s))
+                        Text(VizCopy.FLASH_ROOM, style = Sillon.type.bodySmall, color = colours.dim)
+                    }
+                    Row(verticalAlignment = Alignment.Top) {
+                        Icon(NzGlyph.Settings, contentDescription = null, tint = colours.dim)
+                        Spacer(Modifier.width(NzSpacing.s))
+                        Text(VizCopy.FLASH_REVERSIBLE, style = Sillon.type.bodySmall, color = colours.dim)
+                    }
                 }
                 if (reduced) {
                     Row(verticalAlignment = Alignment.Top) {

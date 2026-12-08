@@ -38,7 +38,7 @@ class RemoteListenerTest {
         val service = FakeRemoteService()
         var peak = 0
         repeat(100) {
-            val model = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
+            val model = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
             model.open()
             runCurrent()
             model.resumeHostAtStart()
@@ -51,17 +51,40 @@ class RemoteListenerTest {
         assertEquals("one listener per live model, even subscribed from two paths", 1, peak)
 
         // A disposed model hears nothing; a live one hears the change once.
-        val gone = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
-        val kept = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
+        val gone = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
+        val kept = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
         gone.resumeHostAtStart()
         kept.resumeHostAtStart()
         runCurrent()
         gone.dispose()
         service.push(FakeRemoteService.statusOf(role = "controlled", who = "Contrôlé par Léa"))
-        assertEquals(null, gone.state.value.status)
+        // It read the status once at subscription (it was idle), and heard nothing after.
+        assertEquals("", gone.state.value.status?.who)
         assertEquals("Contrôlé par Léa", kept.state.value.status?.who)
         kept.dispose()
         assertEquals(0, service.liveListeners)
+    }
+
+    /**
+     * MOBILEKT07-13: Rust pushes a status only on change, so a model subscribing AFTER
+     * the host settled never heard it. It now reads the status once on subscription:
+     * a friend already driving shows on a fresh model that no listener ever called.
+     */
+    @Test
+    fun `a model subscribing after the status settled reads it once`() = runTest(dispatcher) {
+        val service = FakeRemoteService()
+        service.status = FakeRemoteService.statusOf(
+            role = "controlled",
+            who = "Contrôlé par Léa",
+            controllers = listOf(RemoteControllerStub()),
+        )
+        val model = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
+        assertEquals(null, model.state.value.status)
+        model.resumeHostAtStart()
+        runCurrent()
+        assertEquals(1, model.state.value.status?.controllers?.size)
+        assertEquals("Contrôlé par Léa", model.state.value.status?.who)
+        model.dispose()
     }
 
     /**
@@ -79,7 +102,7 @@ class RemoteListenerTest {
         try {
             val service = FakeRemoteService(links = mutableListOf(FakeRemoteService.link(id = "a")))
             service.cached += FakeRemoteService.link(id = "kept")
-            val model = RemoteModel(service, scope, io = io.asCoroutineDispatcher(), toast = { _, _ -> })
+            val model = RemoteModel(service, scope, io = io.asCoroutineDispatcher(), writes = scope, toast = { _, _ -> })
             model.open()
             withTimeout(10_000) {
                 model.state.first { it.linksLoaded && it.levels.isNotEmpty() && it.durations.isNotEmpty() }
@@ -109,7 +132,7 @@ class RemoteListenerTest {
     @Test
     fun `a status from a background thread never loses a tap`() = runTest(dispatcher) {
         val service = FakeRemoteService()
-        val model = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
+        val model = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
         model.resumeHostAtStart()
         runCurrent()
         val pushes = AtomicInteger()

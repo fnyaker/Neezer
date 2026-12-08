@@ -118,6 +118,9 @@ class UploadMetadataLeakTestCase(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
         os.close(self.__db[0])
         os.remove(self.__db[1])
+        for sidecar in ("-wal", "-shm"):  # an SQLite WAL database leaves these
+            if os.path.exists(self.__db[1] + sidecar):
+                os.remove(self.__db[1] + sidecar)
 
     def _login(self, name, password):
         return self.client.post(
@@ -331,6 +334,9 @@ class ArlUpgradeTestCase(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
         os.close(self.__db[0])
         os.remove(self.__db[1])
+        for sidecar in ("-wal", "-shm"):  # an SQLite WAL database leaves these
+            if os.path.exists(self.__db[1] + sidecar):
+                os.remove(self.__db[1] + sidecar)
 
     def test_an_old_plaintext_arl_is_migrated_at_boot(self):
         from neezer import deezer as dzmod

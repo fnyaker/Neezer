@@ -115,6 +115,21 @@ class HistoryModelTest {
         assertNull("« Tout » asks no filter", service.lastOutcome)
     }
 
+    /** MOBILEKT04-22: a copy shown for want of a network is read again on the next visit. */
+    @Test
+    fun aStaleCopyIsReadAgainOnTheNextVisit() {
+        val service = FakeHistory().apply { failFirst = IllegalStateException("Hors ligne") }
+        val (model, _, _) = harness(service)
+        assertTrue((model.state.value.screen as ScreenState.Ready).stale)
+        val before = service.firstCalls
+        service.failFirst = null
+        model.load()
+        assertEquals(before + 1, service.firstCalls)
+        assertEquals(false, (model.state.value.screen as ScreenState.Ready).stale)
+        model.load()
+        assertEquals("a fresh page is not read twice", before + 1, service.firstCalls)
+    }
+
     /** « Charger plus » carries BOTH halves of the cursor and APPENDS. */
     @Test
     fun loadingMoreAppendsTheNextPage() {

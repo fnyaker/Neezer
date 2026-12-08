@@ -689,7 +689,22 @@ impl Core {
         let before = wire::totals(&api);
         let answer = api.dislike(id, on).await;
         self.note_settings_traffic(&api, before);
-        Ok(answer?)
+        answer?;
+        // The device's copy follows the write: a warm reopening must not show
+        // the title the person just took back (audit mobilers07-08).
+        if !on {
+            wire::Snapshot::write(self, |snapshot| {
+                if let Some(tracks) = snapshot.dislikes.as_mut() {
+                    // The row's id, or the provider's for a row without one:
+                    // what `track_row` calls `id`.
+                    tracks.retain(|track| {
+                        let own = track.id.as_ref().map(ToString::to_string);
+                        own.unwrap_or_else(|| track.deezer_id.to_string()) != id
+                    });
+                }
+            });
+        }
+        Ok(())
     }
 
     // --- Assistance --------------------------------------------------------
@@ -918,6 +933,91 @@ mod tests {
         assert!(core.cached_settings_accounts().is_some());
         assert!(core.cached_settings_access().is_some());
         assert_eq!(server.count(), 0, "a warm open asks nothing");
+    }
+
+    /// The grants cross as the server writes them (`access.grants_of`): the
+    /// KEY is a feature or `*`, the values are subjects (`all`, `g:<id>`,
+    /// `u:<id>`). Audit mobilers07-01 found the key shipped as a subject.
+    #[tokio::test]
+    async fn grants_cross_as_feature_and_subjects() {
+        let (_server, _dir, core) = testing::configured().await;
+        let access = core.settings_access().await.expect("access");
+        let view = access_view(&access);
+        let account = &view.providers[0].accounts[0];
+        let of = |feature: &str| {
+            account
+                .grants
+                .iter()
+                .find(|grant| grant.feature == feature)
+                .map(|grant| grant.subjects.clone())
+        };
+        assert_eq!(of("*"), Some(vec!["all".to_owned()]));
+        assert_eq!(of("search"), Some(vec!["g:g1".to_owned()]));
+        assert_eq!(
+            of("stream"),
+            Some(Vec::new()),
+            "a `none` row is an empty list"
+        );
+        assert_eq!(of("other"), None, "no row: the feature follows the account");
+        let anonymous = &view.providers[1].anonymous_grants;
+        assert_eq!(anonymous.len(), 1);
+        assert_eq!(anonymous[0].feature, "*");
+        assert_eq!(anonymous[0].subjects, vec!["u:u2".to_owned()]);
+
+        // The PUT's answer is read the same way.
+        let after = core
+            .set_grants_view("deezer", "acc-1", "stream", vec!["u:u2".into()])
+            .await
+            .expect("grants");
+        let stream = after
+            .iter()
+            .find(|grant| grant.feature == "stream")
+            .unwrap();
+        assert_eq!(stream.subjects, vec!["u:u2".to_owned()]);
+    }
+
+    /// The three *Sources* reads answer together: every section must survive
+    /// and the file must parse (audit mobilers07-02). 8 threads x 60 writes.
+    #[tokio::test]
+    async fn concurrent_section_writes_never_lose_a_section() {
+        let (_server, _dir, core) = testing::configured().await;
+        std::thread::scope(|scope| {
+            for worker in 0..8usize {
+                let core = &core;
+                scope.spawn(move || {
+                    for _ in 0..60 {
+                        match worker % 3 {
+                            0 => wire::Snapshot::write(core, |s| {
+                                s.sources = Some(Default::default())
+                            }),
+                            1 => wire::Snapshot::write(core, |s| {
+                                s.accounts = Some(Default::default())
+                            }),
+                            _ => {
+                                wire::Snapshot::write(core, |s| s.access = Some(Default::default()))
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let kept = wire::Snapshot::read(&core);
+        assert!(kept.sources.is_some(), "sources survived");
+        assert!(kept.accounts.is_some(), "accounts survived");
+        assert!(kept.access.is_some(), "access survived");
+    }
+
+    /// Taking a dislike back takes it out of the device's copy too, so a warm
+    /// reopening does not show it again (audit mobilers07-08).
+    #[tokio::test]
+    async fn an_undone_dislike_leaves_the_device_copy() {
+        let (_server, _dir, core) = testing::configured().await;
+        let rows = core.disliked_tracks().await.expect("the list");
+        assert_eq!(core.cached_disliked_tracks().expect("copy").len(), 2);
+        core.set_disliked(&rows[0].id, false).await.expect("undone");
+        let kept = core.cached_disliked_tracks().expect("the copy stays");
+        assert_eq!(kept.len(), 1);
+        assert_ne!(kept[0].id, rows[0].id);
     }
 
     /// The administrator's cards are the SPA's two: the quota/ARL state and the

@@ -144,8 +144,7 @@ object PodcastSpeed {
     /** The show a rate is kept under: `channel_id`, else the album's provider id. */
     fun keyOf(now: uniffi.nz_ffi.NowPlaying?): String? {
         if (now == null || !now.isEpisode) return null
-        val album = now.albumId?.takeIf { it.isNotBlank() }
-        return album
+        return now.channelId?.takeIf { it.isNotBlank() } ?: now.albumId?.takeIf { it.isNotBlank() }
     }
 
     /** The rate the snapshot's rate should be, and whether it differs. */

@@ -645,3 +645,8 @@ with injected player functions
 favourites launch and its empty/401/offline answers); `npm test` 455 and
 `npm run build` pass. The Kotlin side is built by CI's `android` workflow; `assembleDebug`,
 `lintDebug` and `testDebugUnitTest` also pass locally with JDK 17/SDK 34.
+
+## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
+
+- **`Net.get` lève une `HttpStatusException` typée** pour que Media3 classe un 4xx comme verdict (pas de nouvel essai) et non comme panne réseau.
+- **Toute URL construite depuis `baseUrl()` passe par `CarPlaylistSource.apiUrlFor`** (retire `/app`) : sinon la voiture interroge une route de la SPA.

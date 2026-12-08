@@ -104,6 +104,6 @@ class OfflinePhaseTest {
         assertEquals(OFFLINE_SETTINGS, offlinePhase(null, 3uL, downloadsOpen = false, tab = 0, hasPeers = true))
 
         assertEquals(OFFLINE_DOWNLOADS_FAILED, downloadsPagePhase("illisible", null))
-        assertEquals(OFFLINE_DOWNLOADS_EMPTY, downloadsPagePhase(null, null))
+        assertEquals("not opened yet is not empty", OFFLINE_DOWNLOADS_LOADING, downloadsPagePhase(null, null))
     }
 }

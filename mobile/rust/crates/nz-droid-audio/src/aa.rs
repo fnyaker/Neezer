@@ -31,7 +31,9 @@ use nz_audio::{Engine, ExternalSink, OutputInfo};
 
 use crate::CHANNELS;
 use crate::flush::{FLUSH_WAIT, FlushAcks};
-use crate::output::{self, DroidOutputError, OutputPrefs, PerformanceMode, Published, Shared};
+use crate::output::{
+    self, DroidOutputError, OutputPrefs, PerformanceMode, Published, Shared, StartFailure,
+};
 use crate::pull::{Handback, Pull};
 
 /// How often the thread wakes while a stream is playing: it refreshes the
@@ -59,22 +61,35 @@ impl Runner {
         engine: &Engine,
         sink: ExternalSink,
         prefs: OutputPrefs,
-    ) -> Result<Self, DroidOutputError> {
+    ) -> Result<Self, Box<StartFailure>> {
         let back = Handback::new(sink);
+        // Every failure below ends with the sink back in `back` (the thread's
+        // `Pull` drops on its way out, which is what puts it back): hand it on.
+        let fail = |back: &Arc<Handback>, why: String| {
+            Box::new(StartFailure {
+                error: DroidOutputError::Open(why),
+                sink: back
+                    .take()
+                    .expect("a failed first open leaves the sink in its slot"),
+            })
+        };
         let ctl = Arc::new(Ctl::default());
         let acks = Arc::new(FlushAcks::default());
         let shared = output::shared(prefs);
         let (ready, first) = mpsc::channel();
         let handle = {
             let engine = engine.clone();
-            let back = Arc::clone(&back);
+            let thread_back = Arc::clone(&back);
             let ctl = Arc::clone(&ctl);
             let shared = Arc::clone(&shared);
             let acks = Arc::clone(&acks);
-            thread::Builder::new()
+            let spawned = thread::Builder::new()
                 .name("nz-out-reopen".to_string())
-                .spawn(move || run(engine, back, prefs, ctl, shared, acks, ready))
-                .map_err(|e| DroidOutputError::Open(format!("fil nz-out-reopen : {e}")))?
+                .spawn(move || run(engine, thread_back, prefs, ctl, shared, acks, ready));
+            match spawned {
+                Ok(handle) => handle,
+                Err(e) => return Err(fail(&back, format!("fil nz-out-reopen : {e}"))),
+            }
         };
         // An event, not a clock: the thread sends exactly one answer to the
         // first open before it does anything else.
@@ -104,11 +119,12 @@ impl Runner {
             }
             Ok(Err(why)) => {
                 let _ = handle.join();
-                Err(DroidOutputError::Open(why))
+                Err(fail(&back, why))
             }
             Err(_) => {
                 let _ = handle.join();
-                Err(DroidOutputError::Open(
+                Err(fail(
+                    &back,
                     "le fil nz-out-reopen s'est arrêté avant d'ouvrir".to_string(),
                 ))
             }

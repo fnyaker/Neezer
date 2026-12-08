@@ -12,6 +12,7 @@ import math
 import os
 import shutil
 import struct
+import signal
 import sys
 import tempfile
 import threading
@@ -80,6 +81,10 @@ def main():
     server = make_server("127.0.0.1", 0, app, threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print("READY", server.server_port, json.dumps(tracks), flush=True)
+    # The bench ends the server by closing stdin, then SIGTERM as a last resort:
+    # a default SIGTERM kills Python without running the `finally` below and the
+    # work directory (a database and four WAVs, ~14 MB of RAM on a tmpfs) stays.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         sys.stdin.read()
     finally:

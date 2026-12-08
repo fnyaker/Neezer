@@ -98,13 +98,14 @@ class CarModeService : Service(), CarHost {
         fun isRunning(): Boolean = running
 
         /** Start (or bring forward) the car mode for the person who asked. */
-        fun start(context: Context) {
+        fun start(context: Context): Boolean {
             val intent = Intent(context, CarModeService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_MANUAL, true)
-            if (startForeground(context, intent, notifyBlocked = true)) return
             // A manual start from the tile/activity is normally allowed; if an
-            // OEM refused it anyway, the notification is the explicit door.
+            // OEM refused it anyway, the notification is the explicit door — and
+            // the caller must not draw « actif » for a service that never ran.
+            return startForeground(context, intent, notifyBlocked = true)
         }
 
         /**
@@ -1265,11 +1266,18 @@ class CarModeService : Service(), CarHost {
                 toast(R.string.car_favorites_unavailable)
                 return@runMain
             }
+            // Optimistic (rule 4): the heart answers the tap at once, the network
+            // then confirms or takes it back. A second tap before the answer
+            // flips from what is drawn, never from a stale read.
+            favouriteOverride = key to !(now()?.favorite ?: false)
+            renderOverlay()
             scope.launch {
                 val answer = runCatching { core.carToggleFavorite() }
                 runMain {
                     val state = answer.getOrNull()
                     if (state == null) {
+                        favouriteOverride = null
+                        renderOverlay()
                         val cause = answer.exceptionOrNull()?.let { NzErrors.text(it) }
                         toast(cause ?: getString(R.string.car_favorites_unavailable))
                         return@runMain

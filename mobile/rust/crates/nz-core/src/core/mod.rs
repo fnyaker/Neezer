@@ -198,6 +198,9 @@ struct Liked {
     /// heart drawn — a file open per row per frame, on the UI thread: the
     /// 4 000-row queue's suite ran twice as slow on the emulator (PR #502).
     copy_read: bool,
+    /// Whose hearts these are (`user.id`), once a person was confirmed: a
+    /// different person signing in starts from their own (MOBILERS02-01).
+    owner: Option<String>,
 }
 
 impl Liked {
@@ -559,6 +562,23 @@ impl Core {
         *self.liked.write().unwrap_or_else(|err| err.into_inner()) = Liked::default();
     }
 
+    /// A person was confirmed (`set_me`): the hearts held for ANOTHER person —
+    /// a session that expired, then someone else signing in — are dropped; the
+    /// same person signing back in keeps the taps still on their way.
+    pub(crate) fn claim_liked(&self, owner: &str) {
+        let mut guard = self.liked.write().unwrap_or_else(|err| err.into_inner());
+        match guard.owner.as_deref() {
+            Some(held) if held == owner => {}
+            Some(_) => {
+                *guard = Liked {
+                    owner: Some(owner.to_owned()),
+                    ..Liked::default()
+                };
+            }
+            None => guard.owner = Some(owner.to_owned()),
+        }
+    }
+
     fn ensure_liked(&self) {
         {
             let guard = self.liked.read().unwrap_or_else(|err| err.into_inner());
@@ -601,6 +621,39 @@ mod tests {
         assert!(core.stats().is_empty(), "a refused call records nothing");
         assert!(!core.network().is_online());
         assert!(core.network().metered(), "no link is not a free link");
+    }
+
+    /// One person's hearts never light up for the next one, whatever the way
+    /// the person changed — a session that expired then another account, a
+    /// new server — not only « Se déconnecter » (MOBILERS02-01). The same
+    /// person signing back in keeps the taps still on their way.
+    #[test]
+    fn hearts_belong_to_the_person_who_tapped_them() {
+        let person = |id: &str| -> Me {
+            serde_json::from_str(&format!(r#"{{"user":{{"id":"{id}","name":"p{id}"}}}}"#))
+                .expect("a person")
+        };
+        let dir = testing::TempDir::new("liked-owner");
+        let core = dir.core("test");
+        core.set_me(Some(person("a")));
+        core.mark_liked("9001", true);
+        assert_eq!(core.track_liked(&["9001"]), Some(true));
+
+        // The cookie expired (a 401), then the same person signs back in.
+        core.set_me(None);
+        core.set_me(Some(person("a")));
+        assert_eq!(core.track_liked(&["9001"]), Some(true), "still A's tap");
+
+        // The cookie expired, then ANOTHER person signs in.
+        core.set_me(None);
+        core.set_me(Some(person("b")));
+        assert_eq!(core.track_liked(&["9001"]), None, "A's heart is not B's");
+
+        // A new server: whoever signs in there starts from their own hearts.
+        core.mark_liked("9002", true);
+        core.forget_me(true);
+        core.set_me(Some(person("b")));
+        assert_eq!(core.track_liked(&["9002"]), None, "another server's heart");
     }
 
     /// A core with no server says so, and does not pretend to be offline.

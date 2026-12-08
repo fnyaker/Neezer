@@ -1300,8 +1300,11 @@ class CarSettingsActivity : ComponentActivity() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    // A finger that slid off the switch before lifting is not a
+                    // tap (the framework's own `pointInView` rule).
+                    val inside = event.x in 0f..width.toFloat() && event.y in 0f..height.toFloat()
                     isPressed = false
-                    performClick()
+                    if (inside) performClick()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {

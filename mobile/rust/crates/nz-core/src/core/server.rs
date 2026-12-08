@@ -86,12 +86,19 @@ impl Core {
             tracing::info!(origin = %origin.as_str(), "cleartext server (LAN install)");
         }
 
-        let already = self.origin().as_ref() == Some(&origin);
+        let previous = self.origin();
+        let had_server = previous.is_some();
+        let already = previous.as_ref() == Some(&origin);
         // Stored first, so a failed probe leaves the person on this server.
         self.cache().kv().set(KEY_ORIGIN, &origin.as_str())?;
         if !already {
             // A new server means a new session: the old cookie belongs to
-            // another origin and must not be presented to this one.
+            // another origin and must not be presented to this one. The LAN
+            // identity was the old session's too (lan-nodes.md, *Logout*); a
+            // first server has none to end.
+            if had_server {
+                crate::lan::end_session(self).await;
+            }
             self.forget_me(true);
         }
         let api = self.build_api(&origin)?;

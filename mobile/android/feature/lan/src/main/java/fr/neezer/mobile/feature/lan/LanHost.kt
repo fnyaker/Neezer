@@ -118,8 +118,13 @@ object LanHost {
      */
     private var lifecycleObserver: DefaultLifecycleObserver? = null
 
+    @Volatile
     private var foreground = false
+
+    @Volatile
     private var playing = false
+
+    @Volatile
     private var downloading = false
 
     private val _active = MutableStateFlow(false)
@@ -190,7 +195,7 @@ object LanHost {
         // rotated the key) has to reach the announcement, and a peer arriving is
         // a change a screen must see. `subscribe` keeps a listener registered
         // before the node exists (LN13), so this works from process start.
-        runCatching { lanPort.subscribe(LanFeed.listener) }
+        feedSubscribed = runCatching { lanPort.subscribe(LanFeed.listener) }.isSuccess
         scope.launch { LanFeed.version.collect { onNodeChanged() } }
 
         observeForeground()
@@ -208,6 +213,14 @@ object LanHost {
 
     private var schedulerActive: LanActivityScheduler? = null
 
+    /**
+     * Whether the node's change feed is registered. The provider installs this
+     * host BEFORE `Application.onCreate`, so the first `subscribe` finds no core and
+     * throws: it is retried on the first update that can reach one (an event, not a timer).
+     */
+    @Volatile
+    private var feedSubscribed = false
+
     /** The three flags; the observers and the device test both come here. */
     fun update(foreground: Boolean, playing: Boolean, downloading: Boolean) {
         this.foreground = foreground
@@ -217,6 +230,7 @@ object LanHost {
         // no core: the player's observer is attached on the first update that can
         // reach one (an event, not a retry timer).
         if (playerListener == null) observePlayer()
+        if (!feedSubscribed) feedSubscribed = runCatching { port?.subscribe(LanFeed.listener) }.isSuccess
         runCatching { port?.setActive(foreground, playing, downloading) }
         schedulerActive?.update(foreground, playing, downloading)
         _active.value = schedulerActive?.active == true
@@ -234,6 +248,7 @@ object LanHost {
         nsd = null
         runCatching { port?.stop() }
         playerListener = null
+        feedSubscribed = false
         lifecycleObserver?.let { observer ->
             runCatching { ProcessLifecycleOwner.get().lifecycle.removeObserver(observer) }
         }
@@ -308,8 +323,10 @@ object LanHost {
         val player = runCatching { NzBridge.core?.player() }.getOrNull() ?: return
         val listener = object : PlayerListener {
             override fun onSnapshot(snapshot: PlayerSnapshot) {
-                // A Rust thread: write the flag and return, never call back in.
-                update(foreground, playing = snapshot.state == PlayState.PLAYING, downloading)
+                // A Rust thread, the player's delivery lock held: hop to the main thread,
+                // where every flag, the scheduler and the NSD calls live.
+                val isPlaying = snapshot.state == PlayState.PLAYING
+                scope?.launch { update(foreground, playing = isPlaying, downloading) }
             }
 
             override fun onQueueChanged(version: ULong) = Unit
@@ -335,7 +352,10 @@ object LanHost {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 runCatching { port?.networkChanged() }
-                port?.let(::announce)
+                // Asleep (screen off, nothing playing): no multicast lock, no browse.
+                // The next activation announces by itself.
+                // On the main thread like every other caller (`announce` starts the NSD).
+                scope?.launch { if (schedulerActive?.active == true) port?.let(::announce) }
             }
 
             override fun onLost(network: Network) {

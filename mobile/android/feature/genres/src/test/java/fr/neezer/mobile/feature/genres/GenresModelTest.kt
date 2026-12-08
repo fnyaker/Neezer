@@ -534,5 +534,76 @@ class GenresModelTest {
         advanceUntilIdle()
         assertEquals(2u, model.state.measure?.done)
     }
-}
 
+    /** MOBILEKT04-01: « Réessayer » of a failed studio asks again. */
+    @Test
+    fun retryingAFailedStudioAsksTheServerAgain() = runTest {
+        val service = FakeGenresService()
+        service.failures["studio"] = "Pas de réseau"
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        assertNotNull(model.state.studio.failure)
+        service.failures.remove("studio")
+        service.calls.clear()
+        model.retryStudio()
+        advanceUntilIdle()
+        assertTrue(service.calls.contains("GET /genre/status"))
+        assertNotNull(model.state.studio.data)
+    }
+
+    /** MOBILEKT04-02: the extractor check is followed to its verdict. */
+    @Test
+    fun theExtractorCheckIsFollowedToItsVerdict() = runTest {
+        val service = FakeGenresService()
+        service.extractorStartsRunning = true
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        model.testExtractor()
+        advanceUntilIdle()
+        assertEquals(true, model.state.extractorTest?.ok)
+        assertEquals(false, model.state.extractorTest?.running)
+        assertTrue(service.calls.contains("GET /genre/extractor/test"))
+    }
+
+    /** MOBILEKT04-03: the fingerprints' progress shows without the Modèle tab having been read. */
+    @Test
+    fun theEmbedJobShowsWithoutTheModelTabLoaded() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        assertNull(model.state.model.data)
+        model.startEmbed(false)
+        advanceTimeBy(1)
+        assertEquals(true, model.state.embed?.running)
+        advanceUntilIdle()
+        assertEquals(false, model.state.embed?.running)
+    }
+
+    /** MOBILEKT04-07: « Passer » on the last candidate asks for another set. */
+    @Test
+    fun skippingTheLastCandidateReloadsTheSet() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.open()
+        advanceUntilIdle()
+        val size = model.state.candidates.data!!.rows.size
+        repeat(size - 1) { model.skip() }
+        service.calls.clear()
+        model.skip()
+        advanceUntilIdle()
+        assertTrue(service.calls.any { it.startsWith("GET /genre/candidates") })
+    }
+
+    /** MOBILEKT04-05: opening the studio twice registers the core's listeners once. */
+    @Test
+    fun theCoreListenersAreRegisteredOncePerService() = runTest {
+        val service = FakeGenresService()
+        model(service, this).open()
+        model(service, this).open()
+        advanceUntilIdle()
+        assertEquals(1, service.trainingListeners.size)
+    }
+}

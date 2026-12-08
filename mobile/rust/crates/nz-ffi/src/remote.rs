@@ -516,30 +516,14 @@ impl HostPlayer for FfiPlayer {
     }
 
     fn queue_rows(&self) -> Vec<nz_core::lists::Row> {
+        // The core's own rows, with the flags it computed (`local`, `unavailable`,
+        // `explicit`): going through the FFI's `TrackRef` dropped them and put
+        // invented values back, so a controller never saw a local or unavailable
+        // entry (audit mobilers09-03). One conversion of 4 000 rows less, too.
         self.player
-            .queue_rows()
-            .into_iter()
-            .map(|track| nz_core::lists::Row {
-                artist_refs: Vec::new(),
-                key: track.key,
-                id: track.id,
-                title: track.title,
-                artists: track.artists,
-                album: track.album,
-                album_id: track.album_id,
-                duration_s: track.duration_s,
-                cover: track.cover,
-                explicit: false,
-                liked: track.liked,
-                disliked: false,
-                unavailable: false,
-                downloaded: false,
-                source: "deezer".to_owned(),
-                position: 0,
-                played_at: 0,
-                added_at: 0,
-            })
-            .collect()
+            .player()
+            .map(|player| player.queue_rows())
+            .unwrap_or_default()
     }
 
     fn queue_version(&self) -> u64 {

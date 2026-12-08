@@ -65,6 +65,21 @@ object NativeRouting {
      */
     fun tickToPage(foreground: Boolean): Boolean = foreground
 
+    /** Whether a Media3 error code (and the HTTP status behind it, if any) is worth reopening the source. */
+    fun isRetryable(errorCode: Int, httpStatus: Int?): Boolean {
+        // 2000..2999 is Media3's IO family. File-not-found, cleartext refused,
+        // a refused source and a 4xx are verdicts, not a bad moment.
+        if (errorCode !in 2000..2999) return false
+        if (errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) return false
+        if (errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED) return false
+        if (errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NO_PERMISSION) return false
+        if (errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+            // A 4xx (or an answer we cannot read) is a verdict; a 5xx may succeed next time.
+            return (httpStatus ?: return false) >= 500
+        }
+        return true
+    }
+
     /**
      * What to do with [NativeAudio]'s `onPlayerError` while the activity is
      * stopped.

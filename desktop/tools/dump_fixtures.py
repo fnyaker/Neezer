@@ -536,7 +536,10 @@ def main():
         # Nothing stale: a fixture the server no longer answers would otherwise
         # keep passing the Rust test against a payload nobody sends any more.
         expected = {name for name, *_ in todo} | {"shared-playlist", "party-state"}
-        for name in sorted(os.listdir(out)):
+        # Only inside a directory named `fixtures`: `--out .` or `--out webapp`
+        # must never delete a package.json.
+        is_fixture_dir = os.path.basename(os.path.abspath(out)) == "fixtures"
+        for name in sorted(os.listdir(out)) if is_fixture_dir else ():
             if name.endswith(".json") and name[:-5] not in expected:
                 os.unlink(os.path.join(out, name))
                 print(f"  removed stale fixture {name}", file=sys.stderr)

@@ -210,7 +210,9 @@ internal fun SleepButton(sleep: SleepState?, model: NowPlayingModel) {
                 }
             }
             for (minutes in SLEEP_CHOICES) {
-                val chosen = sleep != null && !sleep.atEndOfTrack && sleep.minutes == minutes.toUInt()
+                // `sleep.minutes` is the time LEFT, not the choice: no minute row can be
+                // told from it, so none is ticked (only « À la fin du titre » is).
+                val chosen = false
                 MenuRow(
                     label = minutesName(minutes.toUInt()),
                     selected = chosen,

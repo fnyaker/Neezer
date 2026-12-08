@@ -59,8 +59,17 @@ APK_PATH=$("$ADB" -s "$SERIAL" shell pm path "$PKG" | tr -d '\r' | sed 's/packag
 
 echo "== compiling IconMasks for the device"
 mkdir -p "$WORK/classes" "$WORK/dex"
-"$JAVAC" --release 11 -cp "$AJAR" -d "$WORK/classes" "$HERE/IconMasks.java" 2>&1 |
-    grep -v 'deprecat' || true
+# A stale .class must never be rendered by a source that no longer compiles, and
+# javac's own status must not be lost in a pipe (only its deprecation notes are
+# filtered out).
+rm -f "$WORK"/classes/*.class
+if ! "$JAVAC" --release 11 -cp "$AJAR" -d "$WORK/classes" "$HERE/IconMasks.java" \
+    >"$WORK/javac.log" 2>&1; then
+    cat "$WORK/javac.log" >&2
+    echo "render-masks.sh: IconMasks.java does not compile" >&2
+    exit 1
+fi
+grep -v 'deprecat' "$WORK/javac.log" || true
 "$BT/d8" --release --lib "$AJAR" --min-api 26 --output "$WORK/dex" \
     "$WORK"/classes/*.class
 

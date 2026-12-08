@@ -5,7 +5,7 @@
 // crossfade, a queue of one or of two, a stream that cannot seek).
 //
 //   npm run build && node test/repeat/run.mjs
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadPlaywright, startServer, silence, login, checker, installSessionPrefix } from "../harness.mjs";
@@ -17,7 +17,9 @@ const wav = silence(LEN);
 // byte ranges, seekable) — the common case, and the one the route below cannot
 // imitate (a fulfilled body is cached whole by the media stack). A track heard
 // for the first time is a live stream with no ranges, which the route stands in for.
-const wavPath = join(mkdtempSync(join(tmpdir(), "nsrepeat-")), "track.wav");
+const wavDir = mkdtempSync(join(tmpdir(), "nsrepeat-"));
+process.on("exit", () => rmSync(wavDir, { recursive: true, force: true }));
+const wavPath = join(wavDir, "track.wav");
 writeFileSync(wavPath, wav);
 const { base, ids, stop } = await startServer(["--audio", wavPath]);
 const { check, state } = checker();

@@ -182,11 +182,7 @@ fun PlaylistPickerSheet(
                             text = "Aucune playlist ne correspond à « ${picker.query.trim()} ».",
                         )
                         picker.shown.isEmpty() -> StateLine(
-                            text = if (picker.targets.isEmpty()) {
-                                "Aucune playlist que vous pouvez modifier."
-                            } else {
-                                "Aucune playlist pour l'instant."
-                            },
+                            text = pickerEmptyText(hasAnyList = lists.orEmpty().isNotEmpty()),
                         )
                         else -> Column(
                             // The sheet mounts at most its own ceiling (the SPA's
@@ -423,3 +419,11 @@ private fun StateLine(text: String, action: String? = null, onAction: (() -> Uni
         }
     }
 }
+
+/**
+ * What an empty picker says: « pour l'instant » when the person has no playlist
+ * at all, « que vous pouvez modifier » when they have some but none writable
+ * (`PlaylistPicker.svelte` tests ALL the lists, not the writable ones).
+ */
+internal fun pickerEmptyText(hasAnyList: Boolean): String =
+    if (hasAnyList) "Aucune playlist que vous pouvez modifier." else "Aucune playlist pour l'instant."

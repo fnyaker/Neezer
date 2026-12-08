@@ -37,6 +37,7 @@ import signal
 import statistics
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -221,11 +222,16 @@ class WorkDir:
 
 @contextlib.contextmanager
 def count_statements():
+    # Only the calling thread: the Flask test client runs the request here, and a
+    # statement an app worker runs meanwhile is not the route's (a loaded CI runner
+    # read « 3 statements cold » for /api/recap/years against 2 on an idle machine).
     counts = collections.Counter()
     original = peewee.Database.execute_sql
+    caller = threading.get_ident()
 
     def execute_sql(self, sql, *args, **kwargs):
-        counts[sql.split(None, 1)[0].upper()] += 1
+        if threading.get_ident() == caller:
+            counts[sql.split(None, 1)[0].upper()] += 1
         return original(self, sql, *args, **kwargs)
 
     peewee.Database.execute_sql = execute_sql
@@ -287,6 +293,25 @@ def seed_recap(app, tracks):
                         "source": "bench",
                     }
                 )
+        # The running year is seeded over 316 days from January 1st: before
+        # November 13th its last listens are dated in the FUTURE, and the Récap
+        # (which only counts what is already played) would disagree with the
+        # seed's own exact totals — `--recap` then exits 1 and every bench that
+        # starts it is red until the autumn. The bench's Récap therefore runs on
+        # a clock that is never earlier than the day after the last seeded
+        # listen; on and after that day it is the real clock, unchanged.
+        import neezer.recap as _recap
+
+        last_listen = max(row["at"] for row in rows)
+        floor = last_listen + _dt.timedelta(days=1)
+        real_now = _recap.now
+
+        def _recap_now():
+            return max(real_now(), floor)
+
+        _recap.now = _recap_now
+        if real_now() < floor:
+            print(f"  recap clock held at {floor:%Y-%m-%d} (the seed ends then)", file=sys.stderr)
         t0 = time.time()
         with db.atomic():
             for i in range(0, len(rows), 150):
@@ -1494,13 +1519,12 @@ def main():
 
         from neezer import recap as recap_mod
         from neezer.db import close_connection as _close
-        from neezer.db import now as _now
 
         # Each probe opens its own connection, as the server does.
         _close()
         info = ids["recap"]
         current, past, empty = info["current"], info["past"], info["empty"]
-        today = _now().date().isoformat()
+        today = recap_mod.now().date().isoformat()
         failures = []
 
         def ok(cond, what):

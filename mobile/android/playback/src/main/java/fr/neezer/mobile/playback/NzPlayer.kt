@@ -82,8 +82,25 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     private var windowLen: Int = -1
     private var windowIndex: Int = 0
 
+    /**
+     * The service that built this player is gone. `PlayerApi.subscribe` has no
+     * counterpart in Rust, so the listener stays registered for the life of the
+     * process: once detached it answers nothing — no queue copy, no posted state —
+     * instead of doing the whole job again for every service Android recreated
+     * (audit MOBILEKT09-11).
+     */
+    @Volatile
+    private var detached = false
+
     init {
         api.subscribe(this)
+    }
+
+    /** Called by the service's `onDestroy`: this listener goes silent for good. */
+    fun detach() {
+        detached = true
+        onSnapshot = null
+        freshQueue = null
     }
 
     // --- the state Media3 reads ------------------------------------------
@@ -131,6 +148,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     // --- what Rust pushes ------------------------------------------------
 
     override fun onSnapshot(snapshot: PlayerSnapshot) {
+        if (detached) return
         // `version` only grows: a snapshot older than the one held (two Rust
         // threads push) must not put the previous track back in the session.
         synchronized(this) {
@@ -141,6 +159,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     }
 
     override fun onQueueChanged(version: ULong) {
+        if (detached) return
         // A fresh handle per change (MB3b's `queue()`): the copy of the rows
         // happens HERE, on the Rust thread, so a 4 000-row queue never costs the
         // main looper a frame.
@@ -149,6 +168,7 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     }
 
     override fun onFault(cause: String) {
+        if (detached) return
         // The snapshot carries the cause (`fault`); a screen shows it.
         invalidate()
     }
@@ -159,9 +179,10 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
      * to ask once.
      */
     private fun invalidate() {
-        if (!posted.compareAndSet(false, true)) return
+        if (detached || !posted.compareAndSet(false, true)) return
         main.post {
             posted.set(false)
+            if (detached) return@post
             invalidateState()
             onSnapshot?.invoke(snapshot)
         }
@@ -293,14 +314,13 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
         val current = snap.index?.toInt() ?: return Futures.immediateVoidFuture()
         val target = slice.realOf(mediaItemIndex)
         val ms = if (positionMs == C.TIME_UNSET) 0L else positionMs
-        when {
-            // Same title: a plain seek.
-            target == current && ms >= 0 -> send(PlayerCommand.Seek(ms / 1000.0))
-            // The neighbours: the MACHINE's next/previous, so shuffle, repeat
-            // and the fault policy are the app's and not Media3's.
-            target == current + 1 && ms == 0L -> send(PlayerCommand.Next)
-            target == current - 1 && ms == 0L -> send(PlayerCommand.Prev)
-            else -> {
+        when (SeekPlan.of(current, target, ms, seekCommand)) {
+            SeekPlan.Kind.SEEK -> send(PlayerCommand.Seek(ms / 1000.0))
+            // The MACHINE's next/previous, so shuffle, repeat and the fault policy
+            // are the app's and not Media3's.
+            SeekPlan.Kind.NEXT -> send(PlayerCommand.Next)
+            SeekPlan.Kind.PREV -> send(PlayerCommand.Prev)
+            SeekPlan.Kind.JUMP -> {
                 val key = keys.getOrNull(mediaItemIndex) ?: return Futures.immediateVoidFuture()
                 send(PlayerCommand.Jump(target.coerceAtLeast(0).toUInt(), key))
                 if (ms > 0) send(PlayerCommand.Seek(ms / 1000.0))
@@ -341,11 +361,16 @@ class NzPlayer(private val api: PlayerApi) : SimpleBasePlayer(Looper.getMainLoop
     }
 
     override fun handleMoveMediaItems(
-        from: Int,
-        to: Int,
-        count: Int,
+        fromIndex: Int,
+        toIndex: Int,
+        newIndex: Int,
     ): ListenableFuture<*> {
-        for ((source, target) in QueueEdit.moveRange(from, to, count)) {
+        // Window indices in, queue indices out (`handleRemoveMediaItems` does the
+        // same); the range is `[fromIndex, toIndex)` and `newIndex` is where its
+        // first title lands.
+        val from = slice.realOf(fromIndex)
+        val count = toIndex - fromIndex
+        for ((source, target) in QueueEdit.moveItems(from, count, slice.realOf(newIndex))) {
             send(PlayerCommand.Move(source.toUInt(), target.toUInt()))
         }
         return Futures.immediateVoidFuture()

@@ -263,7 +263,7 @@ internal fun RoleChip(
             .padding(horizontal = NzSpacing.m, vertical = NzSpacing.s)
             .semantics {
                 role = Role.Tab
-                contentDescription = "$label, $count titres"
+                contentDescription = "$label, ${titresLabel(count)}"
             },
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,

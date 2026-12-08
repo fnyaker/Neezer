@@ -337,8 +337,10 @@ private fun HomeHero(state: HomeModel.State, actions: HomeActions) {
     val colors = Sillon.colors
     val hero = state.data?.hero
     val name = hero?.name.orEmpty().trim()
-    val weekday = remember { HomeGreeting.weekdayNow() }
-    val hour = remember { HomeGreeting.hourNow() }
+    // Read at each composition (a clock read, no allocation worth caching): the tab
+    // lives as long as the activity, and a remembered hour stayed « Bonjour » at night.
+    val weekday = HomeGreeting.weekdayNow()
+    val hour = HomeGreeting.hourNow()
     val greet = HomeGreeting.hello(hour)
     val hello = if (name.isEmpty()) "$greet · $weekday" else "$greet, $name · $weekday"
     BoxWithConstraints(
@@ -543,10 +545,14 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
                 color = colors.dim,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
+                // The same rule as the line under the chips (`discovery_step`): the last
+                // step at or under the level, so one chip is lit and it is the one the
+                // sentence describes.
+                val lit = state.litDiscoveryStep
                 for (step in state.discoverySteps) {
                     NzChip(
                         text = step.name,
-                        selected = kotlin.math.abs(state.level - step.value) < 0.13,
+                        selected = step == lit,
                         onClick = { actions.discovery(step.value) },
                         modifier = Modifier.weight(1f),
                     )
@@ -555,7 +561,7 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
             // The step the LIVE level sits on (`discovery_step`: the last one at
             // or under it), not the hint the home was read with: the chips move
             // with a tap and with Réglages, and the line under them follows.
-            val hint = state.discoverySteps.lastOrNull { state.level >= it.value - 1e-6 }?.hint
+            val hint = state.litDiscoveryStep?.hint
                 ?: state.data?.discovery?.hint.orEmpty()
             if (hint.isNotEmpty()) {
                 Text(hint, style = Sillon.type.bodySmall, color = colors.dim)

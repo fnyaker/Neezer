@@ -177,10 +177,15 @@ class SearchModel(
     /** A key was typed or deleted. The debounce is restarted on every key. */
     fun onQuery(text: String) {
         val offer = runCatching { service.importOffer(text) }.getOrNull()
+        val term = text.trim()
+        val shown = _state.value.let { it.answer?.takeIf { a -> a.term == term && !it.stale } }
         _state.update { it.copy(query = text, importOffer = offer) }
+        // A key that leaves the trimmed term as it was (a trailing space) changes
+        // nothing: the list on screen already answers it, and its fallback keeps
+        // its own beat ("same result, cheaper"; `submit()` has the same guard).
+        if (shown != null && offer == null) return
         loadJob?.cancel()
         youtubeJob?.cancel()
-        val term = text.trim()
         if (offer != null || term.length < service.minTerm) {
             // Nothing to search: a link is an import, and a one-letter term names
             // nothing (`Search.svelte#run`'s own two guards).
@@ -271,9 +276,9 @@ class SearchModel(
      */
     fun chooseScope(next: SearchScope) {
         if (next == _state.value.scope) return
-        if (next != SearchScope.LIBRARY) {
-            _state.update { it.copy(showsAvailable = service.isAdmin()) }
-        }
+        // The fallback of the library read still in flight must not land on this
+        // scope (its rows are library rows), and its line is not this scope's.
+        youtubeJob?.cancel()
         _state.update {
             it.copy(
                 scope = next,
@@ -281,6 +286,7 @@ class SearchModel(
                 failure = null,
                 stale = false,
                 loading = false,
+                youtube = YoutubeUi.Idle,
             )
         }
         val term = _state.value.term
@@ -463,6 +469,11 @@ class SearchModel(
                     )
                 }
                 toast("La recherche dans les transcriptions n'est pas disponible sur ce serveur.")
+                // The library comes back for real: `chooseScope` had cleared its list.
+                val back = _state.value.term
+                if (back.length >= service.minTerm) {
+                    loadJob = scope.launch { load(back, askFallbackNow = false) }
+                }
                 return
             }
             if (_state.value.answer?.term == term) {
@@ -496,17 +507,17 @@ class SearchModel(
      * rows stay, and « Réessayer » asks once more.
      */
     private suspend fun askFallback(term: String, wait: Boolean) {
-        if (term != _state.value.term) return
+        if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
         if (wait) {
             _state.update { it.copy(youtube = YoutubeUi.Waiting) }
             delay(YOUTUBE_MS)
-            if (term != _state.value.term) return
+            if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
         } else {
             _state.update { it.copy(youtube = YoutubeUi.Waiting) }
         }
         try {
             val woven = withContext(io) { service.youtubeHits(term) }
-            if (term != _state.value.term) return
+            if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return
             paint(woven, stale = _state.value.stale)
             _state.update {
                 it.copy(

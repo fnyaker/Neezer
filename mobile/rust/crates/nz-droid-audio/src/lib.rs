@@ -51,8 +51,10 @@ mod track;
 pub use flush::{FLUSH_WAIT, FlushAcks};
 #[cfg(target_os = "android")]
 pub use jni::{JNI_ENTRY_POINTS, JniEntryPoints};
+pub use nz_audio::{Engine, ExternalSink};
 pub use output::{
-    DroidOutput, DroidOutputError, Output, OutputPrefs, PerformanceMode, buffer_frames, output_for,
+    DroidOutput, DroidOutputError, Output, OutputPrefs, PerformanceMode, StartFailure,
+    buffer_frames, output_for,
 };
 pub use pull::{Handback, Pull};
 pub use track::{PullSession, close_handle, session_mut, shared_of};

@@ -87,6 +87,9 @@ class HomeModel(
         /** The four names the hero's tuning panel offers. */
         val discoverySteps get() = data?.discovery?.steps.orEmpty()
 
+        /** The ONE step [level] sits on (`discovery_step`: the last one at or under it): chip AND sentence. */
+        val litDiscoveryStep get() = discoverySteps.lastOrNull { level >= it.value - 1e-6 }
+
         /** The six names the Flow's picker offers. */
         /**
          * The panel's six « Diversité » stops: the device's Flow state carries
@@ -179,8 +182,16 @@ class HomeModel(
 
     /** « Réessayer », from the failure block. */
     fun retry() {
-        val failed = _state.value.screen as? ScreenState.Failed ?: return
-        failed.retry()
+        val failed = _state.value.screen as? ScreenState.Failed
+        if (failed != null) {
+            failed.retry()
+            return
+        }
+        // A partial answer (« L'accueil n'a pas pu se charger »): read it all again.
+        if (_state.value.data == null) return
+        loading?.cancel()
+        loading = null
+        load()
     }
 
     // -- the Flow's steering ---------------------------------------------------
@@ -418,13 +429,25 @@ class HomeModel(
         readFlow(null)
     }
 
+    private val flowReads = java.util.concurrent.atomic.AtomicInteger()
+
+    /**
+     * Off the main thread: `flowState()` reads the kv store and DECODES the saved queue
+     * (up to 4 000 entries), and every gesture asked for it two or three times. Only the
+     * newest read is applied (a slower, older one must not put an old notch back).
+     */
     private fun readFlow(styles: List<String>?) {
-        val flow = runCatching { service.flowState() }.getOrNull() ?: _state.value.flow
-        _state.update { state ->
-            state.copy(
-                flow = flow?.let { if (styles == null) it else it.copy(styles = styles) },
-                chosen = styles ?: flow?.styles ?: state.chosen,
-            )
+        val ticket = flowReads.incrementAndGet()
+        scope.launch {
+            val read = withContext(io) { runCatching { service.flowState() }.getOrNull() }
+            if (ticket != flowReads.get()) return@launch
+            val flow = read ?: _state.value.flow
+            _state.update { state ->
+                state.copy(
+                    flow = flow?.let { if (styles == null) it else it.copy(styles = styles) },
+                    chosen = styles ?: flow?.styles ?: state.chosen,
+                )
+            }
         }
     }
 

@@ -62,6 +62,7 @@ mod view;
 mod wire;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use rank::{RankedTag, Score, Tag};
@@ -107,15 +108,23 @@ struct Inner {
     training: Arc<Mutex<TrainingState>>,
     train_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     head: Mutex<Option<(Outcome, Prepared)>>,
-    train_sinks: Mutex<Vec<Arc<dyn TrainingSink>>>,
+    /// Each with the token [`Studio::subscribe_training`] returned, so a screen
+    /// that closes takes its own listener away.
+    train_sinks: Mutex<Vec<(u64, Arc<dyn TrainingSink>)>>,
     /// The local measure pass: `nz-analysis`'s runner owns its thread; this owns
     /// the join, the state and the sinks.
     measure_control: Mutex<Option<Arc<Control>>>,
     measure: Arc<Mutex<MeasureState>>,
     measure_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    measure_sinks: Mutex<Vec<Arc<dyn MeasureSink>>>,
+    measure_sinks: Mutex<Vec<(u64, Arc<dyn MeasureSink>)>>,
+    /// The next listener token (both lists draw from it).
+    next_sink: AtomicU64,
     /// The yield gate both jobs read (rule 1).
     gate: Arc<YieldGate>,
+    /// Whose vocabulary, scores, tree and head these are (`origin|user.id`):
+    /// the studio lives as long as the process, the person does not
+    /// (MOBILERS02-12).
+    owner: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -197,6 +206,8 @@ impl Studio {
                 measure: Arc::new(Mutex::new(MeasureState::default())),
                 measure_thread: Mutex::new(None),
                 measure_sinks: Mutex::new(Vec::new()),
+                next_sink: AtomicU64::new(1),
+                owner: Mutex::new(None),
                 gate: Arc::new(YieldGate::default()),
             }),
         })
@@ -248,7 +259,56 @@ impl Studio {
         *self.lock_tags() = tags;
     }
 
+    /// Drops what the studio holds in memory for ANOTHER person (another
+    /// account signed in, or another server): their genres must not be ranked,
+    /// their tag ids sent or their head pushed for this one. Called before any
+    /// of those is read; never while one of their locks is held.
+    fn claim(&self) {
+        let core = &self.inner.core;
+        let now = format!(
+            "{}|{}",
+            core.origin()
+                .map(|origin| origin.as_str().to_owned())
+                .unwrap_or_default(),
+            core.me()
+                .map(|me| me.user.id.to_string())
+                .unwrap_or_default()
+        );
+        let mut owner = self
+            .inner
+            .owner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if owner.as_deref() == Some(now.as_str()) {
+            return;
+        }
+        if owner.is_some() {
+            self.inner
+                .tags
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clear();
+            *self
+                .inner
+                .scores
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()) = ScoreCache::default();
+            *self
+                .inner
+                .tree
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()) = None;
+            *self
+                .inner
+                .head
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()) = None;
+        }
+        *owner = Some(now);
+    }
+
     fn lock_tags(&self) -> std::sync::MutexGuard<'_, Vec<Tag>> {
+        self.claim();
         self.inner
             .tags
             .lock()
@@ -523,6 +583,7 @@ impl Studio {
     }
 
     fn lock_tree(&self) -> std::sync::MutexGuard<'_, Option<nz_model::GenreTree>> {
+        self.claim();
         self.inner
             .tree
             .lock()
@@ -704,30 +765,50 @@ impl Studio {
     }
 
     /// The *Modèle* tab's three reads: the reclassification, the embed job and
-    /// the construction coverage. Three requests; the head comes from the status
-    /// the studio already read.
+    /// the construction coverage. Three requests sent TOGETHER, as the page's
+    /// `onMount` fires them (one round trip, not three), and each card stands on
+    /// its own answer like each of the page's loaders has its own `catch`: a
+    /// card whose read failed keeps the device's copy (`None` without one), and
+    /// the tab fails only when all three did (MOBILERS02-09). The head comes from
+    /// the status the studio already read.
     pub async fn model_tab(&self) -> Result<ModelTabView, CoreError> {
         let api = self.inner.core.genres_api()?;
         let before = wire::totals(&api);
-        let relabel = wire::relabel(&api).await;
-        let embed = wire::embed_status(&api).await;
-        let construction = wire::construction(&api).await;
+        let (relabel, embed, construction) = tokio::join!(
+            wire::relabel(&api),
+            wire::embed_status(&api),
+            wire::construction(&api)
+        );
         self.inner.core.note_genre_traffic(&api, before);
-        let relabel = relabel?;
-        let embed = embed?;
-        let construction = construction?;
+        if let (Err(cause), Err(_), Err(_)) = (&relabel, &embed, &construction) {
+            return Err(cause.clone());
+        }
+        for cause in [
+            relabel.as_ref().err(),
+            embed.as_ref().err(),
+            construction.as_ref().err(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            tracing::debug!(%cause, "a Modèle card could not be read");
+        }
+        let (relabel, embed, construction) = (relabel.ok(), embed.ok(), construction.ok());
         wire::Snapshot::write(&self.inner.core, |snapshot| {
-            snapshot.relabel = Some(relabel.clone());
-            snapshot.embed = Some(embed.clone());
-            snapshot.construction = Some(construction.clone());
+            if let Some(job) = &relabel {
+                snapshot.relabel = Some(job.clone());
+            }
+            if let Some(job) = &embed {
+                snapshot.embed = Some(job.clone());
+            }
+            if let Some(coverage) = &construction {
+                snapshot.construction = Some(coverage.clone());
+            }
         });
-        let status = wire::Snapshot::read(&self.inner.core).status;
-        Ok(ModelTabView {
-            model: status.as_ref().and_then(view::model_summary),
-            relabel: Some(RelabelView::of(&relabel)),
-            embed: Some(EmbedJobView::of(&embed)),
-            construction: Some(view::construction_of(&construction)),
-        })
+        // The snapshot now holds every fresh answer, and the device's copy for
+        // a card whose read failed: the screen replaces its whole tab with
+        // this, so a failed card keeps what it showed instead of vanishing.
+        Ok(self.cached_model_tab())
     }
 
     /// `GET /api/genre/relabel` — the reclassification's progress (a poll, while
@@ -804,12 +885,26 @@ impl Studio {
     // --- the trainer --------------------------------------------------------
 
     /// Subscribes a listener to the training run's progress (one per screen).
-    pub fn subscribe_training(&self, sink: Arc<dyn TrainingSink>) {
+    /// The token is what [`Studio::unsubscribe_training`] takes when that screen
+    /// closes: the studio outlives every screen, and a listener left behind
+    /// keeps a dead screen alive and is still called on every tick.
+    pub fn subscribe_training(&self, sink: Arc<dyn TrainingSink>) -> u64 {
+        let token = self.inner.next_sink.fetch_add(1, Ordering::Relaxed);
         self.inner
             .train_sinks
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .push(sink);
+            .push((token, sink));
+        token
+    }
+
+    /// Takes a training listener away (an unknown token is a no-op).
+    pub fn unsubscribe_training(&self, token: u64) {
+        self.inner
+            .train_sinks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|(held, _)| *held != token);
     }
 
     /// The run's own state — what a recomposed screen reads.
@@ -859,51 +954,70 @@ impl Studio {
             .unwrap_or_else(|err| err.into_inner()) = Some(Arc::clone(&control));
         let core = Arc::clone(&self.inner.core);
         let inner = Arc::clone(&self.inner);
-        let handle = std::thread::Builder::new()
+        let builder = std::thread::Builder::new()
             .name("nz-genre-train".into())
-            .stack_size(4 * 1024 * 1024)
-            .spawn(move || {
-                let _ = lower_priority(THREAD_NICE);
-                tracing::debug!(
-                    nice = current_nice(),
-                    asked = THREAD_NICE,
-                    "the trainer thread started"
-                );
-                let result = train_on(&runtime, &core, mode, self_train, &inner, &control);
-                let mut state = inner.training.lock().unwrap_or_else(|err| err.into_inner());
-                state.running = false;
-                state.fraction = 1.0;
-                let mut cause = None;
-                match result {
-                    Ok((head, prepared, outcome)) => {
-                        state.stage = "terminé".to_owned();
-                        state.examples = prepared.n as u32;
-                        state.head = Some(head);
-                        state.cause = None;
-                        *inner.head.lock().unwrap_or_else(|err| err.into_inner()) =
-                            Some((outcome, prepared));
-                    }
-                    Err(error) => {
-                        state.stage = "échec".to_owned();
-                        state.head = None;
-                        state.cause = Some(error.clone());
-                        cause = Some(error);
-                    }
+            .stack_size(4 * 1024 * 1024);
+        let spawned = spawn_job(builder, move || {
+            let _ = lower_priority(THREAD_NICE);
+            tracing::debug!(
+                nice = current_nice(),
+                asked = THREAD_NICE,
+                "the trainer thread started"
+            );
+            let result = train_on(&runtime, &core, mode, self_train, &inner, &control);
+            let mut state = inner.training.lock().unwrap_or_else(|err| err.into_inner());
+            state.running = false;
+            state.fraction = 1.0;
+            let mut cause = None;
+            match result {
+                Ok((head, prepared, outcome)) => {
+                    state.stage = "terminé".to_owned();
+                    state.examples = prepared.n as u32;
+                    state.head = Some(head);
+                    state.cause = None;
+                    *inner.head.lock().unwrap_or_else(|err| err.into_inner()) =
+                        Some((outcome, prepared));
                 }
-                let sinks = inner
-                    .train_sinks
+                Err(error) => {
+                    state.stage = "échec".to_owned();
+                    state.head = None;
+                    state.cause = Some(error.clone());
+                    cause = Some(error);
+                }
+            }
+            let sinks = inner
+                .train_sinks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .clone();
+            let ok = cause.is_none();
+            drop(state);
+            for (_, sink) in &sinks {
+                sink.finished(ok, cause.as_deref());
+            }
+        });
+        let handle = match spawned {
+            Ok(handle) => handle,
+            Err(error) => {
+                // No thread, so nobody will ever clear `running`: say why, and
+                // let the next « Entraîner » try again (MOBILERS02-11).
+                let cause = format!("le fil d'entraînement n'a pas démarré : {error}");
+                *self
+                    .inner
+                    .control
                     .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .clone();
-                let ok = cause.is_none();
-                drop(state);
-                for sink in &sinks {
-                    sink.finished(ok, cause.as_deref());
-                }
-            })
-            .map_err(|error| CoreError::Internal {
-                detail: format!("le fil d'entraînement n'a pas démarré : {error}"),
-            })?;
+                    .unwrap_or_else(|err| err.into_inner()) = None;
+                let mut state = self
+                    .inner
+                    .training
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                state.running = false;
+                state.stage = "échec".to_owned();
+                state.cause = Some(cause.clone());
+                return Err(CoreError::Internal { detail: cause });
+            }
+        };
         *self
             .inner
             .train_thread
@@ -929,6 +1043,7 @@ impl Studio {
     /// label's engine family (the server serves the family when the head is only
     /// sure of a sibling). One request, then the relabel poll.
     pub async fn send_head(&self) -> Result<SentHead, CoreError> {
+        self.claim();
         let outcome = {
             let guard = self
                 .inner
@@ -988,13 +1103,27 @@ impl Studio {
 
     // --- the local measure ---------------------------------------------------
 
-    /// Subscribes a listener to the measure pass.
-    pub fn subscribe_measure(&self, sink: Arc<dyn MeasureSink>) {
+    /// Subscribes a listener to the measure pass. A listener subscribed while
+    /// a pass runs receives its next states and its end: the pass reads the
+    /// list at each state, not once at its start. The token is for
+    /// [`Studio::unsubscribe_measure`].
+    pub fn subscribe_measure(&self, sink: Arc<dyn MeasureSink>) -> u64 {
+        let token = self.inner.next_sink.fetch_add(1, Ordering::Relaxed);
         self.inner
             .measure_sinks
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .push(sink);
+            .push((token, sink));
+        token
+    }
+
+    /// Takes a measure listener away (an unknown token is a no-op).
+    pub fn unsubscribe_measure(&self, token: u64) {
+        self.inner
+            .measure_sinks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|(held, _)| *held != token);
     }
 
     /// The measure pass's own state.
@@ -1038,36 +1167,46 @@ impl Studio {
             .unwrap_or_else(|err| err.into_inner()) = Some(Arc::clone(&control));
         let core = Arc::clone(&self.inner.core);
         let inner = Arc::clone(&self.inner);
-        let sinks = self
-            .inner
-            .measure_sinks
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone();
-        let handle = std::thread::Builder::new()
+        let builder = std::thread::Builder::new()
             .name("nz-genre-measure".into())
-            .stack_size(2 * 1024 * 1024)
-            .spawn(move || {
-                let _ = lower_priority(THREAD_NICE);
-                let sink: Arc<dyn MeasureSink> = Arc::new(FanoutMeasure(sinks));
-                let state = Arc::clone(&inner.measure);
-                if let Err(error) = train::run_measure(&core, runtime, control, state, sink) {
-                    let mut state = inner.measure.lock().unwrap_or_else(|err| err.into_inner());
-                    state.running = false;
-                    state.stopped = Some(error);
-                    let sinks = inner
-                        .measure_sinks
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .clone();
-                    for sink in &sinks {
-                        sink.changed(&state);
-                    }
+            .stack_size(2 * 1024 * 1024);
+        let spawned = spawn_job(builder, move || {
+            let _ = lower_priority(THREAD_NICE);
+            let sink: Arc<dyn MeasureSink> = Arc::new(FanoutMeasure(Arc::clone(&inner)));
+            let state = Arc::clone(&inner.measure);
+            if let Err(error) = train::run_measure(&core, runtime, control, state, sink) {
+                let mut state = inner.measure.lock().unwrap_or_else(|err| err.into_inner());
+                state.running = false;
+                state.stopped = Some(error);
+                let sinks = inner
+                    .measure_sinks
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone();
+                for (_, sink) in &sinks {
+                    sink.changed(&state);
                 }
-            })
-            .map_err(|error| CoreError::Internal {
-                detail: format!("le fil de mesure n'a pas démarré : {error}"),
-            })?;
+            }
+        });
+        let handle = match spawned {
+            Ok(handle) => handle,
+            Err(error) => {
+                let cause = format!("le fil de mesure n'a pas démarré : {error}");
+                *self
+                    .inner
+                    .measure_control
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner()) = None;
+                let mut state = self
+                    .inner
+                    .measure
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                state.running = false;
+                state.stopped = Some(cause.clone());
+                return Err(CoreError::Internal { detail: cause });
+            }
+        };
         *self
             .inner
             .measure_thread
@@ -1148,13 +1287,41 @@ impl Studio {
     }
 }
 
-/// A measure sink that hands each state to every listener the screen
-/// subscribed.
-struct FanoutMeasure(Vec<Arc<dyn MeasureSink>>);
+/// Spawns a job thread. Under test, [`FAIL_NEXT_SPAWN`] makes the next call on
+/// this thread fail the way an exhausted process does (`EAGAIN`).
+fn spawn_job<F>(
+    builder: std::thread::Builder,
+    job: F,
+) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    #[cfg(test)]
+    if FAIL_NEXT_SPAWN.with(|fail| fail.replace(false)) {
+        return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+    }
+    builder.spawn(job)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A measure sink that hands each state to every listener subscribed NOW —
+/// the list is read at each state, so a screen opened during the pass sees it
+/// move and end, and one that closed is no longer called (MOBILERS02-08).
+struct FanoutMeasure(Arc<Inner>);
 
 impl MeasureSink for FanoutMeasure {
     fn changed(&self, state: &MeasureState) {
-        for sink in &self.0 {
+        let sinks = self
+            .0
+            .measure_sinks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        for (_, sink) in &sinks {
             sink.changed(state);
         }
     }
@@ -1200,7 +1367,7 @@ fn report_training(inner: &Arc<Inner>, stage: &str, fraction: f64) {
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
-    for sink in &sinks {
+    for (_, sink) in &sinks {
         sink.progress(stage, fraction);
     }
 }

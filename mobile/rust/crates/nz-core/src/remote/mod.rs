@@ -202,8 +202,8 @@ impl Remote {
     /// `NzCore::player()`'s own object.
     pub fn attach_player(&self, player: Arc<dyn HostPlayer>) {
         let _ = self.inner.player.set(player);
-        // The client is the session's own; a re-login replaces it, so the host is
-        // rebuilt when the pointer moved (`ensure` reads it every time).
+        // The client is the session's own; the roles follow it when the core
+        // replaces it (`wire::Follow`).
         self.wake();
     }
 
@@ -526,8 +526,19 @@ impl Remote {
         let loan = self.loan().ok_or_else(|| CoreError::Unsupported {
             feature: "remote:loan".to_owned(),
         })?;
-        let restored = loan.leave().await?;
-        self.inner.core.restore().await.ok();
+        let restored = match loan.leave().await {
+            Ok(restored) => {
+                self.inner.core.restore().await.ok();
+                restored
+            }
+            // Not delivered: the loan is over here all the same, and the
+            // session is not re-read (the server would still report the loan).
+            Err(cause) => {
+                tracing::warn!(%cause, "remote leave not delivered: ended locally");
+                loan.end_locally();
+                None
+            }
+        };
         *lock(&self.inner.restored) = restored.clone();
         self.wake();
         Ok(restored)
@@ -614,11 +625,16 @@ impl Remote {
         settings::snapshot(&self.inner.core)
     }
 
-    /// The local settings the loan's screen shows, resolved (it is a controller's
-    /// own Réglages: `mode.js` keeps them under a `remote:` namespace, which on
-    /// the phone is the same `kv` — this device's values are never rewritten).
+    /// This device's own settings, resolved. A loan never rewrites them: the
+    /// owner's mirrored settings are held apart ([`Remote::owner_settings`]).
     pub fn local_settings(&self) -> LocalSettings {
         LocalSettings::read(&self.inner.core)
+    }
+
+    /// The owner's mirrored settings, as its player last published them during
+    /// a loan — held in memory, never written to this device (`mode.js`).
+    pub fn owner_settings(&self) -> Option<serde_json::Value> {
+        self.inner.loan.get().and_then(|loan| loan.owner_settings())
     }
 
     /// The thread's body: step while a role runs, park when neither does.
@@ -696,6 +712,10 @@ pub fn ttl_for(duration: &str) -> Option<Option<u32>> {
 /// The thread: park until a role runs, step at [`TICK`] while one does, push a
 /// status once per change.
 fn run(inner: Arc<Inner>) {
+    // A role stops OUTSIDE this thread (the server's `active:false`, a `401`, a
+    // revoked link), so the step after it finds nobody running: one last tick on
+    // the falling edge is what pushes the final status (MOBILERS06-02).
+    let mut was_active = false;
     loop {
         if inner.stop.load(Ordering::Acquire) {
             break;
@@ -704,9 +724,10 @@ fn run(inner: Arc<Inner>) {
             inner: Arc::clone(&inner),
         };
         let active = service.active();
-        if active {
+        if active || was_active {
             service.run_tick();
         }
+        was_active = active;
         // Park without a timeout when nothing moves; wait at most `TICK` while a
         // role runs. A notification (a start, a stop, a new listener) cuts the
         // wait short, so a command never waits for the next step.

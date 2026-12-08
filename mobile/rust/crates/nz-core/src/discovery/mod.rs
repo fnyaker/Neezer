@@ -526,6 +526,9 @@ pub enum DiscoverPhase {
     Empty,
     /// The server asked for a wait (`429`/`503`, its own `Retry-After`).
     Busy,
+    /// The sweep ended in an error ([`DiscoverData::cause`] says which): the
+    /// panel shows it with « Réessayer », which launches a new sweep (a POST).
+    Error,
 }
 
 impl DiscoverPhase {
@@ -536,6 +539,7 @@ impl DiscoverPhase {
             DiscoverPhase::Ready => "ready",
             DiscoverPhase::Empty => "empty",
             DiscoverPhase::Busy => "busy",
+            DiscoverPhase::Error => "error",
         }
     }
 }
@@ -551,6 +555,8 @@ pub struct DiscoverData {
     pub busy_status: u16,
     /// The server's own wait, in seconds, when it said one.
     pub retry_after_s: u32,
+    /// Why the sweep failed ([`DiscoverPhase::Error`]), empty otherwise.
+    pub cause: String,
 }
 
 impl DiscoverData {
@@ -560,7 +566,13 @@ impl DiscoverData {
 
     /// The panel's cause sentence for a busy server
     /// (`ExplorerStyles.svelte#fail`).
+    ///
+    /// For a failed sweep it is that failure's cause: the FFI record carries
+    /// one cause line, and a panel in `error` draws it beside « Réessayer ».
     pub fn busy_cause(&self) -> String {
+        if self.phase == Some(DiscoverPhase::Error) {
+            return self.cause.clone();
+        }
         match self.busy_status {
             429 => "Trop de découvertes demandées pour l'instant.".to_owned(),
             503 => "Le serveur est occupé.".to_owned(),
@@ -604,6 +616,10 @@ struct Session {
     /// The years a person opened, until the process dies: the SPA refuses to
     /// write personal listening history to a device.
     recaps: HashMap<i32, RecapData>,
+    /// The Nouveautés feed the screen holds (badge cleared), so a card click or
+    /// a group expanded reads memory, not the whole file again — and still
+    /// answers when the disk copy is gone (MOBILERS02-O1).
+    releases: Option<ReleasesData>,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Session>> {
@@ -634,7 +650,29 @@ impl Core {
     /// The feed as this device last saw it — disk only, no request. `None` the
     /// first time, which is when the screen shows its skeleton.
     pub fn cached_releases(&self) -> Option<ReleasesData> {
-        wire::read_snapshot(self, "releases")
+        let key = session_key(self);
+        if let Some(feed) = sessions()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&key)
+            .and_then(|session| session.releases.clone())
+        {
+            return Some(feed);
+        }
+        let feed: ReleasesData = wire::read_snapshot(self, "releases")?;
+        self.hold_releases(&feed);
+        Some(feed)
+    }
+
+    /// Keeps `feed` as the one the screen holds (see [`Session::releases`]).
+    fn hold_releases(&self, feed: &ReleasesData) {
+        let key = session_key(self);
+        sessions()
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .entry(key)
+            .or_default()
+            .releases = Some(feed.clone());
     }
 
     /// The feed, refreshed: `GET /api/releases`, then `POST /api/releases/seen`
@@ -660,6 +698,7 @@ impl Core {
             }
             let mut kept = data.clone();
             kept.unseen = 0;
+            self.hold_releases(&kept);
             if let Err(cause) = wire::write_snapshot(self, "releases", &kept) {
                 tracing::debug!(%cause, "the releases feed was not kept");
             }
@@ -680,6 +719,7 @@ impl Core {
             wire::mark_seen(&api).await?;
             if let Some(mut kept) = self.cached_releases() {
                 kept.unseen = 0;
+                self.hold_releases(&kept);
                 if let Err(cause) = wire::write_snapshot(self, "releases", &kept) {
                     tracing::debug!(%cause, "the kept badge was not cleared");
                 }
@@ -796,29 +836,36 @@ impl Core {
     /// TTL), so opening the home then the Récap costs one `/years` whatever the
     /// order.
     pub async fn recap_years(&self) -> Result<RecapYearsData, CoreError> {
-        let key = session_key(self);
-        {
-            let sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
-            if let Some((at, data)) = sessions
-                .get(&key)
-                .and_then(|session| session.years.as_ref())
-                && at.elapsed() < Duration::from_secs(RECAP_YEARS_TTL_SECS)
-            {
-                return Ok(data.clone());
-            }
+        if let Some(data) = self.fresh_recap_years() {
+            return Ok(data);
         }
         let api = wire::tagged(self)?;
         let before = wire::totals(&api);
-        let answer = async {
-            let years = wire::fetch_recap_years(&api).await?;
-            let data = RecapYearsData::from_answer(&years);
-            let mut sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
-            sessions.entry(key).or_default().years = Some((Instant::now(), data.clone()));
-            Ok::<RecapYearsData, CoreError>(data)
-        }
-        .await;
+        let answer = self.fetch_recap_years_on(&api).await;
         self.note_discovery_traffic(&api, before);
         answer
+    }
+
+    /// The kept years while younger than `recapyears.js`'s TTL.
+    fn fresh_recap_years(&self) -> Option<RecapYearsData> {
+        let key = session_key(self);
+        let sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
+        sessions
+            .get(&key)
+            .and_then(|session| session.years.as_ref())
+            .filter(|(at, _)| at.elapsed() < Duration::from_secs(RECAP_YEARS_TTL_SECS))
+            .map(|(_, data)| data.clone())
+    }
+
+    /// `GET /api/recap/years` on `api`, kept for the TTL. The caller books the
+    /// traffic (one booking per call, so a concurrent read is not counted twice).
+    async fn fetch_recap_years_on(&self, api: &Api) -> Result<RecapYearsData, CoreError> {
+        let key = session_key(self);
+        let years = wire::fetch_recap_years(api).await?;
+        let data = RecapYearsData::from_answer(&years);
+        let mut sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
+        sessions.entry(key).or_default().years = Some((Instant::now(), data.clone()));
+        Ok(data)
     }
 
     /// The year as this device already assembled it (memory only: the SPA never
@@ -840,12 +887,21 @@ impl Core {
             });
         }
         // The chips are a side question: their failure never condemns the year
-        // (`Recap.svelte#open`'s `.catch(() => {})`).
-        let years = self.recap_years().await.ok();
+        // (`Recap.svelte#open`'s `.catch(() => {})`), and they travel WITH the
+        // year, as the page sends both at once: one round trip, not two
+        // (MOBILERS02-04). One booking for the pair, on the same tagged client.
         let api = wire::tagged(self)?;
         let before = wire::totals(&api);
+        let kept = self.fresh_recap_years();
+        let chips = async {
+            match kept {
+                Some(data) => Some(data),
+                None => self.fetch_recap_years_on(&api).await.ok(),
+            }
+        };
+        let (years, payload) = tokio::join!(chips, wire::fetch_recap(&api, year));
         let answer = async {
-            let payload = wire::fetch_recap(&api, year).await?;
+            let payload = payload?;
             let data = RecapData::assemble(&payload, years.as_ref());
             let key = session_key(self);
             let mut sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
@@ -1873,7 +1929,7 @@ fn streak_range(from: &str, to: &str) -> String {
                 from_day.to_string()
             },
             to_day,
-            recap::MONTHS[(to_month as usize - 1).min(11)]
+            recap::MONTHS[(to_month.clamp(1, 12) - 1) as usize]
         )
         .trim()
         .to_owned();
@@ -1885,20 +1941,21 @@ fn streak_range(from: &str, to: &str) -> String {
     )
 }
 
+/// `YYYY-MM-DD…` as numbers, or `None` — including for a month outside 1…12
+/// or a day outside 1…31: those index `MONTHS` (MOBILERS02-06).
 fn iso_parts(value: &str) -> Option<(i32, u32, u32)> {
     let bytes = value.as_bytes();
     if bytes.len() < 10 {
         return None;
     }
-    Some((
-        value.get(0..4)?.parse().ok()?,
-        value.get(5..7)?.parse().ok()?,
-        value.get(8..10)?.parse().ok()?,
-    ))
+    let year = value.get(0..4)?.parse().ok()?;
+    let month: u32 = value.get(5..7)?.parse().ok()?;
+    let day: u32 = value.get(8..10)?.parse().ok()?;
+    ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some((year, month, day))
 }
 
 fn day_month(day: u32, month: u32) -> String {
-    let name = recap::MONTHS[(month as usize - 1).min(11)];
+    let name = recap::MONTHS[(month.clamp(1, 12) - 1) as usize];
     if day == 1 {
         format!("1ᵉʳ {name}")
     } else {
@@ -1916,14 +1973,23 @@ fn day_month_iso(value: &str) -> String {
 
 impl DiscoverData {
     fn from_answer(answer: &wire::DiscoverAnswer, style: &str, level: u32) -> DiscoverData {
-        if let Some(error) = &answer.error {
-            // A sweep that reported an error is OVER: the panel says the
-            // provider is the cause and offers « Réessayer » (a POST again).
-            tracing::debug!(error = %error, "a discovery reported an error");
+        if answer.error.is_some() || answer.state == "error" {
+            // A sweep that reported an error is OVER: the panel says why and
+            // offers « Réessayer » (a POST again), as
+            // `ExplorerStyles.svelte#handle` does. `provider` is Deezer out of
+            // reach (`webui/explorer.py#_error_name`), anything else this
+            // server failing.
+            let error = answer.error.as_deref().unwrap_or_default();
+            tracing::debug!(error, "a discovery reported an error");
             return DiscoverData {
-                phase: Some(DiscoverPhase::Idle),
+                phase: Some(DiscoverPhase::Error),
                 style: style.to_owned(),
                 level,
+                cause: if error == "provider" {
+                    "Deezer est injoignable depuis le serveur.".to_owned()
+                } else {
+                    "La découverte n'a pas abouti.".to_owned()
+                },
                 ..DiscoverData::default()
             };
         }
@@ -1968,6 +2034,7 @@ impl DiscoverData {
             playlists,
             busy_status: 0,
             retry_after_s: 0,
+            cause: String::new(),
         }
     }
 }
@@ -2170,6 +2237,22 @@ mod tests {
     fn a_snapshot_is_named_after_a_hash_of_the_account() {
         assert_eq!(fnv1a(b"u-1"), fnv1a(b"u-1"));
         assert_ne!(fnv1a(b"u-1"), fnv1a(b"u-2"));
+    }
+
+    /// A month or a day the server got wrong never panics and never turns
+    /// into « décembre »: the line is simply left out (MOBILERS02-06).
+    #[test]
+    fn an_impossible_date_is_left_out() {
+        assert_eq!(day_month_iso("2026-00-05T10:00:00"), "");
+        assert_eq!(day_month_iso("2026-13-05"), "");
+        assert_eq!(day_month_iso("2026-07-00"), "");
+        assert_eq!(day_month_iso("2026-07-04T08:00:00"), "4 juillet");
+        assert_eq!(streak_range("2026-00-01", "2026-00-23"), "");
+        assert_eq!(streak_range("2026-03-01", "2026-14-02"), "");
+        assert_eq!(
+            streak_range("2026-03-01", "2026-03-23"),
+            "du 1ᵉʳ au 23 mars"
+        );
     }
 
     /// The card's date is the SPA's French short form, or nothing.
@@ -2400,6 +2483,23 @@ mod lot_tests {
         assert_eq!(server.count(), 0, "zero requests, the feed is in memory");
     }
 
+    /// The feed on screen is the feed a card click reads, even when its disk
+    /// copy is gone (the system emptied the cache, or it was never written):
+    /// a shelf or a group of the visible feed never answers « nothing »
+    /// (MOBILERS02-O1).
+    #[tokio::test]
+    async fn a_shelf_reads_the_feed_on_screen_not_the_disk() {
+        let (server, dir, core) = testing::configured().await;
+        core.releases().await.expect("one good visit");
+        std::fs::remove_dir_all(dir.cache_dir()).expect("the cache emptied");
+        server.forget();
+        let shelf = core.release_shelf("discovery").expect("the shelf");
+        assert_eq!(shelf.tracks.len(), 1);
+        assert_eq!(core.release_group_tracks("501").len(), 2);
+        assert!(core.cached_releases().is_some());
+        assert_eq!(server.count(), 0);
+    }
+
     /// A refused feed is a cause with a status, not a spinner: the screen shows
     /// `nz_error_text` and « Réessayer » (rule 3).
     #[tokio::test]
@@ -2442,6 +2542,31 @@ mod lot_tests {
         assert_eq!(server.routes(), vec!["GET /api/recap/years".to_owned()]);
     }
 
+    /// A cold Récap sends the chips' `/recap/years` and the year TOGETHER, as
+    /// `Recap.svelte#open` does: the fake holds the years' answer until the
+    /// year's request has arrived, which only concurrent code ever sends
+    /// (MOBILERS02-04). One round trip instead of two on a phone's link.
+    #[tokio::test]
+    async fn a_cold_recap_asks_the_years_and_the_year_together() {
+        let (server, _dir, core) = testing::configured().await;
+        server.hold_until("/api/recap/years", "/api/recap/2026");
+        server.forget();
+        let recap = core.recap(2026).await.expect("the year");
+        assert_eq!(recap.slides.len(), 9);
+        assert_eq!(server.overlapped(), 1, "the two were in flight at once");
+        assert_eq!(server.count(), 2);
+        let row = core
+            .stats()
+            .into_iter()
+            .find(|row| row.tag == TAG_DISCOVERY)
+            .expect("the discovery row");
+        assert_eq!(row.requests, 2, "each request booked once: {row:?}");
+        assert!(
+            core.cached_recap_years().is_some(),
+            "the chips are kept for the next open"
+        );
+    }
+
     /// One year is ONE payload; the nine cards, the chips and the poster then
     /// cost nothing, and a malformed year never reaches the server.
     #[tokio::test]
@@ -2449,11 +2574,13 @@ mod lot_tests {
         let (server, _dir, core) = testing::configured().await;
         server.forget();
         let recap = core.recap(2026).await.expect("the year");
+        let mut routes = server.routes();
+        routes.sort();
         assert_eq!(
-            server.routes(),
+            routes,
             vec![
-                "GET /api/recap/years".to_owned(),
-                "GET /api/recap/2026".to_owned()
+                "GET /api/recap/2026".to_owned(),
+                "GET /api/recap/years".to_owned()
             ],
             "the year plus the chips' side question"
         );
@@ -2579,6 +2706,57 @@ mod lot_tests {
         assert_eq!(busy.busy_status, 503);
         assert_eq!(busy.busy_cause(), "Le serveur est occupé.");
         assert_eq!(busy.busy_wait(5), "Réessaie dans 5 s.");
+    }
+
+    /// A sweep that reported an error is OVER and says why: the panel shows the
+    /// cause and « Réessayer » (a POST), as `ExplorerStyles.svelte#handle` does,
+    /// never the bare « Découvrir » of a panel nobody used (MOBILERS02-02).
+    #[test]
+    fn a_failed_sweep_names_its_cause() {
+        for (error, cause) in [
+            ("provider", "Deezer est injoignable depuis le serveur."),
+            ("failed", "La découverte n'a pas abouti."),
+        ] {
+            let answer: wire::DiscoverAnswer = serde_json::from_str(&format!(
+                r#"{{"state":"ready","style":"Techno","level":3,"playlists":[],"error":"{error}"}}"#
+            ))
+            .expect("the answer");
+            let data = DiscoverData::from_answer(&answer, "Techno", 3);
+            assert_eq!(data.phase, Some(DiscoverPhase::Error), "{error}");
+            assert_eq!(data.phase_code(), "error");
+            assert_eq!(data.cause, cause);
+            assert_eq!(data.busy_cause(), cause, "the FFI carries it in busy_cause");
+        }
+        let answer: wire::DiscoverAnswer =
+            serde_json::from_str(r#"{"state":"error","style":"Techno","level":3}"#)
+                .expect("the answer");
+        let data = DiscoverData::from_answer(&answer, "Techno", 3);
+        assert_eq!(data.phase, Some(DiscoverPhase::Error));
+        assert_eq!(data.cause, "La découverte n'a pas abouti.");
+        let idle: wire::DiscoverAnswer =
+            serde_json::from_str(r#"{"state":"idle","style":"Techno","level":3}"#)
+                .expect("the answer");
+        let data = DiscoverData::from_answer(&idle, "Techno", 3);
+        assert_eq!(data.phase, Some(DiscoverPhase::Idle));
+        assert!(data.cause.is_empty());
+    }
+
+    /// A busy server's poll is asked ONCE: the shared client's three tries on a
+    /// 5xx would knock three times on a server that just said it is saturated,
+    /// and hold the panel 1.2 s longer before it says so (MOBILERS02-03).
+    #[tokio::test]
+    async fn a_busy_poll_is_asked_once() {
+        let (server, _dir, core) = testing::configured().await;
+        server.break_route("/api/explorer/discover", 503);
+        server.forget();
+        let busy = core.explorer_poll("Techno", 3).await.expect("a wait");
+        assert_eq!(busy.phase, Some(DiscoverPhase::Busy));
+        assert_eq!(busy.busy_status, 503);
+        assert_eq!(
+            server.routes(),
+            vec!["GET /api/explorer/discover".to_owned()],
+            "one poll, one request"
+        );
     }
 
     /// A station is ONE request and plays at once; the all-stations list is the

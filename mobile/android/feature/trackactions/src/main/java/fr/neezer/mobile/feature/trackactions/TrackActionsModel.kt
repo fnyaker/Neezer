@@ -90,6 +90,8 @@ class TrackActionsModel(
     private val markPosition: (() -> Unit)? = null,
     /** Whether the shell installed the genre sheet's door (MB18's component). */
     private val genreDoor: Boolean = false,
+    /** The pause between two reads of a server job (a test asks for 0). */
+    private val watchBeatMs: Long = WATCH_BEAT_MS,
 ) {
     /** Which sheet the one host is drawing. */
     enum class Sheet { Menu, Picker, Replace, Share }
@@ -212,6 +214,13 @@ class TrackActionsModel(
     private var pickerJob: Job? = null
     private var replaceJob: Job? = null
     private var jobWatch: Job? = null
+
+    /**
+     * The writes the menu started and that have not answered. The menu stays up
+     * (unchanged) until the answer, so the same tap twice must not be two requests —
+     * « Ajouter à « X » » twice added the title twice (audit MOBILEKT09-02).
+     */
+    private val inFlight = mutableSetOf<String>()
 
     /** Whether the credits sheet's door exists on this build (MB7's component). */
     val hasCreditsDoor: Boolean get() = creditsDoor
@@ -430,6 +439,8 @@ class TrackActionsModel(
     /** `lib/actions.js#toggleFavorite`: state first, one request, rollback + « Réessayer ». */
     fun setFavorite(on: Boolean) {
         val row = _state.value.row
+        val tag = "fav:$on:${row.key}"
+        if (!inFlight.add(tag)) return
         _state.update { it.copy(liked = on) }
         // Every heart of this title follows in the same frame (`stores.js#favorites`).
         NzLikes.touch(row.key, on)
@@ -447,6 +458,8 @@ class TrackActionsModel(
                     "Échec de la mise à jour du favori : ${causeText(e)}",
                     "Réessayer",
                 ) { setFavorite(on) }
+            } finally {
+                inFlight.remove(tag)
             }
         }
     }
@@ -459,6 +472,8 @@ class TrackActionsModel(
      */
     fun setDislike(on: Boolean) {
         val row = _state.value.row
+        val tag = "dislike:$on:${row.key}"
+        if (!inFlight.add(tag)) return
         _state.update { it.copy(disliked = on) }
         writes.launch {
             try {
@@ -474,6 +489,8 @@ class TrackActionsModel(
             } catch (e: Exception) {
                 _state.update { it.copy(disliked = !on) }
                 toast("Échec : ${causeText(e)}", "Réessayer") { setDislike(on) }
+            } finally {
+                inFlight.remove(tag)
             }
         }
     }
@@ -568,6 +585,8 @@ class TrackActionsModel(
         val picker = _state.value.picker
         if (picker != null && (picker.busy || picker.added.contains(playlistId))) return
         val key = _state.value.row.key
+        val tag = "add:$playlistId:$key"
+        if (!inFlight.add(tag)) return
         _state.update { state ->
             state.copy(picker = state.picker?.copy(added = state.picker.added + playlistId))
         }
@@ -585,6 +604,8 @@ class TrackActionsModel(
                 toast("Échec de l'ajout à « $title » : ${causeText(e)}", "Réessayer") {
                     addToPlaylist(playlistId, title)
                 }
+            } finally {
+                inFlight.remove(tag)
             }
         }
     }
@@ -786,10 +807,19 @@ class TrackActionsModel(
         writes.launch {
             try {
                 val report = withContext(io) { service.deleteTracks(listOf(row.key)) }
-                toast("« ${row.title} » retiré de la bibliothèque", null, null)
-                // A deletion's job is read with ITS status call: the replacement's
-                // knows nothing of it (the audit's finding 4).
-                report.job?.let { watchJob(it, "La suppression a échoué côté serveur", service::deleteStatus) }
+                // The request only STARTS a job that re-checks the title: nothing is
+                // deleted yet, so the sentence is « en cours », and the verdict (gone,
+                // or kept and why) is the job's end (audit MOBILEKT09-01).
+                toast("Suppression de « ${row.title} » en cours…", null, null)
+                val job = report.job
+                if (job != null) {
+                    watchJob(
+                        job,
+                        "La suppression a échoué côté serveur",
+                        service::deleteStatus,
+                        verdict = { ended -> deleteVerdict(row.title, row.key, ended) },
+                    )
+                }
                 close()
             } catch (e: CancellationException) {
                 throw e
@@ -801,14 +831,13 @@ class TrackActionsModel(
     }
 
     /**
-     * What a refused deletion says. The server re-checks BOTH sources and answers
-     * `409` when the title turns out playable (`availability.py#verify_gone`);
-     * that is the one refusal worth spelling out — the rest keeps the core's own
-     * sentence.
+     * What a refused deletion says. The only `409` of this route means a deletion is
+     * ALREADY RUNNING (`availability.py`); a title that turns out playable is not an
+     * error but a `kept` entry of the job, spelled by [deleteVerdict].
      */
     private fun deleteCause(cause: Exception): String = when (cause) {
-        is NzException.Conflict -> "Ce titre est en fait disponible — rien n'a été supprimé"
-        else -> "Suppression impossible : ${NzErrors.text(cause)}"
+        is NzException.Conflict -> "Une suppression est déjà en cours"
+        else -> "Suppression impossible : ${causeText(cause)}"
     }
 
     /** The credits sheet was dismissed: back to the screen the menu came from. */
@@ -844,16 +873,31 @@ class TrackActionsModel(
      * cause. Rule 2: a long job says where it is; nothing here is a bare count.
      * It runs on [writes]: the sheet is closed by then, and [close] leaves it be.
      */
-    private fun watchJob(job: String, failure: String, status: suspend (String) -> MutationReport) {
+    private fun watchJob(
+        job: String,
+        failure: String,
+        status: suspend (String) -> MutationReport,
+        verdict: ((MutationReport) -> String?)? = null,
+    ) {
         jobWatch?.cancel()
         jobWatch = writes.launch {
-            repeat(40) {
+            var misses = 0
+            var lastCause: Throwable? = null
+            repeat(WATCH_POLLS) {
                 val report = try {
-                    withContext(io) { status(job) }
+                    withContext(io) { status(job) }.also { misses = 0 }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    return@launch
+                } catch (e: Exception) {
+                    // One dropped poll (a tunnel) is not the end of the watch.
+                    lastCause = e
+                    misses += 1
+                    if (misses >= WATCH_MISSES) {
+                        toast(unreadable(e), null, null)
+                        return@launch
+                    }
+                    kotlinx.coroutines.delay(watchBeatMs)
+                    return@repeat
                 }
                 if (!report.running) {
                     if (report.ok) {
@@ -863,14 +907,52 @@ class TrackActionsModel(
                             bits += "${report.playlists} playlist$plural"
                         }
                         if (report.favorites > 0u) bits += "favoris"
-                        if (bits.isNotEmpty()) toast("Mis à jour dans " + bits.joinToString(" et "), null, null)
+                        val said = verdict?.invoke(report)
+                        val touched = if (bits.isNotEmpty()) "Mis à jour dans " + bits.joinToString(" et ") else null
+                        when {
+                            said != null && touched != null -> toast("$said · $touched", null, null)
+                            said != null -> toast(said, null, null)
+                            touched != null -> toast(touched, null, null)
+                        }
                     } else {
                         toast(report.error?.takeIf { it.isNotBlank() }?.let { "$failure : $it" } ?: failure, null, null)
                     }
                     return@launch
                 }
-                kotlinx.coroutines.delay(1000)
+                kotlinx.coroutines.delay(watchBeatMs)
             }
+            // The watch gave up before the job ended: say so, and that it goes on.
+            toast(unreadable(lastCause), null, null)
         }
+    }
+
+    private fun unreadable(cause: Throwable?): String =
+        "Le travail continue sur le serveur ; son résultat n'a pas pu être lu" +
+            (cause?.let { " : ${causeText(it)}" } ?: "")
+
+    private companion object {
+        const val WATCH_POLLS = 40
+        const val WATCH_MISSES = 3
+        const val WATCH_BEAT_MS = 1000L
+    }
+}
+
+/**
+ * The sentence a finished deletion job ends on, for [title] (the key it was asked
+ * with). A title the server KEPT says why; one it removed says so; a job that names
+ * neither says only that it ended.
+ */
+internal fun deleteVerdict(title: String, key: String, report: MutationReport): String {
+    report.kept.firstOrNull { it.id == key }?.let { kept ->
+        return when (kept.reason) {
+            "playable" -> "« $title » est en fait disponible — rien n'a été supprimé"
+            "archived" -> "« $title » est archivé sur le serveur — rien n'a été supprimé"
+            else -> "« $title » n'a pas pu être vérifié — rien n'a été supprimé"
+        }
+    }
+    return if (key in report.deleted) {
+        "« $title » retiré de la bibliothèque"
+    } else {
+        "La suppression de « $title » est terminée"
     }
 }

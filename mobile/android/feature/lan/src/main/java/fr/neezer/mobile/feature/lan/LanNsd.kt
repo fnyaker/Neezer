@@ -202,9 +202,20 @@ class LanNsd(
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
-                synchronized(lockObj) {
-                    registration = this
-                    retries = 0
+                // `register` set `registration` to THIS listener; a `stop()` since then cleared
+                // it. A late success must not bring a stopped announcement back to life
+                // (`isRunning` would stay true and nothing would restart): withdraw it.
+                val current = synchronized(lockObj) {
+                    if (registration === this) {
+                        retries = 0
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!current) {
+                    runCatching { manager.unregisterService(this) }
+                    return
                 }
                 _state.update {
                     it.copy(
@@ -227,9 +238,11 @@ class LanNsd(
                     }
                 }
                 if (redraw) {
-                    runCatching { manager.registerService(info.copyForRetry(), NsdManager.PROTOCOL_DNS_SD, this) }
-                        .onSuccess { synchronized(lockObj) { registration = this } }
-                        .onFailure { fail(it) }
+                    val stillWanted = synchronized(lockObj) { registration === this }
+                    if (stillWanted) {
+                        runCatching { manager.registerService(info.copyForRetry(), NsdManager.PROTOCOL_DNS_SD, this) }
+                            .onFailure { fail(it) }
+                    }
                 } else {
                     fail(IllegalStateException("l'annonce a échoué (code $errorCode)"))
                 }

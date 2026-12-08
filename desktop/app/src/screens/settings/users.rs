@@ -2248,6 +2248,7 @@ mod tests {
                 status: 403,
                 message: "Réservé aux administrateurs.".into(),
                 code: Some("forbidden".into()),
+                retry_after: None,
             }),
             "Votre compte n'a plus les droits d'administration."
         );
@@ -2256,6 +2257,7 @@ mod tests {
                 status: 500,
                 message: "boom".into(),
                 code: None,
+                retry_after: None,
             }),
             "erreur du serveur (HTTP 500 : boom)"
         );

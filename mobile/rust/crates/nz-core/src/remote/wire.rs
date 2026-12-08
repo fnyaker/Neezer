@@ -62,6 +62,37 @@ pub fn client(api: &Arc<Api>) -> Arc<Api> {
     Arc::new(api.with_tag(TAG_REMOTE))
 }
 
+/// The tagged client of a role (the host, the loan), kept in step with the
+/// session's: `Core` REPLACES its client at a server change, a TLS pin change and
+/// an offline sign-out, and a role that held the first one for its whole life
+/// kept talking with the old cookie jar and origin (MOBILERS06-03).
+pub struct Follow {
+    held: std::sync::Mutex<(Arc<Api>, Arc<Api>)>,
+}
+
+impl Follow {
+    /// Starts on `api`, the session's client at the first call.
+    pub fn new(api: Arc<Api>) -> Follow {
+        let tagged = client(&api);
+        Follow {
+            held: std::sync::Mutex::new((api, tagged)),
+        }
+    }
+
+    /// The tagged client for the session's CURRENT one. The same `Arc` while the
+    /// session's client has not moved, so nothing is rebuilt per request.
+    pub fn current(&self, core: &crate::core::Core) -> Arc<Api> {
+        let mut held = self.held.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(now) = core.api_snapshot()
+            && !Arc::ptr_eq(&now, &held.0)
+        {
+            let tagged = client(&now);
+            *held = (now, tagged);
+        }
+        Arc::clone(&held.1)
+    }
+}
+
 /// `GET /api/remote/links[?device=]` — the live links, newest first, and the
 /// levels the server would accept.
 pub async fn links(api: &Api, device: Option<&str>) -> Result<RemoteLinks, CoreError> {

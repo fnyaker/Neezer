@@ -14,6 +14,7 @@ import time
 import unittest
 
 from neezer.cache import Cache
+from neezer.db import release_database
 from neezer.ratelimit import RateLimiter
 
 
@@ -223,6 +224,23 @@ class LikeTermTestCase(unittest.TestCase):
         self.assertEqual(like_term(" pink floyd "), "pink floyd")
 
 
+def _scratch_config(test, cfg):
+    """Point ``cfg`` at a throwaway database file and cache directory that the
+    test removes. ``tempfile.mkstemp()[1]`` alone leaked a file descriptor and a
+    file, and ``mkdtemp()`` a directory, on every run."""
+    fd, db_path = tempfile.mkstemp()
+    os.close(fd)
+    cache_dir = tempfile.mkdtemp()
+    test.addCleanup(os.remove, db_path)
+    test.addCleanup(shutil.rmtree, cache_dir, ignore_errors=True)
+    # Closed FIRST (cleanups run last in, first out): an open WAL database leaves
+    # its -wal / -shm files behind.
+    test.addCleanup(release_database)
+    cfg.BASE["database_uri"] = "sqlite:///" + db_path
+    cfg.WEBAPP["cache_dir"] = cache_dir
+    return cfg
+
+
 class JsonpCallbackTestCase(unittest.TestCase):
     def test_callback_must_be_an_identifier(self):
         from neezer.api.formatters import JSONPFormatter
@@ -230,9 +248,7 @@ class JsonpCallbackTestCase(unittest.TestCase):
         from tests.testbase import TestConfig
         from neezer.web import create_application
 
-        cfg = TestConfig(False, True)
-        cfg.BASE["database_uri"] = "sqlite:///" + tempfile.mkstemp()[1]
-        cfg.WEBAPP["cache_dir"] = tempfile.mkdtemp()
+        cfg = _scratch_config(self, TestConfig(False, True))
         app = create_application(cfg)
 
         with app.test_request_context("/"):
@@ -405,9 +421,7 @@ class ProxyFixTestCase(unittest.TestCase):
         from tests.testbase import TestConfig
         from neezer.web import create_application
 
-        cfg = TestConfig(True, True)
-        cfg.BASE["database_uri"] = "sqlite:///" + tempfile.mkstemp()[1]
-        cfg.WEBAPP["cache_dir"] = tempfile.mkdtemp()
+        cfg = _scratch_config(self, TestConfig(True, True))
         cfg.WEBAPP["proxy_fix_hops"] = hops
         return create_application(cfg)
 

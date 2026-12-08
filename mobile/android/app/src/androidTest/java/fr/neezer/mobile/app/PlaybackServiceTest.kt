@@ -47,6 +47,8 @@ class PlaybackServiceTest {
             "opening the app never started NzMediaService: no session, no notification, no sound",
             NzMediaService.started,
         )
+        // The rule is about what creating the service does: checked AFTER it exists.
+        assertNull("creating the service must not open the device", NzMediaService.outputHandle)
     }
 
     private companion object {

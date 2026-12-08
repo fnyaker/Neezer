@@ -633,60 +633,124 @@ private fun ProviderBlock(
         }
         provider.accounts.forEach { account ->
             Text(holderLine(account), style = Sillon.type.bodySmall, color = colors.dim)
-            provider.features.forEach { feature ->
-                val subjects = subjectsOf(account.grants, feature.id)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(NzMinTouchTarget)
-                        .clickable(enabled = account.editable && !state.busy, role = Role.Button) {
-                            onWho(
-                                GrantTarget(
-                                    provider = provider.id,
-                                    account = account.id,
-                                    feature = feature.id,
-                                    featureLabel = featureName(feature),
-                                    subjects = subjects,
-                                ),
-                            )
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            // The web shows the pickers to who may edit the account, and nothing
+            // to the others: a grant list the server kept back is not « Personne ».
+            if (account.editable) {
+                val holder = account.owner != null
+                GrantRow(
+                    label = "Compte entier",
+                    tag = null,
+                    subjects = subjectsOf(account.grants, "*") ?: emptyList(),
+                    access = access,
+                    holder = holder,
+                    enabled = !state.busy,
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
-                    ) {
-                        Text(featureName(feature), style = Sillon.type.body, color = colors.tx)
-                        // `.need` / `.need.acc`: whether it needs an account.
-                        if (feature.auth.isNotBlank()) {
-                            Text(
-                                text = if (feature.auth == "account") "compte" else "sans compte",
-                                style = Sillon.type.labelMono,
-                                color = if (feature.auth == "account") colors.acText else colors.dim,
-                            )
-                        }
-                    }
-                    Text(
-                        text = subjectsLabel(subjects, access),
-                        style = Sillon.type.bodySmall,
-                        color = colors.acText,
+                    onWho(
+                        GrantTarget(
+                            provider = provider.id,
+                            account = account.id,
+                            feature = "*",
+                            featureLabel = "Compte entier",
+                            subjects = subjectsOf(account.grants, "*") ?: emptyList(),
+                            holder = holder,
+                        ),
                     )
+                }
+                // Only the SHARED features can be lent (`AccessSettings.svelte#shared`):
+                // the server answers 400 to a personal one.
+                provider.features.filter { it.scope == "shared" }.forEach { feature ->
+                    val subjects = subjectsOf(account.grants, feature.id)
+                    GrantRow(
+                        label = featureName(feature),
+                        // `.need` / `.need.acc`: whether it needs an account.
+                        tag = feature.auth.takeIf { it.isNotBlank() },
+                        subjects = subjects,
+                        access = access,
+                        holder = holder,
+                        enabled = !state.busy,
+                    ) {
+                        onWho(
+                            GrantTarget(
+                                provider = provider.id,
+                                account = account.id,
+                                feature = feature.id,
+                                featureLabel = featureName(feature),
+                                subjects = subjects ?: emptyList(),
+                                holder = holder,
+                            ),
+                        )
+                    }
                 }
             }
         }
         if (provider.anonymousEditable) {
-            val subjects = subjectsOf(provider.anonymousGrants, provider.features.firstOrNull()?.id ?: "")
-            Text(
-                text = "Sans compte : ${subjectsLabel(subjects, access)}",
-                style = Sillon.type.bodySmall,
-                color = colors.dim,
-            )
+            // « Sans compte » is the `*` row of the anonymous grants, and the web
+            // edits it (`setWho(p, "", "*", …)`).
+            val subjects = subjectsOf(provider.anonymousGrants, "*") ?: emptyList()
+            GrantRow(
+                label = "Sans compte",
+                tag = null,
+                subjects = subjects,
+                access = access,
+                holder = false,
+                enabled = !state.busy,
+            ) {
+                onWho(
+                    GrantTarget(
+                        provider = provider.id,
+                        account = "",
+                        feature = "*",
+                        featureLabel = "Sans compte",
+                        subjects = subjects,
+                    ),
+                )
+            }
         }
     }
     Spacer(Modifier.height(NzSpacing.s))
     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.ln))
+}
+
+/** One line of *Sources et accès*: what is lent, to whom, a tap away from the picker. */
+@Composable
+private fun GrantRow(
+    label: String,
+    tag: String?,
+    subjects: List<String>?,
+    access: uniffi.nz_ffi.AccessData?,
+    holder: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = Sillon.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(NzMinTouchTarget)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        ) {
+            Text(label, style = Sillon.type.body, color = colors.tx)
+            if (tag != null) {
+                Text(
+                    text = if (tag == "account") "compte" else "sans compte",
+                    style = Sillon.type.labelMono,
+                    color = if (tag == "account") colors.acText else colors.dim,
+                )
+            }
+        }
+        Text(
+            text = subjectsLabel(subjects, access, holder),
+            style = Sillon.type.bodySmall,
+            color = colors.acText,
+        )
+    }
 }
 
 /**
@@ -1299,13 +1363,19 @@ internal data class GrantTarget(
     val account: String,
     val feature: String,
     val featureLabel: String,
+    /** What the server holds now; a feature with no row opens as « nobody ». */
     val subjects: List<String>,
+    /** `true` when the holder is named in the account (« Seulement le titulaire »). */
+    val holder: Boolean = false,
 )
 
-/** The subjects a feature is granted to (`"*"` is everyone). */
-internal fun subjectsOf(grants: List<uniffi.nz_ffi.GrantData>, feature: String): List<String> =
-    grants.filter { it.features.any { granted -> granted == "all" || granted == feature } }
-        .map { it.subject }
+/**
+ * The subjects a feature is lent to, as the server wrote them (`access.grants_of`):
+ * `all`, `g:<group id>`, `u:<user id>`. `null` is « no row »: the feature follows
+ * the account; an empty list is « the holder only ». `"*"` is the whole account.
+ */
+internal fun subjectsOf(grants: List<uniffi.nz_ffi.GrantData>, feature: String): List<String>? =
+    grants.firstOrNull { it.feature == feature }?.subjects
 
 /** `AccessSettings.svelte#holderLine`. */
 private fun holderLine(account: AccessAccountData): String {
@@ -1317,16 +1387,28 @@ private fun holderLine(account: AccessAccountData): String {
     }
 }
 
-/** Who a grant names, in words. */
-internal fun subjectsLabel(subjects: List<String>, access: uniffi.nz_ffi.AccessData?): String {
-    if (subjects.isEmpty()) return "Personne"
-    if (subjects.contains("*")) return "Tout le monde"
-    val names = subjects.map { subject ->
-        access?.users?.firstOrNull { it.id == subject }?.name
-            ?: access?.groups?.firstOrNull { it.id == subject }?.name
-            ?: subject
+/**
+ * Who a grant names, in words (`WhoPicker.svelte`'s four states). A subject is
+ * `all`, `g:<id>` or `u:<id>`; an id the lists do not know stays as the server
+ * wrote it rather than vanish.
+ */
+internal fun subjectsLabel(
+    subjects: List<String>?,
+    access: uniffi.nz_ffi.AccessData?,
+    holder: Boolean = false,
+): String {
+    if (subjects == null) return "Comme le compte"
+    if (subjects.contains("all")) return "Tout le monde"
+    if (subjects.isEmpty()) return if (holder) "Seulement le titulaire" else "Personne"
+    return subjects.joinToString(", ") { subject ->
+        val kind = subject.substringBefore(':', "")
+        val id = subject.substringAfter(':', "")
+        when (kind) {
+            "g" -> access?.groups?.firstOrNull { it.id == id }?.name
+            "u" -> access?.users?.firstOrNull { it.id == id }?.name
+            else -> null
+        } ?: subject
     }
-    return names.joinToString(", ")
 }
 
 /** The clock, read once per composition of a card (never a ticking state). */

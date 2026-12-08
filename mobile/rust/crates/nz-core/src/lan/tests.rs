@@ -661,6 +661,55 @@ async fn ending_the_session_wipes_the_key_and_tells_the_server() {
     drop(node);
 }
 
+/// **A real logout, and a change of server, end the LAN session too**
+/// (MOBILERS03 wiring): the node is gone, the key is gone, and the server hears
+/// `DELETE /devices/self` BEFORE `POST /api/logout` drops the cookie that
+/// authorises it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn logout_and_a_new_server_end_the_lan_session() {
+    let _one = only_one();
+    let _reset = SlotReset;
+    super::shutdown();
+    super::reset();
+    let fake = Fake::start();
+    let dir = TestDir::new("logout-wiring");
+    let core = Arc::new(super::harness::core_over(&dir, &fake.base(), "Téléphone"));
+    sign_in(&core, "alice");
+    let node = super::attach(&core).await.expect("un nœud");
+    enrolled(&node).await;
+    let key = dir.data().join("lan").join("device.key");
+    assert!(key.exists(), "l'inscription a écrit la clé");
+
+    core.logout().await.expect("logout");
+    assert!(super::get().is_none(), "le nœud survit à la déconnexion");
+    assert!(!key.exists(), "la clé survit à la déconnexion");
+    assert_eq!(fake.count("DELETE", "/api/lan/devices/self"), 1);
+    let hits = fake.hits();
+    let revoked = hits
+        .iter()
+        .position(|hit| hit.method == "DELETE" && hit.path == "/api/lan/devices/self")
+        .expect("la révocation");
+    if let Some(logout) = hits
+        .iter()
+        .position(|hit| hit.method == "POST" && hit.path == "/api/logout")
+    {
+        assert!(revoked < logout, "révoquer avant de jeter la session");
+    }
+    drop(node);
+
+    // A second server: the first one's identity does not follow the person.
+    super::reset();
+    let other = Fake::start();
+    sign_in(&core, "alice");
+    let node = super::attach(&core).await.expect("un nœud");
+    enrolled(&node).await;
+    assert!(key.exists(), "l'inscription a réécrit la clé");
+    let _ = core.set_server(&other.base()).await;
+    assert!(super::get().is_none(), "le nœud suit l'ancien serveur");
+    assert!(!key.exists(), "la clé de l'ancien serveur survit");
+    drop(node);
+}
+
 /// **A listener registered before the node exists hears it from its start**
 /// (LN13): `LanHost.install` subscribes before any session, and the node's
 /// enrolment is a change it must be told about.

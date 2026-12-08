@@ -416,6 +416,9 @@ class CarSearchView(
 
     // -- state ----------------------------------------------------------------
 
+    private var chipLabel: String? = null
+    private var chipFree: Boolean? = null
+
     private fun isFree(): Boolean = !driving || host.isPassenger()
 
     private fun updateMode() {
@@ -431,13 +434,19 @@ class CarSearchView(
             passenger -> "Mode passager · clavier complet"
             else -> "À l'arrêt · clavier complet"
         }
-        modeChip.text = label
-        modeChip.setTextColor(if (free) CarStyle.AC else CarStyle.TX)
-        modeChip.background = CarStyle.pill(
-            context,
-            Color.TRANSPARENT,
-            if (free) withAlpha(CarStyle.AC, 0.70f) else withAlpha(CarStyle.TX, 0.40f),
-        )
+        // The 1 s render tick lands here: touch the chip (a new drawable and a
+        // relayout) only when what it shows changed.
+        if (label != chipLabel || free != chipFree) {
+            chipLabel = label
+            chipFree = free
+            modeChip.text = label
+            modeChip.setTextColor(if (free) CarStyle.AC else CarStyle.TX)
+            modeChip.background = CarStyle.pill(
+                context,
+                Color.TRANSPARENT,
+                if (free) withAlpha(CarStyle.AC, 0.70f) else withAlpha(CarStyle.TX, 0.40f),
+            )
+        }
         passengerButton.visibility = if (driving && !passenger) VISIBLE else GONE
         spaceKey?.let { key ->
             key.isEnabled = free
@@ -668,15 +677,17 @@ class CarSearchView(
     private fun requestSearch(q: String, generation: Int) {
         if (!isAttachedToWindow) return
         if (generation != searchGeneration || q.length < MIN_QUERY_CHARS) return
-        val base = server.baseUrl().trimEnd('/')
-        if (base.isEmpty()) {
-            showError("Serveur non configuré", session = false)
-            return
-        }
         val url = try {
-            "$base/api/search?q=${URLEncoder.encode(q, "UTF-8")}&limit=$SEARCH_LIMIT"
+            CarPlaylistSource.apiUrlFor(
+                server.baseUrl(),
+                "/api/search?q=${URLEncoder.encode(q, "UTF-8")}&limit=$SEARCH_LIMIT",
+            )
         } catch (_: Exception) {
             showError("Recherche indisponible", session = false)
+            return
+        }
+        if (url == null || !server.isServerUrl(url)) {
+            showError("Serveur non configuré", session = false)
             return
         }
         val cookie = try {

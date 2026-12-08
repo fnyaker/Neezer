@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.admin
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.AdminServerCard
@@ -73,10 +74,15 @@ class AdminCopyTest {
 
     @Test
     fun a_relative_time_says_ago_and_never_a_bare_number() {
-        val now = 1_800_000_000_000L
+        // The ISO text is read in the machine's zone (AdminCopy.relativeTime), so `now`
+        // is built in that zone too: 30 s after the stamp, whatever the CI's TZ is.
+        val stamp = java.time.LocalDateTime.parse("2027-01-15T09:00:00")
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val now = stamp + 30_000L
         assertEquals("à l'instant", AdminCopy.relativeTime("2027-01-15T09:00:00", now))
+        assertEquals("il y a 5 min", AdminCopy.relativeTime("2027-01-15T09:00:00", stamp + 5 * 60_000L + 1_000L))
         assertEquals("—", AdminCopy.relativeTime(null, now))
-        assertTrue(AdminCopy.relativeTime("2027-01-10T09:00:00", now).startsWith("il y a"))
+        assertEquals("il y a 5 j", AdminCopy.relativeTime("2027-01-10T09:00:00", now))
     }
 
     @Test
@@ -156,5 +162,14 @@ class AdminCopyTest {
         assertEquals("1 heure", AdminCopy.inviteDuration(AdminFixtures.invite(expires = "2099-11-15T09:00:00")))
         // No dates: the default the sheet opens on.
         assertEquals("7 jours", AdminCopy.inviteDuration(AdminFixtures.invite(expires = null)))
+    }
+
+    /** MOBILEKT03-A1: the typed duration is what the server accepts (5..1440). */
+    @Test
+    fun a_typed_episode_duration_is_clamped_to_what_the_server_accepts() {
+        assertEquals(45, AdminCopy.maxMinutes("45"))
+        assertEquals(5, AdminCopy.maxMinutes("1"))
+        assertEquals(AdminCopy.MAX_MINUTES_MAX, AdminCopy.maxMinutes("9999"))
+        assertNull(AdminCopy.maxMinutes(""))
     }
 }

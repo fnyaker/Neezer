@@ -16,6 +16,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,7 +66,16 @@ internal fun CoverStage(state: NowPlayingModel.State, model: NowPlayingModel, wi
     val pager = rememberPagerState(initialPage = state.index.coerceIn(0, pages - 1)) { pages }
     val rows = state.queue
 
-    fun rowAt(page: Int): TrackRow? = rows?.window(page, 1)?.firstOrNull()
+    // One FFI read per page and queue version: the pager asks for the key of every page
+    // of its range on each recomposition, and the answer cannot change until the queue does.
+    val rowCache = remember(rows, state.queueVersion) { HashMap<Int, TrackRow?>() }
+
+    fun rowAt(page: Int): TrackRow? {
+        if (rowCache.containsKey(page)) return rowCache[page]
+        val row = rows?.window(page, 1)?.firstOrNull()
+        rowCache[page] = row
+        return row
+    }
 
     /** The queue key a page plays, when the queue can still answer for it. */
     fun trackKeyAt(page: Int): String? =

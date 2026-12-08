@@ -112,6 +112,12 @@ fun SettingsEntry(
         }
 
         val go: (String) -> Unit = { id -> nav.go(AppLink.Settings(section = id)) }
+        // Wide, the menu AND a page are on screen: the bare route shows the first
+        // category (no history entry, no « page qui arrive » on the right).
+        val shown = section ?: if (wide) SETTING_CATEGORIES.first().id else null
+        LaunchedEffect(wide, section) {
+            if (wide && section == null) model.open(shown)
+        }
         // `state.admin` est déjà l'administrateur de la session (le drapeau de
         // `/api/me`, aucun appel) : la coquille n'a rien à transmettre.
         val admin = isAdmin ?: state.admin
@@ -121,7 +127,7 @@ fun SettingsEntry(
                     SettingsMenu(
                         model = model,
                         state = state,
-                        selected = section,
+                        selected = shown,
                         onOpen = go,
                         showChevron = false,
                         modifier = Modifier.verticalScroll(rememberScrollState()).padding(NzSpacing.l),
@@ -131,7 +137,7 @@ fun SettingsEntry(
                     SettingsPane(
                         model = model,
                         state = state,
-                        section = section,
+                        section = shown,
                         onBack = null,
                         // MB21's door: « Réglages → Animations » opens the full-screen
                         // visualiser, exactly as `VisualizerSettings.svelte#openScreen`

@@ -340,15 +340,18 @@ const rowTargets = async (width, touch, min) => {
   await page.waitForSelector(".row.track", { timeout: 30000 });
   const small = await page.evaluate((low) => {
     const out = [];
+    let found = 0;
     for (const row of [...document.querySelectorAll(".row.track")].slice(0, 6)) {
       for (const b of row.querySelectorAll("button.play, button.add, button.fav, button.more")) {
         const r = b.getBoundingClientRect();
         if (!r.width || !r.height) continue;
+        found++;
         if (r.width < low - 0.5 || r.height < low - 0.5) {
           out.push(`${b.className || b.getAttribute("aria-label")}:${Math.round(r.width)}x${Math.round(r.height)}`);
         }
       }
     }
+    if (!found) out.push("no row control found: the selectors no longer match anything");
     return out;
   }, min);
   check(small.length === 0, `${width}${touch ? " touch" : ""}: every row control is ${min} px`, small.join(" "));
@@ -377,6 +380,11 @@ await (async () => {
 
 const overflowAt = async (width, touch, path, name) => {
   const { ctx, page } = await fresh({ width, height: 900, touch, path });
+  // Measure a screen that has PAINTED: a blank one, or one still on its spinner
+  // text, never overflows and would pass every width without being looked at.
+  await page.waitForFunction(() => (document.querySelector("main")?.innerText || "").trim().length > 8, null, {
+    timeout: 20000,
+  });
   await page.waitForTimeout(700);
   const d = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth

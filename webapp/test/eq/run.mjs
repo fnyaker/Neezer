@@ -155,7 +155,12 @@ const cutOf = (text) => Number((text.match(/Réduire le volume de ([\d,]+) dB/) 
 const meterOf = (page) =>
   page.evaluate(() => {
     const t = document.querySelector(".eq-card .meter-read")?.innerText || "";
-    const n = (re) => Number((t.match(re) || [])[1]?.replace(",", ".").replace("\u2212", "-")) || 0;
+    // null when the reading is absent or unreadable: a missing meter must not
+    // read as « the limiter reduces 0 dB ».
+    const n = (re) => {
+      const v = Number((t.match(re) || [])[1]?.replace(",", ".").replace("\u2212", "-"));
+      return Number.isFinite(v) ? v : null;
+    };
     return {
       peak: n(/Pic\s+([\d,.\u2212-]+) dB/),
       reduction: n(/Limiteur\s+([\d,.\u2212-]+) dB/),
@@ -236,7 +241,16 @@ const clock = (page) =>
   });
   // Normalization lifts this quiet master by 7.6 dB on a full-scale file: the
   // safety limiter is pulling, and that is the recording's level, not the EQ.
-  await page.waitForTimeout(2500);
+  // Wait for the limiter to be seen working (the meter reads it), then look at
+  // the banner: an absent warning means nothing while the graph is not wired.
+  const pulling = await (async () => {
+    for (let i = 0; i < 60; i++) {
+      if ((await meterOf(page)).reduction > 0) return true;
+      await page.waitForTimeout(250);
+    }
+    return false;
+  })();
+  check(pulling, "the limiter is working on this loud master", `${(await meterOf(page)).reduction} dB`);
   const shown = await page.locator(".eq-card .warn").count();
   check(shown === 0, "a flat curve never warns, however hard the limiter works");
   await ctx.close();
@@ -314,7 +328,8 @@ const clock = (page) =>
 
   await setVolume(page, 0.14);
   await page.waitForTimeout(900);
-  check((await meterOf(page)).reduction === 0, "at 14 % the limiter no longer reduces anything");
+  const quiet = await meterOf(page);
+  check(quiet.peak !== null && quiet.reduction === 0, "at 14 % the limiter no longer reduces anything", `pic ${quiet.peak} dBFS, limiteur ${quiet.reduction} dB`);
   check((await page.locator(".eq-card .warn").count()) === 0, "so there is nothing left to warn about");
   await ctx.close();
 }

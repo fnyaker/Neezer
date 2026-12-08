@@ -169,8 +169,15 @@ class LibraryImports(
                 toast("Synchronisation Deezer lancée…")
                 while (true) {
                     delay(syncPollMs)
-                    val running = withContext(io) { runCatching { port.deezerSyncRunning() }.getOrDefault(false) }
-                    if (!running) break
+                    val status = withContext(io) { runCatching { port.deezerSyncRunning() } }
+                    val cause = status.exceptionOrNull()
+                    if (cause is kotlinx.coroutines.CancellationException) throw cause
+                    if (cause != null) {
+                        // Not knowing is not « done »: the sync goes on at the server.
+                        toast("Suivi de la synchronisation interrompu : ${NzErrors.text(cause)}")
+                        return@launch
+                    }
+                    if (status.getOrDefault(false) == false) break
                 }
                 toast("Bibliothèque à jour")
                 _state.update { it.copy(lastChange = Change.Account to ++runs) }
@@ -212,7 +219,7 @@ internal fun uploadToasts(
     }
     when {
         failures.size == 1 -> add("Échec de l'import de ${failures[0]}")
-        failures.size > 1 -> add("Échec de l'import de ${failures.size} fichiers. ${failures.first()}")
+        failures.size > 1 -> add("Échec de l'import de ${failures.size} fichiers. ${failures.joinToString(" · ")}")
     }
 }
 

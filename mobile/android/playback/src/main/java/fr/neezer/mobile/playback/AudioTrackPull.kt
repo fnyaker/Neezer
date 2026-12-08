@@ -152,9 +152,17 @@ class AudioTrackPull(
         var underrunsBase = 0
 
         while (running) {
-            val created = try {
-                open()
-            } catch (refused: IllegalStateException) {
+            // `AudioTrack.Builder.build()` throws `UnsupportedOperationException` when
+            // the device is momentarily absent or refuses the format — typically the
+            // reopen after a headset or a Bluetooth sink left — and an uncaught one
+            // from this thread takes the process down (audit MOBILEKT09-15).
+            val created = OpenRetry.run(
+                attempts = OPEN_ATTEMPTS,
+                backoffMs = OPEN_BACKOFF_MS,
+                sleep = { ms -> runCatching { Thread.sleep(ms) } },
+                keepTrying = { running },
+                block = ::open,
+            ).getOrElse { refused ->
                 fail(refused.message ?: "AudioTrack refusé")
                 return
             }
@@ -233,6 +241,8 @@ class AudioTrackPull(
 
     private fun fail(cause: String) {
         running = false
+        // A dead pull listens to nothing: its replacement registers its own watcher.
+        unregisterDeviceCallback()
         onFailure(cause)
     }
 
@@ -282,6 +292,10 @@ class AudioTrackPull(
 
         private const val JOIN_MS = 1_000L
 
+        /** Tries at opening a track, and the pause that grows between them. */
+        private const val OPEN_ATTEMPTS = 3
+        private const val OPEN_BACKOFF_MS = 250L
+
         init {
             // The app's one native library (MB0): the engine, the bridge and these
             // four entry points. Loading it here keeps the class usable from a
@@ -309,5 +323,35 @@ class AudioTrackPull(
             )
             return if (minimum > 0) maxOf(wanted, minimum) else wanted
         }
+    }
+}
+
+/**
+ * Opens something that may be refused for a moment (an `AudioTrack` whose device is
+ * not there yet), a few times with a growing pause, and hands back the last refusal
+ * when it never opens. Any `RuntimeException` is a refusal: the platform throws
+ * `UnsupportedOperationException` as well as `IllegalStateException`.
+ */
+internal object OpenRetry {
+    fun <T> run(
+        attempts: Int,
+        backoffMs: Long,
+        sleep: (Long) -> Unit,
+        keepTrying: () -> Boolean,
+        block: () -> T,
+    ): Result<T> {
+        var last: Throwable? = null
+        for (attempt in 0 until attempts.coerceAtLeast(1)) {
+            try {
+                return Result.success(block())
+            } catch (refused: RuntimeException) {
+                last = refused
+            }
+            if (attempt < attempts - 1) {
+                if (!keepTrying()) break
+                sleep(backoffMs * (attempt + 1))
+            }
+        }
+        return Result.failure(last ?: IllegalStateException("AudioTrack refusé"))
     }
 }

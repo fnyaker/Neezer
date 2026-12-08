@@ -789,6 +789,16 @@ internal object CarPlaylistSource {
         return root + FAVORITES_PATH
     }
 
+    /**
+     * [path] (starting with `/api/`) on the server root, or null with no server.
+     * The configured address may be the player's (`/app`); an `/app/api/...`
+     * URL is the SPA's catch-all (index.html, 200), never the API.
+     */
+    fun apiUrlFor(baseUrl: String, path: String): String? {
+        val root = rootOf(baseUrl) ?: return null
+        return root + path
+    }
+
     /** The server root: the configured base without a trailing `/app`. */
     fun rootOf(baseUrl: String): String? {
         var text = baseUrl.trim()

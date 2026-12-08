@@ -21,7 +21,9 @@ import java.net.InetAddress
 import java.net.URI
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -259,9 +261,12 @@ internal object CarCovers {
         @Volatile private var cancelled = false
         internal var job: Job? = null
 
+        /** Set by `load`: stops the SHARED transfer only when nobody else waits. */
+        internal var stopTransfer: (() -> Unit)? = null
+
         fun cancel() {
             cancelled = true
-            job?.cancel()
+            stopTransfer?.invoke()
         }
 
         internal fun isCancelled(): Boolean = cancelled
@@ -322,7 +327,8 @@ internal object CarCovers {
         }
         val request = Request(callback)
         if (!inflight.join(clean, request::deliver)) return request
-        request.job = scope.launch { fetch(clean, maxPx, request) }
+        request.job = scope.launch(start = CoroutineStart.ATOMIC) { fetch(clean, maxPx, request) }
+        request.stopTransfer = { if (inflight.size(clean) <= 1) request.job?.cancel() }
         return request
     }
 
@@ -352,6 +358,12 @@ internal object CarCovers {
                 val path = screens.coverPath(url, maxPx.coerceIn(48, 512).toUInt())
                 bitmap = decodeFile(path, maxPx)
             }
+        } catch (e: CancellationException) {
+            // Cancelled is not failed: no 60 s blacklist, and the waiting
+            // entry is always released (a coroutine cancelled before its first
+            // line used to leave it behind for the life of the process).
+            deliver(url, null)
+            throw e
         } catch (_: Exception) {
             bitmap = null
         }

@@ -199,6 +199,10 @@ def classify(raw: str, mnemonic: str, operands: str) -> list[str]:
             found.append("avx512")  # EVEX: AVX-512 at ANY operand width
         elif opcode in ("c4", "c5"):
             found.append("avx")  # VEX: AVX at any operand width
+        elif name.startswith("v"):
+            # A legacy prefix (64/65 segment, 67 address size) in front of a VEX
+            # instruction hides its first byte: the mnemonic says it anyway.
+            found.append("avx")
     if "zmm" in operands or "%k" in operands:
         found.append("avx512")
     if "ymm" in operands:

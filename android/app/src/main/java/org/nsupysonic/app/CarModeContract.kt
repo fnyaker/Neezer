@@ -176,3 +176,11 @@ interface CarHost {
     fun openSettings()
     fun toast(message: String)
 }
+
+/**
+ * The heart on the car card: runs the page's `__nsCarFav` hook and answers true
+ * whenever the hook EXISTS. The hook returns the track's new favourite state, so
+ * a removal answers `false`; reading that as "failed" showed a false error. Absent
+ * hook (no current track, an older SPA) answers false.
+ */
+const val CAR_FAV_JS = "window.__nsCarFav ? (window.__nsCarFav(), true) : false"

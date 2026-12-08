@@ -43,6 +43,10 @@ class ContrastTest {
         Pair("acMark on s2", c.acMark, c.s2, NON_TEXT),
         Pair("hrt on s1", c.hrt, c.s1, NON_TEXT),
         Pair("hrt on s2", c.hrt, c.s2, NON_TEXT),
+        // -- a toast: the pill is `tx`, its text `bg`, its action a `bg` chip in `tx`
+        // ink (MOBILEKT02-04: `acText` on `tx` was 1.0:1, the action was invisible).
+        Pair("bg on tx (toast text)", c.bg, c.tx, AA),
+        Pair("tx on bg (toast action)", c.tx, c.bg, AA),
         // -- glass: the tint is composited over what is behind it ----------
         Pair("dim on glass 64 % over s1", c.dim, nzOver(c.glassBg, c.s1), AA),
         Pair("dim on glass 78 % over bg", c.dim, nzOver(c.glassBg2, c.bg), AA),

@@ -81,19 +81,6 @@ pub fn value(core: &Core, key: &str) -> Option<Value> {
     snapshot(core).get(key).cloned()
 }
 
-/// The keys two snapshots disagree on: the controller applies only those, so a
-/// 1 Hz read writes nothing (the desktop's rule, and what keeps a phone's flash
-/// and its SQLite writes to the one key the owner touched).
-pub fn changed(current: &Value, next: &Value) -> Vec<String> {
-    let mut keys = Vec::new();
-    for key in MIRRORED {
-        if current.get(*key) != next.get(*key) {
-            keys.push((*key).to_owned());
-        }
-    }
-    keys
-}
-
 /// Apply one `set` a controller sent: the same validated write Réglages makes,
 /// returning the value this device actually holds afterwards (so a clamp or a
 /// refusal is visible to the controller on its next read, instead of a lie).

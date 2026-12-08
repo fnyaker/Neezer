@@ -75,21 +75,23 @@ class EpisodePanelTabTest {
     /** The panel's header: the episode's title, the same node before and after. */
     private fun header() = rule.onNodeWithText("Le grand récit").getUnclippedBoundsInRoot()
 
-    private fun host(level: NzMotionLevel) {
+    private var chapterLoads = 0
+
+    private fun host(level: NzMotionLevel, chapters: uniffi.nz_ffi.ChaptersData? = chaptersOf("ep1")) {
         rule.setContent {
             NzTheme(kind = NzThemeKind.Encre, motion = level) {
                 Box(Modifier.fillMaxSize().background(Sillon.colors.bg)) {
                     EpisodePanelSheet(
                         episode = episode,
                         service = service,
-                        chapters = chaptersOf("ep1"),
+                        chapters = chapters,
                         chaptersBusy = false,
                         chaptersFailure = null,
                         markers = emptyList(),
                         isCurrent = false,
                         positionS = 0.0,
                         admin = true,
-                        onLoadChapters = {},
+                        onLoadChapters = { chapterLoads += 1 },
                         onSeek = {},
                         onResume = {},
                         onAddMarker = {},
@@ -105,6 +107,13 @@ class EpisodePanelTabTest {
             }
         }
         rule.waitForIdle()
+    }
+
+    /** MOBILEKT07-14: opening the panel asks for the chapters ONCE, not once per change. */
+    @Test
+    fun openingThePanelAsksForTheChaptersOnce() {
+        host(NzMotionLevel.Off, chapters = null)
+        assertEquals(1, chapterLoads)
     }
 
     /**

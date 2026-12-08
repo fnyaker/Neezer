@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.filter
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -559,7 +558,7 @@ internal fun NavHostController.openTab(tab: Tab) {
         Tab.Bibliotheque -> Routes.Library()
     }
     navigate(route) {
-        popUpTo(graph.findStartDestination().id) { saveState = false }
+        popUpTo<Routes.Home> { saveState = false }
         launchSingleTop = true
         restoreState = false
     }

@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -272,9 +273,9 @@ private fun OfflineBanner(account: Boolean) {
         Icon(NzGlyph.CloudOff, size = 16.dp, tint = colors.dim)
         Text(
             text = if (account) {
-                "Hors ligne : les liaisons et les imports attendent le retour du réseau."
+                "Hors ligne : les liaisons et les imports ne peuvent pas partir pour l'instant."
             } else {
-                "Hors ligne : vos choix seront enregistrés au retour du réseau."
+                "Hors ligne : vos choix ne peuvent pas être enregistrés pour l'instant."
             },
             style = Sillon.type.bodySmall.copy(color = colors.dim),
         )
@@ -288,17 +289,7 @@ private fun LoadFailedBlock(cause: String, onRetry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(NzSpacing.m),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = "Impossible de charger cette étape.",
-            style = Sillon.type.titleSmall.copy(color = Sillon.colors.tx),
-            textAlign = TextAlign.Center,
-        )
-        LoadFailed(cause = cause, onRetry = onRetry)
-        Text(
-            text = "Le serveur n'a pas répondu. Votre compte est créé : rien n'est perdu.",
-            style = Sillon.type.bodySmall.copy(color = Sillon.colors.dim),
-            textAlign = TextAlign.Center,
-        )
+        LoadFailed(cause = cause, onRetry = onRetry, title = "Impossible de charger cette étape.")
     }
 }
 
@@ -359,11 +350,11 @@ private fun ArtistsPane(state: OnboardingModel.State, actions: OnboardingActions
         if (searchFailure != null) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-                    Text(
-                        "La recherche n'a pas abouti.",
-                        style = Sillon.type.titleSmall.copy(color = colors.tx),
+                    LoadFailed(
+                        cause = searchFailure,
+                        onRetry = actions.retrySearch,
+                        title = "La recherche n'a pas abouti.",
                     )
-                    LoadFailed(cause = searchFailure, onRetry = actions.retrySearch)
                     NzButton("Effacer la recherche", actions.clearSearch, kind = NzButtonKind.Ghost)
                 }
             }
@@ -1083,6 +1074,16 @@ private fun UnmatchedBlock(job: ImportJob) {
     }
 }
 
+/** Calls [onBlur] when the field LOSES the focus (the SPA's `onBlur`), never on the first composition. */
+@Composable
+internal fun Modifier.blurWatch(onBlur: () -> Unit): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { state ->
+        if (focused && !state.isFocused) onBlur()
+        focused = state.isFocused
+    }
+}
+
 /** A labelled field: 48 dp minimum, its hint (if any) under it, its error in the accent. */
 @Composable
 internal fun NzField(
@@ -1094,6 +1095,7 @@ internal fun NzField(
     masked: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     error: String = "",
+    onBlur: () -> Unit = {},
 ) {
     val colors = Sillon.colors
     val shape = RoundedCornerShape(NzRadius.field)
@@ -1114,6 +1116,7 @@ internal fun NzField(
                 .background(colors.bg)
                 .border(1.dp, if (error.isNotEmpty()) colors.acText else colors.ln, shape)
                 .padding(horizontal = NzSpacing.m, vertical = NzSpacing.m)
+                .blurWatch(onBlur)
                 .semantics { contentDescription = label },
             decorationBox = { inner ->
                 Box {

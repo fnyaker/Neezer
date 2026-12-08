@@ -21,6 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,6 +115,7 @@ fun LyricsSheet(
                 val reason = when {
                     lyricsState.canCreate -> ""
                     lyricsState.none -> ""
+                    lyricsState.screen is ScreenState.Failed -> ""
                     lyricsState.lyrics == null -> "Chargement des paroles…"
                     else -> "Paroles indisponibles pour ce titre."
                 }
@@ -192,9 +196,16 @@ private fun LyricsPhaseBody(phase: LyricsPhase, state: LyricsModel.State, modifi
             // Follow the line being heard: centred a little above the middle, an
             // instant jump on the first follow and a smooth one after (the SPA's
             // `followScroll` + `scrollBehavior()`).
+            var firstFollow by remember { mutableStateOf(true) }
             LaunchedEffect(state.activeLine) {
                 if (state.activeLine >= 0) {
-                    listState.animateScrollToItem((state.activeLine - 2).coerceAtLeast(0))
+                    val target = (state.activeLine - 2).coerceAtLeast(0)
+                    if (firstFollow) {
+                        firstFollow = false
+                        listState.scrollToItem(target)
+                    } else {
+                        listState.animateScrollToItem(target)
+                    }
                 }
             }
             if (lyrics.synced.isNotEmpty()) {

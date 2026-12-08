@@ -4,7 +4,8 @@
 // never meant (CodeQL js/regex/missing-regexp-anchor).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { deezerApi, dzcdn, deezerHost, pathOn } from "./harness.mjs";
+import { join } from "node:path";
+import { checker, deezerApi, dzcdn, deezerHost, pathOn } from "./harness.mjs";
 
 const u = (s) => new URL(s);
 
@@ -32,4 +33,63 @@ test("a path matcher reads the pathname only", () => {
   assert.ok(stream(u("http://127.0.0.1:5000/api/stream/abc")));
   assert.equal(stream(u("http://127.0.0.1:5000/app/?u=/api/stream/")), false);
   assert.equal(stream(u("http://127.0.0.1:5000/api/stream")), false);
+});
+
+test("login throws when the account is refused, and passes when it is not", async () => {
+  const { login } = await import("./harness.mjs");
+  const page = (result) => ({ goto: async () => {}, evaluate: async () => result });
+  await assert.rejects(login(page({ status: 401, uid: null }), "http://x"), /status 401/);
+  await assert.rejects(login(page({ status: 200, uid: null }), "http://x"), /account id null/);
+  await login(page({ status: 200, uid: 7 }), "http://x");
+});
+
+test("a bench that throws does not orphan its server", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "nsharness-"));
+  try {
+    const pidFile = join(dir, "pid");
+    const fake = join(dir, "python");
+    // Stands in for tools/perf_api.py: says READY, then lives until it is told to go.
+    writeFileSync(fake, `#!/bin/sh\necho $$ > "${pidFile}"\necho 'READY 1 []'\nexec sleep 120\n`);
+    chmodSync(fake, 0o755);
+    const script = `import { startServer } from ${JSON.stringify(new URL("./harness.mjs", import.meta.url).href)};
+      await startServer();
+      throw new Error("a step timed out");`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: { ...process.env, PYTHON: fake },
+      encoding: "utf8",
+    });
+    assert.notEqual(run.status, 0, "the bench script failed");
+    assert.ok(existsSync(pidFile));
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    let alive = true;
+    for (let i = 0; i < 200 && alive; i++) {
+      try {
+        process.kill(pid, 0);
+        await new Promise((r) => setTimeout(r, 25));
+      } catch {
+        alive = false;
+      }
+    }
+    if (alive) process.kill(pid, "SIGKILL");
+    assert.equal(alive, false, "the server was still running after the bench died");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checker counts what it checked, so a bench can refuse to pass on nothing", () => {
+  const log = console.log;
+  console.log = () => {};
+  try {
+    const { check, state } = checker();
+    assert.equal(state.checked, 0);
+    check(true, "a");
+    check(false, "b");
+    assert.deepEqual({ failed: state.failed, checked: state.checked }, { failed: 1, checked: 2 });
+  } finally {
+    console.log = log;
+  }
 });

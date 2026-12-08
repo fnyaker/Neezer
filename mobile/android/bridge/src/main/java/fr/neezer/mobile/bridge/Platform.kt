@@ -33,9 +33,14 @@ object Platform {
 
     private external fun init(context: Context)
 
-    init {
-        System.loadLibrary("nz_ffi")
-    }
+    /**
+     * Why `libnz_ffi.so` did not load, or `null`. Held, never thrown from the
+     * object's initialiser: an `UnsatisfiedLinkError` there is wrapped in an
+     * `ExceptionInInitializerError` that killed `Application.onCreate` before
+     * Aide could say anything (a split APK on the wrong ABI, a half-written
+     * update).
+     */
+    private val loadError: Throwable? = runCatching { System.loadLibrary("nz_ffi") }.exceptionOrNull()
 
     /**
      * Installs the platform trust store. Called FIRST from [NzBridge.install],
@@ -43,6 +48,11 @@ object Platform {
      */
     fun install(app: Context) {
         if (ready) return
+        loadError?.let {
+            failure = it.message ?: it::class.java.simpleName
+            Log.e(TAG, "the native library could not be loaded", it)
+            return
+        }
         ready = runCatching { init(app.applicationContext) }
             .onFailure {
                 failure = it.message ?: it::class.java.simpleName

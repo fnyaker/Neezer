@@ -132,7 +132,8 @@ cleanup() {
     if [[ -n "$bench_state" && -n "${out:-}" && -f "$bench_state/last.log" ]]; then
         grep -E '" [45][0-9][0-9] |Traceback|Error|Exception' "$bench_state/last.log" \
             | tail -n 400 >"$out/bench-errors.log" 2>/dev/null || true
-        printf 'bench_errors=%s\n' "$(grep -cE '" 5[0-9][0-9] ' "$out/bench-errors.log" 2>/dev/null || echo 0)"
+        errors=$(grep -cE '" 5[0-9][0-9] ' "$out/bench-errors.log" 2>/dev/null || true)
+        printf 'bench_errors=%s\n' "${errors:-0}"
         grep -E '" 5[0-9][0-9] |Traceback' "$out/bench-errors.log" 2>/dev/null | head -n 20 || true
     fi
     if [[ -n "$bench_state" ]]; then

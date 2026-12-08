@@ -22,7 +22,7 @@
 //   which no hand-written rolloff has.
 //
 // So: oscillators at 48 kHz, a real waveshaper, a real sample-domain limiter
-// with lookahead, and a Hann-windowed 2048-point FFT at the analyser's own hop,
+// with lookahead, and a Blackman-windowed 2048-point FFT at the analyser's own hop,
 // scaled the way `AnalyserNode.getFloatFrequencyData` scales it. What comes out
 // is the same kind of array the browser hands the engine, produced the same way.
 //
@@ -56,9 +56,15 @@ for (let i = 0; i < FFT_SIZE / 2; i++) {
   COS[i] = Math.cos((-2 * Math.PI * i) / FFT_SIZE);
   SIN[i] = Math.sin((-2 * Math.PI * i) / FFT_SIZE);
 }
-// The Hann window the Web Audio analyser applies before its transform.
+// The Blackman window the Web Audio analyser applies before its transform (spec:
+// alpha = 0.16, a0 = 0.42, a1 = 0.5, a2 = 0.08 — the same as the shipped engine,
+// webapp/rhythm/src/fft.rs). A Hann window read 1.5 dB hot on tones and leaked
+// less: a threshold tuned on it would be tuned on a spectrum no browser makes.
 const WINDOW = new Float64Array(FFT_SIZE);
-for (let i = 0; i < FFT_SIZE; i++) WINDOW[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (FFT_SIZE - 1)));
+for (let i = 0; i < FFT_SIZE; i++) {
+  const x = i / FFT_SIZE;
+  WINDOW[i] = 0.42 - 0.5 * Math.cos(2 * Math.PI * x) + 0.08 * Math.cos(4 * Math.PI * x);
+}
 
 function fft(re, im) {
   for (let i = 0; i < FFT_SIZE; i++) {
@@ -551,7 +557,16 @@ export function renderTrack({
   for (let j = 0; j < buf.length; j++) buf[j] += noise() * noiseFloor;
 
   const pcm = limit(buf, { ceil });
-  return { pcm, kicks: kicks.filter((t) => t < seconds), spectra: analyse(pcm, seconds) };
+  // `spectra` is computed on first read: every caller of the suite takes `.pcm`
+  // and feeds it to the real analyser, and the FFT pass is a third of a render.
+  let spectra;
+  return {
+    pcm,
+    kicks: kicks.filter((t) => t < seconds),
+    get spectra() {
+      return (spectra ??= analyse(pcm, seconds));
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------

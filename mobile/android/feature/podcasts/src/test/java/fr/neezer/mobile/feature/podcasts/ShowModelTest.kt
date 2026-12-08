@@ -232,6 +232,39 @@ class ShowModelTest {
         assertNotNull(model.state.value.message)
     }
 
+    /**
+     * MOBILEKT07-08: the row draws the CARD's markers. A refused delete puts the chip
+     * back on the card too, and removing one chip of a card the marker map holds
+     * nothing for keeps the others.
+     */
+    @Test
+    fun `a refused marker delete restores the card and never wipes its other chips`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        val first = marker("m1", "ep-0", 1_000)
+        val second = marker("m2", "ep-0", 2_000)
+        service.cardsByIndex = mutableMapOf(0 to episode("ep-0", markers = listOf(first, second)))
+        val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 11, scrolling = false)
+        runCurrent()
+
+        service.failRemoveMarker = java.io.IOException("refus du serveur")
+        model.removeMarker(first)
+        assertEquals(
+            "the other chip stays while the request is on its way",
+            listOf("m2"),
+            model.state.value.cards.values.first { it.id == "ep-0" }.markers.map { it.id },
+        )
+        runCurrent()
+        assertEquals(
+            listOf("m1", "m2"),
+            model.state.value.cards.values.first { it.id == "ep-0" }.markers.map { it.id },
+        )
+        assertEquals(listOf("m1", "m2"), model.state.value.markers["ep-0"]?.map { it.id })
+    }
+
     @Test
     fun `a tap queues the loaded page at the tapped index`() = runTest {
         val service = FakePodcastService()

@@ -260,6 +260,10 @@ pub struct Read {
     pub state: Option<Snapshot>,
     pub anchor: Option<Anchor>,
     pub qv: String,
+    /// The playing row's index in the owner's FULL queue, as the server
+    /// published it (`-1`: nothing). `state.index` only names the one-row queue
+    /// the track came in.
+    pub index: i64,
     pub sv: String,
     pub ack: u64,
     pub seq: u64,
@@ -327,6 +331,7 @@ impl Read {
         if snapshot.queue.is_empty() {
             snapshot.index = -1;
         }
+        read.index = if snapshot.queue.is_empty() { -1 } else { index };
         read.anchor = Some(Anchor {
             p,
             t: millis(state.get("t")).unwrap_or(read.now),
@@ -342,7 +347,7 @@ impl Read {
         let snapshot = self.state.clone().unwrap_or_default();
         Shape {
             qv: self.qv.clone(),
-            index: snapshot.index,
+            index: self.index,
             playing: self.anchor.map(|anchor| anchor.playing).unwrap_or(false),
             volume: (snapshot.volume * 1000.0).round() as u64,
             muted: snapshot.muted,
@@ -595,9 +600,12 @@ impl Controller {
                     if !queue.is_empty() && read.qv == *lock(&self.shared.held_qv) {
                         // The rows came from `/remote/queue`: the playing row is
                         // one of them, named by the owner's own index.
-                        let index = snapshot.index;
                         snapshot.queue = queue.clone();
-                        snapshot.index = index.clamp(0, snapshot.queue.len() as i64 - 1);
+                        snapshot.index = if read.index < 0 {
+                            -1
+                        } else {
+                            read.index.min(snapshot.queue.len() as i64 - 1)
+                        };
                     }
                     let playing = read.anchor.map(|anchor| anchor.playing).unwrap_or(false);
                     adopt(player, snapshot, playing, now_ms);
@@ -1134,6 +1142,44 @@ mod tests {
             ..anchor
         });
         assert_ne!(paused.shape(), shape, "une pause, si");
+    }
+
+    /// DESKCRATES07-04: the server publishes the playing TRACK and its index in
+    /// the owner's queue; the rows come from `/remote/queue`. The row this side
+    /// shows as playing is the owner's index, not always the first one (the phone
+    /// and the desktop both drive the owner's 12th album track from row 12).
+    #[test]
+    fn the_owners_index_names_the_playing_row_of_the_full_queue() {
+        let controller = detached(RemoteLevel::Read);
+        let rows: Vec<Value> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|id| json!({"id": id, "title": id.to_uppercase(), "duration": 100}))
+            .collect();
+        *lock(&controller.shared.queue) = parse_queue(&json!({"queue": rows}));
+        *lock(&controller.shared.held_qv) = "q.1".to_owned();
+        let answer = |index: i64, id: &str| {
+            json!({
+                "online": true, "qv": "q.1", "sv": "s.1", "now": 1_000,
+                "state": {
+                    "index": index, "playing": true, "p": 1.0, "duration": 100.0,
+                    "track": {"id": id, "title": id, "duration": 100}
+                }
+            })
+        };
+        let mut player = PlayerState::new();
+        *lock(&controller.shared.read) = Some(Read::parse(&answer(2, "c")));
+        assert!(controller.take_read(&mut player, 0).adopted);
+        assert_eq!(player.len(), 4, "the full queue was adopted");
+        assert_eq!(player.index(), 2, "the owner plays its third row");
+        // The owner moves on inside the same queue: same qv, a new index.
+        *lock(&controller.shared.read) = Some(Read::parse(&answer(3, "d")));
+        assert!(controller.take_read(&mut player, 0).adopted);
+        assert_eq!(player.index(), 3, "an index move alone is adopted");
+        // Nothing playing stays nothing playing.
+        assert_eq!(
+            Read::parse(&answer(-1, "d")).state.expect("a state").index,
+            -1
+        );
     }
 
     #[test]

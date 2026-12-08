@@ -91,6 +91,19 @@ class AudioFxModelTest {
         assertFalse(model.busy)
     }
 
+    /** MOBILEKT03-F3: a refused drag is ONE toast, not one per pointer event. */
+    @Test
+    fun aRefusedDragRaisesOneToastNotOnePerEvent() {
+        fr.neezer.mobile.designsystem.NzToasts.clear()
+        val backend = FakeAudioFx()
+        val model = AudioFxModel(backend)
+        model.start()
+        backend.failure = IllegalStateException("Le moteur audio n'a pas démarré")
+        listOf(0.2f, 0.3f, 0.4f, 0.5f).forEach { model.setVolume(it) }
+        assertEquals(1, fr.neezer.mobile.designsystem.NzToasts.toasts.size)
+        fr.neezer.mobile.designsystem.NzToasts.clear()
+    }
+
     @Test
     fun aPresetIsAppliedSavedUpdatedAndDeleted() {
         val backend = FakeAudioFx()
@@ -144,10 +157,11 @@ class AudioFxModelTest {
         assertFalse(backend.meterSubscribed)
         assertNull("a closed card keeps no reading", model.meter)
         // Opening twice does not double the subscription.
+        val before = backend.subscribeCalls
         model.openMeter()
-        val subscribed = backend.meterSubscribed
         model.openMeter()
-        assertTrue(subscribed && backend.meterSubscribed)
+        assertTrue(backend.meterSubscribed)
+        assertEquals("two opens are one subscription", before + 1, backend.subscribeCalls)
     }
 
     @Test

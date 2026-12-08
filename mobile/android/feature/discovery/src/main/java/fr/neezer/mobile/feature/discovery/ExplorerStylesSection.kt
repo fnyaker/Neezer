@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.ScreenState
+import fr.neezer.mobile.bridge.keptAfterFailure
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.LoadFailed
@@ -552,7 +553,7 @@ private fun StationsSheet(model: ExplorerModel, state: ExplorerModel.State) {
                                     )
                                 }
                             }
-                            if (state.allRows is ScreenState.Ready && state.allRows.stale) {
+                            if (state.allRows.keptAfterFailure) {
                                 Text(
                                     "Liste gardée sur cet appareil — l'actualisation a échoué.",
                                     style = type.bodySmall,

@@ -88,6 +88,11 @@ pub enum ApiError {
         status: u16,
         message: String,
         code: Option<String>,
+        /// Seconds the server asked to wait (`Retry-After`, else the body's
+        /// `retry_after`) on a `429`/`503` the person's own lane met; `None`
+        /// for every other answer. The caller waits as told, not on a timer
+        /// of its own.
+        retry_after: Option<u32>,
     },
 
     /// The bytes arrived but are not the JSON this app models.
@@ -351,6 +356,7 @@ mod tests {
                 status: 403,
                 message: "forbidden".into(),
                 code: Some("forbidden".into()),
+                retry_after: None,
             }
             .code(),
             Some("forbidden")
