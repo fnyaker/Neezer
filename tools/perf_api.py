@@ -37,6 +37,7 @@ import signal
 import statistics
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -221,11 +222,16 @@ class WorkDir:
 
 @contextlib.contextmanager
 def count_statements():
+    # Only the calling thread: the Flask test client runs the request here, and a
+    # statement an app worker runs meanwhile is not the route's (a loaded CI runner
+    # read « 3 statements cold » for /api/recap/years against 2 on an idle machine).
     counts = collections.Counter()
     original = peewee.Database.execute_sql
+    caller = threading.get_ident()
 
     def execute_sql(self, sql, *args, **kwargs):
-        counts[sql.split(None, 1)[0].upper()] += 1
+        if threading.get_ident() == caller:
+            counts[sql.split(None, 1)[0].upper()] += 1
         return original(self, sql, *args, **kwargs)
 
     peewee.Database.execute_sql = execute_sql
