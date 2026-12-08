@@ -16,7 +16,7 @@ class ShowVisibleRangeTest {
         // Episode 40 on top, behind 4 header items: lazy index 44.
         val (from, to) = visibleEpisodes(firstLazy = 44, shownItems = 6, headItems = 4, len = 2_000, minRows = 12)
         assertEquals(40, from)
-        assertEquals(52, to)
+        assertEquals(51, to) // 12 rows, inclusive
         assertEquals(0 to 11, visibleEpisodes(2, 6, 4, 2_000, 12))
         assertEquals(40 to 44, visibleEpisodes(44, 6, 4, len = 45, minRows = 12))
     }

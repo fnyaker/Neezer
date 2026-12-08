@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.podcasts
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -52,7 +53,7 @@ class TranscriptModelTest {
         val model = TranscriptModel(service, this)
 
         model.search("maison")
-        runCurrent()
+        advanceUntilIdle() // past the search debounce
 
         val state = model.state.value
         assertEquals(1, state.hits.size)
@@ -67,7 +68,7 @@ class TranscriptModelTest {
         val model = TranscriptModel(service, this)
 
         model.search("maison")
-        runCurrent()
+        advanceUntilIdle() // past the search debounce
 
         assertNotNull(model.state.value.searchFailure)
         assertTrue(model.state.value.hits.isEmpty())

@@ -350,7 +350,8 @@ internal fun showHeadItems(archive: Boolean, transcribe: Boolean, search: Boolea
 /** The EPISODE range the model is told about: lazy indices minus the header items. */
 internal fun visibleEpisodes(firstLazy: Int, shownItems: Int, headItems: Int, len: Int, minRows: Int): Pair<Int, Int> {
     val from = (firstLazy - headItems).coerceAtLeast(0)
-    return from to minOf(len - 1, from + maxOf(shownItems, minRows))
+    // Inclusive end: `max(shown, minRows)` rows starting at `from`.
+    return from to minOf(len - 1, from + maxOf(shownItems, minRows, 1) - 1)
 }
 
 @Composable
