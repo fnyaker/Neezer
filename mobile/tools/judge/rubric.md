@@ -114,9 +114,8 @@ bloquant : c'est `INCOMPLETE` (voir plus bas).
 
 Une revue `REQUEST_CHANGES` est impossible ici : la PR et le juge parlent avec le même jeton
 GitHub, et GitHub refuse une demande de changements sur sa propre PR. Le verdict est donc
-porté par le corps de la revue **et** par le libellé, et c'est le job `Judge gate`
-(`.github/workflows/judge.yaml`) qui rend la PR rouge : il échoue sur `judge:block`, et sur
-`ui` sans `judge:ok`.
+porté par le corps de la revue **et** par le libellé. Le job `Judge gate`, qui rendait la PR
+rouge, a été retiré le 2026-12-08 : le verdict ne bloque plus la fusion par lui-même.
 
 ## Le corps de la revue
 

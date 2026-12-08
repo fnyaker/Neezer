@@ -1012,6 +1012,8 @@ A server that fails to answer is a red job — a fixture CI owns must never degr
 
 ### Le juge (T9): a person's verdict on the shipped screens
 
+> **Retiré le 2026-12-08.** Le `Judge gate` (`judge.yaml`) et `trigger.md` sont supprimés : le juge recevait sa tâche d'un orchestrateur qui n'existe plus, donc aucune PR `ui` ne pouvait passer. L'artefact `mobile-journey-evidence`, `rubric.md` et `precheck.py` restent, pour une revue des captures à la main. Le libellé `ui` ne bloque plus rien. Le texte ci-dessous est l'historique.
+
 No assertion catches a layout that is **wrong but stable**: T3's goldens freeze whatever the tree
 paints (a golden recorded on the owner's misaligned artist grid keeps the misalignment), and no
 test can say "this screen looks nothing like the web app". The owner asked for a judge

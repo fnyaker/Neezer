@@ -411,13 +411,7 @@ second copy of it.
 - `release.yaml` — **the same `concurrency` block as the other workflows** (three runs had waited
   3464, 2167 and 2103 s behind superseded PR runs); tags and `master` are never cancelled. On a
   `v*` tag, attaches `docker-compose.yml` (image pinned to the tag's version, since the checked-in file follows `:latest`) and `.env.example` to the GitHub release; `android.yaml` attaches the APK to the same one, and whichever runs first creates the release. The five desktop packages are built in parallel from ONE release build (`binaries`); the **Arch job compiles its own on purpose** (`makepkg` on Arch, P1) and that build was the workflow's critical path — **median 21.47 min, max 36.53 min** over 8 successful runs, from scratch every time. It is cached now: `Swatinem/rust-cache` carries `desktop/packaging/arch/src/target` (the PKGBUILD's `CARGO_TARGET_DIR`, the same path on every run), and its prefix names the `rustc` `pacman -Syu` installed (not the runner's CPU: two attempts of run 44302526625 landed on two EPYC models, so a CPU-keyed entry matched neither — 29.12 then 28.1 min, both cold; the floor stays in the prefix, and `check_cpu_floor.sh` runs on the binary extracted from the package before anything is attached). It saves only the dependencies — which is what a fresh checkout can reuse — and rebuilds the workspace's own crates.
-- `judge.yaml` — the visual judge's GATE (plan-mobile-tests, lot T9), not a build: `Judge gate` is
-  SKIPPED unless the PR carries the `ui` label, fails on `judge:block`, fails with « En attente du
-  juge » when neither verdict label is set, and passes on `judge:ok`; a `synchronize` event removes
-  `judge:ok` first, so a push cannot ride an old verdict. A second, tiny `Label notice` job reads
-  `gh pr diff --name-only` on an unlabelled PR and only prints a notice when it touches
-  `mobile/android/**/src/main/**`. ~10 s per event, no checkout in the notice job, no build in
-  either: the judge itself runs in Claude's quota (`mobile/tools/judge/trigger.md`, ≤3 runs/week).
+- `judge.yaml` — **removed on 2026-12-08** at the owner's request. Its verdict came from an agent (`Coder-Claude`) that an orchestrator, now gone, sent the task to, so a `ui` PR could never pass. The `mobile-journey-evidence` artifact, `rubric.md` and `precheck.py` stay, for a review by hand.
 - `security.yaml` — advisory scanners side by side (CodeQL, Semgrep, Bandit, Trivy over every lockfile + Dockerfile, Gitleaks over the history); each job is `continue-on-error`, so a finding never gates a merge. SARIF goes to the Security tab. `cargo-audit` is the exception: on `master`, dispatch and weekly, and **not** `continue-on-error` (it never runs on a PR, so its red blocks no merge and must stay visible).
 
 - **Le clippy de la CI est plus récent que celui du conteneur** (1.99 contre 1.97 le 2026-12-08).
