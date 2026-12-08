@@ -451,7 +451,7 @@ impl Core {
             self.fetch_artists(&api),
             self.fetch_moods(&api),
             self.fetch_recap(&api),
-            self.fetch_prefs_then_reco(&api),
+            self.fetch_prefs_then_reco(&api, prefs.level),
         );
         self.note_home_traffic(&api, before);
 
@@ -535,7 +535,9 @@ impl Core {
         let answer = async {
             let styles = wire::fetch_styles(&api).await?;
             let rows = wire::style_rows(&styles);
-            wire::write_styles(self, &rows)?;
+            // The copy is a convenience: the answer is in hand whatever the
+            // disk says (`write_json` already logs the cause).
+            let _ = wire::write_styles(self, &rows);
             Ok::<_, CoreError>(rows)
         }
         .await;
@@ -1051,23 +1053,32 @@ impl Core {
 
     /// `/discover/prefs` then `/recommend`: the second asks with the level the
     /// first just answered, which is what `Home.svelte#loadAll` chains.
+    ///
+    /// The prefs failing is not « Pour toi » failing: `discovery.js#loadDiscovery`
+    /// swallows that error and `Home.svelte` still asks `/recommend` at the
+    /// device's own level, so this does too — and a `/recommend` that then fails
+    /// is the section's failure, counted by the caller.
     async fn fetch_prefs_then_reco(
         &self,
         api: &Api,
+        local_level: f64,
     ) -> Result<(Option<wire::AdoptedPrefs>, Vec<TrackCard>), CoreError> {
         let adopted = match wire::fetch_prefs(api).await {
-            Ok(answer) => wire::AdoptedPrefs {
+            Ok(answer) => Some(wire::AdoptedPrefs {
                 level: prefs::clamp_level(answer.level),
                 energy: answer.energy.map(prefs::clamp_level),
-            },
+            }),
             Err(cause) => {
                 tracing::debug!(%cause, "the discovery prefs failed; the device's level is used");
-                return Ok((None, Vec::new()));
+                None
             }
         };
-        let answer = wire::fetch_recommend(api, adopted.level, None).await?;
+        let level = adopted
+            .as_ref()
+            .map_or(local_level, |adopted| adopted.level);
+        let answer = wire::fetch_recommend(api, level, None).await?;
         Ok((
-            Some(adopted),
+            adopted,
             answer.tracks.iter().map(wire::track_card).collect(),
         ))
     }
@@ -1365,6 +1376,71 @@ mod lot_tests {
         assert!(
             data.all_failed(),
             "three sections refused and nothing to draw: the card with Réessayer"
+        );
+    }
+
+    /// The genres a Flow can rest on answer even when the device's copy cannot be
+    /// written: the cache is a convenience, never the screen's failure
+    /// (audit 2026-12-08, MOBILERS03-04).
+    #[tokio::test]
+    async fn the_flow_genres_answer_even_when_the_copy_cannot_be_written() {
+        let (_server, _dir, core) = testing::configured().await;
+        // A directory where the copy goes: the rename onto it fails.
+        let path = core.cache_path(&format!(
+            "flow-styles-{:016x}.json",
+            fnv1a(owner(&core).as_bytes())
+        ));
+        std::fs::create_dir_all(&path).expect("a directory in the copy's place");
+        let rows = core
+            .flow_styles()
+            .await
+            .expect("the genres, whatever the disk says");
+        assert!(!rows.is_empty());
+    }
+
+    /// The discovery prefs failing is not « Pour toi » failing: the device's own
+    /// level asks `/recommend` anyway (`discovery.js#loadDiscovery` swallows the
+    /// prefs error and `Home.svelte` still asks), and a `/recommend` that fails
+    /// then counts as the section's failure — so a server answering 502 to
+    /// everything is the « Réessayer » card, never « Ta bibliothèque est vide »
+    /// (audit 2026-12-08, MOBILERS03-03).
+    #[tokio::test]
+    async fn the_prefs_failing_still_asks_pour_toi_and_a_dead_server_is_not_an_empty_library() {
+        let (server, _dir, core) = testing::configured().await;
+        server.break_route("/api/discover/prefs", 503);
+        server.forget();
+        let data = core.home().await.expect("the home still opens");
+        let asked: Vec<String> = server
+            .hits()
+            .iter()
+            .filter(|hit| hit.route() == "/api/recommend")
+            .filter_map(|hit| hit.query("d"))
+            .collect();
+        assert_eq!(asked.len(), 1, "« Pour toi » asked once: {asked:?}");
+        let level: f64 = asked[0].parse().expect("a level");
+        assert!(
+            (level - core.home_prefs().level).abs() < 0.01,
+            "the device's level, {level} vs {}",
+            core.home_prefs().level
+        );
+        assert!(!data.reco.is_empty(), "« Pour toi » is drawn");
+        assert_eq!(data.failures, 0);
+
+        let (server, _dir, core) = testing::configured().await;
+        for route in [
+            "/api/releases",
+            "/api/me/artists",
+            "/api/discover/prefs",
+            "/api/recommend",
+            "/api/moods",
+        ] {
+            server.break_route(route, 502);
+        }
+        let data = core.home().await.expect("the answer, not an error");
+        assert_eq!(data.failures, 3, "releases, artists and « Pour toi »");
+        assert!(
+            data.all_failed(),
+            "a server down everywhere is the card with Réessayer, not an empty library"
         );
     }
 

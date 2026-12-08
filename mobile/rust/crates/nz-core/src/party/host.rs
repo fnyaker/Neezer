@@ -116,18 +116,64 @@ pub fn norm_of(normalization: Normalization) -> &'static str {
     norm_wire(normalization)
 }
 
+/// The queue's rows, kept between ticks and rebuilt only when the queue's
+/// composition changes (`Player::queue_version`, the same signal the queue
+/// screen re-windows on). `Player::queue_rows` builds every row under the
+/// player's lock; the tick needs one of them, 4 to 25 times a second.
+#[derive(Default)]
+pub struct NextRows {
+    /// The player and the queue version `rows` was built for.
+    key: Option<(usize, u64)>,
+    rows: Vec<Row>,
+    builds: u64,
+}
+
+impl NextRows {
+    fn rows(&mut self, player: &Player, version: u64) -> &[Row] {
+        let key = (std::ptr::from_ref(player) as usize, version);
+        if self.key != Some(key) {
+            self.rows = player.queue_rows();
+            self.key = Some(key);
+            self.builds += 1;
+        }
+        &self.rows
+    }
+
+    /// How many times the rows were built (a test reads it).
+    #[cfg(test)]
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+}
+
 /// One tick's numbers, or `None` when nothing is loaded at all (the room is then
-/// told once that nothing plays, and nothing more).
+/// told once that nothing plays, and nothing more). The tick itself uses
+/// [`snapshot_with`] and its kept rows; this uncached read is the tests'.
+#[cfg(test)]
+pub fn snapshot(player: &Player, channel: &PartyChannel, gaps: &Gaps) -> Option<Snapshot> {
+    snapshot_with(player, channel, gaps, &mut NextRows::default())
+}
+
+/// [`snapshot`], with the queue's rows kept in `rows` between ticks.
 ///
 /// Everything here is a hot read: `Player::snapshot()` takes the machine's lock
-/// once, and `position()`, `audio()` and the queue are atomics or cheap copies —
-/// four times a second on a screen that is drawing anyway.
-pub fn snapshot(player: &Player, channel: &PartyChannel, gaps: &Gaps) -> Option<Snapshot> {
+/// once, `position()` and `audio()` are atomics or cheap copies, and the rows
+/// are rebuilt only when the queue changed — four times a second on a screen
+/// that is drawing anyway.
+pub fn snapshot_with(
+    player: &Player,
+    channel: &PartyChannel,
+    gaps: &Gaps,
+    rows: &mut NextRows,
+) -> Option<Snapshot> {
+    // The version BEFORE the snapshot: a queue that changes in between is
+    // rebuilt on the next tick, never kept under the newer version.
+    let version = player.queue_version();
     let state: PlayerSnapshot = player.snapshot();
     let current = state.current.as_ref()?;
     let position = player.position();
     let audio = player.audio();
-    let rows = player.queue_rows();
+    let rows = rows.rows(player, version);
     let duration = if current.duration_s > 0.0 {
         current.duration_s
     } else {
@@ -148,7 +194,7 @@ pub fn snapshot(player: &Player, channel: &PartyChannel, gaps: &Gaps) -> Option<
         // A device-mapping step invalidates the fit (`host.js` restarts its line
         // when its output clock moves).
         generation: channel.output_clock().generation,
-        next: next_plan(state.index, &rows, duration, fade, gaps),
+        next: next_plan(state.index, rows, duration, fade, gaps),
     })
 }
 
@@ -303,6 +349,85 @@ mod tests {
         let empty = Player::open(Arc::clone(&empty_core)).expect("an empty player");
         assert!(snapshot(&empty, &empty.party(), &gaps).is_none());
         empty.shutdown();
+    }
+
+    /// MOBILERS04-05: the queue's rows are rebuilt only when the queue CHANGES
+    /// (`Player::queue_version`), not on every tick. The tick used to build the
+    /// whole `Vec<Row>` under the player's lock 4 to 25 times a second to read
+    /// one row: on a 4 000-row queue, 4 000 rows per tick.
+    #[test]
+    fn the_ticks_rebuild_the_rows_only_when_the_queue_changes() {
+        use std::sync::Arc;
+
+        use crate::player::{Command, Player, TrackRef};
+
+        let track = |id: &str, title: &str| TrackRef {
+            key: format!("deezer:{id}"),
+            id: id.to_owned(),
+            title: title.to_owned(),
+            duration_s: 200,
+            ..TrackRef::default()
+        };
+        let dir = crate::party::tests::TempCore::new("party-host-rows");
+        let core = Arc::new(dir.take().0);
+        let player = Player::open(Arc::clone(&core)).expect("the player");
+        player.command(
+            Command::PlayQueue {
+                tracks: (0..200)
+                    .map(|n| track(&format!("{}", 4_000_000 + n), "Titre"))
+                    .collect(),
+                start: 0,
+                context: None,
+            },
+            0,
+        );
+        let gaps = Gaps::default();
+        let channel = player.party();
+        let mut rows = NextRows::default();
+        // This core has no server: the rows fail and the fault policy skips a
+        // few of them (each skip IS a queue change), then stalls. The builds
+        // are bounded by the versions the queue went through, never by ticks.
+        let first = player.queue_version();
+        for _ in 0..100 {
+            let _ = snapshot_with(&player, &channel, &gaps, &mut rows);
+        }
+        let versions = player.queue_version() - first + 1;
+        println!(
+            "row builds over 100 ticks: {} ({versions} queue versions)",
+            rows.builds()
+        );
+        assert!(
+            rows.builds() <= versions,
+            "{} builds for {versions} versions",
+            rows.builds()
+        );
+        assert!(rows.builds() <= 5, "not one build per tick");
+
+        // The queue changes: the very next tick reads the new next row, the
+        // same one an uncached read finds.
+        player.command(Command::ClearUpcoming, 1);
+        let before = rows.builds();
+        let mut checked = false;
+        for _ in 0..50 {
+            let version = player.queue_version();
+            let cached = snapshot_with(&player, &channel, &gaps, &mut rows).expect("a row");
+            let fresh = snapshot(&player, &channel, &gaps).expect("a row");
+            if player.queue_version() == version {
+                let id = |line: &Snapshot| {
+                    line.next
+                        .as_ref()
+                        .and_then(|n| n.track.clone())
+                        .map(|t| t.id)
+                };
+                assert_eq!(id(&cached), id(&fresh));
+                assert!(cached.next.is_none(), "nothing comes after a cleared queue");
+                checked = true;
+                break;
+            }
+        }
+        assert!(checked, "the queue settled");
+        assert!(rows.builds() > before, "the change was rebuilt");
+        player.shutdown();
     }
 
     /// The published track is the player's own row: a title that is missing is

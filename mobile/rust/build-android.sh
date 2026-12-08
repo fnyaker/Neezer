@@ -71,13 +71,38 @@ export CARGO_BUILD_JOBS
 # deliberately NOT on the system list — it is the exact case this catches.
 SYSTEM_LIBS="libc.so libm.so libdl.so liblog.so libandroid.so libaaudio.so libOpenSLES.so libEGL.so libGLESv2.so libvulkan.so libjnigraphics.so libz.so libstdc++.so libnativehelper.so libmediandk.so libcamera2ndk.so"
 
+# The NDK this script builds with: `ANDROID_NDK_HOME` wins, else the SDK's own
+# copy. Defaulted BEFORE `--check-libs` too, so a reviewer's check finds the NDK's
+# `llvm-readelf` without exporting anything. Never fatal here: only a build needs
+# the NDK, and it says so below.
+if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+    if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+        export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+    elif [ -d "${HOME:-}/.local/share/android-sdk/ndk/$NDK_VERSION" ]; then
+        export ANDROID_NDK_HOME="$HOME/.local/share/android-sdk/ndk/$NDK_VERSION"
+    fi
+fi
+
+# One of the NDK's LLVM tools, whatever the host (`linux-x86_64`,
+# `darwin-x86_64`, …), or nothing.
+nz_ndk_tool() {
+    local tool
+    for tool in "${ANDROID_NDK_HOME:-/nonexistent}"/toolchains/llvm/prebuilt/*/bin/"$1"; do
+        if [ -x "$tool" ]; then
+            printf '%s\n' "$tool"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # `readelf` from binutils, or the NDK's own (the NDK is installed on every
 # machine and runner this app is built on).
 nz_readelf() {
     if command -v readelf >/dev/null 2>&1; then
         command -v readelf
-    elif [ -x "${ANDROID_NDK_HOME:-}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" ]; then
-        printf '%s\n' "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+    elif nz_ndk_tool llvm-readelf; then
+        :
     else
         printf 'build-android.sh: no readelf (binutils or the NDK): the link guard cannot run\n' >&2
         return 1
@@ -94,8 +119,8 @@ needed_of() {
 nz_nm() {
     if command -v nm >/dev/null 2>&1; then
         command -v nm
-    elif [ -x "${ANDROID_NDK_HOME:-}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" ]; then
-        printf '%s\n' "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+    elif nz_ndk_tool llvm-nm; then
+        :
     else
         printf 'build-android.sh: no nm (binutils or the NDK): the JNI export guard cannot run\n' >&2
         return 1
@@ -137,7 +162,7 @@ check_jni_exports() {
 # `check_libs <dir>` where <dir>/<abi>/libnz_ffi.so are the libraries an APK
 # carries. Answers 1 and names every offender.
 check_libs() {
-    local dir="$1" abi so name missing=0 checked=0
+    local dir="$1" abi so name needed missing=0 checked=0
     for abi in "${TARGETS[@]}"; do
         so="$dir/$abi/libnz_ffi.so"
         if [ ! -f "$so" ]; then
@@ -146,6 +171,15 @@ check_libs() {
             continue
         fi
         checked=$((checked + 1))
+        # Captured first: a here-string hides its command's status from
+        # `set -e`, so a missing `readelf` used to read one empty line and
+        # answer OK (measured: exit 0 with no readelf on PATH).
+        if ! needed="$(needed_of "$so")"; then
+            printf 'build-android.sh: %s/libnz_ffi.so : dépendances illisibles, la vérification échoue\n' \
+                "$abi" >&2
+            missing=1
+            continue
+        fi
         while read -r name; do
             [ -n "$name" ] || continue
             case " $SYSTEM_LIBS " in
@@ -155,7 +189,7 @@ check_libs() {
             printf 'build-android.sh: %s/libnz_ffi.so dépend de %s, qu’Android ne fournit pas et que l’APK n’embarque pas\n' \
                 "$abi" "$name" >&2
             missing=1
-        done <<<"$(needed_of "$so")"
+        done <<<"$needed"
     done
     if [ "$checked" -eq 0 ]; then
         printf 'build-android.sh: aucune bibliothèque à vérifier dans %s\n' "$dir" >&2
@@ -174,14 +208,8 @@ if [ "${1:-}" = "--check-libs" ]; then
 fi
 
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-    if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
-        export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-    elif [ -d "$HOME/.local/share/android-sdk/ndk/$NDK_VERSION" ]; then
-        export ANDROID_NDK_HOME="$HOME/.local/share/android-sdk/ndk/$NDK_VERSION"
-    else
-        echo "build-android.sh: no NDK $NDK_VERSION; set ANDROID_NDK_HOME" >&2
-        exit 1
-    fi
+    echo "build-android.sh: no NDK $NDK_VERSION; set ANDROID_NDK_HOME" >&2
+    exit 1
 fi
 
 GENERATED=../android/bridge/build/generated/uniffi

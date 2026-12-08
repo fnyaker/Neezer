@@ -57,6 +57,15 @@ impl Default for Transport {
     }
 }
 
+/// The queue as the store keeps it, copied out of the machine.
+pub struct QueueRecord {
+    index: usize,
+    position_ms: u64,
+    context: Option<String>,
+    entries: Vec<Entry>,
+    transport: Transport,
+}
+
 /// The persistence seam: the queue, the transport and the audio settings.
 pub struct Store<'a> {
     cache: &'a nz_cache::Cache,
@@ -70,26 +79,55 @@ impl<'a> Store<'a> {
     /// Writes the queue and the transport. Answers the number of entries the
     /// store kept (a 4 000-row queue is windowed around the playhead).
     pub fn save_queue(&self, machine: &PlayerState) -> usize {
-        let snapshot = machine.snapshot();
-        let entries: Vec<Entry> = snapshot.queue.clone();
-        let context = snapshot
-            .context
-            .as_ref()
-            .and_then(|context| serde_json::to_string(context).ok());
-        let index = snapshot.index.max(0) as usize;
-        let position_ms = (snapshot.position.max(0.0) * 1000.0) as u64;
+        self.write_queue(Self::record(machine))
+    }
+
+    /// What [`Store::write_queue`] writes, read from the machine and nothing
+    /// more: ONE copy of the rows the store keeps (the window around the
+    /// playhead, never the whole queue), no shuffle order to rebuild. Cheap
+    /// enough to take under the machine's lock; the JSON and the database write
+    /// happen after it is released.
+    pub fn record(machine: &PlayerState) -> QueueRecord {
+        let index = machine.index().max(0) as usize;
+        let queue = machine.queue();
+        let start = nz_cache::queue::window_start(queue.len(), index);
+        let end = (start + nz_cache::MAX_QUEUE_ENTRIES).min(queue.len());
+        let entries: Vec<Entry> = queue[start..end]
+            .iter()
+            .map(|entry| Entry::clone(entry))
+            .collect();
+        QueueRecord {
+            index: index.saturating_sub(start),
+            position_ms: (machine.current_time().max(0.0) * 1000.0) as u64,
+            context: machine
+                .context()
+                .and_then(|context| serde_json::to_string(context).ok()),
+            entries,
+            transport: Transport {
+                shuffle: machine.shuffle(),
+                repeat: machine.repeat(),
+                volume: machine.volume(),
+                muted: machine.muted(),
+                autoplay: machine.autoplay(),
+            },
+        }
+    }
+
+    /// Writes a [`QueueRecord`]: the queue document, then the transport.
+    pub fn write_queue(&self, record: QueueRecord) -> usize {
+        let QueueRecord {
+            index,
+            position_ms,
+            context,
+            entries,
+            transport,
+        } = record;
         let kept = self
             .cache
             .queue()
             .save(&QueueSnapshot::new(index, position_ms, context, entries))
             .unwrap_or(0);
-        self.save_transport(&Transport {
-            shuffle: snapshot.shuffle,
-            repeat: snapshot.repeat,
-            volume: snapshot.volume,
-            muted: snapshot.muted,
-            autoplay: snapshot.autoplay,
-        });
+        self.save_transport(&transport);
         kept
     }
 

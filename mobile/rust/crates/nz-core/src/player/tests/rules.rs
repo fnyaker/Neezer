@@ -58,6 +58,39 @@ fn three_unplayable_rows_are_skipped_and_the_fourth_stops_the_list() {
     player.shutdown();
 }
 
+/// MOBILERS04-07: a command of the person gives the link a fresh retry ladder
+/// (`Faults::reloaded`, `NativeAudio.kt#cancelRetry`), and the skip streak
+/// survives. Before, nothing called `reloaded()`: a tap on Lecture after two
+/// failed retries went straight to the 10 s step, then the stall.
+#[test]
+fn a_tap_gives_a_failing_title_a_fresh_retry_ladder() {
+    let dir = TempDir::new("fault-reloaded");
+    let bench = Bench::start();
+    bench.refuse("down", "deezer_unreachable");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref("down")],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    // The event: the policy has spent one retry.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while player.lock().faults.retries() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no retry was counted");
+        let _ = pump(&mut sink, 0.05);
+    }
+    let before = player.lock().faults.retries();
+    player.command(Command::Play, 2);
+    let after = player.lock().faults.retries();
+    println!("MEASURE retries before the tap {before}, after {after}");
+    assert_eq!(after, 0, "the tap starts a fresh ladder");
+    player.shutdown();
+}
+
 /// `repeat=one` is a title the person asked to hear again: a fault there STALLS
 /// instead of advancing past it (the old app's own rule).
 #[test]
@@ -1032,10 +1065,11 @@ fn a_burst_of_next_in_a_flow_ends_playing() {
     player.shutdown();
 }
 
-/// A sleep timer of zero… a `Minutes` timer pauses the transport at its own
-/// deadline, and the label counts down (nothing is invented on screen).
+/// A `Minutes` timer's label says what is left (nothing is invented on screen),
+/// and clearing it clears the label. The deadline itself — the fade and the
+/// pause — is `a_sleep_timer_fades_out_then_pauses_at_its_deadline`.
 #[test]
-fn a_sleep_timer_pauses_at_its_deadline() {
+fn a_sleep_timer_label_counts_its_minutes() {
     let dir = TempDir::new("sleep");
     let bench = Bench::start();
     let cos = Fixture::Tone440.write(dir.path());
@@ -1063,6 +1097,196 @@ fn a_sleep_timer_pauses_at_its_deadline() {
     );
     player.set_sleep(None);
     assert!(player.snapshot().sleep.is_none());
+    player.shutdown();
+}
+
+/// A minutes timer's last 15 s bring the level down (`sleep.js#fadeAt`,
+/// `(left / 15 s)²`) and its deadline PAUSES the transport — measured on the
+/// engine's output, not on the label. Before the fix the tick never handed the
+/// fade to the engine: full level until the deadline, then a hard cut
+/// (measured: peak 0.50 two seconds before the end).
+#[test]
+fn a_sleep_timer_fades_out_then_pauses_at_its_deadline() {
+    let dir = TempDir::new("sleep-fade");
+    let bench = Bench::start();
+    let noise = Fixture::Noise45.write(dir.path());
+    bench.track("a", &noise);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let full = peak(&pump(&mut sink, 0.5));
+
+    // 3 s left: inside the fade from the start, at (3/15)² = 4 % and falling.
+    player.set_sleep_in_ms(3_000);
+    let _ = pump(&mut sink, 0.4);
+    let fading = peak(&pump(&mut sink, 0.5));
+    // The deadline is the event: the transport pauses, and nothing loud is
+    // heard on the way (the fade restored to 1 before the pause would be).
+    let paused = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.state == PlayState::Paused
+    });
+    let loudest_after = peak(&pump(&mut sink, 0.3));
+    println!(
+        "MEASURE sleep fade: full {full:.3}, fading {fading:.4}, after the deadline {loudest_after:.4}, state {:?}, sleep {:?}",
+        paused.state, paused.sleep
+    );
+    assert!(full > 0.1, "the reference is audible: {full}");
+    assert!(
+        fading < full * 0.1,
+        "2.5 s before the end the level is faded: {fading:.4} vs {full:.3}"
+    );
+    assert_eq!(paused.state, PlayState::Paused, "the deadline pauses");
+    assert!(paused.sleep.is_none(), "the timer is spent");
+    assert!(
+        loudest_after < 0.01,
+        "nothing is heard after the deadline: {loudest_after:.4}"
+    );
+    player.shutdown();
+}
+
+/// « À la fin du titre » (`lib/sleep.js#finishSleepAtTrackEnd`): the row that
+/// plays is finished, the next one is lined up PAUSED, and the timer is spent.
+/// Before the fix nothing read `at_end_of_track()`: « b » started and played on
+/// (measured: state Playing on index 1, peak 0.5 after the seam).
+#[test]
+fn a_sleep_timer_at_the_end_of_the_track_pauses_on_the_next_row() {
+    let dir = TempDir::new("sleep-end");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    bench.track("a", &tone);
+    bench.track("b", &tone);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    player.set_sleep(Some(SleepTimer::EndOfTrack));
+    assert_eq!(
+        player.snapshot().sleep.map(|sleep| sleep.at_end_of_track),
+        Some(true)
+    );
+
+    // The event: the queue leaves « a ». It must arrive paused.
+    let after = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        snapshot.index != Some(0) || snapshot.state != PlayState::Playing
+    });
+    // Let a wrongly started voice reach the speaker before listening.
+    let _ = pump(&mut sink, 0.3);
+    let heard = pump(&mut sink, 0.5);
+    let snapshot = player.snapshot();
+    println!(
+        "MEASURE sleep end of track: {:?} index {:?} (first change {:?} {:?}), peak after {:.4}, sleep {:?}",
+        snapshot.state,
+        snapshot.index,
+        after.state,
+        after.index,
+        peak(&heard),
+        snapshot.sleep
+    );
+    assert_eq!(snapshot.state, PlayState::Paused, "the timer pauses");
+    assert_eq!(
+        snapshot.index,
+        Some(1),
+        "the next row is lined up, as on the web"
+    );
+    assert!(snapshot.sleep.is_none(), "the timer is spent");
+    assert!(
+        peak(&heard) < 0.01,
+        "nothing is heard after the end: peak {:.4}",
+        peak(&heard)
+    );
+    player.shutdown();
+}
+
+/// A paused queue that nothing changes is NOT written again: the periodic save
+/// exists for the position of a row that plays. Before the fix every tick past
+/// 5 s rewrote the whole document under the machine lock (measured: 2 writes
+/// in 2 checks while paused; ~1.5 MB each for 4 000 shuffled rows). A real
+/// change is still saved.
+#[test]
+fn an_idle_queue_is_not_rewritten_and_a_real_change_is_saved() {
+    let dir = TempDir::new("persist-idle");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    for id in ["a", "b", "c"] {
+        bench.track(id, &tone);
+    }
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![
+                track_ref_of("a", 3),
+                track_ref_of("b", 3),
+                track_ref_of("c", 3),
+            ],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    player.command(Command::Pause, 2);
+    let _ = pump_until(&mut sink, &player, 5.0, |snapshot| {
+        snapshot.state == PlayState::Paused
+    });
+
+    // The event is the worker's own periodic check, counted: let one pass so the
+    // paused position is on disk, then two more must write nothing.
+    let (_, checks) = player.persist_counts();
+    let mut wait_checks = |target: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while player.persist_counts().1 < target {
+            assert!(std::time::Instant::now() < deadline, "no periodic check");
+            let _ = pump(&mut sink, 0.05);
+        }
+    };
+    wait_checks(checks + 1);
+    let (writes_before, checks_before) = player.persist_counts();
+    wait_checks(checks_before + 2);
+    let (writes_after, checks_after) = player.persist_counts();
+    println!(
+        "MEASURE idle persist: {} writes in {} periodic checks while paused",
+        writes_after - writes_before,
+        checks_after - checks_before
+    );
+    assert_eq!(
+        writes_after, writes_before,
+        "a paused, unchanged queue is not rewritten"
+    );
+
+    // A real change (the playhead moves) is written, and is what a restart reads.
+    player.command(Command::Next, 3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while player.persist_counts().0 == writes_after {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the change was never saved"
+        );
+        let _ = pump(&mut sink, 0.05);
+    }
+    let stored = crate::player::Store::new(player.core.cache())
+        .load_queue()
+        .expect("a stored queue");
+    assert_eq!(
+        stored.index, 1,
+        "the saved queue names the row the person moved to"
+    );
     player.shutdown();
 }
 

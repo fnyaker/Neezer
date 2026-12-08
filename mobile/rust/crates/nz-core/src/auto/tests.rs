@@ -290,6 +290,30 @@ async fn the_downloads_come_from_the_device_and_cost_no_request() {
     core.shutdown();
 }
 
+/// A node fetched fine is the car's answer even when its device copy cannot be
+/// written (a full or broken cache directory): the store's own contract, "a copy
+/// that cannot be written never costs the car". Here the copies' directory is a
+/// FILE, so every write fails.
+#[tokio::test]
+async fn a_copy_that_cannot_be_written_never_costs_the_car() {
+    let (server, dir, core) = configured().await;
+    std::fs::write(dir.cache_dir().join("auto"), b"not a directory").expect("the blocker");
+
+    let browsed = core
+        .auto_children(FAVORITES)
+        .await
+        .expect("the answer is in hand, the copy is only a copy");
+    assert_eq!(browsed.len(), MAX_CHILDREN);
+    assert_eq!(server.count_of("/api/me/favorites"), 1);
+
+    match core.auto_play(RECENT).await.expect("Récents se joue") {
+        Play::Queue(tracks) => assert_eq!(tracks.len(), 2),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(server.count_of("/api/history"), 1, "one request, used");
+    core.shutdown();
+}
+
 /// An id the tree did not build names nothing: no route, no file, no query.
 #[test]
 fn a_media_id_the_tree_did_not_build_is_refused() {
@@ -305,6 +329,11 @@ fn a_media_id_the_tree_did_not_build_is_refused() {
         "neezer:playlist:",
         "neezer:track:a/b",
         "neezer:track:a#b",
+        // A dot segment is resolved by the URL parser: `/playlist/..` would be
+        // a GET on `/api/`, another route.
+        "neezer:playlist:..",
+        "neezer:playlist:.",
+        "neezer:track:..",
     ] {
         assert_eq!(parse(id), None, "{id:?} doit être refusé");
     }

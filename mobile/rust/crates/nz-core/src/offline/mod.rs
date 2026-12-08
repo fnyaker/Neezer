@@ -127,10 +127,9 @@ struct Inner {
     /// diagnostic log and for the acceptance's own number.
     cap: Mutex<Option<u64>>,
     stop: AtomicBool,
-    /// The loop's own lock: it sleeps here and every request wakes it, so a
-    /// click never waits for the next poll.
-    gate: Mutex<()>,
-    wake: Condvar,
+    /// The loop sleeps here and every request rings it, so a click never waits
+    /// for the next poll.
+    bell: Doorbell,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -217,8 +216,7 @@ impl Offline {
             meter: Mutex::new(LinkMeter::new()),
             cap: Mutex::new(None),
             stop: AtomicBool::new(false),
-            gate: Mutex::new(()),
-            wake: Condvar::new(),
+            bell: Doorbell::default(),
             thread: Mutex::new(None),
         });
         let offline = Arc::new(Offline {
@@ -265,8 +263,7 @@ impl Offline {
     }
 
     fn wake(&self) {
-        let _gate = lock(&self.inner.gate);
-        self.inner.wake.notify_all();
+        self.inner.bell.ring();
     }
 
     /// Point the worker at the session's client, when it changed.
@@ -328,10 +325,14 @@ impl Offline {
         // the failures of ITS members as the store links them (`set_work`), so
         // a set queued by another surface (a LAN playlist, an older build) with
         // no labels here still shows its causes and its « Réessayer ».
+        let by_track = label_index(&labels);
         let sentences: HashMap<&str, String> = snapshot
             .failures
             .iter()
-            .map(|failure| (failure.track.as_str(), failure_sentence(failure, &labels)))
+            .map(|failure| {
+                let label = by_track.get(failure.track.as_str()).copied();
+                (failure.track.as_str(), failure_sentence_of(failure, label))
+            })
             .collect();
         let mut sets: Vec<SetRow> = snapshot
             .sets
@@ -514,12 +515,15 @@ impl Offline {
     /// whose label was lost shows its id, like the SPA's `slimTrack` fallback.
     pub fn downloads(&self) -> Vec<DownloadRow> {
         let snapshot = self.inner.worker.snapshot();
-        let labels = self.labels();
+        // Read under the lock, never cloned, and indexed once: a scan of every
+        // set per title was O(titles × labels) — 8 000 × 8 000 on a big device.
+        let labels = lock(&self.inner.labels);
+        let by_track = label_index(&labels);
         let mut rows: Vec<DownloadRow> = snapshot
             .downloaded
             .iter()
             .map(|id| {
-                let label = find_label(&labels, id);
+                let label = by_track.get(id.as_str()).copied();
                 DownloadRow {
                     key: id.clone(),
                     title: label
@@ -538,6 +542,8 @@ impl Offline {
             .collect();
         // Most recent first, the SPA's own order (`listDownloads` sorts by
         // `lastPlayedAt`, then `addedAt` for a title never played).
+        drop(by_track);
+        drop(labels);
         rows.sort_by(|a, b| {
             b.added_at
                 .cmp(&a.added_at)
@@ -600,10 +606,21 @@ impl Offline {
     /// `lib/offline.js#isDownloaded` over a queue: what the "only downloaded"
     /// filter keeps. `offline_only` decides whether anything is filtered at all,
     /// and the caller applies it only when the link is down.
+    ///
+    /// Through the aliases, like [`Offline::is_downloaded`]: a queue keyed by
+    /// row UUIDs keeps the titles stored under their stream ids. One pass over
+    /// the aliases, then one lookup per row.
     pub fn keep_downloaded(&self, keys: &[String]) -> Vec<String> {
         let downloaded = Arc::clone(&self.inner.worker.snapshot().downloaded);
+        let aliases = lock(&self.inner.aliases);
+        let rows: HashSet<&str> = aliases
+            .values()
+            .flat_map(|pairs| pairs.iter())
+            .filter(|(stream, _)| downloaded.contains(stream))
+            .map(|(_, row)| row.as_str())
+            .collect();
         keys.iter()
-            .filter(|key| downloaded.contains(*key))
+            .filter(|key| downloaded.contains(*key) || rows.contains(key.as_str()))
             .cloned()
             .collect()
     }
@@ -763,7 +780,11 @@ impl Offline {
                         .collect(),
                 },
             );
-            save_labels(self.inner.core.cache(), &labels);
+            save_labels(
+                self.inner.core.cache(),
+                &labels,
+                std::slice::from_ref(&context),
+            );
         }
         {
             let mut pairs: Vec<(String, String)> = resolved
@@ -839,7 +860,11 @@ impl Offline {
         {
             let mut labels = lock(&self.inner.labels);
             labels.remove(&context);
-            save_labels(self.inner.core.cache(), &labels);
+            save_labels(
+                self.inner.core.cache(),
+                &labels,
+                std::slice::from_ref(&context),
+            );
         }
         lock(&self.inner.aliases).remove(&context);
         save_alias(self.inner.core.cache(), &context, &[]);
@@ -874,11 +899,16 @@ impl Offline {
         self.inner.worker.drop_track(key);
         {
             let mut labels = lock(&self.inner.labels);
-            for queued in labels.values_mut() {
+            let mut touched = Vec::new();
+            for (context, queued) in labels.iter_mut() {
+                let before = queued.tracks.len();
                 queued.tracks.retain(|label| label.id != key);
+                if queued.tracks.len() != before {
+                    touched.push(context.clone());
+                }
             }
             labels.retain(|_, queued| !queued.tracks.is_empty());
-            save_labels(self.inner.core.cache(), &labels);
+            save_labels(self.inner.core.cache(), &labels, &touched);
         }
         self.wake();
         Ok(())
@@ -899,8 +929,9 @@ impl Offline {
         }
         {
             let mut labels = lock(&self.inner.labels);
+            let touched: Vec<String> = labels.keys().cloned().collect();
             labels.clear();
-            save_labels(self.inner.core.cache(), &labels);
+            save_labels(self.inner.core.cache(), &labels, &touched);
         }
         {
             let mut aliases = lock(&self.inner.aliases);
@@ -1088,7 +1119,9 @@ impl Offline {
         if let Some(rate) = rate.filter(|rate| *rate > 0.0) {
             api.set_bulk_cap_from_stream(Some(rate as u64));
             *lock(&self.inner.cap) = nz_api::bulk_cap_from_stream(Some(rate as u64));
-        } else if stale || rate == Some(0.0) {
+        } else if stale {
+            // Only STALE_AFTER without a byte lifts the cap (one quiet second
+            // between two bursts of the stream does not).
             api.set_bulk_cap_from_stream(None);
             *lock(&self.inner.cap) = None;
         }
@@ -1112,6 +1145,33 @@ impl Offline {
     }
 }
 
+/// A wake-up that is never lost: a ring while the loop is busy (between two
+/// waits) is KEPT and ends the next wait at once. A bare `Condvar` without a
+/// predicate dropped it, and the click that rang waited up to `IDLE_POLL`.
+#[derive(Default)]
+struct Doorbell {
+    rung: Mutex<bool>,
+    bell: Condvar,
+}
+
+impl Doorbell {
+    fn ring(&self) {
+        *lock(&self.rung) = true;
+        self.bell.notify_all();
+    }
+
+    /// Sleep until a ring (one that came before this call included) or
+    /// `timeout`; answers whether it was a ring. The ring is consumed.
+    fn wait(&self, timeout: Duration) -> bool {
+        let rung = lock(&self.rung);
+        let (mut rung, _) = self
+            .bell
+            .wait_timeout_while(rung, timeout, |rung| !*rung)
+            .unwrap_or_else(|error| error.into_inner());
+        std::mem::take(&mut *rung)
+    }
+}
+
 /// The loop: sample the link while a download is queued, and publish when the
 /// worker's version moved. Nothing is published on a timer — the version is what
 /// decides (`nz-offline` bumps it only on change).
@@ -1126,13 +1186,7 @@ fn run(inner: Arc<Inner>) {
             let snapshot = inner.worker.snapshot();
             snapshot.progress.pending + snapshot.progress.active > 0 && !inner.worker.paused()
         };
-        {
-            let gate = lock(&inner.gate);
-            let _ = inner
-                .wake
-                .wait_timeout(gate, if busy { BUSY_POLL } else { IDLE_POLL })
-                .unwrap_or_else(|error| error.into_inner());
-        }
+        inner.bell.wait(if busy { BUSY_POLL } else { IDLE_POLL });
         if inner.stop.load(Ordering::Acquire) {
             return;
         }
@@ -1236,12 +1290,19 @@ fn save_alias(cache: &nz_cache::Cache, context: &str, pairs: &[(String, String)]
     }
 }
 
-/// Persist the labels: one statement per set, and the index.
-fn save_labels(cache: &nz_cache::Cache, labels: &HashMap<String, QueuedSet>) {
+/// Persist the sets a change `touched` — one statement each, a DELETE for a set
+/// that is gone — and the index. The other sets' blobs are as they were: every
+/// set used to be rewritten on each change (a 4 000-title playlist re-encoded
+/// for one bin elsewhere), and a removed set's blob was never deleted.
+fn save_labels(cache: &nz_cache::Cache, labels: &HashMap<String, QueuedSet>, touched: &[String]) {
     let contexts: Vec<String> = labels.keys().cloned().collect();
-    for (context, queued) in labels {
+    for context in touched {
         let key = format!("{KEY_SET_PREFIX}{context}");
-        if let Err(error) = cache.kv().set(&key, queued) {
+        let saved = match labels.get(context) {
+            Some(queued) => cache.kv().set(&key, queued),
+            None => cache.kv().delete(&key).map(|_| ()),
+        };
+        if let Err(error) = saved {
             warn!(context, %error, "libellés des téléchargements non enregistrés");
         }
     }
@@ -1257,9 +1318,24 @@ fn find_label<'a>(labels: &'a HashMap<String, QueuedSet>, track: &str) -> Option
         .find(|label| label.id == track)
 }
 
+/// Every title's label, by stream id, in ONE pass: the label [`find_label`]
+/// answers for each (the first set met in the map's own order wins, so the two
+/// agree title for title).
+fn label_index(labels: &HashMap<String, QueuedSet>) -> HashMap<&str, &TrackLabel> {
+    let mut index = HashMap::new();
+    for label in labels.values().flat_map(|queued| queued.tracks.iter()) {
+        index.entry(label.id.as_str()).or_insert(label);
+    }
+    index
+}
+
 /// One French sentence for a failed title: « titre — cause ».
 fn failure_sentence(failure: &nz_offline::Failure, labels: &HashMap<String, QueuedSet>) -> String {
-    let title = find_label(labels, &failure.track)
+    failure_sentence_of(failure, find_label(labels, &failure.track))
+}
+
+fn failure_sentence_of(failure: &nz_offline::Failure, label: Option<&TrackLabel>) -> String {
+    let title = label
         .map(|label| label.title.clone())
         .filter(|title| !title.is_empty())
         .or_else(|| (!failure.title.is_empty()).then(|| failure.title.clone()))

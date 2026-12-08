@@ -2741,3 +2741,11 @@ first.
   list (the rule as specified accepts the peer's copy; a later "upgrade" job is a separate decision).
 - The web player as a node (no mDNS, no raw QUIC in a browser).
 - iOS (the `External` discovery seam and Bonjour notes above are what it will need).
+
+## Le nœud du téléphone appartient à une session (audit, 2026-12-08)
+
+- `lan::get()` ne rend jamais le nœud d'une session finie (`<origine> <id>`, kv `lan.owner`), et `attach` le remplace.
+- Une identité inscrite par une autre session est effacée au démarrage, avant d'être chargée.
+- `lan::end_session` efface la clé, la confiance et les pairs, puis envoie `DELETE /devices/self`. `Core::logout` doit l'appeler AVANT `api.logout()`.
+- Pourquoi : sur un téléphone partagé, le compte B héritait de l'attestation et des pairs de A. Test : 2 inscriptions pour 2 comptes.
+- Un écouteur inscrit avant le nœud (`LanHost.install`) démarre le fil `nz-lan-watch` dès `LanCore::start`. Sinon NSD annonçait l'ancien port.

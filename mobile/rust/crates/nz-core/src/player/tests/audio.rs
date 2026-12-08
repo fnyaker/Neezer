@@ -120,8 +120,11 @@ fn the_crossfade_is_equal_power() {
         "crossfade: {worst:.2} dB worst deviation from the steady level ({steady:.2} dBFS), {} windows",
         levels.len()
     );
+    // 0.5 dB, the doc's own number (measured 0.15 dB). A LINEAR fade of two
+    // uncorrelated tones dips by 10·log10(0.5² + 0.5²) = −3.01 dB mid-seam,
+    // which the old 3.5 dB bound let pass.
     assert!(
-        worst <= 3.5,
+        worst <= 0.5,
         "the fade dips or bumps by {worst:.2} dB from the steady level"
     );
     player.shutdown();
@@ -339,6 +342,104 @@ fn the_normalisation_does_nothing_without_loudness() {
         delta_db.abs() < 0.1,
         "the setting invented {delta_db:.2} dB for a track the server has no loudness for"
     );
+    player.shutdown();
+}
+
+/// **A failed `/api/gains` is not a measurement.** The server busy for one
+/// request (a `503`) must not leave the eight rows of its window « measured as
+/// absent » for the whole session: the next row asks again, and plays at the
+/// level the server measured. Before the fix the failure was memoised as `None`
+/// for every row of the window (measured: 1 request, « b » at +0.00 dB).
+#[test]
+fn a_failed_gains_request_is_asked_again() {
+    let dir = TempDir::new("gains-retry");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    bench.track("a", &tone);
+    bench.track("b", &tone);
+    bench.gains("a", Some(0.0));
+    bench.gains("b", Some(0.0));
+    bench.fail_gains(1);
+    // The file's own level (Off, a player of its own): what « b » would play at
+    // with no measurement.
+    let unity = rms(&reference_frames(&tone, 0.5));
+
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.normalization = crate::player::Normalization::High;
+    player.set_audio(audio);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    player.command(Command::Next, 2);
+    let _ = pump_until(&mut sink, &player, 15.0, |snapshot| {
+        snapshot.index == Some(1)
+            && snapshot.state == PlayState::Playing
+            && player.engine.current_id().as_deref() == Some("b")
+            && player.position().position_s > 0.3
+    });
+    let normalised = rms(&pump(&mut sink, 0.5));
+    let delta_db = 20.0 * (normalised / unity).log10();
+    println!(
+        "MEASURE gains after a failed request: {} requests, « b » at {delta_db:+.2} dB from the file's level",
+        gains_asked(&bench)
+    );
+    assert!(
+        gains_asked(&bench) >= 2,
+        "the failed request is asked again"
+    );
+    assert!(
+        (-11.5..=-9.5).contains(&delta_db),
+        "« b » plays at the measured level (-10.4 dB for 0 LUFS at High): {delta_db:+.2} dB"
+    );
+    player.shutdown();
+}
+
+/// USER-VOLUME: the volume bar and the mute change the SOUND at once, not only
+/// the number on screen. Before, `SetVolume`/`ToggleMute` updated the machine
+/// and nothing pushed them to the mixer (measured: the level unchanged at 0.3).
+#[test]
+fn the_volume_and_the_mute_reach_the_mixer_at_once() {
+    let dir = TempDir::new("volume");
+    let bench = Bench::start();
+    let noise = Fixture::Noise45.write(dir.path());
+    bench.track("a", &noise);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let full = rms(&pump(&mut sink, 0.5));
+    player.command(Command::SetVolume { v: 0.3 }, 2);
+    // The mixer ramps over 20 ms: one 50 ms buffer later it is there.
+    let _ = pump(&mut sink, 0.05);
+    let lowered = rms(&pump(&mut sink, 0.5));
+    player.command(Command::ToggleMute, 3);
+    let _ = pump(&mut sink, 0.05);
+    let muted = peak(&pump(&mut sink, 0.3));
+    println!(
+        "MEASURE volume: full rms {full:.4}, at 0.3 {lowered:.4} (ratio {:.3}), muted peak {muted:.4}",
+        lowered / full
+    );
+    assert!(
+        (0.25..=0.35).contains(&(lowered / full)),
+        "SetVolume(0.3) brings the sound to 0.3: ratio {:.3}",
+        lowered / full
+    );
+    assert!(muted < 0.001, "the mute silences the mixer: {muted:.4}");
     player.shutdown();
 }
 

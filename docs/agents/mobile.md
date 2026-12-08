@@ -9934,3 +9934,43 @@ bougeait pas. `player/tests/skip.rs` tient chaque cause (chacun échoue sur l'an
   `CMAKE_GENERATOR="Unix Makefiles" CMAKE_TOOLCHAIN_FILE_x86_64_linux_android=<un .cmake qui pose
   CMAKE_SYSTEM_NAME Linux et gcc> CC_x86_64_linux_android=gcc cargo clippy -p nz-droid-audio
   --target x86_64-linux-android` (opusic-sys se construit pour l'hôte ; rien n'est lié).
+
+## Audit complet, lot 5 : le cœur Rust (2026-12-08)
+
+Règles trouvées en corrigeant `nz-core` (tranches mobilers01, 03, 04, 05). Chaque règle a un test qui échouait avant.
+
+- **Volume :** `SetVolume` et `ToggleMute` poussent le volume au mixeur dans `Player::command`.
+  - Avant, seuls un réglage d'égaliseur ou une baisse temporaire l'appliquaient : la barre « ne faisait rien ».
+  - Mesuré : rapport de niveau 0,997 → 0,299 après `SetVolume(0.3)`.
+- **Minuterie « fin du titre » :**
+  - Tant qu'elle est armée, la seconde voix est REFUSÉE (`preload`/`ensure_preload`). Sinon le mixeur enchaîne sans `Ended`.
+  - À l'échéance, la file avance en pause, comme `finishSleepAtTrackEnd` du web. Crête 0,50 → 0.
+  - Le fondu appelle `apply_volume()` à chaque `FADE_TICK`. Niveau 0,333 → 0,0092 à 2,6 s de la fin.
+- **Sauvegarde de la file :** elle n'écrit que si (version, index, seconde) a bougé. Le JSON et SQLite se font hors du verrou machine. En pause : 2 écritures sur 2 contrôles → 0.
+- **`streaming` :** c'est un COMPTEUR de corps ouverts, pas un booléen, car voix courante et préchargée téléchargent en même temps. Faux dans 150/150 échantillons → 0/150.
+- **Loudness :** elle n'est mémorisée que sur une RÉPONSE. Un échec de `/api/gains` ne vaut pas « absent ».
+- **Positions d'épisode (MB3b) :**
+  - Une position acceptée est SUPPRIMÉE de `pending_progress`. Une 4xx définitive aussi.
+  - Un échec transitoire arme un recul de 2 à 60 s.
+  - Avant, le tic de 1 s renvoyait les 25 premières lignes à chaque seconde et n'atteignait jamais la 26e : 125 POST pour 5 tics → 30 POST pour 30 positions.
+- **Fautes :** `Faults::reloaded()` remet le budget de reprises à zéro sur une commande de la personne. La série de sauts ne repart qu'au démarrage d'un titre, comme `NativeAudio.kt`.
+- **Hors ligne (MB15) :**
+  - Il faut 4 s sans octet, pas 1, pour lever le plafond Bulk (`release_stale_cap` du desktop).
+  - Une mutation n'écrit que le blob du set touché, et supprime celui d'un set disparu.
+  - La boucle dort sur un `Doorbell` (Condvar + drapeau) : une sonnerie entre deux attentes n'est pas perdue.
+- **Soirée (MB20) :**
+  - L'hôte relit les lignes de la file seulement quand `queue_version` change : ≤ 5 reconstructions pour 100 tics, au lieu d'une par tic.
+  - `join` quitte la session précédente (`POST /leave`) avant de prendre un siège.
+- **Playlists :** l'annulation est une FIFO, pas une case. Un échec ou un 409 reprend toutes les écritures en attente derrière lui, et leurs requêtes ne partent pas.
+- **Égaliseur (MB12) :** le mètre de la chaîne est compté par carte (`audiofx::meter_users`). La dernière carte qui se ferme l'éteint, via `MeterSession::on_stop`.
+- **Copies disque lues, modifiées puis réécrites en parallèle :**
+  - Il faut un verrou de la lecture au renommage, et un fichier temporaire par écrivain.
+  - 3 écritures concurrentes : une carte perdue dans 172 manches sur 200 → 0.
+- **Pochettes CDN (MB2) :** elles passent par `Api::bytes_url`, en mémoire. Un temporaire disque sous un futur annulable fuit à chaque défilement.
+- **Liens (MB2) :** `links::decode` lit `%XY` comme des OCTETS. Une panique Rust traverse UniFFI et fait planter l'app pour un simple texte partagé (`%aé`).
+- **Entraînement des genres (MB18) :** les lectures (`labelled`, `pool`, `embeddings`) passent sur la voie Bulk, comme le desktop.
+- **Dossiers (MB8) :** toute écriture optimiste passe par `RestoreTree`, qui remet l'arbre gardé si la requête échoue.
+- **Nœud LAN :** il appartient à UNE session (kv `lan.owner`), voir lan-nodes.md.
+- **Tests :**
+  - Le mtime d'un fichier ne peut pas ordonner deux écritures à quelques ms d'écart sous Linux. Garder les horodatages d'ordre dans le kv, avec la même horloge.
+  - Shell : ne jamais nourrir une garde par `<<<"$(cmd)"`, qui cache le statut de `cmd` à `set -e`. `build-android.sh --check-libs` sortait 0 sans `readelf`.

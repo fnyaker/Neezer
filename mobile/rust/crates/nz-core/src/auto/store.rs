@@ -77,7 +77,15 @@ pub(super) fn write(
     if let Some(parent) = path.parent() {
         core.ensure_dir(parent)?;
     }
-    let temporary = path.with_extension("part");
+    // One temporary per writer: a car's tap and the tree's refresh of the same
+    // node may land together, and a shared `.part` would make the second
+    // rename fail (ENOENT) or publish two interleaved bodies.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temporary = path.with_extension(format!(
+        "{}-{}.part",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let inner = || -> Result<(), CoreError> {
         let body = serde_json::to_vec(items).map_err(|error| CoreError::Internal {
             detail: format!("nœud Auto {parent} : {error}"),

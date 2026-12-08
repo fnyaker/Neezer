@@ -569,3 +569,174 @@ fn every_lan_failure_has_a_french_cause() {
     // The feature's name is what `Unsupported` carries across the boundary.
     assert!(super::FEATURE.contains("proches"));
 }
+
+// --- the process's node across sessions (audit 2026-12-08, MOBILERS03-05..08) ---
+
+/// The person `/api/me` answered, kept on the core the way a login keeps it.
+fn sign_in(core: &crate::core::Core, id: &str) {
+    let me: crate::core::Me =
+        serde_json::from_value(serde_json::json!({"user": {"id": id, "name": id}}))
+            .expect("une personne");
+    core.set_me(Some(me));
+}
+
+/// The process's slot is left empty whatever the test did, so the next test (and
+/// the offline worker's `peer_downloader`) never sees a node it did not start.
+struct SlotReset;
+
+impl Drop for SlotReset {
+    fn drop(&mut self) {
+        super::shutdown();
+        super::reset();
+    }
+}
+
+/// **A node never outlives the session it enrolled as.** After a logout the
+/// process's node is no longer handed out, and the next account gets a node of
+/// its own: a fresh enrolment, not the previous person's credential.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_logged_out_session_hands_back_no_node_and_the_next_account_gets_its_own() {
+    let _one = only_one();
+    let _reset = SlotReset;
+    super::shutdown();
+    super::reset();
+    let fake = Fake::start();
+    let dir = TestDir::new("session-a-b");
+    let core = Arc::new(super::harness::core_over(&dir, &fake.base(), "Téléphone"));
+    sign_in(&core, "alice");
+    let first = super::attach(&core).await.expect("le nœud d'Alice");
+    enrolled(&first).await;
+    assert_eq!(fake.count("POST", "/api/lan/enroll"), 1);
+
+    // Logout: nobody is signed in, so nobody's node is handed out.
+    core.set_me(None);
+    assert!(
+        super::get().is_none(),
+        "le nœud d'Alice est encore rendu après sa déconnexion"
+    );
+
+    // Bob signs in on the same phone: his node is a new one, enrolled as him.
+    sign_in(&core, "bob");
+    let second = super::attach(&core).await.expect("le nœud de Bob");
+    assert!(!Arc::ptr_eq(&first, &second), "Bob a reçu le nœud d'Alice");
+    enrolled(&second).await;
+    assert_eq!(
+        fake.count("POST", "/api/lan/enroll"),
+        2,
+        "le nœud de Bob doit s'inscrire lui-même, pas reprendre l'attestation d'Alice"
+    );
+}
+
+/// **Ending a session wipes the device's LAN identity and tells the server**
+/// (lan-nodes.md, *Logout*: `DELETE /devices/self`, key gone, 0 trust rows), and
+/// forgets a refusal so the next login asks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ending_the_session_wipes_the_key_and_tells_the_server() {
+    let _one = only_one();
+    let _reset = SlotReset;
+    super::shutdown();
+    super::reset();
+    let fake = Fake::start();
+    let dir = TestDir::new("session-end");
+    let core = Arc::new(super::harness::core_over(&dir, &fake.base(), "Téléphone"));
+    sign_in(&core, "alice");
+    let node = super::attach(&core).await.expect("un nœud");
+    enrolled(&node).await;
+    let key = dir.data().join("lan").join("device.key");
+    assert!(
+        key.exists(),
+        "l'inscription a écrit la clé : {}",
+        key.display()
+    );
+
+    super::end_session(&core).await;
+    assert!(super::get().is_none(), "le nœud tourne encore");
+    assert!(!key.exists(), "la clé d'appareil survit à la déconnexion");
+    assert_eq!(
+        fake.count("DELETE", "/api/lan/devices/self"),
+        1,
+        "le serveur n'a pas été prévenu"
+    );
+    assert!(!super::unsupported());
+    drop(node);
+}
+
+/// **A listener registered before the node exists hears it from its start**
+/// (LN13): `LanHost.install` subscribes before any session, and the node's
+/// enrolment is a change it must be told about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_registered_before_the_node_hears_it() {
+    let _one = only_one();
+    let _reset = SlotReset;
+    super::shutdown();
+    super::reset();
+    let fake = Fake::start();
+    let dir = TestDir::new("pending-listener");
+    let core = Arc::new(super::harness::core_over(&dir, &fake.base(), "Téléphone"));
+    sign_in(&core, "alice");
+    let seen = Arc::new(AtomicU64::new(0));
+    super::subscribe(Arc::new(Counter(Arc::clone(&seen))));
+    let node = super::attach(&core).await.expect("un nœud");
+    enrolled(&node).await;
+    until(
+        "l'écouteur inscrit avant le nœud a été prévenu",
+        &node,
+        || seen.load(Ordering::SeqCst) >= 1,
+    )
+    .await;
+}
+
+/// **An `attach` dropped in flight does not wedge the process** (a coroutine
+/// cancelled during the feature probe): the next `attach` starts the node
+/// instead of answering « le nœud LAN démarre » for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_attach_leaves_the_slot_free() {
+    let _one = only_one();
+    let _reset = SlotReset;
+    super::shutdown();
+    super::reset();
+    let fake = Fake::start();
+    let dir = TestDir::new("cancelled-attach");
+    let core = Arc::new(super::harness::core_over(&dir, &fake.base(), "Téléphone"));
+    sign_in(&core, "alice");
+    // Polled once (it is then waiting on the probe's socket), then dropped.
+    let cancelled = tokio::time::timeout(Duration::ZERO, super::attach(&core)).await;
+    assert!(
+        cancelled.is_err(),
+        "la sonde ne peut pas répondre en un seul poll"
+    );
+    let node = super::attach(&core)
+        .await
+        .expect("un attach annulé ne doit pas bloquer le suivant");
+    enrolled(&node).await;
+}
+
+/// **The player's opener follows the process's node**: no node, no peer
+/// consulted; a node stopped and another started, the new one answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_players_opener_follows_the_node_that_runs_now() {
+    let _one = only_one();
+    let _reset = SlotReset;
+    super::shutdown();
+    super::reset();
+    let fake = Fake::start();
+    let dir = TestDir::new("source-follows");
+    let core = Arc::new(super::harness::core_over(&dir, &fake.base(), "Téléphone"));
+    sign_in(&core, "alice");
+    let opens = Arc::new(AtomicU64::new(0));
+    let source = PlayerSource::new(Arc::new(CountingInner {
+        opens: Arc::clone(&opens),
+    }));
+    assert!(!source.peer_first(), "aucun nœud : le serveur répond seul");
+    let node = super::attach(&core).await.expect("un nœud");
+    assert!(source.peer_first(), "le nœud existe : un pair est consulté");
+    drop(node);
+    super::shutdown();
+    assert!(
+        !source.peer_first(),
+        "le nœud est arrêté : l'adaptateur d'un nœud mort ne doit plus répondre"
+    );
+    let again = super::attach(&core).await.expect("un nouveau nœud");
+    assert!(source.peer_first(), "le nouveau nœud est consulté");
+    drop(again);
+}

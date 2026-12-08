@@ -556,6 +556,14 @@ fn answer_for(
                 .to_owned(),
         ),
         ("POST", "/api/admin/invites/i-new/revoke") => json(200, r#"{"revoked":true}"#.to_owned()),
+        // A renew revokes `i-old` and mints a fresh id (`webui/invites.py`).
+        ("POST", "/api/admin/invites/i-old/renew") => json(
+            201,
+            r#"{"invite":{"id":"i-renewed","note":"Léa","created":"2026-11-18T10:00:00",
+                "expires":"2026-11-25T10:00:00","state":"pending","created_by":"Nadia"},
+                "token":"tok-renewed"}"#
+                .to_owned(),
+        ),
 
         // -- the server's own settings --------------------------------------
         ("GET", "/api/settings") => json(200, server_settings_with(snapshot.quota_gb)),

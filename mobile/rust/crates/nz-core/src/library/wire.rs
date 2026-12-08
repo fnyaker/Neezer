@@ -382,7 +382,9 @@ fn summary_of(summary: &nz_model::HistorySummary) -> HistorySummaryRow {
             .iter()
             .enumerate()
             .map(|(position, entry)| TopTrack {
-                row: track_row(&entry.track, position as u32, true),
+                // The summary carries no star: playing a title often is not
+                // liking it, so the heart starts empty like any listened row.
+                row: track_row(&entry.track, position as u32, false),
                 count: entry.count,
             })
             .collect(),

@@ -395,6 +395,10 @@ pub fn order_container(
     ids: &[String],
 ) -> Vec<PlaylistCard> {
     use std::collections::HashMap;
+    // A container that is not in `folders` (deleted on another device while
+    // this screen still showed it) is the root: the rows named for it must land
+    // somewhere `emit` walks, never vanish from the tree.
+    let folder = folder.filter(|id| folders.iter().any(|known| known.id == *id));
     // Each row's new container and rank: named rows go to the target at their
     // `ids` rank; every other row keeps its container and its order (ranked
     // after the named ones, which no bucket can see).
@@ -651,6 +655,7 @@ impl Core {
             count: 0,
         });
         tree.regroup();
+        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
@@ -660,6 +665,9 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
+        if answer.is_ok() {
+            restore.accepted();
+        }
         answer
     }
 
@@ -682,6 +690,7 @@ impl Core {
             })?;
         folder.title = title.to_owned();
         tree.regroup();
+        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
@@ -691,6 +700,9 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
+        if answer.is_ok() {
+            restore.accepted();
+        }
         answer
     }
 
@@ -714,6 +726,7 @@ impl Core {
         tree.folders.retain(|folder| folder.id != id);
         tree.playlists = order_container(&tree.playlists, &tree.folders, None, &root_ids);
         tree.regroup();
+        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
@@ -723,6 +736,9 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
+        if answer.is_ok() {
+            restore.accepted();
+        }
         answer
     }
 
@@ -733,6 +749,7 @@ impl Core {
         let mut tree = self.tree_now().await?;
         tree.folders = order_folders(&tree.folders, ids);
         tree.regroup();
+        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let ids: Vec<String> = tree
             .folders
@@ -747,6 +764,9 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
+        if answer.is_ok() {
+            restore.accepted();
+        }
         answer
     }
 
@@ -759,8 +779,18 @@ impl Core {
     ) -> Result<LibraryTree, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
+        // The same guard as `move_playlist_to`: a folder that is gone is a
+        // cause, not a request the server can only refuse.
+        if let Some(folder) = folder
+            && tree.folder(folder).is_none()
+        {
+            return Err(CoreError::Invalid {
+                detail: "Ce dossier n'existe plus".to_owned(),
+            });
+        }
         tree.playlists = order_container(&tree.playlists, &tree.folders, folder, ids);
         tree.regroup();
+        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
@@ -770,6 +800,9 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
+        if answer.is_ok() {
+            restore.accepted();
+        }
         answer
     }
 
@@ -813,6 +846,7 @@ impl Core {
             .collect();
         tree.playlists = order_container(&tree.playlists, &tree.folders, folder, &ids);
         tree.regroup();
+        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
@@ -822,6 +856,9 @@ impl Core {
         }
         .await;
         note_traffic(self, &api, before);
+        if answer.is_ok() {
+            restore.accepted();
+        }
         answer
     }
 
@@ -985,6 +1022,7 @@ impl Core {
         let body = answer?;
         // « Mes fichiers » and the quota changed: the copies on disk are stale.
         store::forget(self, store::UPLOAD_USAGE, "");
+        store::forget(self, store::LOCAL, "");
         Ok(wire::upload_outcome(&body))
     }
 
@@ -1198,6 +1236,47 @@ fn tree_of(answer: &PlaylistList) -> LibraryTree {
 fn keep(core: &Core, kind: &str, key: &str, body: &str) {
     if let Err(cause) = store::write(core, kind, key, body) {
         tracing::debug!(%cause, "a library cache file was not written");
+    }
+}
+
+/// Puts the kept tree back as it was before an optimistic folder write, unless
+/// [`RestoreTree::accepted`] said the server took it. A refusal, a dead link
+/// mid-request or a dropped future (a cancelled coroutine) all restore: the
+/// device's copy never holds a folder or a move the server did not make.
+///
+/// The writes are serialised by the screen (one in flight, then the last), so
+/// a restore never undoes a later accepted write.
+struct RestoreTree<'a> {
+    core: &'a Core,
+    /// The body before the write; `None` when the device had no copy.
+    previous: Option<String>,
+    armed: bool,
+}
+
+impl<'a> RestoreTree<'a> {
+    fn new(core: &'a Core) -> RestoreTree<'a> {
+        RestoreTree {
+            core,
+            previous: store::read(core, store::PLAYLISTS, ""),
+            armed: true,
+        }
+    }
+
+    /// The server accepted the write: the optimistic copy stays.
+    fn accepted(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RestoreTree<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        match self.previous.as_deref() {
+            Some(body) => keep(self.core, store::PLAYLISTS, "", body),
+            None => store::forget(self.core, store::PLAYLISTS, ""),
+        }
     }
 }
 

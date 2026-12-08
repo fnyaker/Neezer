@@ -468,6 +468,75 @@ fn the_warning_follows_the_setting_not_the_recording() {
     session.stop_and_join();
 }
 
+/// **The chain stops measuring once the card leaves.** `start_meter` switches
+/// the engine's chain meter on; the session switches it off when it stops or is
+/// dropped, and two cards open at once share it (the last one out switches it
+/// off). Counted through `meter_users`: before this, the meter was switched on
+/// at the first visit and never off for the rest of the process.
+#[test]
+fn a_closed_card_switches_the_chain_meter_off() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/nz-audiofx-tests")
+        .join(format!("{}-meter-off", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("data")).expect("data dir");
+    std::fs::create_dir_all(root.join("cache")).expect("cache dir");
+    let core = Arc::new(
+        Core::new(crate::core::CoreConfig {
+            data_dir: root.join("data"),
+            cache_dir: root.join("cache"),
+            app_version: "0.0.0-test".to_owned(),
+            version_code: 2_000_001,
+            sdk_int: 35,
+            device_name: "test".to_owned(),
+        })
+        .expect("a core"),
+    );
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let fx = AudioFx::new(Arc::clone(&core), Arc::clone(&player));
+    let sink = || {
+        Arc::new(Counter {
+            frames: Arc::new(AtomicU64::new(0)),
+            last: Arc::new(std::sync::Mutex::new(None)),
+        })
+    };
+
+    assert_eq!(
+        meter_users(&player),
+        0,
+        "closed: the chain measures nothing"
+    );
+    let mut first = fx.start_meter(sink()).expect("a tap for the card");
+    assert_eq!(meter_users(&player), 1, "the card holds the meter");
+    let second = fx.start_meter(sink()).expect("a second card");
+    assert_eq!(meter_users(&player), 2);
+
+    first.stop_and_join();
+    assert_eq!(meter_users(&player), 1, "the other card still reads it");
+    first.stop_and_join();
+    assert_eq!(meter_users(&player), 1, "a second stop undoes nothing more");
+    drop(first);
+    assert_eq!(
+        meter_users(&player),
+        1,
+        "nor does dropping a stopped session"
+    );
+
+    drop(second);
+    assert_eq!(
+        meter_users(&player),
+        0,
+        "the last card out switches the chain meter off, even dropped unstopped"
+    );
+    assert_eq!(
+        player.chain_meter().peak_db,
+        nz_audio::METER_FLOOR_DB,
+        "and the reading is back at the floor"
+    );
+    player.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The state's clock is the SPA's, and the trim threshold the card shows is the
 /// one the player really sends.
 #[test]

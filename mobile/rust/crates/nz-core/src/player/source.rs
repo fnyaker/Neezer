@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,9 +56,11 @@ pub struct ServerOpener {
     ladder: Arc<Mutex<Ladder>>,
     /// The typed cause of each track's last failure, for the fault policy.
     failures: Arc<Failures>,
-    /// Whether a network body is being read right now (the snapshot's
-    /// `streaming`, rule 1's "the Wi-Fi lock is held, the Bulk lane yields").
-    streaming: Arc<AtomicBool>,
+    /// How many network bodies are being read right now (the snapshot's
+    /// `streaming` is "more than none", rule 1's "the Wi-Fi lock is held, the
+    /// Bulk lane yields"). A COUNT: the playing row and the preloaded one read
+    /// at the same time, and the end of one must not say the link went quiet.
+    streaming: Arc<AtomicUsize>,
     /// The rate the last streams measured, in bits of an `f64` (0 = none): the
     /// ladder's answer without a lock, which is what the snapshot reads.
     rate: Arc<AtomicU64>,
@@ -74,7 +76,7 @@ impl ServerOpener {
         ladder: Arc<Mutex<Ladder>>,
         rate: Arc<AtomicU64>,
         failures: Arc<Failures>,
-        streaming: Arc<AtomicBool>,
+        streaming: Arc<AtomicUsize>,
         gone: watch::Sender<bool>,
         ram: Arc<super::ram::NextInRam>,
     ) -> ServerOpener {
@@ -144,7 +146,7 @@ impl StreamOpener for ServerOpener {
             Ok(response) => {
                 // A network body is being read from here on: the snapshot says
                 // so, and the Bulk lane learns this stream's own speed.
-                self.streaming.store(true, Ordering::SeqCst);
+                self.streaming.fetch_add(1, Ordering::SeqCst);
                 self.failures.clear(id);
                 let length = response.content_length;
                 Ok(Box::new(MeasuredStream {
@@ -272,7 +274,8 @@ struct MeasuredStream {
     ladder: Arc<Mutex<Ladder>>,
     /// The ladder's answer in an atomic, so the snapshot reads it with no lock.
     rate: Arc<AtomicU64>,
-    streaming: Arc<AtomicBool>,
+    /// The opener's count of open bodies: this one leaves it once.
+    streaming: Arc<AtomicUsize>,
     /// Kept so the Bulk lane's cap can be fed the stream's own speed.
     api: Option<Arc<Api>>,
     bytes: u64,
@@ -298,7 +301,7 @@ impl MeasuredStream {
             return;
         }
         self.done_once = true;
-        self.streaming.store(false, Ordering::SeqCst);
+        self.streaming.fetch_sub(1, Ordering::SeqCst);
         if self.bytes < MIN_SAMPLE_BYTES {
             return;
         }

@@ -75,7 +75,7 @@ pub use sleep::{SLEEP_FADE_MS, Sleep, SleepState, SleepTimer};
 pub use source::{Failures, ServerOpener};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -480,7 +480,8 @@ pub struct Player {
     /// The measured rate of the last streams, in bits of an `f64` (0 = none):
     /// what the Auto ladder reads without a lock.
     rate: Arc<AtomicU64>,
-    streaming: Arc<AtomicBool>,
+    /// Network bodies being read (`source.rs`): the snapshot says « > 0 ».
+    streaming: Arc<AtomicUsize>,
     tap_ns: AtomicU64,
     first_audible_ns: AtomicU64,
     /// The highest voice generation a replaced queue/row dropped. A `Started`
@@ -506,6 +507,14 @@ pub struct Player {
     ram: Arc<ram::NextInRam>,
     /// The listens, sent off the skip's path (`listen.rs`).
     listens: Arc<ListenOutbox>,
+    /// Queue documents written to the database, and the periodic checks that
+    /// could have written one: what the idle-write rule is held to.
+    queue_writes: AtomicU64,
+    persist_checks: AtomicU64,
+    /// One queue write at a time, record AND write: the quit path saves while
+    /// the worker may still be finishing its own save, and an older document
+    /// written last would be what the next launch restores.
+    persisting: Mutex<()>,
 }
 
 /// The locked state: the machine, its settings and what the snapshot carries.
@@ -754,6 +763,9 @@ enum Job {
     /// Memory pressure (`onTrimMemory`): the RAM slot was let go, and a
     /// preloaded voice still decoding from it is rebuilt from disk.
     Trim,
+    /// The sleep timer changed: « fin du titre » drops the next row's voice
+    /// (the mixer would hand over to it), anything else puts it back.
+    Sleep,
     Shutdown,
 }
 
@@ -784,6 +796,10 @@ struct Work {
     retrying: Option<String>,
     progress_at: u64,
     persist_at: u64,
+    /// What the last queue document was written for: the machine's version,
+    /// the index and the position in whole seconds. The periodic save writes
+    /// only when one of them moved (a paused queue is written once).
+    persisted: Option<(u64, i64, u64)>,
     /// What the session heard, for the Flow's own session report.
     heard: Vec<(String, u32)>,
     /// The radio refill's session: its seed and what it heard or skipped.
@@ -813,7 +829,7 @@ impl Player {
         );
         let ladder = Arc::new(Mutex::new(Ladder::new()));
         let failures = Arc::new(Failures::new());
-        let streaming = Arc::new(AtomicBool::new(false));
+        let streaming = Arc::new(AtomicUsize::new(0));
         let rate = Arc::new(AtomicU64::new(0));
         let (gone_tx, gone_rx) = watch::channel(false);
         let ram = ram::NextInRam::new();
@@ -894,6 +910,9 @@ impl Player {
             tap_ns: AtomicU64::new(0),
             first_audible_ns: AtomicU64::new(0),
             stop_generation: AtomicU64::new(0),
+            queue_writes: AtomicU64::new(0),
+            persist_checks: AtomicU64::new(0),
+            persisting: Mutex::new(()),
             duration: AtomicU64::new(0),
             buffered: AtomicU64::new(0),
             target: AtomicU64::new(NO_TARGET),
@@ -944,6 +963,7 @@ impl Player {
                 retrying: None,
                 progress_at: 0,
                 persist_at: 0,
+                persisted: None,
                 heard: Vec::new(),
                 radio: RadioSession::default(),
                 last_queue_version: queue_version,
@@ -1027,9 +1047,19 @@ impl Player {
         let engine_before = self.engine.current_id();
         let preloaded = self.engine.preloaded_id();
         let preloading = self.engine.preloading_id();
+        // A command of the person gives a failing link a fresh retry ladder
+        // (`NativeAudio.kt#cancelRetry`); the skip streak survives (MOBILERS04-07).
+        let chosen = was_queue
+            || was_jump
+            || was_step
+            || matches!(&cmd, Command::Play | Command::Toggle | Command::Seek { .. });
+        let sets_level = matches!(&cmd, Command::SetVolume { .. } | Command::ToggleMute);
         let (action, playing, replacing, soften) = {
             let mut machine = self.lock();
             let action = machine.apply_command(cmd, now);
+            if chosen {
+                machine.faults.reloaded();
+            }
             let new_row = machine
                 .state
                 .current()
@@ -1070,6 +1100,11 @@ impl Player {
             .store(TAKEN.with(|taken| taken.get()), Ordering::SeqCst);
         let _ = self.jobs.send(Job::Act(action, now));
         self.apply_transport(playing);
+        // The volume bar and the mute reach the mixer NOW (two atomic stores):
+        // the machine alone changed the number on screen, not the sound.
+        if sets_level {
+            self.apply_volume();
+        }
     }
 
     /// How many locks the last `command()` took. The acceptance holds it to 1:
@@ -1121,7 +1156,7 @@ impl Player {
             repeat: machine.state.repeat(),
             volume: machine.state.volume() as f32,
             muted: machine.state.muted(),
-            streaming: self.streaming.load(Ordering::SeqCst),
+            streaming: self.streaming.load(Ordering::SeqCst) > 0,
             sleep: machine.sleep.map(|sleep| sleep.state(now)),
             error: machine.error.clone(),
             fault: machine.fault.clone(),
@@ -1293,6 +1328,7 @@ impl Player {
             machine.sleep = timer.map(|timer| Sleep::new(timer, now));
             machine.bump();
         }
+        let _ = self.jobs.send(Job::Sleep);
         self.emit_change();
     }
 
@@ -1405,6 +1441,7 @@ impl Player {
             retrying: None,
             progress_at: 0,
             persist_at: 0,
+            persisted: None,
             heard: Vec::new(),
             radio: RadioSession::default(),
             last_queue_version: 0,
@@ -1498,6 +1535,13 @@ impl Player {
                 self.audio_changed(work);
             }
             Job::Screen(on) => self.set_read_ahead(on),
+            Job::Sleep => {
+                if self.sleeps_at_track_end() {
+                    self.drop_next_voice();
+                } else {
+                    self.ensure_preload(work);
+                }
+            }
             Job::Warmed(id) => self.preload_from_disk(&id, work),
             Job::Trim => {
                 if self.ram.bytes() > 0 {
@@ -1889,6 +1933,9 @@ impl Player {
     /// no crossfade, a gap, and a slow « Suivant ». Asked at most once per
     /// start, and never while the same preload is still opening.
     fn ensure_preload(&self, work: &mut Work) {
+        if self.sleeps_at_track_end() {
+            return;
+        }
         let next = {
             let machine = self.lock();
             machine.state.next_entry().cloned()
@@ -1906,17 +1953,50 @@ impl Player {
         self.preload(Some(&next), work);
     }
 
+    /// A sleep timer set to « fin du titre » is armed.
+    fn sleeps_at_track_end(&self) -> bool {
+        self.lock()
+            .sleep
+            .is_some_and(|sleep| sleep.at_end_of_track())
+    }
+
+    /// Lets the engine's second voice go, if it holds one.
+    fn drop_next_voice(&self) {
+        if self.engine.preloaded_id().is_some() || self.engine.preloading_id().is_some() {
+            self.engine.clear_next();
+        }
+    }
+
+    /// The row ended while « fin du titre » was armed
+    /// (`lib/sleep.js#finishSleepAtTrackEnd`): the timer is spent, the queue
+    /// moves on as it would, and the transport stays PAUSED — the next row is
+    /// lined up, never heard. `None` when no such timer is armed.
+    fn end_for_sleep(machine: &mut Machine, now: u64) -> Option<Vec<Effect>> {
+        if !machine.sleep.is_some_and(|sleep| sleep.at_end_of_track()) {
+            return None;
+        }
+        machine.sleep = None;
+        let mut effects = machine.state.track_ended(now);
+        effects.extend(machine.state.apply(nz_player::Command::pause(), now));
+        for effect in &mut effects {
+            if let Effect::Load { autoplay, .. } = effect {
+                *autoplay = false;
+            }
+        }
+        machine.bump();
+        Some(effects)
+    }
+
     /// Fills the engine's second voice, once its bounds are known (a voice built
     /// before they land plays the silence the trim exists to remove — D6's own
     /// measured rule).
     fn preload(&self, next: Option<&Entry>, work: &mut Work) {
-        let Some(entry) = next else {
-            // No next row any more (« Vider la file », the last row): the voice
-            // queued for the row that WAS next must go, or the mixer hands over
-            // to it — fades it in, with the crossfade — at the end of this one.
-            if self.engine.preloaded_id().is_some() || self.engine.preloading_id().is_some() {
-                self.engine.clear_next();
-            }
+        // No next row any more (« Vider la file », the last row), or a sleep
+        // timer that stops at the end of this one (`sleepStopsAtTrackEnd`): the
+        // voice queued for the next row must go, or the mixer hands over to it —
+        // fades it in, with the crossfade — at the end of this one.
+        let Some(entry) = next.filter(|_| !self.sleeps_at_track_end()) else {
+            self.drop_next_voice();
             return;
         };
         let Some(reference) = entry.reference().map(str::to_owned) else {
@@ -1989,14 +2069,21 @@ impl Player {
                     .filter_map(|row| row.reference().map(str::to_owned))
                     .collect()
             };
-            for id in &ids {
-                work.loudness.entry(id.clone()).or_insert(None);
-            }
             if !ids.is_empty() {
                 let mut gone = self.opener.gone();
-                let answer =
-                    source::block_on(&self.runtime_handle(), &mut gone, api.track_gains(ids));
+                let answer = source::block_on(
+                    &self.runtime_handle(),
+                    &mut gone,
+                    api.track_gains(ids.clone()),
+                );
+                // Only an ANSWER is a measurement: a row it names with `null`,
+                // or does not name, is measured as absent. A failed request
+                // (a 503, a dropped link) says nothing about any row, and the
+                // next row asks again — at most once per load, never a loop.
                 if let Some(Ok(gains)) = answer {
+                    for id in ids {
+                        work.loudness.entry(id).or_insert(None);
+                    }
                     for (id, gain) in gains.gains {
                         work.loudness
                             .insert(id.clone(), gain.map(|value| value as f32));
@@ -2427,7 +2514,8 @@ impl Player {
                 self.report_progress(now, work, true);
                 let effects = {
                     let mut machine = self.lock();
-                    machine.state.track_ended(now)
+                    Self::end_for_sleep(&mut machine, now)
+                        .unwrap_or_else(|| machine.state.track_ended(now))
                 };
                 self.perform(effects, now, Some(work));
             }
@@ -2578,9 +2666,11 @@ impl Player {
             self.emit_change();
             return;
         }
+        // A handover the engine made anyway (its voice was queued before the
+        // timer was set and the drop raced it): the row stops at once.
         let effects = {
             let mut machine = self.lock();
-            machine.state.track_ended(now)
+            Self::end_for_sleep(&mut machine, now).unwrap_or_else(|| machine.state.track_ended(now))
         };
         self.perform_advance(effects, id, now, work);
     }
@@ -2777,8 +2867,16 @@ impl Player {
                 machine.state.apply(nz_player::Command::pause(), now)
             };
             self.perform(effects, now, Some(work));
+            // The engine pauses BEFORE the level goes back to the person's:
+            // the other way round, the end of the fade was a burst at full
+            // volume until the pause landed.
+            self.transport_now();
             self.apply_volume();
             self.emit_change();
+        } else if self.fading() {
+            // The last 15 s: the squared ramp reaches the engine on every fine
+            // tick (`FADE_TICK`, 150 steps), on top of the person's volume.
+            self.apply_volume();
         }
         if let Some(at) = work.retry_at
             && now >= at
@@ -2794,7 +2892,8 @@ impl Player {
             work.reports.flush_pending();
         }
         if now.saturating_sub(work.persist_at) >= PERSIST_EVERY_MS {
-            self.persist(work);
+            self.persist_when(work, true);
+            self.persist_checks.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -2861,6 +2960,19 @@ impl Player {
     }
 
     fn persist(&self, work: &mut Work) {
+        self.persist_when(work, false);
+    }
+
+    /// Writes the queue document. `periodic` is the tick's save, which exists
+    /// for the position of a row that plays: it writes nothing when neither the
+    /// machine nor the playhead moved since the last write — a paused queue is
+    /// not rewritten every 5 s (a 4 000-row document is ~1.5 MB). The rows are
+    /// copied under the lock; the JSON and the database write happen after it.
+    fn persist_when(&self, work: &mut Work, periodic: bool) {
+        let _one_at_a_time = self
+            .persisting
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let position = self.engine.position();
         // The engine's clock belongs to the row IT names. At a handover the
         // machine can already name the next row while the outgoing voice still
@@ -2869,7 +2981,8 @@ impl Player {
         // that reopened on "Reprendre" skipped 44 s of a title. A position from
         // another row is no position: it is 0.
         let engine_row = self.engine.current_id();
-        let kept = {
+        work.persist_at = self.now_ms();
+        let record = {
             let mut machine = self.lock();
             if let Some(current) = machine.state.current() {
                 let machine_row = current.reference().map(str::to_owned);
@@ -2880,9 +2993,19 @@ impl Player {
                 };
                 machine.state.set_position(at);
             }
-            Store::new(self.core.cache()).save_queue(&machine.state)
+            let mark = (
+                machine.version,
+                machine.state.index(),
+                machine.state.current_time().max(0.0) as u64,
+            );
+            if periodic && work.persisted == Some(mark) {
+                return;
+            }
+            work.persisted = Some(mark);
+            Store::record(&machine.state)
         };
-        work.persist_at = self.now_ms();
+        let kept = Store::new(self.core.cache()).write_queue(record);
+        self.queue_writes.fetch_add(1, Ordering::SeqCst);
         tracing::debug!(kept, "queue persisted");
     }
 
@@ -3167,6 +3290,28 @@ impl Player {
         } else {
             asked
         }
+    }
+
+    /// A minutes timer that ends `ms` from now (the command's step is a minute).
+    #[cfg(test)]
+    fn set_sleep_in_ms(&self, ms: u64) {
+        let now = self.now_ms();
+        {
+            let mut machine = self.lock();
+            machine.sleep = Some(Sleep::ending_at(now + ms));
+            machine.bump();
+        }
+        let _ = self.jobs.send(Job::Sleep);
+        self.emit_change();
+    }
+
+    /// `(queue documents written, periodic checks)` — the idle-write test.
+    #[cfg(test)]
+    fn persist_counts(&self) -> (u64, u64) {
+        (
+            self.queue_writes.load(Ordering::SeqCst),
+            self.persist_checks.load(Ordering::SeqCst),
+        )
     }
 
     fn now_ms(&self) -> u64 {

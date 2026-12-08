@@ -36,7 +36,7 @@ pub mod pan;
 pub mod presets;
 pub mod risk;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::core::Core;
 use crate::player::{AudioSettings, Player, TRIM_DB, TRIM_DB_MAX, TRIM_DB_MIN};
@@ -582,9 +582,16 @@ impl AudioFx {
 
     /// Start the meter: the card's own tap subscription, its own thread. The
     /// caller keeps the session and stops it when the card leaves.
+    ///
+    /// The chain measures its peak and reduction only while a card holds the
+    /// meter: the session switches it back off when it stops or is dropped
+    /// (MB12: "nothing at all while the card is closed"). Two cards open at
+    /// once share it, and the last one to leave switches it off.
     pub fn start_meter(&self, sink: Arc<dyn MeterSink>) -> Option<MeterSession> {
         let tap = self.player.subscribe_tap()?;
-        self.player.set_meter(true);
+        meter_hold(&self.player);
+        let holder = Arc::clone(&self.player);
+        let release: Box<dyn FnOnce() + Send> = Box::new(move || meter_release(&holder));
         let player = Arc::clone(&self.player);
         let chain: meter::ChainReading = Arc::new(move || {
             let meter = player.chain_meter();
@@ -592,8 +599,53 @@ impl AudioFx {
         });
         let holder = SettingsSnapshot::new(Arc::clone(&self.core));
         let curve: meter::Curve = Arc::new(move || holder.eq_curve());
-        Some(MeterSession::start(tap, chain, curve, sink))
+        Some(MeterSession::start(tap, chain, curve, sink).on_stop(release))
     }
+}
+
+/// How many cards hold each player's chain meter, by the player's address. A
+/// holder keeps its `Arc<Player>` until it releases, so an address is never
+/// reused while it is counted here.
+static METER_USERS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+fn meter_key(player: &Player) -> usize {
+    std::ptr::from_ref(player) as usize
+}
+
+/// One more card reads the chain: the first one switches it on.
+fn meter_hold(player: &Player) {
+    let mut users = METER_USERS.lock().unwrap_or_else(|err| err.into_inner());
+    let key = meter_key(player);
+    match users.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, count)) => *count += 1,
+        None => {
+            users.push((key, 1));
+            player.set_meter(true);
+        }
+    }
+}
+
+/// One card left: the last one switches the chain's measuring off.
+fn meter_release(player: &Player) {
+    let mut users = METER_USERS.lock().unwrap_or_else(|err| err.into_inner());
+    let key = meter_key(player);
+    if let Some(index) = users.iter().position(|(k, _)| *k == key) {
+        users[index].1 -= 1;
+        if users[index].1 == 0 {
+            users.swap_remove(index);
+            player.set_meter(false);
+        }
+    }
+}
+
+/// How many cards hold this player's chain meter right now (0: it is off).
+pub fn meter_users(player: &Player) -> usize {
+    let users = METER_USERS.lock().unwrap_or_else(|err| err.into_inner());
+    let key = meter_key(player);
+    users
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(0, |(_, count)| *count)
 }
 
 /// The card's equalizer switch and curve, read on the meter's thread without

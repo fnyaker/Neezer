@@ -3842,3 +3842,17 @@ Each coding worker receives this text with `<LOT>` replaced by the lot's id and 
 > risques), pousse jusqu'à ce que CI soit entièrement vert (y compris les journaux de
 > `security.yaml`), fusionne sans demander. Enfin remplace le paragraphe de plan du lot dans
 > `docs/agents/desktop.md` par ce que tu as appris (règle, pourquoi, nombre mesuré).
+
+## La chaîne du mixeur natif et le volume (audit, 2026-12-08)
+
+- **Ordre de la chaîne (desktop ET Android, même `nz-audio`)** : par voix, gain/fondu + normalisation → somme → **volume (rampe linéaire 20 ms)** → EQ → compensation des basses → limiteur → **mute dur (rampe 5 ms puis zéros exacts)** → tap → pan.
+  - C'est le graphe réel du web : `element.volume` est en amont de `eq[0..9]` (`webapp/src/lib/audio/graph.js`).
+  - Avant, le volume était appliqué après le limiteur. « Réduire le volume » ne baissait donc pas la réduction qu'il mesurait.
+  - Mesuré à volume 0,25 : réduction du limiteur 18,6 → 7,3 dB.
+  - Un volume posé pendant la pause s'applique d'un coup, sans fondu à la reprise. NaN et inf sont refusés.
+- **Débit** : le décodage vise le débit du MIXEUR (`Inner::mix_rate()`, celui du périphérique ouvert), jamais `cfg.sample_rate`.
+  - Avant, un périphérique limité à 44,1 kHz jouait 8 % trop lent.
+  - Le retard du rééchantillonneur est vidé en fin de piste : 147 trames (3,3 ms) étaient perdues à chaque jointure gapless.
+- **Arrêt d'un fil qui attend** : il relit TOUS ses drapeaux d'arrêt à chaque tour, jamais une copie prise en tête de passe. Un spooler abandonné lâche son corps HTTP en 8 ms au lieu de plus de 2 s.
+- **Changement de périphérique** : `run_device` ne lâche jamais le `Mixer` sur un chemin d'erreur. Il sonde avant de lâcher, sinon il revient à l'ancien périphérique, sinon il attend un `SetDevice`.
+- **Tester sans libasound ni pipewire** : `cargo test -p nz-audio --no-default-features`.

@@ -38,7 +38,7 @@ use nscore::dsp::{ChainMeter, METER_FLOOR_DB};
 
 /// Everything the engine needs to start. `sample_rate` is a preference: the
 /// device's own rate wins when it cannot do this one, and the decode threads
-/// resample to whatever the engine settles on.
+/// resample to whatever the mixer settled on (the rate the device opened at).
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
     pub sample_rate: u32,
@@ -208,6 +208,12 @@ struct Inner {
     opener: Arc<dyn StreamOpener>,
     shared: Arc<MixerShared>,
     mixer: Mutex<Producer<MixerCmd>>,
+    /// The mixer's command ring stayed full for a whole wait: nothing drains it
+    /// (a device that stopped calling back). Later commands try once instead of
+    /// freezing their caller — the UI thread — for half a second each.
+    stalled: AtomicBool,
+    /// Milliseconds `send` has slept waiting for room: what a test counts.
+    send_waits: AtomicU64,
     events: Arc<EventBus>,
     info: Arc<VoiceInfo>,
     /// The DSP, the speed, the crossfade and the trim: written by the app from
@@ -392,7 +398,20 @@ impl Engine {
     /// same clock, the same seam — only the reason for not opening a device
     /// differs.
     pub fn new_offline(cfg: EngineConfig, opener: Arc<dyn StreamOpener>) -> (Self, OfflineSink) {
-        Self::build_external(cfg, opener, "sortie de test")
+        let rate = cfg.sample_rate;
+        Self::build_external(cfg, opener, "sortie de test", rate)
+    }
+
+    /// [`Engine::new_offline`] with a mixer at `device_rate` while `cfg` asks
+    /// for another: what the cpal path does on a device that cannot open at the
+    /// requested rate. For the tests that prove every voice follows the mixer.
+    #[doc(hidden)]
+    pub fn new_offline_at_device_rate(
+        cfg: EngineConfig,
+        opener: Arc<dyn StreamOpener>,
+        device_rate: u32,
+    ) -> (Self, OfflineSink) {
+        Self::build_external(cfg, opener, "sortie de test", device_rate)
     }
 
     /// Start with an EXTERNAL sink: the platform owns the device — AAudio or
@@ -406,7 +425,8 @@ impl Engine {
     /// clock subtracts. `nz-audio` opens nothing here: on a target without the
     /// `cpal` feature there is no host to open.
     pub fn new_external(cfg: EngineConfig, opener: Arc<dyn StreamOpener>) -> (Self, ExternalSink) {
-        Self::build_external(cfg, opener, "sortie de l'hôte")
+        let rate = cfg.sample_rate;
+        Self::build_external(cfg, opener, "sortie de l'hôte", rate)
     }
 
     fn build(cfg: EngineConfig, opener: Arc<dyn StreamOpener>) -> Self {
@@ -441,6 +461,8 @@ impl Engine {
                 opener,
                 shared,
                 mixer: Mutex::new(mixer),
+                stalled: AtomicBool::new(false),
+                send_waits: AtomicU64::new(0),
                 events,
                 info,
                 settings,
@@ -479,6 +501,7 @@ impl Engine {
         cfg: EngineConfig,
         opener: Arc<dyn StreamOpener>,
         device: &str,
+        mix_rate: u32,
     ) -> (Self, ExternalSink) {
         let _ = std::fs::create_dir_all(&cfg.spool_dir);
         let events = EventBus::new();
@@ -488,16 +511,11 @@ impl Engine {
         // `spool_dir` is always the caller's: no `$XDG` default on a phone,
         // where `EngineConfig::default` would land in a directory that does not
         // exist (SC2, docs/agents/mobile.md).
-        let (output, sink, shared, mixer, party, party_gain) = output::start_external(
-            cfg.sample_rate,
-            cfg.volume,
-            notes,
-            Arc::clone(&settings),
-            tap,
-        );
+        let (output, sink, shared, mixer, party, party_gain) =
+            output::start_external(mix_rate, cfg.volume, notes, Arc::clone(&settings), tap);
         let out_info = OutputInfo {
             device: device.into(),
-            sample_rate: cfg.sample_rate,
+            sample_rate: mix_rate,
             channels: 2,
             latency_frames: 0,
         };
@@ -517,6 +535,8 @@ impl Engine {
                 opener,
                 shared,
                 mixer: Mutex::new(mixer),
+                stalled: AtomicBool::new(false),
+                send_waits: AtomicU64::new(0),
                 events,
                 info,
                 settings,
@@ -882,10 +902,15 @@ impl Engine {
         self.inner.read_ahead.load(Ordering::SeqCst)
     }
 
+    /// The person's volume, 0..=1 in amplitude: a gain BEFORE the EQ (the
+    /// limiter stays after it), ramped over 20 ms by the mixer. Never the
+    /// system volume: that is the platform's (the hardware keys drive it).
     pub fn set_volume(&self, volume: f32) {
         self.inner.shared.set_volume(volume);
     }
 
+    /// A hard mute after the limiter (exact silence after a 5 ms ramp); the
+    /// stored volume is kept.
     pub fn set_mute(&self, muted: bool) {
         self.inner.shared.set_muted(muted);
     }
@@ -1088,11 +1113,11 @@ impl Engine {
     /// asked — it is what `output_info()` and Réglages show — but the mix is
     /// still produced at the engine's rate.
     pub fn set_external_output(&self, info: OutputInfo) {
-        if info.sample_rate != self.inner.cfg.sample_rate {
+        if info.sample_rate != self.inner.mix_rate() {
             tracing::warn!(
                 target: "nz_audio",
                 opened = info.sample_rate,
-                engine = self.inner.cfg.sample_rate,
+                engine = self.inner.mix_rate(),
                 "la sortie de l'hôte n'a pas le taux du moteur : le mix reste au taux du moteur"
             );
         }
@@ -1261,6 +1286,15 @@ impl Inner {
             .map(|entry| (entry.id, entry.quality))
     }
 
+    /// The rate the MIXER runs at, which every voice is resampled to. It is the
+    /// rate the device really opened with (a 44.1 kHz-only card makes it
+    /// 44 100 whatever [`EngineConfig::sample_rate`] asked), fixed for the
+    /// mixer's life: decoding at the requested rate instead played every track
+    /// 8 % slow and 1.4 semitones flat on such a card (DESKCRATES02-01).
+    fn mix_rate(&self) -> u32 {
+        self.shared.clock.sample_rate()
+    }
+
     fn next_gen(&self) -> u64 {
         self.gen_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -1291,17 +1325,34 @@ impl Inner {
     fn send(&self, command: MixerCmd) {
         let mut guard = self.mixer.lock().expect("mixer poisoned");
         let mut pending = command;
-        for _ in 0..500 {
+        // A ring that already stayed full once is not waited on again until
+        // something drains it: one freeze of 0.5 s at most, not one per command
+        // (DESKCRATES02-02).
+        let tries = if self.stalled.load(Ordering::Acquire) {
+            1
+        } else {
+            500
+        };
+        for attempt in 0..tries {
             match guard.push(pending) {
-                Ok(()) => return,
+                Ok(()) => {
+                    self.stalled.store(false, Ordering::Release);
+                    return;
+                }
                 Err(PushError::Full(returned)) => {
                     pending = returned;
-                    thread::sleep(Duration::from_millis(1));
+                    if attempt + 1 < tries {
+                        self.send_waits.fetch_add(1, Ordering::Relaxed);
+                        thread::sleep(Duration::from_millis(1));
+                    }
                 }
             }
         }
-        // The output stopped draining: the engine is going away, and dropping a
-        // mixer command then is harmless.
+        // Nothing drains the ring: the engine is going away, or the device
+        // stopped calling back. The command is dropped (the next state the app
+        // sends repairs it) and the caller is not held any longer.
+        self.stalled.store(true, Ordering::Release);
+        tracing::warn!(target: "nz_audio", "la sortie audio ne lit plus ses commandes");
     }
 
     fn fail(&self, id: Option<&str>, error: EngineError) {
@@ -1792,11 +1843,11 @@ fn build_at(
         let prepared = decode::prepare(
             Box::new(std::io::Cursor::new(bytes)),
             target.unwrap_or(0.0),
-            inner.cfg.sample_rate,
+            inner.mix_rate(),
             None,
             true,
         )?;
-        return finish(inner, prepared, id, target.unwrap_or(0.0));
+        return finish(inner, prepared, id, target.unwrap_or(0.0), false);
     }
     // 1. A finished local file: no request, and a seek is a file seek.
     if let Some(path) = local_path(inner, id, quality) {
@@ -1805,11 +1856,11 @@ fn build_at(
         let prepared = decode::prepare(
             Box::new(file),
             target.unwrap_or(0.0),
-            inner.cfg.sample_rate,
+            inner.mix_rate(),
             None,
             true,
         )?;
-        return finish(inner, prepared, id, target.unwrap_or(0.0));
+        return finish(inner, prepared, id, target.unwrap_or(0.0), false);
     }
 
     // 2. A network body. What the server says decides the mechanism.
@@ -1933,7 +1984,7 @@ fn build_at(
         let prepared = match decode::prepare(
             Box::new(source),
             seek_s,
-            inner.cfg.sample_rate,
+            inner.mix_rate(),
             (!seek_in_probe).then_some(probing),
             rewindable,
         ) {
@@ -1947,7 +1998,24 @@ fn build_at(
             }
             Err(error) => return Err(error.into()),
         };
-        return finish(inner, prepared, id, position_s);
+        return finish(inner, prepared, id, position_s, slice && target.is_some());
+    }
+}
+
+/// The length a voice's fade and position are measured against.
+///
+/// The file's own length for a whole file: it is what actually plays, and the
+/// catalogue's can be 0 (unknown) or another version's (a YouTube fallback, a
+/// remaster). Preferring the catalogue faded a track whose catalogue said 0
+/// about 6 s after its start, and cut or skipped the fade of one whose
+/// catalogue was off (DESKCRATES02-04). A `?start=` slice is shorter than the
+/// track, so the catalogue's length comes first there. Zero is never a length.
+fn voice_duration(sliced: bool, catalogue: Option<f64>, file: Option<f64>) -> Option<f64> {
+    let known = |value: Option<f64>| value.filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+    if sliced {
+        known(catalogue).or(known(file))
+    } else {
+        known(file).or(known(catalogue))
     }
 }
 
@@ -1956,6 +2024,7 @@ fn finish(
     prepared: decode::Prepared,
     id: &str,
     position_s: f64,
+    sliced: bool,
 ) -> Result<Built, EngineError> {
     let duration_s = prepared.duration_s;
     let meta = inner.meta_of(id);
@@ -1965,7 +2034,7 @@ fn finish(
     let generation = inner.next_gen();
     let (mut consumer, handle) = decode::spawn(
         prepared,
-        inner.cfg.sample_rate,
+        inner.mix_rate(),
         inner.cfg.ring_seconds,
         generation,
         position_s,
@@ -1976,9 +2045,10 @@ fn finish(
     )?;
     consumer.set_meta(VoiceMeta {
         end_s: trim.end,
-        // The track's own length first: a `?start=` slice is shorter than the
-        // track, and the trim's window is measured in the track's media time.
-        duration_s: meta.duration_s.or(duration_s),
+        // A slice: the track's own length (the slice is shorter, and the
+        // trim's window is measured in the track's media time). A whole file:
+        // its own length (`voice_duration`).
+        duration_s: voice_duration(sliced, meta.duration_s, duration_s),
         loudness: meta.loudness,
         allows_fade: !meta.podcast,
         allows_speed: meta.podcast,
@@ -2008,6 +2078,69 @@ mod tests {
         let dir = default_spool_dir();
         assert!(dir.is_absolute(), "{}", dir.display());
         assert!(dir.ends_with("neezer/audio"), "{}", dir.display());
+    }
+
+    /// A mixer nobody renders (a device that stopped calling back) costs its
+    /// caller ONE wait, not half a second per command: `send` runs on the UI
+    /// thread (transport, meter, every DSP setter).
+    #[test]
+    fn a_ring_nobody_drains_freezes_the_caller_once_not_per_command() {
+        struct NoStreams;
+        impl StreamOpener for NoStreams {
+            fn open(
+                &self,
+                _id: &str,
+                _quality: Quality,
+                _start: Option<f64>,
+                _from_byte: Option<u64>,
+                _lane: Lane,
+            ) -> Result<Box<dyn crate::source::ByteStream>, SourceError> {
+                Err(SourceError::Offline)
+            }
+
+            fn ready(
+                &self,
+                _id: &str,
+                _quality: Quality,
+            ) -> Result<crate::source::StreamReady, SourceError> {
+                Err(SourceError::Offline)
+            }
+
+            fn local(&self, _id: &str, _quality: Quality) -> Option<PathBuf> {
+                None
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("nz-audio-stall-{}", std::process::id()));
+        let cfg = EngineConfig {
+            spool_dir: dir,
+            ..Default::default()
+        };
+        let (engine, _sink) = Engine::new_offline(cfg, Arc::new(NoStreams));
+        for _ in 0..20 {
+            engine.inner.send(MixerCmd::Meter(true));
+        }
+        let waited = engine.inner.send_waits.load(Ordering::Relaxed);
+        println!("20 commands into a ring of 8 nobody drains: {waited} ms of waits");
+        assert!(
+            waited <= 500,
+            "the caller waited {waited} ms: one stall at most, not one per command"
+        );
+        engine.shutdown();
+    }
+
+    /// A whole file is measured by its own length, a slice by the track's,
+    /// and 0 is never a length (DESKCRATES02-04). The old rule
+    /// (`catalogue.or(file)`) answered `Some(0.0)` for the first case: the
+    /// fade was due as soon as the next track was ready.
+    #[test]
+    fn a_voice_is_measured_by_the_file_unless_it_is_a_slice() {
+        assert_eq!(voice_duration(false, Some(0.0), Some(212.4)), Some(212.4));
+        assert_eq!(voice_duration(false, Some(180.0), Some(212.4)), Some(212.4));
+        assert_eq!(voice_duration(false, Some(180.0), None), Some(180.0));
+        assert_eq!(voice_duration(true, Some(212.0), Some(90.0)), Some(212.0));
+        assert_eq!(voice_duration(true, Some(0.0), Some(90.0)), Some(90.0));
+        assert_eq!(voice_duration(false, Some(0.0), Some(0.0)), None);
+        assert_eq!(voice_duration(false, None, Some(f64::NAN)), None);
     }
 
     #[test]

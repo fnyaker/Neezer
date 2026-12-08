@@ -150,10 +150,10 @@ impl Row {
         }
     }
 
-    /// The bytes this row owns, counted (strings by capacity, the row by size).
+    /// The bytes this row owns BEYOND its struct, counted (strings by capacity):
+    /// the struct itself is in the `Vec`'s capacity, counted once by the list.
     fn memory_bytes(&self) -> usize {
-        std::mem::size_of::<Row>()
-            + self.key.capacity()
+        self.key.capacity()
             + self.id.capacity()
             + self.title.capacity()
             + self.artists.capacity()
@@ -217,6 +217,19 @@ struct Prepared {
     album: Vec<u8>,
 }
 
+impl Prepared {
+    /// The folded keys of the row at `at`.
+    fn of(at: usize, row: &Row) -> Prepared {
+        Prepared {
+            at,
+            hay: row.haystack(),
+            title: fold(&row.title),
+            artists: fold(&row.artists),
+            album: fold(&row.album),
+        }
+    }
+}
+
 /// What a list holds, behind one lock so a patch is one frame.
 #[derive(Debug)]
 struct State {
@@ -233,19 +246,13 @@ struct State {
 }
 
 impl State {
-    /// Recomputes the folded text (after a row changed).
+    /// Recomputes the folded text of every row (a new list).
     fn prepare(&mut self) {
         self.prepared = self
             .rows
             .iter()
             .enumerate()
-            .map(|(at, row)| Prepared {
-                at,
-                hay: row.haystack(),
-                title: fold(&row.title),
-                artists: fold(&row.artists),
-                album: fold(&row.album),
-            })
+            .map(|(at, row)| Prepared::of(at, row))
             .collect();
     }
 
@@ -292,12 +299,12 @@ impl State {
     fn memory_bytes(&self) -> usize {
         self.rows.iter().map(Row::memory_bytes).sum::<usize>()
             + self.rows.capacity() * std::mem::size_of::<Row>()
+            + self.prepared.capacity() * std::mem::size_of::<Prepared>()
             + self
                 .prepared
                 .iter()
                 .map(|row| {
-                    std::mem::size_of::<Prepared>()
-                        + row.hay.capacity()
+                    row.hay.capacity()
                         + row.title.capacity()
                         + row.artists.capacity()
                         + row.album.capacity()
@@ -431,7 +438,13 @@ impl List {
             f(&mut state.rows[*at]);
         }
         if !targets.is_empty() {
-            state.prepare();
+            // Only the patched rows are refolded: `prepared[at]` is the row at
+            // `at` (built in list order, never reordered), and a like on one
+            // row of 8 000 must not refold the other 7 999.
+            for at in &targets {
+                let prepared = Prepared::of(*at, &state.rows[*at]);
+                state.prepared[*at] = prepared;
+            }
             if !state.folded_query.is_empty() {
                 state.reorder();
             } else {
@@ -876,6 +889,62 @@ mod tests {
         assert_eq!(registry.memory_bytes(), counted);
         drop(list);
         assert_eq!(registry.memory_bytes(), 0);
+    }
+
+    /// Each row is counted ONCE: its struct is in the `Vec`'s capacity, and
+    /// `Row::memory_bytes` adds only what it owns beyond that (audit 2026-12-08,
+    /// MOBILERS03-15: the struct was counted twice, ≈ 1,6 MB too many for
+    /// 8 000 rows).
+    #[test]
+    fn a_rows_struct_is_counted_once() {
+        let empty = |number: usize| Row {
+            key: String::new(),
+            id: String::new(),
+            title: String::new(),
+            artists: String::new(),
+            album: String::new(),
+            album_id: None,
+            cover: None,
+            source: String::new(),
+            ..Row::test_row(number, "")
+        };
+        let count = 1_000;
+        let list = List::new((0..count).map(empty).collect());
+        let counted = list.memory_bytes();
+        let rows = count * std::mem::size_of::<Row>();
+        let prepared = count * std::mem::size_of::<Prepared>();
+        let visible = count * std::mem::size_of::<u32>();
+        assert!(
+            counted < 2 * rows,
+            "{counted} B counted for {count} empty rows of {} B",
+            std::mem::size_of::<Row>()
+        );
+        assert!(counted >= rows + prepared + visible, "{counted} B");
+    }
+
+    /// A patch refolds only the rows it changed, and a search finds exactly
+    /// what the rows say afterwards (MOBILERS03-O2): the new title is found,
+    /// the old one is gone, every other row is still found.
+    #[test]
+    fn a_patch_refolds_its_row_and_the_search_follows() {
+        let list = List::new(rows(8_000));
+        assert_eq!(list.filter("titre 4242"), 1);
+        assert_eq!(list.filter(""), 8_000);
+        let started = std::time::Instant::now();
+        let changed = list.patch("test:4242", &mut |row| row.title = "Été indien".to_owned());
+        let spent = started.elapsed();
+        println!("MEASURE patch of 1 row in 8 000: {spent:?}");
+        assert_eq!(changed, 1);
+        assert_eq!(list.filter("ete indien"), 1, "the new title is folded");
+        assert_eq!(list.index_of("test:4242"), Some(0));
+        assert_eq!(list.filter("titre 4242"), 0, "the old title is gone");
+        assert_eq!(list.filter("titre 4241"), 1, "a neighbour is untouched");
+        assert_eq!(
+            list.filter("artiste 4242"),
+            1,
+            "its other fields still match"
+        );
+        assert_eq!(list.filter(""), 8_000);
     }
 
     /// `window` hands out copies: a later patch does not rewrite a row a screen

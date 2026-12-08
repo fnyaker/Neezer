@@ -390,10 +390,17 @@ pub struct ExportJob {
 impl ExportJob {
     /// `0..=100`, the number the progress bar reads.
     pub fn percent(&self) -> u32 {
-        self.done
-            .checked_mul(100)
-            .map_or(0, |done| (done / self.total).min(100))
+        percent(self.done, self.total)
     }
+}
+
+/// `done / total` as `0..=100`: 0 while the total is not known yet (an import
+/// reads its link before it counts the lines), never a division by zero.
+fn percent(done: u32, total: u32) -> u32 {
+    if total == 0 {
+        return 0;
+    }
+    (u64::from(done) * 100 / u64::from(total)).min(100) as u32
 }
 
 /// One line of a shared playlist, as the import read it.
@@ -463,9 +470,7 @@ impl ImportStatus {
 
     /// `0..=100` for the progress bar (`done / total`, 0 while reading).
     pub fn percent(&self) -> u32 {
-        self.done
-            .checked_mul(100)
-            .map_or(0, |done| (done / self.total).min(100))
+        percent(self.done, self.total)
     }
 }
 
@@ -519,25 +524,51 @@ pub struct Playlist {
     members: RwLock<Vec<MemberRow>>,
     rows: RwLock<Arc<Vec<Row>>>,
     recommendations: RwLock<Recommendations>,
-    /// How to put the list back after the write that has not landed yet — one
-    /// slot, because a screen sends its writes in order (see `PlaylistModel`).
-    undo: Mutex<Undo>,
+    /// How to put the list back after each write that has not landed yet,
+    /// oldest first: a screen applies its instant halves at once and sends the
+    /// network halves one after the other, in the same order (`PlaylistModel`'s
+    /// `lane`), so several can be pending at a time.
+    undo: Mutex<Pending>,
     /// Bumped on every in-memory change; a screen re-windows when it moves.
     epoch: AtomicU64,
 }
 
-/// The list as it was before the write in flight, so a failure is an exact undo
+/// The list as it was before a write in flight, so a failure is an exact undo
 /// and not a second read (which a dead link cannot make).
 #[derive(Debug)]
 enum Undo {
-    None,
     Appended {
+        /// The length before the append.
         len: usize,
+        /// The refs it added, in order: what its `POST` sends.
+        refs: Vec<String>,
     },
     Cut {
         /// The rows removed, with the index each occupied.
         removed: Vec<(usize, Row)>,
     },
+}
+
+/// The writes applied in memory whose request has not answered yet.
+///
+/// One slot was not enough: an add made while another add was in flight was
+/// never sent (the first one's success emptied the slot the second had just
+/// filled), and a remove that failed after an earlier one landed was not put
+/// back. When a write fails (or meets a `409`), every write queued behind it is
+/// taken back with it, newest first, and their requests answer with a cause
+/// instead of being sent against a list that no longer holds what they named.
+#[derive(Debug, Default)]
+struct Pending {
+    writes: std::collections::VecDeque<Undo>,
+    /// Requests still to come for writes a failure already took back.
+    dropped: usize,
+}
+
+/// The cause a request answers when the write before it failed and took it back.
+fn dropped_write() -> CoreError {
+    CoreError::Invalid {
+        detail: "la modification précédente n'a pas été enregistrée".to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -560,7 +591,7 @@ impl Playlist {
             members: RwLock::new(data.members),
             rows: RwLock::new(data.rows),
             recommendations: RwLock::new(data.recommendations),
-            undo: Mutex::new(Undo::None),
+            undo: Mutex::new(Pending::default()),
             epoch: AtomicU64::new(1),
         }
     }
@@ -687,48 +718,75 @@ impl Playlist {
         self.rows()
     }
 
-    /// Remembers how to undo the write in flight.
+    fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.undo.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// Remembers how to undo a write just applied in memory.
     fn remember_undo(&self, undo: Undo) {
-        *self.undo.lock().unwrap_or_else(|err| err.into_inner()) = undo;
+        self.pending().writes.push_back(undo);
     }
 
-    /// The refs the append in flight is for (the rows it added, in order).
+    /// The request about to be sent belongs to a write that the failure of an
+    /// earlier one already took back: it must not be sent.
+    fn take_dropped(&self) -> bool {
+        let mut pending = self.pending();
+        if pending.dropped > 0 {
+            pending.dropped -= 1;
+            return true;
+        }
+        false
+    }
+
+    /// The refs the oldest pending write added, if it is an append.
     fn appended_rows(&self) -> Vec<String> {
-        let undo = self.undo.lock().unwrap_or_else(|err| err.into_inner());
-        let Undo::Appended { len } = *undo else {
-            return Vec::new();
-        };
-        drop(undo);
-        self.rows()
-            .iter()
-            .skip(len)
-            .map(|row| row.id.clone())
-            .collect()
+        match self.pending().writes.front() {
+            Some(Undo::Appended { refs, .. }) => refs.clone(),
+            _ => Vec::new(),
+        }
     }
 
-    /// Puts the list back as it was before the write that failed.
+    /// The oldest pending write landed.
+    fn landed(&self) {
+        self.pending().writes.pop_front();
+    }
+
+    /// The oldest pending write will never land: it and every write queued
+    /// behind it leave the queue, and the requests of the later ones will
+    /// answer with a cause. Answers them, newest first.
+    fn abandon(&self) -> Vec<Undo> {
+        let mut pending = self.pending();
+        let mut writes: Vec<Undo> = pending.writes.drain(..).collect();
+        pending.dropped += writes.len().saturating_sub(1);
+        writes.reverse();
+        writes
+    }
+
+    /// Puts the list back as it was before the write that failed — and before
+    /// every write applied after it.
     fn undo(&self) {
-        let undo = {
-            let mut slot = self.undo.lock().unwrap_or_else(|err| err.into_inner());
-            std::mem::replace(&mut *slot, Undo::None)
-        };
-        match undo {
-            Undo::None => {}
-            Undo::Appended { len } => {
-                let mut rows = Vec::clone(&self.rows());
-                rows.truncate(len);
-                self.set_rows(rows);
-            }
-            Undo::Cut { removed } => {
-                let mut rows = Vec::clone(&self.rows());
-                for (index, row) in removed {
-                    let at = index.min(rows.len());
-                    rows.insert(at, row);
+        self.put_back(self.abandon());
+    }
+
+    /// Undoes `writes`, newest first, each against the list as it left it.
+    fn put_back(&self, writes: Vec<Undo>) {
+        if writes.is_empty() {
+            return;
+        }
+        let mut rows = Vec::clone(&self.rows());
+        for undo in writes {
+            match undo {
+                Undo::Appended { len, .. } => rows.truncate(len),
+                Undo::Cut { removed } => {
+                    for (index, row) in removed {
+                        let at = index.min(rows.len());
+                        rows.insert(at, row);
+                    }
                 }
-                reindex(&mut rows);
-                self.set_rows(rows);
             }
         }
+        reindex(&mut rows);
+        self.set_rows(rows);
     }
 
     fn memory_bytes(&self) -> u64 {
@@ -1073,7 +1131,10 @@ impl Core {
         rows.extend(added.iter().cloned());
         reindex(&mut rows);
         state.set_rows(rows);
-        state.remember_undo(Undo::Appended { len: before.len() });
+        state.remember_undo(Undo::Appended {
+            len: before.len(),
+            refs: added.iter().map(|row| row.id.clone()).collect(),
+        });
         Ok(Order {
             rows: state.rows(),
             version: state.version(),
@@ -1085,6 +1146,9 @@ impl Core {
     /// failure puts the list back exactly as it was, a `409` re-reads the page.
     pub async fn playlist_save_append(&self, id: &str) -> Result<Write, CoreError> {
         let state = open_state(self, id)?;
+        if state.take_dropped() {
+            return Err(dropped_write());
+        }
         let appended = state.appended_rows();
         if appended.is_empty() {
             return Err(CoreError::Invalid {
@@ -1094,7 +1158,7 @@ impl Core {
         match wire::post_tracks(self, id, &appended, state.version()).await {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
-                state.remember_undo(Undo::None);
+                state.landed();
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
@@ -1102,7 +1166,13 @@ impl Core {
             }
             Err(failure) => match failure.conflict {
                 Some(scope) => {
-                    resync(self, &state, scope).await?;
+                    // The server's page replaces ours: what was queued behind
+                    // this write named rows of a list that is gone.
+                    let abandoned = state.abandon();
+                    if let Err(cause) = resync(self, &state, scope).await {
+                        state.put_back(abandoned);
+                        return Err(cause);
+                    }
                     Ok(Write {
                         data: state.data(),
                         conflict: Some(scope),
@@ -1161,6 +1231,9 @@ impl Core {
     /// failure puts the removed rows back where they were.
     pub async fn playlist_save_cut(&self, id: &str, indexes: &[u32]) -> Result<Write, CoreError> {
         let state = open_state(self, id)?;
+        if state.take_dropped() {
+            return Err(dropped_write());
+        }
         let mut sorted: Vec<usize> = indexes.iter().map(|index| *index as usize).collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -1172,7 +1245,7 @@ impl Core {
         match wire::delete_indexes(self, id, &sorted, state.version()).await {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
-                state.remember_undo(Undo::None);
+                state.landed();
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
@@ -1180,7 +1253,13 @@ impl Core {
             }
             Err(failure) => match failure.conflict {
                 Some(scope) => {
-                    resync(self, &state, scope).await?;
+                    // The server's page replaces ours: what was queued behind
+                    // this write named rows of a list that is gone.
+                    let abandoned = state.abandon();
+                    if let Err(cause) = resync(self, &state, scope).await {
+                        state.put_back(abandoned);
+                        return Err(cause);
+                    }
                     Ok(Write {
                         data: state.data(),
                         conflict: Some(scope),
@@ -1454,6 +1533,33 @@ impl Core {
 mod tests {
     use super::testing::{PlaylistServer, TRACKS};
     use super::*;
+
+    /// The import job starts at `total = 0` while it reads the link
+    /// (`playlist_import.py`), and the progress bar polls `percent()` all
+    /// along: it is 0, never a division by zero (a panic, which UniFFI hands
+    /// the poll back as an `InternalException` every 800 ms).
+    #[test]
+    fn a_job_with_no_total_yet_is_at_zero_percent() {
+        let reading = ImportStatus {
+            state: "reading".to_owned(),
+            ..ImportStatus::default()
+        };
+        assert_eq!(reading.percent(), 0);
+        let export = ExportJob::default();
+        assert_eq!(export.percent(), 0);
+        let half = ImportStatus {
+            total: 4,
+            done: 2,
+            ..ImportStatus::default()
+        };
+        assert_eq!(half.percent(), 50);
+        let over = ExportJob {
+            total: 2,
+            done: 3,
+            ..ExportJob::default()
+        };
+        assert_eq!(over.percent(), 100, "never past the end of the bar");
+    }
 
     /// What the screen costs, held to the numbers the lot's PR claims:
     /// **one** request for a 4 000-row page, and the whole tracklist in it.
@@ -1764,6 +1870,102 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Two adds before the first one's request answered (two « + » on the
+    /// suggestions over a slow link): BOTH are sent, each with its own refs.
+    /// One undo slot sent the second add's row with the first request, then
+    /// answered the second with « aucun titre à ajouter »: the first row never
+    /// reached the server.
+    #[tokio::test]
+    async fn two_adds_in_flight_are_both_sent() {
+        let server = PlaylistServer::start(4);
+        let core = server.core("two-adds").await;
+        core.playlist(server.id()).await.expect("the page");
+        let first = server.row(100);
+        let second = server.row(101);
+        core.playlist_append(server.id(), std::slice::from_ref(&first))
+            .expect("appended");
+        core.playlist_append(server.id(), std::slice::from_ref(&second))
+            .expect("appended");
+
+        let one = core.playlist_save_append(server.id()).await;
+        let body_one = server.last_body();
+        let two = core.playlist_save_append(server.id()).await;
+        println!(
+            "MEASURE two adds: first {:?} body {}, second {:?}, server order tail {:?}",
+            one.as_ref().map(|_| "ok"),
+            body_one["tracks"],
+            two.as_ref().map(|_| "ok"),
+            &server.order()[4..]
+        );
+        assert!(one.is_ok() && two.is_ok(), "both adds are saved");
+        assert_eq!(body_one["tracks"][0].as_str(), Some(first.id.as_str()));
+        assert_eq!(server.order()[4..], [first.id.clone(), second.id.clone()]);
+        assert_eq!(server.mutations("POST", &server.path()), 2);
+    }
+
+    /// A remove that fails after an earlier one landed is put back: the screen
+    /// never hides a row the server still holds.
+    #[tokio::test]
+    async fn a_failed_remove_after_a_landed_one_is_put_back() {
+        let server = PlaylistServer::start(6);
+        let core = server.core("two-cuts").await;
+        core.playlist(server.id()).await.expect("the page");
+        core.playlist_cut(server.id(), &[1]).expect("cut t1");
+        core.playlist_cut(server.id(), &[1]).expect("cut t2");
+        core.playlist_save_cut(server.id(), &[1])
+            .await
+            .expect("the first lands");
+        core.set_network(crate::core::NetworkState::None);
+        assert!(core.playlist_save_cut(server.id(), &[1]).await.is_err());
+        let rows = core.playlist_rows(server.id()).expect("open");
+        let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
+        println!(
+            "MEASURE failed second cut: rows {titles:?}, server {:?}",
+            server.order()
+        );
+        assert_eq!(rows.len(), 5, "only the landed remove is gone");
+        assert_eq!(
+            rows[1].title, "Titre 2",
+            "the failed remove is back where it was"
+        );
+        assert_eq!(server.order().len(), 5);
+    }
+
+    /// A failure undoes every write queued behind it, and their requests are
+    /// never sent against a list that no longer holds what they named.
+    #[tokio::test]
+    async fn a_failure_takes_back_the_writes_queued_behind_it() {
+        let server = PlaylistServer::start(6);
+        let core = server.core("cut-queue").await;
+        core.playlist(server.id()).await.expect("the page");
+        core.playlist_cut(server.id(), &[0]).expect("cut t0");
+        core.playlist_cut(server.id(), &[0]).expect("cut t1");
+        core.set_network(crate::core::NetworkState::None);
+        assert!(core.playlist_save_cut(server.id(), &[0]).await.is_err());
+        let rows = core.playlist_rows(server.id()).expect("open");
+        assert_eq!(rows.len(), 6, "both removes are taken back");
+        assert_eq!(rows[0].title, "Titre 0");
+        assert_eq!(rows[1].title, "Titre 1");
+        core.set_network(crate::core::NetworkState::Wifi { metered: false });
+        let deletes = server.mutations("DELETE", &server.path());
+        assert!(
+            core.playlist_save_cut(server.id(), &[0]).await.is_err(),
+            "the queued request answers with a cause"
+        );
+        assert_eq!(
+            server.mutations("DELETE", &server.path()),
+            deletes,
+            "and is never sent: index 0 is t0 again, not the row it named"
+        );
+        assert_eq!(server.order().len(), 6);
+        // The next write is a fresh one and goes through.
+        core.playlist_cut(server.id(), &[0]).expect("cut t0 again");
+        core.playlist_save_cut(server.id(), &[0])
+            .await
+            .expect("saved");
+        assert_eq!(server.order()[0], "t1");
     }
 
     /// The collaborators: the owner invites by exact name, a stale

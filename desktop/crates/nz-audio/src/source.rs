@@ -562,7 +562,20 @@ impl HttpSource {
                         if base + written < decoder + ahead {
                             break;
                         }
-                        if stop || closed.load(Ordering::Relaxed) {
+                        // Re-read both flags here, not the copy taken at the top of
+                        // the pass: a restart (or the engine closing) while this
+                        // thread waits must free its body now, not at the track's
+                        // end (DESKCRATES02-05).
+                        let stopped = spool
+                            .lock()
+                            .expect("spool poisoned")
+                            .stop
+                            .load(Ordering::Relaxed);
+                        if stopped
+                            || stop
+                            || closed.load(Ordering::Relaxed)
+                            || engine_stop.load(Ordering::Acquire)
+                        {
                             return;
                         }
                         // 10 ms: the read-ahead cap is checked against a 0.5 s
@@ -1276,6 +1289,105 @@ mod tests {
             "the spooler was joined in {:?}",
             closing.elapsed()
         );
+    }
+
+    /// DESKCRATES02-05: a spooler left behind by a `Range` restart used to sleep
+    /// in its read-ahead wait until the track ended (it re-read neither its own
+    /// `stop` nor the engine's), keeping its HTTP body open. Now it lets go.
+    #[test]
+    fn a_spooler_abandoned_by_a_restart_lets_go_of_its_body() {
+        struct Tracked {
+            inner: CountingBody,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Read for Tracked {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.inner.read(buf)
+            }
+        }
+        impl ByteStream for Tracked {
+            fn len_hint(&self) -> Option<u64> {
+                self.inner.len_hint()
+            }
+        }
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+        struct Again;
+        impl StreamOpener for Again {
+            fn open(
+                &self,
+                _id: &str,
+                _quality: Quality,
+                _start: Option<f64>,
+                _from_byte: Option<u64>,
+                _lane: Lane,
+            ) -> Result<Box<dyn ByteStream>, SourceError> {
+                Ok(Box::new(DeclaredBody {
+                    data: vec![1; 1024],
+                    pos: 0,
+                    quality: None,
+                }))
+            }
+            fn ready(&self, _id: &str, _quality: Quality) -> Result<StreamReady, SourceError> {
+                Ok(StreamReady::default())
+            }
+            fn local(&self, _id: &str, _quality: Quality) -> Option<PathBuf> {
+                None
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("nz-audio-abandon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = Arc::new(AtomicU64::new(0));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let opener: Arc<dyn StreamOpener> = Arc::new(Again);
+        let spoolers = Spoolers::default();
+        let mut source = HttpSource::new(
+            Box::new(Tracked {
+                inner: CountingBody {
+                    data: vec![0x5a; 4 * 1024 * 1024],
+                    pos: 0,
+                    read: Arc::clone(&read),
+                    done: Arc::new(AtomicBool::new(false)),
+                },
+                dropped: Arc::clone(&dropped),
+            }),
+            SourceSpec {
+                dir: &dir,
+                id: "abandon",
+                quality: Quality::Flac,
+                restart: Some((opener, Lane::User)),
+                bus: None,
+                ahead: 64 * 1024,
+                publish: false,
+                stop: Arc::new(AtomicBool::new(false)),
+                spoolers: spoolers.clone(),
+            },
+        )
+        .expect("source");
+        // The old spooler fills its 64 KiB read-ahead, then waits for the decoder.
+        let begun = std::time::Instant::now();
+        while read.load(Ordering::Relaxed) < 64 * 1024 && begun.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // Backwards (a Range seek to an earlier byte): the shared read position
+        // drops, so the old spooler stays inside its read-ahead wait.
+        source.restart_at(0).expect("restart");
+        let begun = std::time::Instant::now();
+        while !dropped.load(Ordering::Acquire) && begun.elapsed().as_secs() < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let let_go = dropped.load(Ordering::Acquire);
+        println!(
+            "MEASURE old body released after a restart: {let_go} in {:?}",
+            begun.elapsed()
+        );
+        drop(source);
+        spoolers.join_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(let_go, "the abandoned spooler still holds its HTTP body");
     }
 
     #[test]

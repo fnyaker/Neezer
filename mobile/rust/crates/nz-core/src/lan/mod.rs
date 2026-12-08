@@ -281,6 +281,11 @@ impl Fanout {
             .unwrap_or_else(|error| error.into_inner())
             .clear();
     }
+
+    /// Hands the listeners over (to the next node), leaving none.
+    fn take(&self) -> Vec<Arc<dyn ChangeSink>> {
+        std::mem::take(&mut *self.sinks.lock().unwrap_or_else(|error| error.into_inner()))
+    }
 }
 
 /// The node, as the FFI and the adapters hold it: one per process, cloned freely.
@@ -293,6 +298,14 @@ pub struct LanCore {
     /// The playlist downloads this module queued: joined before the node's
     /// runtime stops (worker rule 6).
     queued: Mutex<Vec<JoinHandle<()>>>,
+    /// The session this node enrolled as (`<origin> <user id>`), `None` for a
+    /// test's node over a core nobody signed in to. A node whose session ended
+    /// is never handed out again ([`get`], [`attach`]): its key, credential and
+    /// roster are the previous person's.
+    owner: Option<String>,
+    /// Which node of the process this is, so the player's opener notices that
+    /// the node it wrapped was replaced ([`PlayerSource`]).
+    generation: u64,
 }
 
 impl std::fmt::Debug for LanCore {
@@ -315,9 +328,62 @@ enum Slot {
     Starting,
     Running(Arc<LanCore>),
     /// The server has no such feature (an older server, or an admin who switched
-    /// it off). Nothing is retried until a new session ([`reset`]): probing again
-    /// on every screen would be a request storm for a feature that cannot work.
-    Refused,
+    /// it off). Nothing is retried until a new session ([`reset`]) or another
+    /// server (the origin it refused for is kept): probing again on every screen
+    /// would be a request storm for a feature that cannot work.
+    Refused(Option<String>),
+}
+
+/// The kv key holding the session the device's LAN identity belongs to
+/// (`<origin> <user id>`): a key enrolled by one person is never loaded for
+/// another, even across a restart (lan-nodes.md, *Logout*).
+const KV_OWNER: &str = "lan.owner";
+
+/// Bumped by every node the process starts ([`LanCore::generation`]).
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The session a node would enrol as now: the server's origin and the signed-in
+/// person, `None` when nobody is signed in.
+fn session_owner(core: &Core) -> Option<String> {
+    let me = core.me()?;
+    let user = me.user.id.as_str();
+    if user.is_empty() {
+        return None;
+    }
+    let origin = core
+        .origin()
+        .map(|origin| origin.as_str())
+        .unwrap_or_default();
+    Some(format!("{origin} {user}"))
+}
+
+/// The origin a refusal is remembered for.
+fn current_origin(core: &Core) -> Option<String> {
+    core.origin().map(|origin| origin.as_str())
+}
+
+/// Puts the slot back to `Empty` when an [`attach`] ends without writing its
+/// final state: a future dropped mid-start (a cancelled coroutine) or a panic
+/// must not leave `Starting` for the rest of the process.
+struct StartingGuard {
+    armed: bool,
+}
+
+impl StartingGuard {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut held = slot();
+            if matches!(*held, Slot::Starting) {
+                *held = Slot::Empty;
+            }
+        }
+    }
 }
 
 static SERVICE: OnceLock<Mutex<Slot>> = OnceLock::new();
@@ -344,11 +410,18 @@ pub async fn attach(core: &Arc<Core>) -> Result<Arc<LanCore>, LanError> {
     // `std::sync::MutexGuard` may not be alive across an await (the FFI's
     // futures must stay `Send`), so the state machine marks `Starting` instead of
     // holding the lock while the node builds.
-    {
+    let stale = {
         let mut held = slot();
         match &*held {
-            Slot::Running(node) => return Ok(Arc::clone(node)),
-            Slot::Refused => return Err(LanError::Unsupported),
+            Slot::Running(node) if node.is_current() => return Ok(Arc::clone(node)),
+            // The session it enrolled as ended (a logout, another account or
+            // server): it is stopped below and a node of this session starts.
+            Slot::Running(_) => {}
+            Slot::Refused(origin) if *origin == current_origin(core) => {
+                return Err(LanError::Unsupported);
+            }
+            // Another server than the one that refused: ask it.
+            Slot::Refused(_) => {}
             // A second caller while the first is starting: the shell asks once,
             // and answering "it is starting" is a cause a screen can print.
             Slot::Starting => {
@@ -356,13 +429,22 @@ pub async fn attach(core: &Arc<Core>) -> Result<Arc<LanCore>, LanError> {
             }
             Slot::Empty => {}
         }
-        *held = Slot::Starting;
+        match std::mem::replace(&mut *held, Slot::Starting) {
+            Slot::Running(node) => Some(node),
+            _ => None,
+        }
+    };
+    let guard = StartingGuard { armed: true };
+    if let Some(node) = stale {
+        retire(node).await;
     }
     if core.me().is_none() {
         *slot() = Slot::Empty;
+        guard.disarm();
         return Err(LanError::NotEnrolled);
     }
-    match LanCore::start(Arc::clone(core)).await {
+    let outcome = LanCore::start(Arc::clone(core)).await;
+    let answer = match outcome {
         Ok(node) => {
             *slot() = Slot::Running(Arc::clone(&node));
             Ok(node)
@@ -370,21 +452,105 @@ pub async fn attach(core: &Arc<Core>) -> Result<Arc<LanCore>, LanError> {
         Err(LanError::Unsupported | LanError::Disabled) => {
             // Rule 7: an older server (or an admin who switched it off) is asked
             // once, never on every screen.
-            *slot() = Slot::Refused;
+            *slot() = Slot::Refused(current_origin(core));
             Err(LanError::Unsupported)
         }
         Err(error) => {
             *slot() = Slot::Empty;
             Err(error)
         }
+    };
+    guard.disarm();
+    answer
+}
+
+/// Stops a node whose session ended, off the caller's runtime thread (the stop
+/// JOINS `nz-lan`'s threads), and keeps its listeners for the next node: the
+/// shell registered them once, at install.
+async fn retire(node: Arc<LanCore>) {
+    {
+        let sinks = node.fanout.take();
+        let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+        for sink in sinks {
+            if pending.len() < MAX_PENDING && !pending.iter().any(|kept| Arc::ptr_eq(kept, &sink)) {
+                pending.push(sink);
+            }
+        }
+    }
+    let stopping = Arc::clone(&node);
+    if tokio::task::spawn_blocking(move || stopping.shutdown())
+        .await
+        .is_err()
+    {
+        node.shutdown();
+    }
+    // The downloads worker drops its wrapper of the node that just stopped.
+    crate::offline::reconfigure();
+}
+
+/// The session ended — a logout, or a switch to another server. **Call it before
+/// the server is told** (`Core::logout`), while the session can still revoke the
+/// device: the node stops, and the device's LAN identity goes with it — the key,
+/// the credential, the roster and the peers it knew — with
+/// `DELETE /api/lan/devices/self` when the link allows (lan-nodes.md, *Logout*:
+/// « key gone, 0 trust rows »). A refusal is forgotten too, so the next login
+/// asks again.
+///
+/// Offline, the local wipe still happens: a session that ends must not leave a
+/// usable credential behind (`nz_lan::enroll::forget`).
+pub async fn end_session(core: &Core) {
+    let node = {
+        let mut held = slot();
+        match &*held {
+            Slot::Running(_) | Slot::Refused(_) => {
+                match std::mem::replace(&mut *held, Slot::Empty) {
+                    Slot::Running(node) => Some(node),
+                    _ => None,
+                }
+            }
+            Slot::Empty | Slot::Starting => None,
+        }
+    };
+    if let Some(node) = node {
+        retire(node).await;
+    }
+    let api = core.api().ok();
+    wipe_identity(core, api.as_deref()).await;
+}
+
+/// Wipes the device's LAN identity on disk (and revokes it on the server when
+/// `api` is given and online). Nothing is created on a device that never
+/// enrolled.
+async fn wipe_identity(core: &Core, api: Option<&nz_api::Api>) {
+    let dir = core.data_path("lan");
+    if dir.exists() {
+        match nz_lan::store::Store::open(&dir) {
+            Ok(store) => {
+                nz_lan::enroll::forget(api, &dir, &store).await;
+                if let Err(error) = store.forget_peers() {
+                    warn!(%error, "nz-lan : les pairs connus n'ont pas été oubliés");
+                }
+            }
+            Err(error) => {
+                warn!(%error, "nz-lan : la base locale ne s'ouvre pas, la clé est effacée seule");
+                let _ = std::fs::remove_file(dir.join(nz_lan::keys::KEY_FILE));
+            }
+        }
+    }
+    if let Err(error) = core.cache().kv().delete(KV_OWNER) {
+        debug!(%error, "nz-lan : le propriétaire de l'identité n'a pas été effacé");
     }
 }
 
 /// The node, when [`attach`] has run.
+///
+/// A node whose session ended (nobody signed in, or another account or server)
+/// is not handed out: the player, the downloads worker and the screens fall back
+/// to the server until [`attach`] replaces it.
 pub fn get() -> Option<Arc<LanCore>> {
     match &*slot() {
-        Slot::Running(node) => Some(Arc::clone(node)),
-        Slot::Empty | Slot::Starting | Slot::Refused => None,
+        Slot::Running(node) if node.is_current() => Some(Arc::clone(node)),
+        Slot::Running(_) | Slot::Empty | Slot::Starting | Slot::Refused(_) => None,
     }
 }
 
@@ -393,7 +559,7 @@ pub fn get() -> Option<Arc<LanCore>> {
 /// the feature back on).
 pub fn reset() {
     let mut held = slot();
-    if matches!(*held, Slot::Refused) {
+    if matches!(*held, Slot::Refused(_)) {
         *held = Slot::Empty;
     }
 }
@@ -401,7 +567,7 @@ pub fn reset() {
 /// Whether the server refused the feature (rule 7): what the FFI reads before a
 /// node exists, so the section is hidden rather than drawn empty.
 pub fn unsupported() -> bool {
-    matches!(*slot(), Slot::Refused)
+    matches!(*slot(), Slot::Refused(_))
 }
 
 /// How many listeners may be waiting for a node that does not exist yet. The app
@@ -444,7 +610,7 @@ pub fn shutdown() {
         let mut held = slot();
         match std::mem::replace(&mut *held, Slot::Empty) {
             Slot::Running(node) => Some(node),
-            Slot::Empty | Slot::Starting | Slot::Refused => None,
+            Slot::Empty | Slot::Starting | Slot::Refused(_) => None,
         }
     };
     if let Some(node) = node {
@@ -469,6 +635,18 @@ impl LanCore {
         {
             return Err(LanError::Unsupported);
         }
+        // A LAN identity enrolled by another session (a logout that never
+        // reached `end_session`, a restart after one) is wiped before this
+        // session's node can load it. Local only: this session cannot revoke
+        // another person's device.
+        let owner = session_owner(&core);
+        if let Some(owner) = &owner {
+            let kept = core.cache().kv().get::<String>(KV_OWNER);
+            if kept.as_ref().is_some_and(|kept| kept != owner) {
+                info!("nœud LAN : l'identité d'une autre session est effacée");
+                wipe_identity(&core, None).await;
+            }
+        }
         let port = lan_settings::load(core.cache()).port;
         let config = LanConfig {
             // `$data/neezer/lan/`: `device.key` (0600) and `lan.sqlite`, in the
@@ -482,12 +660,19 @@ impl LanCore {
             port,
         };
         let lan = Lan::start(config, api, core.cache().clone())?;
+        if let Some(owner) = &owner
+            && let Err(error) = core.cache().kv().set(KV_OWNER, owner)
+        {
+            warn!(%error, "nz-lan : le propriétaire de l'identité n'a pas été noté");
+        }
         let node = Arc::new(LanCore {
             core,
             lan,
             fanout: Arc::new(Fanout::new()),
             watcher: Mutex::new(None),
             queued: Mutex::new(Vec::new()),
+            owner,
+            generation: GENERATION.fetch_add(1, Ordering::SeqCst) + 1,
         });
         info!(
             port = node.lan.snapshot().port,
@@ -496,11 +681,19 @@ impl LanCore {
         // A listener registered before the node existed hears it from now on. It
         // is NOT told "changed" here: a screen reads `snapshot()` once, then
         // redraws on a real change (mobile.md's "on change only").
-        {
+        let woke = {
             let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+            let woke = !pending.is_empty();
             for sink in pending.drain(..) {
                 node.fanout.push(sink);
             }
+            woke
+        };
+        // Those listeners hear the node from its start (LN13): the watcher is
+        // what turns `Lan::events()` into their calls, so it runs now rather
+        // than at the next `subscribe`, which may never come.
+        if woke {
+            node.ensure_watcher();
         }
         // The downloads worker wraps its fetcher the moment a node exists; the
         // player's opener looks the node up on every load and needs nothing.
@@ -536,6 +729,21 @@ impl LanCore {
     /// redraws on each `changed`, so an idle node costs **0 events**.
     pub fn subscribe(&self, sink: Arc<dyn ChangeSink>) {
         self.fanout.push(sink);
+        self.ensure_watcher();
+    }
+
+    /// Whether the session this node enrolled as is still the core's.
+    pub fn is_current(&self) -> bool {
+        session_owner(&self.core) == self.owner
+    }
+
+    /// Which node of the process this is (the player's opener compares it).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Starts the watcher thread once.
+    fn ensure_watcher(&self) {
         let mut watcher = self
             .watcher
             .lock()

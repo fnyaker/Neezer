@@ -315,7 +315,9 @@ impl Core {
         self.note_admin_traffic(&api, before);
         let answer = answer?;
         let issued = self.read_issued(answer)?;
-        prepend_copy_invite(self, &issued.invite);
+        // The server revoked `id` and minted a fresh one: the new row replaces
+        // the old, it is not added beside it.
+        replace_copy_invite(self, Some(id), &issued.invite);
         Ok(issued)
     }
 
@@ -1068,6 +1070,12 @@ fn drop_copy_user(core: &Core, id: &str) {
 
 /// A new invitation goes to the head of the copy: the list is newest first.
 fn prepend_copy_invite(core: &Core, invite: &InviteView) {
+    replace_copy_invite(core, None, invite);
+}
+
+/// The new row heads the copy; `replaces` (a renewed invitation's revoked id)
+/// leaves it in the same write.
+fn replace_copy_invite(core: &Core, replaces: Option<&str>, invite: &InviteView) {
     let row = nz_model::AdminInvite {
         id: invite.id.clone(),
         note: invite.note.clone(),
@@ -1082,7 +1090,8 @@ fn prepend_copy_invite(core: &Core, invite: &InviteView) {
         // The card may not have been listed yet in this session: a minted
         // invitation still has to be in the copy the next open paints.
         let page = snapshot.invites.get_or_insert_with(Default::default);
-        page.invites.retain(|other| other.id != row.id);
+        page.invites
+            .retain(|other| other.id != row.id && Some(other.id.as_str()) != replaces);
         page.invites.insert(0, row.clone());
     });
 }
@@ -1365,6 +1374,24 @@ mod tests {
                 .any(|invite| invite.id == "i-new"),
             "a revoked invitation leaves the copy"
         );
+    }
+
+    /// A renewed invitation REPLACES its row: the server revoked the old id and
+    /// minted a new one, so the copy must not keep the revoked link as « en
+    /// attente » beside the new one.
+    #[tokio::test]
+    async fn a_renewed_invitation_replaces_the_revoked_row() {
+        let (_server, _dir, core) = testing::configured().await;
+        core.admin_invites(Some("pending")).await.expect("the list");
+        let issued = core.admin_renew_invite("i-old").await.expect("renewed");
+        assert_eq!(issued.token, "tok-renewed");
+        let ids: Vec<String> = core
+            .cached_admin_invites()
+            .expect("copy")
+            .into_iter()
+            .map(|invite| invite.id)
+            .collect();
+        assert_eq!(ids, ["i-renewed"], "the revoked link left the copy");
     }
 
     /// *Serveur*'s ten reads are the SPA's own, in the same order, and a warm

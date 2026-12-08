@@ -70,7 +70,8 @@ impl LinkMeter {
 
     /// Read the cumulative byte total at `now` and answer the rate, when it
     /// MOVED. `None` means nothing was learned: no previous sample to difference
-    /// against, or a sample closer than [`MIN_WINDOW`] to the last one.
+    /// against, a sample closer than [`MIN_WINDOW`] to the last one, or a window
+    /// without a byte (the rate is kept; [`LinkMeter::stale`] releases it).
     pub fn observe(&mut self, now: Instant, total: u64) -> Option<f64> {
         let previous = match self.at {
             None => {
@@ -88,10 +89,11 @@ impl LinkMeter {
         self.bytes = total;
         self.at = Some(now);
         if delta == 0 {
-            // No byte on the untagged client this window: a stream that ended
-            // reports 0 and the cap is released by `stale`.
-            self.rate = 0.0;
-            return Some(0.0);
+            // No byte on the untagged client this window. That is not a rate of
+            // zero: a stream reads in bursts, and one quiet second must not lift
+            // the cap under the next burst. The cap goes after STALE_AFTER of
+            // these (`stale`), as the desktop's `release_stale_cap` does.
+            return None;
         }
         self.fed_at = Some(now);
         let instant = delta as f64 / elapsed;
@@ -168,6 +170,37 @@ mod tests {
         assert_eq!(bulk_cap_from_stream(Some(40_000)), Some(64 * 1024));
     }
 
+    /// MOBILERS04-01: ONE second without a byte (a stream between two reads,
+    /// a buffer that is full) keeps the measured rate, so the download keeps
+    /// yielding; only [`STALE_AFTER`] without a byte releases the cap. One empty
+    /// window used to answer `Some(0.0)` and lift the cap at once.
+    #[test]
+    fn one_empty_second_keeps_the_cap() {
+        let start = Instant::now();
+        let mut meter = LinkMeter::new();
+        meter.observe(start, 0);
+        meter
+            .observe(start + Duration::from_secs(1), 800_000)
+            .expect("a rate");
+        let empty = meter.observe(start + Duration::from_secs(2), 800_000);
+        assert_eq!(empty, None, "an empty window teaches nothing");
+        assert!((meter.rate() - 800_000.0).abs() < 1.0, "{}", meter.rate());
+        assert!(!meter.stale(start + Duration::from_secs(2)));
+        for second in 3..=4 {
+            assert_eq!(
+                meter.observe(start + Duration::from_secs(second), 800_000),
+                None
+            );
+            assert!(!meter.stale(start + Duration::from_secs(second)));
+        }
+        assert_eq!(meter.observe(start + Duration::from_secs(5), 800_000), None);
+        assert!(
+            meter.stale(start + Duration::from_secs(5)),
+            "4 s without a byte releases the cap"
+        );
+        assert_eq!(meter.rate(), 0.0);
+    }
+
     /// A sample window shorter than the minimum measures nothing, and 4 s
     /// without a byte releases the cap — a download left throttled for a track
     /// that is over would be a bug the person feels as "the queue stopped".
@@ -196,13 +229,10 @@ mod tests {
         );
         assert_eq!(meter.rate(), 0.0, "a released cap is a cleared rate");
 
-        // A window with no byte at all reports 0 and feeds nothing.
+        // A window with no byte at all learns nothing and feeds nothing.
         let mut idle = LinkMeter::new();
         idle.observe(start, 1_000);
-        assert_eq!(
-            idle.observe(start + Duration::from_secs(1), 1_000),
-            Some(0.0)
-        );
+        assert_eq!(idle.observe(start + Duration::from_secs(1), 1_000), None);
         assert!(
             !idle.stale(start + Duration::from_secs(6)),
             "nothing was ever fed"
