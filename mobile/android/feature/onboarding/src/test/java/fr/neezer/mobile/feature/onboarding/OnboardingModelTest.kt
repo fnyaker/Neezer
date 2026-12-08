@@ -518,7 +518,9 @@ class OnboardingModelTest {
     @Test
     fun two_retries_on_an_unavailable_feed_let_the_person_pass() = runTest {
         val service = FakeOnboardingService()
+        // Nobody liked yet: « Passer » exists only while the count is short of the minimum.
         service.stateValue = OnboardingFixtures.state(
+            liked = 0,
             feed = OnboardingFixtures.feed(state = "unavailable"),
         )
         service.pageValue = OnboardingFixtures.page(items = emptyList())

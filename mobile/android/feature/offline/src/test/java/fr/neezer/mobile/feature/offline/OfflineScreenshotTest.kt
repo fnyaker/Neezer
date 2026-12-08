@@ -93,6 +93,10 @@ class OfflineGoldenTest {
     fun downloadsPageAt360() {
         val port = FakeOfflinePort()
         port.stateFlow.value = offlineState()
+        // An opened, EMPTY list (« Aucun titre »): since the page tells a failed
+        // open apart from an empty one, the core-less fake's throw would paint
+        // « Liste indisponible » instead of the state this golden freezes.
+        port.handle = EmptyDownloads
         val model = DownloadsModel(
             port = port,
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -120,4 +124,9 @@ class OfflineGoldenTest {
         rule.composeRule.onNodeWithText("Tout supprimer ?").assertExists()
         rule.capture("offline-titres-telecharges-confirmer-360dp-f1.0.png")
     }
+}
+
+/** An opened list with no row: the page reads only its length. */
+private object EmptyDownloads : uniffi.nz_ffi.ListHandle(uniffi.nz_ffi.NoHandle) {
+    override fun len(): UInt = 0u
 }
