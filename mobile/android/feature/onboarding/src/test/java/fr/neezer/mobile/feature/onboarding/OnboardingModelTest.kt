@@ -519,11 +519,15 @@ class OnboardingModelTest {
     fun two_retries_on_an_unavailable_feed_let_the_person_pass() = runTest {
         val service = FakeOnboardingService()
         // Nobody liked yet: « Passer » exists only while the count is short of the minimum.
-        service.stateValue = OnboardingFixtures.state(
+        // `start()` reads `load()`; the retries re-read `page()`.
+        val unavailable = OnboardingFixtures.state(
             liked = 0,
             feed = OnboardingFixtures.feed(state = "unavailable"),
         )
-        service.pageValue = OnboardingFixtures.page(items = emptyList())
+        val empty = OnboardingFixtures.page(items = emptyList())
+        service.loadValue = OnboardingFixtures.data(state = unavailable, page = empty)
+        service.stateValue = unavailable
+        service.pageValue = empty
         val model = model(service)
         model.start()
         runCurrent()
