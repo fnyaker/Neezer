@@ -549,3 +549,47 @@ fn skip_to_preloaded_falls_back_when_the_id_differs() {
     );
     engine.shutdown();
 }
+
+/// **A device that opens at another rate than the one asked plays at the right
+/// speed.** A 44.1 kHz-only card makes the mixer run at 44 100; every voice
+/// must be resampled to THAT rate, not to `EngineConfig::sample_rate`. Decoding
+/// at 48 000 for a 44 100 mixer played each track 8 % slow (1.4 semitones
+/// flat), and the clock drifted with it (DESKCRATES02-01).
+///
+/// Measured: one second of a 48 kHz file lasts **44 100 frames ± 1** at the
+/// 44.1 kHz mixer (48 000 before the fix, then 43 953 until the resampler
+/// flushed its own delay).
+#[test]
+fn a_mixer_at_the_devices_own_rate_plays_a_track_at_its_own_length() {
+    let dir = scratch("device-rate");
+    let file = dir.join("one.flac");
+    cosine_flac(&file, 440.0, 1.0, 48_000);
+    let cfg = EngineConfig {
+        sample_rate: 48_000,
+        spool_dir: dir.join("spool"),
+        ..Default::default()
+    };
+    let (engine, mut sink) = Engine::new_offline_at_device_rate(
+        cfg,
+        Arc::new(TestOpener::default().with_file("one", &file)),
+        44_100,
+    );
+    let events = engine.events();
+    engine.load("one", Quality::Flac, None);
+    wait_for(&mut sink, &events, Duration::from_secs(5), |event| {
+        matches!(event, EngineEvent::Started { .. })
+    });
+    pump_for(&mut sink, 0.15);
+    engine.play();
+    let heard = pump_for(&mut sink, 1.4);
+    let left: Vec<f32> = heard.chunks_exact(2).map(|frame| frame[0]).collect();
+    let first = left.iter().position(|s| s.abs() > 1e-4).expect("audio");
+    let last = left.iter().rposition(|s| s.abs() > 1e-4).expect("audio");
+    let frames = last - first + 1;
+    println!("one second of a 48 kHz file at a 44.1 kHz mixer: {frames} frames");
+    assert!(
+        (44_098..=44_102).contains(&frames),
+        "one second must last 44 100 frames at the mixer's rate, got {frames}"
+    );
+    assert_eq!(engine.output_info().sample_rate, 44_100);
+}

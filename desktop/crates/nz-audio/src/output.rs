@@ -258,11 +258,19 @@ pub const HOSTS: [cpal::HostId; 2] = [cpal::HostId::PipeWire, cpal::HostId::Alsa
 /// The configuration a device is opened with: the engine's rate when the
 /// device supports it, else its own, and a buffer the size of the engine's
 /// period when the device allows it.
+///
+/// `exact` is a device CHANGE: the mixer already runs at `preferred_rate` and
+/// every voice was resampled to it, so a device that cannot open at that rate
+/// is refused (the music stays where it is) instead of playing every track at
+/// the wrong speed (DESKCRATES02-01). Only the formats [`build_stream`] writes
+/// (F32, I16) are chosen: a range in I32 listed first made the build fail on a
+/// device whose default would have worked (DESKCRATES02-11).
 #[cfg(feature = "cpal")]
 fn configure(
     device: cpal::Device,
     preferred_rate: u32,
     period_frames: u32,
+    exact: bool,
 ) -> Result<Setup, String> {
     let name = device
         .description()
@@ -274,25 +282,29 @@ fn configure(
     // Keep the device's rate unless the engine asked for one it supports: the
     // decoder resamples every track to the engine's rate, so the rate must be
     // fixed before the first voice exists.
-    let config = if default.sample_rate() == preferred_rate {
+    let usable = |format: SampleFormat| matches!(format, SampleFormat::F32 | SampleFormat::I16);
+    let config = if default.sample_rate() == preferred_rate && usable(default.sample_format()) {
         default
     } else {
-        match device.supported_output_configs() {
-            Ok(ranges) => {
-                let mut chosen = None;
-                for range in ranges {
-                    if range.channels() >= 2
-                        && let Some(config) = range.try_with_sample_rate(preferred_rate)
-                    {
-                        chosen = Some(config);
-                        break;
-                    }
+        let mut chosen = None;
+        if let Ok(ranges) = device.supported_output_configs() {
+            for range in ranges {
+                if range.channels() >= 2
+                    && usable(range.sample_format())
+                    && let Some(config) = range.try_with_sample_rate(preferred_rate)
+                {
+                    chosen = Some(config);
+                    break;
                 }
-                chosen.unwrap_or(default)
             }
-            Err(_) => default,
         }
+        chosen.unwrap_or(default)
     };
+    if exact && config.sample_rate() != preferred_rate {
+        return Err(format!(
+            "{name} : impossible d'ouvrir la sortie à {preferred_rate} Hz"
+        ));
+    }
     // The callback period is the engine's 10 ms when the device can do it
     // (PipeWire advertises 32–2048 frames), and the device's own range
     // otherwise.
@@ -313,6 +325,7 @@ fn probe(
     choice: &OutputChoice,
     preferred_rate: u32,
     period_frames: u32,
+    exact: bool,
 ) -> Result<Setup, OutputError> {
     let mut last = String::new();
     // 1. A device the person NAMED: the first host that has it, in [`HOSTS`]
@@ -338,7 +351,7 @@ fn probe(
                 })
             });
             if let Some(device) = found {
-                match configure(device, preferred_rate, period_frames) {
+                match configure(device, preferred_rate, period_frames, exact) {
                     Ok(setup) => return Ok(setup),
                     Err(error) => last = error,
                 }
@@ -360,7 +373,7 @@ fn probe(
             last = format!("{} : aucun périphérique de sortie", host_name(host_id));
             continue;
         };
-        match configure(device, preferred_rate, period_frames) {
+        match configure(device, preferred_rate, period_frames, exact) {
             Ok(setup) => return Ok(setup),
             Err(error) => last = error,
         }
@@ -454,6 +467,15 @@ fn info_of(setup: &Setup) -> OutputInfo {
 
 #[cfg(feature = "cpal")]
 /// The output thread: one stream at a time, rebuilt on `SetDevice`.
+///
+/// **The mixer is never lost.** It is moved into a callback only once that
+/// stream is playing, and every failure keeps it on this thread: a new device
+/// that is not there, cannot run at the mixer's rate, fails to build or to
+/// start sends the music back to the device that was playing (once), and with
+/// nothing to play through the thread waits for the next `SetDevice`. Dropping
+/// it on those paths silenced the app until a restart, and every command
+/// after that froze the UI for 0.5 s on a ring nobody drained
+/// (DESKCRATES02-02).
 fn run_device(
     mut setup: Setup,
     mut mixer: Mixer,
@@ -462,61 +484,70 @@ fn run_device(
     cmd_rx: Receiver<OutCmd>,
     info: Arc<Mutex<OutputInfo>>,
 ) {
+    // The mixer's rate, fixed for its life (its clock, its filters and every
+    // voice already decoded): a new device must open at it.
+    let mix_rate = setup.config.sample_rate();
+    // The device that played before the last switch: where the music goes
+    // back when the new one fails.
+    let mut fallback: Option<Setup> = None;
     loop {
         let (released, mut forward_tx, forward_rx) = {
             let (forward_tx, forward_rx) = RingBuffer::new(1);
             (Arc::new(AtomicBool::new(false)), forward_tx, forward_rx)
         };
         let (back_tx, mut back_rx) = RingBuffer::new(1);
-        let stream = build_stream(&setup, &shared, &released, forward_rx, back_tx);
-        let stream = match stream {
+        // Built AND started before the mixer moves in: a stream that fails
+        // either way never held it.
+        let started = match build_stream(&setup, &shared, &released, forward_rx, back_tx) {
+            Ok(stream) => match stream.play() {
+                Ok(()) => Ok(stream),
+                Err(e) => Err(e.to_string()),
+            },
+            Err(e) => Err(e),
+        };
+        let stream = match started {
             Ok(stream) => stream,
             Err(e) => {
                 bus.emit(EngineEvent::Error {
                     id: None,
                     message: format!("{} : {e}", setup.name),
                 });
-                // Nothing to play through: wait for a new device or the end. The
-                // mixer never left this thread, so a retry loses nothing.
-                match cmd_rx.recv() {
-                    Ok(OutCmd::SetDevice(choice)) => {
-                        let rate = info.lock().expect("output info poisoned").sample_rate;
-                        match probe(&choice, rate, setup.buffer_frames) {
-                            Ok(new_setup) => {
-                                setup = new_setup;
-                                *info.lock().expect("output info poisoned") = info_of(&setup);
-                            }
-                            Err(e) => {
-                                bus.emit(EngineEvent::Error {
-                                    id: None,
-                                    message: e.to_string(),
-                                });
-                            }
-                        }
+                if let Some(previous) = fallback.take() {
+                    setup = previous;
+                    *info.lock().expect("output info poisoned") = info_of(&setup);
+                    continue;
+                }
+                match wait_for_device(&cmd_rx, &bus, mix_rate, setup.buffer_frames) {
+                    Some(next) => {
+                        setup = next;
+                        *info.lock().expect("output info poisoned") = info_of(&setup);
                         continue;
                     }
-                    _ => return,
+                    None => return,
                 }
             }
         };
+        fallback = None;
         shared
             .clock
             .set_latency_frames(u64::from(setup.buffer_frames));
-        if let Err(e) = stream.play() {
-            bus.emit(EngineEvent::Error {
-                id: None,
-                message: format!("{} : {e}", setup.name),
-            });
-            return;
-        }
-        // Only now does the callback get the mixer: a stream that failed to
-        // build can never eat it.
-        if forward_tx.push(mixer).is_err() {
+        // A fresh one-slot ring: the push cannot fail, and if it ever did the
+        // mixer comes back instead of being dropped.
+        if let Err(rtrb::PushError::Full(returned)) = forward_tx.push(mixer) {
+            mixer = returned;
+            drop(stream);
             bus.emit(EngineEvent::Error {
                 id: None,
                 message: "sortie audio indisponible".into(),
             });
-            return;
+            match wait_for_device(&cmd_rx, &bus, mix_rate, setup.buffer_frames) {
+                Some(next) => {
+                    setup = next;
+                    *info.lock().expect("output info poisoned") = info_of(&setup);
+                    continue;
+                }
+                None => return,
+            }
         }
         bus.emit(EngineEvent::OutputChanged {
             device: setup.name.clone(),
@@ -532,38 +563,68 @@ fn run_device(
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Ok(OutCmd::SetDevice(choice)) => {
+                    // Probed BEFORE the stream lets go: a device that is gone,
+                    // or cannot run at the mixer's rate, costs nothing and the
+                    // music goes on where it is.
+                    let next = match probe(&choice, mix_rate, setup.buffer_frames, true) {
+                        Ok(next) => next,
+                        Err(e) => {
+                            bus.emit(EngineEvent::Error {
+                                id: None,
+                                message: e.to_string(),
+                            });
+                            continue;
+                        }
+                    };
                     released.store(true, Ordering::Release);
                     match wait_mixer(&mut back_rx, Duration::from_millis(300)) {
                         Some(returned) => {
                             drop(stream);
                             mixer = returned;
-                            let rate = info.lock().expect("output info poisoned").sample_rate;
-                            match probe(&choice, rate, setup.buffer_frames) {
-                                Ok(new_setup) => {
-                                    setup = new_setup;
-                                    *info.lock().expect("output info poisoned") = info_of(&setup);
-                                }
-                                Err(e) => {
-                                    bus.emit(EngineEvent::Error {
-                                        id: None,
-                                        message: e.to_string(),
-                                    });
-                                    return;
-                                }
-                            }
+                            fallback = Some(std::mem::replace(&mut setup, next));
+                            *info.lock().expect("output info poisoned") = info_of(&setup);
                             break;
                         }
                         None => {
-                            drop(stream);
+                            // The callback did not hand the mixer back in time:
+                            // this stream still holds it, so it keeps playing.
+                            released.store(false, Ordering::Release);
+                            if let Ok(late) = back_rx.pop() {
+                                // It arrived just after the deadline: straight
+                                // back into the callback (its slot is free).
+                                let _ = forward_tx.push(late);
+                            }
                             bus.emit(EngineEvent::Error {
                                 id: None,
                                 message: "changement de sortie audio impossible".into(),
                             });
-                            return;
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(feature = "cpal")]
+/// Nothing to play through: wait for a device that opens at the mixer's rate,
+/// or for the end (`None`). The mixer stays with the caller meanwhile.
+fn wait_for_device(
+    cmd_rx: &Receiver<OutCmd>,
+    bus: &EventBus,
+    mix_rate: u32,
+    buffer_frames: u32,
+) -> Option<Setup> {
+    loop {
+        match cmd_rx.recv() {
+            Ok(OutCmd::SetDevice(choice)) => match probe(&choice, mix_rate, buffer_frames, true) {
+                Ok(next) => return Some(next),
+                Err(e) => bus.emit(EngineEvent::Error {
+                    id: None,
+                    message: e.to_string(),
+                }),
+            },
+            Ok(OutCmd::Stop) | Err(_) => return None,
         }
     }
 }
@@ -822,7 +883,7 @@ pub(crate) fn start(
     Arc<AtomicF32>,
     OutputInfo,
 ) {
-    match probe(choice, preferred_rate, period_frames) {
+    match probe(choice, preferred_rate, period_frames, false) {
         Ok(setup) => {
             let rate = setup.config.sample_rate();
             let shared = Arc::new(MixerShared::new(rate, volume));

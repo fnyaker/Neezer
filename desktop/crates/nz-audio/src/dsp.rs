@@ -1,12 +1,13 @@
 //! The web player's sound, as one place the real-time callback reads.
 //!
-//! The signal path is the page's (`webapp/src/lib/audio/graph.js`):
+//! The signal path is the page's (`webapp/src/lib/audio/graph.js`, where the
+//! volume is `element.volume`, upstream of the whole graph):
 //!
 //! ```text
 //!   voice A → gain(A) → fade(A) ─┐
-//!   voice B → gain(B) → fade(B) ─┼→ EQ[0..9] → bass → bass comp → limiter
-//!                                │      (the master chain, on the SUM)
-//!                                └→ volume → analysis tap → mono/balance
+//!   voice B → gain(B) → fade(B) ─┼→ volume → EQ[0..9] → bass → bass comp → limiter
+//!                                │              (the master chain, on the SUM)
+//!                                └→ mute → analysis tap → mono/balance
 //! ```
 //!
 //! **Per voice** is the normalisation gain and the fade envelope: during a

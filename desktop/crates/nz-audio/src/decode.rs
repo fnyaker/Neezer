@@ -577,11 +577,24 @@ impl ResamplerStage {
     /// the ratio promises so a 1.000 s source stays 1.000 s. The tail of the
     /// filter's output is real audio, not padding: dropping it cut 246 frames
     /// off a second at 44.1 → 48 kHz.
+    ///
+    /// The resampler hands out its input `output_delay` frames late, so the
+    /// last real frames are still inside it after the partial chunk (and ALL
+    /// of the delay is when the source was a whole number of chunks): it is
+    /// fed silence until the promised length is out. Stopping at the partial
+    /// chunk cut 147 frames (3.3 ms) off every track at 48 → 44.1 kHz, a hole
+    /// at each gapless seam. Bounded: the delay is under one chunk, so two
+    /// silent chunks always cover it.
     fn finish(&mut self, sink: &mut Sink) -> Result<(), String> {
-        if self.filled > 0 {
-            let filled = self.filled;
-            self.filled = 0;
-            self.emit(sink, Some(filled))?;
+        let filled = self.filled;
+        self.filled = 0;
+        self.emit(sink, Some(filled))?;
+        let target = (self.fed as f64 * self.fft.resample_ratio()).round() as usize;
+        for _ in 0..4 {
+            if self.emitted >= target {
+                break;
+            }
+            self.emit(sink, Some(0))?;
         }
         Ok(())
     }
@@ -690,6 +703,52 @@ mod tests {
             (crossings as i64 - 1_000).abs() <= 2,
             "expected 1 000 crossings in 0.5 s, got {crossings}"
         );
+    }
+
+    /// Every rate pair keeps the track's length, the resampler's delay
+    /// included: the last real frames come out `output_delay` frames late, and
+    /// a flush that stopped at the partial chunk cut them off. Measured at
+    /// 48 → 44.1 kHz: 43 953 frames for one second (147 short, a 3.3 ms hole at
+    /// every gapless seam) before the flush, 44 100 after; and a source that is
+    /// an exact multiple of the chunk lost the whole delay.
+    #[test]
+    fn resampling_keeps_the_length_in_both_directions_and_on_chunk_multiples() {
+        for (source_rate, target_rate, frames) in [
+            (48_000u32, 44_100u32, 48_000usize),
+            (44_100, 48_000, 44_100),
+            (48_000, 44_100, 1024 * 40),
+            (96_000, 48_000, 96_000),
+        ] {
+            let mut stereo = Vec::with_capacity(frames * 2);
+            for i in 0..frames {
+                let value =
+                    0.5 * (std::f64::consts::TAU * 440.0 * i as f64 / f64::from(source_rate)).cos();
+                stereo.push(value as f32);
+                stereo.push(value as f32);
+            }
+            let (mut producer, mut consumer, status) = voice_ring(target_rate, 4.0, 1, 0.0);
+            let mut stage = ResamplerStage::new(source_rate, target_rate).expect("resampler");
+            let mut sink = Sink {
+                stretch: None,
+                producer: &mut producer,
+                status: &status,
+                settings: Settings::new(),
+                allow_speed: false,
+            };
+            stage.push(&stereo, &mut sink).expect("resample");
+            stage.finish(&mut sink).expect("flush");
+            let mut count = 0usize;
+            while consumer.frame().is_some() {
+                count += 1;
+            }
+            let want =
+                (frames as f64 * f64::from(target_rate) / f64::from(source_rate)).round() as i64;
+            println!("{source_rate} → {target_rate}, {frames} frames: {count} out of {want}");
+            assert!(
+                (count as i64 - want).abs() <= 2,
+                "{source_rate} → {target_rate}: expected {want} frames, got {count}"
+            );
+        }
     }
 
     #[test]

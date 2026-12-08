@@ -10,9 +10,21 @@
 //!
 //! ```text
 //!   current → gain/fade ─┐
-//!   outgoing → gain/fade ┼→ EQ → bass comp → limiter → volume → tap → pan
-//!   (a fade)             ┘      (the master chain, on the sum)
+//!   outgoing → gain/fade ┼→ volume → EQ → bass comp → limiter → mute → tap → pan
+//!   party ───────────────┘          (the master chain, on the sum)
 //! ```
+//!
+//! **The volume is a gain BEFORE the equalizer** (the owner's rule, and the
+//! web's real graph: `element.volume` feeds `srcA`, upstream of `eq[0..9]`): a
+//! person who lifts the EQ and lowers the volume takes the signal out of the
+//! limiter instead of hearing it squashed at every level, and the saturation
+//! warning's « Réduire le volume » lowers the reduction it measured. It glides
+//! over [`VOLUME_RAMP_S`] (no zipper noise while a slider is dragged). The
+//! limiter stays the last thing that shapes the sound. **Mute** is a hard mute
+//! after the limiter: exact zeros once its [`MUTE_RAMP_S`] anti-click ramp is
+//! over, whatever the chain still rings. The **tap** reads after both, before
+//! the ears (mono/balance), exactly where `graph.js` taps `output`: the
+//! visualiser and the meter see what is heard, the original stereo image kept.
 //!
 //! A fade is armed **at the end of the outgoing track** — `end - fade.seconds`,
 //! where `end` is the trim end when the server measured one — and the handover
@@ -45,6 +57,76 @@ use crate::events::MixerNote;
 use crate::party::{PartyCmd, PartyVoice};
 use crate::tap::Tap;
 use crate::voice::VoiceConsumer;
+
+/// How long a volume change glides (linear, in amplitude), in seconds: the
+/// time constant `graph.js` gives its own EQ gains (`setTargetAtTime(.., 0.02)`).
+pub(crate) const VOLUME_RAMP_S: f64 = 0.020;
+
+/// The mute's anti-click ramp: short, so a mute is still felt as instant.
+pub(crate) const MUTE_RAMP_S: f64 = 0.005;
+
+/// A gain that glides linearly to its target instead of stepping. Owned by the
+/// callback: no allocation, no lock.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GainRamp {
+    current: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+    ramp_frames: u32,
+}
+
+impl GainRamp {
+    pub(crate) fn new(gain: f32, sample_rate: u32, seconds: f64) -> Self {
+        let ramp_frames = (f64::from(sample_rate) * seconds).round().max(1.0) as u32;
+        Self {
+            current: gain,
+            target: gain,
+            step: 0.0,
+            left: 0,
+            ramp_frames,
+        }
+    }
+
+    /// Aim at `target`, from wherever the ramp is now.
+    pub(crate) fn aim(&mut self, target: f32) {
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        self.left = self.ramp_frames;
+        self.step = (target - self.current) / self.ramp_frames as f32;
+    }
+
+    /// Land on the target at once: nothing is audible, a ramp would only delay
+    /// the level the next sound starts at.
+    pub(crate) fn snap(&mut self) {
+        self.current = self.target;
+        self.left = 0;
+    }
+
+    /// Multiply `frames` interleaved stereo frames in place.
+    pub(crate) fn apply(&mut self, buf: &mut [f32], frames: usize) {
+        let mut frame = 0;
+        while self.left > 0 && frame < frames {
+            self.current += self.step;
+            self.left -= 1;
+            if self.left == 0 {
+                self.current = self.target;
+            }
+            buf[frame * 2] *= self.current;
+            buf[frame * 2 + 1] *= self.current;
+            frame += 1;
+        }
+        if frame == frames || self.current == 1.0 {
+            return;
+        }
+        let gain = self.current;
+        for sample in buf[frame * 2..frames * 2].iter_mut() {
+            *sample *= gain;
+        }
+    }
+}
 
 /// The atomics the callback reads and the app writes. No lock anywhere near the
 /// output thread: volume, mute and pause are single values, the position and
@@ -80,7 +162,11 @@ impl MixerShared {
             clock: Clock::new(sample_rate),
             underruns: AtomicU64::new(0),
             device_underruns: AtomicU64::new(0),
-            volume: AtomicF32::new(volume.clamp(0.0, 1.0)),
+            volume: AtomicF32::new(if volume.is_finite() {
+                volume.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }),
             muted: AtomicBool::new(false),
             paused: AtomicBool::new(true),
             current_generation: AtomicU64::new(0),
@@ -116,8 +202,12 @@ impl MixerShared {
         self.device_underruns.load(Ordering::Acquire)
     }
 
+    /// A value that is not a number is ignored: `clamp` keeps a NaN, and a NaN
+    /// gain would put NaN into every sample after it, the limiter included.
     pub fn set_volume(&self, volume: f32) {
-        self.volume.store(volume.clamp(0.0, 1.0));
+        if volume.is_finite() {
+            self.volume.store(volume.clamp(0.0, 1.0));
+        }
     }
 
     pub fn volume(&self) -> f32 {
@@ -303,6 +393,10 @@ pub(crate) struct Mixer {
     tap: Tap,
     master: Master,
     pan: Pan,
+    /// The person's volume, before the EQ.
+    volume: GainRamp,
+    /// The hard mute, after the limiter.
+    mute: GainRamp,
     sample_rate: u32,
     current: Option<Playing>,
     next: Option<VoiceConsumer>,
@@ -355,6 +449,12 @@ impl Mixer {
         // The widest buffer the callback renders in one span: the output's
         // scratch (8 192 frames) and the device's own.
         let spare = vec![0.0f32; 16_384 * 2];
+        let volume = GainRamp::new(shared.volume(), sample_rate, VOLUME_RAMP_S);
+        let mute = GainRamp::new(
+            if shared.muted() { 0.0 } else { 1.0 },
+            sample_rate,
+            MUTE_RAMP_S,
+        );
         (
             Self {
                 shared,
@@ -364,6 +464,8 @@ impl Mixer {
                 tap,
                 master: Master::new(sample_rate),
                 pan: Pan::new(sample_rate),
+                volume,
+                mute,
                 sample_rate,
                 current: None,
                 next: None,
@@ -778,8 +880,13 @@ impl Mixer {
         // as they are (their position, their queue) and simply not mixed in: two
         // songs at once is not a feature.
         let taken = self.party.taken_over();
+        self.aim_gains();
         if self.shared.paused() || taken {
             if !party_audible {
+                // Nothing audible: a level set now is the one the next sound
+                // starts at, with no fade from the old one.
+                self.volume.snap();
+                self.mute.snap();
                 return;
             }
             self.finish(out, frames);
@@ -803,28 +910,27 @@ impl Mixer {
         }
     }
 
-    /// The page's order after the mix: the DSP on the SUM, the volume, the
-    /// analysis tap, then the ears (mono/balance).
+    /// The volume and the mute the app last wrote, as the ramps' targets.
+    fn aim_gains(&mut self) {
+        self.volume.aim(self.shared.volume());
+        self.mute.aim(if self.shared.muted() { 0.0 } else { 1.0 });
+    }
+
+    /// The order after the mix (module doc): the volume, the DSP on the SUM,
+    /// the mute, the analysis tap, then the ears (mono/balance).
     fn finish(&mut self, out: &mut [f32], frames: usize) {
-        self.master.process(&mut out[..frames * 2], frames);
+        let buf = &mut out[..frames * 2];
+        self.volume.apply(buf, frames);
+        self.master.process(buf, frames);
         if self.meter_on {
             // One buffer's reading, straight from the chain's own numbers
             // (`saturation.js`), for the equalizer card that asked for it.
             let meter = self.master.meter();
             self.shared.note_meter(meter.peak_db, meter.reduction_db);
         }
-        let gain = if self.shared.muted() {
-            0.0
-        } else {
-            self.shared.volume()
-        };
-        if gain != 1.0 {
-            for sample in out[..frames * 2].iter_mut() {
-                *sample *= gain;
-            }
-        }
-        self.tap.push(&out[..frames * 2]);
-        self.pan.process(&mut out[..frames * 2], frames);
+        self.mute.apply(buf, frames);
+        self.tap.push(buf);
+        self.pan.process(buf, frames);
     }
 
     /// Render one decision-free stretch of the buffer, and report how many
@@ -905,10 +1011,22 @@ impl Mixer {
             rendered = limit;
         }
         self.advance_clock();
+        // Read ONCE: the decoder thread can finish between two reads, and the
+        // outgoing mix below and the decision at 5. must agree.
+        let current_ended = self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.voice.is_ended());
+        // The current voice is buffering (its ring ran dry, its decoder has
+        // not ended): the span is the whole `limit`, and the outgoing voice —
+        // its own ring, its own ramp — keeps fading over it instead of being
+        // muzzled to what the starving voice produced (DESKCRATES02-03).
+        let starving = rendered < limit && self.current.is_some() && !current_ended;
 
         // 4. The voice a fade is taking out, summed in and faded down.
+        let mixed_outgoing = self.outgoing.is_some();
         if let Some(outgoing) = self.outgoing.as_mut() {
-            let want = rendered;
+            let want = if starving { limit } else { rendered };
             let mut taken = 0usize;
             while taken < want {
                 match outgoing.voice.frame() {
@@ -934,10 +1052,7 @@ impl Mixer {
         }
 
         // 5. What ended in this span?
-        let ring_dry = self
-            .current
-            .as_ref()
-            .is_some_and(|current| rendered < limit && current.voice.is_ended());
+        let ring_dry = rendered < limit && current_ended;
         let trim_reached = self.current.as_ref().is_some_and(|current| {
             current
                 .trim_remaining_s(sample_rate)
@@ -950,7 +1065,9 @@ impl Mixer {
         if rendered < limit {
             // The ring is empty but the decoder has not finished: buffering.
             *starved = true;
-            return end - start;
+            // With a voice fading out, exactly the frames it filled: the rest
+            // of the buffer is the next span's, where it goes on fading.
+            return if mixed_outgoing { limit } else { end - start };
         }
         rendered
     }
@@ -1416,6 +1533,35 @@ mod tests {
         assert_eq!(mixer.shared.current_generation(), 2);
     }
 
+    /// **The voice fading out keeps fading while the new one buffers**
+    /// (DESKCRATES02-03): on a weak link the incoming ring is empty when it is
+    /// installed, and the outgoing voice — which has its own ring and its own
+    /// ramp — used to be mixed only for the frames the starving one produced
+    /// (none): its tail was cut to silence, then resumed over B when B arrived.
+    #[test]
+    fn the_outgoing_voice_keeps_fading_while_the_incoming_one_starves() {
+        let (_shared, mut mixer, mut cmds, mut a, _b, b_consumer) = skip_rig(1.0);
+        feed(&mut a, 4_800);
+        let mut out = vec![0.0f32; 480 * 2];
+        mixer.render(&mut out);
+        cmds.push(MixerCmd::FadeOutCurrent).unwrap();
+        mixer.render(&mut out);
+        // B is installed with nothing decoded yet.
+        cmds.push(MixerCmd::InstallCurrent(Some(b_consumer)))
+            .unwrap();
+        let mut audible = 0;
+        for _ in 0..10 {
+            feed(&mut a, 480);
+            mixer.render(&mut out);
+            audible += out.chunks_exact(2).filter(|frame| frame[0] != 0.0).count();
+        }
+        println!("frames of the outgoing voice heard while B starves: {audible} of 4800");
+        assert!(
+            audible >= 4_700,
+            "the outgoing voice went silent while the incoming one buffered: {audible} of 4800"
+        );
+    }
+
     #[test]
     fn volume_and_mute_apply_without_touching_the_bytes_in_the_ring() {
         let shared = Arc::new(MixerShared::new(48_000, 0.5));
@@ -1436,9 +1582,14 @@ mod tests {
         mixer.render(&mut out);
         assert_eq!(out, vec![0.5, -0.5, 0.5, -0.5]);
         shared.set_muted(true);
-        a.push(&[1.0, -1.0]);
-        mixer.render(&mut out);
-        assert_eq!(&out[..2], &[0.0, 0.0]);
+        // The mute's anti-click ramp (5 ms), then exact silence.
+        let ramp = (48_000.0 * MUTE_RAMP_S) as usize;
+        let mut long = vec![0.0f32; (ramp + 2) * 2];
+        for _ in 0..ramp + 2 {
+            a.push(&[1.0, -1.0]);
+        }
+        mixer.render(&mut long);
+        assert_eq!(&long[ramp * 2..], &[0.0, 0.0, 0.0, 0.0]);
         assert_eq!(
             shared.volume(),
             0.5,
@@ -1675,5 +1826,183 @@ mod tests {
             p99 < 2_500.0,
             "p99 {p99:.1} µs is over 25 % of the 10 ms period"
         );
+    }
+
+    /// A mixer over `settings`, playing, and one installed voice whose ring the
+    /// test fills.
+    fn playing_mixer(
+        volume: f32,
+        settings: Arc<Settings>,
+    ) -> (
+        Arc<MixerShared>,
+        Mixer,
+        Producer<MixerCmd>,
+        crate::voice::VoiceProducer,
+    ) {
+        let shared = Arc::new(MixerShared::new(48_000, volume));
+        shared.set_paused(false);
+        let (note_tx, _note_rx) = RingBuffer::new(64);
+        let (mixer, mut cmds, _party, _gain) = Mixer::new(
+            Arc::clone(&shared),
+            note_tx,
+            settings,
+            crate::tap::Tap::pair(crate::tap::TAP_FRAMES).0,
+            48_000,
+        );
+        let (producer, consumer, _) = voice_ring(48_000, 2.0, 1, 0.0);
+        cmds.push(MixerCmd::InstallCurrent(Some(consumer))).unwrap();
+        (shared, mixer, cmds, producer)
+    }
+
+    /// **The volume is a gain BEFORE the equalizer** (the owner's order, and
+    /// the web's: `element.volume` feeds `srcA`, upstream of `eq[0..9]`). A
+    /// person who boosts the EQ and lowers the volume takes the signal out of
+    /// the limiter; with the volume after the limiter (the old order) the
+    /// limiter kept squashing at any volume, and « Réduire le volume » of the
+    /// saturation warning could not lower the reduction it measured.
+    #[test]
+    fn the_volume_is_applied_before_the_eq_and_the_limiter() {
+        let settings = Settings::new();
+        for band in 0..10 {
+            settings.set_eq(band, 12.0);
+        }
+        let (shared, mut mixer, mut cmds, mut a) = playing_mixer(1.0, settings);
+        cmds.push(MixerCmd::Meter(true)).unwrap();
+        let mut phase = 0.0f64;
+        let mut tone = |voice: &mut crate::voice::VoiceProducer, frames: usize| {
+            for _ in 0..frames {
+                let s = (0.9 * (phase * std::f64::consts::TAU).sin()) as f32;
+                phase = (phase + 1_000.0 / 48_000.0).fract();
+                voice.push(&[s, s]);
+            }
+        };
+        let mut out = vec![0.0f32; 480 * 2];
+        let mut level =
+            |shared: &Arc<MixerShared>, mixer: &mut Mixer, a: &mut crate::voice::VoiceProducer| {
+                for _ in 0..30 {
+                    tone(a, 480);
+                    mixer.render(&mut out);
+                }
+                shared.meter()
+            };
+        let loud = level(&shared, &mut mixer, &mut a);
+        shared.set_volume(0.25);
+        let quiet = level(&shared, &mut mixer, &mut a);
+        println!(
+            "volume 1.0: pre-limiter peak {:.1} dB, reduction {:.1} dB; \
+             volume 0.25: peak {:.1} dB, reduction {:.1} dB",
+            loud.peak_db, loud.reduction_db, quiet.peak_db, quiet.reduction_db
+        );
+        assert!(
+            loud.reduction_db > 3.0,
+            "an EQ at +12 dB on a 0.9 tone must drive the limiter: {loud:?}"
+        );
+        assert!(
+            loud.peak_db - quiet.peak_db > 11.0,
+            "the volume must lower what reaches the limiter by ~12 dB: {loud:?} → {quiet:?}"
+        );
+        assert!(
+            quiet.reduction_db < loud.reduction_db - 3.0,
+            "a lower volume must take the signal out of the limiter: {loud:?} → {quiet:?}"
+        );
+    }
+
+    /// The largest step between two consecutive left samples.
+    fn largest_step(frames: &[f32]) -> f32 {
+        frames
+            .chunks_exact(2)
+            .map(|f| f[0])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// **A volume change is a ramp, never a step** (no zipper noise): the
+    /// slider sends a value per frame of the drag, and a constant signal must
+    /// glide from one level to the other over [`VOLUME_RAMP_S`].
+    #[test]
+    fn a_volume_change_glides_instead_of_stepping() {
+        let (shared, mut mixer, _cmds, mut a) = playing_mixer(1.0, Settings::new());
+        let mut heard = Vec::new();
+        let mut out = vec![0.0f32; 480 * 2];
+        for buffer in 0..12 {
+            if buffer == 4 {
+                shared.set_volume(0.0);
+            }
+            if buffer == 8 {
+                shared.set_volume(0.8);
+            }
+            feed(&mut a, 480);
+            mixer.render(&mut out);
+            heard.extend_from_slice(&out);
+        }
+        let step = largest_step(&heard);
+        println!("largest sample step across two volume changes: {step:.5}");
+        assert!(
+            step < 0.5 / 400.0,
+            "a 0.5 signal changed by {step} in one sample: the volume stepped"
+        );
+        // Settled: exactly the new level, and an exact zero at volume 0.
+        assert_eq!(heard[(8 * 480 - 1) * 2], 0.0, "volume 0 settles at silence");
+        assert!((heard.last().unwrap() - 0.4).abs() < 1e-6);
+    }
+
+    /// Mute is still a hard mute: exact zeros once its short anti-click ramp
+    /// is over, whatever the chain does, and the stored volume untouched.
+    #[test]
+    fn mute_settles_on_exact_silence_without_a_click() {
+        let settings = Settings::new();
+        settings.set_bass(6.0);
+        let (shared, mut mixer, _cmds, mut a) = playing_mixer(1.0, settings);
+        let mut out = vec![0.0f32; 480 * 2];
+        for _ in 0..4 {
+            feed(&mut a, 480);
+            mixer.render(&mut out);
+        }
+        let before = out[out.len() - 2];
+        shared.set_muted(true);
+        feed(&mut a, 480);
+        mixer.render(&mut out);
+        assert!(
+            (out[0] - before).abs() < 0.05,
+            "the first muted sample jumped from {before} to {}",
+            out[0]
+        );
+        feed(&mut a, 480);
+        mixer.render(&mut out);
+        assert!(out.iter().all(|s| *s == 0.0), "muted is exact silence");
+        assert_eq!(shared.volume(), 1.0);
+    }
+
+    /// A level set while nothing is audible (paused) is the level the first
+    /// sample after the resume plays at: no fade-in from the old level.
+    #[test]
+    fn a_volume_set_while_paused_lands_before_the_first_sample() {
+        let (shared, mut mixer, _cmds, mut a) = playing_mixer(1.0, Settings::new());
+        let mut out = vec![0.0f32; 480 * 2];
+        feed(&mut a, 480);
+        mixer.render(&mut out);
+        shared.set_paused(true);
+        mixer.render(&mut out);
+        shared.set_volume(0.2);
+        shared.set_muted(true);
+        mixer.render(&mut out);
+        shared.set_muted(false);
+        mixer.render(&mut out);
+        shared.set_paused(false);
+        feed(&mut a, 480);
+        mixer.render(&mut out);
+        assert!((out[0] - 0.1).abs() < 1e-6, "first sample {}", out[0]);
+    }
+
+    #[test]
+    fn a_volume_that_is_not_a_number_is_ignored() {
+        let shared = MixerShared::new(48_000, f32::NAN);
+        assert_eq!(shared.volume(), 1.0);
+        shared.set_volume(0.4);
+        shared.set_volume(f32::NAN);
+        shared.set_volume(f32::INFINITY);
+        assert_eq!(shared.volume(), 0.4);
     }
 }
