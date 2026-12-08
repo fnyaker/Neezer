@@ -582,7 +582,7 @@ fn a_mixer_at_the_devices_own_rate_plays_a_track_at_its_own_length() {
     pump_for(&mut sink, 0.15);
     engine.play();
     let heard = pump_for(&mut sink, 1.4);
-    let left: Vec<f32> = heard.chunks_exact(2).map(|frame| frame[0]).collect();
+    let left: Vec<f32> = heard.iter().step_by(2).copied().collect();
     let first = left.iter().position(|s| s.abs() > 1e-4).expect("audio");
     let last = left.iter().rposition(|s| s.abs() > 1e-4).expect("audio");
     let frames = last - first + 1;

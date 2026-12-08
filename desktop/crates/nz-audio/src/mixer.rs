@@ -1553,7 +1553,7 @@ mod tests {
         for _ in 0..10 {
             feed(&mut a, 480);
             mixer.render(&mut out);
-            audible += out.chunks_exact(2).filter(|frame| frame[0] != 0.0).count();
+            audible += out.iter().step_by(2).filter(|left| **left != 0.0).count();
         }
         println!("frames of the outgoing voice heard while B starves: {audible} of 4800");
         assert!(
@@ -1910,8 +1910,9 @@ mod tests {
     /// The largest step between two consecutive left samples.
     fn largest_step(frames: &[f32]) -> f32 {
         frames
-            .chunks_exact(2)
-            .map(|f| f[0])
+            .iter()
+            .step_by(2)
+            .copied()
             .collect::<Vec<_>>()
             .windows(2)
             .map(|w| (w[1] - w[0]).abs())
