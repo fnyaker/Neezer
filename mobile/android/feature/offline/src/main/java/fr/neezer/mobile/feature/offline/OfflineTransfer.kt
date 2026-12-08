@@ -344,7 +344,7 @@ class OfflineTransferJobService : JobService() {
             // …and the queue's own state is the end: nothing here is a clock.
             val settled = runCatching {
                 withTimeout(6 * 60 * 60 * 1000L) {
-                    model.state.first { state -> OfflineTransfer.settled(state) }
+                    model.state.first { state -> OfflineStartup.settled(state) }
                 }
             }
             progress.cancel()
@@ -418,7 +418,7 @@ class OfflineTransferWorker(
             // …and the state's own changes are the end; a settled queue ends the work.
             val settled = runCatching {
                 withTimeout(6 * 60 * 60 * 1000L) {
-                    model.state.first { state -> OfflineTransfer.settled(state) }
+                    model.state.first { state -> OfflineStartup.settled(state) }
                 }
             }
             progress.cancel()

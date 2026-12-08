@@ -86,9 +86,9 @@ class TransferNotesTest {
     @Test
     fun a_pause_settles_the_transfer_even_though_its_sets_still_run() {
         val working = DownloadsModel.State(loading = false, sets = listOf(set("album:1", 3u, 10u, emptyList(), true)))
-        assertFalse(OfflineTransfer.settled(working))
-        assertTrue(OfflineTransfer.settled(working.copy(paused = true)))
-        assertFalse(OfflineTransfer.settled(working.copy(loading = true, paused = true)))
-        assertTrue(OfflineTransfer.settled(working.copy(sets = emptyList())))
+        assertFalse(OfflineStartup.settled(working))
+        assertTrue(OfflineStartup.settled(working.copy(paused = true)))
+        assertFalse(OfflineStartup.settled(working.copy(loading = true, paused = true)))
+        assertTrue(OfflineStartup.settled(working.copy(sets = emptyList())))
     }
 }

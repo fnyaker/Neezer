@@ -231,8 +231,11 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
 
     override fun trainStop() = screens.genreTrainStop()
 
-    override fun subscribeTraining(listener: GenreListener) =
+    // The core answers a token for `genreUnsubscribe*`; the model registers ONE relay
+    // per service for the process's life (GenresModel.subscribe), so it never drops it.
+    override fun subscribeTraining(listener: GenreListener) {
         screens.genreSubscribeTraining(listener)
+    }
 
     override suspend fun sendHead(): GenreSent = screens.genreSendHead()
 
@@ -244,8 +247,11 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
 
     override fun measureStop() = screens.genreMeasureStop()
 
-    override fun subscribeMeasure(listener: GenreMeasureListener) =
+    // The core answers a token for `genreUnsubscribe*`; the model registers ONE relay
+    // per service for the process's life (GenresModel.subscribe), so it never drops it.
+    override fun subscribeMeasure(listener: GenreMeasureListener) {
         screens.genreSubscribeMeasure(listener)
+    }
 
     override fun setYielding(yielding: Boolean) = screens.genreSetYielding(yielding)
 }
