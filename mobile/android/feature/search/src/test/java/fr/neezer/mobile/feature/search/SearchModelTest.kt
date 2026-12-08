@@ -303,10 +303,12 @@ class SearchModelTest {
         bench.model.onQuery("memoire")
         advanceUntilIdle()
         bench.service.searchFailure = unsupported()
+        bench.service.failScope = SearchScope.PODCASTS
         bench.model.chooseScope(SearchScope.PODCASTS)
         advanceUntilIdle()
         val state = bench.model.state.value
         assertFalse(state.podcastsAvailable)
+        assertEquals("the library list comes back for real", "memoire", state.answer?.term)
         assertEquals(SearchScope.LIBRARY, state.scope)
         assertTrue(
             "and it says so: ${bench.toasts}",

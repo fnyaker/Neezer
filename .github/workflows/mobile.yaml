@@ -696,6 +696,21 @@ jobs:
       - name: The JVM suite
         run: mobile/tools/ci-gradle.sh testDebugUnitTest -Proborazzi.test.verify=true -PskipRust
 
+      # A golden that changed ON PURPOSE is re-recorded from the image the run
+      # drew. A cloud container has no Android SDK and cannot download artifacts,
+      # but it can read this log: each new image is printed in base64 (decode,
+      # LOOK at it, then commit it under mobile/android/screenshots).
+      - name: Changed goldens, in base64 (failure only)
+        if: failure()
+        run: |
+          find mobile/android -path '*/build/outputs/roborazzi/*' \
+            \( -name '*_actual.png' -o -name '*_compare.png' \) -print0 |
+            while IFS= read -r -d '' png; do
+              echo "::group::golden $(basename "$png")"
+              base64 -w0 "$png"; echo
+              echo "::endgroup::"
+            done
+
       - name: Keep the test reports (failure only)
         if: failure()
         uses: actions/upload-artifact@v4

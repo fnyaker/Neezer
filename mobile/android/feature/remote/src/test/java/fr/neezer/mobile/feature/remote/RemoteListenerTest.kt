@@ -38,7 +38,7 @@ class RemoteListenerTest {
         val service = FakeRemoteService()
         var peak = 0
         repeat(100) {
-            val model = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
+            val model = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
             model.open()
             runCurrent()
             model.resumeHostAtStart()
@@ -51,8 +51,8 @@ class RemoteListenerTest {
         assertEquals("one listener per live model, even subscribed from two paths", 1, peak)
 
         // A disposed model hears nothing; a live one hears the change once.
-        val gone = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
-        val kept = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
+        val gone = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
+        val kept = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
         gone.resumeHostAtStart()
         kept.resumeHostAtStart()
         runCurrent()
@@ -102,7 +102,7 @@ class RemoteListenerTest {
         try {
             val service = FakeRemoteService(links = mutableListOf(FakeRemoteService.link(id = "a")))
             service.cached += FakeRemoteService.link(id = "kept")
-            val model = RemoteModel(service, scope, io = io.asCoroutineDispatcher(), toast = { _, _ -> })
+            val model = RemoteModel(service, scope, io = io.asCoroutineDispatcher(), writes = scope, toast = { _, _ -> })
             model.open()
             withTimeout(10_000) {
                 model.state.first { it.linksLoaded && it.levels.isNotEmpty() && it.durations.isNotEmpty() }
@@ -132,7 +132,7 @@ class RemoteListenerTest {
     @Test
     fun `a status from a background thread never loses a tap`() = runTest(dispatcher) {
         val service = FakeRemoteService()
-        val model = RemoteModel(service, backgroundScope, io = dispatcher, toast = { _, _ -> })
+        val model = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { _, _ -> })
         model.resumeHostAtStart()
         runCurrent()
         val pushes = AtomicInteger()
