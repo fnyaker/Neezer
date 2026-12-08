@@ -154,10 +154,11 @@ impl Screen {
         });
         let bars = cx.new(|cx| Bars::new(state.clone(), prefs, false, cx));
         let scope = cx.new(|cx| Scope::new(state.clone(), prefs, false, cx));
-        bars.update(cx, |bars, cx| bars.set_active(prefs.mode == Mode::Bars, cx));
-        scope.update(cx, |scope, cx| {
-            scope.set_active(prefs.mode == Mode::Scope, cx)
-        });
+        // This screen is a scene screen: « Aucune » (set in Réglages) shows
+        // the bars here, without rewriting the stored choice.
+        let scene = scene_of(prefs.mode);
+        bars.update(cx, |bars, cx| bars.set_active(scene == Mode::Bars, cx));
+        scope.update(cx, |scope, cx| scope.set_active(scene == Mode::Scope, cx));
         let subscription = cx.observe(&state, |_, _, cx| cx.notify());
         let slider = cx.subscribe(&intensity, |this: &mut Self, _, event: &SliderEvent, cx| {
             let value = match event {
@@ -228,10 +229,11 @@ impl Screen {
             return;
         }
         self.prefs.mode = mode;
+        let scene = scene_of(mode);
         self.bars
-            .update(cx, |bars, cx| bars.set_active(mode == Mode::Bars, cx));
+            .update(cx, |bars, cx| bars.set_active(scene == Mode::Bars, cx));
         self.scope
-            .update(cx, |scope, cx| scope.set_active(mode == Mode::Scope, cx));
+            .update(cx, |scope, cx| scope.set_active(scene == Mode::Scope, cx));
         self.viz_changed(cx);
     }
 
@@ -282,6 +284,12 @@ impl Host for Screen {
             .update(cx, |scope, cx| scope.set_prefs(prefs, cx));
         cx.notify();
     }
+}
+
+/// La scène que cet écran peint : « Aucune » ne concerne que l'animation de
+/// lecture, ici on montre les barres (`routes/Viz.svelte#SCREEN_MODES`).
+fn scene_of(mode: Mode) -> Mode {
+    if mode.draws() { mode } else { Mode::Bars }
 }
 
 /// Ce que l'écran dit quand il n'y a rien à voir : plein cadre pour ce qui
@@ -398,10 +406,7 @@ fn now_card(
             );
     }
 
-    let scene = match prefs.mode {
-        Mode::Bars => "Barres",
-        Mode::Scope => "Oscilloscope",
-    };
+    let scene = scene_of(prefs.mode).label();
     let rate = if prefs.eco {
         "éco · 30 images/s".to_owned()
     } else {
@@ -448,20 +453,21 @@ impl Render for Screen {
         // décoder la pochette deux fois pour colorer deux carrés serait un
         // décodage de trop par titre.
         let accent = theme::accent(cx);
-        let scene = match prefs.mode {
-            Mode::Bars => self.bars.clone().into_any_element(),
+        let scene_mode = scene_of(prefs.mode);
+        let scene = match scene_mode {
             Mode::Scope => self.scope.clone().into_any_element(),
+            _ => self.bars.clone().into_any_element(),
         };
         let card = now_card(&self.state, prefs, accent, cx);
 
         // La barre de contrôle : la scène, la feuille, le plein écran.
         let mut bar = toggle_group("viz-scene", cx);
-        for mode in Mode::ALL {
+        for mode in Mode::SCENES {
             bar = bar.child(
                 toggle(
                     format!("viz-scene-{}", mode.id()),
                     mode.label(),
-                    prefs.mode == mode,
+                    scene_mode == mode,
                     cx,
                 )
                 .debug_selector(move || format!("viz-scene-{}", mode.id()))

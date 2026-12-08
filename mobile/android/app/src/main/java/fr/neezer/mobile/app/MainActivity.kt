@@ -113,6 +113,26 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(intent) }
     }
 
+    /**
+     * The car watch is armed by the app's own lifecycle, as the old app did
+     * (`org.nsupysonic.app.MainActivity.onStop/onResume`): leaving Neezer for
+     * the map is THE moment the navigation trigger must look, and a start made
+     * while the activity is still on its way out is one Android allows (« your
+     * app transitions from a user-visible state »). The port kept the receivers
+     * and dropped these two calls, so the mode waited for the 15-minute job
+     * (LISTEN-06, reported 2026-12-08: « il ne démarre pas tout seul »).
+     * Idempotent, off the main thread (`CarWatch`'s own worker).
+     */
+    override fun onResume() {
+        super.onResume()
+        runCatching { fr.neezer.mobile.car.CarModeService.startIfEnabled(this) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        runCatching { fr.neezer.mobile.car.CarModeService.startIfEnabled(this) }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)

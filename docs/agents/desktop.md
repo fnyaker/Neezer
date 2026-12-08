@@ -3856,3 +3856,12 @@ Each coding worker receives this text with `<LOT>` replaced by the lot's id and 
 - **Arrêt d'un fil qui attend** : il relit TOUS ses drapeaux d'arrêt à chaque tour, jamais une copie prise en tête de passe. Un spooler abandonné lâche son corps HTTP en 8 ms au lieu de plus de 2 s.
 - **Changement de périphérique** : `run_device` ne lâche jamais le `Mixer` sur un chemin d'erreur. Il sonde avant de lâcher, sinon il revient à l'ancien périphérique, sinon il attend un `SetDevice`.
 - **Tester sans libasound ni pipewire** : `cargo test -p nz-audio --no-default-features`.
+
+## Animation de lecture « Aucune » (2026-12-08)
+
+- **« Aucune »** : c'est `Mode::Off` (`"off"`) dans `screens/settings/viz.rs`.
+  - Réglages propose les 3 modes (`Mode::ALL`).
+  - En « Aucune », les vues barres et oscilloscope deviennent inactives et invisibles : rien ne s'affiche, aucune boucle d'images ne tourne, aucune analyse n'est faite.
+- **L'écran Visualiseur** n'a pas de « Aucune » (`Mode::SCENES`, comme `SCREEN_MODES` du web). Il montre les barres sans réécrire le réglage.
+- **Boucles d'animation** de `bars.rs` et `scope.rs` : une boucle se termine dès que `animating()` est faux, et elle efface `pacer_for` pour que le rendu suivant en relance une (`pacer_continues`).
+  - Avant, elle tournait jusqu'à ce que la vue soit détruite, à 30–60 images par seconde pendant la pause, mode éco compris.

@@ -99,9 +99,13 @@ fun VizEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
     }
     val state by model.state.collectAsState()
     // The screen's first paint: the settings from the device's store, and the
-    // track on the card. The player is read here and on a track change, never per
-    // frame (the visualiser draws the sound, not the clock).
-    LaunchedEffect(model) { model.refresh() }
+    // track on the card. Then the player's own pushes for as long as the screen
+    // is composed — a pause, a resume, the next title (MOBILEKT09-07) — never a
+    // per-frame read (the visualiser draws the sound, not the clock).
+    LaunchedEffect(model) {
+        model.refresh()
+        model.followPlayer()
+    }
     // L'avertissement photosensibilité, une fois par appareil : le SPA le pose
     // devant le niveau « Débridé » (`VisualizerSettings.svelte:83`), le téléphone
     // devant SON visualiseur, qui est ce qui fait clignoter l'écran.
@@ -158,6 +162,12 @@ internal fun VizScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.eco) {
                 VizNotice(VizCopy.ECO_TITLE, VizCopy.ECO_BODY)
+            } else if (state.none) {
+                // « Aucune » (`modes.js#MODES[0]`): the player's animation is off
+                // and so is this scene — nothing ticks, nothing is analysed. The
+                // picker below offers the two forms that turn it back on, as the
+                // SPA's projector lists its scenes minus `off` (`Viz.svelte`).
+                VizNotice(VizCopy.NONE_TITLE, VizCopy.NONE_BODY)
             } else {
                 if (service != null) {
                     VizSurface(

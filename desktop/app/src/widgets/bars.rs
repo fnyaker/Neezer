@@ -34,7 +34,8 @@ use gpui_kit::{
 use nz_viz::palette::Rgb;
 
 use crate::screens::settings::viz::{
-    FrameLog, PaletteSource, Prefs, Sleeve, colour_at, hsla, mix, shade, theme_palette, zone_stops,
+    FrameLog, PaletteSource, Prefs, Sleeve, colour_at, hsla, mix, pacer_continues, shade,
+    theme_palette, zone_stops,
 };
 use crate::state::AppState;
 
@@ -163,7 +164,14 @@ impl Bars {
                 self.pacer = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(interval).await;
-                        if this.update(cx, |this, cx| this.animating(cx)).is_err() {
+                        // Paused, hidden or out of analysis: the loop ENDS
+                        // (DESKAPP07-22) and forgets its cap, so the render
+                        // that animates again schedules a fresh one.
+                        let go = this.update(cx, |this, cx| {
+                            let animating = this.animating(cx);
+                            pacer_continues(animating, &mut this.pacer_for)
+                        });
+                        if !matches!(go, Ok(true)) {
                             break;
                         }
                         if this.update(cx, |_, cx| cx.notify()).is_err() {

@@ -58,7 +58,8 @@ import uniffi.nz_ffi.VizFrame
  * changing either resets an envelope in `nz-viz`, which is right on a rotation
  * and wrong every frame.
  *
- * @param mode `bars` or `scope` (the settings' effective mode).
+ * @param mode `bars`, `scope`, or `off` (« Aucune » or eco: nothing is drawn,
+ *   no loop runs, no view is registered for analysis).
  * @param layout `full` on the visualiser screen, `strip` in the player.
  * @param view the key this surface registers under (`nz-core`'s view set): the
  *   player's strip and the visualiser screen can be composed at once (the sheet
@@ -96,6 +97,15 @@ fun VizSurface(
     var beats by remember { mutableFloatStateOf(0f) }
     var wash by remember { mutableFloatStateOf(VizDraw.wash(1f / 60f)) }
     val full = layout != "strip"
+    // THE STRIP'S ONE COLOUR IS THE APP'S: `--ac-text`, which `Visualizer.svelte`
+    // measures and hands to `bars.js` as `opts.solid` (the lemon on Encre, the ink
+    // on Papier, `--tx` on Pochette, a custom accent's readable ink). Read from
+    // the theme in composition, so a new accent, a new theme or Pochette's next
+    // sleeve recomposes the canvas with it — no frame, no Rust call. Before, the
+    // strip took the Rust palette's hue, whose sleeve only the full-screen
+    // visualiser ever set: the row stayed lemon on every theme and every title
+    // (reported 2026-12-08: « les couleurs des barres ne se mettent pas à jour »).
+    val solid: Color? = if (full) null else colours.acText
 
     // The shape: capsules and columns from the width the surface really has.
     val widthDp = with(density) { size.width.toDp().value }
@@ -180,7 +190,7 @@ fun VizSurface(
                 // `CanvasDrawScope` per paint, no layer, no extra allocation.
                 paintSprite(
                     target, density, current, mode, intensity, scopeOrientation, scopeColour,
-                    light, full, motion, wash, alpha, beats, measurer, fontScale,
+                    light, full, motion, wash, alpha, beats, measurer, fontScale, solid,
                 )
                 drawImage(
                     image = target,
@@ -194,6 +204,7 @@ fun VizSurface(
                 drawScene(
                     current, mode, intensity, scopeOrientation, scopeColour,
                     light, full, motion, wash, alpha, beats, measurer, fontScale,
+                    solid = solid,
                 )
             }
         }
@@ -222,6 +233,7 @@ internal fun paintSprite(
     beats: Float,
     measurer: androidx.compose.ui.text.TextMeasurer,
     fontScale: Float,
+    solid: Color? = null,
 ) {
     val canvas = androidx.compose.ui.graphics.Canvas(target)
     androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
@@ -234,6 +246,7 @@ internal fun paintSprite(
             current, mode, intensity, scopeOrientation, scopeColour,
             light, full, motion, wash, alpha, beats, measurer, fontScale,
             persistent = true,
+            solid = solid,
         )
     }
 }
@@ -259,6 +272,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
     measurer: androidx.compose.ui.text.TextMeasurer,
     fontScale: Float,
     persistent: Boolean = false,
+    solid: Color? = null,
 ) {
     // `persistent`: the scope is drawn into the backing store, which KEEPS the
     // last paint. Reported 2026-12-03: « l'oscillo n'affiche rien, les barres
@@ -310,6 +324,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScene(
             eco = motion.eco,
             reduced = motion.level == fr.neezer.mobile.designsystem.NzMotionLevel.Reduced || motion.eco,
             beats = beats,
+            solid = solid,
         )
     }
 }
@@ -370,6 +385,7 @@ fun VizStill(
                 eco = false,
                 reduced = !motion.moves,
                 beats = 0f,
+                solid = if (full) null else colours.acText,
             )
         }
     }

@@ -273,7 +273,10 @@ class CarSettingsActivity : ComponentActivity() {
             toggleRow(
                 "Se placer sur l'app GPS au premier plan",
                 car.gpsTrigger,
-            ) { car.gpsTrigger = it }
+            ) {
+                car.gpsTrigger = it
+                refreshPermissions()
+            }
         )
 
         addStack(card, monoLabel("APPS GPS SURVEILLÉES"), 12)
@@ -286,7 +289,10 @@ class CarSettingsActivity : ComponentActivity() {
             toggleRow(
                 "Aussi au Bluetooth de la voiture",
                 car.bluetoothTrigger,
-            ) { car.bluetoothTrigger = it },
+            ) {
+                car.bluetoothTrigger = it
+                refreshPermissions()
+            },
             12
         )
         return card
@@ -419,6 +425,17 @@ class CarSettingsActivity : ComponentActivity() {
             "Microphone",
             { CarPermissions.hasMicrophone(this) },
         ) { askPermissions(arrayOf(Manifest.permission.RECORD_AUDIO)) }
+        // Without it, Android 12+ refuses the mode's own start when the car
+        // radio connects with the app in the background (see
+        // `CarPermissions.canStartAlone`): « il ne démarre pas tout seul ».
+        // Asked only while an automatic trigger is on.
+        spec(
+            "Démarrage automatique",
+            {
+                val prefs = CarPrefs(this)
+                (!prefs.gpsTrigger && !prefs.bluetoothTrigger) || CarPermissions.canStartAlone(this)
+            },
+        ) { openPermissionSettings(CarPermissions.startAloneIntent(this)) }
         return permissionsCard
     }
 

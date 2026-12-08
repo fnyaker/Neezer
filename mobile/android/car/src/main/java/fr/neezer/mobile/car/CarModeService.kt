@@ -27,6 +27,7 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.car.R
 import kotlin.math.abs
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +83,10 @@ class CarModeService : Service(), CarHost {
         private val LAUNCH_KINDS = setOf("flow", "favorites", "playlist", "album", "artist", "mix", "track")
 
         private const val TICK_MS = 1_000L
+        /** A rebuilt card's fade-in (the design system's base motion, 180 ms). */
+        private const val RESTYLE_FADE_MS = 180L
+        /** The sleeve is sampled at 24 px from a 96 px decode, as the app does. */
+        private const val SLEEVE_PX = 96
         private const val BLUR_DP = 18
         private const val MAX_SPEED = 400.0
         private const val MAX_SEEK = 24.0 * 60 * 60
@@ -334,7 +339,12 @@ class CarModeService : Service(), CarHost {
             val intent = Intent(context, CarModeService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_MANUAL, false)
-            return startForeground(context, intent, notifyBlocked = false)
+            // A refused AUTOMATIC start is said too: on Android 15 the overlay
+            // permission exempts a background start only while an overlay is
+            // already visible, so a car radio connecting is refused unless the
+            // battery optimisation is off. The notification's action is a
+            // start Android always allows (a notification interaction).
+            return startForeground(context, intent, notifyBlocked = true)
         }
 
         /** Re-read the triggers in a service that is already up. */
@@ -371,6 +381,12 @@ class CarModeService : Service(), CarHost {
     private var overlayAttached = false
     private var desiredSize = CarSize.FULL
     private var desiredScreen = CarScreen.PLAYER
+
+    /** A palette change waiting for the player screen (see [restyle]). */
+    private var restylePending = false
+    /** The cover whose colour Pochette follows, and its load in flight. */
+    private var sleeveUrl: String? = null
+    private var sleeveRequest: CarCovers.Request? = null
 
     private var carPlayer: CarPlayer? = null
     @Volatile private var lastState: CarNow? = null
@@ -434,6 +450,9 @@ class CarModeService : Service(), CarHost {
         carPrefs = CarPrefs(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         ensureChannel(this)
+        // The « mode voiture bloqué » card, if a refused start left one: the
+        // mode is up now, so the door it offered is open.
+        runCatching { NotificationManagerCompat.from(this).cancel(BLOCKED_NOTIFICATION_ID) }
         bindPlayer()
 
         // The settings screen writes the same "car" file; a trigger/opacity
@@ -520,6 +539,9 @@ class CarModeService : Service(), CarHost {
                         attached = overlayAttached,
                     )
                 ) attachOverlay()
+                // The app went behind the map, or its settings closed: the
+                // theme or the accent chosen there is the card's now.
+                followAppearance()
                 overlay?.refreshStyle()
                 updateOverlayParams()
                 if (overlayAttached) renderOverlay()
@@ -732,10 +754,10 @@ class CarModeService : Service(), CarHost {
         }
     }
 
-    private fun attachOverlay() {
+    private fun attachOverlay(fade: Boolean = false) {
         if (overlayAttached) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post { attachOverlay() }
+            main.post { attachOverlay(fade) }
             return
         }
         if (!CarPermissions.hasOverlay(this)) {
@@ -746,10 +768,12 @@ class CarModeService : Service(), CarHost {
             updateNotification()
             return
         }
-        // The app's theme, read again at each opening (a change made in Réglages
-        // is the car's next time): every view below takes its colours from it.
+        // The app's theme, read again at each opening; while the card is up,
+        // [restyle] rebuilds it when the theme, the accent or the sleeve moves.
         CarStyle.refresh()
+        restylePending = false
         val root = CarOverlayRoot(this, this, carPrefs)
+        if (fade) root.alpha = 0f
         overlay = root
         root.refreshStyle()
         root.setSize(desiredSize)
@@ -760,6 +784,9 @@ class CarModeService : Service(), CarHost {
         try {
             windowManager.addView(root, buildParams(desiredSize, slot))
             overlayAttached = true
+            // A rebuilt card fades in over the motion token's base duration:
+            // a colour change is a transition, never a flash (rule 5).
+            if (fade) root.animate().alpha(1f).setDuration(RESTYLE_FADE_MS).start()
             overlayBlockedToastShown = false
             startTicker()
             root.post { enforceBounds() }
@@ -774,6 +801,71 @@ class CarModeService : Service(), CarHost {
             stopTicker()
             updateNotification()
         }
+    }
+
+    /**
+     * The palette moved (theme, accent, Pochette's sleeve): the card is rebuilt
+     * with it — every car view takes its colours at construction — and fades in.
+     * Never under a finger: on the search keyboard or the playlists the rebuild
+     * would drop what the person is typing or the page they turned, so it waits
+     * for the player screen.
+     */
+    private fun restyle() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { restyle() }
+            return
+        }
+        if (!overlayAttached) return
+        if (desiredScreen != CarScreen.PLAYER || dragging) {
+            restylePending = true
+            return
+        }
+        detachOverlay()
+        attachOverlay(fade = true)
+    }
+
+    /** A refresh event: re-read the app's theme and accent, rebuild if they moved. */
+    private fun followAppearance() {
+        if (CarStyle.refresh()) restyle()
+    }
+
+    /**
+     * Pochette follows the PLAYING sleeve, resolved here from the cover the card
+     * shows (the same bitmap cache, no second request): the app's own watcher is
+     * a composition, paused while the person drives with the map in front.
+     */
+    private fun followSleeve(cover: String?) {
+        val url = cover?.trim().orEmpty()
+        if (url == sleeveUrl) return
+        sleeveUrl = url
+        sleeveRequest?.cancel()
+        sleeveRequest = null
+        if (!CarStyle.followsSleeve) return
+        if (url.isEmpty()) {
+            if (CarStyle.setSleeve(fr.neezer.mobile.designsystem.NzCoverColor.ACCENT_FALLBACK)) restyle()
+            return
+        }
+        val target = if (url.startsWith("/")) CarCovers.resolve(CarServer.origin(), url) else url
+        val asked = url
+        sleeveRequest = CarCovers.load(this, target, SLEEVE_PX) { bitmap ->
+            if (asked != sleeveUrl || destroying) return@load
+            scope.launch {
+                val hex = sleeveAccent(bitmap)
+                main.post {
+                    if (asked == sleeveUrl && !destroying && CarStyle.setSleeve(hex)) restyle()
+                }
+            }
+        }
+    }
+
+    /** `CoverAccents.resolve`'s algorithm, on the car's own decoded bitmap. */
+    private fun sleeveAccent(bitmap: android.graphics.Bitmap?): String {
+        val color = fr.neezer.mobile.designsystem.NzCoverColor
+        if (bitmap == null) return color.accentFor(color.FALLBACK)
+        return runCatching {
+            val pixels = color.pixels(bitmap.asImageBitmap(), color.SAMPLE_PX)
+            color.accentFor(color.sample(pixels).color)
+        }.getOrElse { color.accentFor(color.FALLBACK) }
     }
 
     private fun detachOverlay() {
@@ -901,6 +993,7 @@ class CarModeService : Service(), CarHost {
      */
     private fun onPlayerState() {
         lastState = carPlayer?.now()
+        followSleeve(lastState?.cover)
         // A different title means the heart the person tapped belongs to the
         // previous one: drop it rather than paint it on the new row.
         val key = nowKey()
@@ -1206,6 +1299,7 @@ class CarModeService : Service(), CarHost {
         runMain {
             desiredScreen = screen
             overlay?.setScreen(screen)
+            if (screen == CarScreen.PLAYER && restylePending) restyle()
         }
     }
 
@@ -1352,6 +1446,7 @@ class CarModeService : Service(), CarHost {
 
     private fun onCarPrefsChanged() {
         if (destroying || !::carPrefs.isInitialized) return
+        followAppearance()
         overlay?.refreshStyle()
         updateOverlayParams()
         syncTrigger()
@@ -1377,10 +1472,14 @@ class CarModeService : Service(), CarHost {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // The WebView (and with it the queue) went with the task; an overlay
-        // over the map with a dead player is worse than no overlay.
-        stopEverything()
-        CarWatch.disarm(this)
+        // MOBILEKT01-05: the player is the PROCESS's (`NzMediaService` on the
+        // Rust engine), not the task's, and it keeps playing after a swipe from
+        // the recents. Stopping the card then took the safe controls away for
+        // the rest of the drive. Only a player with nothing loaded ends it.
+        if (CarLifecycle.endsOnTaskRemoved(carPlayer?.now() != null)) {
+            stopEverything()
+            CarWatch.disarm(this)
+        }
         super.onTaskRemoved(rootIntent)
     }
 

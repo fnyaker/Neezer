@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.viz
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -173,5 +174,58 @@ class VizModelTest {
         assertEquals("duo", model.state.value.palette)
         assertEquals(30, model.state.value.fps)
         assertTrue(service.calls.containsAll(listOf("orientation", "colour", "palette", "fps")))
+    }
+
+    @Test
+    fun theScreenFollowsThePlayersPushes() {
+        // MOBILEKT09-07: opened paused, the scene stayed on « En pause » after a
+        // resume (nothing called `follow` again), and the next title kept the
+        // previous sleeve. The model now follows the player's own pushes.
+        val covers = FakeVizCovers(mapOf("cov-1" to null, "cov-2" to null))
+        val player = FakeVizPlayer(VizFixtures.snapshot(playing = false))
+        val (model, _, _) = model(player = player, covers = covers)
+        assertTrue(!model.state.value.playing)
+        val job = CoroutineScope(Dispatchers.Unconfined).launch { model.followPlayer() }
+        player.push(VizFixtures.snapshot(playing = true))
+        assertTrue("a resume restarts the scene", model.state.value.playing)
+        player.push(VizFixtures.snapshot(track = VizFixtures.track(title = "Suivant", cover = "cov-2")))
+        assertEquals("Suivant", model.state.value.title)
+        assertEquals("cov-2", model.state.value.cover)
+        assertEquals("the next sleeve was asked for", listOf("cov-1", "cov-2"), covers.asked.toList())
+        player.push(VizFixtures.snapshot(playing = false, track = VizFixtures.track(title = "Suivant", cover = "cov-2")))
+        assertTrue("a pause stops it", !model.state.value.playing)
+        assertEquals("no second ask for the same sleeve", 2, covers.asked.size)
+        job.cancel()
+    }
+
+    @Test
+    fun noneTurnsOffThePlaybackAnimationOnly() {
+        // « Aucune » (`modes.js#MODES[0]`): nothing is drawn, eco stays off.
+        val (model, service, _) = model()
+        model.setMode("off")
+        assertEquals("off", model.state.value.mode)
+        assertTrue(model.state.value.none)
+        assertTrue(!model.state.value.draws)
+        assertTrue(!model.state.value.eco)
+        assertTrue(service.calls.contains("mode"))
+        model.setMode("bars")
+        assertTrue(model.state.value.draws)
+        assertTrue(!model.state.value.none)
+    }
+
+    @Test
+    fun underEcoAChosenFormIsRememberedNotDrawn() {
+        val (model, _, _) = model(service = FakeVizService(settings = VizFixtures.settings(eco = true)))
+        model.setMode("scope")
+        assertEquals("scope", model.state.value.settings?.chosenMode)
+        assertEquals("off", model.state.value.mode)
+    }
+
+    @Test
+    fun reglagesOffersNoneFirstThenTheTwoForms() {
+        assertEquals(listOf("off", "bars", "scope"), VizCopy.SETTINGS_MODES.map { it.id })
+        assertEquals(listOf("Aucune", "Barres", "Oscilloscope"), VizCopy.SETTINGS_MODES.map { it.label })
+        // The visualiser's own picker is the SPA projector's: no « Aucune ».
+        assertTrue(VizCopy.MODES.none { it.id == "off" })
     }
 }

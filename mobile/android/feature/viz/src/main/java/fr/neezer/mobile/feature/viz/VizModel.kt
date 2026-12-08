@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.PlayState
+import uniffi.nz_ffi.PlayerSnapshot
 import uniffi.nz_ffi.VizSettingsData
 
 /**
@@ -62,7 +63,7 @@ class VizModel(
         /** A setting write that failed, in French, with its key for « Réessayer ». */
         val failure: Failure? = null,
     ) {
-        /** The mode actually drawn: eco means none. */
+        /** The mode actually drawn: eco and « Aucune » both resolve to `off`. */
         val mode: String get() = settings?.mode ?: "bars"
         val eco: Boolean get() = settings?.eco == true
         val fps: Int get() = settings?.fps?.toInt() ?: 60
@@ -71,10 +72,15 @@ class VizModel(
         val orientation: String get() = settings?.scopeOrientation ?: "horizontal"
         val scopeColour: String get() = settings?.scopeColour ?: "duo"
         val draws: Boolean get() = mode != "off"
+        /** « Aucune » chosen (not eco): the playback animation alone is off. */
+        val none: Boolean get() = !eco && settings?.chosenMode == "off"
     }
 
     /** A write that failed: the key, the sentence, and what to go back to. */
     data class Failure(val key: String, val cause: String, val retry: () -> Unit)
+
+    /** Bumped on every artwork ask; only the newest decode is handed to Rust. */
+    private var artworkGeneration = 0
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -96,6 +102,22 @@ class VizModel(
     /** Re-reads the player (a track change, the screen becoming visible). */
     fun follow() {
         val snapshot = player.snapshot() ?: return
+        follow(snapshot)
+    }
+
+    /**
+     * Follows the player for as long as the caller's coroutine lives (the
+     * screen's `LaunchedEffect`): every pushed snapshot moves `playing`, the
+     * card and — on a new sleeve — the artwork. MOBILEKT09-07: nothing called
+     * [follow] after the first paint, so a resume never restarted the loop and
+     * the next title kept the last one's colours.
+     */
+    suspend fun followPlayer() {
+        player.updates().collect { follow(it) }
+    }
+
+    /** One snapshot, pushed or read: the card, the pause, the sleeve. */
+    fun follow(snapshot: PlayerSnapshot) {
         val current = snapshot.current
         val playing = snapshot.state == PlayState.PLAYING || snapshot.state == PlayState.BUFFERING
         val cover = current?.cover
@@ -118,6 +140,9 @@ class VizModel(
      * not a screen failure: the row keeps its own palette.
      */
     private fun loadArtwork(cover: String?) {
+        // A generation per ask: a slow decode of the previous title must not
+        // land after the next one's and paint the wrong sleeve's colours.
+        val generation = ++artworkGeneration
         val source = covers
         if (source == null || cover.isNullOrBlank()) {
             service.clearArtwork()
@@ -126,6 +151,7 @@ class VizModel(
         scope.launch {
             val path = runCatching { source.path(cover) }.getOrNull()
             val pixels = withContext(io) { VizArtwork.decode(path) }
+            if (generation != artworkGeneration) return@launch
             if (pixels == null) {
                 service.clearArtwork()
             } else {
@@ -136,7 +162,10 @@ class VizModel(
 
     // --- the taps ------------------------------------------------------------
 
-    fun setMode(mode: String) = write("viz.mode", { it.copy(mode = mode, chosenMode = mode) }) {
+    fun setMode(mode: String) = write("viz.mode", {
+        // Eco still wins: choosing a form under eco is remembered, not drawn.
+        it.copy(mode = if (it.eco) "off" else mode, chosenMode = mode)
+    }) {
         runCatching { service.setMode(mode) }.getOrNull()
     }
 
