@@ -2,13 +2,13 @@ package fr.neezer.mobile.car
 
 import android.app.Application
 import android.os.Looper
-import androidx.test.core.app.ApplicationProvider
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 class CarCoverCancelTest {
     @Test
     fun aCancelledLoadDoesNotWedgeTheNextOneForTheSameUrl() {
-        val app = ApplicationProvider.getApplicationContext<Application>()
+        val app: Application = RuntimeEnvironment.getApplication()
         val url = "https://e-cdns-images.dzcdn.net/images/cover/abc/250x250.jpg"
         val first = CarCovers.load(app, url, 96) { }
         first?.cancel()
