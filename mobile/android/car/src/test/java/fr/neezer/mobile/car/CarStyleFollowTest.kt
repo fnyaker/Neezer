@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Reported 2026-12-08: « le mode voiture ne met pas sa couleur à jour ». The car
@@ -12,7 +15,12 @@ import org.junit.Test
  * `ui.coverAc`, written by a composition that is paused while the map is in
  * front. These hold the two inputs the car now follows by itself: the stored
  * appearance (re-read on every refresh event) and the sleeve it shows.
+ *
+ * Robolectric: the palette parses its colours with `android.graphics.Color`,
+ * which the plain JVM stub throws on ("Method parseColor ... not mocked").
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class CarStyleFollowTest {
 
     private val pochette = CarStyle.Appearance(theme = "pochette", coverAccent = "#3366FF")

@@ -423,3 +423,5 @@ second copy of it.
 - **Le clippy de la CI est plus récent que celui du conteneur** (1.99 contre 1.97 le 2026-12-08).
   - Le lint `chunks_exact_to_as_chunks` est passé en CI alors qu'il était absent en local.
   - Avant de pousser du Rust, lancer `rustup toolchain install stable --profile minimal -c clippy`, puis `cargo +stable clippy ... -- -D warnings`.
+- **Formatage du Rust mobile** : utiliser `cargo fmt -p nz-core -p nz-ffi -- --check`, jamais `cargo fmt --all` dans `mobile/rust`. `--all` reformate aussi les crates voisines (webapp, `android/nscore`), qui ont leurs propres règles.
+- **Tests Kotlin du mode voiture et des palettes** : un test JVM qui touche `android.graphics.Color` doit tourner sous Robolectric (`@RunWith(RobolectricTestRunner::class)`). Le stub JVM simple lève « Method parseColor … not mocked » (`CarStyleFollowTest`, 2026-12-08).
