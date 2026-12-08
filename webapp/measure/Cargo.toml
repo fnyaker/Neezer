@@ -2,7 +2,7 @@
 name = "measure"
 version = "0.1.0"
 edition = "2021"
-description = "Neezer's whole-track measures (spectral descriptors, EBU R128 loudness) for analysis on the client PC. WIP: see docs/claude/client-analysis.md."
+description = "Neezer's whole-track measures (spectral, EBU R128 loudness, low band, tempo, log-mel front-end) for analysis on the client PC: see docs/agents/analysis-genre.md, Analysis on the client PC."
 license = "AGPL-3.0-only"
 publish = false
 build = "build.rs"

@@ -20,7 +20,8 @@
 #
 # Phase 1 — the platform verifier, through the setup screen, "Vérifier le
 #   certificat" ON, against Let's Encrypt's own test host
-#   `valid-isrgrootx1.letsencrypt.org` (leaf <- YR1 <- Root YR <- ISRG Root X1,
+#   `valid-isrgrootx1.letsencrypt.org`, or `valid.x1.test-certs.letsencrypt.org`
+#   when the first stops resolving (leaf <- YR1 <- Root YR <- ISRG Root X1,
 #   the chain a 2026 certificate carries). It is not a Neezer server, so the probe's
 #   `GET /api/version` answers 404: « Le serveur a répondu 404 » is the proof the
 #   handshake was ACCEPTED by Android's trust store. A refused certificate reads
@@ -67,8 +68,22 @@ done
 # shellcheck source=mobile/tools/ui.sh
 . "$here/ui.sh"
 
-readonly tls_host=valid-isrgrootx1.letsencrypt.org
 note() { printf 'release-signin.sh: %s\n' "$*" >&2; }
+# Let's Encrypt's own test hosts, the historic name first. On 2026-12-07
+# `valid-isrgrootx1.letsencrypt.org` stopped resolving (curl from the runner:
+# « Could not resolve host », the guest's ping: « unknown host »), and phase 1
+# read « Hors ligne » on master and on every PR: a DNS outage, not a trust-store
+# verdict. The first name the runner resolves is the one tapped; when none does,
+# phase 1 fails saying so instead of blaming the trust store.
+tls_candidates=(valid-isrgrootx1.letsencrypt.org valid.x1.test-certs.letsencrypt.org)
+tls_host=""
+for candidate in "${tls_candidates[@]}"; do
+    if getent hosts "$candidate" >/dev/null 2>&1; then
+        tls_host=$candidate
+        break
+    fi
+done
+readonly tls_host
 step() { printf '\n=== %s\n' "$*"; }
 
 if [[ -n "$handoff" ]]; then
@@ -110,22 +125,32 @@ fresh_launch() {
 
 step "release: the platform trust store accepts a Let's Encrypt chain (« Vérifier le certificat » on)"
 started=$SECONDS
-fresh_launch
-type_into 1 "$tls_host"
-tap_text "Vérifier le serveur" || { note "no « Vérifier le serveur » button"; exit 1; }
-# A refusal does not stop the run: phase 2 still says whether the sign-in and the
-# covers work, and the job fails at the end with both verdicts printed.
 tls_ok=0
-if await_text "Le serveur a répondu 404" 40; then
-    tls_ok=1
-    printf 'release_tls_trusted=1 host=%s seconds=%s\n' "$tls_host" "$((SECONDS - started))"
+if [[ -z "$tls_host" ]]; then
+    note "no Let's Encrypt test host resolves from the runner (${tls_candidates[*]}): phase 1 cannot run"
+    printf 'release_tls_trusted=0 host=none\n'
 else
-    printf 'release_tls_trusted=0 host=%s\n' "$tls_host"
-    note "Android's trust store did not accept $tls_host on the release build"
-    note "screen: $(screen_texts)"
-    # The core's own words for the refusal (tag `neezer`), and the verifier's.
-    adb_dev logcat -d 2>/dev/null | grep -iE "rustls|platformverifier|NeezerPlatform|certificate|nz_api" | tail -n 25 >&2 || true
-    app_crash_cause >&2
+    fresh_launch
+    type_into 1 "$tls_host"
+    tap_text "Vérifier le serveur" || { note "no « Vérifier le serveur » button"; exit 1; }
+    # A refusal does not stop the run: phase 2 still says whether the sign-in and the
+    # covers work, and the job fails at the end with both verdicts printed.
+    if await_text "Le serveur a répondu 404" 40; then
+        tls_ok=1
+        printf 'release_tls_trusted=1 host=%s seconds=%s\n' "$tls_host" "$((SECONDS - started))"
+    else
+        printf 'release_tls_trusted=0 host=%s\n' "$tls_host"
+        note "Android's trust store did not accept $tls_host on the release build"
+        note "screen: $(screen_texts)"
+        # Whose fault: the same host from the RUNNER (curl: HTTP code, then
+        # curl's verify result, 0 = trusted) and from the GUEST's resolver. A host
+        # the runner cannot reach either is an outage, not a trust-store verdict.
+        note "runner -> $tls_host: $(curl -sS -o /dev/null -w 'http=%{http_code} verify=%{ssl_verify_result}' --max-time 15 "https://$tls_host/" 2>&1 | tr '\n' ' ')"
+        note "guest -> $tls_host: $(adb_dev shell ping -c 1 -W 5 "$tls_host" 2>&1 | head -n 2 | tr '\n' ' ')"
+        # The core's own words for the refusal (tag `neezer`), and the verifier's.
+        adb_dev logcat -d 2>/dev/null | grep -iE "rustls|platformverifier|NeezerPlatform|certificate|nz_api" | tail -n 25 >&2 || true
+        app_crash_cause >&2
+    fi
 fi
 
 # --- phase 2: sign in over HTTPS and paint the home with covers ---------------
@@ -202,4 +227,11 @@ printf 'release_signin=1 covers_served=%s seconds=%s\n' "$covers" "$((SECONDS - 
 if [[ -n "$handoff" ]]; then
     printf 'release_handoff=%s port=%s\n' "$work" "$port"
 fi
-(( tls_ok == 1 )) || { note "signed in, but the platform trust store refused $tls_host (phase 1)"; exit 1; }
+if (( tls_ok != 1 )); then
+    if [[ -z "$tls_host" ]]; then
+        note "signed in, but phase 1 had no Let's Encrypt test host to reach (DNS)"
+    else
+        note "signed in, but the platform trust store refused $tls_host (phase 1)"
+    fi
+    exit 1
+fi

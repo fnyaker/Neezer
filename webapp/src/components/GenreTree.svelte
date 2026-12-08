@@ -138,15 +138,19 @@
     expanded = next;
   }
 
+  // True when the server's tree was adopted, false when the edit failed (said
+  // in a toast) or another edit was still running.
   async function run(fn, ok) {
-    if (busy) return;
+    if (busy) return false;
     busy = true;
     try {
       adopt(await fn());
       if (ok) toasts.push(ok, "success");
+      return true;
     } catch (e) {
       const msg = String(e?.message || "");
       toasts.push(/cycle|409/.test(msg) ? "Impossible : ce genre est déjà sous celui-là." : msg || "modification impossible", "error");
+      return false;
     } finally {
       busy = false;
     }
@@ -220,11 +224,27 @@
   async function create() {
     const name = newName.trim();
     if (!name) return;
-    await run(async () => {
+    const ok = await run(async () => {
       await api.genreTagCreate(name, null, null);
-      if (newParent) await api.genreTreeEdge(name, newParent, 1);
+      if (newParent) {
+        try {
+          await api.genreTreeEdge(name, newParent, 1);
+        } catch (e) {
+          // The genre exists already (the POST is idempotent by name): the
+          // link alone failed. Show the tree as it now is, and say why.
+          try {
+            adopt(await api.genreTree());
+          } catch {
+            /* the toast below names the link's failure; the tree stays as it was */
+          }
+          throw e;
+        }
+      }
       return api.genreTree();
     }, `${name} créé`);
+    // Only a success empties the form: a failure keeps what was typed so a
+    // second « Créer » re-sends it (audit webcomp02-K).
+    if (!ok) return;
     newName = "";
     newParent = "";
     adding = null;

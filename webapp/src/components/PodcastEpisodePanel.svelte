@@ -10,6 +10,7 @@
     dateLabel,
   } from "../lib/chapters.js";
   import { duration as fmtDuration } from "../lib/format.js";
+  import { failureCause } from "../lib/api.js";
   import { player, seekTo } from "../lib/stores.js";
   import ChapterList from "./ChapterList.svelte";
   import TranscriptPanel from "./TranscriptPanel.svelte";
@@ -238,6 +239,13 @@
               <p class="note offline">
                 <Icon name="cloudOff" size={14} /> Hors ligne — dernière copie
               </p>
+            {:else if entry.error}
+              <p class="note offline">
+                Dernière copie — actualisation impossible : {failureCause(entry.error)}.
+              </p>
+              <button class="retry" type="button" on:click={() => loadChapters(epId, { force: true })}>
+                <Icon name="refresh" size={15} /> Réessayer
+              </button>
             {/if}
 
             {#if card}

@@ -27,6 +27,7 @@
   import Icon from "./Icon.svelte";
   import LoadFailed from "./LoadFailed.svelte";
   import * as lan from "../lib/lan.js";
+  import { putBack, putFriendBack, setFriendScope, upsertFriend } from "../lib/lanrows.js";
 
   // A reactive VALUE, not a function: the template tracks it, so the server
   // card appears or goes with the account rather than on the next event.
@@ -128,8 +129,9 @@
 
   // The rename paints in the frame the finger left and asks after; a refusal
   // puts the old name back WITH its cause, and « Réessayer » re-sends the same.
+  // A refusal undoes THIS row only (lib/lanrows.js): the list as it is now
+  // keeps what the other rows did meanwhile (audit webcomp02-N).
   async function applyName(device, name) {
-    const before = devices;
     devices = lan.renameDeviceIn(devices, device.id, name);
     editing = null;
     mark(device.id, true);
@@ -138,7 +140,7 @@
       if (saved && saved.name) devices = lan.renameDeviceIn(devices, device.id, saved.name);
       forget(device.id);
     } catch (err) {
-      devices = before;
+      devices = lan.renameDeviceIn(devices, device.id, device.name);
       draft = name;
       fail(device.id, err, () => applyName(device, name));
     }
@@ -155,7 +157,7 @@
   }
 
   async function revoke(device) {
-    const before = devices;
+    const at = devices.findIndex((d) => d.id === device.id);
     devices = lan.withoutDevice(devices, device.id);
     confirming = null;
     mark(device.id, true);
@@ -163,7 +165,7 @@
       await lan.revokeDevice(device.id);
       forget(device.id);
     } catch (err) {
-      devices = before;
+      devices = putBack(devices, device, at);
       fail(device.id, err, () => revoke(device));
     }
   }
@@ -177,9 +179,9 @@
     addError = "";
     try {
       const friend = await lan.addFriend(name);
-      if (friend?.user_id) {
-        friends = { ...friends, shares_to: [...(friends?.shares_to || []), friend] };
-      }
+      // Adding an account already listed is idempotent on the server: one
+      // row per account here too (audit webcomp02-M).
+      if (friend?.user_id) friends = upsertFriend(friends, friend);
       newName = "";
     } catch (err) {
       addError = lan.cause(err);
@@ -188,8 +190,8 @@
   }
 
   async function setAll(friend, on) {
-    const before = friends;
-    friends = lan.withScope(friends, friend.user_id, { all: on });
+    const was = { all: !!friend.all, playlists: friend.playlists || [] };
+    friends = setFriendScope(friends, friend.user_id, { all: on });
     picker = on ? null : picker;
     mark(friend.user_id, true);
     try {
@@ -197,41 +199,41 @@
       if (saved?.user_id) {
         // The server's answer is the truth (it drops the playlists when
         // "tout partager" is on): take its scope, keep the list order.
-        friends = lan.withScope(friends, friend.user_id, {
+        friends = setFriendScope(friends, friend.user_id, {
           all: !!saved.all,
           playlists: saved.playlists || [],
         });
       }
       forget(friend.user_id);
     } catch (err) {
-      friends = before;
+      friends = setFriendScope(friends, friend.user_id, was);
       fail(friend.user_id, err, () => setAll(friend, on));
     }
   }
 
   async function toggleShare(friend, playlistId) {
-    const before = friends;
+    const was = { all: !!friend.all, playlists: friend.playlists || [] };
     const ids = lan.togglePlaylist(lan.sharedIds(friend), playlistId);
     const pairs = localPairs(ids);
-    friends = lan.withScope(friends, friend.user_id, { playlists: pairs });
+    friends = setFriendScope(friends, friend.user_id, { playlists: pairs });
     mark(friend.user_id, true);
     try {
       const saved = await lan.setFriendScope(friend.user_id, { playlists: ids });
       if (saved?.user_id) {
-        friends = lan.withScope(friends, friend.user_id, {
+        friends = setFriendScope(friends, friend.user_id, {
           all: !!saved.all,
           playlists: saved.playlists || [],
         });
       }
       forget(friend.user_id);
     } catch (err) {
-      friends = before;
+      friends = setFriendScope(friends, friend.user_id, was);
       fail(friend.user_id, err, () => toggleShare(friend, playlistId));
     }
   }
 
   async function removeFriend(friend) {
-    const before = friends;
+    const at = (friends?.shares_to || []).findIndex((f) => f.user_id === friend.user_id);
     friends = lan.withoutFriend(friends, friend.user_id);
     confirming = null;
     picker = null;
@@ -240,7 +242,7 @@
       await lan.removeFriend(friend.user_id);
       forget(friend.user_id);
     } catch (err) {
-      friends = before;
+      friends = putFriendBack(friends, friend, at);
       fail(friend.user_id, err, () => removeFriend(friend));
     }
   }

@@ -207,8 +207,8 @@ test("every driver survives any tempo, hitches and ten minutes of music", () => 
   // reached 3.4e4 in ten minutes at 250 BPM, the night drive's road 2.3e4 and
   // the pixel runner's scroll 2.9e4 — a few hours on, a float32 step there is
   // a twentieth of a unit. Every long clock now wraps at a period its shader
-  // is exactly periodic in; the largest state left is the vinyl's turn at
-  // 8.4e3 (a float32 step of 0.001 of a turn).
+  // is exactly periodic in (audit 2026-12: saw, vinyl, stairs, warehouse,
+  // microwave at 945, pixels at 1 472 with its hashes keyed to that period).
   for (const [id, def] of WORLDS) {
     if (!def.create) continue;
     for (const bpm of [60, 250]) {

@@ -12,6 +12,7 @@
   import { discoveryLevel, stepOf } from "../lib/discovery.js";
   import { startFlow } from "../lib/flow.js";
   import { toasts } from "../lib/stores.js";
+  import { failureCause } from "../lib/api.js";
   import { REMOTE } from "../lib/remote/mode.js";
   import { DUR, fade } from "../lib/motion.js";
   import BackButton from "./BackButton.svelte";
@@ -70,8 +71,10 @@
     flowLoading = true;
     try {
       await startFlow();
-    } catch {
-      toasts.push("Le Flow ne répond pas, réessayez", "error");
+    } catch (e) {
+      // The cause, not « ne répond pas » for every error: a 401 or a 5xx did
+      // answer, and the person's next step differs.
+      toasts.push(`Le Flow n'a pas démarré : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     } finally {
       flowLoading = false;
     }

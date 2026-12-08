@@ -553,8 +553,11 @@ void main() {
     float dd = sdRound2(p - dC, dH, 0.02);
     if (dd < 2.0 * px) {
       vec3 glassC = vec3(0.004, 0.008, 0.008) + vfd * 0.012;
-      float left = 32.0 - floor(fract(uPhase.z) * 32.0);
-      bool ding = left > 31.5;
+      // A phrase is four bars: 16 beats in 4/4, 12 in 3/4 (the driver hands
+      // the count over). It counted 32 steps, two a beat.
+      float nPh = uS1.x > 0.5 ? uS1.x : 16.0;
+      float left = nPh - floor(fract(uPhase.z) * nPh);
+      bool ding = left > nPh - 0.5;
       float dh = dH.y * 0.62;
       float dw = dh * 0.56;
       float gap = dw * 0.55;
@@ -700,11 +703,15 @@ void main() {
         const rate = (Math.PI * 2) / 16 * (params.spin ?? 1) * (0.6 + 0.6 * m.drive) * (1 - 0.6 * m.breakdown);
         angle = (angle + (dt / m.beat) * rate) % (Math.PI * 4);
         // Eased over a quarter of a beat: the hot spots hop, they do not cut.
-        // The phases repeat every 315 steps (5 x 7 x 9).
+        // The phases turn by 2/5, 2/7 and 2/9 of π a step, read modulo the
+        // box's modes (3, 2 or 3 rows, 3): every spot is back in its own cell
+        // after 945 steps, the least s with s·2/5 ≡ 0 (mod 3), s·2/7 ≡ 0
+        // (mod 6) and s·2/9 ≡ 0 (mod 3). At 315 (5 × 7 × 9) the depth axis had
+        // moved a third of the box: every spot changed colour and size at once.
         stir = m.ease(stir, stirTo, 0.25, dt);
-        if (stirTo >= 315 && stir >= 315) {
-          stirTo -= 315;
-          stir -= 315;
+        if (stirTo >= 945 && stir >= 945) {
+          stirTo -= 945;
+          stir -= 945;
         }
         // The saw idles round with the buzz and bites on the kick — in turns
         // a beat, so it bites at the music's speed. What it turned THIS frame,
@@ -717,6 +724,8 @@ void main() {
         state[1] = stir;
         state[2] = blade;
         state[3] = turned * 26;
+        // The display counts the phrase down in beats: how many it has.
+        state[4] = (m.beatsPerBar || 4) * 4;
       },
     };
   },

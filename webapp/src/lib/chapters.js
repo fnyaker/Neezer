@@ -101,7 +101,10 @@ export function loadChapters(episodeId, { force = false } = {}) {
     .catch((err) => {
       const entry = get(chaptersByEpisode)[id] || blank();
       if (entry.chapters.length) {
-        put(id, { state: "ready", cached: true, offline: true, error: err });
+        // « offline » only when the network is down: a 500 kept the copy too,
+        // and said « Hors ligne », a wrong cause with nothing to retry.
+        const offline = !!(err?.offline || err?.status === 0);
+        put(id, { state: "ready", cached: true, offline, error: err });
       } else {
         put(id, { state: "error", chapters: [], error: err });
       }

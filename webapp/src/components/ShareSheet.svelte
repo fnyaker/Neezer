@@ -18,7 +18,7 @@
     toasts,
     normalization,
   } from "../lib/stores.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { wirePreview, releasePreview, setPreviewGain } from "../lib/audio/graph.js";
   import { primeGains, knownGain, gainFor } from "../lib/gaincache.js";
   import { duration as fmtDuration, artistLine } from "../lib/format.js";
@@ -91,6 +91,7 @@
     waveError = false;
     waveRequested = false;
     link = null;
+    ready = null;
     linkLoading = !t.podcast;
     linkBusy = false;
     linkError = "";
@@ -136,9 +137,11 @@
       if (mine !== initSeq) return;
       peaks = r.peaks || null;
       if (r.duration) duration = r.duration;
-    } catch {
+    } catch (e) {
       if (mine !== initSeq) return;
-      waveError = true;
+      waveError = failureCause(e) || "le serveur ne répond pas";
+      // Not a verdict: « Réessayer » asks again.
+      waveRequested = false;
     }
     loadingWave = false;
     await tick();
@@ -175,6 +178,7 @@
     peaks = null;
     waveRequested = false;
     link = null;
+    ready = null;
     linkLoading = false;
     linkBusy = false;
     linkError = "";
@@ -192,18 +196,25 @@
     if (e?.status === 409) return "Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.";
     if (e?.status === 429) return "Trop de demandes — réessayez dans un instant.";
     if (e?.status >= 500) return "Le serveur n'a pas pu préparer le titre. Réessayez plus tard.";
-    return e?.message || "Lien de partage indisponible.";
+    return `Lien de partage indisponible : ${failureCause(e) || "le serveur ne répond pas"}.`;
   }
 
+  // Every answer about the link is checked against `initSeq`: the sheet
+  // closed and reopened on another track (or re-initialised on one while open)
+  // must never show — and share, under the new title — the previous track's
+  // link.
   async function loadLink() {
     if (!ref || track?.podcast) return;
+    const mine = initSeq;
     linkLoading = true;
     linkError = "";
     try {
       const r = await api.trackShare(ref);
+      if (mine !== initSeq) return;
       link = r.link || null;
       confirmRevoke = false;
     } catch (e) {
+      if (mine !== initSeq) return;
       link = null;
       linkError = linkFailure(e);
     }
@@ -212,18 +223,21 @@
 
   async function createLink() {
     if (linkBusy || !ref) return null;
+    const mine = initSeq;
     linkBusy = true;
     linkError = "";
     try {
       const r = await api.createTrackShare(ref);
+      if (mine !== initSeq) return null;
       link = r.link;
       return link;
     } catch (e) {
+      if (mine !== initSeq) return null;
       linkError = linkFailure(e);
       toasts.push(linkError, "error");
       return null;
     } finally {
-      linkBusy = false;
+      if (mine === initSeq) linkBusy = false;
     }
   }
 
@@ -235,12 +249,14 @@
 
   async function shareLink() {
     if (linkBusy || linkLoading) return;
+    const mine = initSeq;
+    const t = track;
     const target = link || (await createLink());
-    if (!target) return;
+    if (!target || mine !== initSeq) return;
     const url = window.location.origin + target.url;
     const data = {
-      title: track.title || "Un titre sur Neezer",
-      text: artistLine(track) ? `${track.title} — ${artistLine(track)}` : track.title,
+      title: t.title || "Un titre sur Neezer",
+      text: artistLine(t) ? `${t.title} — ${artistLine(t)}` : t.title,
       url,
     };
     try {
@@ -256,13 +272,16 @@
 
   async function revokeLink() {
     if (linkBusy || !link) return;
+    const mine = initSeq;
     linkBusy = true;
     try {
       await api.revokeTrackShare(ref);
+      if (mine !== initSeq) return;
       link = null;
       confirmRevoke = false;
       toasts.push("Lien révoqué");
     } catch (e) {
+      if (mine !== initSeq) return;
       toasts.push(linkFailure(e), "error");
     }
     linkBusy = false;
@@ -396,7 +415,10 @@
         previewPlaying = true;
         rafLoop();
       })
-      .catch(() => {});
+      .catch((e) => {
+        // A pause pressed before it started is no failure; anything else is.
+        if (e?.name !== "AbortError") toasts.push("Pré-écoute impossible : le fichier n'a pas pu être lu", "error");
+      });
   }
   function stopPreview() {
     previewStopAt = null;
@@ -902,6 +924,46 @@
     toasts.push(mode === "clip" ? "Préparation de l'extrait…" : "Téléchargement lancé");
   }
 
+  // A file prepared for sharing (fetched, then handed to the OS share sheet).
+  // `navigator.share` needs a FRESH user activation (Web Share spec; Chromium
+  // lets it lapse ~5 s after the tap, WebKit as soon as the network is
+  // awaited), and a whole file or a cut excerpt can take longer than that to
+  // arrive: the share then threw NotAllowedError, which was taken for « the
+  // person closed the panel » — nothing happened, nothing was said. The file is
+  // kept instead, and the button becomes « Partager le fichier prêt »: that
+  // tap is a new activation. Dropped when the selection, the format or the
+  // track changes.
+  let ready = null; // { key, file }
+  $: if (ready && ready.key !== shareUrl) ready = null;
+
+  async function shareFile(file) {
+    try {
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: track.title });
+        ready = null;
+        return;
+      }
+      const url = URL.createObjectURL(file);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      ready = null;
+    } catch (e) {
+      if (e?.name === "AbortError") {
+        // The person closed the OS share panel: not an error.
+        ready = null;
+      } else if (e?.name === "NotAllowedError") {
+        ready = { key: shareUrl, file };
+        toasts.push("Fichier prêt : touchez « Partager le fichier prêt » pour l'envoyer", "info");
+      } else {
+        ready = null;
+        toasts.push(`Partage impossible : ${e?.message || "refusé par l'appareil"}`, "error");
+      }
+    }
+  }
+
   async function share() {
     if (nativeShare) {
       // Fire-and-forget: the native side fetches the file itself (with the
@@ -918,11 +980,26 @@
       download();
       return;
     }
+    if (ready && ready.key === shareUrl) {
+      await shareFile(ready.file);
+      return;
+    }
+    const key = shareUrl;
+    const mine = initSeq;
     busy = true;
     try {
-      const res = await fetch(shareUrl, { credentials: "include" });
-      if (!res.ok) throw new Error(String(res.status));
+      const res = await fetch(key, { credentials: "include" });
+      if (!res.ok) {
+        let message = "";
+        try {
+          message = (await res.json())?.error || "";
+        } catch {
+          /* not JSON */
+        }
+        throw { status: res.status, message };
+      }
       const blob = await res.blob();
+      if (mine !== initSeq || key !== shareUrl) return;
       // Pull the server's nice filename out of Content-Disposition when we can.
       let name = fallbackName();
       const disp = res.headers.get("Content-Disposition") || "";
@@ -934,23 +1011,9 @@
           name = m[1];
         }
       }
-      const file = new File([blob], name, { type: blob.type || "audio/mpeg" });
-      if (navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: track.title });
-      } else {
-        const url = URL.createObjectURL(file);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = name;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 30000);
-      }
+      await shareFile(new File([blob], name, { type: blob.type || "audio/mpeg" }));
     } catch (e) {
-      if (e && (e.name === "AbortError" || e.name === "NotAllowedError")) {
-        /* the user closed the OS share panel — not an error */
-      } else {
-        toasts.push("Échec du partage", "error");
-      }
+      if (mine === initSeq) toasts.push(`Partage impossible : ${failureCause(e?.status !== undefined ? e : { status: 0 }) || "le serveur ne répond pas"}`, "error");
     } finally {
       busy = false;
     }
@@ -1044,10 +1107,15 @@
                   <Icon name="trash" size={15} /> Révoquer ce lien
                 </button>
               {/if}
-            {:else}
+            {:else if !linkError}
               <p class="linknone muted">Ce titre n'a pas encore de lien public.</p>
             {/if}
-            {#if linkError}<p class="linkerr" role="alert">{linkError}</p>{/if}
+            {#if linkError}
+              <p class="linkerr" role="alert">
+                {linkError}
+                {#if !link}<button class="retry" on:click={loadLink}>Réessayer</button>{/if}
+              </p>
+            {/if}
             <p class="hint muted">
               Quiconque a le lien peut l'écouter.
             </p>
@@ -1062,7 +1130,8 @@
             </div>
           {:else if waveError}
             <div class="wave-loading">
-              <span class="muted">Forme d'onde indisponible.</span>
+              <span class="muted">Forme d'onde indisponible : {waveError}.</span>
+              <button class="retry" on:click={loadWave}>Réessayer</button>
             </div>
           {/if}
           <canvas
@@ -1151,7 +1220,7 @@
           {/if}
           <button class="primary" on:click={shareLink} disabled={linkBusy || linkLoading}>
             {#if linkBusy}
-              <span class="spin"></span> Préparation…
+              <span class="spin" data-motion="status"></span> Préparation…
             {:else}
               <Icon name="share" size={17} /> Partager le lien
             {/if}
@@ -1164,7 +1233,9 @@
           </button>
           <button class="primary" on:click={share} disabled={busy}>
             {#if busy}
-              <span class="spin"></span> Préparation…
+              <span class="spin" data-motion="status"></span> Préparation…
+            {:else if ready && ready.key === shareUrl}
+              <Icon name="share" size={17} /> Partager le fichier prêt
             {:else}
               <Icon name="share" size={17} /> Partager
             {/if}
@@ -1469,6 +1540,18 @@
     margin: 0;
     color: #ff9a8d;
     font-size: 0.85rem;
+  }
+  .retry {
+    margin-left: 8px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--bg-hover);
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .retry:hover {
+    background: var(--bg-hover);
   }
   .revoke {
     display: flex;

@@ -1,3 +1,20 @@
+<script context="module">
+  // Module-level, so they outlive a route remount as their comments promise
+  // (they were instance state, emptied by leaving Rechercher: audit
+  // webcomp02-S). An account switch reloads the page, which empties them.
+
+  // Discovery results by `style|level`, for this page session only: the
+  // payload carries playlists and their checked titles, too big for
+  // localStorage, and re-asking a finished sweep would be one more cost the
+  // person did not ask for.
+  const results = new Map();
+
+  // The all-stations list, kept for the page session (a route remount paints
+  // it at once) and on the device: ~300 rows of names and counts, cheap, and
+  // the sheet is opened far more often than the library changes.
+  let stationsMemory = null;
+</script>
+
 <script>
   // Explorer's way in when nothing is typed: the styles this person actually
   // LISTENS to, as parents of the genre tree — never a terminal leaf, whose
@@ -22,6 +39,7 @@
   // kept copy first and asks `/api/flow/styles` ONCE per open — never per tile.
   import { onDestroy, onMount, tick } from "svelte";
   import { api, failureCause } from "../lib/api.js";
+  import { scopedKey } from "../lib/account.js";
   import { player, toasts } from "../lib/stores.js";
   import { playEntity } from "../lib/actions.js";
   import { grooveBackground } from "../lib/sillon.js";
@@ -50,16 +68,6 @@
   const MAX_POLLS = 60;
   const TILES_MAX = 10;
 
-  // Discovery results by `style|level`, for this page session only: the
-  // payload carries playlists and their checked titles, too big for
-  // localStorage, and re-asking a finished sweep would be one more cost the
-  // person did not ask for.
-  const results = new Map();
-
-  // The all-stations list, kept for the page session (a route remount paints
-  // it at once) and on the device: ~300 rows of names and counts, cheap, and
-  // the sheet is opened far more often than the library changes.
-  let stationsMemory = null;
 
   // -- pure helpers ----------------------------------------------------------
 
@@ -112,7 +120,23 @@
   // swallow (it retries 503 on its own), and the POST must never be retried.
   // A GET here NEVER starts work: the server answers `idle` when nothing is in
   // cache or in flight, and only the person's "Découvrir" click POSTs.
+  // Its own deadline, too: going around lib/api.js had also dropped its 30 s
+  // limit, and a request a phone link swallowed left the panel on « Recherche… »
+  // for minutes — the MAX_POLLS guard counts ANSWERS (audit webcomp02-R).
+  const GET_DEADLINE_MS = 15000;
+  const POST_DEADLINE_MS = 30000;
+
   async function requestDiscover(method, style, level) {
+    const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const limit = setTimeout(() => ctl?.abort(), method === "GET" ? GET_DEADLINE_MS : POST_DEADLINE_MS);
+    try {
+      return await discoverOnce(method, style, level, ctl?.signal);
+    } finally {
+      clearTimeout(limit);
+    }
+  }
+
+  async function discoverOnce(method, style, level, signal) {
     const url =
       method === "GET"
         ? `/api/explorer/discover?style=${encodeURIComponent(style)}&level=${level}`
@@ -122,15 +146,17 @@
       res = await fetch(
         url,
         method === "GET"
-          ? { credentials: "include", headers: { Accept: "application/json" } }
+          ? { credentials: "include", headers: { Accept: "application/json" }, signal }
           : {
               method: "POST",
               credentials: "include",
               headers: { "Content-Type": "application/json", Accept: "application/json" },
               body: JSON.stringify({ style, level }),
+              signal,
             }
       );
     } catch {
+      if (signal?.aborted) throw { status: 0, timeout: true, message: "timeout" };
       throw { status: 0, message: "network", offline: true };
     }
     let data = {};
@@ -167,14 +193,31 @@
   function causeFor(e) {
     if (e?.status === 403) return "Cette session distante n'a pas accès à la découverte.";
     if (e?.status === 413) return "Le serveur a refusé la demande (trop volumineuse).";
+    if (e?.timeout) return "Le serveur n'a pas répondu à temps.";
     if (e?.status === 0) return "Le serveur ne répond pas (réseau).";
     const msg = typeof e === "string" ? e : e?.message;
     return typeof msg === "string" && msg && msg !== "network" ? msg : failureCause(e) || "La découverte n'a pas abouti.";
   }
 
-  function readStylesCache() {
+  // The styles are THIS account's listening (« Hardcore — 1 240 titres »): the
+  // copy lives under the account's own prefix (lib/account.js#scopedKey), which
+  // an account switch purges. The bare key of older builds was shared by every
+  // account of the device and painted one person's taste for the next: it is
+  // dropped on sight (audit webcomp02-Q).
+  function stylesKey() {
     try {
-      const v = JSON.parse(localStorage.getItem(STYLES_KEY) || "null");
+      localStorage.removeItem(STYLES_KEY);
+    } catch {
+      /* nothing to drop */
+    }
+    return scopedKey(STYLES_KEY);
+  }
+
+  function readStylesCache() {
+    const key = stylesKey();
+    if (!key) return null;
+    try {
+      const v = JSON.parse(localStorage.getItem(key) || "null");
       // RAW, as the server sent it: normalising on the way in would leave a
       // merged parent flagged as a leaf, and the second pass would drop it.
       return Array.isArray(v?.styles) && v.styles.length ? v.styles : null;
@@ -184,8 +227,10 @@
   }
 
   function writeStylesCache(raw) {
+    const key = scopedKey(STYLES_KEY);
+    if (!key) return;
     try {
-      localStorage.setItem(STYLES_KEY, JSON.stringify({ at: Date.now(), styles: raw }));
+      localStorage.setItem(key, JSON.stringify({ at: Date.now(), styles: raw }));
     } catch {
       /* a convenience: the screen still works */
     }

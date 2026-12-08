@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { bytes as fmtBytes } from "../lib/format.js";
   import {
     LANGUAGES,
@@ -16,14 +16,20 @@
   const MAX_MINUTES_MAX = 1440;
   const SHORTCUTS = [30, 60, 120, 180, 240, 360];
 
-  let busy = null;
+  // The values sent and not yet answered, by key. Saves run one after the
+  // other: a second setting changed while the first was on its way used to be
+  // dropped while its field kept showing it.
+  let pending = {};
+  let chain = Promise.resolve();
   let probing = false;
   let localError = "";
   let fieldError = "";
 
   $: data = $transcribeSettings.data;
   $: loading = $transcribeSettings.state === "loading" && !data;
-  $: unavailable = $transcribeSettings.state === "error" && !$transcribeSettings.supported;
+  // « Not on this server » only when nothing was ever read: a 403 on « Tester
+  // le moteur » (a lent remote session) is a refusal of that test, said below.
+  $: unavailable = $transcribeSettings.state === "error" && !$transcribeSettings.supported && !data;
   $: failed = $transcribeSettings.state === "error" && $transcribeSettings.supported && !data;
   $: reason = data && data.available === false ? reasonText(data.reason) : "";
   $: destination = (data && data.destination) || "";
@@ -46,33 +52,41 @@
     });
   }
 
-  async function save(key, value) {
-    if (!data || busy) return;
+  function save(key, value) {
+    if (!data) return;
     const previous = data[key];
+    pending = { ...pending, [key]: value };
     publish({ ...data, [key]: value });
-    busy = key;
     localError = "";
     fieldError = "";
+    chain = chain.then(() => send(key, value, previous));
+    return chain;
+  }
+
+  async function send(key, value, previous) {
     try {
       const fresh = await api.saveTranscribeSettings({ [key]: value });
-      publish(fresh);
+      const { [key]: _done, ...rest } = pending;
+      pending = rest;
+      // What is still on its way stays as the person set it.
+      publish({ ...fresh, ...pending });
     } catch (error) {
-      publish({ ...data, [key]: previous });
+      const { [key]: _done, ...rest } = pending;
+      pending = rest;
+      publish({ ...data, [key]: previous, ...pending });
       const code = error && error.body && error.body.code;
       const why = error && error.body && error.body.reason;
       if (key === "enabled" && (code === "unavailable" || code === "disabled") && why) {
         const cause = reasonText(why);
         localError = `Impossible d'activer : ${cause.charAt(0).toLowerCase()}${cause.slice(1)}`;
       } else {
-        localError = (error && error.body && error.body.error) || (error && error.message) || "Réglage non enregistré.";
+        localError = `Réglage non enregistré : ${(error && error.body && error.body.error) || failureCause(error) || "le serveur ne répond pas"}.`;
       }
-    } finally {
-      busy = null;
     }
   }
 
   function toggleEnabled() {
-    if (!data || busy) return;
+    if (!data || "enabled" in pending) return;
     save("enabled", !data.enabled);
   }
 
@@ -93,7 +107,13 @@
     localError = "";
     try {
       const fresh = await loadTranscribeSettings(true);
-      if (!fresh) localError = "Le moteur n'a pas répondu.";
+      if (!fresh) {
+        const e = $transcribeSettings.error;
+        localError =
+          e?.status === 403
+            ? "Test du moteur refusé : réservé à l'administrateur de ce serveur."
+            : `Test du moteur impossible : ${failureCause(e) || "le serveur ne répond pas"}.`;
+      }
     } finally {
       probing = false;
     }
@@ -134,7 +154,9 @@
   {:else if unavailable}
     <p class="state">La transcription n'est pas disponible sur ce serveur.</p>
   {:else if failed}
-    <p class="state" role="alert">Les réglages de transcription n'ont pas pu être lus.</p>
+    <p class="state" role="alert">
+      Les réglages de transcription n'ont pas pu être lus : {failureCause($transcribeSettings.error) || "le serveur ne répond pas"}.
+    </p>
     <button type="button" class="ghost" on:click={() => loadTranscribeSettings(true)}>
       <Icon name="refresh" size={16} /> Réessayer
     </button>
@@ -151,7 +173,7 @@
       class="switch-row"
       role="switch"
       aria-checked={!!data.enabled}
-      disabled={busy === "enabled"}
+      disabled={"enabled" in pending}
       on:click={toggleEnabled}
     >
       <span class="switch-text">
@@ -169,7 +191,7 @@
         <span class="ts-field-label">Langue des prochaines transcriptions</span>
         <select
           value={data.language}
-          disabled={busy === "language"}
+          disabled={"language" in pending}
           on:change={(event) => save("language", event.currentTarget.value)}
         >
           {#each LANGUAGES as code (code)}
@@ -187,7 +209,7 @@
             max={MAX_MINUTES_MAX}
             step="1"
             value={data.max_minutes}
-            disabled={busy === "max_minutes"}
+            disabled={"max_minutes" in pending}
             on:change={(event) => numberField("max_minutes", event.currentTarget.value, 5, MAX_MINUTES_MAX)}
           />
           <span class="unit">min</span>
@@ -202,7 +224,7 @@
           class="chip"
           class:on={data.max_minutes === minutes}
           aria-pressed={data.max_minutes === minutes}
-          disabled={busy === "max_minutes"}
+          disabled={"max_minutes" in pending}
           on:click={() => save("max_minutes", minutes)}
         >
           {minutes} min
@@ -220,7 +242,7 @@
             max="1440"
             step="1"
             value={data.daily_minutes}
-            disabled={busy === "daily_minutes"}
+            disabled={"daily_minutes" in pending}
             on:change={(event) => numberField("daily_minutes", event.currentTarget.value, 0, 1440)}
           />
           <span class="unit">min</span>
@@ -237,7 +259,7 @@
             max="10000000"
             step="1000"
             value={data.search_segments}
-            disabled={busy === "search_segments"}
+            disabled={"search_segments" in pending}
             on:change={(event) => numberField("search_segments", event.currentTarget.value, 0, 10000000)}
           />
           <span class="unit">segments</span>

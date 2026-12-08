@@ -71,7 +71,9 @@ empty.
   peak half a beat apart. A picture is asked for in two halves, `prepare` (the clocks and
   the spectrum, which the drivers read) and `pack` (the block, once they have run). `viz_scope.rs`
   is the oscilloscope's trigger, per-column min/max and auto-range; `viz_bars.rs` the canvas bars'
-  levelling.
+  levelling. The scope's wave buffer holds ONE window of `size` per channel, the right after the
+  left, whatever its capacity: a live Scope's window shrinks (the max over its subscribers), and
+  reading the right at the capacity froze it on stale samples (a silent channel drew a 0.6 trace).
 - What stays in JavaScript is everything that is not arithmetic — which world, the dissolve, the
   flash policy, the resolution governor, the WebGL calls — and the worlds' DRIVERS: a few lines
   each, and crossing into the core and back costs what they do.
@@ -273,11 +275,21 @@ integrate what a shader cannot (a camera's travel, a stepped rotation, a runner'
 floats of `state` and a ring of eight `(birth, power, a, b)` events (`worlds/kit.js`). The rules,
 each of which a world broke once:
 
+- **A phase is integrated, never a clock times a speed that changes.** `phase += speed * dt` in
+  the driver; `uClock.x * speed` jumped on every frame where the speed moved (a drop, a breakdown
+  fade): rain 0.443 per frame, lasers 1.79, slices 5.69 → 0.024 / 0.059 / 0.003. A long clock
+  wraps at the period its shader is exactly periodic in (microwave 945, pixels 1 472 with its
+  hashes keyed to it, warehouse's noise by `mod` on whole rows) — float32 lost the grooves of the
+  vinyl after 47 s and the warehouse normals after ~4 h. A threshold on an eased value is crossed
+  by blending, never by an `if` (stage, shatter: 1.78 in one frame → 0.17). A drop stamp starts
+  as « no drop yet », not -1e9 ago, or a world opened after a drop flashes. No shake above
+  ~15 Hz: a 60 Hz screen cannot show 24–31 Hz.
 - **The driver gets seconds; it must spend beats.** `dt / m.beat`, `m.overBeats(n)`,
   `m.ease(v, target, beats, dt)`. Events are stamped in beats and aged in the shader against
   `uClock.x`. The two deliberate exceptions are perceptual, not musical: a flash's decay, and a
-  temporal average's time constant (aurora's denoise is 60 ms at any frame rate — a blend of 0.28
-  PER FRAME was a 60 ms average at 60 fps and a 25 ms one at 144).
+  temporal average's time constant (aurora's denoise is 160 ms at any frame rate — a blend of 0.28
+  PER FRAME was a 60 ms average at 60 fps and a 25 ms one at 144; 60 ms itself left the jittered
+  slices as a speckle over the whole sky).
 - **Feedback is a time constant, not a per-frame factor**, for the same reason. The feedback worlds
   (`flow`, `ink`, `aurora`) get their dt from the driver.
 - **Anti-alias against the real footprint, in pixels.** `uFrame.w` is one pixel in p-space. A line's

@@ -84,7 +84,7 @@
     </div>
   {:else}
     <div class="note" class:inline role="status">
-      <p class="muted">{notFound}</p>
+      <p class="muted">{detail}</p>
       {#if retryButton}
         <button class="pill ghost" on:click={retry}>
           <Icon name="refresh" size={16} /> Réessayer

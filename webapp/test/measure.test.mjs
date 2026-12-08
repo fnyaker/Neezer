@@ -44,7 +44,7 @@ function run(channels, rate) {
 const sine = (f, amp, n, rate) => Float32Array.from({ length: n }, (_, i) => amp * Math.sin((2 * Math.PI * f * i) / rate));
 
 test("the committed binary was built from the source next to it", () => {
-  assert.equal(x.ms_src_hash() >>> 0, fnv(), "run `npm run wasm` and commit measure.wasm");
+  assert.equal(x.ms_src_hash() >>> 0, fnv(), "run `npm run wasm` (measure.wasm is built by CI and the Dockerfile, never committed)");
 });
 
 test("a sine reads as a sine", () => {

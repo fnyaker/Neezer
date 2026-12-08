@@ -8,6 +8,7 @@
   import { toasts } from "../lib/stores.js";
   import Icon from "./Icon.svelte";
   import JobFailures from "./JobFailures.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
   import GenreExtractor from "./GenreExtractor.svelte";
   import SimilarRebuild from "./SimilarRebuild.svelte";
   import { clientJob } from "../lib/analysis/runner.js";
@@ -28,6 +29,18 @@
   let explorerSave = null;
   let wasRunning = false;
   let dead = false;
+  // A field the admin is editing is theirs until the server has it: a poll
+  // (1.5 s while a run goes, 15 s otherwise) used to put the server's copy back
+  // over it — a typed « Titres en parallèle » reverted before « Analyser
+  // maintenant », and a schedule change could be lost through the debounce
+  // (audit webcomp02-I). `scheduleDirty` counts the edits not yet saved;
+  // `workersDirty` holds until the run that carries the value is started.
+  let scheduleDirty = 0;
+  let workersDirty = false;
+  // Bumped by every edit: a poll ASKED before an edit answers with the old
+  // value even if it lands after the save, so it may not repaint the field.
+  let editGen = 0;
+  let planError = null;
   // Who measures: the server (ffmpeg there) or this computer (webapp/measure, WebAssembly).
   let where = "server";
   let clientRun = null;
@@ -66,16 +79,22 @@
   $: pct = job?.total ? Math.min(100, Math.round((job.scanned / job.total) * 100)) : 0;
 
   async function load() {
+    const askedAt = editGen;
     const [p, j] = await Promise.allSettled([api.analysisPlan(), api.analysisBackfillStatus()]);
     if (dead) return;
+    const fresh = askedAt === editGen;
     if (p.status === "fulfilled" && p.value) {
       plan = p.value;
-      if (p.value.schedule) schedule = p.value.schedule;
+      planError = null;
+      if (p.value.schedule && !scheduleDirty && fresh) schedule = p.value.schedule;
       if (p.value.where && !cj.running) where = p.value.where;
+    } else if (p.status === "rejected" && !plan) {
+      // Nothing painted yet: say why instead of « Chargement… » for ever.
+      planError = p.reason || { status: 0 };
     }
     if (j.status === "fulfilled" && j.value) {
       job = j.value;
-      if (typeof job.workers_setting === "number") workers = job.workers_setting;
+      if (typeof job.workers_setting === "number" && !workersDirty && fresh) workers = job.workers_setting;
       if (job.workers_auto) workersAuto = job.workers_auto;
     }
     if (wasRunning && !job?.running) {
@@ -92,6 +111,9 @@
     try {
       job = await api.analysisBackfill(force, workers);
       force = false;
+      editGen++;
+      // The server now holds the value it ran with: polls may show it again.
+      workersDirty = false;
     } catch (e) {
       toasts.push(e?.message || "lancement impossible", "error");
       return;
@@ -129,14 +151,24 @@
   }
 
   let saving = null;
+  let saveSeq = 0;
   function saveSchedule() {
     clearTimeout(saving);
+    scheduleDirty++;
+    editGen++;
+    const mine = ++saveSeq;
     saving = setTimeout(async () => {
+      // What is sent is read HERE, at send time: the edit, never a poll's copy
+      // (a poll cannot overwrite `schedule` while it is dirty).
+      const sent = { ...schedule };
       try {
-        const r = await api.analysisSchedule(schedule);
-        schedule = r.schedule;
+        const r = await api.analysisSchedule(sent);
+        // A later edit is on its way: its own answer will settle the fields.
+        if (mine === saveSeq && r?.schedule) schedule = r.schedule;
       } catch (e) {
         toasts.push(e?.message || "enregistrement impossible", "error");
+      } finally {
+        if (mine === saveSeq) scheduleDirty = 0;
       }
     }, 400);
   }
@@ -171,7 +203,9 @@
 </script>
 
 <section class="st-card hero">
-  {#if !plan}
+  {#if !plan && planError}
+    <LoadFailed inline error={planError} notFound="L'état de la bibliothèque n'a pas pu être lu." on:retry={load} />
+  {:else if !plan}
     <p class="st-dim">Chargement…</p>
   {:else}
     <div class="hero-body" in:fadeIn>
@@ -328,7 +362,7 @@
     <div class="adv-body">
       <label class="fld">
         Titres en parallèle
-        <input type="number" min="0" max="8" bind:value={workers} />
+        <input type="number" min="0" max="8" bind:value={workers} on:input={() => ((workersDirty = true), editGen++)} />
         <span class="st-dim">{workers > 0 ? "fixé" : `auto · ${workersAuto}`}</span>
       </label>
       <label class="switch">

@@ -61,23 +61,47 @@ export default {
 
   fragment: `${SHARED}
 // A sparse dust of far stars in the tunnel, so the frame is never a black sheet
-// with a few bright points on it. Two depths, each a fixed hash field, move at
-// different rates with the flight.
+// with a few bright points on it. Two depths, each a fixed hash field, drifting
+// OUTWARD from the axis as the flight goes on.
+//
+// The drift is an endless zoom, not a growing scale. The first version scaled
+// the grid by (1 + 0.1 * distance flown): the distance only grows, so within a
+// minute a cell was one pixel and after ten minutes a fifth of one, and the
+// layer became per-pixel sparkle reshuffled every frame (and moved INWARD, the
+// wrong way for a flight). Now each depth is two copies of its field half a
+// LIFE apart: over a life a copy goes from twice the density to the base one
+// (its stars stream outward by one octave), fading in from nothing and out to
+// nothing with weights that sum to one — sin² and cos² — and is reborn with a
+// new scatter. The cell size is therefore bounded at any flight distance, by
+// the base and twice the base, and a star is at least a pixel wide.
 vec3 deepStars(vec2 q, float travel) {
   vec3 acc = vec3(0.0);
+  float px = uFrame.w;
   for (int i = 0; i < 2; i++) {
     float layer = float(i);
-    float scale = layer < 0.5 ? 34.0 : 61.0;
-    // The stars drift outward from the axis; the cell grid is sampled in the
-    // flight's own frame so a wrap is not a visible seam.
-    vec2 sp = q * scale * (1.0 + 0.10 * travel) + layer * 17.3;
-    vec2 cell = floor(sp);
-    vec2 h = hash22(cell + layer * 31.7);
-    float d = length(fract(sp) - 0.5 - (h - 0.5) * 0.55);
-    float on = step(0.958, h.x);
-    float tw = 0.55 + 0.45 * sin(uClock.x * (0.35 + 1.8 * h.y) + h.x * 40.0);
+    float base = layer < 0.5 ? 34.0 : 61.0;
     float wide = layer < 0.5 ? 0.055 : 0.038;
-    acc += mix(vec3(0.72, 0.80, 1.0), uPalHigh.rgb, 0.25) * on * glow(d, wide) * tw * (layer < 0.5 ? 0.18 : 0.30);
+    float gain = layer < 0.5 ? 0.18 : 0.30;
+    for (int j = 0; j < 2; j++) {
+      // One life is eight field depths of flight; the far depth is offset so
+      // the two never reshuffle at the same instant.
+      float life = travel * 0.125 + layer * 0.37 + float(j) * 0.5;
+      float ph = fract(life);
+      float gen = floor(life);
+      float scale = base * exp2(1.0 - ph);
+      float w = sin(ph * PI);
+      w *= w;
+      vec2 sp = q * scale + layer * 17.3 + float(j) * 41.9;
+      vec2 cell = floor(sp);
+      vec2 h = hash22(cell + layer * 31.7 + vec2(gen * 7.13, gen * 3.71));
+      // The distance in p-space, so the star's width can be held to a pixel.
+      float d = length(fract(sp) - 0.5 - (h - 0.5) * 0.55) / scale;
+      // Two copies at up to four times the cells hold about 2.2 times the
+      // stars a single fixed field did: the share of lit cells is cut to match.
+      float on = step(0.981, h.x);
+      float tw = 0.55 + 0.45 * sin(uClock.x * (0.35 + 1.8 * h.y) + h.x * 40.0);
+      acc += mix(vec3(0.72, 0.80, 1.0), uPalHigh.rgb, 0.25) * on * glow(d, max(wide / scale, px * 0.6)) * tw * gain * w;
+    }
   }
   return acc;
 }

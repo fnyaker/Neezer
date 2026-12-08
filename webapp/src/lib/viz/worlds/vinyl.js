@@ -97,7 +97,12 @@ void main() {
     // cuts a matte band and the gaps between kicks stay mirror-bright even
     // when the whole passage is loud.
     float pitch = (R - rs) / 24.0;
-    float k = floor(max(0.0, (r - rs) / pitch + thR / TAU));
+    // The spiral: one band per pitch outward, and the fraction of a turn
+    // round the record. Only that FRACTION: with the record's whole turn in
+    // it (thR/TAU, minus one per revolution) every played groove fell below
+    // zero after ~25 turns — under a minute — and read band 0, a record with
+    // no history on it for the rest of the track.
+    float k = floor((r - rs) / pitch + fract(thR / TAU));
     float played = step(rs, r);
     float kb = floor(k / 4.0) * 4.0;
     float beatMax = max(max(histLevel(kb), histLevel(kb + 1.0)), max(histLevel(kb + 2.0), histLevel(kb + 3.0)));
@@ -158,7 +163,9 @@ void main() {
     float rs = stylusR(label, R);
     // The stylus sits on the groove, on the lamp side of the record.
     vec2 needle = C + normalize(vec2(0.35, 0.55)) * rs;
-    needle += vec2(0.0, 0.002) * uHit.y * amp * sin(uClock.x * 90.0);
+    // One thump down on the kick, not a buzz: a tremble at 90 rad a beat is
+    // 31 Hz at 128 BPM, past what a 60 Hz screen can draw.
+    needle += vec2(0.0, -0.002) * uHit.y * amp;
     vec2 elbow = mix(pivot, needle, 0.72) + vec2(0.05, -0.02);
     float armD = min(sdSeg2(p, pivot, elbow), sdSeg2(p, elbow, needle)) - 0.011;
     // Its shadow on the record first, cast down and to the right.
@@ -202,6 +209,9 @@ void main() {
         // actually does — integrated so a tempo change never jumps it. It
         // used to turn every two beats: 64 rpm, a blur at 180 BPM.
         spin += (dt / m.beat) * (Math.PI / 2) * (params.rpm || 1);
+        // Everything on the record reads the turn through cos/sin or the
+        // fraction of a turn, so it wraps at one.
+        spin %= Math.PI * 2;
         // The scratch: back over a quarter beat, forward over the next,
         // on top of the steady turn.
         let off = 0;
@@ -214,6 +224,9 @@ void main() {
         scratch = Math.max(0, scratch - dt / m.overBeats(1));
         // The strobe dots drift with how far the tempo sits from 128.
         drift += dt * ((60 / m.beat - 128) / 128) * 2;
+        // The rows read it at 0.2 × an odd number of dot pitches a turn
+        // (cnt × (row - 1.5) × 0.4 / TAU, cnt whole): periodic in 10π.
+        drift %= Math.PI * 10;
         state[0] = spin + off;
         state[1] = drift;
         state[2] = scratch;

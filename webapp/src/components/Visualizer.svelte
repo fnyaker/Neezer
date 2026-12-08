@@ -264,6 +264,29 @@
     });
   }
 
+  // The GL scene said it has nothing to draw and nothing that can load (every
+  // world, the fallback ones included, failed): the mode's canvas twin — the
+  // scope, or the spectrum bars — for the rest of this build. The next rebuild
+  // (a mode, quality or tier change) tries the GL engine again.
+  let twinFor = -1;
+  function fallBackTo2d() {
+    const token = sceneToken;
+    if (twinFor === token) return;
+    twinFor = token;
+    createFallback(mode, sceneOpts())
+      .then((fb) => {
+        if (token !== sceneToken) {
+          fb?.dispose?.();
+          return;
+        }
+        if (fb) replaceScene(fb);
+      })
+      .catch(() => {
+        // Not even the canvas twin's chunk: the scene stays as it is and the
+        // next rebuild tries again (a background layer has no « Réessayer »).
+      });
+  }
+
   function replaceScene(next) {
     if (scene && scene !== next) scene.dispose?.();
     scene = next;
@@ -376,6 +399,12 @@
     }
     lastPaint = now;
     if (kind === "gl") {
+      // Nothing on screen and no world that can load (scenes/gl.js): the
+      // canvas twin takes over rather than a blank frame.
+      if (scene.unavailable) {
+        fallBackTo2d();
+        return;
+      }
       scene.draw(null, cssW, cssH, pal.out, geometry.out);
       // The GL scene steers its own resolution; only when it has run out of
       // room to (pinned at its floor and still missing frames) does the whole
@@ -600,15 +629,26 @@
   // are resolved from the track.
   let lastCoverUrl = "";
   function useCover(url) {
-    if (!url) return;
-    const fresh = url !== lastCoverUrl;
+    if (!url) {
+      // A track with no artwork: the last track's must not stay on as the
+      // texture of a world that paints with it.
+      if (lastCoverUrl) {
+        lastCoverUrl = "";
+        if (scene?.kind === "gl") scene.setCover?.("");
+      }
+      return;
+    }
     lastCoverUrl = url;
     // The artwork is a TEXTURE only for the worlds that draw WITH it, and all
     // four of those live in the smart catalogue (`artwork`, `stage`, `static`,
     // `vinyl`): the fixed bars, pulse, aurora and scope never sample uCover, so
     // they do not make the browser fetch a second image per track on a mobile
     // link. A change of mode pushes it then — see replaceScene.
-    if (scene?.kind === "gl" && (fresh || mode === "smart")) scene.setCover?.(url);
+    // `setCover` ignores the URL it already holds. (It used to be sent to every
+    // GL scene on each new URL — `fresh || smart` — so the default bars strip
+    // fetched a 256 px sleeve per track for a texture it never samples: audit
+    // webcomp06-11.)
+    if (scene?.kind === "gl" && mode === "smart") scene.setCover?.(url);
   }
 
   // THE APP'S ONE COVER DECODER (`lib/coverpalette.js`, the blurred backdrop's
@@ -642,6 +682,7 @@
 
   $: if (coverRgb) pal.setCover(coverRgb);
   $: if (coverUrl) useCover(loResCover(coverUrl, 256) || coverUrl);
+  else if (external) useCover("");
   // The PROJECTOR is told the artwork over the bridge (its colour and its URL)
   // rather than resolving it from a track: its zones come from the same shared
   // decoder, from the URL it already carries, so a beamer's row is coloured by
@@ -668,11 +709,23 @@
     const url =
       resolveCover(get(offlineCovers), t.album?.cover) ||
       (trackRef(t) ? api.coverUrl(trackRef(t)) : "");
-    if (!url) return;
+    if (!url) {
+      // No artwork at all: no texture and the accent, not the last sleeve.
+      coverSeq++;
+      useCover("");
+      pal.setZones(null);
+      pal.setCover(null);
+      return;
+    }
     loadCoverUrl(url);
   }
 
+  // One per artwork asked for: a decode that lands after a newer one (the
+  // previous track's sleeve, slower off the network) is dropped instead of
+  // colouring the current track (audit webcomp06-10).
+  let coverSeq = 0;
   async function loadCoverUrl(url) {
+    const mine = ++coverSeq;
     useCover(loResCover(url, 256) || url);
     // One decode of the sleeve: its horizontal zones colour the row band by
     // band, and its vivid colour is the accent the rest of the palette draws
@@ -681,6 +734,7 @@
     // sleeve that cannot be READ goes back to the accent rather than keeping
     // the last track's colours (the app's documented fallback).
     const palette = await coverPalette(url);
+    if (mine !== coverSeq) return;
     if (palette) {
       pal.setZones(zonesOfPalette(palette));
       pal.setCover(palette.vivid || palette.dominant || palette.average);
@@ -688,11 +742,13 @@
     }
     pal.setZones(null);
     if (!coverPaletteFn) {
+      let rgb = null;
       try {
-        pal.setCover(await dominantColor(url));
+        rgb = await dominantColor(url);
       } catch {
-        pal.setCover(null);
+        rgb = null;
       }
+      if (mine === coverSeq) pal.setCover(rgb);
     } else pal.setCover(null);
   }
 </script>

@@ -3,41 +3,48 @@
   // with "Retirer" (Deezer's "Manage my dislikes"). Read once when the card
   // opens; a removal is optimistic and puts the row back if the server says no.
   import { onMount } from "svelte";
+  import { get } from "svelte/store";
   import { push } from "svelte-spa-router";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { fadeIn } from "../lib/motion.js";
-  import { disliked, toasts } from "../lib/stores.js";
-  import { buildTrackMenu } from "../lib/actions.js";
+  import { disliked } from "../lib/stores.js";
+  import { buildTrackMenu, toggleDislike } from "../lib/actions.js";
   import { openMenuAt, keepNativeMenu, menuKey } from "../lib/trackmenu.js";
-  import { trackKey, trackRef } from "../lib/trackkey.js";
+  import { trackKey } from "../lib/trackkey.js";
   import { artistLine } from "../lib/format.js";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
 
   const PAGE = 30;
   let tracks = null;
-  let failed = false;
+  let failed = "";
   let shown = PAGE;
 
   async function load() {
-    failed = false;
+    failed = "";
     try {
       tracks = (await api.myDislikes()).tracks || [];
-    } catch {
-      failed = true;
+    } catch (e) {
+      failed = failureCause(e) || "le serveur ne répond pas";
     }
   }
 
+  // The removal is the heart's own write (lib/actions.js toggleDislike): it
+  // goes through the per-title write lane and is laid over a favourite-ids read
+  // still on its way — written directly, that read landed afterwards with the
+  // server's earlier word and marked the title disliked again everywhere.
   async function remove(t) {
+    const id = trackKey(t);
     const i = tracks.indexOf(t);
     tracks = tracks.filter((x) => x !== t);
-    disliked.remove(trackKey(t));
-    try {
-      await api.dislike(trackRef(t), false);
-    } catch {
+    // This list IS the server's word: the store may not hold the title yet (its
+    // ids still loading), and toggleDislike toggles what the store says.
+    if (!get(disliked).has(id)) disliked.add(id);
+    await toggleDislike(t, { quiet: true });
+    // toggleDislike puts the title back (and says the failure) when the server
+    // refused; the row comes back with it.
+    if (get(disliked).has(id) && !tracks.includes(t)) {
       tracks = [...tracks.slice(0, i), t, ...tracks.slice(i)];
-      disliked.add(trackKey(t));
-      toasts.push("Échec, réessayez", "error");
     }
   }
 
@@ -53,7 +60,7 @@
   <h2>Titres que vous n'aimez pas</h2>
   {#if failed}
     <div class="state">
-      <span class="muted">Liste indisponible pour l'instant.</span>
+      <span class="muted">Liste indisponible : {failed}.</span>
       <button class="ghost-btn" on:click={load}><Icon name="refresh" size={15} /> Réessayer</button>
     </div>
   {:else if tracks === null}

@@ -181,9 +181,9 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   (`.mobilenav`), the desktop queue column (`.np`), the mobile mini-player card;
   **tier 2** `--glass-bg-2` = 78 % + `var(--glass-filter-2)` (`blur(14px) saturate(150 %)`) —
   popovers: the contextual menu, the quality list, the sleep/speed/transcript menus, the
-  remote-control chips, the public playlist's sticky bar, the projector's chips (a notice takes the
-  same fill with NO blur — it is a single card, and a filter would buy a render pass for nothing);
-  the notices' strip itself has no fill, so the ground shows around the cards;
+  remote-control chips, the public playlist's sticky bar, the projector's chips, and each notice card
+  (tint AND blur: the strip floats over the page, and the tint alone let the page's title read
+  through the card at 390 px); the notices' strip itself has no fill, so the ground shows around the cards;
   **tier 3** the same fill + `var(--glass-filter-3)` (`blur(22px) saturate(155 %)`) — every `.sheet`
   and `.dialog` (the app's eighteen modal components), over the 60 % veil their own scrim paints.
   A fourth step, `--glass-bg-strong` (93 %, still no blur), is the sticky TOP BAR and the notices'
@@ -1183,6 +1183,42 @@ Bibliothèque's « + » at 412 px.
 - **A keyed `{#each}` never keys on a value that can repeat** (a playlist holding a title twice):
   Svelte 5 throws `each_key_duplicate` in production and the public page died. Key by position or
   by the row's own id.
+- **A job's status poll is `lib/jobpoll.js`** (`pollJob`: backoff, `stop()` on destroy, `later()`
+  after a start). One failed read keeps the last known job on screen and retries; a 403 stops and
+  says « refusé »; a 404 after a restart says the job was lost. Hand-rolled loops re-armed their
+  timer after destroy (40 reads in the minute after leaving Réglages, toasts on other screens) and
+  an export poll ran every 800 ms for ever on a 404 (121 reads in 2 min → 1).
+- **A sheet opened over the full-screen player owns Escape** (LyricCard, PartySheet,
+  GenreTagSheet): it listens on `window` in the CAPTURE phase and stops the event it handles
+  (`preventDefault` + `stopImmediatePropagation`). ImmersivePlayer's bubble listener was added
+  first, so one Escape closed the sheet AND the player.
+- **The write lane keeps the API's error as it is** (`lib/writelane.js`): it wrapped the plain
+  `{ status, message }` object in `Error(String(err))`, and every heart or « Je n'aime pas »
+  refusal read « [object Object] » with no status. The toasts now name `failureCause`.
+- **A back arrow goes back only to an entry of the app** (`lib/nav.js#canGoBack`: each entry is
+  stamped with its depth in `history.state`, 0 where the app was opened). `history.length > 1`
+  counted the tab's whole history, so a deep link opened from a message left the app.
+- **A bulk job runs one chunk at a time and follows it with `pollJob`** (`lib/replace.js`,
+  UnavailableList): one lost status read counted a whole 200-track chunk as failed and the next
+  chunk hit the server's one-job-per-user 409 (400 titles: 400 failed → 0, 400 deleted).
+- **Every async reply checks it is still for the screen's item** (TranscriptPanel's episode,
+  ShareSheet's track): a late answer for the previous one was pushed into the shared store.
+- **The transcript page turns while listening**: following stopped on the 200th line of the page.
+- **The visualizer never shows a blank canvas**: a GL scene whose world cannot load
+  (`scene.unavailable`) hands over to the 2D twin; only `smart` worlds sample the cover, so the
+  bars strip fetches no cover texture.
+- **A server-made file downloads in a hidden frame** (`lib/download.js#startDownload`: export
+  ZIPs, lists, transcripts). `location.href = url` replaced the app with the JSON of a refusal
+  (429 « un export est déjà en cours »), and the music stopped; the frame lets an attachment
+  stream to disk and reads a refusal's status and body for a toast with its cause. Not a fetch
+  plus Blob (a GB export in memory), not `<a download>` (a refusal fails silently).
+- **At most `TOAST_MAX` (4) toasts** (`lib/stores.js`), the oldest plain one dropped first so an
+  « Annuler » on screen survives: a failure per item stacked over the player.
+- **A row's double-click is the row's own** (TrackRow): a double-click on its heart, « + » or
+  « ⋯ » also started it, and on the playing row paused it.
+- **« Hors ligne » means the network is down** (`lib/chapters.js`): a cached chapter list whose
+  refresh got a 500 said « Hors ligne — dernière copie »; it now says « actualisation
+  impossible : <cause> » with « Réessayer ».
 - **Global shortcuts** (`lib/shortcuts.js`) ignore any key with Ctrl/Meta/Alt (Ctrl+R cycled repeat
   before the reload, Ctrl+S reshuffled the queue), and a screen that owns a key (the genre studio's
   « s », Space) stops it before the player's handler acts.

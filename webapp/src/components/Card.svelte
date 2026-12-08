@@ -42,6 +42,8 @@
   on:click={open}
   on:contextmenu={menu}
   on:keydown={(e) => {
+    // Enter on the nested « Lire » bubbles here: it is that button's, not the card's.
+    if (e.target !== e.currentTarget) return;
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
     open();

@@ -5,7 +5,8 @@
   // so the server never fetches it), then run the built-in check that proves it
   // measures audio instead of merely loading.
   import { createEventDispatcher, onDestroy, onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { pollJob } from "../lib/jobpoll.js";
   import { toasts } from "../lib/stores.js";
   import { bytes as fmtBytes } from "../lib/format.js";
   import { fadeIn } from "../lib/motion.js";
@@ -19,8 +20,11 @@
   let removing = false;
   let testing = false;
   let result = null;
-  let poll = null;
   let fileInput = null;
+  // Why the last read of the check failed, while it is read again (a lost read
+  // is not the end of the check: audit webcomp02-D).
+  let lost = "";
+  let alive = true;
 
   const pct = (v) => Math.round((v || 0) * 100);
 
@@ -66,6 +70,7 @@
 
   async function check() {
     testing = true;
+    lost = "";
     try {
       result = await api.genreExtractorTest();
     } catch (e) {
@@ -73,39 +78,52 @@
       toasts.push(e?.message || "test impossible", "error");
       return;
     }
+    if (!alive) return;
     follow();
   }
 
   // Runs server-side on real tracks, so this is a poll: leaving the page is fine,
-  // the next visit picks the verdict back up.
+  // the next visit picks the verdict back up. A read that lands after the page
+  // is left (or after an upload/removal replaced the check) arms nothing
+  // (lib/jobpoll.js); a failed read is retried, slower, and said.
+  let poll = null;
   function follow() {
     stop();
-    const tick = async () => {
-      try {
-        result = await api.genreExtractorTestStatus();
-      } catch {
-        testing = false;
-        return;
-      }
-      if (result?.running) {
-        poll = setTimeout(tick, 1200);
-      } else {
+    if (!alive) return;
+    poll = pollJob({
+      read: () => api.genreExtractorTestStatus(),
+      every: 1200,
+      onData(next) {
+        result = next;
+        lost = "";
+        if (next?.running) return true;
         testing = false;
         poll = null;
-        if (result?.ok) toasts.push("Extracteur vérifié");
-      }
-    };
-    poll = setTimeout(tick, 800);
+        if (next?.ok) toasts.push("Extracteur vérifié");
+        return false;
+      },
+      onError(e) {
+        if (e?.status === 403) {
+          testing = false;
+          return false;
+        }
+        lost = failureCause(e) || "le serveur ne répond pas";
+        return true;
+      },
+    });
+    poll.later(800);
   }
 
   function stop() {
-    if (poll) clearTimeout(poll);
+    poll?.stop();
     poll = null;
+    lost = "";
   }
 
   onMount(async () => {
     try {
       const s = await api.genreExtractorTestStatus();
+      if (!alive) return;
       if (s?.running) {
         result = s;
         testing = true;
@@ -117,7 +135,10 @@
       /* nothing to resume */
     }
   });
-  onDestroy(stop);
+  onDestroy(() => {
+    alive = false;
+    stop();
+  });
 
   $: r = result?.result;
 </script>
@@ -170,6 +191,9 @@
       <!-- An indeterminate bar says a job runs: it is a status indicator, the
            one thing eco mode keeps moving (M13). -->
       <div class="bar indet" data-motion="status"><i></i></div>
+    {/if}
+    {#if testing && lost}
+      <div class="st-note bad" role="status"><Icon name="alert" size={16} /><span>Suivi de la vérification interrompu : {lost}. Nouvel essai automatique.</span></div>
     {/if}
     {#if r}
       {#if r.same_track !== undefined}

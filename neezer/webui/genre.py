@@ -29,7 +29,7 @@ import time
 from uuid import UUID
 
 from flask import current_app, jsonify, request
-from peewee import JOIN
+from peewee import JOIN, IntegrityError
 
 from ..db import (
     Album,
@@ -39,6 +39,7 @@ from ..db import (
     Track,
     TrackAnalysis,
     TrackTag,
+    db,
     now,
 )
 from . import _json_object
@@ -935,6 +936,11 @@ def genre_tag_edit(tag_id):
         name = (data.get("name") or "").strip()[:48]
         if not name:
             return jsonify({"error": "name required"}), 400
+        # Another tag's name is the route's refusal, not the UNIQUE
+        # constraint's 500 (MySQL's collation also folds case here).
+        taken = GenreTag.get_or_none((GenreTag.name == name) & (GenreTag.id != tag.id))
+        if taken is not None:
+            return jsonify({"error": "Un autre genre porte déjà ce nom.", "code": "name-taken"}), 409
         tag.name = name
     if "color" in data:
         tag.color = data.get("color") or None
@@ -945,7 +951,12 @@ def genre_tag_edit(tag_id):
         tag.archetype = arch
     old_name = GenreTag.get(GenreTag.id == tag.id).name
     renamed = "name" in data and tag.name != old_name
-    tag.save()
+    try:
+        with db.atomic():
+            tag.save()
+    except IntegrityError:
+        # Taken between the check and the write.
+        return jsonify({"error": "Un autre genre porte déjà ce nom.", "code": "name-taken"}), 409
     if "name" in data:
         _tree_changed()
     if renamed:
@@ -1464,8 +1475,8 @@ _INSERT_CHUNK = 300
 
 
 def _bulk_tracks(data):
-    """The Track rows a bulk request names, in its order, and how many of the
-    ids it named are not in the library. ``tracks``: ids as the SPA holds them
+    """The Track rows a bulk request names, in its order, how many of the ids
+    within the cap are not in the library, and how many were past the cap. ``tracks``: ids as the SPA holds them
     (a Deezer numeric id or a local UUID); ``artist``: every library row whose
     main artist that is (a Deezer id or the local UUID)."""
     from ..deezer import ids as dz_ids
@@ -1478,7 +1489,7 @@ def _bulk_tracks(data):
             try:
                 cond = Artist.id == UUID(ident)
             except (ValueError, AttributeError, TypeError):
-                return [], 0
+                return [], 0, 0
         rows = list(
             Track.select(Track, Artist, Album)
             .join(Artist, on=(Track.artist == Artist.id))
@@ -1488,12 +1499,13 @@ def _bulk_tracks(data):
             .order_by(Album.name, Track.disc, Track.number)
             .limit(BULK_MAX)
         )
-        return rows, 0
+        return rows, 0, 0
     raw = data.get("tracks")
     if not isinstance(raw, list):
         raise ValueError("tracks must be a list")
+    unique = list(dict.fromkeys(str(v) for v in raw))
     wanted = []
-    for x in list(dict.fromkeys(str(v) for v in raw))[:BULK_MAX]:
+    for x in unique[:BULK_MAX]:
         try:
             wanted.append(dz_ids.track_uuid(x) if _valid_id(x) else UUID(x))
         except (ValueError, AttributeError, TypeError):
@@ -1510,8 +1522,11 @@ def _bulk_tracks(data):
         ):
             found[t.id] = t
     rows = [found[u] for u in wanted if u in found]
-    missing = len(dict.fromkeys(str(v) for v in raw)) - len(rows)
-    return rows, max(0, missing)
+    # ``missing``: ids within the cap the library does not hold. The ones past
+    # the cap are ``truncated``, said apart: counted as missing, a 4 000-track
+    # playlist of library tracks read « 3000 pas encore dans la bibliothèque ».
+    missing = min(len(unique), BULK_MAX) - len(rows)
+    return rows, max(0, missing), max(0, len(unique) - BULK_MAX)
 
 
 def _bulk_tag(data):
@@ -1573,7 +1588,7 @@ def genre_bulk_preview():
     if tag is None:
         return jsonify({"error": "unknown tag"}), 404
     try:
-        rows, missing = _bulk_tracks(data)
+        rows, missing, truncated = _bulk_tracks(data)
     except ValueError:
         # The only refusal here is a body whose "tracks" is not a list; the
         # message is this server's own, never the exception's text.
@@ -1589,7 +1604,7 @@ def genre_bulk_preview():
     bpms = _served_bpms(rows) if head and head.get("inputs") else {}
     deadline = time.monotonic() + BULK_PREVIEW_BUDGET
     out = []
-    counts = {"tracks": len(rows), "missing": missing, "same": 0, "other_tag": 0,
+    counts = {"tracks": len(rows), "missing": missing, "truncated": truncated, "same": 0, "other_tag": 0,
               "model": 0, "no_vector": 0, "unjudged": 0}
     for t in rows:
         row = _track_json(t)
@@ -1654,7 +1669,7 @@ def genre_bulk():
         # tagged, never "whatever the artist's rows are by now".
         return jsonify({"error": "tracks must be listed"}), 400
     try:
-        rows, missing = _bulk_tracks(data)
+        rows, missing, truncated = _bulk_tracks(data)
     except ValueError:
         # The only refusal here is a body whose "tracks" is not a list; the
         # message is this server's own, never the exception's text.
@@ -1676,7 +1691,7 @@ def genre_bulk():
     invalidate_predictions()
     if ids:
         _spawn(_run_redecide, current_app._get_current_object(), ids)
-    return jsonify({"tag": _tag_json(tag), "applied": len(ids), "missing": missing})
+    return jsonify({"tag": _tag_json(tag), "applied": len(ids), "missing": missing, "truncated": truncated})
 
 
 def _run_redecide(app, ids):

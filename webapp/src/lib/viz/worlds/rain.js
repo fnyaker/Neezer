@@ -120,8 +120,14 @@ void main() {
   if (hc.z < 0.6 * P_RUNNERS) {
     // A runner crosses the pane in a couple of bars: slow enough to follow,
     // fast enough to be seen going. It used to take thirty to sixty beats.
-    float speed = (0.3 + 0.5 * hc.x) * (1.0 - 0.6 * uArc.z) + uS0.x;
-    float cyc = uClock.x * speed / 2.6 + hc.y * 7.0;
+    // Its fall is INTEGRATED by the driver (uS0.y: beats slowed by the
+    // breakdown, uS0.z: the drop's gust), never the elapsed clock times a
+    // speed that changes — that moved every runner by the whole song's length
+    // times the change, a jump on every frame of a breakdown fade. The column's
+    // own rate is one of eleven steps of 0.05 (0.3 to 0.8, as it was), so a
+    // wrap of uS0.y at 52 beats is a whole number of falls for every column.
+    float rate = (6.0 + floor(hc.x * 11.0)) / 20.0;
+    float cyc = (rate * uS0.y + uS0.z) / 2.6 + hc.y * 7.0;
     float y = 1.2 - fract(cyc) * 2.6;
     float x = (ci + 0.5) * colW + sin(y * 9.0 + hc.x * 6.0) * 0.012 + (hc.y - 0.5) * 0.05;
     vec2 d = (q - vec2(x, y)) / vec2(0.019, 0.027);
@@ -147,6 +153,12 @@ void main() {
 
   create({ state, flash }) {
     let gust = 0;
+    // The runners' fall, in beats: slowed by the breakdown, and the drop's
+    // gust on top. Wrapped where every column has fallen a whole number of
+    // times (52 beats × a rate of k/20 is 2.6·k; the gust adds straight to the
+    // phase, so it wraps at one fall, 2.6).
+    let fall = 0;
+    let push = 0;
     const drop = onStamp((m) => m.stamp.drop, () => {
       gust = 1;
       flash(0.3);
@@ -155,7 +167,12 @@ void main() {
       step(dt, m) {
         drop(m);
         gust = Math.max(0, gust - dt / m.overBeats(8));
+        const beats = dt / m.beat;
+        fall = (fall + beats * (1 - 0.6 * m.breakdown)) % 52;
+        push = (push + beats * gust * 0.8) % 2.6;
         state[0] = gust * 0.8;
+        state[1] = fall;
+        state[2] = push;
       },
     };
   },

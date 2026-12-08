@@ -50,20 +50,25 @@ pub fn raw_u8(channels: &[&[f32]], rate: f64) -> Vec<u8> {
     if n == 0 {
         return vec![];
     }
-    let mut mono = vec![0.0f64; n];
+    // ONE full-rate buffer, not two: the low-passed sum of the channels is
+    // built in `prefix[1..]` and then turned into its running sum in place.
+    // The same additions in the same order as a separate mono buffer and a
+    // separate prefix (bit for bit), at half the memory — on a long track this
+    // buffer is the measure core's peak (8 bytes a sample next to the decoded
+    // channels' 4 a sample per channel).
+    let mut prefix = vec![0.0f64; n + 1];
     for ch in channels {
         let mut lp = Lowpass::new(rate);
         for i in 0..n {
-            mono[i] += lp.run(ch[i] as f64);
+            prefix[i + 1] += lp.run(ch[i] as f64);
         }
     }
     let inv = 1.0 / channels.len() as f64;
     // box average over one output period, then a cubic through the averages
     let step = rate / OUT_RATE;
     let outs = (n as f64 / step).floor() as usize;
-    let mut prefix = vec![0.0f64; n + 1];
     for i in 0..n {
-        prefix[i + 1] = prefix[i] + mono[i] * inv;
+        prefix[i + 1] = prefix[i] + prefix[i + 1] * inv;
     }
     let boxed = |k: i64| -> f64 {
         let c = (k as f64 + 0.5) * step;

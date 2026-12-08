@@ -174,15 +174,20 @@ void main() {
   float c0 = floor(cue);
   float cf = smoothstep(0.0, 1.0, fract(cue));
   float punch = 0.35 + 0.5 * drive + 0.9 * hit + 1.0 * drop;
+  // In a breakdown only the two outer fixtures stay on, white, on the
+  // guitarists. The desk crosses over on the breakdown's own eased value:
+  // a threshold on it cut ten beams, swung two and turned them white in one
+  // frame, half-way through a fade the analyser spends 0.6 s on.
+  float bk = smoothstep(0.35, 0.65, calm);
   for (int i = 0; i < 12; i++) {
     if (i >= n) break;
     float fi = float(i);
-    // In a breakdown only the two outer fixtures stay on, white, on the
-    // guitarists.
-    if (calm > 0.5 && i != 0 && i != n - 1) continue;
+    bool outer = i == 0 || i == n - 1;
+    float on = outer ? 1.0 : 1.0 - bk;
+    if (on <= 0.0) continue;
     vec2 src = vec2(((fi + 0.5) / float(n) * 2.0 - 1.0) * (A - 0.2), 0.95);
     float ang = mix(cueAngle(c0, fi, float(n), bars), cueAngle(c0 + 1.0, fi, float(n), bars), cf);
-    if (calm > 0.5) ang = (i == 0 ? 0.35 : -0.35);
+    if (outer) ang = mix(ang, i == 0 ? 0.35 : -0.35, bk);
     vec2 dir = vec2(sin(ang), -cos(ang));
     vec2 d = p - src;
     float along = dot(d, dir);
@@ -192,9 +197,9 @@ void main() {
     float beam = exp(-pow(across / width, 2.0)) * exp(-along * 0.35);
     vec3 gelA = pal(fract(fi * 0.13 + c0 * 0.21));
     vec3 gelB = pal(fract(fi * 0.13 + (c0 + 1.0) * 0.21));
-    vec3 bc = calm > 0.5 ? vec3(0.85, 0.9, 1.0) : mix(gelA, gelB, cf);
-    col += bc * beam * haze * punch * 0.36;
-    col += mix(bc, vec3(1.0), 0.6) * glow(length(p - src), 0.012) * punch * 0.4;
+    vec3 bc = mix(mix(gelA, gelB, cf), vec3(0.85, 0.9, 1.0), bk);
+    col += bc * beam * haze * punch * 0.36 * on;
+    col += mix(bc, vec3(1.0), 0.6) * glow(length(p - src), 0.012) * punch * 0.4 * on;
   }
   // The truss: a dark girder across the top with a glint along it.
   float truss = smoothstep(0.02, 0.0, abs(p.y - 0.97) - 0.03);

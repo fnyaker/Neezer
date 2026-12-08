@@ -161,7 +161,12 @@ void main() {
   float nB = clamp(floor(P_BEAMS * (1.0 - 0.3 * P_RAW) + 0.5), 1.0, 11.0);
   float punch = uHit.y * amp;
   float open = 0.4 + 0.5 * drive + 0.35 * punch + 0.6 * uArc.x;
-  float swing = sin(bars * TAU * 0.5 * P_SWEEP * (1.0 + build));
+  // The fan's sweep phase, integrated by the driver: half a turn a bar, up to
+  // twice that in a build. Written as \`bars × a rate that follows the
+  // build\`, every frame of a build moved the fan by the whole song's bars
+  // times the change, and the drop (the build falling back) threw it across
+  // the stage in one frame.
+  float swing = sin(uS0.x);
   float swing2 = sin(bars * TAU * 0.25 * P_SWEEP + 1.3);
   vec3 beamLight = vec3(0.0);
   for (int ei = 0; ei < 7; ei++) {
@@ -309,9 +314,14 @@ void main() {
 }
 `,
 
-  create({ ev, flash, params }) {
+  create({ ev, state, flash, params, skin }) {
     const ring = eventRing(ev);
     let n = 0;
+    // The fan's sweep: π·sweep a bar, faster through a build, at the skin's
+    // speed like every clock the shader reads. Wrapped at a turn (it is only
+    // ever read through sin()).
+    let sweep = 0;
+    const speed = skin?.speed ?? 1;
     // Fire on the big kicks — the first of every bar in the drop — and on
     // every main kick once the track is really driving; never in a breakdown.
     const big = onStamp((m) => m.stamp.big, (s, m) => {
@@ -332,6 +342,8 @@ void main() {
         big(m);
         main(m);
         drop(m);
+        sweep = (sweep + (dt / m.bar) * speed * Math.PI * (params.sweep ?? 1) * (1 + m.build)) % (Math.PI * 2);
+        state[0] = sweep;
       },
     };
   },

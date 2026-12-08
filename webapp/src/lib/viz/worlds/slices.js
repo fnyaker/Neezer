@@ -102,8 +102,12 @@ void main() {
   float bandW = (hi - lo) / nB * span;
   // Along the band: its own scroll, plus the snare's jumps.
   float dir = mod(bi, 2.0) < 0.5 ? 1.0 : -1.0;
-  float speed = (0.15 + 0.25 * hash11(bi * 7.1)) * (1.0 - 0.7 * uArc.z);
-  float u = q.x + dir * (uClock.x * uSpeed * speed * 0.25 + uS0.x * 0.22 * P_JUMP);
+  // The scroll is the band's own rate times the driver's integrated travel
+  // (uS0.w: beats, slowed by the breakdown, at the skin's speed). It was the
+  // elapsed clock times a rate that follows the breakdown, so a breakdown
+  // moved every band by the whole song's length times the change.
+  float speed = 0.15 + 0.25 * hash11(bi * 7.1);
+  float u = q.x + dir * (uS0.w * speed * 0.25 + uS0.x * 0.22 * P_JUMP);
   // Which material, in which colours: re-dealt on every drop.
   float deal = uS0.y;
   float kind = floor(hash11(bi * 3.3 + deal * 17.0) * 7.0);
@@ -132,7 +136,14 @@ void main() {
 }
 `,
 
-  create({ state, flash }) {
+  create({ state, flash, skin }) {
+    // The bands' scroll, in beats, slowed by the breakdown. Not wrapped: the
+    // materials along a band repeat at unrelated lengths (0.35, 0.14, 0.06,
+    // sin(4u)), so no wrap is invisible; it grows no faster than the engine's
+    // own beat clock (at most one unit a beat), the precision every world
+    // already draws with.
+    let travel = 0;
+    const speed = skin?.speed ?? 1;
     // The jump position is a step count, eased: a snare adds one (two in a
     // roll), and the shown position chases it over a sixteenth with a little
     // overshoot — a cut, not a slide.
@@ -174,9 +185,11 @@ void main() {
           vel += a * h;
           shown += vel * h;
         }
+        travel += (dt / m.beat) * speed * (1 - 0.7 * m.breakdown);
         state[0] = shown;
         state[1] = deal;
         state[2] = cut;
+        state[3] = travel;
       },
     };
   },

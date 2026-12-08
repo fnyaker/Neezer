@@ -39,6 +39,7 @@ import time
 import uuid
 
 from flask import current_app, jsonify, request
+from peewee import IntegrityError
 
 from .. import access, libraryimport as li
 from ..db import Meta, ProviderAccount, ServiceLink, db, now
@@ -84,18 +85,35 @@ def _row(account_id):
     return row
 
 
+# The check for an existing row and its creation, as one step: ``GET
+# /me/accounts`` adopts an old export link on its first read, several screens
+# read it at once, and the second create hit UNIQUE (provider, user_id) — a 500.
+# One process, many threads (docker/gunicorn.conf.py): a process lock is enough,
+# and the IntegrityError branch covers anything that still slips past it.
+_youtube_link_lock = threading.Lock()
+
+
 def link_youtube(user_id, label=None):
     """The YouTube Music session linked for the export is also an account to
     import from: its row, made or refreshed. Returns (row, created)."""
-    row = ProviderAccount.get_or_none(
-        (ProviderAccount.provider == "youtube") & (ProviderAccount.user == user_id)
-    )
+    with _youtube_link_lock:
+        return _link_youtube(user_id, label)
+
+
+def _link_youtube(user_id, label):
+    where = (ProviderAccount.provider == "youtube") & (ProviderAccount.user == user_id)
+    row = ProviderAccount.get_or_none(where)
     created = row is None
     if created:
-        row = ProviderAccount.create(
-            provider="youtube", user=user_id, label=(label or "YouTube Music")[:64],
-            mode="headers", status="ok", checked=now(), created=now(),
-        )
+        try:
+            with db.atomic():
+                row = ProviderAccount.create(
+                    provider="youtube", user=user_id, label=(label or "YouTube Music")[:64],
+                    mode="headers", status="ok", checked=now(), created=now(),
+                )
+        except IntegrityError:
+            row, created = ProviderAccount.get(where), False
+    if created:
         li.keep_default(user_id, row.id)
     else:
         row.status, row.checked = "ok", now()

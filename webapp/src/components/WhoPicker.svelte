@@ -19,17 +19,18 @@
   $: mode =
     value == null ? "inherit" : value.includes("all") ? "all" : value.length ? "some" : "none";
   // "Certains" stays open while it is being filled, even before a first pick.
+  // Opening it SAVES NOTHING: an empty list is « the holder only », and sending
+  // it on the way to a pick closed the account to every member until somebody
+  // was chosen (audit webcomp06-01). The first chip ticked is what is saved.
   let picking = false;
-  $: if (mode !== "none") picking = false;
+  $: if (mode === "some") picking = false;
   $: shown = picking ? "some" : mode;
   $: people = users.filter((u) => u.id !== holder);
 
   function choose(next) {
     if (disabled) return;
     if (next === "some") {
-      picking = mode !== "some";
-      if (mode === "some") return;
-      if (mode === "all" || mode === "inherit") dispatch("change", []);
+      if (mode !== "some") picking = true;
       return;
     }
     picking = false;

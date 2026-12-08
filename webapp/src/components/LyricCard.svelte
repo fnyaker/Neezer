@@ -165,9 +165,15 @@
     onclose();
   }
 
+  // Listened in the CAPTURE phase on the window and stopped there: the card
+  // sits over the full-screen player, whose own window Escape handler was
+  // registered first and closed the player under the card (one Escape, two
+  // layers gone). Capture runs before every bubbling window listener, so the
+  // top layer takes the key — the same rule as FlowControls and Dialog.
   function onKey(e) {
     if (e.key === "Escape") {
       e.preventDefault();
+      e.stopImmediatePropagation();
       close();
       return;
     }
@@ -765,7 +771,7 @@
   }
 </script>
 
-<svelte:window on:keydown={onKey} />
+<svelte:window on:keydown|capture={onKey} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div class="lc-backdrop" transition:veil={{ for: "sheet" }} on:click={onBackdropClick} on:wheel|nonpassive={onWheel}>

@@ -280,7 +280,11 @@ void main() {
     let head = 0;
     let beat = -1e9;
     let main = -1e9;
-    let drop = -1e9;
+    // The drop is read from the SECOND frame on: the reading (and its stamps)
+    // lives as long as the scene, and a world is created on every genre or
+    // world change — starting from "never" fired the last drop of the session,
+    // minutes old, as a flash the moment this world appeared.
+    let drop = null;
     function push(at, power, kind) {
       const i = head * 4;
       ev[i] = at;
@@ -306,7 +310,8 @@ void main() {
             push(s.beat, (s.bar === s.beat ? 0.9 : 0.38) + 0.30 * m.drive, s.bar === s.beat ? 2 : 0);
           }
         }
-        if (s.drop !== drop) {
+        if (drop === null) drop = s.drop;
+        else if (s.drop !== drop) {
           drop = s.drop;
           push(s.drop, 1.25, 3);
           flash(0.85);

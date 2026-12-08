@@ -23,8 +23,8 @@
     openMenu,
   } from "../lib/stores.js";
   import { online } from "../lib/net.js";
-  import { api } from "../lib/api.js";
-  import { userPlaylists, runDeezerSync, deleteFolder, flushPlaylistFolderOrders, isSharedPlaylist } from "../lib/actions.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { userPlaylists, playlistsError, runDeezerSync, deleteFolder, flushPlaylistFolderOrders, isSharedPlaylist } from "../lib/actions.js";
   import { isLocalId } from "../lib/format.js";
   import { grooveTint } from "../lib/sillon.js";
   import { groupPlaylists } from "../lib/playlistfolders.js";
@@ -42,6 +42,13 @@
   // Deezer playlists belong to the account owner — guests don't see them.
   // The load is kicked off once; nothing here re-reads it.
   $: if ($user) userPlaylists();
+  // A list that never came (offline boot, a 5xx) is asked again when the link
+  // comes back: nothing else here re-reads it, and the column stayed empty.
+  let wasOnline = true;
+  $: {
+    if ($online && !wasOnline && $user && !$playlists && $playlistsError) userPlaylists(true);
+    wasOnline = $online;
+  }
   $: grouped = groupPlaylists($playlists || [], $playlistFolders || []);
   $: folders = grouped.groups;
   // A shared, unfiled playlist gets its own group; one filed in a folder stays
@@ -365,6 +372,12 @@
               </li>
             {/each}
           </ul>
+        {:else if !$playlists && $playlistsError}
+          <!-- Not « Aucune playlist »: the list could not be read. -->
+          <p class="pl-empty pl-failed" role="status">
+            Playlists non chargées : {failureCause($playlistsError) || "le serveur ne répond pas"}.
+            <button class="pl-retry" on:click={() => userPlaylists(true)}>Réessayer</button>
+          </p>
         {:else if $playlists && !folders.length && !auto.length && !shared.length}
           <!-- An empty answer, said plainly; while it is still null the list is
                simply not there yet (a failure leaves it null, not empty). -->
@@ -735,6 +748,23 @@
     margin: 2px 10px 8px;
     font-size: 13px;
     color: var(--dim);
+  }
+  .pl-failed {
+    line-height: 1.45;
+  }
+  .pl-retry {
+    display: block;
+    margin-top: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--ln);
+    color: var(--tx);
+    font-size: 12px;
+    font-weight: 600;
+    transition: background-color var(--dur-instant) var(--ease-standard);
+  }
+  .pl-retry:hover {
+    background: var(--s2);
   }
   @media (pointer: coarse) {
     .pl-row {

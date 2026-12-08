@@ -356,7 +356,12 @@ cmd_start() {
         waited=$((waited + 1))
     done
 
-    note "started $serial (pid $pid, $audio, gpu swiftshader_indirect, 3072 MB, 4 cores)"
+    # The emulator's own revision, from the package it was installed from: the
+    # SDK's "emulator" package is the latest stable at install time, so two runs
+    # a day apart can drive different emulators with nothing changed here.
+    local emu_rev
+    emu_rev=$(sed -n 's/^Pkg\.Revision=//p' "$(sdk_root)/emulator/source.properties" 2>/dev/null || true)
+    note "started $serial (pid $pid, emulator ${emu_rev:-unknown}, $audio, gpu swiftshader_indirect, 3072 MB, 4 cores)"
     note "log: $log_file"
     printf 'port=%s pid=%s serial=%s\n' "$port" "$pid" "$serial"
 }

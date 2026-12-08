@@ -136,19 +136,26 @@ function zoneList(list) {
   return [];
 }
 
-// [r,g,b] 0..255, {r,g,b} or {rgb:[…]}, and 0..1 floats tolerated — one cover
-// decoder exists in this app and this is the edge where its answer is read.
+// [r,g,b], {r,g,b} or {rgb:[…]}, always in BYTES (0..255). The one cover
+// decoder in this app (lib/coverpalette.js) answers through clamp8, and this is
+// the edge where its answer is read. There is deliberately no "0..1 floats"
+// guess: a black sleeve's zone IS [1, 1, 1] or [1, 0, 1] in bytes, and reading
+// every channel ≤ 1 as a float drew a black border as the row's lightest bead.
 function zoneRgbOf(zone) {
   if (!zone) return null;
   const a = Array.isArray(zone) ? zone : Array.isArray(zone.rgb) ? zone.rgb : [zone.r, zone.g, zone.b];
   if (a.length < 3) return null;
-  let [r, g, b] = [+a[0] || 0, +a[1] || 0, +a[2] || 0];
-  if (r <= 1 && g <= 1 && b <= 1) {
-    r *= 255;
-    g *= 255;
-    b *= 255;
-  }
-  return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255)];
+  return [clamp(+a[0] || 0, 0, 255), clamp(+a[1] || 0, 0, 255), clamp(+a[2] || 0, 0, 255)];
+}
+
+// A colour with no hue of its own. HSL saturation is chroma over lightness, so
+// it explodes at both ends: [1, 0, 1] and [250, 252, 255] both read s ≈ 1, and
+// their hue is the JPEG's noise. Below ~4 % of CHROMA (max − min, in bytes) the
+// hue is powerless — CSS Color 4's rule for a hue whose chroma is zero — and the
+// colour is treated as the grey it looks like.
+const HUELESS_CHROMA = 10;
+function hueless(rgb, s) {
+  return s < 0.08 || Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]) < HUELESS_CHROMA;
 }
 
 export function createPalette(mode = "cover") {
@@ -242,12 +249,15 @@ export function createPalette(mode = "cover") {
       coverSat = 1;
       return;
     }
-    const [h, s] = rgbToHsl(rgb);
+    const [h, s0] = rgbToHsl(rgb);
     // A sleeve with no hue at all — a monochrome sleeve, the grey placeholder
-    // disc of a missing file — gets the Sillon accent rather than hue 0. Red is
-    // a colour the artwork does not contain, and the accent is exactly what
-    // this palette already draws with when there is no artwork at all.
-    coverHue = s < 0.08 ? 73.8 : h;
+    // disc of a missing file, a black sleeve whose noise has one unit of
+    // chroma — gets the Sillon accent rather than hue 0 (or the noise's hue).
+    // Red is a colour the artwork does not contain, and the accent is exactly
+    // what this palette already draws with when there is no artwork at all.
+    const grey = hueless(rgb, s0);
+    const s = grey ? 0 : s0;
+    coverHue = grey ? 73.8 : h;
     // A washed-out cover would give a grey scene; floor the saturation so the
     // animation still has colour in it, and cap it so a neon sleeve does not
     // produce something painful on a big screen.
@@ -270,7 +280,9 @@ export function createPalette(mode = "cover") {
       // Resampled to our count, so the decoder may answer with 5, 7 or 12.
       const rgb = zoneRgbOf(n === 1 ? src[0] : src[Math.round((i * (n - 1)) / (ZONE_COUNT - 1))]);
       if (!rgb) continue;
-      const [h, sat, l] = rgbToHsl(rgb);
+      const [h, s0, l] = rgbToHsl(rgb);
+      const grey = hueless(rgb, s0);
+      const sat = grey ? 0 : s0;
       zoneH[i] = h;
       // The same floors setCover applies to the dominant colour: a washed-out
       // zone would draw a grey bead, a neon sleeve could burn.
@@ -278,7 +290,7 @@ export function createPalette(mode = "cover") {
       zoneL[i] = l;
       // A zone with no hue of its own (a grey band, a black border) borrows the
       // sleeve's: a row of grey beads on a coloured sleeve reads as a bug.
-      zoneGrey[i] = sat < 0.08 ? 1 : 0;
+      zoneGrey[i] = grey ? 1 : 0;
     }
     hasZones = true;
   }

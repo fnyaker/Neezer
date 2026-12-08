@@ -168,7 +168,9 @@ void main() {
   vec3 col = mix(horizonC, midC, smoothstep(0.0, 0.45, tb));
   col = mix(col, topC, smoothstep(0.4, 1.0, tb));
   // Stars, a little parallax, twinkling with the hats.
-  vec2 sc = c + vec2(uS1.w, 0.0);
+  // Keyed on the column modulo the stars' own wrap (4096, the driver's), so
+  // the sky is the same one wrap on instead of re-drawn.
+  vec2 sc = vec2(mod(c.x + uS1.w, 4096.0), c.y);
   float sh = hash12(sc + 17.0);
   if (t > 0.3 && sh > 0.986) {
     float tw = 0.35 + 0.65 * step(0.5, hash12(sc + 3.0)) * uHit2.x + 0.3 * step(0.994, sh);
@@ -207,14 +209,17 @@ void main() {
   float sx = c.x + uS1.z;
   float bi = floor(sx / 7.0);
   float bx = sx - bi * 7.0;
-  vec3 bh3 = hash31(bi * 3.1 + 1.0);
+  // Each building is drawn from its index modulo the skyline's wrap (1024
+  // buildings, the driver's 7 × 1024): the same city one wrap on.
+  float bk = mod(bi, 1024.0);
+  vec3 bh3 = hash31(bk * 3.1 + 1.0);
   float bh = 5.0 + floor(bh3.x * bh3.x * 26.0);
   float yy = c.y - G;
   if (yy >= 0.0 && yy < bh && bx < 6.0) {
     col = mix(col, uPalBg.rgb * 0.1 + uPalLow.rgb * 0.06, 0.92);
     // Windows: a grid of single pixels, some lit, a few blinking with the hats.
     if (mod(bx, 2.0) >= 1.0 && mod(yy, 3.0) >= 1.0 && yy < bh - 1.0) {
-      float wh = hash12(vec2(bi, floor(yy / 3.0) * 7.0 + floor(bx / 2.0)));
+      float wh = hash12(vec2(bk, floor(yy / 3.0) * 7.0 + floor(bx / 2.0)));
       float on = step(0.62, wh) + step(0.97, wh) * uHit2.x;
       col += mix(vec3(1.0, 0.8, 0.45), uPalHigh.rgb, 0.35) * on * 0.3;
     }
@@ -263,7 +268,8 @@ void main() {
   if (P_COINS > 0.01) {
     float wx = c.x + floor(cam);
     float seg = floor(wx / 64.0);
-    if (hash11(seg * 5.3 + 2.0) < (0.25 + 0.55 * uFlow.x) * P_COINS) {
+    // Drawn from the segment modulo the 23 segments of one scroll wrap.
+    if (hash11(mod(seg, 23.0) * 5.3 + 2.0) < (0.25 + 0.55 * uFlow.x) * P_COINS) {
       float lx = wx - seg * 64.0;
       float k = floor((lx - 8.0) / 9.0);
       if (k >= 0.0 && k < 5.0) {
@@ -457,12 +463,15 @@ void main() {
             if (flipping) flip = -2 * Math.PI * Math.min(1, Math.max(0, (u - 0.15) / 0.7));
           }
         }
-        // The ground repeats every tile (8) and every coin segment (64), so it
-        // gets the scroll wrapped at a multiple of both; the skyline and the
-        // stars scroll at their own parallax and get their own, already
-        // floored and wrapped at a multiple of a building's width. Float32
-        // uniforms, and a runner that may run all night.
-        state[0] = cam % 4096;
+        // The ground repeats every tile (8), the coins every segment (64,
+        // whose draw the shader keys on the segment modulo 23) and the speed
+        // lines every 46 / 2.5 of scroll: 1472 = 23 × 64 is a multiple of all
+        // three. It was 4096, which moved the speed lines by 222.6 of their
+        // period and re-drew every coin row on screen at each wrap. The skyline
+        // and the stars scroll at their own parallax and get their own wraps,
+        // already floored, and their hashes take the index modulo the same.
+        // Float32 uniforms, and a runner that may run all night.
+        state[0] = cam % 1472;
         state[6] = Math.floor(cam * 0.22) % (7 * 1024);
         state[7] = Math.floor(cam * 0.04) % 4096;
         state[1] = ph;

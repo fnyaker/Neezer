@@ -50,6 +50,9 @@
   let hiUrl = null; // decoded hi-res upgrade (only when src is a hi-res URL)
   let hiLoader = null; // in-flight preloader, cancelled on src change
   let stallTimer = null;
+  // The server's copy, fetched BESIDE a base art that is slow to come, and
+  // shown only once it has fully arrived (see armStall).
+  let proxyLoader = null;
   // Transient CDN failures: retry the base art a couple of times (delayed,
   // cache-busted) before giving up on it — the Deezer image CDN drops requests
   // often enough that a single failed fetch used to blank covers for good.
@@ -125,6 +128,7 @@
     cancelHi();
     clearTimeout(stallTimer);
     stallTimer = null;
+    cancelProxy();
     // A recycled row is a different picture: whatever turn the previous one was
     // waiting for belongs to nobody now.
     release();
@@ -133,21 +137,67 @@
     // Above-the-fold art and art already on the device cost nothing to show, so
     // they never queue. Everything else asks for a turn, and the loader gives
     // the next one to whichever cover is closest to what you are looking at.
-    if (eager || usingBlob) admitted = true;
-    else turn = requestCover(() => tile, () => (admitted = true));
+    if (eager || usingBlob) {
+      admitted = true;
+      armStall();
+    } else
+      turn = requestCover(
+        () => tile,
+        () => {
+          admitted = true;
+          armStall();
+        }
+      );
     // The hi-res upgrade waits for the base art (see maybeUpgrade): asked
     // here, it went out for EVERY mounted cover at once and outside the
     // loader's queue — the releases page fired 300 requests for 1000px art
     // the moment it opened, to draw 170px cards.
-    // A dead-network fetch can hang without ever firing load OR error, leaving
-    // the art blank forever. Step to the next source in the chain instead.
+  }
+
+  // A dead-network fetch can hang without ever firing load OR error, leaving
+  // the art blank forever. The watchdog counts from the moment the fetch is
+  // really sent — the turn coverqueue gives — not from the mount: a cover that
+  // waited its turn, or whose 60 KB are simply slow on a phone link, used to be
+  // switched to the server's copy at 5 s, which threw the half-downloaded art
+  // away, dropped the blurred placeholder and asked our server instead (counted
+  // on a throttled list: every row admitted after 5 s). Now a cover still not
+  // there 5 s after its fetch started gets the server's copy fetched BESIDE it;
+  // whichever lands first is shown, the other is dropped, and the placeholder
+  // stays until then.
+  const STALL_MS = 5000;
+  function armStall() {
+    clearTimeout(stallTimer);
     stallTimer = setTimeout(() => {
-      if (loaded || usingBlob || usingProxy) return;
-      if (proxyUrl) {
+      stallTimer = null;
+      if (loaded || usingBlob || usingProxy || failed || !proxyUrl || proxyLoader) return;
+      const want = proxyUrl;
+      const im = new Image();
+      im.decoding = "async";
+      proxyLoader = im;
+      im.onload = () => {
+        if (proxyLoader !== im) return;
+        proxyLoader = null;
+        if (loaded || proxyUrl !== want) return;
+        // Already in the HTTP cache: the swap paints in the same frame.
         usingProxy = true;
         loaded = false;
-      }
-    }, 5000);
+      };
+      im.onerror = () => {
+        if (proxyLoader === im) proxyLoader = null; // keep waiting for the base art
+      };
+      im.src = want;
+    }, STALL_MS);
+  }
+  function cancelProxy() {
+    if (!proxyLoader) return;
+    proxyLoader.onload = null;
+    proxyLoader.onerror = null;
+    try {
+      proxyLoader.removeAttribute("src");
+    } catch {
+      /* ignore */
+    }
+    proxyLoader = null;
   }
 
   let wasOnline = true;
@@ -207,6 +257,7 @@
   }
   onDestroy(() => {
     cancelHi();
+    cancelProxy();
     release();
     clearTimeout(stallTimer);
     clearTimeout(retryTimer);
@@ -230,8 +281,10 @@
         img.complete &&
         img.naturalWidth > 0 &&
         sameSrc(img.currentSrc, want)
-      )
+      ) {
         loaded = true;
+        if (!usingProxy) cancelProxy();
+      }
     });
   });
   function sameSrc(cur, want) {
@@ -335,6 +388,7 @@
       class:loaded
       on:load={() => {
         loaded = true;
+        if (!usingProxy) cancelProxy(); // the base art won: the server's copy is not needed
         release(); // the slot goes to the next cover the moment this one settles
         maybeUpgrade();
       }}

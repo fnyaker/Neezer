@@ -32,7 +32,13 @@ import { eventRing, onStamp } from "./kit.js";
 const SHARED = `
 float K() { return max(8.0, floor(P_STEPS + 0.5)); }
 float dA() { return TAU / K(); }
+// The driver rebases the climb by this many steps (64 whole turns), so the
+// camera and the lit steps stay where float32 is exact.
+float REB() { return 64.0 * K(); }
 `;
+
+/** Steps per turn, as the shader's K() reads the same parameter. */
+const stepsPerTurn = (params) => Math.max(8, Math.floor((params?.steps ?? 16) + 0.5));
 
 export default {
   id: "stairs",
@@ -89,6 +95,24 @@ vec3 noteLight(float k) {
   return c;
 }
 
+// The dust layers for a climb of \`c\` steps and an orbit of \`orbit\`.
+vec3 motes(vec2 p, float c, float orbit) {
+  float phi = c * dA() + 1.05 + orbit;
+  float yc = c * P_RISE;
+  vec3 col = vec3(0.0);
+  for (int l = 0; l < 3; l++) {
+    float fl = float(l);
+    float sc = 5.0 + fl * 4.0;
+    vec2 mp = p * sc + vec2(phi * (2.0 - fl * 0.5), -yc * (3.0 - fl) + fl * 7.0);
+    vec2 cell = floor(mp);
+    vec2 h = hash22(cell + fl * 31.0);
+    vec2 dm = fract(mp) - 0.2 - 0.6 * h;
+    float mote = smoothstep(0.12 - fl * 0.02, 0.0, length(dm)) * step(0.72, hash12(cell + 3.1 + fl));
+    col += mix(uPalMid.rgb, uPalHigh.rgb, h.x) * mote * (0.05 + 0.04 * uFlow.x) / (1.0 + fl);
+  }
+  return col;
+}
+
 void main() {
   vec2 p = fragP();
   float amp = 0.6 + 0.4 * uCtl.x;
@@ -131,17 +155,13 @@ void main() {
   vec3 fogC = mix(uPalLow.rgb, uPalMid.rgb, 0.3) * (0.05 + 0.04 * uMood.y);
   vec3 col = mix(uPalBg.rgb * 0.5, fogC, 0.5 + 0.5 * rd.y * -1.0);
   // Dust in the air, lit by the column: bokeh motes that drift with the orbit,
-  // so the empty space round the tower reads as a place.
-  for (int l = 0; l < 3; l++) {
-    float fl = float(l);
-    float sc = 5.0 + fl * 4.0;
-    vec2 mp = p * sc + vec2(phi * (2.0 - fl * 0.5), -yc * (3.0 - fl) + fl * 7.0);
-    vec2 cell = floor(mp);
-    vec2 h = hash22(cell + fl * 31.0);
-    vec2 dm = fract(mp) - 0.2 - 0.6 * h;
-    float mote = smoothstep(0.12 - fl * 0.02, 0.0, length(dm)) * step(0.72, hash12(cell + 3.1 + fl));
-    col += mix(uPalMid.rgb, uPalHigh.rgb, h.x) * mote * (0.05 + 0.04 * uFlow.x) / (1.0 + fl);
-  }
+  // so the empty space round the tower reads as a place. They follow the climb
+  // modulo the driver's rebase, and over its last 16 steps fade into the dust
+  // one rebase back, so the rebase itself changes nothing on screen.
+  float cm = mod(c, REB());
+  float wReb = smoothstep(REB() - 16.0, REB(), cm);
+  col += motes(p, cm, uS0.y) * (1.0 - wReb);
+  if (wReb > 0.0) col += motes(p, cm - REB(), uS0.y) * wReb;
   // The column is the light: how bright it burns now (the kick pulses it).
   vec3 colC = mix(uPalHigh.rgb, vec3(1.0), 0.25);
   float colPow = 0.55 + 0.35 * uFlow.x + 1.1 * uHit.y * amp;
@@ -199,8 +219,11 @@ void main() {
 }
 `,
 
-  create({ ev, state, flash }) {
+  create({ ev, state, flash, params }) {
     const ring = eventRing(ev);
+    // 64 whole turns: the staircase, the lit steps and (through the shader's
+    // crossfade) the dust are the same one rebase on.
+    const REB = 64 * stepsPerTurn(params);
     let at = 0;
     let cam = 0;
     let lastPitch = 0.5;
@@ -236,10 +259,22 @@ void main() {
         cam = m.ease(cam, at, 1.5, dt);
         // A slow orbit on top of the follow, so a held note is not a still.
         orbit += (dt / m.beat) * (0.01 + 0.02 * m.drive);
-        state[0] = cam;
-        state[1] = orbit;
         runHead += (dt / m.beat) * 8;
         runK = Math.max(0, runK - dt / m.overBeats(4));
+        // A melody that climbs for hours took the camera past 3e4 steps, where
+        // float32 moves the camera in visible ticks. Rebase everything that
+        // counts steps — the climb, its target, the drop's run and the lit
+        // steps already in the ring — by whole turns.
+        const shift = cam > REB && at > REB ? REB : cam < -REB && at < -REB ? -REB : 0;
+        if (shift) {
+          cam -= shift;
+          at -= shift;
+          runHead -= shift;
+          for (let i = 2; i < 32; i += 4) ev[i] -= shift;
+        }
+        if (runK === 0 && runHead > REB) runHead -= REB;
+        state[0] = cam;
+        state[1] = orbit;
         state[4] = runHead;
         state[5] = runK;
       },

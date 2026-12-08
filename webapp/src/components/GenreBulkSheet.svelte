@@ -18,6 +18,7 @@
   import Icon from "./Icon.svelte";
   import Cover from "./Cover.svelte";
   import VirtualList from "./VirtualList.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
 
   // Svelte's local-intro rule (docs/agents/transitions.md): a block that is
   // TRUE on its very first run plays no intro. App mounts this component only
@@ -32,6 +33,8 @@
 
   let tags = [];
   let loadingTags = false;
+  let tagsError = null;
+  let tagsSeq = 0;
   let query = "";
   let step = "pick"; // pick | review
   let tag = null;
@@ -58,6 +61,9 @@
   }
 
   function reset() {
+    tagsSeq++;
+    tagsError = null;
+    loadingTags = false;
     openedFor = null;
     step = "pick";
     tag = null;
@@ -72,14 +78,24 @@
   async function open(s) {
     reset();
     openedFor = s;
+    await loadTags();
+  }
+
+  // A failure is not « no genre in the vocabulary »: the sheet says why and
+  // offers to ask again (rule 3); an answer for a closed sheet is dropped.
+  async function loadTags() {
+    const mine = ++tagsSeq;
     loadingTags = true;
+    tagsError = null;
     try {
-      tags = (await api.genreStatus())?.tags || [];
+      const next = (await api.genreStatus())?.tags || [];
+      if (mine === tagsSeq) tags = next;
     } catch (e) {
-      toasts.push(e?.message || "Impossible de lire les genres", "error");
+      if (mine !== tagsSeq) return;
       tags = [];
+      tagsError = e || { status: 0 };
     } finally {
-      loadingTags = false;
+      if (mine === tagsSeq) loadingTags = false;
     }
   }
 
@@ -170,6 +186,10 @@
         <div class="body">
           {#if loadingTags}
             <p class="muted pad">Chargement des genres…</p>
+          {:else if tagsError}
+            <div class="pad">
+              <LoadFailed inline error={tagsError} notFound="Les genres n'ont pas pu être chargés." on:retry={loadTags} />
+            </div>
           {:else if !tags.length}
             <p class="muted pad">
               Aucun genre dans le vocabulaire.
@@ -203,6 +223,11 @@
             {#if c.missing}
               <p class="muted small">
                 {c.missing} titre{c.missing > 1 ? "s" : ""} pas encore dans la bibliothèque.
+              </p>
+            {/if}
+            {#if c.truncated}
+              <p class="muted small">
+                {c.truncated} titre{c.truncated > 1 ? "s" : ""} au-delà des 1 000 premiers, non pris en compte.
               </p>
             {/if}
             {#if !preview.model.active}

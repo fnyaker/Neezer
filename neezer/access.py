@@ -47,6 +47,12 @@ CACHE_SECONDS = 1.0
 ALL = "all"
 SERVER = "server"
 ANONYMOUS = ""  # the account column of a provider's anonymous use
+# The one subject of a FEATURE row that names nobody: « only the holder » for
+# that feature. A feature without a row follows the account (`*`), so an empty
+# list cannot be stored as no row. Never in `subjects_for`, so `_granted` is
+# False for it as it stands; `grants_of` reads it back as `[]`, and
+# `parse_subject` refuses it from a client (not a uuid).
+NOBODY = "none"
 
 #: Providers whose anonymous use everybody had before §15, granted to ``all``
 #: on the first run.
@@ -516,7 +522,8 @@ def parse_subject(value):
 def set_grants(provider_id, account, feature, subjects):
     """Replace who may use ``feature`` (or ``*``) of an account. ``subjects``
     None removes the per-feature row so the feature follows the account's
-    setting again (refused for ``*``)."""
+    setting again (refused for ``*``); an empty list is « the holder only »
+    (a ``NOBODY`` row for a feature, no row for ``*``)."""
     from .db import ProviderGrant, db
 
     if feature != F.ANY and feature not in F.CATALOGUE:
@@ -533,7 +540,13 @@ def set_grants(provider_id, account, feature, subjects):
             if feature == F.ANY:
                 raise ValueError("the account's own setting cannot be removed")
         else:
-            for subject in sorted(set(subjects)):
+            subjects = sorted(set(subjects) - {NOBODY})
+            if not subjects and feature != F.ANY:
+                # Nobody but the holder, for this feature: a row, or the feature
+                # would follow the account again. `*` keeps no row (its
+                # meaning since the first release).
+                subjects = [NOBODY]
+            for subject in subjects:
                 ProviderGrant.create(
                     provider=provider_id, account=account, feature=feature, subject=subject
                 )
@@ -543,7 +556,7 @@ def set_grants(provider_id, account, feature, subjects):
 def grants_of(provider_id, account) -> dict:
     """``{feature: sorted subjects}`` for one account (or the anonymous use)."""
     per = snapshot().grants.get((provider_id, account), {})
-    return {f: sorted(s) for f, s in per.items()}
+    return {f: sorted(s - {NOBODY}) for f, s in per.items()}
 
 
 def forget_subject(subject):

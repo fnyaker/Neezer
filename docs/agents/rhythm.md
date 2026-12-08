@@ -176,6 +176,11 @@ arriving at the bottom (`lift` or `sub` over 0.8) or, when there is no room left
 predecessor's tail looks like. The exception is the kick with no beater at all — an 808, a sine
 bass drum — which convicts on the sub alone, at a bar set far above what a pad's own wobble reaches.
 
+**A TRACK CHANGE KEEPS THE KICK DETECTOR'S CLOCK** (`KickDetector::reset`). Every kick, buzz and
+attack time is compared with the analyser's sample clock, which runs on across `reset`; restarting
+the detector's at 0 put the kicks in another time base: 7 main kicks instead of 60, 6 false drops,
+a kick attack read 12 s off (`lib.rs`, test `a_reset_…`).
+
 **A CENTROID MEASURED ON AN EMPTY REGION IS NOT A MEASUREMENT**, and that is what convicted a
 hi-hat. The other three witnesses are STEPS in decibels: they measure themselves and read zero when
 nothing is there. The pitch witness is a SHAPE, and the shape of the noise floor is noise — it

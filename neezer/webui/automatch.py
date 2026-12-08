@@ -107,6 +107,21 @@ def _target_row(app, provider, c: am.Candidate):
     return row
 
 
+def _track_brief(track) -> dict:
+    return {"id": str(track.deezer_id or track.id), "title": track.title,
+            "artist": track.artist.name if track.artist else ""}
+
+
+def _failure_track(track_id):
+    """The track a caught failure is about, for the report: a failure that
+    names nothing cannot be told from the next one."""
+    try:
+        track = Track.get_or_none(Track.id == track_id)
+    except Exception:  # the report goes out without it
+        return None
+    return _track_brief(track) if track is not None else None
+
+
 def process(app, track_id) -> dict:
     """Listen for, and apply, a stand-in for one track. Returns the outcome."""
     from .availability import replace_everywhere
@@ -118,7 +133,7 @@ def process(app, track_id) -> dict:
         return {"status": "skipped", "reason": "archived: it plays"}
     provider = getattr(app, "deezer", None)
     if provider is None:
-        return {"status": "error", "reason": "the Deezer proxy is off"}
+        return {"status": "error", "reason": "the Deezer proxy is off", "track": _track_brief(track)}
     dead = {
         str(t.deezer_id)
         for t in Track.select(Track.deezer_id).where(
@@ -136,8 +151,7 @@ def process(app, track_id) -> dict:
         "reason": v.reason,
         "score": round(v.score, 4),
         "tried": [[label, result] for label, result in v.tried],
-        "track": {"id": str(track.deezer_id or track.id), "title": track.title,
-                  "artist": track.artist.name if track.artist else ""},
+        "track": _track_brief(track),
     }
     if v.status != "match":
         return out
@@ -284,6 +298,9 @@ def _run_job(app, job):
                 # The exception's text stays in the log: a report the admin's
                 # browser reads never carries a traceback or a URL from it.
                 out = {"status": "error", "reason": _cause_label(exc)}
+                brief = _failure_track(tid)
+                if brief is not None:
+                    out["track"] = brief
             with _state_lock:
                 job["done"] += 1
                 st = out.get("status", "error")

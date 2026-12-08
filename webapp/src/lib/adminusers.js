@@ -219,7 +219,7 @@ export function guardMessage(err) {
   if (err?.status === 404) return "Cet élément n'existe plus.";
   if (err?.status === 409) return "Cette action est impossible dans l'état actuel.";
   if (err?.status === 429) return REFUSALS.rate_limited;
-  if (err?.status >= 500) return REFUSALS.server_error;
+  if (err?.status >= 500) return `Erreur du serveur (HTTP ${err.status}). Réessayez.`;
   const text = err?.body?.error;
   return typeof text === "string" && text ? text : "Cette action a échoué.";
 }

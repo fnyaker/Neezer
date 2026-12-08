@@ -451,6 +451,10 @@ export const syncing = writable(false);
 
 // -- toasts -----------------------------------------------------------------
 
+// At most this many toasts on screen (motion M4: a screen never holds more
+// than a handful). A burst of failures stacked one per item over the player.
+export const TOAST_MAX = 4;
+
 function createToasts() {
   const { subscribe, update } = writable([]);
   let id = 0;
@@ -464,7 +468,16 @@ function createToasts() {
       logInfo("toast", `[${kind}] ${message}`, null, { important: kind === "error" });
       if (action) ttl = Math.max(ttl, 6000);
       const t = { id: ++id, message, kind, action };
-      update((list) => [...list, t]);
+      update((list) => {
+        const next = [...list, t];
+        while (next.length > TOAST_MAX) {
+          // The oldest plain toast goes first: an « Annuler » still on screen
+          // is the one the person may be reaching for.
+          const plain = next.findIndex((x) => !x.action && x !== t);
+          next.splice(plain >= 0 ? plain : 0, 1);
+        }
+        return next;
+      });
       setTimeout(() => update((list) => list.filter((x) => x.id !== t.id)), ttl);
     },
     dismiss(tid) {

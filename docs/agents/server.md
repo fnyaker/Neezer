@@ -1397,3 +1397,17 @@ MySQL a cascade is only real as a `CONSTRAINT … FOREIGN KEY` clause — writte
 **The login limiter counts the account by its folded name** (`ratelimit.py`), as authentication
 matches it: « Admin » and « ADMIN » each had a fresh counter. A provider error in releases is
 retried after a day, never a week's verdict.
+
+**A read that adopts old data serialises its write** (`myaccounts.link_youtube`, a process lock:
+one gunicorn worker, many threads). `GET /me/accounts` turns a pre-accounts YouTube link into an
+account on its first read, several screens read it at once, and the second create hit
+`UNIQUE (provider, user_id)`: a 500. A collision on a unique name is the route's 409
+(`PATCH /api/genre/tags/<id>` renamed to a taken name was a 500); a bulk list cut at `BULK_MAX`
+reports the cut as `truncated`, apart from `missing` (a 4 000-track playlist read « 3000 pas
+encore dans la bibliothèque »); adding a friend again answers the stored row (`all` included).
+An auto-match failure carries its `track`, or the panel cannot tell two failures apart.
+
+**A job whose route marks it running before its thread starts clears that flag itself on any
+failure** (`similar.run_rebuild`): a failure before `job.run()` (the index not dropped, no
+connection) left `running` up for ever, an endless poll and every press « already running »;
+it now ends with `error` set to the exception's kind.

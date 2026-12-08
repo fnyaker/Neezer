@@ -7,7 +7,8 @@
   // track's Deezer preview against each plausible candidate's audio, 99 % or
   // nothing. This screen only switches, starts, follows and reports.
   import { onDestroy, onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { pollJob } from "../lib/jobpoll.js";
   import { collapse } from "../lib/motion.js";
   import { toasts, unavailableChanged } from "../lib/stores.js";
   import { invalidatePlaylists, loadFavorites } from "../lib/actions.js";
@@ -21,8 +22,9 @@
   let saving = false;
   let starting = false;
   let open = false;
-  let timer = null;
-  let destroyed = false;
+  // Why the last status read failed, while it is being retried: one lost read
+  // on a phone link is not the end of the run (lib/jobpoll.js).
+  let lost = "";
 
   const STATUS = {
     match: "remplacé",
@@ -54,25 +56,30 @@
   }
   const pct = (s) => `${(s * 100).toFixed(1).replace(".", ",")}\u00a0%`;
 
-  async function refresh() {
-    try {
-      status = await api.automatch();
-    } catch (e) {
-      status = e?.status === 403 ? null : status;
-      return;
-    }
-    schedule();
-  }
-
-  function schedule() {
-    clearTimeout(timer);
-    if (destroyed || !status?.job) return;
-    timer = setTimeout(async () => {
+  // Read on mount, then every 1.5 s while a run goes on; nothing once the
+  // panel is gone, even with a read in flight.
+  const poll = pollJob({
+    read: () => api.automatch(),
+    onData(next) {
       const wasRunning = !!status?.job;
-      await refresh();
-      if (wasRunning && !status?.job) finished();
-    }, 1500);
-  }
+      status = next;
+      lost = "";
+      if (wasRunning && !next?.job) finished();
+      return !!next?.job;
+    },
+    onError(e) {
+      // Not the owner: the panel simply is not there. Anything else is a read
+      // that did not come back: say it and try again (the panel appears once
+      // the server answers, the run's progress resumes where it is).
+      if (e?.status === 403) {
+        status = null;
+        return false;
+      }
+      lost = failureCause(e) || "le serveur ne répond pas";
+      return true;
+    },
+  });
+  const refresh = () => poll.now();
 
   function finished() {
     const last = status?.last;
@@ -99,7 +106,7 @@
     try {
       status = await api.automatchSettings(!status.enabled);
     } catch (e) {
-      toasts.push(e?.message || "Réglage impossible", "error");
+      toasts.push(`Réglage impossible : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     } finally {
       saving = false;
     }
@@ -111,7 +118,7 @@
     try {
       const r = await api.automatchRun();
       status = { ...status, job: r.job };
-      schedule();
+      poll.later();
     } catch (e) {
       toasts.push(
         e?.status === 409
@@ -120,7 +127,7 @@
             ? "Le proxy Deezer est désactivé : pas d'extrait à comparer"
             : /numpy|ffmpeg/.test(e?.message || "")
               ? "Comparaison audio indisponible sur ce serveur"
-              : "Impossible de lancer le remplacement automatique",
+              : `Impossible de lancer le remplacement automatique : ${failureCause(e) || "le serveur ne répond pas"}`,
         "error"
       );
       if (e?.status === 409) refresh();
@@ -132,16 +139,15 @@
   async function cancel() {
     try {
       status = await api.automatchCancel();
-    } catch {
-      /* the next poll says where it is */
+    } catch (e) {
+      toasts.push(`Arrêt impossible : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     }
   }
 
-  onMount(refresh);
-  onDestroy(() => {
-    destroyed = true;
-    clearTimeout(timer);
+  onMount(() => {
+    poll.now();
   });
+  onDestroy(() => poll.stop());
 
   $: job = status?.job;
   $: last = status?.last;
@@ -183,6 +189,7 @@
               {/if}
             </span>
             <span class="bar"><span style={`transform:scaleX(${progress})`}></span></span>
+            {#if lost}<span class="lost muted" role="status">Suivi interrompu : {lost}. Nouvel essai…</span>{/if}
           </div>
           <button class="ghost" on:click={cancel} disabled={job.cancel}>
             {job.cancel ? "Arrêt…" : "Arrêter"}
@@ -230,9 +237,17 @@
           {#if last?.failures?.length}
             <h3>Laissés à traiter à la main</h3>
             <ul>
-              {#each last.failures as f (f.track?.id)}
+              <!-- By position: an entry for a track that failed before it was
+                   identified (an exception, the proxy switched off mid-run)
+                   carries no `track`, and two of them shared the key
+                   `undefined` — Svelte 5 throws on that in production too. -->
+              {#each last.failures as f, i (i)}
                 <li>
-                  <span class="from">{f.track?.title}<span class="muted"> — {f.track?.artist}</span></span>
+                  {#if f.track}
+                    <span class="from">{f.track.title}{#if f.track.artist}<span class="muted"> — {f.track.artist}</span>{/if}</span>
+                  {:else}
+                    <span class="from muted">Titre non identifié</span>
+                  {/if}
                   <span class="why muted">{reasonText(f.reason) || STATUS[f.status] || f.status}</span>
                 </li>
               {/each}
@@ -456,6 +471,10 @@
   }
   .to {
     flex: 1 1 40%;
+  }
+  .lost {
+    font-size: 0.78rem;
+    line-height: 1.4;
   }
   .why {
     flex: none;

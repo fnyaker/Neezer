@@ -248,9 +248,15 @@ impl KickDetector {
     }
 
 
+    /// A new track: everything forgotten EXCEPT the sample clock. Every time
+    /// this detector hands out (`now`, a kick's onset, the buzz window) is
+    /// compared by its readers with the analyser's own clock, which keeps
+    /// running across a track change; restarting this one at 0 put every kick
+    /// seconds in the past (no main kick, false drops, a 12 s kick attack).
     pub fn reset(&mut self) {
-        let sr = self.sr as f32;
+        let (sr, n) = (self.sr as f32, self.n);
         *self = KickDetector::new(sr);
+        self.n = n;
     }
 
     fn cycle(&self, back: usize) -> &Cycle {

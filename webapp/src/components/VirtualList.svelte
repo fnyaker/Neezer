@@ -85,7 +85,16 @@
   // pixel-perfect across theme/font/zoom.
   export async function measure() {
     await tick();
-    const row = winEl?.firstElementChild;
+    let row = winEl?.firstElementChild;
+    if (!row && total > 0) {
+      // Rows exist but the window is still closed (mounted empty, filled
+      // later: `end` was 0). Open it, then measure — otherwise the estimate
+      // stayed the row height until the next change of `items`, and a 4 000-row
+      // list drifted by thousands of pixels (audit webcomp06-03).
+      recompute();
+      await tick();
+      row = winEl?.firstElementChild;
+    }
     if (row) {
       const h = row.getBoundingClientRect().height;
       if (h && Math.abs(h - rowH) > 0.5) {

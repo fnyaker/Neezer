@@ -361,7 +361,7 @@
         if (lastFocus?.isConnected) lastFocus.focus?.({ preventScroll: true });
         lastFocus = null;
       }
-    }, 320);
+    }, delay);
   }
   onDestroy(() => {
     clearTimeout(hideTimer);
@@ -637,14 +637,26 @@
     for (let j = 0; j < i; j++) if (trackKeys(j) === k) n++;
     return k + "#" + n;
   }
-  $: slots = (() => {
+  // Built only when the queue or the index changes. `q` is re-assigned on
+  // every progress tick (the player store re-emits four times a second, and
+  // an object always reads as "changed" to a `$:`), and `slotKey` walks the
+  // queue up to the index: 12 000 `trackKey` calls a tick at title 4 000 of
+  // a 4 000-title queue, for the same three slots. The store replaces the
+  // queue array on every edit (copy-on-write), so identity is a safe key.
+  let slots = [];
+  let slotsQ = null;
+  let slotsIdx = null;
+  $: if (q !== slotsQ || idx !== slotsIdx) {
+    slotsQ = q;
+    slotsIdx = idx;
     const s = [];
-    if (idx < 0) return s;
-    for (const i of [idx - 1, idx, idx + 1]) {
-      if (i >= 0 && i < q.length) s.push({ track: q[i], key: slotKey(i) });
+    if (idx >= 0) {
+      for (const i of [idx - 1, idx, idx + 1]) {
+        if (i >= 0 && i < q.length) s.push({ track: q[i], key: slotKey(i) });
+      }
     }
-    return s;
-  })();
+    slots = s;
+  }
   $: curSlot = idx > 0 ? 1 : 0; // index of the current cover within `slots`
 
   let scroller;

@@ -6,6 +6,7 @@
   // nothing to rename, reorder, add or remove here.
   import { onDestroy, onMount } from "svelte";
   import { push } from "svelte-spa-router";
+  import { canGoBack } from "../lib/nav.js";
   import { player } from "../lib/stores.js";
   import { duration as fmtDuration } from "../lib/format.js";
   import { SORTS, createProjector } from "../lib/tracklist.js";
@@ -80,7 +81,7 @@
   });
 
   function back() {
-    if (window.history.length > 1) window.history.back();
+    if (canGoBack()) window.history.back();
     else push("/releases");
   }
   function playAll() {

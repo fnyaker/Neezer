@@ -6,6 +6,7 @@
     playlists,
     playlistFolders,
     openFolderSheet,
+    folderSheet,
   } from "../lib/stores.js";
   import { userPlaylists, movePlaylistTo } from "../lib/actions.js";
   import { groupPlaylists } from "../lib/playlistfolders.js";
@@ -41,7 +42,10 @@
     returnFocus = typeof document !== "undefined" ? document.activeElement : null;
     userPlaylists();
     tick().then(() => {
-      const focus = manyTargets ? searchEl : sheet;
+      // The pane itself (`tabindex="-1"`), not `sheet` — that name is the
+      // transition imported above, and focusing it did nothing: the dialog
+      // opened with the focus left behind the veil.
+      const focus = manyTargets ? searchEl : sheetEl;
       focus?.focus?.({ preventScroll: true });
     });
   }
@@ -90,7 +94,10 @@
   }
 
   function onKey(e) {
-    if (!target) return;
+    // « Nouveau dossier » (FolderSheet) opens OVER this sheet and handles its
+    // own keys first: Escape must close only it, and Tab must not be pulled
+    // back into this sheet underneath.
+    if (!target || e.defaultPrevented || $folderSheet) return;
     if (e.key === "Escape") {
       e.preventDefault();
       close();

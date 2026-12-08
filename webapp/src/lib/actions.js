@@ -723,7 +723,8 @@ export async function toggleFavorite(track) {
     else favorites.add(id);
     touch(heartTouched, id, !on);
     updateFavTracksCache(track, !on);
-    toasts.push("Échec de la mise à jour du favori", "error");
+    const cause = failureCause(err);
+    toasts.push(`Le favori n'a pas pu être mis à jour${cause ? ` : ${cause}` : ""}.`, "error");
   }
 }
 
@@ -769,7 +770,7 @@ export async function toggleDislike(track, { quiet = false } = {}) {
           api
             .muteArtist(h.provider, h.id)
             .then(() => toasts.push(`${h.name} ne sera plus recommandé`))
-            .catch(() => toasts.push("Échec, réessayez", "error")),
+            .catch((e) => toasts.push(`${h.name} n'a pas pu être écarté des recommandations : ${failureCause(e) || "réessayez"}.`, "error")),
       });
     } else if (on) {
       toasts.push(
@@ -786,7 +787,9 @@ export async function toggleDislike(track, { quiet = false } = {}) {
     if (on) disliked.remove(id);
     else disliked.add(id);
     touch(dislikeTouched, id, !on);
-    toasts.push("Échec, réessayez", "error");
+    const cause = failureCause(err);
+    const what = on ? "Le titre n'a pas pu être écarté" : "Le titre n'a pas pu être rétabli";
+    toasts.push(cause ? `${what} : ${cause}.` : `${what}.`, "error");
   }
 }
 
@@ -831,7 +834,10 @@ export async function subscribeToPodcast(showDeezerId) {
     toasts.push("Podcast ajouté");
     return c;
   } catch (e) {
-    toasts.push(e?.message || "Échec de l'ajout du podcast", "error");
+    // `e.message` is the server's raw text (often English); the cause is said
+    // the same way as everywhere else.
+    const cause = failureCause(e);
+    toasts.push(`Le podcast n'a pas pu être ajouté${cause ? ` : ${cause}` : ""}.`, "error");
     return null;
   }
 }

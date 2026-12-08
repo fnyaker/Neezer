@@ -4,7 +4,8 @@
   // never imported, and an artist is no longer followed. Ticked: imported now.
   // The list is windowed: an account can follow thousands of artists.
   import { onDestroy, onMount } from "svelte";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { pollJob } from "../lib/jobpoll.js";
   import { toasts } from "../lib/stores.js";
   import { sheet, veil } from "../lib/motion.js";
   import { toBody } from "../lib/portal.js";
@@ -27,44 +28,67 @@
   let errors = {};
   let notices = {};
   let refreshing = {};
-  let loading = false;
+  let loading = {}; // kind -> its first read is on its way
   let q = "";
   let pending = new Set(); // refs whose change is in flight
-  const pollTimers = new Map();
 
-  async function fetchKind(k, fresh = false, tries = 0) {
-    loading = true;
+  // While the account's listing is rebuilt on the server, its state is read
+  // every 1.5 s — for as long as the sheet is open and no longer (a read that
+  // lands after closing is dropped), with at most MAX_READS reads per kind. A
+  // lost read never replaces a list already on screen: it is retried, and says
+  // why. A listing that never ends, or a read that fails with nothing to show,
+  // says so with « Réessayer » instead of « Lecture du compte… » for ever.
+  const MAX_READS = 20;
+  const polls = new Map(); // kind -> pollJob
+  const said = (e) => (e?.status && e.message && e.message !== "network" ? e.message : failureCause(e) || "le serveur ne répond pas");
+
+  function fetchKind(k, fresh = false) {
+    polls.get(k)?.stop();
+    let reads = 0;
+    loading[k] = true;
     errors[k] = null;
-    try {
-      const r = await api.accountLibrary(account.id, k, fresh);
-      lists[k] = r.items || [];
-      refreshing[k] = !!r.refreshing;
-      notices[k] = r.error || "";
-      if (r.error && !lists[k].length) errors[k] = r.error;
-      if (r.refreshing && tries < 20 && !pollTimers.has(k)) {
-        pollTimers.set(
-          k,
-          setTimeout(() => {
-            pollTimers.delete(k);
-            fetchKind(k, false, tries + 1);
-          }, 1500)
-        );
-      }
-    } catch (e) {
-      errors[k] = e?.message || "Impossible de lire ce compte.";
-    }
-    loading = false;
+    const poll = pollJob({
+      read() {
+        reads += 1;
+        return api.accountLibrary(account.id, k, fresh && reads === 1);
+      },
+      onData(r) {
+        loading[k] = false;
+        lists[k] = r.items || [];
+        refreshing[k] = !!r.refreshing;
+        notices[k] = r.error || "";
+        if (r.error && !lists[k].length) errors[k] = r.error;
+        if (!r.refreshing) return false;
+        if (reads < MAX_READS) return true;
+        refreshing[k] = false;
+        if (!lists[k].length) errors[k] = "Le compte n'a pas fini de répondre.";
+        return false;
+      },
+      onError(e) {
+        if (lists[k]?.length && reads < MAX_READS) {
+          notices[k] = `Actualisation interrompue : ${said(e)}. Nouvel essai…`;
+          return true;
+        }
+        loading[k] = false;
+        refreshing[k] = false;
+        if (!lists[k]?.length) errors[k] = `Impossible de lire ce compte : ${said(e)}.`;
+        else notices[k] = `Actualisation interrompue : ${said(e)}.`;
+        return false;
+      },
+    });
+    polls.set(k, poll);
+    poll.now();
   }
   onMount(() => fetchKind(kind));
   onDestroy(() => {
-    for (const timer of pollTimers.values()) clearTimeout(timer);
-    pollTimers.clear();
+    for (const poll of polls.values()) poll.stop();
+    polls.clear();
   });
 
   function pick(k) {
     kind = k;
     q = "";
-    if (!lists[k] && !errors[k]) fetchKind(k);
+    if (!lists[k] && !errors[k] && !polls.has(k)) fetchKind(k);
   }
 
   const fold = (s) =>
@@ -98,7 +122,7 @@
         i.on = !on;
         i.in_library = was;
       }
-      toasts.push(e?.message || "Échec", "error");
+      toasts.push(`Échec de la modification : ${said(e)}`, "error");
     }
     const done = new Set(items.map((i) => i.ref));
     pending = new Set([...pending].filter((r) => !done.has(r)));
@@ -160,7 +184,7 @@
       {#if errors[kind]}
         <p class="hint muted">{errors[kind]} <button class="link" on:click={() => fetchKind(kind, true)}>Réessayer</button></p>
       {:else if !lists[kind]}
-        <p class="hint muted">{loading ? "Lecture du compte…" : ""}</p>
+        <p class="hint muted">{loading[kind] ? "Lecture du compte…" : ""}</p>
       {:else if refreshing[kind] && !all.length}
         <p class="hint muted">Lecture du compte…</p>
       {:else if !all.length}

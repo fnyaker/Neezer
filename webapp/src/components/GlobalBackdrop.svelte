@@ -170,7 +170,20 @@
     // `wanted` is the LOGICAL cover the track wants — the proxy that may paint
     // instead is a byte source, not another sleeve, so it must not make the
     // next call think the ground is out of date.
-    if (direct === src || direct === wanted) return;
+    if (direct === src) {
+      // Back on the sleeve already painted (« suivant » then « précédent »):
+      // whatever was loading or fading for the title in between belongs to a
+      // title that is gone. Without this its palette landed afterwards and
+      // painted ITS sleeve under this one for the whole title (audit
+      // webcomp02-L); the CSS transition brings the painted art back to full.
+      if (wanted !== direct || fading || target) {
+        seq++;
+        stopFade();
+        wanted = direct;
+      }
+      return;
+    }
+    if (direct === wanted) return;
     const token = ++seq;
     wanted = direct;
     const art = await resolveArt(track, direct);

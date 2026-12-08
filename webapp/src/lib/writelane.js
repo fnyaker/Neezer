@@ -25,7 +25,11 @@ export function laneWrite(key, write) {
     try {
       await write();
     } catch (err) {
-      const cause = err instanceof Error ? err : new Error(String(err));
+      // The API's errors are plain objects ({ status, message, body }): they
+      // are kept as they are, so the caller can still name the cause (an
+      // `Error(String(err))` read « [object Object] » with no status).
+      const cause =
+        err instanceof Error ? err : err && typeof err === "object" ? { ...err } : new Error(String(err));
       cause.superseded = !isLatest();
       throw cause;
     }

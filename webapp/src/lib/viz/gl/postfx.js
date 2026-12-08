@@ -255,7 +255,9 @@ void main() {
   if (uPost2.y > 0.5) {
     // Transparent output (the spectrum strip, over the blurred cover): the
     // world's own coverage, plus its glow, premultiplied.
-    float a = clamp(s.a + luma(bl * uPost.y) * 1.6, 0.0, 1.0);
+    // The bloom is in stored units (divided by HEADROOM without float
+    // targets): back to scene light before it becomes coverage.
+    float a = clamp(s.a + luma(bl * uPost.y * uHead) * 1.6, 0.0, 1.0);
     fragColor = vec4(d * a, a);
   } else {
     fragColor = vec4(d, 1.0);

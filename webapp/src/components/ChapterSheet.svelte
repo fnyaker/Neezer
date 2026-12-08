@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, tick } from "svelte";
   import { loadChapters } from "../lib/chapters.js";
+  import { failureCause } from "../lib/api.js";
   import { sheet, veil } from "../lib/motion.js";
   import { toBody } from "../lib/portal.js";
   import ChapterList from "./ChapterList.svelte";
@@ -21,6 +22,9 @@
 
   $: loading = state === "loading" || state === "idle";
   $: title = episode?.title || "";
+  // A failure says why. Only a request that never reached the server is
+  // « Hors ligne »: a 500 while online with a copy kept is not.
+  $: cause = error && !error.offline ? failureCause(error) : "";
 
   onMount(() => {
     opener = document.activeElement;
@@ -107,7 +111,9 @@
         <p class="note">
           {error?.offline
             ? "Hors ligne : les chapitres n'ont pas encore été chargés."
-            : "Chapitres indisponibles."}
+            : cause
+              ? `Chapitres indisponibles : ${cause}.`
+              : "Chapitres indisponibles."}
         </p>
         <button type="button" class="retry" on:click={() => onRetry?.()}>
           <Icon name="refresh" size={15} /> Réessayer
@@ -116,7 +122,9 @@
         <p class="note">Aucun chapitre pour cet épisode.</p>
       {:else}
         {#if error}
-          <p class="note offline"><Icon name="cloudOff" size={14} /> Hors ligne — dernière copie</p>
+          <p class="note offline">
+            {#if cause}Dernière copie — actualisation impossible : {cause}{:else}<Icon name="cloudOff" size={14} /> Hors ligne — dernière copie{/if}
+          </p>
         {/if}
         <ChapterList {chapters} {currentIndex} onSeek={seek} variant="panel" />
       {/if}

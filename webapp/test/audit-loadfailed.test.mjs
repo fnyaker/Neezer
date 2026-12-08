@@ -22,7 +22,9 @@ function svelteFiles(dir) {
 
 test("every branch that shows an error also offers Réessayer, except a verdict", () => {
   const plain = markup.match(/<p class="muted">\{notFound\}<\/p>/g) || [];
-  assert.equal(plain.length, 2, "only `missing` (404, no error) and the offline note show the caller's line");
+  // Only `missing` (404, no error) shows the caller's line bare; offline names
+  // its cause too (« le serveur ne répond pas (réseau) »; audit webcomp02-C).
+  assert.equal(plain.length, 1, "only `missing` shows the bare line");
   const retries = markup.match(/on:click=\{retry\}/g) || [];
   assert.ok(retries.length >= 5, `retry buttons: ${retries.length}`);
 });

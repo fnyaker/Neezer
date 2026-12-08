@@ -9,11 +9,12 @@
   // this sheet only says plainly what each one lends.
   import { onDestroy, tick } from "svelte";
   import { remoteSheet, closeRemoteSheet, isAdmin, toasts } from "../lib/stores.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { LEVELS, LEVEL_INFO } from "../lib/remote/mode.js";
   import { deviceId, deviceName } from "../lib/remote/device.js";
   import { remoteHost, startHosting, cutAll } from "../lib/remote/hoststate.js";
   import Icon from "./Icon.svelte";
+  import LoadFailed from "./LoadFailed.svelte";
   import { modalFocus } from "../lib/modal.js";
   import { shortLink } from "../lib/applink.js";
   import { sheet, veil } from "../lib/motion.js";
@@ -37,6 +38,14 @@
   let qrFor = null;
   let confirmAll = false;
   let refresh = null;
+  // Why the list could not be read (null once a read lands). A failed read is
+  // not « Aucun lien »: links lent « Sans limite » may be live.
+  let loadError = null;
+  // One read in flight at a time, and only the newest answer counts: a read
+  // that left BEFORE a create / a cut and came back AFTER it used to drop the
+  // new link (and the QR on screen) or bring the cut one back.
+  let reading = false;
+  let gen = 0;
 
   const device = deviceId();
   const here = deviceName();
@@ -69,6 +78,9 @@
 
   function start() {
     if (refresh) return;
+    // A read left from the previous opening is void (stop() bumped `gen`):
+    // this opening asks at once.
+    reading = false;
     load();
     // Who is connected changes while the sheet is open; a light re-read.
     refresh = setInterval(load, 4000);
@@ -78,19 +90,33 @@
     refresh = null;
     invite = null;
     confirmAll = false;
+    gen++;
   }
   onDestroy(stop);
 
   async function load() {
+    if (reading) return;
+    reading = true;
+    const mine = ++gen;
     try {
       const r = await api.remoteLinks(device);
+      if (mine !== gen) return; // a create, a cut or a close came since
       links = r.links || [];
+      loadError = null;
       if (invite) invite = links.find((l) => l.id === invite.id) || null;
-    } catch {
-      /* keep what is shown; the next read may land */
-    } finally {
       loaded = true;
+    } catch (e) {
+      if (mine !== gen) return;
+      // Keep what is shown; say the list is not current, and why.
+      loadError = e || { status: 0 };
+      loaded = true;
+    } finally {
+      reading = false;
     }
+  }
+  function retryLoad() {
+    reading = false;
+    load();
   }
 
   async function create() {
@@ -98,6 +124,7 @@
     busy = true;
     try {
       const d = DURATIONS.find((x) => x.id === duration);
+      gen++; // an older read in flight does not know this link
       const r = await api.remoteCreate({
         level,
         device,
@@ -105,13 +132,19 @@
         label: label.trim() || null,
         ttl: d ? d.ttl : 86400,
       });
+      gen++;
       links = [r.link, ...links];
       invite = r.link;
       label = "";
       // This device is lent from now on: start answering.
       startHosting();
     } catch (e) {
-      toasts.push(e && e.message ? `Lien impossible : ${e.message}` : "Lien impossible", "error");
+      toasts.push(
+        e?.status === 409
+          ? "Lien impossible : 24 liens actifs au plus sur ce compte, coupez-en un"
+          : `Lien impossible : ${failureCause(e) || "le serveur ne répond pas"}`,
+        "error"
+      );
     } finally {
       busy = false;
     }
@@ -119,12 +152,20 @@
 
   async function cut(l) {
     try {
+      gen++;
       await api.remoteRevoke(l.id);
+      gen++;
       links = links.filter((x) => x.id !== l.id);
       if (invite && invite.id === l.id) invite = null;
       toasts.push(l.label ? `Lien de ${l.label} coupé` : "Lien coupé");
-    } catch {
-      toasts.push("Impossible de couper ce lien", "error");
+    } catch (e) {
+      // Already gone (cut elsewhere, expired): what was asked is done.
+      if (e?.status === 404) {
+        links = links.filter((x) => x.id !== l.id);
+        if (invite && invite.id === l.id) invite = null;
+        return;
+      }
+      toasts.push(`Impossible de couper ce lien : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     }
   }
 
@@ -134,12 +175,15 @@
       return;
     }
     try {
+      gen++;
       await cutAll();
+      gen++;
       links = [];
+      loadError = null;
       invite = null;
       toasts.push("Contrôle à distance coupé");
-    } catch {
-      toasts.push("Impossible de tout couper", "error");
+    } catch (e) {
+      toasts.push(`Impossible de tout couper : ${failureCause(e) || "le serveur ne répond pas"}`, "error");
     } finally {
       confirmAll = false;
     }
@@ -306,6 +350,8 @@
         <h3>Liens actifs</h3>
         {#if !loaded}
           <p class="muted empty">…</p>
+        {:else if loadError && !links.length}
+          <LoadFailed inline error={loadError} notFound="Les liens n'ont pas pu être lus." on:retry={retryLoad} />
         {:else if !links.length}
           <p class="muted empty">Aucun lien sur ce lecteur.</p>
         {:else}
@@ -324,12 +370,15 @@
               </li>
             {/each}
           </ul>
+          {#if loadError}
+            <p class="muted stale" role="status">Liste non actualisée : {failureCause(loadError) || "le serveur ne répond pas"}.</p>
+          {/if}
         {/if}
       </section>
 
       <footer class="endrow">
         <span class="muted here"><Icon name="monitor" size={14} /> Ce lecteur : {here}</span>
-        {#if links.length}
+        {#if links.length || loadError}
           <button class="danger" class:armed={confirmAll} on:click={cutEverything}>
             <Icon name="logOut" size={16} />
             {confirmAll ? "Confirmer : tout le monde est déconnecté" : "Tout couper"}
@@ -658,6 +707,10 @@
   }
 
   /* -- links --------------------------------------------------------------- */
+  .stale {
+    margin: 8px 0 0;
+    font-size: 0.8rem;
+  }
   .empty {
     margin: 0;
     font-size: 0.88rem;

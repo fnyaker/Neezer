@@ -43,11 +43,26 @@
     data = next;
   }
 
+  // Reads are numbered: an answer older than the latest read — or than a
+  // change made here since it left (an import started, a switch flipped) — is
+  // dropped. It used to be adopted, so a poll that landed while « Importer
+  // maintenant » was in flight replaced `data` with a snapshot taken BEFORE
+  // the import: the account lost its « en cours », the poll stopped, and the
+  // import's end was never announced.
+  let readSeq = 0;
+  function invalidateReads() {
+    readSeq++;
+  }
+
   async function load() {
+    const mine = ++readSeq;
     try {
-      adopt(await api.myAccounts());
+      const next = await api.myAccounts();
+      if (mine !== readSeq) return; // the newer read (or the change) schedules what follows
+      adopt(next);
       failed = "";
     } catch (e) {
+      if (mine !== readSeq) return;
       // Keep what is on screen: a poll lost on a weak link is not a failure
       // worth replacing the accounts with an error.
       if (!data) failed = failureCause(e) || "cause inconnue";
@@ -55,12 +70,18 @@
     schedule();
   }
 
+  // The account as it is in `data` NOW: a read may have replaced the objects
+  // while a request was in flight.
+  function live(a) {
+    return (data?.accounts || []).find((x) => x.id === a.id) || a;
+  }
+
   // While an import runs, its progress is read every 1.5 s, and not at all
   // while the page is hidden (it carries on on the server either way).
-  function schedule() {
+  function schedule(force = false) {
     clearTimeout(poll);
     if (document.hidden) return;
-    if (data?.accounts?.some((a) => a.running)) poll = setTimeout(load, 1500);
+    if (force || data?.accounts?.some((a) => a.running)) poll = setTimeout(load, 1500);
   }
   function onVisible() {
     if (!document.hidden && data?.accounts?.some((a) => a.running)) load();
@@ -139,6 +160,7 @@
   async function chooseDefault(id) {
     if (choosing || id === (data?.default ?? null)) return;
     choosing = true;
+    invalidateReads();
     const before = data.default;
     data.default = id; // instant; rolled back below on refusal
     for (const a of accounts) a.default = a.id === id;
@@ -162,35 +184,41 @@
   async function toggleAuto(a, kind) {
     if (busy) return;
     const next = !a.auto[kind];
+    invalidateReads();
     a.auto[kind] = next; // instant; rolled back below on refusal
     data = data;
     try {
       const r = await api.setAccountAuto(a.id, { [kind]: next });
-      Object.assign(a, r.account);
+      Object.assign(live(a), r.account);
       data = data;
     } catch (e) {
-      a.auto[kind] = !next;
+      live(a).auto[kind] = !next;
       data = data;
       toasts.push(e?.message || "Échec", "error");
     }
+    schedule();
   }
 
   async function importNow(a) {
     if (busy || a.running) return;
     busy = true;
+    invalidateReads();
     a.running = { phase: "connect" }; // the answer can take a while on a weak link
     data = data;
     try {
       const r = await api.importAccount(a.id);
-      Object.assign(a, r.account);
-      if (!a.running) a.running = { phase: "connect" };
-      watching.add(a.id);
+      const cur = live(a);
+      Object.assign(cur, r.account);
+      if (!cur.running) cur.running = { phase: "connect" };
+      watching.add(cur.id);
       data = data;
-      schedule();
+      // Follow it whatever the last read said: the import has just started.
+      schedule(true);
     } catch (e) {
-      a.running = null;
+      live(a).running = null;
       data = data;
       toasts.push(e?.message || "Échec", "error");
+      schedule();
     }
     busy = false;
   }

@@ -1200,22 +1200,23 @@ def add_friend(user, name):
         # One answer for "unknown", "yourself" and "disabled": the route is not
         # an account-existence oracle.
         raise Refused("unknown_account", "Aucun compte de ce nom.", 404)
-    if LanFriend.get_or_none(
+    existing = LanFriend.get_or_none(
         (LanFriend.owner == user) & (LanFriend.friend == target)
-    ) is None:
-        if (
-            LanFriend.select().where(LanFriend.owner == user).count()
-            >= MAX_FRIENDS
-        ):
-            raise Refused(
-                "too_many_friends",
-                "Trop d'amis de confiance (64 au plus).",
-                409,
-            )
-        with db.atomic():
-            LanFriend.create(owner=user, friend=target, share_all=False, created=now())
-            bump_serial(user, target)
-        logger.info("LAN friend added")
+    )
+    if existing is not None:
+        # Already trusted: the answer is the stored row, as the roster shows it
+        # (it said « all: false » even when everything was shared).
+        return _friend_json(user, target, existing.share_all)
+    if LanFriend.select().where(LanFriend.owner == user).count() >= MAX_FRIENDS:
+        raise Refused(
+            "too_many_friends",
+            "Trop d'amis de confiance (64 au plus).",
+            409,
+        )
+    with db.atomic():
+        LanFriend.create(owner=user, friend=target, share_all=False, created=now())
+        bump_serial(user, target)
+    logger.info("LAN friend added")
     return _friend_json(user, target, False)
 
 

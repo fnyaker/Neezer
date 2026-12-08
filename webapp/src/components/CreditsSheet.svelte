@@ -5,7 +5,7 @@
   import { onDestroy, onMount } from "svelte";
   import { sheet, veil } from "../lib/motion.js";
   import { trackKey, trackRef } from "../lib/trackkey.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
   import { creditsSheet, closeCredits } from "../lib/stores.js";
   import { artistLine } from "../lib/format.js";
   import Cover from "./Cover.svelte";
@@ -16,7 +16,7 @@
   let track = null;
   let key = null;
   let data = null;
-  let failed = false;
+  let failed = ""; // the cause of the last failed load
   let seq = 0;
 
   $: if ($creditsSheet && trackKey($creditsSheet.track) !== key) load($creditsSheet.track);
@@ -30,14 +30,14 @@
     track = t;
     key = trackKey(t);
     data = null;
-    failed = false;
+    failed = "";
     try {
       const d = await api.swr("/track/" + trackRef(t) + "/credits", (c) => {
         if (mine === seq) data = c;
       });
       if (mine === seq) data = d;
-    } catch {
-      if (mine === seq && !data) failed = true;
+    } catch (err) {
+      if (mine === seq && !data) failed = failureCause(err) || "cause inconnue";
     }
   }
 
@@ -93,7 +93,7 @@
           <p class="muted state">Aucun crédit connu pour ce titre.</p>
         {:else if failed}
           <p class="muted state">
-            Les crédits n'ont pas pu être chargés.
+            Les crédits n'ont pas pu être chargés : {failed}.
             <button class="link" on:click={retry}>Réessayer</button>
           </p>
         {:else}
