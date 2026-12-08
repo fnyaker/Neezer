@@ -267,6 +267,9 @@ class ShareSheetModel(
      * from the playhead when it sits inside the clip. The app's player pauses
      * first: never two streams at once.
      */
+    @Volatile
+    private var previewGeneration = 0
+
     fun togglePreview() {
         val clip = _state.value.clip
         if (clip.previewing || clip.previewLoading) {
@@ -287,6 +290,9 @@ class ShareSheetModel(
         // what makes a second tap a STOP rather than a second concurrent play
         // (audit MOBILEKT09-04).
         _state.update { it.copy(clip = it.clip.copy(previewLoading = true)) }
+        // A stop can land before `previewJob` is even assigned (a dispatcher that
+        // runs the launch in place): the generation tells it apart from the job.
+        val generation = ++previewGeneration
         previewJob = scope.launch {
             try {
                 val path = withContext(io) { files.previewFile() }
@@ -303,6 +309,13 @@ class ShareSheetModel(
                     runCatching { preview.pause() }
                     if (_state.value.closed) runCatching { preview.release() }
                     throw e
+                }
+                if (generation != previewGeneration) {
+                    // Stopped while `play` was still opening: the clip it started is
+                    // playing, and nobody else can reach it — pause it here.
+                    runCatching { preview.pause() }
+                    if (_state.value.closed) runCatching { preview.release() }
+                    return@launch
                 }
                 if (!started) {
                     _state.update { it.copy(clip = it.clip.copy(previewLoading = false)) }
@@ -328,6 +341,7 @@ class ShareSheetModel(
     }
 
     private fun stopPreview() {
+        previewGeneration++
         previewJob?.cancel()
         previewJob = null
         runCatching { preview.pause() }

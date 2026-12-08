@@ -651,6 +651,9 @@ Maven repo that an init script OUTSIDE the repo adds first (`beforeSettings { it
 `gradle --offline -I <init> -PskipRust :feature:<m>:recordRoborazziDebug --tests '*GoldenTest*'` records and
 `-Proborazzi.test.verify=true :feature:<m>:testDebugUnitTest` verifies, ~1 min per module warm. A screen
 change is LOOKED at that way before it is pushed (lot D1, 2026-12-03: Apparence, Import, Explorer).
+Without a Gradle cache (no SDK, nothing to record with), the `jvm` job prints every changed golden's
+`_actual.png` and `_compare.png` in base64 under `::group::golden <name>`: decode them from the job log,
+LOOK at the compare, then commit the actual (2026-12-08: the two *Sources et accès* goldens).
 A new FFI field compiles here too: `-PskipRust` reads the Kotlin left in
 `bridge/build/generated/uniffi`, and that file is regenerated WITHOUT the NDK from the host library —
 `cd mobile/rust && cargo build --offline --locked -p nz-ffi && cargo run --offline --quiet --locked -p
