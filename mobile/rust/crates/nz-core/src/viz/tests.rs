@@ -391,7 +391,11 @@ fn a_write_from_reglages_reaches_the_running_service() {
     viz.core()
         .set_local_setting("viz.palette", serde_json::Value::from("mono"))
         .expect("viz.palette");
-    assert_eq!(viz.settings().palette, "mono", "the palette followed Réglages");
+    assert_eq!(
+        viz.settings().palette,
+        "mono",
+        "the palette followed Réglages"
+    );
     viz.core()
         .set_local_setting("viz.mode", serde_json::Value::from("off"))
         .expect("« Aucune » is a mode the store accepts");
@@ -411,7 +415,10 @@ fn a_write_from_reglages_reaches_the_running_service() {
     viz.core()
         .set_local_setting("viz.mode", serde_json::Value::from("bars"))
         .expect("viz.mode");
-    assert!(viz.is_live(), "the bars are back without reopening the screen");
+    assert!(
+        viz.is_live(),
+        "the bars are back without reopening the screen"
+    );
     viz.shutdown();
 }
 
