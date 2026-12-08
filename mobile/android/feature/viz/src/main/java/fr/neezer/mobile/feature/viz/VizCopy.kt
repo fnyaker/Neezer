@@ -21,7 +21,23 @@ internal object VizCopy {
         Choice("60", "60 i/s", "Fluide", 60),
     )
 
-    /** `lib/viz/modes.js#MODES`, minus the modes MB22 owns. */
+    /**
+     * `lib/viz/modes.js#MODES`' first entry: « Aucune » turns off the PLAYBACK
+     * animation only (the player's bars, this scene); eco, the glass and the
+     * interface's transitions stay. Réglages offers it; this screen's own picker
+     * does not (`routes/Viz.svelte#SCREEN_MODES`: a screen whose purpose is the
+     * animation has no use for the option that draws nothing).
+     */
+    val NONE = Mode(id = "off", label = "Aucune")
+
+    /** Réglages' three choices, the SPA's order: « Aucune », « Barres », « Oscilloscope ». */
+    val SETTINGS_MODES: List<Mode> get() = listOf(NONE) + MODES
+
+    /** « Aucune » chosen: what the scene's place says instead of a canvas. */
+    const val NONE_TITLE = "Animation de lecture coupée"
+    const val NONE_BODY = "Barres ou Oscilloscope la rallument, ici et dans le lecteur."
+
+    /** `lib/viz/modes.js#MODES`, minus `off` and the modes MB22 owns: this screen's picker. */
     val MODES = listOf(
         Mode(
             id = "bars",

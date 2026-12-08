@@ -60,6 +60,32 @@ object CarPermissions {
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Whether Android lets the car mode start ON ITS OWN (a car radio
+     * connecting, the boot, the watch's alarm) while the app is in the
+     * background. From Android 12 a foreground service cannot start from the
+     * background, and from a target of Android 15 the overlay permission
+     * exempts it only while an overlay is ALREADY visible — which the car card
+     * is not before it starts. « The user turns off battery optimizations for
+     * your app » remains an exemption (developer.android.com, « Restrictions on
+     * starting a foreground service from the background »), so the settings
+     * screen asks for it while an automatic trigger is on. Below 12 there is
+     * nothing to ask.
+     */
+    fun canStartAlone(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return true
+        val power = context.getSystemService(android.os.PowerManager::class.java) ?: return true
+        return power.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    /** The system's own one-question dialog for this app's exemption. */
+    @android.annotation.SuppressLint("BatteryLife")
+    fun startAloneIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}"),
+        )
+
     fun hasBluetoothConnect(context: Context): Boolean =
         Build.VERSION.SDK_INT < 31 ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==

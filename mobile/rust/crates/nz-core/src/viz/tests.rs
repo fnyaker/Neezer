@@ -377,3 +377,54 @@ fn the_thread_is_joined_and_never_restarted() {
     assert_eq!(bench.opened(), 1);
     viz.shutdown();
 }
+
+#[test]
+fn a_write_from_reglages_reaches_the_running_service() {
+    // MOBILERS07-05: Réglages writes `viz.*` through `Core::set_local_setting`
+    // (SettingsApi), never through `Viz::set_setting`. The service read its
+    // settings once at construction, so the strip and the visualiser kept the
+    // old mode, eco and palette until the process died.
+    let dir = TempDir::new("viz-follow");
+    let (viz, bench) = viz(&dir);
+    viz.set_visible("bars", true);
+    until(|| viz.ticks() > 0, "an analysis frame");
+    viz.core()
+        .set_local_setting("viz.palette", serde_json::Value::from("mono"))
+        .expect("viz.palette");
+    assert_eq!(viz.settings().palette, "mono", "the palette followed Réglages");
+    viz.core()
+        .set_local_setting("viz.mode", serde_json::Value::from("off"))
+        .expect("« Aucune » is a mode the store accepts");
+    assert_eq!(viz.settings().mode, "off");
+    assert!(!viz.is_live(), "« Aucune » stops the analysis at once");
+    let wakes = viz.wakes();
+    until(|| viz.wakes() >= wakes + 3, "the thread to notice the gate");
+    let frozen = viz.ticks();
+    until(|| viz.wakes() >= wakes + 8, "the thread to settle");
+    assert_eq!(viz.ticks(), frozen, "0 analysis tick with « Aucune »");
+    // And a view opened while « Aucune » is chosen subscribes to nothing.
+    let opened = bench.opened();
+    viz.set_visible("strip", true);
+    assert!(!viz.is_live());
+    assert_eq!(bench.opened(), opened);
+    // Back to the bars from Réglages: the open view goes live again.
+    viz.core()
+        .set_local_setting("viz.mode", serde_json::Value::from("bars"))
+        .expect("viz.mode");
+    assert!(viz.is_live(), "the bars are back without reopening the screen");
+    viz.shutdown();
+}
+
+#[test]
+fn eco_from_reglages_stops_the_running_analysis() {
+    let dir = TempDir::new("viz-follow-eco");
+    let (viz, _bench) = viz(&dir);
+    viz.set_visible("bars", true);
+    until(|| viz.ticks() > 0, "an analysis frame");
+    viz.core()
+        .set_local_setting("viz.eco", serde_json::Value::Bool(true))
+        .expect("viz.eco");
+    assert!(!viz.settings().draws(), "eco means none, live");
+    assert!(!viz.is_live());
+    viz.shutdown();
+}

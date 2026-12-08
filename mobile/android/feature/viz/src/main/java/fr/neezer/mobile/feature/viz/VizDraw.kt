@@ -38,8 +38,9 @@ import uniffi.nz_ffi.VizFrame
  *
  * `layout = "full"` is the visualiser screen (`reach = h * 0.31`, the row
  * grounded on the axis). `layout = "strip"` is the player's thin row (the whole
- * half-height, one flat colour — `bars.js`'s `flat` path, the cheapest row
- * there is). The full screen keeps the sleeve's own colours.
+ * half-height, one flat colour, the app's `acText` — `bars.js`'s `flat` path
+ * with `opts.solid`, the cheapest row there is). The full screen keeps the
+ * sleeve's own colours.
  *
  * # Papier paints ink
  *
@@ -82,6 +83,7 @@ internal object VizDraw {
         eco: Boolean,
         reduced: Boolean,
         beats: Float,
+        solid: Color? = null,
     ) {
         val bars = frame.bars.size
         if (bars == 0) return
@@ -89,11 +91,11 @@ internal object VizDraw {
         val h = scope.size.height
         if (w <= 0f || h <= 0f) return
         val ink = light
-        // The strip on a dark theme: ONE flat colour, no hue walk, no afterglow —
-        // `bars.js#flat`. (On Papier the ink branch paints deeper values instead;
-        // a single lemon capsule on cream is the highlighter the design system
-        // forbids.)
-        val flat = !full && !light
+        // The strip: ONE flat colour, the app's readable accent, no hue walk, no
+        // afterglow — `bars.js#flat` (`const flat = !full && !!solid`). On Papier
+        // that accent IS the ink, so the highlighter case cannot arise. A host
+        // that could not give one keeps the walk below, as `bars.js` does.
+        val flat = !full && solid != null
         val bw = w / bars
         val body = max(2f, min(bw * 0.64f, h * 0.55f))
         val r = body / 2f
@@ -123,7 +125,7 @@ internal object VizDraw {
             val x = i * bw + (bw - halfW * 2f) / 2f
             if (flat) {
                 scope.drawRoundRect(
-                    color = themeColour(frame, t),
+                    color = solid!!,
                     topLeft = Offset(x, axis - half),
                     size = Size(halfW * 2f, half * 2f),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(halfW, halfW),
@@ -496,12 +498,6 @@ internal object VizDraw {
         }
         val hue = frame.hue.toFloat() - frame.spread.toFloat() * 0.5f + frame.spread.toFloat() * t
         return Hsl(hue, frame.sat.toFloat(), frame.light.toFloat())
-    }
-
-    /** The strip's one flat colour: the theme's accent, walked for a hue. */
-    private fun themeColour(frame: VizFrame, t: Float): Color {
-        val hue = frame.hue.toFloat() - frame.spread.toFloat() * 0.5f + frame.spread.toFloat() * t
-        return hsl(hue, frame.sat.toFloat(), frame.light.toFloat(), 1f)
     }
 
     /** `scope.js#hueFor` + `#strokeStyleFor`: duo, mono — `sweep` is folded to duo here. */

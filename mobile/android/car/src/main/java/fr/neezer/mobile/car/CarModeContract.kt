@@ -132,6 +132,13 @@ object CarLifecycle {
         manual: Boolean,
         suppressed: Boolean,
     ): Boolean = decided && !visible && !attached && !manual && !suppressed
+
+    /**
+     * A swipe from the recents ends the car mode only when the player has
+     * nothing loaded: the player belongs to the process, not to the task, and
+     * keeps playing (MOBILEKT01-05).
+     */
+    fun endsOnTaskRemoved(playerHasTitle: Boolean): Boolean = !playerHasTitle
 }
 
 /**

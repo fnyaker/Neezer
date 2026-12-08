@@ -445,6 +445,15 @@ private fun colourHex(color: Color): String {
     return String.format("%06X", value)
 }
 
+/** `viz.mode`'s three ids, `modes.js#MODES`' order (MB21 draws two of its scenes). */
+internal val VIZ_MODE_IDS = listOf("off", "bars", "scope")
+
+/** What the person reads for each of [VIZ_MODE_IDS]. */
+internal val VIZ_MODE_LABELS = listOf("Aucune", "Barres", "Oscilloscope")
+
+/** The segment of a stored `viz.mode`; a value this build does not draw shows the bars. */
+internal fun vizModeIndex(mode: String): Int = VIZ_MODE_IDS.indexOf(mode).let { if (it < 0) 1 else it }
+
 /**
  * « Animations » : the eco switch, the knobs of the visualiser, and MB21's door to
  * the full-screen scene.
@@ -491,10 +500,13 @@ internal fun VizSection(
     SettingsCard(title = "Visualiseur") {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.m)) {
             Text("Forme", style = Sillon.type.label, color = Sillon.colors.tx)
+            // `modes.js#MODES`' order and words: « Aucune » turns off the
+            // playback animation ONLY (the player's bars, the visualiser's scene);
+            // eco and « Animations de l'interface » are their own switches above.
             NzSegmented(
-                options = listOf("Barres", "Oscilloscope"),
-                selectedIndex = if (settings.vizMode == "scope") 1 else 0,
-                onSelect = { model.setVizMode(if (it == 1) "scope" else "bars") },
+                options = VIZ_MODE_LABELS,
+                selectedIndex = vizModeIndex(settings.vizMode),
+                onSelect = { model.setVizMode(VIZ_MODE_IDS[it]) },
             )
             Text("Palette", style = Sillon.type.label, color = Sillon.colors.tx)
             ChoicePills(

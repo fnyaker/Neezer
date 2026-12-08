@@ -9974,3 +9974,21 @@ Règles trouvées en corrigeant `nz-core` (tranches mobilers01, 03, 04, 05). Cha
 - **Tests :**
   - Le mtime d'un fichier ne peut pas ordonner deux écritures à quelques ms d'écart sous Linux. Garder les horodatages d'ordre dans le kv, avec la même horloge.
   - Shell : ne jamais nourrir une garde par `<<<"$(cmd)"`, qui cache le statut de `cmd` à `set -e`. `build-android.sh --check-libs` sortait 0 sans `readelf`.
+
+## Animation de lecture « Aucune », couleurs qui suivent, mode voiture (2026-12-08)
+
+Signalé par le propriétaire : la couleur des barres ne suivait ni la pochette ni l'app, la couleur du mode voiture ne se mettait pas à jour, et le mode voiture ne démarrait plus tout seul.
+
+- **« Aucune »** est un troisième choix de l'animation de lecture, à côté de « Barres » et « Oscilloscope ».
+  - Il est stocké `"off"` (`settings/local.rs` `VIZ_MODES`, `viz/settings.rs` `MODES`).
+  - Une version plus ancienne qui lit `"off"` le prend pour `"bars"`, et ne plante pas (règle 7, testé).
+  - Il n'éteint que l'animation du lecteur. Les autres animations et transitions restent.
+- **Réglage local qui change :** `Core::set_local_setting` prévient les services qui en dépendent (`viz::follow_setting` pour les clés `viz.*`, à côté de `offline::follow_setting`). Avant, seul offline était prévenu, et un réglage de visualisation n'avait d'effet qu'au prochain lancement.
+- **Couleur de la bande du lecteur :** elle peint l'accent de l'app (`Sillon.colors.acText`), comme `bars.js` du web avec `opts.solid`. Avant, elle prenait la teinte de la palette Rust.
+- **Pochette pour les animations :** elles suivent un flux `PlayerListener` à l'échelle du processus (`VizModel.followPlayer`). Avant, seul l'écran Visualiseur envoyait la pochette, une seule fois : la bande et le plein écran restaient sur une ancienne pochette.
+- **Mode voiture :**
+  - `CarStyle` suit les changements de couleur, avec l'accent de sa propre pochette, et se redessine avec un fondu. Avant, il lisait ses couleurs une seule fois, au moment de s'attacher.
+  - `MainActivity` appelle `CarModeService.startIfEnabled` dans `onResume` et `onStop`, comme l'ancienne app. Sans cet appel, le mode voiture ne démarrait plus tout seul.
+  - Réglages propose l'exemption de batterie.
+  - Un démarrage automatique bloqué par Android affiche une notification.
+- **Règle :** une valeur d'apparence (couleur de pochette, accent, pochette des animations) se suit à l'échelle du PROCESSUS, pas d'un écran. Un suiveur attaché à un écran se fige dès que l'app passe en arrière-plan, et c'est justement là que le mode voiture sert.

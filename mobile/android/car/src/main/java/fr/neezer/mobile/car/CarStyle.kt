@@ -19,23 +19,83 @@ import fr.neezer.mobile.designsystem.nzMix
  * The colours are the APP's: the theme and the accent chosen in Réglages
  * (`ui.theme`, `ui.accent`, Pochette's sleeve), resolved by the design system's
  * own `Sillon.theme` — the car used to paint Encre and its lemon whatever the
- * app wore (reported: the car mode must follow the app's theme). [refresh]
- * reads them again; the overlay calls it each time it is built, so a theme
- * changed in the app is the car's at its next opening.
+ * app wore (reported: the car mode must follow the app's theme).
+ *
+ * # It follows while it is shown
+ *
+ * Reported 2026-12-08: « le mode voiture ne met pas sa couleur à jour ». The
+ * palette was read once, at the overlay's attach, and the Pochette colour came
+ * from `ui.coverAc`, which the app's composition writes — and a composition is
+ * paused while the person drives with the map in front (LISTEN-03/04). Now:
+ *
+ * - [refresh] re-reads the theme and the accent and SAYS whether the palette
+ *   changed; the service calls it on every refresh event (the app going to the
+ *   background, the car settings closing, a preference) and rebuilds the card
+ *   when it did;
+ * - on Pochette the car resolves the sleeve's colour ITSELF from the cover it
+ *   already shows ([setSleeve], `lib/color.js#sampleOfImage` → `readableAccent`
+ *   through `NzCoverColor`, the app's own port), on every title change, so the
+ *   card follows the music without the app's activity.
  */
 object CarStyle {
     @Volatile
     private var palette: NzColors = Sillon.theme(NzThemeKind.Encre, null, null)
 
+    /** What [refresh] last read, so a new sleeve re-resolves without a read. */
+    @Volatile
+    private var read: Appearance = Appearance()
+
+    /** Pochette's colour as the car resolved it from the playing cover. */
+    @Volatile
+    private var sleeve: String? = null
+
+    /** The three inputs of the palette, as the store holds them. */
+    internal data class Appearance(
+        val theme: String = "encre",
+        val accent: String? = null,
+        val coverAccent: String? = null,
+    )
+
     /** Reads the app's theme from the core's settings (disk only, no request). */
-    fun refresh() {
-        val settings = runCatching { NzBridge.core?.settings()?.settings() }.getOrNull() ?: return
-        val kind = when (settings.theme) {
+    fun refresh(): Boolean {
+        val settings = runCatching { NzBridge.core?.settings()?.settings() }.getOrNull() ?: return false
+        read = Appearance(settings.theme, settings.accent, settings.coverAccent)
+        return apply()
+    }
+
+    /**
+     * The sleeve's colour (`#RRGGBB`) for the playing title, or `null` for
+     * none. True when the palette changed (only on Pochette can it).
+     */
+    fun setSleeve(hex: String?): Boolean {
+        if (hex == sleeve) return false
+        sleeve = hex
+        return apply()
+    }
+
+    /** Whether the theme takes its accent from the sleeve (Pochette). */
+    val followsSleeve: Boolean get() = read.theme == "pochette"
+
+    private fun apply(): Boolean {
+        val next = paletteOf(read, sleeve)
+        if (next == palette) return false
+        palette = next
+        return true
+    }
+
+    /**
+     * The palette for what the store holds and the sleeve the car saw: the
+     * car's own sleeve colour wins over the stored `ui.coverAc` (which is the
+     * last one the APP painted, possibly several titles ago). Pure, for tests.
+     */
+    internal fun paletteOf(appearance: Appearance, sleeve: String?): NzColors {
+        val kind = when (appearance.theme) {
             "papier" -> NzThemeKind.Papier
             "pochette" -> NzThemeKind.Pochette
             else -> NzThemeKind.Encre
         }
-        palette = Sillon.theme(kind, settings.accent?.let(::colourOf), settings.coverAccent?.let(::colourOf))
+        val cover = (sleeve ?: appearance.coverAccent)?.let(::colourOf)
+        return Sillon.theme(kind, appearance.accent?.let(::colourOf), cover)
     }
 
     val BG: Int get() = palette.bg.toArgb()

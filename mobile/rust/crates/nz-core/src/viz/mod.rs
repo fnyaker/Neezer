@@ -57,7 +57,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -139,6 +139,35 @@ struct Shared {
     gate_wake: Condvar,
 }
 
+/// Every service alive in the process, weakly: `Core::set_local_setting` (the
+/// path Réglages writes through) reaches them by [`follow_setting`]. One in the
+/// app (`NzCore::viz()` is a process singleton); a test builds several over
+/// different cores, which is why the core is compared.
+static RUNNING: Mutex<Vec<Weak<Viz>>> = Mutex::new(Vec::new());
+
+fn register(viz: &Arc<Viz>) {
+    let mut held = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|weak| weak.strong_count() > 0);
+    held.push(Arc::downgrade(viz));
+}
+
+/// A `viz.*` key was written through the core's store (Réglages, a remote):
+/// every running service over THAT core re-reads its settings
+/// (MOBILERS07-05 — the copy read at construction stayed until the process
+/// died, so the strip kept a mode, an eco and a palette nobody had any more).
+pub(crate) fn follow_setting(core: &Core) {
+    let services: Vec<Arc<Viz>> = {
+        let mut held = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|weak| weak.strong_count() > 0);
+        held.iter().filter_map(Weak::upgrade).collect()
+    };
+    for viz in services {
+        if std::ptr::eq(Arc::as_ptr(&viz.core), core) {
+            viz.reload();
+        }
+    }
+}
+
 /// The service. One per process, built by `NzCore::viz()`.
 pub struct Viz {
     core: Arc<Core>,
@@ -154,7 +183,7 @@ impl Viz {
     /// a test that only reads settings costs nothing.
     pub fn new(core: Arc<Core>, opener: TapOpener) -> Arc<Viz> {
         let settings = VizSettings::read(&core);
-        Arc::new(Viz {
+        let viz = Arc::new(Viz {
             core,
             shared: Arc::new(Shared {
                 settings: RwLock::new(settings),
@@ -175,7 +204,9 @@ impl Viz {
                 gate_wake: Condvar::new(),
             }),
             handle: Mutex::new(None),
-        })
+        });
+        register(&viz);
+        viz
     }
 
     /// The core this service reads its settings from.
@@ -228,7 +259,20 @@ impl Viz {
         key: &str,
         value: serde_json::Value,
     ) -> Result<VizSettings, CoreError> {
-        let settings = VizSettings::write(&self.core, key, value)?;
+        // The store write tells every running service (`follow_setting`), this
+        // one included; the reload below is for a service the registry no
+        // longer holds (a test's own) and costs one read.
+        VizSettings::write(&self.core, key, value)?;
+        Ok(self.reload())
+    }
+
+    /// Re-reads the settings from the store and applies them: the frozen copy
+    /// is replaced, and eco or a mode change moves what the thread should do —
+    /// the gate is recomputed and the thread woken at once rather than at the
+    /// next poll. The store is read BEFORE the lock is taken (it touches the
+    /// database).
+    pub fn reload(&self) -> VizSettings {
+        let settings = VizSettings::read(&self.core);
         {
             let mut held = self
                 .shared
@@ -237,8 +281,6 @@ impl Viz {
                 .unwrap_or_else(|e| e.into_inner());
             *held = settings.clone();
         }
-        // Eco or a mode change moves what the thread should do: recompute the
-        // gate and stop it at once rather than at the next poll.
         let views = self
             .shared
             .views
@@ -247,11 +289,15 @@ impl Viz {
             .len();
         let live = views > 0 && settings.draws();
         self.shared.live.store(live, Ordering::Release);
-        if !live {
+        if live {
+            // A view that was opened while « Aucune » or eco was chosen goes
+            // live now, without being reopened.
+            self.ensure_thread();
+        } else {
             self.clear_frame();
         }
         self.wake_thread();
-        Ok(settings)
+        settings
     }
 
     /// The typed writers the FFI uses. `nz-ffi` has no `serde_json` and may not

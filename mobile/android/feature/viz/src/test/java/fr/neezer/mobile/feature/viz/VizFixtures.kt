@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.viz
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.filterNotNull
 import kotlin.math.sin
 import uniffi.nz_ffi.PlayState
 import uniffi.nz_ffi.PlayerSnapshot
@@ -222,7 +223,8 @@ internal class FakeVizService(
 
     override fun settings(): VizSettingsData = settings
     override fun setMode(mode: String): VizSettingsData {
-        val next = settings.copy(mode = mode, chosenMode = mode)
+        // Rust's `settle`: eco still resolves the drawn mode to `off`.
+        val next = settings.copy(mode = if (settings.eco) "off" else mode, chosenMode = mode)
         record("mode")
         values.add(mode)
         settings = next
@@ -304,9 +306,20 @@ internal class FakeVizService(
 /** The player a JVM test drives: one snapshot, read on demand. */
 internal class FakeVizPlayer(var snapshotNow: PlayerSnapshot? = VizFixtures.snapshot()) : VizPlayer {
     var reads = 0
+    /** What Rust pushes (`PlayerListener.onSnapshot`), as the real feed holds it. */
+    val pushes = kotlinx.coroutines.flow.MutableStateFlow<PlayerSnapshot?>(null)
     override fun snapshot(): PlayerSnapshot? {
         reads++
         return snapshotNow
+    }
+
+    override fun updates(): kotlinx.coroutines.flow.Flow<PlayerSnapshot> =
+        pushes.filterNotNull()
+
+    /** One push from the player, and the snapshot it reads from then on. */
+    fun push(snapshot: PlayerSnapshot) {
+        snapshotNow = snapshot
+        pushes.value = snapshot
     }
 }
 

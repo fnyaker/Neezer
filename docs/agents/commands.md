@@ -419,3 +419,7 @@ second copy of it.
   `mobile/android/**/src/main/**`. ~10 s per event, no checkout in the notice job, no build in
   either: the judge itself runs in Claude's quota (`mobile/tools/judge/trigger.md`, ≤3 runs/week).
 - `security.yaml` — advisory scanners side by side (CodeQL, Semgrep, Bandit, Trivy over every lockfile + Dockerfile, Gitleaks over the history); each job is `continue-on-error`, so a finding never gates a merge. SARIF goes to the Security tab. `cargo-audit` is the exception: on `master`, dispatch and weekly, and **not** `continue-on-error` (it never runs on a PR, so its red blocks no merge and must stay visible).
+
+- **Le clippy de la CI est plus récent que celui du conteneur** (1.99 contre 1.97 le 2026-12-08).
+  - Le lint `chunks_exact_to_as_chunks` est passé en CI alors qu'il était absent en local.
+  - Avant de pousser du Rust, lancer `rustup toolchain install stable --profile minimal -c clippy`, puis `cargo +stable clippy ... -- -D warnings`.

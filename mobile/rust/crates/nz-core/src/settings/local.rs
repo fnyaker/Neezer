@@ -72,8 +72,11 @@ pub const CACHE_LIMITS: &[u64] = &[
 ];
 /// `stores.js#PREFETCH_MAX` — how far ahead the prefetcher may be told to keep.
 pub const PREFETCH_MAX: u32 = 10;
-/// `Settings.svelte#AHEAD_STEPS`: 1..=PREFETCH_MAX, one tap each.
-pub const VIZ_MODES: &[&str] = &["bars", "scope"];
+/// `modes.js#MODES` as this app draws them: `off` (« Aucune » — the playback
+/// animation only, eco and the interface's transitions untouched), `bars`,
+/// `scope`. An OLDER build reading a stored `off` filters it to its default
+/// `bars` (its own `filter` below), so the value never breaks a downgrade.
+pub const VIZ_MODES: &[&str] = &["off", "bars", "scope"];
 /// `stores.js#vizFps`: the two caps the animations card offers.
 pub const VIZ_FPS: &[u32] = &[30, 60];
 
@@ -94,7 +97,7 @@ pub struct LocalSettings {
     /// glass, the sleeve's backdrop and the visualiser stay (reported
     /// 2026-12-03: « une option anim off sans le mode éco »).
     pub motion_off: bool,
-    /// `viz.mode` — `bars` or `scope`.
+    /// `viz.mode` — `off`, `bars` or `scope`.
     pub viz_mode: String,
     /// `viz.palette` — `cover`, `duo`, `mono`, …
     pub viz_palette: String,
@@ -276,9 +279,9 @@ fn check(key: &str, value: &Value) -> Result<Value, CoreError> {
         "viz.mode" => {
             let mode = value
                 .as_str()
-                .ok_or_else(|| invalid("un mode était attendu (bars, scope)"))?;
+                .ok_or_else(|| invalid("un mode était attendu (off, bars, scope)"))?;
             if !VIZ_MODES.contains(&mode) {
-                return Err(invalid("mode inconnu (bars, scope)"));
+                return Err(invalid("mode inconnu (off, bars, scope)"));
             }
             Ok(Value::String(mode.to_owned()))
         }
@@ -384,6 +387,12 @@ impl Core {
         let checked = check(key, &value)?;
         self.cache().kv().set(key, &checked)?;
         crate::offline::follow_setting(key, &checked);
+        // The visualiser keeps its resolved settings in memory too: a `viz.*`
+        // key written by Réglages must reach the strip and the screen that are
+        // already running (MOBILERS07-05), not the next process.
+        if key.starts_with("viz.") {
+            crate::viz::follow_setting(self);
+        }
         Ok(checked)
     }
 
@@ -527,6 +536,27 @@ mod tests {
             settings.quality, "AUTO",
             "the player's own default, since the card now reads the PLAYER"
         );
+    }
+
+    /// « Aucune » (`modes.js#MODES`' `off`): the store accepts it, reads it
+    /// back, and a value an OLDER build cannot draw still reads as the bars
+    /// there (rule 7: the filter below is the old build's own, which turns an
+    /// unknown mode into the default instead of failing).
+    #[test]
+    fn none_is_a_mode_the_store_accepts_and_reads_back() {
+        let dir = TempDir::new("local-viz-off");
+        let core = dir.core();
+        core.set_local_setting("viz.mode", Value::from("off"))
+            .expect("« Aucune » is a mode");
+        assert_eq!(core.local_settings().viz_mode, "off");
+        // What the older build's filter does with the same stored string.
+        let old: &[&str] = &["bars", "scope"];
+        let stored: Option<String> = core.cache().kv().get("viz.mode");
+        let read_by_old = stored
+            .filter(|mode| old.contains(&mode.as_str()))
+            .unwrap_or_else(|| "bars".to_owned());
+        assert_eq!(read_by_old, "bars", "an older build draws its default");
+        assert!(check("viz.mode", &Value::from("aurora")).is_err());
     }
 
     /// The card reads the PLAYER (`player.audio`), not the SPA's mirror: a rung

@@ -5,7 +5,12 @@ import android.graphics.BitmapFactory
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import java.io.File
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import uniffi.nz_ffi.PlayerApi
+import uniffi.nz_ffi.PlayerListener
 import uniffi.nz_ffi.PlayerSnapshot
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.VizApi
@@ -110,15 +115,57 @@ class NzVizService(private val api: VizApi) : VizService {
 
 /**
  * The player, as the card and the "paused" notice read it: one snapshot, no
- * position tick (the visualiser draws the sound, not the clock).
+ * position tick (the visualiser draws the sound, not the clock), and the
+ * snapshots Rust PUSHES — a pause, a resume, the next title.
+ *
+ * MOBILEKT09-07: the screen read `snapshot()` once at opening and nothing ever
+ * called `follow()` again, so a resume left « En pause » on screen with no
+ * frame loop, and the next title kept the previous sleeve's colours.
  */
 interface VizPlayer {
     fun snapshot(): PlayerSnapshot?
+
+    /** Every snapshot the player pushes. Default: none (a still screen). */
+    fun updates(): Flow<PlayerSnapshot> = emptyFlow()
 }
 
 object NzVizPlayer : VizPlayer {
     override fun snapshot(): PlayerSnapshot? =
         runCatching { NzBridge.core?.player()?.snapshot() }.getOrNull()
+
+    /**
+     * ONE subscription for the process, installed at the first collector: the
+     * FFI has no unsubscribe, so a subscription per opening would pile up a
+     * listener every time the screen is shown (`GenreYielding`'s rule). The
+     * Rust thread only stores the value; the collector reads it on its own.
+     */
+    private val pushed = MutableStateFlow<PlayerSnapshot?>(null)
+    @Volatile private var installed = false
+
+    private fun install() {
+        if (installed) return
+        synchronized(this) {
+            if (installed) return
+            val player = runCatching { NzBridge.core?.player() }.getOrNull() ?: return
+            runCatching {
+                player.subscribe(object : PlayerListener {
+                    override fun onSnapshot(snapshot: PlayerSnapshot) {
+                        pushed.value = snapshot
+                    }
+
+                    override fun onQueueChanged(version: ULong) = Unit
+
+                    override fun onFault(cause: String) = Unit
+                })
+                installed = true
+            }
+        }
+    }
+
+    override fun updates(): Flow<PlayerSnapshot> {
+        install()
+        return pushed.filterNotNull()
+    }
 }
 
 /**

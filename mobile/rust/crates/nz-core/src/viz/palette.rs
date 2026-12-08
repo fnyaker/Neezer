@@ -188,7 +188,8 @@ pub struct PaletteState {
     walk: [Zone; ZONE_COUNT],
     /// `zoneGrey` as a bitmask: stop `i` has no hue of its own.
     grey: u8,
-    /// Whether the walk is live: the source is the cover AND there is artwork.
+    /// Whether the sleeve's zones are known. The walk is live only with the
+    /// cover source too ([`PaletteState::has_zones`]).
     has_zones: bool,
 }
 
@@ -320,7 +321,7 @@ impl PaletteState {
     /// than as a black one. No tempo drift here, on purpose (see the module
     /// doc). Computed once per analysis frame.
     fn fold_walk(&mut self) {
-        if !self.has_zones {
+        if !self.walks() {
             return;
         }
         let light = self.colours.light;
@@ -343,7 +344,7 @@ impl PaletteState {
     /// The row's colour at `t` (0 left, 1 right), when the sleeve's zones are
     /// live — `palette.js#colourAt`, the short way round the wheel.
     pub fn colour_at(&self, t: f64) -> Option<Zone> {
-        if !self.has_zones {
+        if !self.walks() {
             return None;
         }
         let x = clamp(t, 0.0, 1.0) * (ZONE_COUNT - 1) as f64;
@@ -367,7 +368,14 @@ impl PaletteState {
     /// Whether the walk is live (`out.hasZones`): the source is the cover and
     /// there is artwork.
     pub fn has_zones(&self) -> bool {
-        self.has_zones
+        self.walks()
+    }
+
+    /// `palette.js:398`: `const walk = hasZones && mode === "cover"`. The
+    /// zones stay remembered under a fixed scheme, so going back to Pochette
+    /// walks them again without a second decode (MOBILERS07-06).
+    fn walks(&self) -> bool {
+        self.has_zones && self.source == PaletteSource::Cover
     }
 
     /// The seven stops of the walk, as the FFI hands them to the surface.
@@ -554,6 +562,24 @@ mod tests {
         // And the base low/high walk still separates the registers.
         let c = p.colours();
         assert!((c.high() - c.low() - c.spread).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_fixed_scheme_ignores_the_sleeves_zones() {
+        // MOBILERS07-06, `palette.js:398`: `const walk = hasZones && mode ===
+        // "cover"`. A Monochrome row stayed sleeve-coloured on every track with
+        // artwork, so the setting seemed to do nothing.
+        let mut p = PaletteState::new(PaletteSource::Mono);
+        p.set_zones(Some([[200, 20, 20], [20, 200, 20], [20, 20, 200]]));
+        p.update(music(0.4));
+        assert!(!p.has_zones(), "a fixed scheme does not walk the sleeve");
+        assert!(p.colour_at(0.5).is_none());
+        // The zones are kept: back to Pochette, the walk is there without a
+        // second decode.
+        p.set_source(PaletteSource::Cover);
+        p.update(music(0.4));
+        assert!(p.has_zones());
+        assert!(p.colour_at(0.5).is_some());
     }
 
     #[test]

@@ -62,20 +62,30 @@ pub mod keys {
     pub const SCOPE_COLOUR: &str = "viz.scope.colour";
 }
 
-/// Les deux scènes que le bureau dessine (`docs/agents/desktop.md`, *The need*).
+/// Les deux scènes que le bureau dessine (`docs/agents/desktop.md`, *The need*),
+/// et « Aucune » (`modes.js#MODES[0]`, `off`) : l'animation de lecture seule
+/// est coupée — l'éco, le verre et les transitions restent ce qu'ils sont
+/// (demandé le 2026-12-08). Une version plus ancienne qui lit `off` retombe sur
+/// les barres par son propre `parse` : la valeur ne casse rien en arrière.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
+    Off,
     #[default]
     Bars,
     Scope,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 2] = [Mode::Bars, Mode::Scope];
+    /// Les choix des réglages, dans l'ordre de la page.
+    pub const ALL: [Mode; 3] = [Mode::Off, Mode::Bars, Mode::Scope];
+    /// Les scènes que l'écran Visualiseur propose : la page retire `off` de
+    /// son écran d'animation (`routes/Viz.svelte#SCREEN_MODES`).
+    pub const SCENES: [Mode; 2] = [Mode::Bars, Mode::Scope];
 
     pub fn id(self) -> &'static str {
         match self {
+            Mode::Off => "off",
             Mode::Bars => "bars",
             Mode::Scope => "scope",
         }
@@ -83,6 +93,7 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
+            Mode::Off => "Aucune",
             Mode::Bars => "Barres",
             Mode::Scope => "Oscilloscope",
         }
@@ -90,19 +101,38 @@ impl Mode {
 
     pub fn hint(self) -> &'static str {
         match self {
+            Mode::Off => "Rien d'animé",
             Mode::Bars => "Le spectre, avec une vraie résolution dans les graves",
             Mode::Scope => "Le signal lui-même, une trace par canal, déclenchée",
         }
+    }
+
+    /// Quelque chose est-il dessiné ? Faux pour « Aucune » : aucune image, aucune
+    /// analyse.
+    pub fn draws(self) -> bool {
+        self != Mode::Off
     }
 
     /// Ce que la page stockait : toute autre scène (pulse, aurora, smart) n'a
     /// pas d'équivalent ici et retombe sur les barres.
     pub fn parse(value: &str) -> Mode {
         match value {
+            "off" => Mode::Off,
             "scope" => Mode::Scope,
             _ => Mode::Bars,
         }
     }
+}
+
+/// Une boucle de cadence continue-t-elle ? Seulement tant que la scène anime ;
+/// sinon elle oublie son plafond, pour que le prochain rendu qui anime en
+/// relance une (DESKAPP07-22 : en pause, la boucle repeignait à 30/45/60 i/s
+/// une scène figée, éco compris).
+pub fn pacer_continues(animating: bool, pacer_for: &mut Option<u32>) -> bool {
+    if !animating {
+        *pacer_for = None;
+    }
+    animating
 }
 
 /// D'où viennent les couleurs. Deux sources, celles que `nz-viz` sait produire :
@@ -955,21 +985,31 @@ impl Section {
             scope,
             _subscriptions: std::mem::take(&mut subscriptions),
         };
+        // Only the chosen scene is active: an unmounted scene asks no frame
+        // (its pacer stops), and « Aucune » asks no analysis at all.
+        let mode = prefs.mode;
+        this.bars
+            .update(cx, |bars, cx| bars.set_active(mode == Mode::Bars, cx));
+        this.scope
+            .update(cx, |scope, cx| scope.set_active(mode == Mode::Scope, cx));
         this.state.update(cx, |state, _| {
             if let Some(viz) = &state.viz {
-                viz.set_visible(true);
+                viz.set_visible(mode.draws());
             }
         });
         this
     }
 
     pub fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        // « Aucune » : l'aperçu ne demande pas d'analyse.
+        let draws = self.prefs.mode.draws();
         self.state.update(cx, |state, _| {
             if let Some(viz) = &state.viz {
-                viz.set_visible(true);
+                viz.set_visible(draws);
             }
         });
         let scene = match self.prefs.mode {
+            Mode::Off => div().into_any_element(),
             Mode::Bars => self.bars.clone().into_any_element(),
             Mode::Scope => self.scope.clone().into_any_element(),
         };
@@ -1030,11 +1070,17 @@ impl Host for Section {
         let (prefs, cache) = (self.prefs, self.state.read(cx).cache.clone());
         prefs.save(cache.as_ref());
         if let Some(viz) = &self.state.read(cx).viz {
-            viz.set_visible(true);
+            viz.set_visible(prefs.mode.draws());
         }
-        self.bars.update(cx, |bars, cx| bars.set_prefs(prefs, cx));
-        self.scope
-            .update(cx, |scope, cx| scope.set_prefs(prefs, cx));
+        let mode = prefs.mode;
+        self.bars.update(cx, |bars, cx| {
+            bars.set_prefs(prefs, cx);
+            bars.set_active(mode == Mode::Bars, cx);
+        });
+        self.scope.update(cx, |scope, cx| {
+            scope.set_prefs(prefs, cx);
+            scope.set_active(mode == Mode::Scope, cx);
+        });
         cx.notify();
     }
 }
@@ -1122,6 +1168,42 @@ mod tests {
         assert_eq!(read.mode, Mode::Bars);
         assert_eq!(read.fps, FpsCap::DISPLAY);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn none_is_a_scene_choice_that_round_trips_and_draws_nothing() {
+        // Reported 2026-12-08: « désactiver les anims de lecture (barres/oscillo)
+        // sans désactiver les autres ». `modes.js#MODES[0]` : `off`, « Aucune ».
+        assert_eq!(Mode::ALL[0], Mode::Off);
+        assert_eq!(Mode::Off.id(), "off");
+        assert_eq!(Mode::Off.label(), "Aucune");
+        assert_eq!(Mode::parse("off"), Mode::Off);
+        assert!(!Mode::Off.draws());
+        assert!(Mode::Bars.draws() && Mode::Scope.draws());
+        let dir = temp_dir("none");
+        let cache = Cache::open_with_cache_dir(&dir, &dir).expect("cache");
+        let prefs = Prefs {
+            mode: Mode::Off,
+            ..Prefs::default()
+        };
+        prefs.save(Some(&cache));
+        let read = Prefs::load(Some(&cache));
+        assert_eq!(read.mode, Mode::Off);
+        assert!(!read.eco, "« Aucune » is not eco");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_pacer_stops_when_the_scene_stops_animating() {
+        // DESKAPP07-22 : la boucle de cadence ne testait que la disparition de
+        // l'entité, jamais `animating() == false` — en pause, 30 rendus/s pour
+        // une trace figée. La boucle s'arrête et oublie son plafond, pour qu'une
+        // reprise en relance une.
+        let mut pacer_for = Some(30);
+        assert!(pacer_continues(true, &mut pacer_for));
+        assert_eq!(pacer_for, Some(30));
+        assert!(!pacer_continues(false, &mut pacer_for));
+        assert_eq!(pacer_for, None, "the next render schedules a new pacer");
     }
 
     #[test]

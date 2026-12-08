@@ -18,8 +18,10 @@
 //!
 //! # The vocabulary, and where it comes from
 //!
-//! `viz.mode` is `bars` or `scope`: those are the two modes MB21 owns, and the
-//! two Réglages offers (`settings::local::VIZ_MODES`). `smart`, `pulse`,
+//! `viz.mode` is `off`, `bars` or `scope`: the two modes MB21 owns plus the
+//! SPA's own « Aucune » (`modes.js#MODES[0]`), which stops the PLAYBACK
+//! animation only — eco, the glass and the transitions stay as they are
+//! (reported 2026-12-08). Réglages offers the three (`settings::local::VIZ_MODES`). `smart`, `pulse`,
 //! `aurora` and the worlds are MB22's, and a value stored by a browser that had
 //! them resolves here to the nearest mode this lot can draw — never to a dead
 //! canvas.
@@ -36,8 +38,9 @@
 use crate::core::{Core, CoreError};
 use crate::settings::LocalSettings;
 
-/// The modes this lot draws, in the order the segmented control shows them.
-pub const MODES: &[&str] = &["bars", "scope"];
+/// The modes a person can choose, in the SPA's order (`modes.js#MODES`):
+/// « Aucune », « Barres », « Oscilloscope ».
+pub const MODES: &[&str] = &["off", "bars", "scope"];
 
 /// `viz.palette` values, the SPA's ids plus the alias Réglages uses for the
 /// two-tone scheme (`duo`, the SPA's `neon`: one hue with a wide spread, the
@@ -62,7 +65,7 @@ pub const ECO_FPS: u32 = 30;
 pub struct VizSettings {
     /// `viz.eco` — the switch that means NO animation anywhere.
     pub eco: bool,
-    /// `viz.mode` as stored (`bars`, `scope`, or a value another build wrote).
+    /// `viz.mode` as stored (`off`, `bars`, `scope`, or a value another build wrote).
     pub chosen_mode: String,
     /// What to draw after eco and the vocabulary resolution: `bars`, `scope` or
     /// `off`.
@@ -296,6 +299,24 @@ mod tests {
         let s = VizSettings::from_local(&local);
         assert_eq!(s.scope_orientation, "horizontal");
         assert_eq!(s.scope_colour, "duo");
+    }
+
+    #[test]
+    fn none_is_a_mode_and_draws_nothing_but_leaves_eco_off() {
+        // Reported 2026-12-08: « désactiver les anims de lecture (barres/oscillo)
+        // sans désactiver les autres ». `modes.js#MODES`' own `off` (« Aucune »):
+        // the playback animation stops, eco (and every other animation) stays.
+        let local = LocalSettings {
+            viz_mode: "off".to_owned(),
+            ..LocalSettings::default()
+        };
+        let s = VizSettings::from_local(&local);
+        assert_eq!(s.chosen_mode, "off");
+        assert_eq!(s.mode, "off");
+        assert!(!s.draws(), "no frame loop, no analysis");
+        assert!(!s.needs_wave());
+        assert!(!s.eco, "only the playback animation is off");
+        assert_eq!(s.fps, 60, "the cap is not eco's");
     }
 
     #[test]
