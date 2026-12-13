@@ -236,6 +236,13 @@ class ServerAccountTestCase(_ImportCase):
     def test_linking_deezer_is_rate_limited(self):
         my_accounts.DEEZER_LINK.clear()
         self.as_bob()
+        # The limiter is the point, not Deezer: a refused ARL without the
+        # network (a runner Deezer does not answer would make every try a 503).
+        refused = mock.patch.object(
+            my_accounts, "_deezer_login", side_effect=ProviderAuth("arl", provider="deezer")
+        )
+        refused.start()
+        self.addCleanup(refused.stop)
         codes = [
             self.client.post("/api/me/accounts/deezer", json={"arl": "x"}).status_code
             for _ in range(11)
