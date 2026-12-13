@@ -10,9 +10,10 @@ the records; this server has no such editors, so a mood here is a **set of
 measured bands** over the library and nothing else. The measures are the ones
 ``deezer/analysis.py`` already stores per archived file (``track_analysis``):
 
-* ``energy`` — the 0..1 RANK built by ``neezer/energy.py`` from loudness,
-  dynamic range, spectral centroid, flux, tempo and entropy (Spotify's own
-  definition of energy, re-built from what we measure);
+* ``energy`` — the 0..1 RANK in the library (``energy.ranks``) of the
+  absolute energy ``neezer/energy.py`` builds from loudness, entropy, tempo,
+  percussion, spectral centroid and dynamic range (Spotify's own definition of
+  energy, re-built from what we measure);
 * ``bpm`` with its ``bpm_confidence`` — the beat-tracked tempo, never used
   below ``energy.BPM_TRUSTED``;
 * ``centroid`` — the median spectral centroid (Hz), turned into a 0..1 rank
@@ -86,7 +87,7 @@ WHAT WE REFUSE TO FAKE
 COST
 ----
 ``catalog`` reads the analysis rows and the tracks they belong to in ONE joined
-statement, reuses ``energy.energies()`` for the energy ranks, and keeps the
+statement, reuses ``energy.ranks()`` for the energy ranks, and keeps the
 result ``TTL`` seconds per (person, day) in this process. Assembling a mix is
 pure Python over that cached list; the route serialises only the 40 chosen
 rows. No provider is asked, ever: Deezer being unreachable changes nothing
@@ -400,7 +401,8 @@ def _opening(items, user_id, day, mood_id):
 
 def _build(user, day):
     rows = list(_query(user).tuples())
-    energies = energy.energies()
+    # The RANK of the absolute energy: the bands below are relative on purpose.
+    energies = energy.ranks()
     parsed = []
     centroid_values = {}
     flux_values = {}
