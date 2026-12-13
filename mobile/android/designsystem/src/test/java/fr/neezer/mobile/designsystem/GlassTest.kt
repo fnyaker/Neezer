@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
@@ -175,5 +176,56 @@ class GlassTest {
                 assertTrue("aucune bande sous le verre ($strip)", !inside)
             }
         }
+    }
+
+    /**
+     * The owner's bug: « une ombre aux coins non arrondis dépasse ». The contact
+     * line's σ (0.5–1 dp) is far under the 20 dp radius, yet the layer used to be
+     * a separable RECTANGLE, so the slivers between the bounds and the rounded
+     * outline were painted dark: a square-cornered dot at each corner. Painted
+     * alone on a transparent bitmap, the contact layer must leave the pixels
+     * outside the rounded corner (but inside the bounds) clear, and still draw
+     * its line under the bottom edge.
+     */
+    @Test
+    fun theContactShadowFollowsTheRoundedCornerNotTheBounds() {
+        val density = androidx.compose.ui.unit.Density(2f)
+        // 40 dp of margin on every side so nothing of the shadow is cut.
+        val margin = 80f
+        val size = androidx.compose.ui.geometry.Size(200f * 2f, 100f * 2f)
+        val outline = RoundedCornerShape(NzRadius.card)
+            .createOutline(size, androidx.compose.ui.unit.LayoutDirection.Ltr, density)
+        val layers = nzGlassShadow(outline, size, density, Color(0xFF000000), heavy = false)
+        val contact = layers.first()
+        val bitmap = androidx.compose.ui.graphics.ImageBitmap(
+            (size.width + 2 * margin).toInt(), (size.height + 2 * margin).toInt(),
+        )
+        val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+        androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+            density, androidx.compose.ui.unit.LayoutDirection.Ltr, canvas,
+            androidx.compose.ui.geometry.Size(bitmap.width.toFloat(), bitmap.height.toFloat()),
+        ) {
+            translate(margin, margin) {
+                contact.strips.forEach { strip -> drawRect(contact.brush, strip.topLeft, strip.size) }
+                drawPath(contact.corners, contact.brush)
+            }
+        }
+        val map = bitmap.toPixelMap()
+        val left = margin.toInt()
+        val bottom = (margin + size.height).toInt()
+        val right = (margin + size.width).toInt()
+        val top = margin.toInt()
+        // One px inside the bounds' corners, in the sliver the arc leaves.
+        listOf(
+            map[left + 1, bottom - 2], map[right - 2, bottom - 2],
+            map[left + 1, top + 1], map[right - 2, top + 1],
+        ).forEachIndexed { i, c ->
+            assertTrue("le coin $i hors de l'arrondi n'est pas ombré (alpha ${c.alpha})", c.alpha < 0.02f)
+        }
+        // The line itself is still there under the middle of the bottom edge.
+        val line = map[(left + right) / 2, bottom + 1]
+        assertTrue("le trait de contact existe sous le bord bas (alpha ${line.alpha})", line.alpha > 0.1f)
+        // And nothing under the surface.
+        assertTrue("rien sous le verre", map[(left + right) / 2, bottom - 10].alpha < 0.02f)
     }
 }

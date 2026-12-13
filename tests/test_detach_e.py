@@ -215,6 +215,10 @@ class RoutesTestCase(_Case):
         self.assertEqual(a.get_json(), b.get_json())
 
     def test_probe_of_a_cold_track_is_not_unknown(self):
+        # `resolve` would ask the real Deezer: on a runner Deezer does not
+        # answer, the first probe fails one way and the second (breaker now
+        # open) another. The point here is the id form, not the network.
+        self.provider.resolve = lambda track_id: None
         a = self.get("/api/track/%s/probe" % self.t3.id).get_json()
         b = self.get("/api/track/3/probe").get_json()
         self.assertEqual(a, b)

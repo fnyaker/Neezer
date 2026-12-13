@@ -3,8 +3,10 @@ package fr.neezer.mobile.designsystem
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -14,6 +16,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shader
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawOutline
@@ -179,10 +182,51 @@ internal fun nzGlassShadow(
     // The contact line is ~3/4 of the ambient's ink on every theme (26 % vs
     // 34/46 % of black on Encre and Pochette, 6 % vs 9/14 % of ink on Papier).
     return listOf(
-        nzShadowLayer(box, corners, ink.copy(alpha = ink.alpha * 0.75f), contactBlur / 2f, contactDy),
+        nzContactLayer(outline, ink.copy(alpha = ink.alpha * 0.75f), contactBlur / 2f, contactDy),
         nzShadowLayer(box, corners, ink, ambientBlur / 2f, ambientDy),
     )
 }
+
+/**
+ * The contact line: a blur of 1–2 dp is far SMALLER than the corner radius, so
+ * the separable rectangle of [nzShadowLayer] is wrong here — its four corner
+ * slivers (bounds minus rounded outline) were painted as a square-cornered dark
+ * dot at each corner of the card (the owner's « ombre carrée dans les coins »).
+ * This layer follows the shape instead: the outline moved down by [dy] and grown
+ * by the blur's σ, minus the outline itself — a thin crescent that hugs the
+ * rounded corner, nothing under the surface, no strip, no shader.
+ */
+private fun nzContactLayer(outline: Outline, ink: Color, sigma: Float, dy: Float): NzShadowLayer {
+    val grow = sigma.coerceAtLeast(0.5f)
+    val cast = Path()
+    when (outline) {
+        is Outline.Rounded -> {
+            val r = outline.roundRect
+            cast.addRoundRect(
+                RoundRect(
+                    left = r.left - grow,
+                    top = r.top + dy - grow,
+                    right = r.right + grow,
+                    bottom = r.bottom + dy + grow,
+                    topLeftCornerRadius = r.topLeftCornerRadius.grow(grow),
+                    topRightCornerRadius = r.topRightCornerRadius.grow(grow),
+                    bottomRightCornerRadius = r.bottomRightCornerRadius.grow(grow),
+                    bottomLeftCornerRadius = r.bottomLeftCornerRadius.grow(grow),
+                ),
+            )
+        }
+        is Outline.Rectangle -> cast.addRect(
+            Rect(outline.rect.left - grow, outline.rect.top + dy - grow, outline.rect.right + grow, outline.rect.bottom + dy + grow),
+        )
+        is Outline.Generic -> cast.addPath(outline.path, Offset(0f, dy))
+    }
+    val shape = Path().apply { addOutline(outline) }
+    val crescent = Path().apply { op(cast, shape, PathOperation.Difference) }
+    return NzShadowLayer(SolidColor(ink), emptyList(), crescent)
+}
+
+private fun CornerRadius.grow(by: Float): CornerRadius =
+    if (x <= 0f && y <= 0f) this else CornerRadius(x + by, y + by)
 
 private fun nzShadowLayer(box: Rect, corners: Path, ink: Color, sigma: Float, dy: Float): NzShadowLayer {
     val sd = sigma.coerceAtLeast(0.5f)

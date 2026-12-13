@@ -952,6 +952,12 @@ class RunnerTestCase(_Base):
         episode = self.episode(duration=1300)
         job.enqueue(episode.id, app=self.config)
         os.environ["FAKE_WHISPER_MODE"] = "hang"
+        # The runner yields to the machine's load (workload.load_per_core, rule
+        # 1): on a busy CI runner above 0.8 per core the engine never started
+        # within WAIT. This test is about the STOP, so the load reads idle.
+        idle = mock.patch.object(workload, "load_per_core", lambda: 0.0)
+        idle.start()
+        self.addCleanup(idle.stop)
         thread = threading.Thread(target=lambda: self.drain(limit=1), daemon=True)
         thread.start()
         wait_until(lambda: PodcastTranscript.get().status == "running", "the claim")

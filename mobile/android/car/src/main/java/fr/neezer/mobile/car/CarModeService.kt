@@ -216,6 +216,18 @@ class CarModeService : Service(), CarHost {
                         context.getString(R.string.car_start_blocked_action),
                         start
                     )
+                    .apply {
+                        if (!CarPermissions.canStartAlone(context)) {
+                            val exempt = PendingIntent.getActivity(
+                                context, 15, CarPermissions.startAloneIntent(context), flags
+                            )
+                            addAction(
+                                R.drawable.ic_car,
+                                context.getString(R.string.car_start_alone_action),
+                                exempt
+                            )
+                        }
+                    }
                     .build()
                 NotificationManagerCompat.from(context)
                     .notify(BLOCKED_NOTIFICATION_ID, notification)
@@ -347,22 +359,12 @@ class CarModeService : Service(), CarHost {
             val intent = Intent(context, CarModeService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_MANUAL, false)
-            // Android 15: the overlay permission exempts a background start only
-            // while an overlay of ours is VISIBLE, and the card is not before the
-            // service runs — every automatic start was refused unless the battery
-            // optimisation was off. CarLaunchWindow puts the smallest visible
-            // overlay up first. A start still refused is said (the notification's
-            // action is a start Android always allows).
-            if (CarLaunchWindow.needed(context)) {
-                CarLaunchWindow.startWith(context) {
-                    try {
-                        startForeground(context, intent, notifyBlocked = true)
-                    } finally {
-                        after?.invoke()
-                    }
-                }
-                return
-            }
+            // Android 12+ refuses a background start unless the app is exempt
+            // from battery optimisation (asked by the settings screen as soon as
+            // an automatic trigger is switched on, see
+            // `CarPermissions.canStartAlone`). A start still refused is said:
+            // the notification's action is a start Android always allows, and
+            // it offers the exemption.
             try {
                 startForeground(context, intent, notifyBlocked = true)
             } finally {
@@ -1112,7 +1114,6 @@ class CarModeService : Service(), CarHost {
         if (startForegroundWith(types)) {
             foregrounded = true
             notifKey = notificationKey()
-            CarLaunchWindow.release()
             return true
         }
         // A location grant from a background start can be refused even with
@@ -1122,7 +1123,6 @@ class CarModeService : Service(), CarHost {
         if (fallback != types && startForegroundWith(fallback)) {
             foregrounded = true
             notifKey = notificationKey()
-            CarLaunchWindow.release()
             return true
         }
         // FGS-start restriction (Android 12+) or a revoked FGS permission:
@@ -1546,7 +1546,6 @@ class CarModeService : Service(), CarHost {
     }
 
     override fun onDestroy() {
-        CarLaunchWindow.release()
         destroying = true
         running = false
         main.removeCallbacksAndMessages(null)

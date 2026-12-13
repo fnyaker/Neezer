@@ -693,8 +693,10 @@ jobs:
           key: robolectric-${{ hashFiles('mobile/android/**/build.gradle.kts') }}
           restore-keys: robolectric-
 
+      # `--continue`: a design-system change moves goldens in many modules;
+      # stopping at the first red module showed one changed golden per run.
       - name: The JVM suite
-        run: mobile/tools/ci-gradle.sh testDebugUnitTest -Proborazzi.test.verify=true -PskipRust
+        run: mobile/tools/ci-gradle.sh testDebugUnitTest -Proborazzi.test.verify=true -PskipRust --continue
 
       # A golden that changed ON PURPOSE is re-recorded from the image the run
       # drew. A cloud container has no Android SDK and cannot download artifacts,

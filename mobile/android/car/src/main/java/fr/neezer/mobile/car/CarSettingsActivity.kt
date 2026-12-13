@@ -275,6 +275,7 @@ class CarSettingsActivity : ComponentActivity() {
                 car.gpsTrigger,
             ) {
                 car.gpsTrigger = it
+                if (it) askStartAlone()
                 refreshPermissions()
             }
         )
@@ -291,6 +292,7 @@ class CarSettingsActivity : ComponentActivity() {
                 car.bluetoothTrigger,
             ) {
                 car.bluetoothTrigger = it
+                if (it) askStartAlone()
                 refreshPermissions()
             },
             12
@@ -519,6 +521,16 @@ class CarSettingsActivity : ComponentActivity() {
             toast("Demande d'autorisation impossible")
             refreshPermissions()
         }
+    }
+
+    /**
+     * Switching an automatic trigger on asks at once for the one exemption
+     * that lets Android 12+ start the mode from the background: the system's
+     * own yes/no dialog, shown only while the app is not yet exempt.
+     */
+    private fun askStartAlone() {
+        if (CarPermissions.canStartAlone(this)) return
+        openPermissionSettings(CarPermissions.startAloneIntent(this))
     }
 
     private fun openPermissionSettings(intent: Intent) {
