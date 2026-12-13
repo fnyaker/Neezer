@@ -507,6 +507,19 @@ seconds `Retry-After`; with both workers busy, `503` and `Retry-After: 5` (never
 A POST body over 8 KiB is refused `413` before it is parsed. Each cache write drops expired groups and orphan
 chunks and caps the cache at 512 groups, so a busy screen cannot grow the 256-char `Meta` rows without bound.
 
+## Energy: the descriptors on a fixed scale (`neezer/energy.py`)
+
+The Flow's energy notch and the mood mixes read the stored descriptors, never the audio. **Fixed
+physical anchors, never a rank in the library**: LUFS -24..-7, entropy 0.10..0.70, trusted tempo
+70..175, `pulse` 0.10..0.60, centroid 700..3 200 Hz, LRA 14..4 (weights 0.25/0.25/0.20/0.10/0.12/0.08).
+Measured on the rendered records (`tools/tempo_eval.py --render`, then `_spectral` + `_measure_tempo`;
+the dance ones also through a club limiter): piano 0.13, ambient pad 0.16, low-passed lo-fi 0.13 (0.36
+mastered), house 0.71, techno 0.73, hardstyle 0.72, gabber 0.97. A file the analysis went through with
+NO beat (the attack gate) is calm evidence (tempo and pulse 0), not a missing measure. The renders are
+UNMASTERED (techno -16 LUFS, LRA 17): their energy alone does not separate dance from lo-fi (techno 0.50),
+which is why "heavy" (trusted beat >= 115 with `pulse` >= 0.3, or loud with a beat >= 95, or archetype
+`hard`) is a separate gate. A change here needs no `ANALYSIS_VERSION` bump: nothing is re-measured.
+
 ## Library maintenance: stamped versions, a nightly window, zero impact
 
 **Every stage of a track's analysis carries the generation that produced it**

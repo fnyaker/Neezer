@@ -1504,6 +1504,8 @@ DRIFT_STREAK = 0.1
 DRIFT_STREAK_MAX = 0.3
 #: The start is the genre of this many first titles heard through.
 ORIGIN_TITLES = 2
+#: A candidate under this share of the best one's score is not drawn at all.
+RELEVANCE_FLOOR = 1e-3
 #: Served keys kept per person, and how many people / sessions are remembered.
 SERVED_MAX = 2000
 MEMORY_MAX = 256
@@ -1667,7 +1669,7 @@ def _offer_aimed(pool, user, taste, aim, rng, info, skip):
     ids = [t for t, e in info.energy.items()
            if t not in pool and t not in skip and en.admits(e, t in info.heavy, aim)]
     if not ids:
-        return
+        return 0
     if len(ids) > TOP_UP_SAMPLE:
         ids = rng.sample(ids, TOP_UP_SAMPLE)
     cutoff = _recent_cutoff()
@@ -1681,6 +1683,7 @@ def _offer_aimed(pool, user, taste, aim, rng, info, skip):
     hist = taste.history
     genres = taste.top_genres(6)
     styles = {}
+    added = 0
     for tid, aid in rows:
         if hist.rejected(tid) or tid in taste.dislikes.excluded:
             continue
@@ -1690,7 +1693,10 @@ def _offer_aimed(pool, user, taste, aim, rng, info, skip):
             c.plays = hist.plays.get(tid, 0)
         else:
             c = _genre_cand(tid, aid, info.style.get(tid), genres, styles)
-        pool.setdefault(tid, c)
+        if tid not in pool:
+            pool[tid] = c
+            added += 1
+    return added
 
 
 def _energy_aim(session, energies, origin_energy=None):
@@ -1721,7 +1727,9 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
     pool = _session_pool(user, level, sid or "-", rng, styles)
     taste = profile(user)
     fb = feedback(user)
-    memo = _memo(user, sid or "-")
+    # Without a session id (an older player) nothing is remembered between
+    # calls: the start is read from what it sends.
+    memo = _memo(user, sid) if sid else _Memory()
     info = en.info()
     energies = info.energy
     exclude = set(exclude)
@@ -1810,9 +1818,9 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
 
     cands = candidates()
     if notch and len(unrepeated(cands)) < TOP_UP_UNDER:
-        _offer_aimed(pool, user, taste, aim, rng, info, exclude)
-        _dedupe_library(pool)
-        cands = candidates()
+        if _offer_aimed(pool, user, taste, aim, rng, info, exclude):
+            _dedupe_library(pool)
+            cands = candidates()
     if notch and not cands and aim > en.CALM_UPTO:
         # Nothing at all near a lively notch: the closest still answer.
         notch = False
@@ -1875,8 +1883,11 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
         x = (c.dist - level) / (BAND * widen)
         return math.exp(-x * x) * (0.35 + 0.65 * c.rel)
 
+    def steered(c):
+        return base(c) * c.mult * mult.get(c.key, 1.0) * e_fit(c)
+
     def score(c):
-        s = base(c) * c.mult * mult.get(c.key, 1.0) * e_fit(c) * feedback_of(c, fb)
+        s = steered(c) * feedback_of(c, fb)
         if style_fit is not None:
             s *= style_fit(_cand_style(c, info))
         return max(1e-300, s)
@@ -1884,14 +1895,17 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
     # Known titles keep their share of the Flow (known_share), times how much
     # of each group the session and the notch leave standing: with "Intense"
     # asked of a person who plays calm records, their own titles mostly drop
-    # out instead of taking half the picks.
+    # out instead of taking half the picks. The start's genre and the
+    # per-title feedback choose INSIDE a group, not between them: counted in
+    # the share, a Flow kept near its start ran out of new titles near it
+    # first and its known share rose from 38 to 50 % (the ten-hour day).
     share = known_share(level)
     known = [c for c in cands.values() if c.dist == 0.0]
     other = _one_per_title([c for c in cands.values() if c.dist > 0.0])
 
     def kept(group):
         b = sum(base(c) for c in group)
-        return sum(score(c) for c in group) / b if b > 0 else 0.0
+        return sum(steered(c) for c in group) / b if b > 0 else 0.0
 
     wk = share * kept(known) if known else 0.0
     wo = (1.0 - share) * kept(other) if other else 0.0
@@ -1899,6 +1913,11 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
 
     items = [mix.Item(c.key, score(c), artist=_artist_key(c), track=c.track, payload=c)
              for c in group]
+    # What weighs next to nothing is not a candidate: the assembler's artist
+    # gap would otherwise reach past the last near titles for one of them (a
+    # far favourite, measured: 1-3 lo-fi titles in 100 of a techno session).
+    top = max((it.score for it in items), default=0.0)
+    items = [it for it in items if it.score >= top * RELEVANCE_FLOOR]
     fixed = []
     if recent:
         rows = dict(Track.select(Track.id, Track.artist).where(Track.id.in_(list(recent)[-6:])).tuples())

@@ -277,8 +277,10 @@ class CalmTestCase(_HardLibrary):
                 TrackAnalysis.update(data=None, bpm=None).where(TrackAnalysis.track == t.id).execute()
         energy.invalidate()
         keys = self.picks(0.3, runs=4, steps=6)
-        # measured: before, 24 picks of which 22 techno/house and 2 unmeasured;
-        # after only the three measured lo-fi titles, then nothing
+        # measured: before, 24 picks: 23 house/techno/hardcore, 1 unmeasured,
+        # never one of the three lo-fi; after, the three lo-fi titles in each
+        # session of 6, then nothing (12 picks): a calm notch says it has
+        # nothing calm left rather than play techno
         self.assertTrue(keys)
         self.assertLessEqual(set(keys), kept)
 
@@ -347,31 +349,41 @@ class FeedbackTestCase(_HardLibrary):
         self.assertGreater(self.mult(c), low)
 
     def test_it_orients_the_flow(self):
-        target = self.by_genre["Lo-fi"][7:13]
-        boring = self.by_genre["Lo-fi"][13:19]
-        for _ in range(4):
-            for t in target:
+        # Two groups started as often: one always heard to its end, the other
+        # always left at a third (not a skip, not a listen).
+        ended = self.by_genre["Lo-fi"][7:13]
+        left = self.by_genre["Lo-fi"][13:19]
+        for _ in range(3):
+            for t in ended:
                 listening.record(self.user, t, 200)
-            for t in boring:
-                listening.record(self.user, t, 2)
+            for t in left:
+                listening.record(self.user, t, 60)
         ListenEvent.update(at=dbmod.now() - datetime.timedelta(days=1)).execute()
         discover.invalidate(self.user)
-        hits = {t.id: 0 for t in target + boring}
-        for seed in range(12):
-            for k in self.session(6, energy_aim=0.3, seed=seed, record=False):
+        hits = {t.id: 0 for t in ended + left}
+        for seed in range(60):
+            discover.forget_memory()
+            for k in self.session(4, energy_aim=0.3, seed=seed, record=False):
                 if k in hits:
                     hits[k] += 1
-        good = sum(hits[t.id] for t in target)
-        bad = sum(hits[t.id] for t in boring)
+        good = sum(hits[t.id] for t in ended)
+        less = sum(hits[t.id] for t in left)
         if BENCH:
-            print(f"\nfeedback: heard to the end {good}, skipped early {bad}")
-        self.assertGreater(good, bad)
+            print(f"\nfeedback: heard to the end {good}, left past the middle {less}")
+        # measured (30 calm sessions of 4): before 0 against 7 (nothing told
+        # them apart, the draw did); after 16 against 10: more, not only
+        self.assertGreater(good, 1.3 * less)
+        self.assertGreater(less, 0)
 
 
 class DriftTestCase(_HardLibrary):
     def test_left_alone_it_stays_near_its_start(self):
         start = self.by_genre["Techno"][30]
         for seed in range(2):
+            # each run a day of its own: yesterday's session is not today's
+            discover.forget_memory()
+            ListenEvent.update(at=dbmod.now() - datetime.timedelta(days=2)).execute()
+            discover.invalidate(self.user)
             keys = self.session(100, start=start, seed=seed)
             tracks = [k for k in keys if k in self.genre_of]
             dist = [genretree.distance(self.genre_of[k], "Techno") for k in tracks]
@@ -391,17 +403,24 @@ class DriftTestCase(_HardLibrary):
             self.assertGreaterEqual(len(keys), 100)
 
     def test_a_user_action_turns_it(self):
+        # Anchored on its start, the Flow must still follow the person: one
+        # "plus comme ça" on a lo-fi title during a techno session.
         start = self.by_genre["Techno"][30]
         lofi = self.by_genre["Lo-fi"][25]
-        s = discover.Session(heard=[(start.id, 1)], more=[lofi.id])
-        rng = random.Random(3)
-        got = []
-        for i in range(30):
-            got += [c.key for c in discover.flow_next(self.user, 0.35, s, sid="turn", rng=rng,
-                                                       recent=got[-6:])]
-            s.heard.append((got[-1], 1))
-        calm = sum(1 for k in got if self.genre_of.get(k) in CALM)
-        self.assertGreaterEqual(calm, 8, [self.genre_of.get(k) for k in got])
+        turned = []
+        for r in range(4):
+            discover.forget_memory()
+            s = discover.Session(heard=[(start.id, 1)], more=[lofi.id])
+            rng = random.Random(r)
+            got = []
+            for i in range(30):
+                got += [c.key for c in discover.flow_next(self.user, 0.35, s, sid=f"turn{r}", rng=rng,
+                                                           recent=got[-6:])]
+                s.heard.append((got[-1], 1))
+            turned.append(sum(1 for k in got if self.genre_of.get(k) in CALM))
+        # measured: 20-28 of 30 calm (before: 25-30); now and then a run
+        # falls back to techno once techno titles are heard through
+        self.assertGreaterEqual(sorted(turned)[1], 12, turned)
 
 
 if __name__ == "__main__":

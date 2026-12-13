@@ -920,12 +920,39 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   hold, family ids included). At most 6 styles, names resolved by the tree (an unknown name is a 400, not "everything");
   a style the person never played has no taste and rests on the library's titles of that genre. The choice lives on the
   device (`flow.styles`) and rides in the session body.
-- **Energy** (`neezer/energy.py`, `user_taste.energy`): a 0..1 RANK in the library from the analysis (LUFS,
-  −LRA, centroid, flux peak, entropy, the tempo only when its confidence >= 0.3 — Spotify's energy, re-built from
-  what we measure), cached 10 min and rebuilt on a background thread. The notch (Très calme 0.1 … Intense 0.9, or
-  Libre) is a Gaussian fit of width 0.12 with the distance band widened ×2, so it HOLDS (measured 100 % of 40 picks
-  in the right cluster) instead of nudging; an unmeasured title weighs 0.3. With Libre, four titles heard through
-  set a soft aim.
+- **Energy** (`neezer/energy.py`, `user_taste.energy`) is ABSOLUTE, one scale for every library: a weighted
+  mean of LUFS (-24..-7, 0.25), spectral entropy (0.10..0.70, 0.25), trusted tempo (70..175 BPM, 0.20; a
+  measured file with NO beat reads 0), `pulse` (0.10..0.60, 0.10), centroid (700..3 200 Hz, 0.12), LRA
+  (14..4 LU, 0.08); needs half the weights measured, else None. It was a RANK in the library: in a library
+  that is mostly hard dance the calm 30 % is house and techno, and « Calme » played them (66 of 72 picks on
+  `tests/test_flow_behaviour.py`, 0 since). **Heavy** apart: trusted beat >= 115 BPM with `pulse` >= 0.3, or
+  > -10 LUFS with a beat >= 95, or archetype `hard` (every four-on-the-floor record rendered and measured is
+  heavy, mastered or not; no lo-fi/piano/ambient one). A notch is a PROMISE (`energy.admits`): a calm one
+  (<= 0.35) takes nothing heavy, nothing unmeasured (it weighed 0.3, more than a lo-fi title two notches
+  off) and nothing over aim + 0.12; the others nothing past ±0.25 (unknown weighs 0.05). Too few admitted in
+  the session's pool (< 40): the library's titles at that energy are drawn in (`_offer_aimed`, one
+  statement). Nothing calm left: `[]` (the player says « Rien à proposer »), never techno. The mood mixes
+  read `energy.ranks()` (relative on purpose). No re-measure: the model reads stored numbers, so changing
+  it needs no backfill and no migration.
+- **Per-title feedback** (`discover.feedback`, from `listen_event.listened`, no client change): +1 heard to
+  >= 90 %, +0.4 a listen, -1 a skip under 30 s or 15 %, -0.4 left before half; summed with a 60-day
+  half-life, weight `exp(tanh-squashed 0.1·sum)` in [0.6, 1.5] (one event ≈ ±10 %, saturating, never past
+  the caps). A known title's rise is divided like its satiation (`1+plays/10`): undamped, the loops took
+  the cap and came back (6 -> 15 % of the ten-hour day). Cached 120 s, one statement.
+- **No drift** (`discover._origin`, `_style_fit`): the session's START is its styles, else the genre of its
+  first two titles heard through (the first title picked until then); every candidate weighs
+  `exp(-(max(0, d - slack)/0.12)²)`, `d` the tree distance to the start, slack 0.15 + 0.0015/title up to
+  0.35, + 0.1 per skip in a row after the first (max 0.3). « Plus comme ça » adds the title's genre to the
+  start: only the person turns it. Left alone 100 titles from techno: 1-62 at distance 1 before, 0 after
+  (mean 0.11-0.16). With no notch the implicit aim is half the session's starting energy. The start and
+  the feedback choose INSIDE a group, never the known share (counted in it, the known share rose 38 -> 50 %
+  on the ten-hour day), and a candidate under 1e-3 of the best is not drawn (the artist gap reached past
+  the last near titles for a far favourite: 1-3 lo-fi titles in 100 of techno).
+- **No repeats**: the 12 h rule reads the log WITH skips (`feedback().last`) and the server remembers
+  what it served per person (key and `match_key`, 12 h, 2 000), so a skipped title, a catalogue title
+  (no row to log) and a new session (empty queue) no longer bring titles back (2-17 of 100 -> 0). Too few
+  left: the longest unheard first, not everything (that looped the last three). The route adds
+  `deezer:<id>` for every heard id (a catalogue title used to be dropped from `heard`).
 - **"Je n'aime pas"** (`neezer/dislikes.py`, `track_dislike`, schema `20261031`, `POST /api/dislike`) is about
   RECOMMENDATIONS only (Deezer's "Ne pas recommander", Spotify's taste-profile exclusion): the title, its other rows
   (`match_key`) and the neighbours at >= 0.9 among the first 3 of EITHER list leave the radios, the Flow and the
