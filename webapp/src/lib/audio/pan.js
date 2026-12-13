@@ -3,7 +3,7 @@
 // WHERE IT LIVES. The processed path inserts this stage in graph.js, between
 // the graph's output node and its look-ahead delay:
 //
-//   … → limiter → output ─┬─ [mono gain → stereo panner] → look-ahead → destination
+//   … → limiter → output ─┬─ [mono gain → stereo panner → limiter] → look-ahead → destination
 //                         └─ analysisBus → analysers, scope, rhythm   (PRE-stage)
 //
 // The readers of the sound tap the OUTPUT node itself, so the rhythm analyser,
@@ -52,6 +52,13 @@
 // must keep reading), and a √2 make-up would put a full-scale mono fold 3 dB
 // over the limiter's ceiling at a hard pan. A mono signal can never clip this
 // stage as it stands. The volume control is right above it.
+//
+// A STEREO balance can: the spec's stereo branch folds the far channel into
+// the near one (R + L·sin), up to +6 dB at a hard pan on a full-scale master.
+// So the wet path ends on a limiter of its own (graph.js#panLimiter, the main
+// limiter's settings): the last node the ear path crosses is always a limiter
+// (the person's rule, 2026-12-13). It is in the path only while the stage is,
+// and adds its look-ahead (6 ms in Chromium) only there.
 //
 // The two settings are persisted under `audio.mono` (boolean) and
 // `audio.balance` (number, -1..1), read and written HERE with plain

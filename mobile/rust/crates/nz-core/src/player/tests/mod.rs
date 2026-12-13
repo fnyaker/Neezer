@@ -162,6 +162,9 @@ pub struct BenchState {
     /// How many of the next `POST /api/gains` the server answers `503` (a
     /// server busy for a moment, a link that dropped one request).
     pub gains_failures: AtomicUsize,
+    /// How long `GET /api/audio/edges/<id>` takes to answer, in milliseconds:
+    /// the round trip the worker's priming pays on a mobile link.
+    pub edges_delay_ms: std::sync::atomic::AtomicU64,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -314,6 +317,11 @@ impl Bench {
     /// The next `count` `POST /api/gains` answer `503`.
     pub fn fail_gains(&self, count: usize) {
         self.state.gains_failures.store(count, Ordering::SeqCst);
+    }
+
+    /// `GET /api/audio/edges/<id>` answers after `ms` (a slow link's round trip).
+    pub fn delay_edges(&self, ms: u64) {
+        self.state.edges_delay_ms.store(ms, Ordering::SeqCst);
     }
 
     /// `POST /api/listen` answers after `ms` (a slow link's round trip).
@@ -681,6 +689,10 @@ fn route(
         }
         ("GET", path) if path.starts_with("/api/audio/edges/") => {
             let id = path.trim_start_matches("/api/audio/edges/");
+            let delay = state.edges_delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                thread::sleep(Duration::from_millis(delay));
+            }
             let edges = state
                 .tracks
                 .lock()

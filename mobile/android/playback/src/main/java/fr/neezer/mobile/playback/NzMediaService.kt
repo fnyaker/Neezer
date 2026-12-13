@@ -280,8 +280,14 @@ class NzMediaService : MediaLibraryService() {
         action.ducked?.let { ducked -> api?.setDucked(ducked) }
     }
 
+    /**
+     * A headset unplugged, a Bluetooth sink gone: the pause is immediate, never
+     * the soft ramp « Adoucir les changements manuels » gives every other pause —
+     * Android routes the stream to the speaker, and a fade would play out of it.
+     */
     private fun pauseForNoise() {
-        nzPlayer?.pause()
+        val engine = api
+        if (engine != null) engine.pauseNow(System.nanoTime().toULong()) else nzPlayer?.pause()
         focus?.abandon()
     }
 

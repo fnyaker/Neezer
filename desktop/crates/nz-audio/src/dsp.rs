@@ -4,11 +4,26 @@
 //! volume is `element.volume`, upstream of the whole graph):
 //!
 //! ```text
-//!   voice A → gain(A) → fade(A) ─┐
-//!   voice B → gain(B) → fade(B) ─┼→ volume → EQ[0..9] → bass → bass comp → limiter
-//!                                │              (the master chain, on the SUM)
-//!                                └→ mute → analysis tap → mono/balance
+//!   voice A → gain(A) · fade(A) · transport ─┐
+//!   voice B → gain(B) · fade(B) · transport ─┼→ volume → EQ[0..9] → bass → bass comp
+//!                                            │        (the TONE stage, on the SUM)
+//!                                            └→ mute → analysis tap → mono/balance → LIMITER
 //! ```
+//!
+//! **The order is the owner's rule (2026-12-13), the same on the web and the
+//! phone**: the loudness normalisation and the person's volume come FIRST, the
+//! tone (EQ, bass lift and its compressor, the mono/balance) after them, and the
+//! safety limiter LAST, right before the device. A volume lowered takes the
+//! signal out of the limiter instead of being squashed after it; a hard balance
+//! (`L + R` on one side, up to +6 dB) or a crossfade of two correlated tracks is
+//! caught by the limiter instead of clipping at the converter. The mute is a gate
+//! (it can only lower) before the tap, so a muted player shows a flat
+//! visualiser and the limiter's input is exact zeros. The analysis tap keeps the
+//! original stereo image (before mono/balance, as `graph.js` taps `output`).
+//! The limiter is in the path whenever something can push the sum over full
+//! scale — an EQ band, the bass lift, the normalisation, a crossfade, mono or
+//! balance (the web's `effectsOn`) — and out of it otherwise, so the default
+//! path stays bit-transparent.
 //!
 //! **Per voice** is the normalisation gain and the fade envelope: during a
 //! crossfade two tracks are audible at once, each with its own loudness, so a
@@ -311,25 +326,49 @@ pub struct Snapshot {
     pub fade: FadeSettings,
 }
 
-/// The master chain: the EQ and the bass lift on the mix, with the chain's own
-/// compressor and limiter behind them.
+/// The master chain: the tone (EQ, bass lift and its compressor) on the mix,
+/// and — run separately, LAST — the safety limiter.
 ///
 /// `sync` is called once per buffer: it copies whatever changed into the chain
 /// (a coefficient recomputation only happens on a change, `Chain::set_eq`
 /// returns early when the value is the one it already has).
 pub(crate) struct Master {
     chain: Chain,
+    limiter: nscore::dsp::Compressor,
+    /// Something in the path can push the sum over full scale (module doc).
+    limiting: bool,
+    meter_on: bool,
+    meter: nscore::dsp::ChainMeter,
     applied: Snapshot,
 }
 
 impl Master {
     pub(crate) fn new(sample_rate: u32) -> Self {
+        // Two channels: the mixer's format is stereo, and the device layout
+        // is the output's business (mono devices get the down-mix there).
+        let mut chain = Chain::new(sample_rate as f32, 2);
+        // The limiter is NOT the tone's last stage any more: mono/balance and
+        // the mute run between the two (`limit`).
+        chain.set_limiter(false);
         Self {
-            // Two channels: the mixer's format is stereo, and the device layout
-            // is the output's business (mono devices get the down-mix there).
-            chain: Chain::new(sample_rate as f32, 2),
+            chain,
+            limiter: nscore::dsp::Compressor::limiter(f64::from(sample_rate.max(1))),
+            limiting: false,
+            meter_on: false,
+            meter: nscore::dsp::ChainMeter::SILENT,
             applied: Settings::default().snapshot(),
         }
+    }
+
+    /// Whether `spec` puts anything in the path that can raise the level past
+    /// full scale (the web's `effectsOn`): only then is the limiter heard.
+    fn wants_limiter(spec: &Snapshot) -> bool {
+        spec.eq.iter().any(|db| *db != 0.0)
+            || spec.bass > 0.0
+            || spec.normalization != Normalization::Off
+            || spec.fade.enabled
+            || spec.mono
+            || spec.balance.abs() >= CENTRE_EPS
     }
 
     pub(crate) fn sync(&mut self, spec: &Snapshot) {
@@ -343,22 +382,81 @@ impl Master {
         if spec.bass != self.applied.bass {
             self.chain.set_bass(spec.bass);
         }
+        let limiting = Self::wants_limiter(spec);
+        if !limiting && self.limiting {
+            self.limiter.clear();
+        }
+        self.limiting = limiting;
         self.applied = *spec;
     }
 
-    /// The EQ, the bass lift, its compressor and the safety limiter, in place.
-    pub(crate) fn process(&mut self, buf: &mut [f32], frames: usize) {
+    /// The tone stage, in place: the EQ, the bass lift and its compressor.
+    pub(crate) fn tone(&mut self, buf: &mut [f32], frames: usize) {
         self.chain.process(buf, frames);
+    }
+
+    /// The safety limiter, in place: the LAST stage before the device. It also
+    /// measures the equalizer card's two numbers (MB12) when asked: the peak
+    /// that reaches it and the reduction it applied, on the same buffer.
+    pub(crate) fn limit(&mut self, buf: &mut [f32], frames: usize) {
+        let frames = frames.min(buf.len() / 2);
+        if !self.limiting && !self.meter_on {
+            return;
+        }
+        let mut pre_max = 0f64;
+        let mut post_max = 0f64;
+        for frame in buf[..frames * 2].as_chunks_mut::<2>().0 {
+            let peak = f64::from(frame[0].abs().max(frame[1].abs()));
+            let gain = if self.limiting {
+                self.limiter.gain(peak)
+            } else {
+                1.0
+            };
+            if gain != 1.0 {
+                frame[0] = (f64::from(frame[0]) * gain) as f32;
+                frame[1] = (f64::from(frame[1]) * gain) as f32;
+            }
+            if self.meter_on {
+                pre_max = pre_max.max(peak);
+                post_max = post_max.max(peak * gain);
+            }
+        }
+        if self.meter_on {
+            let db_of = |x: f64| {
+                if x > 0.0 {
+                    (20.0 * x.log10()).max(nscore::dsp::METER_FLOOR_DB)
+                } else {
+                    nscore::dsp::METER_FLOOR_DB
+                }
+            };
+            let pre = db_of(pre_max);
+            let post = db_of(post_max);
+            self.meter = nscore::dsp::ChainMeter {
+                peak_db: pre,
+                reduction_db: (pre - post).max(0.0),
+            };
+        }
+    }
+
+    /// The tone and the limiter back to back, nothing between them: what the
+    /// tests of the tone alone measure.
+    #[cfg(test)]
+    pub(crate) fn process(&mut self, buf: &mut [f32], frames: usize) {
+        self.tone(buf, frames);
+        self.limit(buf, frames);
     }
 
     /// The equalizer card's meter, on only while that card is on screen (MB12).
     pub(crate) fn set_meter(&mut self, on: bool) {
-        self.chain.set_meter(on);
+        self.meter_on = on;
+        if !on {
+            self.meter = nscore::dsp::ChainMeter::SILENT;
+        }
     }
 
     /// The last buffer's pre-limiter peak and limiter reduction.
     pub(crate) fn meter(&self) -> nscore::dsp::ChainMeter {
-        self.chain.meter()
+        self.meter
     }
 
     /// The chain's own filter, for the acceptance test: what the callback's

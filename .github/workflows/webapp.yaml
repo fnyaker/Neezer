@@ -141,6 +141,12 @@ jobs:
       # transport effect restarted the finished track and the next one played.
       - name: Player (sleep timer, podcast speed)
         run: node test/player/run.mjs
+      # What is HEARD at a pause and at a change of title, measured on the
+      # graph's output: a softened pause/play is a ramp, a skip in the middle
+      # of a fade never steps a title's gain, a burst of « Suivant » fetches
+      # and plays only the last one (6/25 red on master, 2026-12-13).
+      - name: Transitions heard (pause/play ramps, skip mid-fade, a burst of skips)
+        run: node test/gainramp/run.mjs
       # One tap on « Suivant » in the Flow skipped two titles (the Flow's own
       # end-of-queue request and the player's continuation both moved the
       # queue), and nothing followed the playing title for most of each track.

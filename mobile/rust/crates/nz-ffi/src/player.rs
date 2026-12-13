@@ -564,6 +564,16 @@ impl PlayerApi {
         }
     }
 
+    /// Pause with no fade: the audio became noisy (a headset unplugged, a
+    /// Bluetooth sink gone). Every other pause — the notification, a headset
+    /// button, the car, a remote, the audio focus — is `command(Pause)` and is
+    /// softened when « Adoucir les changements manuels » is on.
+    pub fn pause_now(&self, tap_ns: u64) {
+        if let Some(player) = self.player() {
+            player.pause_now(tap_ns);
+        }
+    }
+
     /// The audio focus said "can duck": the ramp goes to 0.2 and back.
     pub fn set_ducked(&self, ducked: bool) {
         if let Some(player) = self.player() {
