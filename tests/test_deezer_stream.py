@@ -1352,11 +1352,16 @@ class StreamRouteTestCase(_CdnMixin, unittest.TestCase):
             sorted((sid, Priority.BULK) for sid in skipped),
             "a skipped track was re-queued ahead of the one being played",
         )
-        self.assertEqual(
-            [f for f in self._files(self.archive_dir) if ".part" in f],
-            [],
+        # The `.part` goes in the producer's last step, after `finished` is
+        # set: waited on (same 1.5 s bound), not sampled the instant after.
+        self.assertTrue(
+            wait_until(
+                lambda: not [f for f in self._files(self.archive_dir) if ".part" in f],
+                timeout=1.5,
+            ),
             "an orphaned download left a .part behind",
         )
+        self.assertLess(time.monotonic() - stopped, 1.5)
         for sid in skipped:
             self.assertFalse(os.path.exists(Track[ids.track_uuid(sid)].path))
 
