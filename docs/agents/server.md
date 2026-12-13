@@ -892,7 +892,17 @@ Tests: `tests/test_search_affinity.py` (fails on the plain order).
   count more and widen the distance band (x1.5 per skip after the first, max x3; Spotify's sequential-skip work,
   Meggetto et al. CIKM 2021): without that, five skips in a row left 90-97 % of the same genre, because a near genre
   only falls to x0.19 and a far one is outside the band; measured 97 / 90 / 80 / 27 % after 1 / 2 / 3 / 5. One title
-  heard through ends the streak. "Plus comme ça" also adds its own neighbours. Cost on 8 000 titles
+  heard through ends the streak. "Plus comme ça" also adds its own neighbours.
+  **"Plus comme ça" re-anchors EVERYTHING the session is anchored on**: its genre joins the start (`_origin`)
+  AND its energy replaces the start's energy in the implicit aim (`_energy_aim`, `_asked_energy`). The start's
+  energy is the mean of the first 3 titles heard through, i.e. of what the draw offered right after the press:
+  one house bridge there (0.75 vs lo-fi 0.31) froze it at 0.61 and the 0.19 band held lo-fi at x0.1 for the
+  rest of the session — 28 of 288 sessions (24 libraries x 12 draws) played < 15 calm titles of 30 after a press
+  on a lo-fi title, 24 of them 1-10; after, 20-28 in every one; with two house titles heard first, 0 before in
+  every run, 22-28 after (`DriftTestCase`). An explicit signal outranks the implicit ones it is mixed with
+  (Rocchio; Jawaheer et al. HetRec 2010; Hu, Koren & Volinsky 2008). The test library's ids are uuid4, so its
+  draw differs EVERY process (not PYTHONHASHSEED): a Flow test asserts the minimum over many draws, never
+  one draw or the second worst. Cost on 8 000 titles
   (`tools/perf_api.py --archived`): the first pick of a session 284 ms cold (pool + energy map), then 18-22 ms,
   11 statements, ~400 B gzip; the old `/api/flow` (kept for older apps) was 220 ms and 4.7 KB every refill.
 - **The explorer** (`neezer/deezer/explorer.py`, table `discovery` schema `20261102`, `GET|PUT /api/explorer`, the *Exploration

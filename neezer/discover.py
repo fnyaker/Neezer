@@ -1699,21 +1699,49 @@ def _offer_aimed(pool, user, taste, aim, rng, info, skip):
     return added
 
 
+def _asked_energy(session, energies):
+    """The energy "plus comme ça" asked for: the pressed titles' own, the
+    newest weighing most (``EXPLICIT_FADE`` per press back); None when none
+    of them is measured."""
+    total = weight = 0.0
+    for j, tid in enumerate(reversed(session.more[-8:])):
+        e = energies.get(tid)
+        if e is not None:
+            w = EXPLICIT_FADE ** j
+            total += w * e
+            weight += w
+    return total / weight if weight else None
+
+
 def _energy_aim(session, energies, origin_energy=None):
     """The aim and the band it is held to: the notch, else — once enough was
     heard through — a softer aim at what was, half of it the energy the
-    session STARTED at (so the aim does not wander with the titles either)."""
+    session STARTED at (so the aim does not wander with the titles either).
+
+    "Plus comme ça" moves that start: the energy of the titles pressed takes
+    its place, as the pressed title's genre joins the start (``_origin``).
+    The start's energy is the mean of the first titles heard through, i.e. of
+    what the draw happened to offer right after the press: one bridge title
+    there (a house neighbour of a lo-fi title, energy 0.75 against 0.31) set
+    it at 0.61 for good and the band (0.19) then held lo-fi at x0.1 — a tenth
+    of the sessions played 1 calm title in 30 after a press on a calm one
+    (tests/test_flow_behaviour.py, DriftTestCase). An explicit signal outranks
+    the implicit ones it is mixed with (Rocchio; Jawaheer, Szomszor &
+    Kostkova, HetRec 2010; Hu, Koren & Volinsky, ICDM 2008: implicit feedback
+    is a preference at low confidence)."""
     from . import energy as en
 
     if session.energy is not None:
         return session.energy, en.BAND
+    asked = _asked_energy(session, energies)
+    anchor = asked if asked is not None else origin_energy
     liked = [energies.get(t) for t, o in session.heard if o > 0]
     liked = [e for e in liked if e is not None]
     if len(liked) >= IMPLICIT_AFTER:
         recent = liked[-8:]
         aim = sum(recent) / len(recent)
-        if origin_energy is not None:
-            aim = 0.5 * (aim + origin_energy)
+        if anchor is not None:
+            aim = 0.5 * (aim + anchor)
         return aim, en.BAND * IMPLICIT_WIDEN
     return None, en.BAND
 
