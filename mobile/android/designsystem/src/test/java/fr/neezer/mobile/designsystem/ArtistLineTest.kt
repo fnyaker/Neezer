@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
@@ -69,6 +70,30 @@ class ArtistLineTest {
             }
         }
         rule.waitForIdle()
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun zzNativeLongPress() {
+        render(row("Alpha", listOf(alpha)))
+        rule.onNodeWithText("Alpha", useUnmergedTree = true).performTouchInput { longClick(center) }
+        rule.waitForIdle()
+        assertEquals(listOf("artist-menu:27"), calls)
+    }
+
+    @Test
+    fun zzDiagnostic() {
+        render(row("Alpha, Beta", listOf(alpha, beta)))
+        val text = rule.onNodeWithText("Alpha, Beta", useUnmergedTree = true).fetchSemanticsNode()
+        val all = rule.onRoot(useUnmergedTree = true).fetchSemanticsNode()
+        val sb = StringBuilder()
+        fun dump(n: androidx.compose.ui.semantics.SemanticsNode, depth: Int) {
+            sb.append("\nDIAG " + "  ".repeat(depth) + n.id + " " + n.boundsInRoot + " " + n.config.toString().take(300))
+            n.children.forEach { dump(it, depth + 1) }
+        }
+        dump(all, 0)
+        sb.append("\nDIAG text bounds=" + text.boundsInRoot + " actions=" + text.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.CustomActions)?.map { it.label })
+        org.junit.Assert.fail(sb.toString())
     }
 
     // -- the ranges ------------------------------------------------------------
