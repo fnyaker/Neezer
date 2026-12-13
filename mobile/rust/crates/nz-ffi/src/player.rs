@@ -119,6 +119,12 @@ pub struct TrackRef {
     pub duration_s: u32,
     pub episode: bool,
     pub liked: bool,
+    /// Each credited artist with the page it opens, main first (the list row's
+    /// `artist_refs`): the queue keeps them, so the full player and the queue
+    /// open the artist tapped in « A, B ». Defaulted so the Kotlin constructors
+    /// written before it stay valid.
+    #[uniffi(default)]
+    pub artist_refs: Vec<crate::actions::MenuPerson>,
 }
 
 /// What the queue was started from, so the Flow can refill and the history can
@@ -152,6 +158,10 @@ pub struct NowPlaying {
     /// Defaulted so the Kotlin constructors written before it stay valid.
     #[uniffi(default = None)]
     pub channel_id: Option<String>,
+    /// Each credited artist with its page, main first: the artist line opens
+    /// the one tapped (`ArtistLine.svelte`). Empty for an episode.
+    #[uniffi(default)]
+    pub artist_refs: Vec<crate::actions::MenuPerson>,
 }
 
 /// The whole player, pushed on every CHANGE and never on a timer.
@@ -468,6 +478,7 @@ impl PlayerApi {
                     duration_s: row.duration_s,
                     episode: false,
                     liked: row.liked,
+                    artist_refs: people(row.artist_refs),
                 })
                 .collect(),
             None => Vec::new(),
@@ -921,7 +932,26 @@ fn core_track(track: TrackRef) -> core::TrackRef {
         duration_s: track.duration_s,
         episode: track.episode,
         liked: track.liked,
+        artist_refs: track
+            .artist_refs
+            .into_iter()
+            .filter(|credit| !credit.id.is_empty() && !credit.name.is_empty())
+            .map(|credit| nz_core::lists::ArtistRef {
+                id: credit.id,
+                name: credit.name,
+            })
+            .collect(),
     }
+}
+
+/// The core's credits as the FFI's own record (the menu's `MenuPerson`).
+pub(crate) fn people(refs: Vec<nz_core::lists::ArtistRef>) -> Vec<crate::actions::MenuPerson> {
+    refs.into_iter()
+        .map(|credit| crate::actions::MenuPerson {
+            id: credit.id,
+            name: credit.name,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -938,6 +968,7 @@ fn track_ref(track: core::TrackRef) -> TrackRef {
         duration_s: track.duration_s,
         episode: track.episode,
         liked: track.liked,
+        artist_refs: people(track.artist_refs),
     }
 }
 
@@ -966,6 +997,7 @@ fn snapshot_of(snapshot: core::Snapshot) -> PlayerSnapshot {
             source: now.source,
             liked: now.liked,
             channel_id: now.channel_id,
+            artist_refs: people(now.artist_refs),
         }),
         index: snapshot.index,
         len: snapshot.len,
@@ -1378,6 +1410,60 @@ mod tests {
 
     /// Every transport command crosses the boundary unchanged: a slide of
     /// controls that reaches a different variant is the bug this catches.
+    /// A list row's credits cross into the queue and come back out on the
+    /// snapshot and the queue rows: the full player and the queue sheet open
+    /// the artist tapped in « A feat. B », as `ArtistLine.svelte` does.
+    #[test]
+    fn the_credits_cross_into_the_queue_and_back() {
+        let core = test_core("credits");
+        let api = core.player();
+        let alpha = crate::actions::MenuPerson {
+            id: "27".into(),
+            name: "Alpha".into(),
+        };
+        let beta = crate::actions::MenuPerson {
+            id: "75".into(),
+            name: "Beta".into(),
+        };
+        let nameless = crate::actions::MenuPerson {
+            id: "11".into(),
+            name: String::new(),
+        };
+        api.command(
+            PlayerCommand::PlayQueue {
+                tracks: vec![TrackRef {
+                    key: "c1".into(),
+                    id: "c1".into(),
+                    title: "Titre".into(),
+                    artists: "Alpha feat. Beta".into(),
+                    duration_s: 3,
+                    artist_refs: vec![alpha.clone(), beta.clone(), nameless],
+                    ..Default::default()
+                }],
+                start: 0,
+                context: None,
+            },
+            0,
+        );
+        let now = api.snapshot().current.expect("a current title");
+        assert_eq!(now.artists, "Alpha feat. Beta");
+        assert_eq!(
+            now.artist_refs,
+            vec![alpha.clone(), beta.clone()],
+            "a nameless credit is no target"
+        );
+        assert_eq!(now.artist_id.as_deref(), Some("27"));
+        let rows = api.queue_rows();
+        assert_eq!(rows[0].artist_refs, vec![alpha, beta]);
+        // A caller that predates the field still builds a valid row: no link.
+        let bare = core_track(TrackRef {
+            key: "c2".into(),
+            id: "c2".into(),
+            ..Default::default()
+        });
+        assert!(bare.artist_refs.is_empty());
+    }
+
     #[test]
     fn every_command_survives_the_crossing() {
         let commands = vec![

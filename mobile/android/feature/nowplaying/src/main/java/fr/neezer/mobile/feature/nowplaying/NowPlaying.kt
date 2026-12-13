@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import fr.neezer.mobile.bridge.NzNavigator
+import fr.neezer.mobile.designsystem.NzArtistLine
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.NzBlurredBackdrop
 import fr.neezer.mobile.designsystem.NzGlyphSwap
@@ -242,12 +243,15 @@ fun MiniPlayer(
                             // « Chargement… » ↔ the artists: the line is swapped in
                             // place (140 ms), never cut (same key = nothing plays).
                             if (now != null) NzSwap(targetState = playbackLine(state), label = "mini-player-line") { line ->
-                                Text(
-                                    text = line as String,
+                                // The artists' line: each name opens its artist (the
+                                // shell's door), the rest of the card the player. A
+                                // status (« Chargement… », a fault) is no link.
+                                val buffering = state.snapshot?.state == PlayState.BUFFERING
+                                NzArtistLine(
+                                    line = line as String,
+                                    people = if (!buffering && line == now.artists) nowPeople(now) else emptyList(),
                                     style = Sillon.type.bodySmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
-                                    color = if (state.snapshot?.state == PlayState.BUFFERING) colors.acText else colors.dim,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (buffering) colors.acText else colors.dim,
                                 )
                             }
                         }
@@ -930,6 +934,20 @@ private fun NowPlayingModel.State.errorOrArtists(): String {
 }
 
 /**
+ * Who the playing title credits, each with the page a tap on the name opens
+ * (`ArtistLine.svelte`): the queue's own credits, else the one artist id the
+ * player knows, under the whole line (a queue saved by an older build). An
+ * episode's names are a show's, never an artist page.
+ */
+internal fun nowPeople(now: uniffi.nz_ffi.NowPlaying?): List<uniffi.nz_ffi.MenuPerson> {
+    if (now == null || now.isEpisode) return emptyList()
+    if (now.artistRefs.isNotEmpty()) return now.artistRefs
+    val id = now.artistId?.takeIf { it.isNotBlank() } ?: return emptyList()
+    val name = now.artists.takeIf { it.isNotBlank() } ?: return emptyList()
+    return listOf(uniffi.nz_ffi.MenuPerson(id = id, name = name))
+}
+
+/**
  * The playing title as a `TrackRow`, for MB10's ONE context menu: the player's ⋯
  * and a queue row open the same sheet, with the same entries.
  */
@@ -950,6 +968,8 @@ internal fun nowPlayingRow(now: uniffi.nz_ffi.NowPlaying): uniffi.nz_ffi.TrackRo
         downloaded = false,
         source = now.source,
         position = 0u,
+        // « Aller à l'artiste » from the player's ⋯, one entry per credit.
+        artistRefs = nowPeople(now),
     )
 
 /** The one player of the process, as the views' seam. */

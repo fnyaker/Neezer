@@ -10070,3 +10070,44 @@ Moteur partagé avec le bureau (`desktop/crates/nz-audio`), donc les deux change
   passe par `PlayerApi.pauseNow` : silence au buffer suivant, pas de fondu qui sortirait du haut-parleur.
   Réglage coupé : rien ne change. **Non mesuré sur appareil** : le tampon AAudio (0,5–1 s) retarde le fondu
   comme il retardait déjà la pause.
+
+## Les gestes du web sur le natif : artistes, appui long (2026-12-13)
+
+Inventaire des gestes des lignes et cartes du web (`webapp/src`) face au natif. Bilan : 28 gestes, 10 déjà là, 15 ajoutés (dont 1 partiel avant), 3 laissés (en bas du tableau).
+
+| Geste | Web | Natif avant | Écran natif |
+|---|---|---|---|
+| Chaque nom d'artiste d'un titre ouvre SON artiste (« feat. » compris) | `ArtistLine.svelte:72` | ajouté (n'existait pas, même dans la liste) | toutes les lignes de titre (`NzArtistLine`) |
+| Appui long sur un nom = menu de l'artiste | `ArtistLine.svelte:72` | ajouté | idem |
+| Artiste(s) du lecteur plein écran, un par crédit | `MobileNowPlaying.svelte:1232` | partiel (un seul `artistId`) → ajouté | `PlayerSheet` TrackLine |
+| Titre du lecteur → album | `MobileNowPlaying.svelte:1231` | présent | `PlayerSheet` |
+| Artiste de l'en-tête des paroles | `MobileNowPlaying.svelte:1392` | ajouté | `LyricsSheet` |
+| Artiste du mini-lecteur | `PlayerBar.svelte:123` (texte simple) | ajouté (écart voulu : demande du propriétaire) | `NowPlaying` mini |
+| Ouvrir une page depuis le lecteur plein écran le ferme | `ArtistLine` `navigate` | ajouté (`AppGraph.go`) | tout lien sauf `AppLink.Track` |
+| Appui long sur une ligne de titre = menu | `TrackRow.svelte:284` | présent | Bibliothèque, Entité, Playlist, Recherche, Historique, Indisponibles, File |
+| Appui long sur une ligne à « ⋯ » (`TrackRowView`) | `TrackRow.svelte:284` | ajouté | Accueil, À propos, tablettes |
+| Appui long + balayage « lire ensuite » des titres d'une sortie ouverte | `Releases.svelte` (TrackList) | ajouté | `ReleasesScreen` groupes |
+| Appui long sur l'aperçu d'une carte de sortie | `ReleaseCard.svelte:70` | ajouté | `ReleasesScreen` cartes |
+| Appui long sur une ligne de tablette | `TrackRow.svelte:284` | ajouté | `ReleaseShelfScreen` |
+| Appui long sur « Titres similaires » | `NowPlayingMore.svelte:228` | ajouté | `AboutSheet` |
+| Appui long sur un titre « Je n'aime pas » + son artiste | `DislikedTracks.svelte:79` | ajouté | Réglages |
+| Appui long sur un épisode = menu d'épisode | `Show.svelte:1010` | ajouté (« ⋯ » seul avant) | `EpisodeRow` |
+| Appui long sur « Tes artistes » | `Home.svelte:305` | ajouté | Accueil |
+| Appui long sur les artistes les plus écoutés | `History.svelte:355` | ajouté | Historique |
+| Menu d'une carte album/playlist/artiste/podcast | `Card.svelte:43`, `ArtistTile.svelte:28`, `PodcastCard.svelte:37` | présent | Recherche, Bibliothèque, Accueil, Sorties |
+| Menu du meilleur résultat | `TopResult.svelte:86` | présent | Recherche |
+| Menu d'une ligne de la file (sans « remettre en file ») | `QueueList.svelte:69` | présent | File |
+| Menu des lignes de playlist (retirer) | `PlaylistTracks.svelte:115` | présent | Playlist |
+| Menu des indisponibles | `UnavailableList.svelte:315` | présent | Indisponibles |
+| Menu des albums récents de l'accueil | `Home.svelte:349` | présent | Accueil |
+| Contenu du menu titre (Lire ensuite… Aller à l'album) | `lib/trackmenu.js` | présent (MB10, `actions::menu`) | `TrackActionsHost` |
+| « ⋯ » du lecteur, de l'épisode, des lignes | `TrackRow`, `Show` | présent (4 sites) | — |
+| « Titres populaires » et « Artistes similaires » dans À propos | `NowPlayingMore.svelte:203` | **laissé** : il faut charger l'artiste dans À propos, c'est une fonction, pas un geste | — |
+| Colonne album cliquable des lignes | `TrackRow.svelte` (≥ 640 px seulement) | **laissé** : le web ne la montre pas sur un téléphone | — |
+| Menu sur une tuile de sortie de l'accueil | aucun sur le web | **laissé** : pas de geste web à porter | — |
+
+- **Les crédits voyagent avec le titre jusqu'à la file.** `TrackRef.artist_refs` (cœur et FFI, `#[uniffi(default)]`, `serde(default)` donc une file sauvegardée par une ancienne version se relit) ; `entry_artist_refs` met les artistes principaux d'abord, chacun une fois (id ET nom). Sans ça, la file et le lecteur perdaient l'id de l'invité d'un « feat. ». Coût mesuré sur la file de 4 000 titres à deux artistes : 3 310 890 → 3 742 890 octets (935 o/ligne, budget 4 Mo) ; `display_artist` n'est gardé que s'il diffère des noms joints (sinon 3 854 890).
+- **Un nom est un lien seulement si on le retrouve, mot entier, dans la ligne affichée** (`nzArtistSpans`) : la ligne serveur reste le texte ; pas d'id, pas de lien, jamais de nom deviné.
+- **Le geste du nom ne consomme le toucher que SUR un nom** : ailleurs, la ligne garde son tap, son appui long et son balayage (`SwipeRow` lit `requireUnconsumed = false`).
+- **Une seule porte** : `LocalNzTrackDoors` (fourni par `NavGraph`) ouvre l'artiste, son menu et le menu titre avec les mêmes `EntityActions` / `TrackActions` que le reste ; aucun écran ne reçoit un nouveau rappel.
+- **Un test qui touche un mot dans un texte tourne en `@GraphicsMode(NATIVE)`** : le mode graphique hérité de Robolectric mesure un glyphe à 1 px (« Alpha, Beta » faisait 11 px de large), le doigt tombait hors des noms et la ligne recevait le geste (`ArtistLineTest`, mesuré en CI). Le natif mesure comme un téléphone.

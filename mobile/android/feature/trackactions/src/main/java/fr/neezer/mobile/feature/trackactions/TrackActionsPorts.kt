@@ -298,6 +298,9 @@ class NzTrackActionPlayer(private val player: PlayerApi) : TrackActionPlayer {
         durationS = row.durationS,
         episode = row.source == "podcast",
         liked = row.liked,
+        // The credits travel with the title: the player and the queue open
+        // the artist tapped in « A, B », as this list did.
+        artistRefs = row.artistRefs,
     )
 }
 

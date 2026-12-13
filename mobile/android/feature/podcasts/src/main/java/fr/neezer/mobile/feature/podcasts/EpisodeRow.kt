@@ -1,5 +1,7 @@
 package fr.neezer.mobile.feature.podcasts
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +78,12 @@ fun EpisodeRow(
     // TalkBack and for a finger (a tap 20 dp below the glyph opened nothing —
     // `EpisodeMenuTest`). The row's top padding (12 dp) is what lets the 48 dp
     // box centre its glyph on the title line and stay inside the row.
+    // `Show.svelte`'s `<li on:contextmenu={episodeMenu}>`: a long press anywhere
+    // on the episode is its menu, with the platform's buzz. Only the HOLD is
+    // taken: a tap still reaches the play disc, the title and the description,
+    // which answer first (their press is consumed before this one sees it).
+    val currentMore = androidx.compose.runtime.rememberUpdatedState(onMore)
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -83,6 +91,23 @@ fun EpisodeRow(
                 .background(
                     if (isCurrent) colors.s1 else colors.bg,
                     RoundedCornerShape(NzRadius.card),
+                )
+                .then(
+                    if (onMore == null) {
+                        Modifier
+                    } else {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    val more = currentMore.value ?: return@detectTapGestures
+                                    haptics.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress,
+                                    )
+                                    more()
+                                },
+                            )
+                        }
+                    },
                 )
                 .padding(top = EMENU_TOP, bottom = NzSpacing.s),
             verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),

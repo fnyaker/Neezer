@@ -198,6 +198,7 @@ fn a_burst_of_next_against_a_real_server_ends_playing() {
             duration_s: 180,
             episode: false,
             liked: false,
+            artist_refs: Vec::new(),
         })
         .collect();
     player.command(
@@ -299,6 +300,7 @@ fn a_flow_against_a_real_server_keeps_playing() {
             duration_s: card.duration_s,
             episode: false,
             liked: false,
+            artist_refs: Vec::new(),
         })
         .collect();
     player.command(

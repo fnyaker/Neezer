@@ -2069,6 +2069,7 @@ pub fn track_card(track: &Track) -> TrackCard {
             .release
             .as_ref()
             .map(|release| release.deezer_id.to_string()),
+        artist_refs: crate::lists::artist_refs(track),
     }
 }
 

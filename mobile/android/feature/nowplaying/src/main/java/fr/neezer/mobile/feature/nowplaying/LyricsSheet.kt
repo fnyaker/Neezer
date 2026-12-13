@@ -80,11 +80,12 @@ fun LyricsSheet(
                     color = colors.tx,
                     maxLines = 1,
                 )
-                Text(
-                    text = state.current?.artists ?: "",
+                // `MobileNowPlaying.svelte`'s `.lyrics-a`: the names link too.
+                fr.neezer.mobile.designsystem.NzArtistLine(
+                    line = state.current?.artists ?: "",
+                    people = nowPeople(state.current),
                     style = Sillon.type.bodySmall,
                     color = colors.dim,
-                    maxLines = 1,
                 )
             }
             NzIconButton(

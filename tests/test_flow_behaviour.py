@@ -409,25 +409,44 @@ class DriftTestCase(_HardLibrary):
             self.assertEqual(len(keys), len(set(keys)))
             self.assertGreaterEqual(len(keys), 100)
 
-    def test_a_user_action_turns_it(self):
-        # Anchored on its start, the Flow must still follow the person: one
-        # "plus comme ça" on a lo-fi title during a techno session.
-        start = self.by_genre["Techno"][30]
+    def turned(self, heard, runs, tag):
+        """Calm titles in 30 picks after one "plus comme ça" on a lo-fi title,
+        each run a draw of its own."""
         lofi = self.by_genre["Lo-fi"][25]
-        turned = []
-        for r in range(4):
+        out = []
+        for r in range(runs):
             discover.forget_memory()
-            s = discover.Session(heard=[(start.id, 1)], more=[lofi.id])
+            s = discover.Session(heard=[(t.id, 1) for t in heard], more=[lofi.id])
             rng = random.Random(r)
             got = []
             for i in range(30):
-                got += [c.key for c in discover.flow_next(self.user, 0.35, s, sid=f"turn{r}", rng=rng,
-                                                           recent=got[-6:])]
+                got += [c.key for c in discover.flow_next(self.user, 0.35, s, sid=f"{tag}{r}", rng=rng,
+                                                          recent=got[-6:])]
                 s.heard.append((got[-1], 1))
-            turned.append(sum(1 for k in got if self.genre_of.get(k) in CALM))
-        # measured: 20-28 of 30 calm (before: 25-30); now and then a run
-        # falls back to techno once techno titles are heard through
-        self.assertGreaterEqual(sorted(turned)[1], 12, turned)
+            out.append(sum(1 for k in got if self.genre_of.get(k) in CALM))
+        return out
+
+    def test_a_user_action_turns_it(self):
+        # Anchored on its start, the Flow must still follow the person: one
+        # "plus comme ça" on a lo-fi title during a techno session turns EVERY
+        # session, whatever the draw.
+        turned = self.turned([self.by_genre["Techno"][30]], 12, "turn")
+        # measured over 24 libraries x 12 draws (the ids, hence the draw,
+        # differ every run): 20-28 of 30 calm; before, 28 of 288 sessions
+        # under 15 and 24 at 1-10 (1 calm title: the press ignored), when a
+        # bridge title (house) came first and froze the energy aim
+        self.assertGreaterEqual(min(turned), 15, turned)
+
+    def test_the_press_holds_after_a_lively_title(self):
+        # The draw right after the press offered house (a bridge of the lo-fi
+        # title's neighbours): the session's start energy, the mean of its
+        # first three titles heard through, is lively — the press still turns
+        # it (discover._energy_aim: the pressed title's energy is the start).
+        start = self.by_genre["Techno"][30]
+        turned = self.turned([start] + self.by_genre["House"][20:22], 8, "bridge")
+        # measured over 6 libraries x 8 draws: 22-28 of 30 calm; before, 0 in
+        # every run (aim 0.75, lo-fi at 0.31 held at x0.005)
+        self.assertGreaterEqual(min(turned), 15, turned)
 
 
 if __name__ == "__main__":

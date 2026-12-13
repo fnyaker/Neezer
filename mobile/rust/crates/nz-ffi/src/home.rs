@@ -583,6 +583,10 @@ mod tests {
             unavailable: false,
             source: "deezer".to_owned(),
             release: Some("501".to_owned()),
+            artist_refs: vec![nz_core::lists::ArtistRef {
+                id: "27".to_owned(),
+                name: "Ascenseur".to_owned(),
+            }],
         };
         let data = core::HomeData {
             releases: Some(core::ReleasesCard {
@@ -611,6 +615,9 @@ mod tests {
         assert_eq!(crossed.reco[0].title, "Ouverture");
         assert_eq!(crossed.reco[0].position, 0, "a row knows where it sits");
         assert_eq!(crossed.reco[0].source, "deezer");
+        // « Pour toi »'s artist line opens « Ascenseur » (`ArtistLine.svelte`).
+        assert_eq!(crossed.reco[0].artist_refs.len(), 1);
+        assert_eq!(crossed.reco[0].artist_refs[0].id, "27");
     }
 
     /// The energy ladder crosses with its `None` notch intact: "Libre" is an

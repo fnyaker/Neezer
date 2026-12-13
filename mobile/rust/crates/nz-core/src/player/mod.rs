@@ -167,6 +167,12 @@ pub struct TrackRef {
     /// An episode: no crossfade into or out of it, and the podcast speed.
     pub episode: bool,
     pub liked: bool,
+    /// Each credited artist with the id its page opens, main first (the list
+    /// row's `artist_refs`). Carried into the queue so the player, the queue and
+    /// their menus can open the RIGHT artist of « A, B » (`ArtistLine.svelte`);
+    /// empty for a row that names no artist page (then [`TrackRef::artist_id`]
+    /// is the only door, as before).
+    pub artist_refs: Vec<crate::lists::ArtistRef>,
 }
 
 impl TrackRef {
@@ -180,6 +186,25 @@ impl TrackRef {
         } else {
             None
         }
+    }
+
+    /// Whether [`TrackRef::artists`] reads exactly as the credits joined by
+    /// « , » (then the queue need not keep the line a second time).
+    fn line_is_the_names(&self) -> bool {
+        let mut rest = self.artists.as_str();
+        for (index, credit) in self.artist_refs.iter().enumerate() {
+            if index > 0 {
+                match rest.strip_prefix(", ") {
+                    Some(tail) => rest = tail,
+                    None => return false,
+                }
+            }
+            match rest.strip_prefix(credit.name.as_str()) {
+                Some(tail) => rest = tail,
+                None => return false,
+            }
+        }
+        rest.is_empty()
     }
 
     fn entry(&self) -> Option<Entry> {
@@ -202,14 +227,45 @@ impl TrackRef {
             published: None,
             channel_id: None,
             cover: self.cover.clone(),
-            display_artist: None,
-            artist: self.artist_id.as_ref().map(|id| nz_player::EntryArtist {
-                id: Some(id.clone()),
-                deezer_id: None,
-                name: self.artists.clone(),
-                role: None,
-            }),
-            artists: if self.artists.is_empty() {
+            // With credits, the names become one entry each (so each keeps its
+            // page) and the line the row DREW stays the line, word for word:
+            // « A feat. B » is not rebuilt as « A, B ». Kept only when it
+            // differs from the names joined (the common case costs nothing: a
+            // 4 000-row queue is held to 4 MB).
+            display_artist: (!self.artist_refs.is_empty()
+                && !self.artists.is_empty()
+                && !self.line_is_the_names())
+            .then(|| self.artists.clone()),
+            artist: self
+                .artist_id
+                .as_ref()
+                .map(|id| nz_player::EntryArtist {
+                    id: Some(id.clone()),
+                    deezer_id: None,
+                    name: self.artists.clone(),
+                    role: None,
+                })
+                .or_else(|| {
+                    self.artist_refs
+                        .first()
+                        .map(|credit| nz_player::EntryArtist {
+                            id: None,
+                            deezer_id: Some(credit.id.clone()),
+                            name: credit.name.clone(),
+                            role: None,
+                        })
+                }),
+            artists: if !self.artist_refs.is_empty() {
+                self.artist_refs
+                    .iter()
+                    .map(|credit| nz_player::EntryArtist {
+                        id: None,
+                        deezer_id: Some(credit.id.clone()),
+                        name: credit.name.clone(),
+                        role: None,
+                    })
+                    .collect()
+            } else if self.artists.is_empty() {
                 Vec::new()
             } else {
                 vec![nz_player::EntryArtist {
@@ -229,6 +285,82 @@ impl TrackRef {
             }),
         })
     }
+}
+
+/// `format.js#artistLine` for a queued entry: the server's own line
+/// (`display_artist`) when it has one, else the credited names joined, else the
+/// one artist's name.
+pub(crate) fn entry_artist_line(entry: &Entry) -> String {
+    if let Some(line) = entry
+        .display_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        return line.to_owned();
+    }
+    let names = entry
+        .artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.is_empty() {
+        entry.artist_name().to_owned()
+    } else {
+        names
+    }
+}
+
+/// `format.js#credits` + `entity.js#entityRef` for a queued entry: each credited
+/// artist that has a page (`id`, else the provider id), main credits first, each
+/// id once; the one `artist` when the entry lists none.
+pub(crate) fn entry_artist_refs(entry: &Entry) -> Vec<crate::lists::ArtistRef> {
+    fn page(artist: &nz_player::EntryArtist) -> Option<crate::lists::ArtistRef> {
+        let id = artist
+            .id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or_else(|| artist.deezer_id.as_deref().filter(|id| !id.is_empty()))?;
+        let name = artist.name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        Some(crate::lists::ArtistRef {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+    let mut refs: Vec<(bool, crate::lists::ArtistRef)> = entry
+        .artists
+        .iter()
+        .filter_map(|artist| {
+            let featured = artist
+                .role
+                .as_deref()
+                .is_some_and(|role| !role.is_empty() && !role.eq_ignore_ascii_case("main"));
+            page(artist).map(|credit| (featured, credit))
+        })
+        .collect();
+    if refs.is_empty()
+        && let Some(credit) = entry.artist.as_ref().and_then(page)
+    {
+        refs.push((false, credit));
+    }
+    // Stable: the server's order within each group.
+    refs.sort_by_key(|(featured, _)| *featured);
+    // Each page once, and each NAME once: one name on the line is one target,
+    // and the first credit (main, row id first) is the one it opens.
+    let mut seen = std::collections::HashSet::new();
+    refs.into_iter()
+        .map(|(_, credit)| credit)
+        .filter(|credit| {
+            let id = seen.insert(credit.id.clone());
+            let name = seen.insert(format!("\u{1F}{}", credit.name.to_lowercase()));
+            id && name
+        })
+        .collect()
 }
 
 /// Whether a string can stand in a URL path segment (`commands.js#playableId`).
@@ -260,26 +392,24 @@ pub struct NowPlaying {
     pub liked: bool,
     /// An episode's show (`trackmenu.js`: « Ouvrir le podcast »).
     pub channel_id: Option<String>,
+    /// Each credited artist with its page, main first: the full player's
+    /// artist line opens the one tapped (`ArtistLine.svelte`). Empty for an
+    /// episode and for a row that names no page.
+    pub artist_refs: Vec<crate::lists::ArtistRef>,
 }
 
 impl NowPlaying {
     fn from_entry(entry: &Entry, quality: &str, liked: bool) -> NowPlaying {
-        let artists = entry
-            .artists
-            .iter()
-            .map(|artist| artist.name.as_str())
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let artist_refs = if entry.is_podcast() {
+            Vec::new()
+        } else {
+            entry_artist_refs(entry)
+        };
         NowPlaying {
             key: entry.key().to_owned(),
             id: entry.reference().unwrap_or_default().to_owned(),
             title: entry.title.clone(),
-            artists: if artists.is_empty() {
-                entry.artist_name().to_owned()
-            } else {
-                artists
-            },
+            artists: entry_artist_line(entry),
             album: entry
                 .album
                 .as_ref()
@@ -292,7 +422,8 @@ impl NowPlaying {
             artist_id: entry
                 .artist
                 .as_ref()
-                .and_then(|artist| artist.id.clone().or_else(|| artist.deezer_id.clone())),
+                .and_then(|artist| artist.id.clone().or_else(|| artist.deezer_id.clone()))
+                .or_else(|| artist_refs.first().map(|credit| credit.id.clone())),
             cover: entry.cover.clone(),
             duration_s: f64::from(entry.duration),
             is_episode: entry.is_podcast(),
@@ -304,6 +435,7 @@ impl NowPlaying {
             },
             liked,
             channel_id: entry.channel_id.clone().filter(|id| !id.is_empty()),
+            artist_refs,
         }
     }
 }
@@ -3586,24 +3718,17 @@ fn api_quality(quality: nz_audio::Quality) -> nz_api::Quality {
 /// Turns a queued `Entry` into the row a `ListHandle` draws.
 fn row_of(entry: &Entry, position: usize) -> crate::lists::Row {
     crate::lists::Row {
-        artist_refs: Vec::new(),
+        // The queue's rows open the right artist too (a tap on a name, the
+        // menu's « Aller à l'artiste »), as the list they were played from did.
+        artist_refs: if entry.is_podcast() {
+            Vec::new()
+        } else {
+            entry_artist_refs(entry)
+        },
         key: entry.key().to_owned(),
         id: entry.reference().unwrap_or_default().to_owned(),
         title: entry.title.clone(),
-        artists: {
-            let names = entry
-                .artists
-                .iter()
-                .map(|artist| artist.name.as_str())
-                .filter(|name| !name.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if names.is_empty() {
-                entry.artist_name().to_owned()
-            } else {
-                names
-            }
-        },
+        artists: entry_artist_line(entry),
         album: entry
             .album
             .as_ref()

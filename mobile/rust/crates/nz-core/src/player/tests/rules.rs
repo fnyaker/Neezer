@@ -614,6 +614,17 @@ fn a_queue_of_4000_rows_costs_less_than_4_mb_counted() {
             duration_s: 200,
             episode: false,
             liked: false,
+            // The worst realistic row: two credits, each carried with its page.
+            artist_refs: vec![
+                crate::lists::ArtistRef {
+                    id: format!("{}", 1_000_000 + n),
+                    name: "Un artiste".to_owned(),
+                },
+                crate::lists::ArtistRef {
+                    id: format!("{}", 2_000_000 + n),
+                    name: "Un autre artiste".to_owned(),
+                },
+            ],
         })
         .collect();
     let started = std::time::Instant::now();

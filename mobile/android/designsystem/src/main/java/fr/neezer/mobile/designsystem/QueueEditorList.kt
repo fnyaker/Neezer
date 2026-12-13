@@ -341,13 +341,9 @@ internal fun QueueRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = row.artists,
-                style = Sillon.type.rowSub,
-                color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // A name opens its artist (the shell's door closes the player on the
+            // way); the rest of the row still jumps to the title.
+            NzArtistLine(row = row, style = Sillon.type.rowSub, color = colors.dim)
         }
         if (editable) {
             if (onAdd != null) {

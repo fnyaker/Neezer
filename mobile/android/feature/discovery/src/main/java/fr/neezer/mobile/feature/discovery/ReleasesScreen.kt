@@ -1,7 +1,6 @@
 package fr.neezer.mobile.feature.discovery
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +54,8 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.NzArtistLine
+import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
 import uniffi.nz_ffi.ReleaseGroupData
@@ -77,6 +78,13 @@ data class ReleasesActions(
     val openRelease: (ReleaseRowData) -> Unit = {},
     /** Its long press: the cards' ONE menu (`Card.svelte#menu`). */
     val releaseMenu: (ReleaseRowData) -> Unit = {},
+    /**
+     * A title's long press — a release's opened list and a shelf card's preview
+     * rows (`ReleaseCard.svelte#menu`, `TrackList`): the ONE track menu.
+     */
+    val trackMenu: (TrackRow) -> Unit = {},
+    /** A release's title swiped right: « Lire ensuite » (`TrackRow.svelte`). */
+    val queueNext: (TrackRow) -> Unit = {},
 )
 
 /**
@@ -173,7 +181,7 @@ fun ReleasesScreen(
                     }
                 }
                 items(state.shelves, key = { "shelf-${it.key}" }) { shelf ->
-                    ShelfCard(shelf, onOpen = { actions.openShelf(shelf.key) })
+                    ShelfCard(shelf, onOpen = { actions.openShelf(shelf.key) }, onMenu = actions.trackMenu)
                 }
                 if (data.releaseTotal > 0u) {
                     item(key = "all-head") {
@@ -204,6 +212,8 @@ fun ReleasesScreen(
                             saved = group.release.key in state.saved,
                             onFavorite = actions.favoriteGroup?.let { favorite -> { favorite(group) } },
                             onRow = { position -> actions.playGroupAt(group, position) },
+                            onRowMenu = actions.trackMenu,
+                            onRowQueue = actions.queueNext,
                         )
                     }
                     if (state.others.isNotEmpty()) {
@@ -275,7 +285,7 @@ private fun FreshPill(label: String) {
 
 /** One shelf card: a mosaic, its count, six preview rows and "Tout voir". */
 @Composable
-private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit) {
+private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit, onMenu: (TrackRow) -> Unit = {}) {
     val colors = Sillon.colors
     val type = Sillon.type
     val count = "${discTracks(shelf.trackCount.toInt())} · ${discReleases(shelf.releaseCount.toInt())}"
@@ -296,7 +306,9 @@ private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit) {
                 }
             }
             Column(Modifier.padding(top = 10.dp)) {
-                shelf.preview.forEachIndexed { i, row -> PreviewRow(row, first = i == 0) }
+                shelf.preview.forEachIndexed { i, row ->
+                    PreviewRow(row, first = i == 0, onOpen = onOpen, onMenu = { onMenu(row) })
+                }
             }
             Row(
                 modifier = Modifier
@@ -315,9 +327,13 @@ private fun ShelfCard(shelf: ReleaseShelfData, onOpen: () -> Unit) {
     }
 }
 
-/** One preview row: a 40 px sleeve, the two lines, the duration. Not a tracklist. */
+/**
+ * One preview row: a 40 px sleeve, the two lines, the duration. Not a tracklist:
+ * a tap is the card's (it opens the shelf), a long press the title's menu
+ * (`ReleaseCard.svelte`: « the same menu as any other list »).
+ */
 @Composable
-private fun PreviewRow(row: TrackRow, first: Boolean) {
+private fun PreviewRow(row: TrackRow, first: Boolean, onOpen: () -> Unit = {}, onMenu: () -> Unit = {}) {
     val colors = Sillon.colors
     val type = Sillon.type
     // `.rc-row`: 48 px, a 40 px sleeve (radius 8), 14/600 over 12.5 dim, a hairline
@@ -327,6 +343,12 @@ private fun PreviewRow(row: TrackRow, first: Boolean) {
             .fillMaxWidth()
             .then(if (first) Modifier else Modifier.topHairline(colors.ln))
             .heightIn(min = 48.dp)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onOpen,
+                onLongClick = onMenu,
+                onLongClickLabel = "Plus d'actions pour ${row.title}",
+            )
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -392,6 +414,8 @@ private fun ReleaseGroupCard(
     onRow: (Int) -> Unit,
     saved: Boolean = false,
     onFavorite: (() -> Unit)? = null,
+    onRowMenu: (TrackRow) -> Unit = {},
+    onRowQueue: (TrackRow) -> Unit = {},
 ) {
     val colors = Sillon.colors
     val type = Sillon.type
@@ -440,25 +464,34 @@ private fun ReleaseGroupCard(
         if (open) {
             Column(Modifier.padding(top = NzSpacing.s)) {
                 rows.forEach { row ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = NzMinTouchTarget)
-                            .clickable(role = Role.Button) { onRow(row.position.toInt()) },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                    ) {
-                        Text(
-                            "${row.position + 1u}",
-                            style = type.mono,
-                            color = colors.dim,
-                            modifier = Modifier.width(20.dp),
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(row.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(row.artists, style = type.label, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // The web opens a release on its `TrackList`: a tap plays from
+                    // the title, a long press is its menu, a swipe right queues it,
+                    // and each credited name opens its artist.
+                    SwipeRow(onQueue = { onRowQueue(row) }) { rowModifier ->
+                        Row(
+                            modifier = rowModifier
+                                .heightIn(min = NzMinTouchTarget)
+                                .combinedClickable(
+                                    role = Role.Button,
+                                    onClick = { onRow(row.position.toInt()) },
+                                    onLongClick = { onRowMenu(row) },
+                                    onLongClickLabel = "Plus d'actions pour ${row.title}",
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        ) {
+                            Text(
+                                "${row.position + 1u}",
+                                style = type.mono,
+                                color = colors.dim,
+                                modifier = Modifier.width(20.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(row.title, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                NzArtistLine(row = row, style = type.label, color = colors.dim)
+                            }
+                            Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)
                         }
-                        Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)
                     }
                 }
             }

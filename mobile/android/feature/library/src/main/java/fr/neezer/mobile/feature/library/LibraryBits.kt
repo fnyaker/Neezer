@@ -819,13 +819,10 @@ internal fun LibraryTrackRow(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 NzRowTitle(row = row, playing = playing)
-                Text(
-                    text = row.artists,
+                fr.neezer.mobile.designsystem.NzArtistLine(
+                    row = row,
                     style = Sillon.type.rowSub,
                     color = colors.dim,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (onLike != null) {

@@ -167,6 +167,11 @@ pub struct TrackCard {
     /// The release it came from, when the server named one — "Nouveautés" groups
     /// by it.
     pub release: Option<String>,
+    /// Each credited artist with its page, main first (`lists::artist_refs`):
+    /// a home or release row opens the artist tapped, as every list does.
+    /// Defaulted: a home cached by an older build reads without them (rule 7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artist_refs: Vec<crate::lists::ArtistRef>,
 }
 
 /// "Ton année 2025, en cours · 1 204 écoutes · 3 890 minutes".
@@ -351,13 +356,18 @@ impl TrackCard {
             + record_bytes(&self.album, self.cover.as_deref().unwrap_or(""))
             + record_bytes(&self.key, "")
             + record_bytes(&self.id, "")
+            + self
+                .artist_refs
+                .iter()
+                .map(|credit| record_bytes(&credit.id, &credit.name))
+                .sum::<u64>()
             + 96
     }
 
     /// The queue's own row: what a tap hands the player.
     pub fn to_row(&self, position: u32) -> Row {
         Row {
-            artist_refs: Vec::new(),
+            artist_refs: self.artist_refs.clone(),
             key: self.key.clone(),
             id: self.id.clone(),
             title: self.title.clone(),

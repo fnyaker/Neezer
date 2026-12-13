@@ -368,13 +368,22 @@ private fun SummaryCard(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val artistMenu = fr.neezer.mobile.designsystem.LocalNzTrackDoors.current?.artistMenu
                 summary.topArtists.forEach { artist ->
-                    // `.artist`: a 92 px cell, the whole cell opens the artist.
+                    // `.artist`: a 92 px cell, the whole cell opens the artist; a
+                    // long press is the artist's menu (`History.svelte#artistMenu`).
                     Column(
                         modifier = Modifier
                             .width(92.dp)
                             .clip(RoundedCornerShape(NzRadius.card))
-                            .clickable(role = Role.Button) { actions.openArtist(artist.id) }
+                            .combinedClickable(
+                                role = Role.Button,
+                                onClick = { actions.openArtist(artist.id) },
+                                onLongClick = artistMenu?.let { menu ->
+                                    { menu(uniffi.nz_ffi.MenuPerson(id = artist.id, name = artist.name)) }
+                                },
+                                onLongClickLabel = "Plus d'actions pour ${artist.name}",
+                            )
                             .semantics(mergeDescendants = true) {
                                 contentDescription =
                                     "Ouvrir ${artist.name}, ${plural(artist.count.toInt(), "écoute", "écoutes")}"
@@ -431,12 +440,10 @@ private fun SummaryCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = item.track.artists,
+                        fr.neezer.mobile.designsystem.NzArtistLine(
+                            row = item.track,
                             style = Sillon.type.rowSub.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = colors.dim,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     // A phone hides the count and keeps the play disc (`.top-track-play`).
@@ -577,12 +584,10 @@ private fun EventRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = event.track.artists,
+            fr.neezer.mobile.designsystem.NzArtistLine(
+                row = event.track,
                 style = Sillon.type.rowSub.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
                 color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${whenOf(event, zone)} · ${listenedLine(event)}",
