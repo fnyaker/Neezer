@@ -93,6 +93,27 @@ def _unreachable():
     return _refusal(YOUTUBE_UNREACHABLE, "YouTube est injoignable")
 
 
+def play_cause(video_id):
+    """Why a first play of this video would be refused right now, without
+    asking YouTube: ``(code, retry_in)`` with the code the stream refuses with
+    (``X-NS-Error``), or None when nothing stands in the way.
+
+    The probe hands it to the web player, whose <audio> element cannot read a
+    header: it then says the cause at once instead of reloading a stream that
+    answers the same refusal four times and ends on « Titre indisponible »."""
+    if not enabled():
+        return YOUTUBE_DISABLED, 0
+    if not allowed("stream"):
+        return YOUTUBE_DENIED, 0
+    held, left, _why = yt.held()
+    if held:
+        return YOUTUBE_UNREACHABLE, left
+    left = yt.failed_recently(video_id)
+    if left:
+        return YOUTUBE_UNREACHABLE, left
+    return None
+
+
 # -- hits <-> tracks ---------------------------------------------------------------
 
 
@@ -148,6 +169,16 @@ def hits_as_tracks(hits: list) -> list:
         row = by_id.get(str(yt.track_uuid(h["video_id"])))
         out.append(_local_track(row) if row is not None else hit_track(h))
     return out
+
+
+def known_hit(track_id) -> bool:
+    """Whether this id is a YouTube search hit we still remember (no row is
+    made, nobody is asked): a title, only not archived yet."""
+    try:
+        tid = uuid.UUID(str(track_id))
+    except (ValueError, AttributeError):
+        return False
+    return yt.recall(tid, _store()) is not None
 
 
 def materialize(track_id) -> Track | None:

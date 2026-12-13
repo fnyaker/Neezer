@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy } from "svelte";
   import { get } from "svelte/store";
-  import { providerRefusal } from "../lib/refusal.js";
+  import { providerRefusal, youtubeRefusal } from "../lib/refusal.js";
   import {
     player,
     current,
@@ -17,6 +17,7 @@
     markUnavailable,
     offlineCovers,
     setPlaybackStatus,
+    notePlaybackFault,
     normalization,
     crossfadeEnabled,
     crossfadeSeconds,
@@ -1490,6 +1491,7 @@
     setPlaybackStatus("error");
     const s = get(player);
     toasts.push(message, "error");
+    notePlaybackFault(message);
     if (s.index < s.queue.length - 1) player.next();
     else player.pause();
   }
@@ -1510,6 +1512,7 @@
     const s = get(player);
     providerSkips++;
     const last = s.index >= s.queue.length - 1 || s.repeat === "one";
+    notePlaybackFault(sentence);
     if (last || providerSkips >= PROVIDER_SKIPS_MAX) {
       providerSkips = 0;
       toasts.push(`${sentence} : lecture arrêtée`, "error", 5000);
@@ -1539,6 +1542,17 @@
     const refusal = providerRefusal(verdict);
     if (refusal) {
       passRefused(refusal);
+      return;
+    }
+    // YouTube held off, switched off or refused to this account: the server
+    // answers every reload of this title the same way. Pass it now, with the
+    // cause (it used to cost four reloads and end on « Titre indisponible »).
+    const ytRefusal = youtubeRefusal(verdict);
+    if (ytRefusal) {
+      logInfo("audio", `probe: ${trackKey(track)} refused by YouTube (${verdict.cause})`, null, {
+        important: true,
+      });
+      failCurrentTrack(`${ytRefusal} : titre passé`);
       return;
     }
     if (!verdict || verdict.available) return;

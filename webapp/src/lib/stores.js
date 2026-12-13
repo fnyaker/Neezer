@@ -89,6 +89,15 @@ export function setPlaybackStatus(state, extra = {}) {
   );
 }
 
+// The last title this player gave up on, and why (the sentence its toast said).
+// Only a device in front of the player sees that toast: a remote control is
+// told through the state the player publishes (lib/remote/host.js), or a tap
+// on a title that cannot play there seemed to do nothing at all.
+export const playbackFault = writable({ n: 0, text: "", at: 0 });
+export function notePlaybackFault(text) {
+  playbackFault.update((f) => ({ n: f.n + 1, text: String(text || ""), at: Date.now() }));
+}
+
 // Web-player streaming quality (FLAC | MP3_320 | MP3_128).
 export const quality = persisted("player.quality", "FLAC");
 

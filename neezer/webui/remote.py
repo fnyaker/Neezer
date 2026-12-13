@@ -694,7 +694,18 @@ def _clean_state(s):
         "status": _text(s.get("status"), 40) or "",
         "track": clean_track(s.get("track")),
         "context": _clean_context(s.get("context")),
+        "fault": _clean_fault(s.get("fault")),
     }
+
+
+def _clean_fault(f):
+    """The title the player last gave up on, and the sentence it said: a
+    controller has no toast of its own for it (``host.js#recentFault``)."""
+    if not isinstance(f, dict):
+        return None
+    n = _int(f.get("n"), 0, 2**31, 0)
+    text = _text(f.get("text"), 200)
+    return {"n": n, "text": text} if n and text else None
 
 
 # -- the live channel ------------------------------------------------------------
