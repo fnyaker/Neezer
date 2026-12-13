@@ -29,8 +29,10 @@ import org.junit.runner.RunWith
  * le bouton de Réglages passent tous par elle) et elle finit toujours sur la
  * même intention, `CarSettingsActivity` + `FLAG_ACTIVITY_NEW_TASK`. Le test
  * lance EXACTEMENT cette intention, puis manœuvre chaque contrôle de l'écran une
- * fois : les trois interrupteurs, l'app GPS, la disposition du clavier, la limite
- * de lettres, la réinitialisation des positions et la barre d'opacité. Chaque
+ * fois : les quatre interrupteurs (dont la bulle du titre du petit point), l'app
+ * GPS, la disposition du clavier, la réinitialisation des positions et la barre
+ * d'opacité. La limite de lettres n'existe plus (2026-12-13) : sa puce ne doit
+ * plus être à l'écran. Chaque
  * geste est vérifié dans [CarPrefs], donc « le clic ne fait rien » échoue ici
  * aussi.
  *
@@ -70,6 +72,7 @@ class CarSettingsActivityDeviceTest {
                     "Mode voiture",
                     "Déclenchement",
                     "Position",
+                    "Petit point",
                     "Clavier",
                     "Playlists du mode voiture",
                     "Opacité de la barre",
@@ -106,8 +109,13 @@ class CarSettingsActivityDeviceTest {
                 click(activity, "ABC")
                 assertEquals("la disposition ABC n'a pas été retenue", "abc", prefs.keyboardLayout)
 
-                click(activity, "4 lettres")
-                assertEquals("la limite de lettres n'a pas été retenue", 4, prefs.maxLetters)
+                for (n in 2..4) {
+                    assertFalse("la limite « $n lettres » est revenue", texts.contains("$n lettres"))
+                }
+
+                val bubbleBefore = prefs.titleBubble
+                toggle(activity, "Bulle du titre à chaque morceau")
+                assertEquals("la bulle du titre n'a pas suivi", !bubbleBefore, prefs.titleBubble)
 
                 prefs.setPosition("com.google.android.apps.maps", CarSize.FULL, CarSlot(10f, 20f))
                 click(activity, "Réinitialiser la position")

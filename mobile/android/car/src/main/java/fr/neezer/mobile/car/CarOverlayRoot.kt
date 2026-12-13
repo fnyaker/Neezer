@@ -10,6 +10,8 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -29,6 +31,9 @@ import kotlin.math.roundToInt
  * window exactly (the service gives it screen − 16 dp). ULTRA is the lone
  * 76 dp button the prototype puts at the bottom right; the service gives the
  * window exactly 76 × 76 dp, so there is no transparent band around the disc.
+ *
+ * The dot's optional title bubble ([CarPrefs.titleBubble], [CarBubble]) is a
+ * third window of the same kind: non-touchable, translucent, above the dot.
  *
  * The toast is NOT inside that window: the prototype floats it at top 206 dp,
  * and a strip added inside a bottom-anchored window would either move the card
@@ -69,6 +74,27 @@ class CarOverlayRoot(
 
     private val main = Handler(Looper.getMainLooper())
     private val hideToast = Runnable { hideToastNow() }
+
+    /**
+     * The dot's title bubble: one line, the card's own translucent ground and
+     * hairline, in a non-touchable window so a map tap under it still lands.
+     */
+    private val bubble = CarStyle.text(context, "", 14f, CarStyle.TX).apply {
+        gravity = Gravity.CENTER
+        setTypeface(CarType.body(context), Typeface.BOLD)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = CarStyle.roundRect(context, CarStyle.ground(214), CarStyle.ink(46), radiusDp = 16f, strokeDp = 1f)
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private var bubbleAttached = false
+    private var bubbleKey: String? = null
+    /** The first render only learns what plays: opening on a title is not a change. */
+    private var bubblePrimed = false
+    private val bubbleTimeout = Runnable { hideBubble() }
 
     private var size = CarSize.FULL
     private var screen = CarScreen.PLAYER
@@ -134,9 +160,16 @@ class CarOverlayRoot(
         player.render(now)
         player.setDriving(driving)
         search.setDriving(driving)
+        val key = CarBubble.key(now?.title, now?.artist)
+        if (CarBubble.shouldShow(carPrefs.titleBubble, size, bubblePrimed, bubbleKey, key)) {
+            showBubble(now?.title.orEmpty().trim())
+        }
+        bubbleKey = key
+        bubblePrimed = true
     }
 
     fun setSize(size: CarSize) {
+        if (size != CarSize.ULTRA) hideBubble()
         this.size = size
         val ultra = size == CarSize.ULTRA
         player.setSize(size)
@@ -289,6 +322,108 @@ class CarOverlayRoot(
     }
 
     /**
+     * The title above the dot, on a track change: it rises 6 dp while fading in
+     * ([CarBubble.ENTER_MS]), stays [CarBubble.HOLD_MS] and fades out. A second
+     * change while it shows swaps the text and restarts the hold; it never
+     * stacks. Placed from the dot's real position on screen, inside the same
+     * gesture margins as the cards, and below the dot when the dot is high.
+     */
+    private fun showBubble(title: String) {
+        if (title.isEmpty() || !isAttachedToWindow || width <= 0) return
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        bubble.text = title
+        bubble.measure(
+            MeasureSpec.makeMeasureSpec(dp(CarBubble.MAX_WIDTH_DP.toInt()), MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        val w = bubble.measuredWidth.coerceAtLeast(1)
+        val h = bubble.measuredHeight.coerceAtLeast(1)
+        val at = IntArray(2)
+        getLocationOnScreen(at)
+        val margins = CarWindowEdges.margins(windowManager, density)
+        val (x, y) = CarBubble.origin(
+            dotX = at[0],
+            dotY = at[1],
+            dotSize = width,
+            width = w,
+            height = h,
+            screenWidth = screenWidthPx(),
+            marginLeft = (margins.leftDp * density).roundToInt(),
+            marginRight = (margins.rightDp * density).roundToInt(),
+            marginTop = (margins.topDp * density).roundToInt(),
+            gap = dp(CarBubble.GAP_DP.toInt()),
+        )
+        val params = bubbleParams(w, h, x, y)
+        main.removeCallbacks(bubbleTimeout)
+        try {
+            if (bubbleAttached) {
+                bubble.animate().cancel()
+                windowManager.updateViewLayout(bubble, params)
+                bubble.animate().alpha(1f).translationY(0f)
+                    .setDuration(CarBubble.ENTER_MS).setInterpolator(DecelerateInterpolator()).start()
+            } else {
+                bubble.alpha = 0f
+                bubble.translationY = CarBubble.RISE_DP * density
+                windowManager.addView(bubble, params)
+                bubbleAttached = true
+                bubble.animate().alpha(1f).translationY(0f)
+                    .setDuration(CarBubble.ENTER_MS).setInterpolator(DecelerateInterpolator()).start()
+            }
+        } catch (_: Exception) {
+            // The window manager refused (permission revoked): no bubble, no crash.
+            bubbleAttached = false
+            return
+        }
+        main.postDelayed(bubbleTimeout, CarBubble.ENTER_MS + CarBubble.HOLD_MS)
+    }
+
+    /** Fade the bubble out, then drop its window. A drag or a size change calls it too. */
+    fun hideBubble() {
+        main.removeCallbacks(bubbleTimeout)
+        if (!bubbleAttached) return
+        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        bubble.animate().cancel()
+        bubble.animate().alpha(0f).translationY(-4f * density)
+            .setDuration(CarBubble.EXIT_MS).setInterpolator(AccelerateInterpolator())
+            .withEndAction { hideBubbleNow() }
+            .start()
+    }
+
+    private fun hideBubbleNow() {
+        main.removeCallbacks(bubbleTimeout)
+        bubble.animate().cancel()
+        if (!bubbleAttached) return
+        bubbleAttached = false
+        try {
+            windowManager.removeViewImmediate(bubble)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Screen coordinates (no inset fitting), no touch, and the untrusted-touch
+     * ceiling of 0.8 for a window that lets touches through (Android 12).
+     */
+    private fun bubbleParams(w: Int, h: Int, x: Int, y: Int): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            w,
+            h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+            if (android.os.Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
+            alpha = 0.8f
+        }
+
+    /**
      * The toast window: 16 dp in from each side, top 206 dp, no touch at all.
      * NOT_TOUCHABLE is the point — a status pill must never eat a map tap.
      */
@@ -335,6 +470,7 @@ class CarOverlayRoot(
 
     override fun onDetachedFromWindow() {
         hideToastNow()
+        hideBubbleNow()
         super.onDetachedFromWindow()
     }
 

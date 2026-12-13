@@ -28,12 +28,28 @@ import java.util.concurrent.Executors
 object CarWatch {
     private const val JOB_ID = 4211
     private const val PERIOD_MS = 15 * 60 * 1000L
+    private const val SINK_WAIT_MS = 4_000L
+    private const val SINK_POLL_MS = 250L
 
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "car-watch").apply { isDaemon = true }
     }
 
-    fun watch(context: Context, done: (() -> Unit)? = null) = look(context, 0, done)
+    /**
+     * Look now and arm the ladder. [bluetoothSink]: the broadcast itself said a
+     * Bluetooth AUDIO profile (A2DP / headset) just connected. AudioManager
+     * lists the new output only once the audio route follows, often a second
+     * or two later, and the look then saw no car radio and waited for the next
+     * rung — which needs the screen ON, so a phone in a pocket never started.
+     * The look now waits up to [SINK_WAIT_MS] for the route to appear (the
+     * service's own trigger reads the same AudioManager, so starting before it
+     * lists the sink would end the mode at its first state).
+     */
+    fun watch(
+        context: Context,
+        bluetoothSink: Boolean = false,
+        done: (() -> Unit)? = null,
+    ) = look(context, 0, done, bluetoothSink)
 
     fun evaluate(context: Context, done: (() -> Unit)? = null) = look(context, -1, done)
 
@@ -47,6 +63,8 @@ object CarWatch {
         val app = context.applicationContext
         cancelWake(app)
         cancelJob(app)
+        // The drive detection stays: « Arrêter » is the answer for THIS drive,
+        // and the next car the phone gets into is a new event of the person's.
     }
 
     fun rearm(context: Context) {
@@ -54,35 +72,48 @@ object CarWatch {
         if (!CarModeService.autoStartAllowed(app)) {
             cancelWake(app)
             cancelJob(app)
+            CarDriving.unregister(app)
             return
         }
         ensureJob(app)
+        CarDriving.register(app)
         if (interactive(app)) scheduleWake(app, CarLifecycle.wakeAfter(0) ?: 0L, 0)
     }
 
-    private fun look(context: Context, ladder: Int, done: (() -> Unit)?) {
+    private fun look(
+        context: Context,
+        ladder: Int,
+        done: (() -> Unit)?,
+        bluetoothSink: Boolean = false,
+    ) {
         val app = context.applicationContext
         worker.execute {
+            // The start (when there is one) finishes `done` itself, once it has
+            // really been attempted on the main thread.
+            var handedOver = false
             try {
                 if (!CarModeService.autoStartAllowed(app)) {
                     cancelWake(app)
                     cancelJob(app)
+                    CarDriving.unregister(app)
                     return@execute
                 }
                 ensureJob(app)
+                CarDriving.register(app)
                 if (CarModeService.isRunning()) {
                     CarModeService.refresh(app)
                     return@execute
                 }
-                if (activeNow(app)) {
-                    CarModeService.detected(app)
+                if (activeNow(app, bluetoothSink)) {
+                    handedOver = true
+                    CarModeService.detected(app, done)
                     return@execute
                 }
                 if (ladder < 0 || !interactive(app)) return@execute
                 val after = CarLifecycle.wakeAfter(ladder) ?: return@execute
                 scheduleWake(app, after, ladder)
             } finally {
-                done?.invoke()
+                if (!handedOver) done?.invoke()
             }
         }
     }
@@ -112,11 +143,12 @@ object CarWatch {
         return battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
     }
 
-    private fun activeNow(context: Context): Boolean {
+    private fun activeNow(context: Context, sinkHint: Boolean = false): Boolean {
         val prefs = CarPrefs(context)
         val usage = prefs.gpsWatching
         val gps = if (usage) gpsPackageInFront(context, prefs.gpsPackages) else null
-        val sink = prefs.bluetoothTrigger && bluetoothSink(context)
+        val sink = prefs.bluetoothTrigger &&
+            (bluetoothSink(context) || (sinkHint && awaitBluetoothSink(context)))
         return CarVisibility.wanted(
             gpsTrigger = prefs.gpsTrigger,
             bluetoothTrigger = prefs.bluetoothTrigger,
@@ -149,6 +181,21 @@ object CarWatch {
             last = name
         }
         return last?.takeIf { it in packages }
+    }
+
+    /** The worker thread waits (bounded) for a just-connected radio's audio route. */
+    private fun awaitBluetoothSink(context: Context): Boolean {
+        var waited = 0L
+        while (waited < SINK_WAIT_MS) {
+            try {
+                Thread.sleep(SINK_POLL_MS)
+            } catch (_: InterruptedException) {
+                return false
+            }
+            waited += SINK_POLL_MS
+            if (bluetoothSink(context)) return true
+        }
+        return false
     }
 
     private fun bluetoothSink(context: Context): Boolean {

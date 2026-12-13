@@ -150,6 +150,7 @@ internal class CarPlayer(
             // The heart is the CORE's answer (a `MediaMetadata` extra is not a
             // public contract): the service fills it from `NzCore.car_favorite`.
             favorite = null,
+            shuffle = controller.shuffleModeEnabled,
         )
         last = now
         return now
@@ -180,6 +181,19 @@ internal class CarPlayer(
     fun previous(): Boolean {
         val controller = controller ?: return false
         controller.seekToPrevious()
+        return true
+    }
+
+    /**
+     * Shuffle on/off through Media3, which `NzPlayer` turns into the core's own
+     * `SetShuffle` (the same flag the full player's toggle writes). The
+     * controller masks the new value at once, so the card's glyph answers in
+     * the same frame (rule 4).
+     */
+    fun toggleShuffle(): Boolean {
+        val controller = controller ?: return false
+        if (!controller.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE)) return false
+        controller.shuffleModeEnabled = !controller.shuffleModeEnabled
         return true
     }
 

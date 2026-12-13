@@ -44,14 +44,17 @@ import kotlinx.coroutines.launch
  * covering the map while driving is the wrong answer.
  *
  * States:
- *  - stopped, or passenger: free typing, space enabled, no letter limit;
+ *  - stopped, or passenger: free typing, space enabled;
  *  - driving (setDriving(true) from the speed trigger, passenger false): the
- *    query keeps at most CarPrefs.maxLetters characters and the NEXT letter
- *    starts a new query; the space key is disabled. This is the prototype's
- *    rule, not a truncation of what was already typed.
+ *    space key is disabled, nothing else. There is NO letter limit any more
+ *    (2026-12-13): the old 2–4 letters forced the person back into the full app
+ *    to finish a name, which takes the navigation app off the screen. The
+ *    stored `CarPrefs.maxLetters` stays readable for an old file, and limits nothing.
  *
- * Search is ONE read of the core's own search (`Screens.search`, MB6: one request
- * on the `User` lane, counted under `search`), debounced 700 ms and sent only
+ * Search is ONE read of the core's car search (`Screens.search_car`: the
+ * library search with a STRONG bias towards what the person plays, so two or
+ * three letters already land on the right row; one request on the `User` lane,
+ * counted under `search`), debounced 700 ms and sent only
  * from two characters — the route fans out to five upstream searches, so a
  * one-letter query is work without an answer. A new keystroke CANCELS the call
  * in flight (the UniFFI future is dropped, Rust's request with it), invalidates
@@ -435,7 +438,7 @@ class CarSearchView(
                 val speed = host.speedKmh()
                 val kmh =
                     if (speed.isFinite() && speed > 0.5) "${speed.roundToInt()} km/h · " else ""
-                "En roulant · ${kmh}${prefs.maxLetters} lettres max"
+                "En roulant · ${kmh}clavier simplifié"
             }
             passenger -> "Mode passager · clavier complet"
             else -> "À l'arrêt · clavier complet"
@@ -478,7 +481,7 @@ class CarSearchView(
     // -- query ----------------------------------------------------------------
 
     private fun placeholderText(): String =
-        if (isFree()) "Tape ou dis un nom" else "Dis un nom, ou ${prefs.maxLetters} lettres"
+        if (isFree()) "Tape ou dis un nom" else "Dis ou tape un nom"
 
     private fun renderQuery(
         display: String = if (query.isEmpty()) placeholderText() else query,
@@ -491,8 +494,9 @@ class CarSearchView(
     }
 
     private fun onLetter(letter: Char) {
-        val max = if (isFree()) Int.MAX_VALUE else prefs.maxLetters
-        query = if (query.length < max) query + letter else letter.toString()
+        // No limit while driving: every letter extends the name. The query is
+        // bounded only by what a field can sensibly hold.
+        query = typed(query, letter)
         renderQuery()
         scheduleSearch(DEBOUNCE_MS)
     }
@@ -596,10 +600,8 @@ class CarSearchView(
             renderQuery()
             return
         }
-        // A spoken query is NOT truncated to maxLetters: the limit is the rule
-        // for the drawn keyboard, and cutting "Angerfist" to three letters would
-        // make the voice button useless. The next drawn letter still replaces it.
-        query = clean
+        // A spoken query is kept whole; the next drawn letter extends it.
+        query = clean.take(MAX_QUERY_CHARS)
         renderQuery()
         scheduleSearch(0)
     }
@@ -690,7 +692,9 @@ class CarSearchView(
         showLoading()
         activeJob = searchScope().launch {
             val outcome = try {
-                val answer = screens.search(q, uniffi.nz_ffi.SearchScope.LIBRARY, false)
+                // The car's own strong-bias search (same SearchAnswer as
+                // `search(q, LIBRARY, false)`): what the person plays first.
+                val answer = screens.searchCar(q)
                 SearchOutcome.Done(suggestionsOf(answer, q))
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 // A new keystroke or a detach dropped this call: that is not a
@@ -1101,6 +1105,16 @@ class CarSearchView(
         // round trips; two is the first useful prefix.
         private const val MIN_QUERY_CHARS = 2
         private const val CHIP_TICK_MS = 4000L
+        /** What a field holds; the only bound on a car query now, driving or not. */
+        internal const val MAX_QUERY_CHARS = 80
+
+        /**
+         * One drawn letter: it EXTENDS the query, driving or not (the old
+         * driving limit restarted the query at the 3rd letter). Pure, held by
+         * `CarSearchLimitTest`.
+         */
+        internal fun typed(query: String, letter: Char): String =
+            if (query.length < MAX_QUERY_CHARS) query + letter else query
 
         private val VOWELS = setOf('A', 'E', 'I', 'O', 'U', 'Y')
         private val MARKS = Regex("\\p{M}+")
