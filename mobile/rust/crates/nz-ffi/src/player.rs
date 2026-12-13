@@ -125,6 +125,10 @@ pub struct TrackRef {
     /// written before it stay valid.
     #[uniffi(default)]
     pub artist_refs: Vec<crate::actions::MenuPerson>,
+    /// `youtube` for the YouTube fallback, else `None` (the Kotlin callers
+    /// leave it out): a title a remote control sent keeps what it is.
+    #[uniffi(default = None)]
+    pub source: Option<String>,
 }
 
 /// What the queue was started from, so the Flow can refill and the history can
@@ -479,6 +483,7 @@ impl PlayerApi {
                     episode: false,
                     liked: row.liked,
                     artist_refs: people(row.artist_refs),
+                    source: (row.source == "youtube").then_some(row.source),
                 })
                 .collect(),
             None => Vec::new(),
@@ -941,6 +946,7 @@ fn core_track(track: TrackRef) -> core::TrackRef {
                 name: credit.name,
             })
             .collect(),
+        source: track.source,
     }
 }
 
@@ -969,6 +975,7 @@ fn track_ref(track: core::TrackRef) -> TrackRef {
         episode: track.episode,
         liked: track.liked,
         artist_refs: people(track.artist_refs),
+        source: track.source,
     }
 }
 

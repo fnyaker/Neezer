@@ -154,6 +154,9 @@ pub fn entry(episode: &Episode) -> nz_player::Entry {
             title: album.title.clone(),
             cover: album.cover.clone(),
         }),
+        source: None,
+        youtube_id: None,
+        bitrate: None,
     }
 }
 

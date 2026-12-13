@@ -491,6 +491,20 @@ pub fn source_error(error: ApiError) -> SourceError {
             status,
             message: format!("{code}: {message}"),
         },
+        // A 5xx with no `X-NS-Error` is not the server's verdict about the
+        // title: a reverse proxy that gave up waiting on a cold fetch (nginx's
+        // `proxy_read_timeout`, 60 s by default; Cloudflare's 100 s) or a
+        // worker that died. As a `Message` it read as the title's own failure
+        // and the title was SKIPPED (#518, measured: on « b » after one
+        // request). As a provider status the policy reopens the same source
+        // (2/5/10 s, `fault.rs`), which joins the server's running fetch. The
+        // `http-<status>` head is never one of the refusal codes.
+        ApiError::Http {
+            status, message, ..
+        } if status >= 500 => SourceError::Provider {
+            status,
+            message: format!("http-{status}: {message}"),
+        },
         other => SourceError::Message(other.cause_fr()),
     }
 }
@@ -552,6 +566,26 @@ mod tests {
         }
         assert!(matches!(
             source_error(ApiError::Decode("corps".into())),
+            SourceError::Message(_)
+        ));
+        // A proxy's bare 502 is a moment (retried), a 404 stays a verdict.
+        let bad_gateway = source_error(ApiError::Http {
+            status: 502,
+            message: String::new(),
+            code: None,
+            retry_after: None,
+        });
+        assert!(
+            crate::player::fault::Faults::retryable(Some(&bad_gateway)),
+            "{bad_gateway:?}"
+        );
+        assert!(matches!(
+            source_error(ApiError::Http {
+                status: 404,
+                message: "not found".into(),
+                code: None,
+                retry_after: None,
+            }),
             SourceError::Message(_)
         ));
     }

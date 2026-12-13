@@ -891,6 +891,11 @@ fn publish(world: &mut World, device: &str, body: &serde_json::Value) -> serde_j
         channel.settings = settings;
         channel.sv = sv;
     }
+    // `_clean_fault`: a number AND a sentence (≤ 200 characters), else none.
+    let fault = nz_remote::host::Fault::parse(state.get("fault")).map(|fault| {
+        serde_json::json!({"n": fault.n, "text": fault.text.chars().take(200).collect::<String>()})
+    });
+    state["fault"] = fault.unwrap_or(serde_json::Value::Null);
     state["qv"] = serde_json::Value::String(channel.qv.clone());
     // A FLOAT, as Flask's `jsonify` writes `server_ms()` (a Python float):
     // `1795027294444.0068`. The crate parses `t` with `as_i64`, and a test whose
@@ -1084,6 +1089,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// what `nz-remote` is proven against.
 pub struct FakePlayer {
     state: Mutex<PlayerState>,
+    /// The titles this player gave up on (`on_fault`), as `nz-ffi` counts them.
+    faults: Mutex<nz_remote::host::FaultNews>,
     queue_version: AtomicU64,
     pub applied: Mutex<Vec<Command>>,
     pub effects: Mutex<Vec<nz_player::Effect>>,
@@ -1106,10 +1113,16 @@ impl FakePlayer {
         state.apply(Command::pause(), 0);
         Arc::new(FakePlayer {
             state: Mutex::new(state),
+            faults: Mutex::new(nz_remote::host::FaultNews::default()),
             queue_version: AtomicU64::new(1),
             applied: Mutex::new(Vec::new()),
             effects: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The player gives up on a title and says `text` (its `on_fault`).
+    pub fn give_up(&self, text: &str) {
+        lock(&self.faults).note(text, std::time::Instant::now());
     }
 
     /// Plays, as the owner's own button would (through the machine, so its
@@ -1142,6 +1155,7 @@ impl HostPlayer for FakePlayer {
                 "paused".to_owned()
             },
             current: entry.map(|entry| row_of(entry, state.index().max(0) as u32)),
+            fault: lock(&self.faults).recent(std::time::Instant::now()),
         }
     }
 

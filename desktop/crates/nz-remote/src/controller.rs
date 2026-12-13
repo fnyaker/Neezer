@@ -179,6 +179,14 @@ pub struct Status {
     pub grant: Option<Grant>,
     /// The cause, in French, when the loop stopped on a failure.
     pub error: Option<String>,
+    /// The sentence the OWNER's player said when it last gave up on a title
+    /// (`state.fault`): its toast is on its own screen, so this one says it
+    /// too. Only a fault that arrived while this loan was reading — never one
+    /// from before it joined (`controller.js#sayFault`).
+    pub fault: Option<String>,
+    /// Bumped once per new [`fault`](Self::fault): a screen toasts when it
+    /// moves, so each give-up is said exactly once.
+    pub faults: u64,
     /// Bumped on every change.
     pub version: u64,
 }
@@ -273,6 +281,8 @@ pub struct Read {
     pub level: Option<String>,
     pub label: Option<String>,
     pub device: Option<String>,
+    /// The owner's last give-up while it is news (`state.fault`).
+    pub fault: Option<crate::host::Fault>,
 }
 
 impl Read {
@@ -303,6 +313,7 @@ impl Read {
         let Some(state) = answer.get("state").filter(|state| !state.is_null()) else {
             return read;
         };
+        read.fault = crate::host::Fault::parse(state.get("fault"));
         let p = number(state.get("p"));
         let duration = number(state.get("duration"));
         let playing = state
@@ -467,6 +478,9 @@ struct Shared {
     /// Cuts the loop's sleep short when its loan ends, so a claim made right
     /// after a leave (or a cut) never waits for the old loop's backoff.
     woken: tokio::sync::Notify,
+    /// The owner's fault number this loan last read (`None`: no read yet, so
+    /// the first one only sets the mark — `controller.js#faultSeen`).
+    fault_seen: Mutex<Option<u64>>,
     /// Read fast until then (a tap just happened).
     fast_until: Mutex<Option<Instant>>,
     /// One loop per process, whatever a re-login does.
@@ -659,7 +673,10 @@ impl Controller {
             if status.grant.as_ref() != Some(&grant) || status.phase() == Phase::Ended {
                 status.grant = Some(grant);
                 status.phase = Some(Phase::Connecting);
+                status.fault = None;
                 status.version += 1;
+                // A new loan: its first read sets the fault mark again.
+                *lock(&controller.shared.fault_seen) = None;
             }
         }
         controller
@@ -799,8 +816,13 @@ impl Controller {
                 if !read.sv.is_empty() {
                     *lock(&self.shared.held_sv) = read.sv.clone();
                 }
+                let news = self.fault_news(read.fault.as_ref());
                 {
                     let mut status = lock(&self.shared.status);
+                    if let Some(text) = news {
+                        status.fault = Some(text);
+                        status.faults += 1;
+                    }
                     let phase = if status.phase() == Phase::Ended {
                         Phase::Ended
                     } else {
@@ -834,6 +856,19 @@ impl Controller {
                 ReadStep::Failed
             }
         }
+    }
+
+    /// The sentence to say for this read's fault, once per new number: the
+    /// first read of a loan only sets the mark, so joining never replays a
+    /// failure from before (`controller.js#sayFault`).
+    fn fault_news(&self, fault: Option<&crate::host::Fault>) -> Option<String> {
+        let n = fault.map(|fault| fault.n).unwrap_or(0);
+        let mut seen = lock(&self.shared.fault_seen);
+        let fresh = seen.is_some_and(|seen| seen != n) && n != 0;
+        *seen = Some(n);
+        fresh
+            .then(|| fault.map(|fault| fault.text.clone()))
+            .flatten()
     }
 
     /// POST every command the person made, in order. A refusal is the server's
@@ -1390,6 +1425,96 @@ mod tests {
         );
         assert_eq!(controller.queued(), 0, "rien n'est parti, rien n'attend");
         assert_eq!(player.len(), 0, "l'état local n'a pas menti");
+    }
+
+    /// **The owner's player gave up on a title: the friend is told, once.**
+    ///
+    /// The owner's report (#518): a friend driving the phone taps a YouTube
+    /// title the server cannot fetch; the phone passes it with its toast on ITS
+    /// screen, and the friend saw a tap that did nothing. The host publishes
+    /// `state.fault {n, text}` for 15 s; through the REAL server (`remote.py`'s
+    /// `_clean_fault`) the controller says each new `n` once — not again on the
+    /// next read, and not at all for a fault from before it joined.
+    #[test]
+    fn a_title_the_owners_player_gave_up_on_is_said_once_on_the_remote() {
+        let bench = Bench::start();
+        let runtime = runtime();
+        runtime.block_on(async {
+            let owner = bench.client();
+            owner.login("owner", "Owner1").await.expect("a real login");
+            let created = owner
+                .remote_create(&serde_json::json!({
+                    "level": "read", "device": "phonedev1",
+                    "device_name": "Android · Neezer", "label": "Léa", "ttl": 3600,
+                }))
+                .await
+                .expect("a link");
+            let friend = bench.client();
+            friend
+                .remote_claim(&created.link.token)
+                .await
+                .expect("the claim");
+            let session = Session::new("phonedev1", page_id());
+            owner
+                .get::<Value>(Lane::User, &session.poll_path())
+                .await
+                .expect("a poll");
+            let publish = |fault: Option<crate::host::Fault>| {
+                let body = session.publish_body(
+                    &crate::host::Published {
+                        index: 0,
+                        status: "loading".to_owned(),
+                        repeat: "off".to_owned(),
+                        volume: 1.0,
+                        track: Some(json!({"id": "6b1b2c43-5a2b-5d7e-9c2f-0f6f6d7a8b9c",
+                                           "title": "One More Time", "source": "youtube"})),
+                        fault,
+                        ..crate::host::Published::default()
+                    },
+                    None,
+                    None,
+                );
+                let owner = &owner;
+                let path = session.publish_path();
+                async move {
+                    owner
+                        .send::<Value, Value>(Lane::User, reqwest::Method::POST, &path, Some(&body))
+                        .await
+                        .expect("a publish");
+                }
+            };
+            let sentence = "YouTube est injoignable depuis le serveur : titre passé";
+            let fault = |n| crate::host::Fault {
+                n,
+                text: sentence.to_owned(),
+            };
+
+            // A fault from BEFORE this loan read anything: never replayed.
+            publish(Some(fault(1))).await;
+            let controller = detached(RemoteLevel::Read);
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            assert_eq!(
+                (controller.status().faults, controller.status().fault),
+                (0, None)
+            );
+
+            // A new give-up while it reads: said once.
+            publish(Some(fault(2))).await;
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            let status = controller.status();
+            assert_eq!(status.faults, 1, "dit une fois");
+            assert_eq!(status.fault.as_deref(), Some(sentence));
+            // The same fault on the next reads (it stays news 15 s): not again.
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            assert_eq!(controller.status().faults, 1, "jamais deux fois");
+            // It ages out, then another title is given up on: said again.
+            publish(None).await;
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            publish(Some(fault(3))).await;
+            assert_eq!(controller.read_once(&friend).await, ReadStep::Read);
+            assert_eq!(controller.status().faults, 2);
+        });
     }
 
     /// **The lot's acceptance (SC5), the controller half**: a `pause` pressed

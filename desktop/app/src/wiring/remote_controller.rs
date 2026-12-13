@@ -200,11 +200,25 @@ pub fn start(state: &mut AppState, cx: &mut Context<AppState>) {
 /// grant does, so a leave costs no wake.
 fn spawn_tick(controller: Controller, cx: &mut Context<AppState>) {
     cx.spawn(async move |state, cx| {
+        // The owner's give-ups already said: `faults` moves once per new one
+        // (`nz_remote::controller::Status::faults`), and only for one that
+        // arrived while this loan was reading (`controller.js#sayFault`).
+        let mut said = controller.status().faults;
         loop {
             cx.background_executor().timer(TICK).await;
             let alive = state.update(cx, |state, cx| {
                 controller.tick(state, cx);
-                controller.status().phase() != Phase::Ended
+                let status = controller.status();
+                if status.faults != said {
+                    said = status.faults;
+                    if let Some(text) = status.fault.clone() {
+                        // The owner's player passed a title the person tapped
+                        // here (#518): its toast is on the OWNER's screen.
+                        state.toasts.push(crate::toast::ToastKind::Error, text);
+                        cx.notify();
+                    }
+                }
+                status.phase() != Phase::Ended
             });
             match alive {
                 Ok(true) => {}

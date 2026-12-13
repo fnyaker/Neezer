@@ -957,6 +957,120 @@ async fn a_claim_right_after_a_loan_ended_drives_the_new_loan_async() {
     );
 }
 
+/// **A title this phone gave up on while lent is told to the friend driving it.**
+///
+/// The owner's report (#518): a friend with the remote link taps a YouTube title
+/// the server cannot fetch; the phone passes it with a toast on ITS screen, and
+/// the friend saw a tap that did nothing. The web host publishes `state.fault
+/// {n, text}` for 15 s (`host.js#noteFault`); this phone's host must too, and the
+/// server's `_clean_fault` keeps it only in that shape.
+#[test]
+fn a_title_this_phone_gave_up_on_is_published_to_the_remote() {
+    rt().block_on(async {
+        let _bench = bench();
+        let fake = FakeServer::start();
+        let dir = TempDir::new("fault-host");
+        let core = phone(&fake, &dir, "owner").await;
+        let remote = service(&core);
+        let player = FakePlayer::with_queue(&[("abc", "Alpha")]);
+        remote.attach_player(Arc::clone(&player) as Arc<dyn crate::remote::HostPlayer>);
+        fake.create_link("full", &remote.device(), "Léa", None);
+        remote.start_host().await.expect("l'écoute démarre");
+        let deadline = Duration::from_secs(10);
+        let device = remote.device();
+        let published = |fake: &FakeServer| {
+            fake.with_channel(&device, |channel| {
+                channel
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.get("fault").cloned())
+                    .unwrap_or(Value::Null)
+            })
+            .unwrap_or(Value::Null)
+        };
+        assert!(
+            wait_until(deadline, || fake
+                .with_channel(&device, |channel| channel.state.is_some())
+                .unwrap_or(false)),
+            "le téléphone publie ce qu'il joue"
+        );
+        assert_eq!(published(&fake), Value::Null, "rien n'a été passé");
+
+        let sentence = "YouTube est injoignable depuis le serveur : titre passé";
+        player.give_up(sentence);
+        assert!(
+            wait_until(deadline, || published(&fake)
+                .get("n")
+                .and_then(Value::as_u64)
+                == Some(1)),
+            "l'abandon part dans l'état publié ; journal : {:?}",
+            fake.log()
+        );
+        assert_eq!(
+            published(&fake),
+            json!({"n": 1, "text": sentence}),
+            "le contrat du web : un numéro et la phrase"
+        );
+        remote.revoke_all().await.expect("les liens sont coupés");
+    });
+}
+
+/// **The friend's phone says the owner's give-up once, never twice, never late.**
+///
+/// The controller half of the same report: `controller.js#sayFault` toasts a NEW
+/// `fault.n` only — a fault already there when the loan joined is history, and
+/// the next read of the same number is not news.
+#[test]
+fn the_owners_give_up_is_said_once_on_this_phone() {
+    rt().block_on(async {
+        let _bench = bench();
+        let fake = FakeServer::start();
+        let dir = TempDir::new("fault-ctl");
+        let core = phone(&fake, &dir, "friend").await;
+        let link = fake.create_link("full", "deskdev1", "Salon", None);
+        let remote = service(&core);
+        remote.attach_player(FakePlayer::with_queue(&[("abc", "Alpha")]));
+        remote.claim(&link.token).await.expect("the claim");
+        remote.open_loan().await.expect("the loan");
+
+        let owner = client(&fake, "owner").await;
+        let mut player = nz_player::PlayerState::new();
+        player.apply(
+            Command::play_queue(vec![nz_player::Entry::new("abc")], 0, None),
+            0,
+        );
+        let mut session = Session::new("deskdev1", host::page_id());
+        let first: Value = owner
+            .get::<Value>(Lane::User, &session.poll_path())
+            .await
+            .expect("a poll")
+            .value;
+        session.absorb_poll(&first);
+        let sentence = "YouTube est injoignable depuis le serveur : titre passé";
+        let fault = |n| nz_remote::host::Fault {
+            n,
+            text: sentence.to_owned(),
+        };
+        // A give-up from BEFORE this phone read anything: history.
+        publish_full(&owner, &session, &player, None, Some(fault(1))).await;
+        remote.step_loan().await.expect("une lecture");
+        assert_eq!(
+            remote.status().faults,
+            0,
+            "un abandon d'avant n'est pas rejoué"
+        );
+
+        publish_full(&owner, &session, &player, None, Some(fault(2))).await;
+        remote.step_loan().await.expect("une lecture");
+        let status = remote.status();
+        assert_eq!(status.faults, 1, "le nouvel abandon est dit");
+        assert_eq!(status.fault.as_deref(), Some(sentence));
+
+        remote.step_loan().await.expect("une lecture");
+        assert_eq!(remote.status().faults, 1, "une seule fois");
+    });
+}
+
 /// A listener that keeps the last status it heard.
 struct Last(Mutex<Option<super::StatusView>>);
 
@@ -990,6 +1104,17 @@ async fn publish_with(
     player: &nz_player::PlayerState,
     settings: Option<&Value>,
 ) -> Value {
+    publish_full(api, session, player, settings, None).await
+}
+
+/// [`publish_with`], carrying the owner's last give-up (`state.fault`) too.
+async fn publish_full(
+    api: &Api,
+    session: &Session,
+    player: &nz_player::PlayerState,
+    settings: Option<&Value>,
+    fault: Option<nz_remote::host::Fault>,
+) -> Value {
     let published = host::Published {
         index: player.index(),
         playing: player.playing(),
@@ -1011,6 +1136,7 @@ async fn publish_with(
             .current()
             .and_then(|entry| serde_json::to_value(entry).ok()),
         context: None,
+        fault,
     };
     let rows = host::queue_values(player.queue());
     let body = session.publish_body(&published, rows.as_deref(), settings);

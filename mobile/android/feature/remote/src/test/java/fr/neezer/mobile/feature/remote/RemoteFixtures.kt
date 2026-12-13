@@ -236,6 +236,8 @@ class FakeRemoteService(
             phase: RemotePhase = RemotePhase.CONNECTING,
             online: Boolean = false,
             restored: String? = null,
+            fault: String? = null,
+            faults: Long = 0,
         ) = RemoteStatus(
             role = role,
             hostActive = role == "controlled",
@@ -250,6 +252,8 @@ class FakeRemoteService(
             line = if (grant == null) "Connexion…" else "En direct · ${grant.levelLabel}",
             error = null,
             restored = restored,
+            fault = fault,
+            faults = faults.toULong(),
             version = 1uL,
         )
 

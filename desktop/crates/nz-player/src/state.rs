@@ -72,6 +72,28 @@ pub struct Entry {
     pub artists: Vec<EntryArtist>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<EntryAlbum>,
+    /// `youtube` for the YouTube fallback (`slimTrack` since #518), absent for a
+    /// catalogue row: the « YT » chip, the real bitrate and every "not a
+    /// catalogue track" rule read it. An older peer sends none of the three.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "loose_text"
+    )]
+    pub source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "loose_text"
+    )]
+    pub youtube_id: Option<String>,
+    /// The file's real rate in kbit/s (0 until a YouTube title is archived).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "loose_rate"
+    )]
+    pub bitrate: Option<u32>,
 }
 
 /// `{"id", "deezer_id", "name"}`: a row's performer.
@@ -108,6 +130,29 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// An optional text that is not one (a number, an object) reads as absent: a
+/// key added by a newer peer must never make a whole queue unreadable.
+fn loose_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Some(text),
+        _ => None,
+    })
+}
+
+/// A rate as the server writes it (an integer, sometimes a float), else absent.
+fn loose_rate<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_f64()
+        .filter(|rate| rate.is_finite() && *rate >= 0.0)
+        .map(|rate| rate.min(f64::from(u32::MAX)).round() as u32))
 }
 
 impl Entry {
@@ -160,6 +205,24 @@ impl Entry {
 
     pub fn is_archived(&self) -> bool {
         self.archived.unwrap_or(false)
+    }
+
+    /// The YouTube fallback: fetched by the server on its first play, never
+    /// prefetched (`webui/youtube.stream_cold`).
+    pub fn is_youtube(&self) -> bool {
+        self.source.as_deref() == Some("youtube")
+    }
+
+    /// What the source chip says: `youtube`, `local` or `deezer`. A YouTube hit
+    /// arrives with `local: true` (no Deezer id), and it is not an upload.
+    pub fn source_name(&self) -> &'static str {
+        if self.is_youtube() {
+            "youtube"
+        } else if self.is_local() {
+            "local"
+        } else {
+            "deezer"
+        }
     }
 
     /// The one line a list shows for the performers.

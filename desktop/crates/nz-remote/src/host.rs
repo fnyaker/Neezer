@@ -67,6 +67,13 @@ pub const FAST_POLL: Duration = Duration::from_millis(700);
 pub const SLOW_POLL: Duration = Duration::from_millis(1500);
 /// Re-anchor the position even when nothing moved.
 pub const HEARTBEAT: Duration = Duration::from_millis(15_000);
+/// How long a title the player gave up on stays news on the wire
+/// (`host.js#FAULT_NEWS_MS`): long enough for a controller reading once a
+/// second (five when hidden) to see it, short enough that one joining later is
+/// not told about a failure from before.
+pub const FAULT_NEWS: Duration = Duration::from_millis(15_000);
+/// The server keeps at most this much of the sentence (`remote.py#_clean_fault`).
+pub const FAULT_TEXT_MAX: usize = 200;
 /// The foreground tick that applies what arrived and hands back the state. It
 /// is the one cost of the split (see the module note) and only runs while a
 /// link is live.
@@ -276,6 +283,68 @@ pub struct Published {
     pub status: String,
     pub track: Option<Value>,
     pub context: Option<Value>,
+    /// The title this player last gave up on, while it is news ([`FaultNews`]):
+    /// its own toast is on ITS screen, and the person driving it from another
+    /// phone otherwise saw a tap that did nothing (`state.fault`, #518).
+    pub fault: Option<Fault>,
+}
+
+/// `state.fault`: the player's `n`-th give-up and the sentence it said. A
+/// controller says each new `n` once (`controller.js#sayFault`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fault {
+    pub n: u64,
+    pub text: String,
+}
+
+impl Fault {
+    /// The wire's `{n, text}`, read the way the server cleans it: no number or
+    /// no sentence is no fault.
+    pub fn parse(value: Option<&Value>) -> Option<Fault> {
+        let value = value?;
+        let n = value.get("n").and_then(Value::as_u64).unwrap_or(0);
+        let text = value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        (n > 0 && !text.is_empty()).then(|| Fault {
+            n,
+            text: text.to_owned(),
+        })
+    }
+}
+
+/// The host's count of the titles its player gave up on, and how recent the
+/// last one is: [`note`](Self::note) on every give-up (`on_fault`), then each
+/// publish carries [`recent`](Self::recent) — `None` past [`FAULT_NEWS`].
+#[derive(Clone, Debug, Default)]
+pub struct FaultNews {
+    n: u64,
+    text: String,
+    at: Option<std::time::Instant>,
+}
+
+impl FaultNews {
+    /// One more give-up, said with `text`. An empty sentence is not news.
+    pub fn note(&mut self, text: &str, now: std::time::Instant) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.n += 1;
+        self.text = text.chars().take(FAULT_TEXT_MAX).collect();
+        self.at = Some(now);
+    }
+
+    /// The last give-up while it is news.
+    pub fn recent(&self, now: std::time::Instant) -> Option<Fault> {
+        let at = self.at?;
+        (now.saturating_duration_since(at) <= FAULT_NEWS).then(|| Fault {
+            n: self.n,
+            text: self.text.clone(),
+        })
+    }
 }
 
 /// A cheap fingerprint of the queue, so the rows are cloned and sent only when
@@ -401,6 +470,10 @@ impl Session {
             "status": published.status,
             "track": published.track,
             "context": published.context,
+            "fault": published
+                .fault
+                .as_ref()
+                .map(|fault| json!({"n": fault.n, "text": fault.text})),
         });
         // The server stamps `t` (its own clock) and echoes `qv`; sending them
         // would be overwritten anyway.
@@ -1443,6 +1516,7 @@ mod tests {
             context: player
                 .context()
                 .and_then(|context| serde_json::to_value(context).ok()),
+            fault: None,
         }
     }
 
@@ -1549,6 +1623,7 @@ mod tests {
             status: "playing".to_owned(),
             track: Some(json!({"id":"abc","title":"T"})),
             context: Some(json!({"kind":"album","id":"9"})),
+            fault: None,
         };
         let body = session.publish_body(&published, None, None);
         assert_eq!(body["state"]["index"], 3);
@@ -1575,6 +1650,62 @@ mod tests {
         assert!(!session.absorb_publish(
             &json!({"active":true,"chan":"boot1","need_queue":false,"need_settings":false})
         ));
+    }
+
+    /// **A title the player gave up on is said on the wire for 15 s**
+    /// (`host.js#recentFault`, the web host's contract since #518): `{n, text}`
+    /// with `n` counting give-ups, nothing once it is old, nothing for an empty
+    /// sentence, and the sentence held to the server's 200 characters.
+    #[test]
+    fn a_give_up_is_published_as_news_for_fifteen_seconds() {
+        let start = std::time::Instant::now();
+        let mut news = FaultNews::default();
+        assert_eq!(news.recent(start), None, "rien à dire");
+        news.note("  ", start);
+        assert_eq!(
+            news.recent(start),
+            None,
+            "une phrase vide n'est pas une nouvelle"
+        );
+        news.note(
+            "YouTube est injoignable depuis le serveur : titre passé",
+            start,
+        );
+        let fault = news
+            .recent(start + Duration::from_secs(14))
+            .expect("encore une nouvelle");
+        assert_eq!(fault.n, 1);
+        assert_eq!(
+            fault.text,
+            "YouTube est injoignable depuis le serveur : titre passé"
+        );
+        assert_eq!(
+            news.recent(start + Duration::from_secs(16)),
+            None,
+            "plus une nouvelle"
+        );
+        news.note(&"é".repeat(500), start);
+        let fault = news.recent(start).expect("la deuxième");
+        assert_eq!((fault.n, fault.text.chars().count()), (2, FAULT_TEXT_MAX));
+
+        let session = Session::new("dev12345", "page1");
+        let mut published = Published {
+            status: "paused".to_owned(),
+            repeat: "off".to_owned(),
+            ..Published::default()
+        };
+        let body = session.publish_body(&published, None, None);
+        assert!(
+            body["state"].get("fault").is_none(),
+            "pas de faute : la clé est absente"
+        );
+        published.fault = news.recent(start);
+        let body = session.publish_body(&published, None, None);
+        assert_eq!(body["state"]["fault"]["n"], 2);
+        assert_eq!(Fault::parse(body["state"].get("fault")), news.recent(start));
+        assert_eq!(Fault::parse(Some(&json!({"n": 0, "text": "x"}))), None);
+        assert_eq!(Fault::parse(Some(&json!({"n": 3, "text": ""}))), None);
+        assert_eq!(Fault::parse(Some(&json!("x"))), None);
     }
 
     #[test]

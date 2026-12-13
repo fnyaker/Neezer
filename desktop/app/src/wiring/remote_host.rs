@@ -129,6 +129,10 @@ pub fn snapshot_of(state: &AppState, _fingerprint: u64) -> Published {
         context: player
             .context()
             .and_then(|context| serde_json::to_value(context).ok()),
+        // The desktop's player keeps no give-up counter of its own yet: its
+        // failures are toasts on its own screen (the phone's host publishes
+        // them, `nz-core` `remote/host.rs`).
+        fault: None,
     }
 }
 

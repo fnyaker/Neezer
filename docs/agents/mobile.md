@@ -10111,3 +10111,29 @@ Inventaire des gestes des lignes et cartes du web (`webapp/src`) face au natif. 
 - **Le geste du nom ne consomme le toucher que SUR un nom** : ailleurs, la ligne garde son tap, son appui long et son balayage (`SwipeRow` lit `requireUnconsumed = false`).
 - **Une seule porte** : `LocalNzTrackDoors` (fourni par `NavGraph`) ouvre l'artiste, son menu et le menu titre avec les mêmes `EntityActions` / `TrackActions` que le reste ; aucun écran ne reçoit un nouveau rappel.
 - **Un test qui touche un mot dans un texte tourne en `@GraphicsMode(NATIVE)`** : le mode graphique hérité de Robolectric mesure un glyphe à 1 px (« Alpha, Beta » faisait 11 px de large), le doigt tombait hors des noms et la ligne recevait le geste (`ArtistLineTest`, mesuré en CI). Le natif mesure comme un téléphone.
+
+## YouTube depuis la télécommande : ce que le téléphone hôte disait mal (2026-12-13)
+
+Un ami pilotait le téléphone du propriétaire avec un lien de télécommande ; un titre YouTube « ne chargeait pas »
+(#518). Côté natif, quatre causes :
+
+- **Un 502 de proxy passait le titre** (`player/source.rs#source_error`). Un premier play YouTube n'envoyait
+  rien avant la fin du téléchargement ; un proxy inverse lassé (nginx 60 s, Cloudflare 100 s) répond son propre
+  502, sans `X-NS-Error`. `ApiError::Http{502}` devenait `SourceError::Message`, lu comme la faute du titre :
+  **passé** après une requête (contraire à la règle de `fault.rs`, « un 5xx rouvre la même source »). Un 5xx
+  sans `X-NS-Error` est maintenant `Provider{status, "http-<status>: …"}` : réessayé 2/5/10 s, il rejoint le
+  téléchargement en cours du serveur. Banc `a_proxys_bad_gateway_is_retried_not_skipped` : avant, sur « b »
+  après 1 requête ; après, « a » joue à **2,22 s**, 2 requêtes. Un 4xx reste un verdict.
+- **Pas de délai sur le premier octet** (mesure, pas un bug) : `nz-api#stream` n'a que le connect 4 s ;
+  `ANSWER_TIMEOUT` et `STALL_TIMEOUT` ne s'y appliquent pas. Banc `a_cold_title_that_answers_late_is_waited_for_on_one_request` :
+  16 s sans octet, aucune faute, **1** requête, le son 0,2 s après l'ouverture de la porte. C'est le serveur
+  qui envoie désormais l'audio pendant le téléchargement (`server.md`, *The first play is heard while it downloads*).
+- **La phrase YouTube** : un titre passé sur un refus YouTube dit maintenant la phrase du web,
+  « YouTube est injoignable depuis le serveur : titre passé » (`Faults::skip_text` ; Deezer inchangé, un arrêt
+  garde la cause nue). Banc `a_youtube_refusal_passes_the_title_with_the_webs_sentence` : 1 requête, « b » à 0,01 s.
+- **La télécommande l'entend** : `Feed::on_fault` (nz-ffi) nourrit `FaultNews`, publié 15 s comme
+  `state.fault {n, text}` ; côté pilote, `StatusView`/`RemoteStatus.{fault, faults}` et un toast Kotlin unique
+  par processus (`RemoteFaults`). Les lignes YouTube gardent `source` à travers `TrackRef`/`Entry`/`slim_track`
+  (`TrackRef.source` a `#[uniffi(default = None)]` : les appels Kotlin existants compilent tels quels).
+  **Kotlin non compilé ici** (pas de Gradle dans le conteneur) : `RemoteListenerTest`
+  « the owners give up is toasted once whatever listens » est à faire tourner en CI.

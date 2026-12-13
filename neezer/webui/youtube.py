@@ -292,12 +292,14 @@ def youtube_search():
 # -- the audio ---------------------------------------------------------------------
 
 
-def stream_cold(track: Track):
-    """The first play: fetch and archive, then let the caller serve the file.
+def stream_cold(track: Track, bitrate=None, live: bool = True):
+    """The first play: fetch and archive this row's video.
 
-    Returns None when the file is now on disk, or the response to send. A
-    request nobody is listening to (a prefetch) never costs a YouTube call: it
-    is told "not yet" and the real play fetches it.
+    Returns None when the file is now on disk (the caller serves it), or the
+    response to send: a refusal, or — ``live`` — the audio itself while yt-dlp
+    is still downloading it (``ns_live`` set: the caller hands it its
+    foreground mark). A request nobody is listening to (a prefetch) never costs
+    a YouTube call: it is told "not yet" and the real play fetches it.
     """
     if getattr(request, "ns_background", False):
         resp = jsonify({"error": "not archived yet", "queued": False})
@@ -311,8 +313,27 @@ def stream_cold(track: Track):
     archive_dir = _archive_dir()
     if not archive_dir:
         return jsonify({"error": "archive_dir not configured"}), 503
+    hit = yt.recall(track.id, _store())
     try:
-        yt.ensure_archived(track, archive_dir, yt.recall(track.id, _store()))
+        if not live:
+            yt.ensure_archived(track, archive_dir, hit)
+            return None
+        fetch = yt.start_live(track, archive_dir, hit)
+        state = fetch.wait_start()
+        if state == "tail":
+            fh = fetch.open_tail()
+            if fh is not None:
+                logger.info(
+                    "YouTube video %s: first bytes after %.1f s, streamed as they come",
+                    track.youtube_id,
+                    (fetch.first_byte_at or fetch.started) - fetch.started,
+                )
+                return _live_response(fetch, fh, bitrate)
+            # Renamed between the two looks: the download ended meanwhile, and
+            # the file is served once it is published, not before.
+            state = fetch.wait_start(tail=False)
+        if state == "failed":
+            raise fetch.error
     except yt.YoutubeUnavailable:
         logger.info("YouTube video %s is gone; marked unavailable", track.youtube_id)
         return jsonify({"error": "track unavailable", "unavailable": True}), 410
@@ -320,6 +341,98 @@ def stream_cold(track: Track):
         logger.warning("YouTube fetch of %s failed: %s", track.youtube_id, exc)
         return _refusal(YOUTUBE_UNREACHABLE, "YouTube est injoignable", 502)
     return None
+
+
+def _live_response(fetch, fh, bitrate):
+    """The video's audio while it downloads: its WebM/Opus remuxed to Ogg as
+    it arrives (the codec copied, never re-encoded), or encoded to ``bitrate``
+    when the client asked for clearly less than the source.
+
+    Every player here reads Ogg/Opus and none reads WebM (the native engine's
+    demuxers are Ogg, MP4, FLAC, MP3 and AAC), so the container changes on the
+    way out, as it does for good once the archive is published.
+    """
+    from . import _mark_generated, _opus_args
+
+    source = int(fetch.abr or 0)
+    if bitrate and source and bitrate < source - TRANSCODE_MARGIN:
+        codec = _opus_args(bitrate)
+    else:
+        codec = ["-c:a", "copy"]
+    resp = current_app.response_class(
+        _remux_live(fetch.tail(fh), codec), mimetype="audio/ogg"
+    )
+    resp.ns_live = True
+    if source:
+        resp.headers["X-NS-Source-Bitrate"] = str(source)
+    return _mark_generated(resp)
+
+
+def _remux_live(source, codec):
+    """ffmpeg between a growing WebM (``source``, fed to its stdin by a thread
+    of its own) and the listener (its stdout, as it comes): the same shape as
+    the Deezer first play's ``_opus_live_generator``.
+
+    The listener leaving kills ffmpeg; the feeder's next write then fails and
+    it closes the tail. The download itself is not this generator's: it goes
+    on and archives the file. A source that fails (the fetch broke, stalled)
+    ends ffmpeg's input early, and this raises so the body is CUT rather than
+    ended as if complete — the player then retries and meets the remembered
+    failure (``X-NS-Error: youtube-unreachable``).
+    """
+    import subprocess  # nosec B404 - ffmpeg, a fixed binary in an argument list, no shell
+    import threading
+
+    # Packets out as soon as they are muxed, in 100 ms Ogg pages (the Deezer
+    # live path measured 0.77 s -> 0.26 s to its first page with these).
+    cmd = [
+        "ffmpeg", "-v", "0", "-i", "pipe:0",
+        "-map", "0:a:0", *codec,
+        "-vn", "-flush_packets", "1", "-page_duration", "100000",
+        "-f", "ogg", "pipe:1",
+    ]
+    proc = subprocess.Popen(  # nosec B603 - "ffmpeg", an argument list, no shell
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    state = {"finished": False}
+
+    def feed():
+        try:
+            for chunk in source:
+                proc.stdin.write(chunk)
+            state["finished"] = True
+        except (BrokenPipeError, ValueError, OSError):
+            pass  # ffmpeg is gone: the listener left
+        except yt.YoutubeError as exc:
+            logger.warning("YouTube live stream cut: %s", exc)
+        except Exception:
+            logger.warning("YouTube live stream failed", exc_info=True)
+        finally:
+            source.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    feeder = threading.Thread(target=feed, name="youtube-live-feed", daemon=True)
+    feeder.start()
+    complete = False
+    try:
+        while True:
+            data = proc.stdout.read1(65536)
+            if not data:
+                break
+            yield data
+        feeder.join()
+        complete = proc.wait() == 0 and state["finished"]
+    except GeneratorExit:
+        proc.kill()
+        raise
+    finally:
+        proc.stdout.close()
+        proc.wait()
+    if not complete:
+        raise RuntimeError("YouTube live stream cut short")
 
 
 def serve(track: Track, bitrate):

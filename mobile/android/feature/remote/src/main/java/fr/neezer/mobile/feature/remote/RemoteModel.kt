@@ -582,7 +582,12 @@ class RemoteModel(
             subscription = runCatching {
                 service.subscribe(object : RemoteListener {
                     override fun onStatus(status: RemoteStatus) {
-                        _state.update { it.copy(status = status.toFi()) }
+                        val read = status.toFi()
+                        _state.update { it.copy(status = read) }
+                        // The owner's player passed a title (a YouTube video the
+                        // server cannot fetch): its toast is on ITS screen, so the
+                        // friend driving it is told here, once (#518).
+                        RemoteFaults.news(read)?.let { toast(it, null) }
                     }
 
                     override fun onEnded(restored: String?) {
