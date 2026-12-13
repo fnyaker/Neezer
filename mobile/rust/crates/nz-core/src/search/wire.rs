@@ -11,9 +11,10 @@
 
 use std::path::PathBuf;
 
-use nz_api::Api;
+use nz_api::{Api, Lane};
 use nz_model::{
-    Album, Artist, PodcastCard, SearchPlaylist, Track, TranscriptHit, TranscriptSearch,
+    Album, Artist, PodcastCard, SearchPlaylist, SearchResults, Track, TranscriptHit,
+    TranscriptSearch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +93,46 @@ pub(super) async fn fetch_search(api: &Api, term: &str) -> Result<Catalogue, Cor
         playlists: answer.playlists,
         podcasts: answer.podcasts,
     })
+}
+
+/// `GET /api/search?q=&bias=car` — the same five families, re-ranked by the
+/// server with the STRONG listening bias (the car mode: a driver types three
+/// letters). The typed endpoint has no bias, so this is its own GET on the same
+/// lane ([`nz_api::Lane::User`]) with the same shape; an older server ignores
+/// the parameter and answers its plain order (rule 7).
+pub(super) async fn fetch_search_car(api: &Api, term: &str) -> Result<Catalogue, CoreError> {
+    let path = format!("/search?q={}&bias=car", encode(term));
+    let answer: SearchResults = api.get(Lane::User, &path).await?.value;
+    Ok(Catalogue {
+        tracks: answer.tracks,
+        artists: answer.artists,
+        albums: answer.albums,
+        playlists: answer.playlists,
+        podcasts: answer.podcasts,
+    })
+}
+
+/// `encodeURIComponent` (nz-api keeps its copy private to the crate).
+fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// `GET /api/youtube/search?q=` — the fallback's hits, shaped as ordinary
@@ -367,7 +408,21 @@ pub(super) struct Stored {
 }
 
 pub(super) fn read_snapshot(core: &Core, term: &str, scope: Scope) -> Option<Stored> {
-    let body = std::fs::read_to_string(snapshot_path(core, term, scope)).ok()?;
+    read_at(snapshot_path(core, term, scope), term, scope)
+}
+
+/// The car mode's kept answer: its own file (`-car-`), so the strongly biased
+/// order never replaces the one the ordinary screen paints, and the reverse.
+pub(super) fn read_car_snapshot(core: &Core, term: &str) -> Option<Stored> {
+    read_at(car_path(core, term), term, Scope::Library)
+}
+
+pub(super) fn write_car_snapshot(core: &Core, stored: &Stored) -> Result<(), CoreError> {
+    write_at(car_path(core, &stored.term), stored)
+}
+
+fn read_at(path: PathBuf, term: &str, scope: Scope) -> Option<Stored> {
+    let body = std::fs::read_to_string(path).ok()?;
     let stored: Stored = serde_json::from_str(&body).ok()?;
     // A file written by another term (a hash collision, a hand-edited file) is
     // not this answer: the screen would draw another query's results.
@@ -375,7 +430,10 @@ pub(super) fn read_snapshot(core: &Core, term: &str, scope: Scope) -> Option<Sto
 }
 
 pub(super) fn write_snapshot(core: &Core, stored: &Stored) -> Result<(), CoreError> {
-    let path = snapshot_path(core, &stored.term, stored.scope);
+    write_at(snapshot_path(core, &stored.term, stored.scope), stored)
+}
+
+fn write_at(path: PathBuf, stored: &Stored) -> Result<(), CoreError> {
     let body = serde_json::to_vec(stored).map_err(|error| CoreError::Internal {
         detail: format!("{} : {error}", path.display()),
     })?;
@@ -396,6 +454,16 @@ fn snapshot_path(core: &Core, term: &str, scope: Scope) -> PathBuf {
         "search-{:016x}-{}-{:016x}.json",
         super::fnv1a(super::owner(core).as_bytes()),
         scope.slug(),
+        super::fnv1a(term.trim().as_bytes()),
+    ))
+}
+
+/// `search-<account hash>-car-<term hash>.json`: [`snapshot_path`]'s rule, its
+/// own slot (pruned with the others).
+fn car_path(core: &Core, term: &str) -> PathBuf {
+    core.cache_path(&format!(
+        "search-{:016x}-car-{:016x}.json",
+        super::fnv1a(super::owner(core).as_bytes()),
         super::fnv1a(term.trim().as_bytes()),
     ))
 }

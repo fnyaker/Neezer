@@ -2316,7 +2316,9 @@ def search():
         except Exception:
             logger.warning("Local search failed", exc_info=True)
             artists, albums = [], []
-        return jsonify({**empty, "tracks": local(), "artists": artists, "albums": albums})
+        return jsonify(
+            _by_affinity({**empty, "tracks": local(), "artists": artists, "albums": albums})
+        )
     # The five searches run side by side (they were five round trips one after
     # the other), and the database is read on this thread while they are out.
     calls = (
@@ -2329,6 +2331,9 @@ def search():
     with ThreadPoolExecutor(max_workers=len(calls)) as pool:
         futures = [pool.submit(_data, fn) for fn in calls]
         local_tracks = local()
+        # The caller's listening profile (one scan of their log, ~0.1 s on a
+        # 20 000-event year, then cached) is read while Deezer answers.
+        _by_affinity(None)
         raw_tracks, raw_albums, raw_artists, raw_playlists, raw_podcasts = (
             f.result() for f in futures
         )
@@ -2348,14 +2353,35 @@ def search():
     have = {t["deezer_id"] for t in local_tracks}
     live = flag_unavailable([x for x in tracks if x and x["deezer_id"] not in have])
     return jsonify(
-        {
-            "tracks": local_tracks + live,
-            "albums": [x for x in albums if x],
-            "artists": [x for x in artists if x],
-            "playlists": [x for x in playlists if x],
-            "podcasts": [x for x in podcasts if x],
-        }
+        _by_affinity(
+            {
+                "tracks": local_tracks + live,
+                "albums": [x for x in albums if x],
+                "artists": [x for x in artists if x],
+                "playlists": [x for x in playlists if x],
+                "podcasts": [x for x in podcasts if x],
+            }
+        )
     )
+
+
+def _by_affinity(result):
+    """The search's lists re-ordered, within each list, by the caller's own
+    listening (``search_affinity``): lightly by default, strongly with
+    ``bias=car``. Nothing added or removed; a failure keeps the order.
+    ``None`` only reads the profile into its cache."""
+    try:
+        from .. import search_affinity
+
+        if result is None:  # only warm the profile
+            search_affinity.profile(getattr(request, "webuser", None))
+            return None
+        return search_affinity.apply(
+            result, getattr(request, "webuser", None), request.args.get("bias")
+        )
+    except Exception:
+        logger.warning("Search affinity failed", exc_info=True)
+        return result
 
 
 @webapi.route("/search/podcasts")

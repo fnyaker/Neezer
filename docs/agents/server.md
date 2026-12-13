@@ -809,6 +809,17 @@ On `/rest/stream` a play is the request for the FIRST byte (`media._starts_a_pla
 `Range: bytes=N-` continuation is the same listen going on, like a `timeOffset` seek — five seeks
 used to count six plays.
 
+**Search is nudged by the caller's own listening, never filtered** (`neezer/search_affinity.py`, `/api/search`).
+Within each list (titles, artists, albums) the order is `1/log2(i+2) + w·affinity`: the DCG position discount keeps
+Deezer's text order dominant at the top (gap 0.37 between the first two, 0.13 next) and lets taste break the near-ties
+below; `w` = **0.15** by default (an artist heard a lot passes one close neighbour, never the first place, so an exact
+match never heard stays first) and **0.6** with `bias=car` (the car mode, `screens.searchCar`: what you listen to
+reaches first place from the top four). Affinity ∈ [0,1] from the person's own `listen_event` year (listen 1, neutral
+0.5, skips nothing, faded `(1+days/30)^-0.5`, saturated `1-e^(-x/K)`, K 4 artist / 3 album / 2 title) and likes
+(≥ 0.7). **3 SELECT** a profile, read on the request thread WHILE the Deezer searches are out, cached 5 min per person
+(0 statements warm); a 20 000-event, 8 000-title year costs ~0.1 s cold on SQLite, the re-rank 0.06 ms for 50 items.
+Tests: `tests/test_search_affinity.py` (fails on the plain order).
+
 **Recommendations, the radio, the Flow and the releases** (`neezer/listening.py`, `neezer/mix.py`,
 `neezer/radio.py`, `neezer/discover.py`, `neezer/releases.py`, `webui/discover.py`). Every screen READS the database: no click asks a provider.
 - **Taste is PER PERSON** (`listen_event`, schema `20261026`): every track change the player reports (and Subsonic's

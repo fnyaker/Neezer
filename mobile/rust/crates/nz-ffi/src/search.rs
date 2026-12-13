@@ -347,6 +347,15 @@ impl Screens {
         Ok(results(self.core(), data))
     }
 
+    /// The car mode's search (`screens.searchCar(q)`): the library scope with
+    /// the server's STRONG listening bias (`/api/search?q=&bias=car`), no
+    /// fallback. ONE request on the `User` lane, counted under `search`; on a
+    /// dead link the last car answer for the term, else the cause.
+    pub async fn search_car(&self, term: String) -> Result<SearchResults, NzError> {
+        let data = self.core().search_car(&term).await.map_err(NzError::from)?;
+        Ok(results(self.core(), data))
+    }
+
     /// The fallback, once per settled query: its rows are woven into the SAME
     /// list, and a refusal is `youtube_failure`, never an error — the catalogue's
     /// list stays on screen.
