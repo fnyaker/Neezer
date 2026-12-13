@@ -92,7 +92,7 @@ class ArtistLineTest {
             n.children.forEach { dump(it, depth + 1) }
         }
         dump(all, 0)
-        sb.append("\nDIAG text bounds=" + text.boundsInRoot + " actions=" + text.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.CustomActions)?.map { it.label })
+        sb.append("\nDIAG text bounds=" + text.boundsInRoot + " config=" + text.config.toString())
         org.junit.Assert.fail(sb.toString())
     }
 
