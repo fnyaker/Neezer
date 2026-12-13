@@ -380,6 +380,50 @@ impl Core {
         Ok(self.build(&stored, fallback))
     }
 
+    /// The car mode's search: `GET /api/search?q=&bias=car`, ONE request on the
+    /// `User` lane, counted under [`TAG_SEARCH`]. The server re-ranks each list
+    /// STRONGLY by what this person listens to (`neezer/search_affinity.py`:
+    /// `1/log2(i+2) + 0.6 * affinity`), so three letters find their artist;
+    /// every result is still there, so typing the whole name still works.
+    ///
+    /// Library scope, no fallback. Kept in its own file: on a dead link (a
+    /// tunnel) the last car answer for the term comes back instead of the
+    /// error, and the ordinary screen's kept order is never touched.
+    pub async fn search_car(&self, term: &str) -> Result<SearchData, CoreError> {
+        let term = term.trim();
+        if term.len() < MIN_TERM || link::playlist_link(term).is_some() {
+            return Ok(self.empty(term, Scope::Library));
+        }
+        let kept = || wire::read_car_snapshot(self, term).map(|kept| self.build(&kept, false));
+        let api = match self.api() {
+            Ok(api) => api,
+            Err(cause @ CoreError::Offline) => return kept().ok_or(cause),
+            Err(cause) => return Err(cause),
+        };
+        let api = Arc::new(api.with_tag(TAG_SEARCH));
+        let before = wire::totals(&api);
+        let answer = wire::fetch_search_car(&api, term).await;
+        wire::note_traffic(self, &api, before);
+        let catalogue = match answer {
+            Ok(catalogue) => catalogue,
+            Err(cause @ (CoreError::Offline | CoreError::Timeout)) => {
+                return kept().ok_or(cause);
+            }
+            Err(cause) => return Err(cause),
+        };
+        let stored = wire::Stored {
+            term: term.to_owned(),
+            scope: Scope::Library,
+            catalogue,
+            ..wire::Stored::default()
+        };
+        if let Err(cause) = wire::write_car_snapshot(self, &stored) {
+            tracing::debug!(%cause, "the car search answer was not kept");
+        }
+        wire::prune_snapshots(self);
+        Ok(self.build(&stored, false))
+    }
+
     /// `GET /api/youtube/search?q=` — the fallback, asked once per settled query
     /// and woven into the SAME list ([`rank::rank_search_results`]).
     ///
@@ -1380,5 +1424,89 @@ mod lot_tests {
             .await
             .expect("a search");
         assert!(data.youtube_available);
+    }
+
+    /// The car mode asks the server's STRONG bias: one request, `bias=car` on
+    /// the path, the server's order drawn as it came, no fallback asked, and the
+    /// ordinary screen's kept answer never replaced by the biased one.
+    #[tokio::test]
+    async fn the_car_search_asks_the_strong_bias_once_and_keeps_its_own_copy() {
+        let (server, _dir, core) = testing::configured().await;
+        let plain = core
+            .search("daft punk", Scope::Library, false)
+            .await
+            .expect("the ordinary search");
+        server.forget();
+
+        let car = core.search_car("daft punk").await.expect("a car search");
+        assert_eq!(
+            server.routes(),
+            vec!["GET /api/search"],
+            "one request, no fallback"
+        );
+        assert_eq!(
+            server.last_query("/api/search", "bias").as_deref(),
+            Some("car")
+        );
+        assert_eq!(
+            server.last_query("/api/search", "q").as_deref(),
+            Some("daft punk")
+        );
+        assert!(!plain.tracks.is_empty());
+        // The catalogue's rows in the server's biased order; a library row still
+        // leads (it plays from disk: `rank_search_results`' own rule).
+        let ids = |rows: &[Row]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+        let mut expected = ids(&plain.tracks[..1]);
+        expected.extend(ids(&plain.tracks[1..]).into_iter().rev());
+        assert_eq!(
+            ids(&car.tracks),
+            expected,
+            "the server's biased order, untouched by the client"
+        );
+        assert_eq!(car.youtube, 0);
+        // The ordinary screen still paints its own order.
+        let kept = core
+            .cached_search("daft punk", Scope::Library, false)
+            .expect("the ordinary copy");
+        assert_eq!(kept.tracks, plain.tracks);
+
+        // A term too short, or a pasted link, asks nothing.
+        server.forget();
+        assert!(core.search_car("d").await.expect("empty").tracks.is_empty());
+        let link = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+        assert!(
+            core.search_car(link)
+                .await
+                .expect("empty")
+                .tracks
+                .is_empty()
+        );
+        assert_eq!(server.count(), 0);
+    }
+
+    /// In a tunnel the last car answer for the term comes back, with no socket
+    /// opened; a term never searched in the car says the cause.
+    #[tokio::test]
+    async fn a_dead_link_gives_the_kept_car_answer_or_the_cause() {
+        let (server, _dir, core) = testing::configured().await;
+        let fresh = core.search_car("daft punk").await.expect("a car search");
+        server.forget();
+        let before = server.accepted();
+        core.set_network(NetworkState::None);
+        let kept = core.search_car("daft punk").await.expect("the kept answer");
+        assert_eq!(kept.tracks, fresh.tracks);
+        assert_eq!(
+            core.search_car("air").await.expect_err("nothing kept"),
+            CoreError::Offline
+        );
+        assert_eq!(server.accepted(), before, "not one socket was opened");
+    }
+
+    /// A server error is the cause, never an empty list.
+    #[tokio::test]
+    async fn a_refused_car_search_is_an_error() {
+        let (server, _dir, core) = testing::configured().await;
+        server.break_route("/api/search", 503);
+        assert!(core.search_car("daft punk").await.is_err());
     }
 }

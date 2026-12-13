@@ -24,20 +24,29 @@ from .test_radio_mix import _Graph
 
 
 def measures(loud):
-    """Analysis data of a calm (0) to intense (1) record."""
+    """Analysis data of a calm (0) to intense (1) record, on the scales a file
+    reads (energy.py's anchors: a quiet piano -24 LUFS, entropy 0.08; a club
+    master -6 LUFS, entropy 0.8)."""
     return json.dumps({
-        "lufs": -20 + 14 * loud, "lra": 14 - 10 * loud, "centroid": 1200 + 2500 * loud,
-        "fluxPeak": 0.2 + 0.7 * loud, "entropy": 0.5 + 0.3 * loud,
+        "lufs": -24 + 18 * loud, "lra": 14 - 10 * loud, "centroid": 700 + 2600 * loud,
+        "fluxPeak": 2 + 3 * loud, "entropy": 0.08 + 0.72 * loud,
     })
 
 
 class EnergyTestCase(unittest.TestCase):
-    def test_louder_denser_faster_is_more_energetic_and_the_ranks_spread(self):
+    def test_louder_denser_faster_is_more_energetic_on_one_scale(self):
         rows = [(i, 80 + 10 * i, 0.9, measures(i / 9)) for i in range(10)]
         e = energy.compute(rows)
         self.assertEqual(sorted(e, key=e.get), list(range(10)))
-        self.assertAlmostEqual(e[0], 0.0)
-        self.assertAlmostEqual(e[9], 1.0)
+        self.assertLess(e[0], 0.1)
+        self.assertGreater(e[9], 0.9)
+        # ONE scale, not a rank: the calm half of a library alone stays calm
+        # (it used to be re-ranked from 0 to 1 in whatever library it was).
+        alone = energy.compute(rows[:5])
+        self.assertEqual(alone, {i: e[i] for i in range(5)})
+        self.assertLess(max(alone.values()), 0.5)
+        # the mood mixes keep their relative scale
+        self.assertEqual(sorted(energy._ranks(alone).values())[-1], 1.0)
 
     def test_missing_or_broken_measures_are_left_out(self):
         rows = [
@@ -80,6 +89,8 @@ class _Session(_Graph):
     def picks(self, session, runs=40, level=0.4, **kw):
         out = []
         for s in range(runs):
+            # each run a choice of its own: nothing served by the runs before
+            discover.forget_memory()
             got = discover.flow_next(self.user, level, session, sid=f"s{s % 4}",
                                      rng=random.Random(s), **kw)
             out += [c.track for c in got]

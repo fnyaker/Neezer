@@ -369,11 +369,26 @@ const RADIO_TRACK: &str = r#"{"tracks":[
   "artist":{"deezer_id":"27","name":"Daft Punk"},
   "album":{"deezer_id":"504","title":"Homework","cover":"/api/cover/504"}}]}"#;
 
+/// [`SEARCH`] with its titles in the reverse order: what a `bias=car` answer
+/// re-ranked by the person's listening looks like to the client.
+pub fn car_answer() -> String {
+    let mut answer: serde_json::Value = serde_json::from_str(SEARCH).expect("the fixture");
+    if let Some(tracks) = answer["tracks"].as_array_mut() {
+        tracks.reverse();
+    }
+    answer.to_string()
+}
+
 fn answer_for(method: &str, route: &str, path: &str, _body: &str) -> (u16, String, Vec<u8>) {
     let json = "Content-Type: application/json";
     // A broad answer for one term, so the radio's own threshold is in play.
     if (method, route) == ("GET", "/api/search") && path.contains("q=fete") {
         return (200, json.to_owned(), broad_answer().into_bytes());
+    }
+    // The car mode's strong bias: the server's order is its own (here, the
+    // titles reversed), so a test can tell whose order the screen drew.
+    if (method, route) == ("GET", "/api/search") && path.contains("bias=car") {
+        return (200, json.to_owned(), car_answer().into_bytes());
     }
     match (method, route) {
         ("GET", "/api/version") => (

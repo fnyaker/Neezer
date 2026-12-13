@@ -23,6 +23,8 @@ data class CarNow(
     val duration: Double = 0.0,
     /** null when the native side does not know (the page owns the favourites). */
     val favorite: Boolean? = null,
+    /** The player's own shuffle flag (Media3 `shuffleModeEnabled`). */
+    val shuffle: Boolean = false,
 )
 
 /**
@@ -161,6 +163,9 @@ interface CarHost {
     fun seekTo(seconds: Double)
 
     fun toggleFavorite()
+
+    /** Shuffle on/off, on the ONE player (the big card's toggle). */
+    fun toggleShuffle()
 
     fun setSize(size: CarSize)
     fun setScreen(screen: CarScreen)

@@ -157,6 +157,7 @@ class CarTargetsTest {
         override fun previous() = Unit
         override fun seekTo(seconds: Double) = Unit
         override fun toggleFavorite() = Unit
+        override fun toggleShuffle() = Unit
         override fun setSize(size: CarSize) = Unit
         override fun setScreen(screen: CarScreen) = Unit
         override fun closeOverlay() = Unit

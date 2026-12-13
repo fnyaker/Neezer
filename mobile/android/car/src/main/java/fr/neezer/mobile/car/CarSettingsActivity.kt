@@ -40,9 +40,9 @@ import kotlin.math.roundToInt
 
 /**
  * Réglages → Mode voiture, full screen in the app: what triggers the overlay,
- * which apps count as navigation, the keyboard and its letter limit, the
- * pinned playlists, the card's position per navigation app and the bar's
- * opacity. The prototype's cards, plus the permissions the Android side
+ * which apps count as navigation, the keyboard, the dot's optional title
+ * bubble, the pinned playlists, the card's position per navigation app and the
+ * bar's opacity. The prototype's cards, plus the permissions the Android side
  * actually needs (shown only while one is missing) and the gesture inversion,
  * which had no other home.
  *
@@ -69,7 +69,6 @@ class CarSettingsActivity : ComponentActivity() {
     private lateinit var positionsBox: LinearLayout
     private lateinit var gpsFlow: CarFlow
     private lateinit var layoutFlow: CarFlow
-    private lateinit var letterFlow: CarFlow
 
     private enum class Catalogue {
         IDLE,
@@ -226,6 +225,7 @@ class CarSettingsActivity : ComponentActivity() {
         addCard(triggerCard())
         addCard(buildPermissionsCard())
         addCard(positionCard())
+        addCard(dotCard())
         addCard(keyboardCard())
         addCard(pinsCard())
         addCard(opacityCard())
@@ -425,6 +425,38 @@ class CarSettingsActivity : ComponentActivity() {
             "Microphone",
             { CarPermissions.hasMicrophone(this) },
         ) { askPermissions(arrayOf(Manifest.permission.RECORD_AUDIO)) }
+        // « The phone is in a car »: the event that starts the mode when a
+        // navigation app opens with no Bluetooth (CarDriving). Asked while the
+        // GPS trigger is on.
+        spec(
+            "Détection de la conduite",
+            { !CarPrefs(this).gpsTrigger || CarDriving.permitted(this) },
+        ) {
+            if (Build.VERSION.SDK_INT >= 29)
+                askPermissions(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION))
+        }
+        // The mode no longer waits for notifications to start on its own; the
+        // grant only puts « Arrêter » in the shade. Asked while a trigger is on.
+        spec(
+            "Notifications",
+            {
+                val prefs = CarPrefs(this)
+                (!prefs.gpsTrigger && !prefs.bluetoothTrigger) ||
+                    androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()
+            },
+        ) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                askPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            } else {
+                openPermissionSettings(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                )
+            }
+        }
         // Without it, Android 12+ refuses the mode's own start when the car
         // radio connects with the app in the background (see
         // `CarPermissions.canStartAlone`): « il ne démarre pas tout seul ».
@@ -508,11 +540,6 @@ class CarSettingsActivity : ComponentActivity() {
         renderLayouts()
         addStack(card, layoutFlow, 8)
 
-        addStack(card, monoLabel("LETTRES MAX EN ROULANT"), 14)
-        letterFlow = CarFlow(this).apply { gap = d(8) }
-        renderLetters()
-        addStack(card, letterFlow, 8)
-
         addStack(card, divider(), 16)
         addStack(card, monoLabel("GESTES"), 14)
         addStack(
@@ -536,14 +563,24 @@ class CarSettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun renderLetters() {
-        letterFlow.removeAllViews()
-        for (n in 2..4) {
-            letterFlow.addView(chip("$n lettres", car.maxLetters == n) {
-                car.maxLetters = n
-                renderLetters()
-            })
-        }
+    // -- Petit point ---------------------------------------------------------
+
+    /**
+     * The dot's optional bubble: the title for four seconds at each new track.
+     * Off by default (CarPrefs.titleBubble says why); one switch, no preview.
+     */
+    private fun dotCard(): LinearLayout {
+        val card = newCard()
+        addStack(card, cardTitle("Petit point"))
+        addStack(
+            card,
+            toggleRow(
+                "Bulle du titre à chaque morceau",
+                car.titleBubble,
+            ) { car.titleBubble = it },
+            8
+        )
+        return card
     }
 
     // -- Playlists épinglées -------------------------------------------------

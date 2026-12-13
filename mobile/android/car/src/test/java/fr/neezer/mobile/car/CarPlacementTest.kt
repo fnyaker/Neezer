@@ -23,14 +23,19 @@ class CarPlacementTest {
     private val fullHeightDp = 286f
 
     @Test
-    fun fullAndMiniKeepThePrototypePlaceOnA411WideScreen() {
+    fun fullKeepsThePrototypePlaceAndTheBarIsCompactAndCentred() {
         val slot = CarPlacement.defaults(CarSize.FULL, 411f)
         assertEquals(8f, slot.xDp, 0f)
         assertEquals(92f, slot.bottomDp, 0f)
-        assertEquals(slot, CarPlacement.defaults(CarSize.MINI, 411f))
-        // The window is screen − 16 dp wide: 395 dp at 411, 344 at 360.
+        // FULL is screen − 16 dp wide with no gesture margin: 395 dp at 411.
         assertEquals(395f, CarPlacement.widthDp(CarSize.FULL, 411f), 0f)
-        assertEquals(344f, CarPlacement.widthDp(CarSize.MINI, 360f), 0f)
+        // The bar (2026-12-13) is no longer a full-width strip: 248 dp, centred.
+        assertEquals(248f, CarPlacement.widthDp(CarSize.MINI, 360f), 0f)
+        val bar = CarPlacement.defaults(CarSize.MINI, 411f)
+        assertEquals((411f - 248f) / 2f, bar.xDp, 0f)
+        assertEquals(92f, bar.bottomDp, 0f)
+        // A phone narrower than the bar plus its sides gets the room, not more.
+        assertEquals(224f, CarPlacement.widthDp(CarSize.MINI, 240f), 0f)
     }
 
     @Test

@@ -26,12 +26,18 @@ class CarBluetoothReceiver : BroadcastReceiver() {
                     BluetoothProfile.STATE_CONNECTED
             else -> return
         }
+        // An AUDIO profile connecting is the car radio itself: the look waits a
+        // few seconds for AudioManager to route it instead of missing it. A
+        // bare ACL link (a watch, a car before its audio) only looks and arms
+        // the ladder; its A2DP broadcast follows.
+        val audioProfile = action != BluetoothDevice.ACTION_ACL_CONNECTED &&
+            action != BluetoothDevice.ACTION_ACL_DISCONNECTED
         val app = context.applicationContext
         val prefs = CarPrefs(app)
         if (!prefs.gpsTrigger && !prefs.bluetoothTrigger) return
         val pending = goAsync()
         if (connected) {
-            CarWatch.watch(app) { pending.finish() }
+            CarWatch.watch(app, bluetoothSink = audioProfile) { pending.finish() }
         } else {
             CarWatch.evaluate(app) { pending.finish() }
         }

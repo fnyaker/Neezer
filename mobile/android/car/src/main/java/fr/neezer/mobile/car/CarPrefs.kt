@@ -35,10 +35,16 @@ data class CarInsets(
  * and the drag clamp without a device.
  *
  * The overlay's window is EXACTLY the painted surface (see CarModeService):
- * FULL/MINI are `screen - 16 dp` wide at x = 8 dp, ULTRA is 76 × 76 dp. The
+ * FULL is the screen minus the edge margins wide, MINI is the compact bar
+ * ([BAR_WIDTH_DP], never wider than that room) and ULTRA is 76 × 76 dp. The
  * stored slot is always measured from the START edge, even for ULTRA whose
  * window uses Gravity.END: the service converts it, so rotating the phone
  * keeps the button near the same corner instead of off screen.
+ *
+ * [margins] are [CarEdges.margins]: the system bars, the cutout AND the system
+ * gesture zones, so none of the three sizes can sit where Android's back or
+ * home gesture takes the swipe first. Zero margins give the prototype's
+ * numbers (8 dp sides), which is what a 3-button phone gets.
  */
 object CarPlacement {
     const val SIDE_DP = 8f
@@ -47,20 +53,48 @@ object CarPlacement {
     const val ULTRA_END_DP = 14f
     const val ULTRA_BOTTOM_DP = 104f
 
-    fun widthDp(size: CarSize, screenWidthDp: Float): Float =
-        if (size == CarSize.ULTRA) ULTRA_SIZE_DP
-        else (screenWidthDp - SIDE_DP * 2f).coerceAtLeast(1f)
+    /**
+     * The bar: a 40 dp sleeve, one title line and nothing else. 248 dp holds
+     * ~20 characters of a 16 sp title next to the sleeve — the in-between of
+     * the 76 dp dot and the full card.
+     */
+    const val BAR_WIDTH_DP = 248f
+    const val BAR_HEIGHT_DP = 56f
+
+    /** The room between the two side margins (never under [SIDE_DP] each). */
+    private fun roomDp(screenWidthDp: Float, margins: CarInsets): Float =
+        (screenWidthDp - maxOf(SIDE_DP, margins.leftDp) - maxOf(SIDE_DP, margins.rightDp))
+            .coerceAtLeast(1f)
+
+    fun widthDp(size: CarSize, screenWidthDp: Float, margins: CarInsets = CarInsets()): Float =
+        when (size) {
+            CarSize.ULTRA -> ULTRA_SIZE_DP
+            CarSize.MINI -> minOf(BAR_WIDTH_DP, roomDp(screenWidthDp, margins))
+            CarSize.FULL -> roomDp(screenWidthDp, margins)
+        }
 
     /**
-     * Where the prototype puts each size on a fresh install: FULL/MINI at
-     * x = 8 dp / bottom = 92 dp; ULTRA 76 dp square, 14 dp from the END edge
-     * and 104 dp from the bottom.
+     * Where the prototype puts each size on a fresh install: FULL at the start
+     * margin / bottom = 92 dp; the bar centred at the same height; ULTRA 76 dp
+     * square, 14 dp (or the end margin) from the END edge and 104 dp from the
+     * bottom.
      */
-    fun defaults(size: CarSize, screenWidthDp: Float): CarSlot = if (size == CarSize.ULTRA) {
-        CarSlot(screenWidthDp - ULTRA_END_DP - ULTRA_SIZE_DP, ULTRA_BOTTOM_DP)
-    } else {
-        CarSlot(SIDE_DP, CARD_BOTTOM_DP)
-    }
+    fun defaults(size: CarSize, screenWidthDp: Float, margins: CarInsets = CarInsets()): CarSlot =
+        when (size) {
+            CarSize.ULTRA -> CarSlot(
+                screenWidthDp - maxOf(ULTRA_END_DP, margins.rightDp) - ULTRA_SIZE_DP,
+                maxOf(ULTRA_BOTTOM_DP, margins.bottomDp),
+            )
+            CarSize.MINI -> CarSlot(
+                ((screenWidthDp - widthDp(CarSize.MINI, screenWidthDp, margins)) / 2f)
+                    .coerceAtLeast(0f),
+                maxOf(CARD_BOTTOM_DP, margins.bottomDp),
+            )
+            CarSize.FULL -> CarSlot(
+                maxOf(SIDE_DP, margins.leftDp),
+                maxOf(CARD_BOTTOM_DP, margins.bottomDp),
+            )
+        }
 
     /**
      * Keep a slot inside the safe area. [windowHeightDp] is the measured card
@@ -229,12 +263,28 @@ class CarPrefs(context: Context) {
         get() = sp.getString(KEY_LAYOUT, "auto")?.takeIf { it in LAYOUTS } ?: "auto"
         set(v) = sp.edit().putString(KEY_LAYOUT, if (v in LAYOUTS) v else "auto").apply()
 
-    /** 2–4 letters while driving; the next letter starts a new query. */
-    var maxLetters: Int
+    /**
+     * The old « N lettres max en roulant » (2–4). It is still READ, so a file
+     * written by an older version opens without a crash (CLAUDE.md rule 7), but
+     * nothing limits the car keyboard any more: three letters sent the person
+     * back into the full app, which loses the navigation app in front. Kept
+     * for the upgrade only; no screen writes it.
+     */
+    val maxLetters: Int
         get() = sp.getInt(KEY_LETTERS, 3).coerceIn(2, 4)
-        set(v) = sp.edit().putInt(KEY_LETTERS, v.coerceIn(2, 4)).apply()
 
-    /** Invert the ultra-button's left/right gestures (for RTL habits). */
+    /**
+     * The optional bubble above the small dot: on a track change it shows the
+     * title for a few seconds. OFF by default — the dot is the size chosen for
+     * the least to look at, and an unsolicited moving label is exactly what
+     * driver-distraction guidance asks to keep to a minimum (NHTSA visual-manual
+     * guidelines); the person turns it on in Réglages → Mode voiture.
+     */
+    var titleBubble: Boolean
+        get() = sp.getBoolean(KEY_BUBBLE, false)
+        set(v) = sp.edit().putBoolean(KEY_BUBBLE, v).apply()
+
+    /** Invert the left/right skip gestures of the three sizes (for RTL habits). */
     var invertSwipe: Boolean
         get() = sp.getBoolean(KEY_INVERT, false)
         set(v) = sp.edit().putBoolean(KEY_INVERT, v).apply()
@@ -340,6 +390,7 @@ class CarPrefs(context: Context) {
         private const val KEY_LAYOUT = "keyboardLayout"
         private const val KEY_LETTERS = "maxLetters"
         private const val KEY_INVERT = "invertSwipe"
+        private const val KEY_BUBBLE = "titleBubble"
         private const val KEY_PINS = "pins"
 
         val LAYOUTS = setOf("auto", "azerty", "qwerty", "qwertz", "abc")

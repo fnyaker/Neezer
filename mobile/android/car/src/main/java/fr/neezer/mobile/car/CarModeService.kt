@@ -16,7 +16,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -330,22 +329,45 @@ class CarModeService : Service(), CarHost {
             return running
         }
 
-        /** Start because a trigger saw the car: no manual card, no dismissal. */
-        internal fun detected(context: Context): Boolean {
+        /**
+         * Start because a trigger saw the car: no manual card, no dismissal.
+         * [after] runs once the start was attempted (a receiver's `goAsync`
+         * finishes there, so the process is not let go before the start).
+         */
+        internal fun detected(context: Context, after: (() -> Unit)? = null) {
             if (running) {
                 refresh(context)
-                return true
+                after?.invoke()
+                return
             }
-            if (!autoStartAllowed(context)) return false
+            if (!autoStartAllowed(context)) {
+                after?.invoke()
+                return
+            }
             val intent = Intent(context, CarModeService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_MANUAL, false)
-            // A refused AUTOMATIC start is said too: on Android 15 the overlay
-            // permission exempts a background start only while an overlay is
-            // already visible, so a car radio connecting is refused unless the
-            // battery optimisation is off. The notification's action is a
-            // start Android always allows (a notification interaction).
-            return startForeground(context, intent, notifyBlocked = true)
+            // Android 15: the overlay permission exempts a background start only
+            // while an overlay of ours is VISIBLE, and the card is not before the
+            // service runs — every automatic start was refused unless the battery
+            // optimisation was off. CarLaunchWindow puts the smallest visible
+            // overlay up first. A start still refused is said (the notification's
+            // action is a start Android always allows).
+            if (CarLaunchWindow.needed(context)) {
+                CarLaunchWindow.startWith(context) {
+                    try {
+                        startForeground(context, intent, notifyBlocked = true)
+                    } finally {
+                        after?.invoke()
+                    }
+                }
+                return
+            }
+            try {
+                startForeground(context, intent, notifyBlocked = true)
+            } finally {
+                after?.invoke()
+            }
         }
 
         /** Re-read the triggers in a service that is already up. */
@@ -367,10 +389,14 @@ class CarModeService : Service(), CarHost {
             // watched) never fires. Bluetooth may still be the reason the
             // person is here, so only refuse when it is the only trigger left.
             if (!car.gpsWatching && !car.bluetoothTrigger) return false
-            // A foreground service whose notification is hidden has no visible
-            // "Arrêter"; the tile remains, but auto-starting into that state is
-            // not the person's choice.
-            return NotificationManagerCompat.from(context).areNotificationsEnabled()
+            // Notifications are NOT a condition any more: with them off (the
+            // Android 13 grant never given), every automatic start was refused
+            // in silence while the tile worked — one of the « il ne démarre
+            // pas tout seul » causes. The service runs without its notification
+            // (Android 13+ still lists it in the task manager), the card has
+            // its own close, and the drive's end stops everything; the settings
+            // screen asks for the grant so « Arrêter » is in the shade too.
+            return true
         }
     }
 
@@ -584,11 +610,10 @@ class CarModeService : Service(), CarHost {
         // The window is EXACTLY the painted surface, never a full-width strip:
         // a transparent band inside the window still receives the touch and
         // eats the GPS app's taps underneath.
-        val width = if (ultra) {
-            dpF(CarPlacement.ULTRA_SIZE_DP)
-        } else {
-            (screenWidthPx() - dpF(CarPlacement.SIDE_DP * 2f)).coerceAtLeast(dp(1))
-        }
+        // FULL spans the room between the edge margins, the bar is its own
+        // compact width, ULTRA its 76 dp square (CarPlacement.widthDp).
+        val width = dpF(CarPlacement.widthDp(size, screenWidthDp(), screenInsetsDp()))
+            .coerceAtLeast(dp(1))
         val height = if (ultra) {
             dpF(CarPlacement.ULTRA_SIZE_DP)
         } else {
@@ -659,15 +684,16 @@ class CarModeService : Service(), CarHost {
         size: CarSize,
         windowHeightDp: Float = windowHeightDp(size),
     ): CarSlot {
+        val margins = screenInsetsDp()
         val base = carPrefs.position(gpsPackage, size)
-            ?: CarPlacement.defaults(size, screenWidthDp())
+            ?: CarPlacement.defaults(size, screenWidthDp(), margins)
         return CarPlacement.clamp(
             slot = base,
-            windowWidthDp = CarPlacement.widthDp(size, screenWidthDp()),
+            windowWidthDp = CarPlacement.widthDp(size, screenWidthDp(), margins),
             windowHeightDp = windowHeightDp,
             screenWidthDp = screenWidthDp(),
             screenHeightDp = screenHeightDp(),
-            insets = screenInsetsDp(),
+            insets = margins,
         )
     }
 
@@ -741,19 +767,13 @@ class CarModeService : Service(), CarHost {
 
     private fun screenHeightDp(): Float = screenHeightPx() / density()
 
-    /** Status bar, navigation bar and cutout, in dp; 0 below Android 11. */
-    private fun screenInsetsDp(): CarInsets {
-        if (Build.VERSION.SDK_INT < 30) return CarInsets()
-        return try {
-            val insets = windowManager.currentWindowMetrics.windowInsets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-            )
-            val d = density()
-            CarInsets(insets.left / d, insets.top / d, insets.right / d, insets.bottom / d)
-        } catch (_: Exception) {
-            CarInsets()
-        }
-    }
+    /**
+     * How far from each edge any size may sit, in dp: the system bars, the
+     * cutout and Android's own gesture zones (back on the sides, home at the
+     * bottom) plus a 4 dp gap — [CarEdges]. A card, bar or dot dragged against
+     * the edge stops where its swipe can no longer be taken by « retour ».
+     */
+    private fun screenInsetsDp(): CarInsets = CarWindowEdges.margins(windowManager, density())
 
     private fun attachOverlay(fade: Boolean = false) {
         if (overlayAttached) return
@@ -1092,6 +1112,7 @@ class CarModeService : Service(), CarHost {
         if (startForegroundWith(types)) {
             foregrounded = true
             notifKey = notificationKey()
+            CarLaunchWindow.release()
             return true
         }
         // A location grant from a background start can be refused even with
@@ -1101,6 +1122,7 @@ class CarModeService : Service(), CarHost {
         if (fallback != types && startForegroundWith(fallback)) {
             foregrounded = true
             notifKey = notificationKey()
+            CarLaunchWindow.release()
             return true
         }
         // FGS-start restriction (Android 12+) or a revoked FGS permission:
@@ -1289,6 +1311,17 @@ class CarModeService : Service(), CarHost {
         }
     }
 
+    /** Shuffle on the ONE player; the card repaints from the controller's own echo. */
+    override fun toggleShuffle() {
+        runMain {
+            if (carPlayer?.toggleShuffle() != true) {
+                toast(R.string.car_no_player)
+                return@runMain
+            }
+            renderOverlay()
+        }
+    }
+
     override fun setSize(size: CarSize) {
         runMain {
             desiredSize = size
@@ -1336,15 +1369,17 @@ class CarModeService : Service(), CarHost {
             val lp = root.layoutParams as? WindowManager.LayoutParams ?: return@runMain
             val base = liveSlot ?: currentSlot(desiredSize)
             val d = density()
+            if (!dragging) root.hideBubble()
             dragging = true
             val heightDp = windowHeightDp(desiredSize)
+            val margins = screenInsetsDp()
             val moved = CarPlacement.clamp(
                 slot = CarSlot(base.xDp + dxPx / d, base.bottomDp - dyPx / d),
-                windowWidthDp = CarPlacement.widthDp(desiredSize, screenWidthDp()),
+                windowWidthDp = CarPlacement.widthDp(desiredSize, screenWidthDp(), margins),
                 windowHeightDp = heightDp,
                 screenWidthDp = screenWidthDp(),
                 screenHeightDp = screenHeightDp(),
-                insets = screenInsetsDp(),
+                insets = margins,
             )
             liveSlot = moved
             applySlot(lp, desiredSize, moved)
@@ -1511,6 +1546,7 @@ class CarModeService : Service(), CarHost {
     }
 
     override fun onDestroy() {
+        CarLaunchWindow.release()
         destroying = true
         running = false
         main.removeCallbacksAndMessages(null)

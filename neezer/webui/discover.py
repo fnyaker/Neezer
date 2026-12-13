@@ -295,9 +295,18 @@ def flow_next():
     heard_raw = [h for h in heard_raw[-SESSION_HEARD:] if isinstance(h, dict)]
     rows = refs.resolve_tracks([str(h.get("id") or "")[:64] for h in heard_raw])
     heard = []
+    # A title heard is never the next, under whichever key it was offered:
+    # a catalogue title is offered as "deezer:<id>" and heard as its row (or
+    # as a bare Deezer id the library has no row for yet).
+    heard_keys = set()
     for h, row in zip(heard_raw, rows):
+        raw_id = str(h.get("id") or "")[:64]
+        if raw_id.isdigit():
+            heard_keys.add(f"deezer:{raw_id}")
         if row is None:
             continue
+        if row.deezer_id:
+            heard_keys.add(f"deezer:{row.deezer_id}")
         try:
             secs = max(0, min(int(float(h.get("s") or 0)), 86400))
         except (TypeError, ValueError, OverflowError):
@@ -310,7 +319,7 @@ def flow_next():
         energy=aim,
     )
     queued = _ref_list(data, "exclude", 400)
-    exclude = set(queued)
+    exclude = set(queued) | heard_keys
     raw = data.get("exclude") if isinstance(data.get("exclude"), list) else []
     exclude |= {f"deezer:{x}" for x in raw[-400:] if isinstance(x, str) and x.isdigit()}
     # the queue's tail, the title playing last: what the next must not repeat

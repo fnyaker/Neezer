@@ -152,6 +152,24 @@ class CarIconView @JvmOverloads constructor(
                 path.moveTo(18f, 9f); path.lineTo(21f, 12f); path.lineTo(18f, 15f)
                 canvas.drawPath(path, paint)
             }
+            "shuffle" -> {
+                // The design system's own glyph (NzGlyphs' ShuffleVector, the
+                // Lucide « shuffle »), its relative curves written out.
+                path.moveTo(2f, 18f); path.lineTo(3.4f, 18f)
+                path.cubicTo(4.7f, 18f, 5.9f, 17.4f, 6.7f, 16.3f)
+                path.lineTo(12.8f, 7.7f)
+                path.cubicTo(13.5f, 6.6f, 14.8f, 6f, 16.1f, 6f)
+                path.lineTo(22f, 6f)
+                path.moveTo(18f, 2f); path.lineTo(22f, 6f); path.lineTo(18f, 10f)
+                path.moveTo(2f, 6f); path.lineTo(3.9f, 6f)
+                path.cubicTo(5.4f, 6f, 6.8f, 6.9f, 7.5f, 8.2f)
+                path.moveTo(22f, 18f); path.lineTo(16.1f, 18f)
+                path.cubicTo(14.8f, 18f, 13.5f, 17.3f, 12.8f, 16.2f)
+                path.lineTo(12.3f, 15.4f)
+                path.moveTo(18f, 14f); path.lineTo(22f, 18f); path.lineTo(18f, 22f)
+                paint.style = Paint.Style.STROKE
+                canvas.drawPath(path, paint)
+            }
             "more" -> {
                 paint.style = Paint.Style.FILL
                 canvas.drawCircle(5f, 12f, 1.8f, paint)

@@ -10,6 +10,17 @@ le code.
 
 ---
 
+## En attente : refonte et correction de l'application native PC (`desktop/`)
+
+- [ ] **Refonte / correction de l'app PC** — mise de côté sur décision du propriétaire (2026-12-13) :
+  pour l'instant quasi inutilisable, beaucoup de soucis d'ergonomie, moins pratique que le site web.
+  À reprendre quand il le demandera. L'audit complet de décembre 2026 y a relevé 39 bugs graves
+  (écrans artiste/bibliothèque/genres/playlist, déconnexion qui ne coupe pas le son, transitions
+  sans blanc, télécommande, transcription, minuteur de sommeil, liens LAN entre appareils) ; leur
+  correction (lot 7) a été commencée puis suspendue, rien n'est fusionné.
+
+---
+
 ## Niveau 1 — quelques heures, surtout côté interface
 
 - [x] **Modifier la file d'attente** — réordonner par glisser-déposer, vider la file.

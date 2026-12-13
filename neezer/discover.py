@@ -346,10 +346,16 @@ def invalidate(user=None):
     with _cache_lock:
         if user is None:
             _cache.clear()
+            _feedback_cache.clear()
         else:
             uid = getattr(user, "id", user)
-            for k in [k for k in _cache if k[0] == uid]:
-                _cache.pop(k, None)
+            for cache in (_cache, _feedback_cache):
+                for k in [k for k in cache if k[0] == uid]:
+                    cache.pop(k, None)
+    if user is None:
+        # Everything forgotten (a test's new database, the explorer's settings):
+        # the sessions' starts and what they served go too.
+        forget_memory()
 
 
 def _build(user) -> Taste:
@@ -627,7 +633,7 @@ def parent_styles(user, n=STYLES_TOP, taste=None):
 
 class Cand:
     __slots__ = ("key", "track", "provider", "ref", "artist", "artist_ref", "dist",
-                 "rel", "why", "info", "mult", "energy", "plays")
+                 "rel", "why", "info", "mult", "energy", "plays", "style", "via", "mkey")
 
     def __init__(self, key, dist, rel, why, track=None, provider=None, ref=None,
                  artist=None, artist_ref=None, info=None):
@@ -644,6 +650,9 @@ class Cand:
         self.mult = 1.0  # what the person's dislikes leave of its score
         self.energy = None  # 0 calm .. 1 intense, when the Flow told it
         self.plays = 0  # a known title: how often the person heard it
+        self.style = None  # its genre, when the source told it
+        self.via = None  # the loved artist a close artist's title came through
+        self.mkey = None  # matching.match_key: one recording, whatever its key
 
 
 def _recent_cutoff():
@@ -839,7 +848,9 @@ def track_candidates(user, taste, rng, with_catalog=True):
                 Track.select(Track.id, Track.artist).where(Track.artist.in_(list(back)))
             ), rng, 600, taste.played):
                 dist, w, _name, src, why = by_ref[back[aid]]
-                _offer(pool, Cand(tid, dist, w, why, track=tid, artist=aid))
+                c = Cand(tid, dist, w, why, track=tid, artist=aid)
+                c.via = src
+                _offer(pool, c)
         if with_catalog:
             remote = [r for r in keys if r not in local]
             for i in range(0, len(remote), 500):
@@ -853,12 +864,14 @@ def track_candidates(user, taste, rng, with_catalog=True):
                     .tuples()
                 ):
                     dist, w, _name, src, why = by_ref[aref]
-                    _offer(pool, Cand(
+                    c = Cand(
                         f"{prov}:{ref}", min(0.97, dist + CATALOGUE_STEP + 0.01 * pos), w, why,
                         provider=prov, ref=ref, artist=aref, artist_ref=aref,
                         info={"title": title, "artist": aname, "album_ref": alref,
                               "album": altitle, "cover": cover, "duration": dur},
-                    ))
+                    )
+                    c.via = src
+                    _offer(pool, c)
 
     # The library's unplayed titles, by how far their genre is from the taste.
     genres = taste.top_genres(6)
@@ -880,19 +893,7 @@ def track_candidates(user, taste, rng, with_catalog=True):
     for tid, aid, style in rows:
         if tid in pool or hist.rejected(tid):
             continue
-        if style is None:
-            _offer(pool, Cand(tid, 0.75, 0.2, "Au hasard de votre bibliothèque", track=tid, artist=aid))
-            continue
-        g = styles.get(style)
-        if g is None:
-            if genres:
-                g = min(genretree.distance(style, s) + 0.4 * (1.0 - w) for s, w in genres)
-                g = min(1.0, g)
-            else:
-                g = 0.6
-            styles[style] = g
-        _offer(pool, Cand(tid, 0.45 + 0.5 * g, max(0.1, 1.0 - g), f"Un peu de {style}",
-                          track=tid, artist=aid))
+        _offer(pool, _genre_cand(tid, aid, style, genres, styles))
     if with_catalog and getattr(user, "admin", False):
         # Playing a find archives it through the account: the owner's, like the
         # rest of the catalogue discovery (guests are content-only).
@@ -900,6 +901,24 @@ def track_candidates(user, taste, rng, with_catalog=True):
     if disliked:
         apply_dislikes(pool, disliked)
     return pool
+
+
+def _genre_cand(tid, aid, style, genres, styles):
+    """An unplayed library title, at the distance of its genre from the
+    taste's (``styles`` memoises that distance per genre)."""
+    if style is None:
+        return Cand(tid, 0.75, 0.2, "Au hasard de votre bibliothèque", track=tid, artist=aid)
+    g = styles.get(style)
+    if g is None:
+        if genres:
+            g = min(genretree.distance(style, s) + 0.4 * (1.0 - w) for s, w in genres)
+            g = min(1.0, g)
+        else:
+            g = 0.6
+        styles[style] = g
+    c = Cand(tid, 0.45 + 0.5 * g, max(0.1, 1.0 - g), f"Un peu de {style}", track=tid, artist=aid)
+    c.style = style
+    return c
 
 
 def _offer_discoveries(pool, genres, styles):
@@ -921,9 +940,11 @@ def _offer_discoveries(pool, genres, styles):
         if g is None:
             g = min(1.0, min(genretree.distance(style, s) + 0.4 * (1.0 - w) for s, w in genres)) if genres else 0.6
             styles[style] = g
-        _offer(pool, Cand(key, 0.45 + 0.5 * g, max(0.1, 1.0 - g), f"Une découverte : {style}",
-                          provider="deezer", ref=dz_id, artist=info.get("artist_ref") or None,
-                          artist_ref=info.get("artist_ref") or None, info=info))
+        c = Cand(key, 0.45 + 0.5 * g, max(0.1, 1.0 - g), f"Une découverte : {style}",
+                 provider="deezer", ref=dz_id, artist=info.get("artist_ref") or None,
+                 artist_ref=info.get("artist_ref") or None, info=info)
+        c.style = style
+        _offer(pool, c)
 
 
 def apply_dislikes(pool, disliked):
@@ -1115,6 +1136,9 @@ def flow(user, level, n=40, seed=None, exclude=(), skipped=(), styles=()):
     rng = random.Random(f"{getattr(user, 'id', '')}:{seed}")  # nosec B311 - a seeded draw so a suggestion repeats, not a secret
     pool = track_candidates(user, taste, rng)
     _dedupe_library(pool)
+    fb = feedback(user)
+    for c in pool.values():
+        c.mult *= feedback_of(c, fb)
     if skipped:
         gone = set(skipped)
         artists = {
@@ -1133,6 +1157,9 @@ def _dedupe_library(pool):
     candidate: the closer reading stays."""
     from .matching import match_key
 
+    for c in pool.values():
+        if c.track is None and c.info and c.mkey is None:
+            c.mkey = match_key({"title": c.info.get("title") or "", "artist": c.info.get("artist") or ""})
     ids = [c.track for c in pool.values() if c.track is not None]
     if not ids:
         return
@@ -1153,6 +1180,7 @@ def _dedupe_library(pool):
         k = keys.get(c.track)
         if k is None:
             continue
+        c.mkey = k
         have = best.get(k)
         if have is None:
             best[k] = c
@@ -1311,9 +1339,370 @@ def session_affinity(anchors, cand_ids):
     return sims, artist_of
 
 
-def _energy_aim(session, energies):
+# -- what this person did with each title: a bounded per-title weight ---------------
+#
+# A title skipped at its start says "not this", one heard to its end "this,
+# again", for THIS person; each event moves the title's weight a little and the
+# sum is capped both ways, so a few events orient the Flow and no run of them
+# can empty it (a title never falls under FEEDBACK_MIN, never rises over
+# FEEDBACK_MAX). Implicit feedback is noisy — a skip is close to a "thumbs down"
+# (Pandora: skip embeddings sit at cosine 0.82 from "down", 0.16 from "up",
+# "Negative Feedback for Music Personalization", 2024) but a liked title is
+# skipped too when it was just heard elsewhere (Meggetto et al., SIGIR 2023) —
+# hence small, decaying steps rather than a verdict: a multiplicative weight
+# ``exp(step · Σ value · 2^(-age/half-life))`` (the exponential-weights update,
+# Littlestone & Warmuth 1994; Freund & Schapire's Hedge), squashed by tanh into
+# [MIN, MAX] so it saturates instead of being clipped. How early the skip came
+# matters most: most skips come within the first seconds (Lamere, "The Skip",
+# Music Machinery 2014; Montecchio et al., "The skipping behavior of users of
+# music streaming services", ISMIR 2019), so the start weighs a full step and a
+# skip past the first sixth less than half.
+
+#: Events read: this far back, the newest ``listening.MAX_ROWS``.
+FEEDBACK_DAYS = 180
+#: An event this old weighs half.
+FEEDBACK_HALF_LIFE = 60.0
+#: One full-weight event moves a title by about a tenth.
+FEEDBACK_STEP = 0.1
+FEEDBACK_MIN, FEEDBACK_MAX = 0.6, 1.5
+#: Under this share of the title (or ``listening.SKIP_UNDER`` seconds) a skip
+#: is "at the start"; from this share on, it was heard to its end.
+EARLY_SHARE = 0.15
+END_SHARE = 0.9
+
+_feedback_cache = {}
+
+
+def event_value(listened, duration) -> float:
+    """What one play says: +1 heard to its end, +0.4 a listen, -1 a skip at
+    the start, -0.4 left before the middle, 0 otherwise."""
+    listened = max(0, int(listened or 0))
+    duration = max(0, int(duration or 0))
+    if duration > 0:
+        share = min(1.0, listened / duration)
+        if share >= END_SHARE:
+            return 1.0
+        if duration <= listening.SKIP_UNDER:
+            return -1.0 if share < listening.LISTEN_SHARE else 0.0
+        if listened < listening.SKIP_UNDER or share < EARLY_SHARE:
+            return -1.0
+        if share < listening.LISTEN_SHARE and listened < listening.LISTEN_SECONDS:
+            return -0.4
+        return 0.4
+    if listened < listening.SKIP_UNDER:
+        return -1.0
+    return 0.4 if listened >= listening.LISTEN_SECONDS else 0.0
+
+
+def feedback_weight(score) -> float:
+    """``exp(tanh-squashed step · score)``: 1 at 0, never past the caps."""
+    x = FEEDBACK_STEP * score
+    if x >= 0:
+        hi = math.log(FEEDBACK_MAX)
+        return math.exp(hi * math.tanh(x / hi))
+    lo = -math.log(FEEDBACK_MIN)
+    return math.exp(-lo * math.tanh(-x / lo))
+
+
+class Feedback(dict):
+    """``{track: weight}`` (1 when absent), and ``last`` {track: when it last
+    played, skips included}."""
+
+    def __init__(self):
+        super().__init__()
+        self.last = {}
+
+
+def feedback_of(c, fb) -> float:
+    """A candidate's feedback weight. The end of a title heard twice says more
+    than the end of one heard forty times: a known title's rise is divided
+    like its satiation (``1 + plays/SATIATION_PLAYS``), or the person's loops
+    took the cap and came back (measured on the ten-hour day: loops 6 -> 15 %
+    of picks; tests/test_flow_discovery.py)."""
+    if c.track is None:
+        return 1.0
+    f = fb.get(c.track, 1.0)
+    if f > 1.0 and c.dist == 0.0:
+        f = 1.0 + (f - 1.0) / (1.0 + max(0, c.plays) / SATIATION_PLAYS)
+    return f
+
+
+def feedback(user, fresh=False) -> Feedback:
+    """This person's per-title weights, one statement, kept ``PROFILE_TTL``."""
+    from .db import ListenEvent, db
+
+    key = (getattr(user, "id", None), id(getattr(db, "obj", None)))
+    if not fresh:
+        with _cache_lock:
+            hit = _feedback_cache.get(key)
+        if hit is not None and time.monotonic() - hit[0] < PROFILE_TTL:
+            return hit[1]
+    out = Feedback()
+    if user is not None:
+        today = now()
+        since = today - datetime.timedelta(days=FEEDBACK_DAYS)
+        scores = {}
+        for tid, at, listened, duration in (
+            ListenEvent.select(ListenEvent.track, ListenEvent.at, ListenEvent.listened, Track.duration)
+            .join(Track, on=(ListenEvent.track == Track.id))
+            .where((ListenEvent.user == user) & (ListenEvent.at >= since))
+            .order_by(ListenEvent.at.desc())
+            .limit(listening.MAX_ROWS)
+            .tuples()
+        ):
+            if tid not in out.last or at > out.last[tid]:
+                out.last[tid] = at
+            v = event_value(listened, duration)
+            if v:
+                age = max(0.0, (today - at).total_seconds() / 86400.0)
+                scores[tid] = scores.get(tid, 0.0) + v * 0.5 ** (age / FEEDBACK_HALF_LIFE)
+        for tid, sc in scores.items():
+            w = feedback_weight(sc)
+            if abs(w - 1.0) > 1e-9:
+                out[tid] = w
+    with _cache_lock:
+        if len(_feedback_cache) > 256:
+            _feedback_cache.clear()
+        _feedback_cache[key] = (time.monotonic(), out)
+    return out
+
+
+# -- a session's memory: where it started, what it played ----------------------------
+#
+# Left to play on its own, a Flow that follows what was just heard is a random
+# walk on the sound graph: each title heard through pulls its neighbours up,
+# the next pulls ITS neighbours, and two hours later a techno session plays
+# lo-fi (measured: 21-62 of 100 titles at genre distance 1 from where it
+# started; tests/test_flow_behaviour.py). The cure in the literature is the
+# restart: the walk keeps returning to its seed (random walk with restart,
+# Tong, Faloutsos & Pan, ICDM 2006; van Niedek & de Vries, "Random walk with
+# restart for automatic playlist continuation", RecSys Challenge 2018), as the
+# radio already does (radio.build: anchored on its seed). Here the seed is the
+# STYLE the session started in — the styles it was set to, else the genre of
+# its first titles heard through — and every candidate weighs
+# ``exp(-(max(0, d - slack) / DRIFT_SIGMA)²)``, ``d`` its genre's tree distance
+# to the start. The slack grows a little with every title (a long session may
+# wander to the next genre so it never runs dry) and with skips in a row; a
+# strong turn only comes from the person: "plus comme ça" adds the title's
+# genre to the start.
+#
+# The session also remembers what it served, per person, for REPEAT_HOURS: the
+# players send their last 40 heard and a new session starts with an empty
+# queue, and neither a title skipped (not a listen: the 12 h rule never saw it)
+# nor a catalogue title (no row until it is archived) was in what the server
+# could read — both came back (measured: 2-17 of 100).
+
+#: The genre slack at the start, its growth per title, its cap.
+DRIFT_SLACK = 0.15
+DRIFT_GROW = 0.0015
+DRIFT_SLACK_MAX = 0.35
+DRIFT_SIGMA = 0.12
+#: The distance taken for a title whose genre is unknown.
+DRIFT_UNKNOWN = 0.3
+#: Each skip in a row after the first widens the slack this much, up to the max.
+DRIFT_STREAK = 0.1
+DRIFT_STREAK_MAX = 0.3
+#: The start is the genre of this many first titles heard through.
+ORIGIN_TITLES = 2
+#: A candidate under this share of the best one's score is not drawn at all.
+RELEVANCE_FLOOR = 1e-3
+#: Served keys kept per person, and how many people / sessions are remembered.
+SERVED_MAX = 2000
+MEMORY_MAX = 256
+MEMORY_TTL = 6 * 3600
+#: With a notch asked, fewer candidates than this at that energy and the
+#: library's own titles at that energy are drawn into the pool (this many).
+TOP_UP_UNDER = 40
+TOP_UP_SAMPLE = 300
+
+_memory = {}
+_served = {}
+_memory_lock = threading.Lock()
+
+
+class _Memory:
+    __slots__ = ("origin", "provisional", "origin_energy", "steps", "at")
+
+    def __init__(self):
+        self.origin = None  # tree nodes (or raw genres) the session started in
+        self.provisional = True  # from the first title PICKED, until one is heard
+        self.origin_energy = None
+        self.steps = 0
+        self.at = time.monotonic()
+
+
+def _memo(user, sid):
+    from .db import db
+
+    key = (id(getattr(db, "obj", None)), getattr(user, "id", None), sid)
+    with _memory_lock:
+        got = _memory.get(key)
+        if got is None or time.monotonic() - got.at > MEMORY_TTL:
+            if len(_memory) >= MEMORY_MAX:
+                for k, _v in sorted(_memory.items(), key=lambda p: p[1].at)[: MEMORY_MAX // 4]:
+                    _memory.pop(k, None)
+            got = _memory[key] = _Memory()
+        got.at = time.monotonic()
+        return got
+
+
+def _served_log(user):
+    from .db import db
+
+    key = (id(getattr(db, "obj", None)), getattr(user, "id", None))
+    with _memory_lock:
+        log = _served.get(key)
+        if log is None:
+            if len(_served) >= MEMORY_MAX:
+                _served.pop(next(iter(_served)), None)
+            log = _served[key] = {}
+        return log
+
+
+def forget_memory():
+    """Forget every session's start and what was served (tests, a reset)."""
+    with _memory_lock:
+        _memory.clear()
+        _served.clear()
+
+
+def _served_ages(user):
+    """``{key or match key: seconds since it was served}`` for this person,
+    the last REPEAT_HOURS."""
+    log = _served_log(user)
+    t = time.monotonic()
+    horizon = REPEAT_HOURS * 3600
+    with _memory_lock:
+        for k in [k for k, at in log.items() if t - at > horizon]:
+            log.pop(k, None)
+        return {k: t - at for k, at in log.items()}
+
+
+def _remember_served(user, cands):
+    log = _served_log(user)
+    at = time.monotonic()
+    with _memory_lock:
+        for c in cands:
+            for k in (c.key, c.mkey):
+                if k is not None:
+                    log.pop(k, None)
+                    log[k] = at
+        while len(log) > SERVED_MAX:
+            log.pop(next(iter(log)), None)
+
+
+def _node(style):
+    """A genre as the tree knows it (an engine family id included), else None."""
+    if not style:
+        return None
+    from .deezer.analysis import FAMILY_LABEL
+
+    tree = genretree.get()
+    return tree.node(style) or tree.node(FAMILY_LABEL.get(style, style))
+
+
+def _origin(session, styles, memo, info):
+    """The tree nodes the session started in (empty: not known yet)."""
+    if styles:
+        nodes = {n for n in (_node(s) for s in styles) if n}
+    else:
+        if memo.origin is None or memo.provisional:
+            through = [t for t, o in session.heard if o > 0][:ORIGIN_TITLES]
+            got = {n for n in (_node(info.style.get(t)) for t in through) if n}
+            if got:
+                memo.origin, memo.provisional = got, False
+        nodes = set(memo.origin or ())
+    # "Plus comme ça" is the person turning the Flow: that genre joins the start.
+    for t in session.more:
+        n = _node(info.style.get(t))
+        if n:
+            nodes.add(n)
+    return nodes
+
+
+def _cand_style(c, info):
+    if c.style:
+        return c.style
+    if c.track is not None:
+        return info.style.get(c.track)
+    if c.via is not None:
+        return info.artist_style.get(c.via)
+    return None
+
+
+def _style_fit(origin, slack):
+    """``fit(cand)``: 1 within ``slack`` of the start's genres, falling as a
+    Gaussian of width ``DRIFT_SIGMA`` past it (see the section above)."""
+    if not origin:
+        return None
+    tree = genretree.get()
+    tables = [tree.distances(o) for o in origin]
+    memo = {}
+
+    def distance(style):
+        d = memo.get(style)
+        if d is None:
+            n = _node(style)
+            if n is None:
+                d = DRIFT_UNKNOWN
+            elif n in origin:
+                d = 0.0
+            else:
+                d = min(t.get(n, 1.0) for t in tables)
+            memo[style] = d
+        return d
+
+    def fit(style):
+        d = DRIFT_UNKNOWN if style is None else distance(style)
+        x = max(0.0, d - slack) / DRIFT_SIGMA
+        return math.exp(-x * x)
+
+    return fit
+
+
+def _offer_aimed(pool, user, taste, aim, rng, info, skip):
+    """Library titles at the asked energy, drawn into the session's pool: the
+    pool samples the library at random, and a calm corner of a loud library
+    may hold too few of them (one statement)."""
+    from . import energy as en
+
+    ids = [t for t, e in info.energy.items()
+           if t not in pool and t not in skip and en.admits(e, t in info.heavy, aim)]
+    if not ids:
+        return 0
+    if len(ids) > TOP_UP_SAMPLE:
+        ids = rng.sample(ids, TOP_UP_SAMPLE)
+    cutoff = _recent_cutoff()
+    rows = _visible(
+        Track.select(Track.id, Track.artist).where(
+            Track.id.in_(ids) & (Track.last_modification > 0) & Track.unavailable.is_null(True)
+            & (Track.last_play.is_null(True) | (Track.last_play < cutoff))
+        ),
+        user,
+    ).tuples()
+    hist = taste.history
+    genres = taste.top_genres(6)
+    styles = {}
+    added = 0
+    for tid, aid in rows:
+        if hist.rejected(tid) or tid in taste.dislikes.excluded:
+            continue
+        w = taste.tracks.get(tid)
+        if w:
+            c = Cand(tid, 0.0, math.sqrt(w), "Vous l'aimez", track=tid, artist=aid)
+            c.plays = hist.plays.get(tid, 0)
+        else:
+            c = _genre_cand(tid, aid, info.style.get(tid), genres, styles)
+        if tid not in pool:
+            pool[tid] = c
+            added += 1
+    return added
+
+
+def _energy_aim(session, energies, origin_energy=None):
     """The aim and the band it is held to: the notch, else — once enough was
-    heard through — a softer aim at what was."""
+    heard through — a softer aim at what was, half of it the energy the
+    session STARTED at (so the aim does not wander with the titles either)."""
     from . import energy as en
 
     if session.energy is not None:
@@ -1322,7 +1711,10 @@ def _energy_aim(session, energies):
     liked = [e for e in liked if e is not None]
     if len(liked) >= IMPLICIT_AFTER:
         recent = liked[-8:]
-        return sum(recent) / len(recent), en.BAND * IMPLICIT_WIDEN
+        aim = sum(recent) / len(recent)
+        if origin_energy is not None:
+            aim = 0.5 * (aim + origin_energy)
+        return aim, en.BAND * IMPLICIT_WIDEN
     return None, en.BAND
 
 
@@ -1334,6 +1726,12 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
     rng = rng or random.Random()  # nosec B311 - a draw for variety, not a secret
     pool = _session_pool(user, level, sid or "-", rng, styles)
     taste = profile(user)
+    fb = feedback(user)
+    # Without a session id (an older player) nothing is remembered between
+    # calls: the start is read from what it sends.
+    memo = _memo(user, sid) if sid else _Memory()
+    info = en.info()
+    energies = info.energy
     exclude = set(exclude)
     for tid, _o in session.heard:
         exclude.add(tid)
@@ -1363,21 +1761,76 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
             # asked for: it stays a candidate for what follows
             pool[nid] = Cand(nid, dist, max(0.6, got.rel if got else 0.0),
                              "Comme ce que vous avez aimé", track=nid, artist=aid)
-    cands = {k: c for k, c in pool.items() if k not in exclude and c.track not in exclude}
-    # Nothing heard in the last REPEAT_HOURS, from the person's own log: the
-    # players send only the last SESSION_HEARD titles, so in a long session a
-    # title heard three hours ago came back. A library too small for the rule
-    # keeps what it has.
-    since = now() - datetime.timedelta(hours=REPEAT_HOURS)
+
+    if memo.origin_energy is None:
+        through = [energies.get(t) for t, o in session.heard if o > 0][:IMPLICIT_AFTER]
+        through = [e for e in through if e is not None]
+        if len(through) >= IMPLICIT_AFTER:
+            memo.origin_energy = sum(through) / len(through)
+    aim, band = _energy_aim(session, energies, memo.origin_energy)
+    # A notch is a promise (energy.admits): a calm one takes nothing heavy,
+    # nothing unmeasured and nothing above it; the others nothing far from it.
+    notch = session.energy is not None
+
+    def energy_of(c):
+        return energies.get(c.track) if c.track is not None else None
+
+    def admitted(c):
+        return not notch or en.admits(energy_of(c), c.track in info.heavy, aim)
+
+    # Nothing heard in the last REPEAT_HOURS — from the person's own log, skips
+    # included (``feedback().last``), and what this server served them (a
+    # catalogue title has no row to log) — as long as REPEAT_KEEP candidates
+    # are left without it: a library too small for the rule brings back the
+    # longest unheard first (falling back to everything replayed the last ones
+    # in a loop: 27 of 100 on the bench).
+    today = now()
     last = taste.history.last
-    fresh = {k: c for k, c in cands.items()
-             if c.track is None or last.get(c.track) is None or last[c.track] < since}
-    if len(fresh) >= REPEAT_KEEP:
-        cands = fresh
+    served = _served_ages(user)
+    horizon = REPEAT_HOURS * 3600.0
+
+    def age(c):
+        """Seconds since this person last heard or was served it (inf: never)."""
+        best = math.inf
+        if c.track is not None:
+            at = fb.last.get(c.track) or last.get(c.track)
+            if at is not None:
+                best = max(0.0, (today - at).total_seconds())
+        for k in (c.key, c.mkey):
+            if k is not None and k in served:
+                best = min(best, served[k])
+        return best
+
+    def unrepeated(group):
+        ages = {k: age(c) for k, c in group.items()}
+        fresh = {k: c for k, c in group.items() if ages[k] >= horizon}
+        if len(fresh) >= REPEAT_KEEP:
+            return fresh
+        # Too few left: the longest unheard come back first, never the last ones.
+        older = sorted((k for k in group if k not in fresh), key=lambda k: -ages[k])
+        for k in older[: REPEAT_KEEP - len(fresh)]:
+            fresh[k] = group[k]
+        return fresh
+
+    def candidates():
+        return {k: c for k, c in pool.items()
+                if k not in exclude and c.track not in exclude and admitted(c)}
+
+    cands = candidates()
+    if notch and len(unrepeated(cands)) < TOP_UP_UNDER:
+        if _offer_aimed(pool, user, taste, aim, rng, info, exclude):
+            _dedupe_library(pool)
+            cands = candidates()
+    if notch and not cands and aim > en.CALM_UPTO:
+        # Nothing at all near a lively notch: the closest still answer.
+        notch = False
+        cands = candidates()
+    cands = unrepeated(cands)
     disliked = taste.dislikes
     if disliked:
         apply_dislikes(cands, disliked)
     if not cands:
+        # A calm notch with nothing calm left says so rather than play techno.
         return []
     anchors = session.anchors()
     mult = {}
@@ -1401,26 +1854,28 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
                 aff += w_art * SAME_ARTIST_SIM
             if aff:
                 mult[c.key] = min(MULT_MAX, max(MULT_MIN, math.exp(GAIN * aff)))
-    energies = en.energies()
-    aim, band = _energy_aim(session, energies)
 
     def e_fit(c):
-        e = energies.get(c.track) if c.track is not None else None
+        e = energy_of(c)
         if aim is None:
             return 1.0
         if e is None:
             return en.UNKNOWN
         x = (e - aim) / band
-        # No floor worth the name: the notch is what the person asked for, it
-        # outweighs the distance (Flow Moods only plays above the mood's
-        # threshold); a library with nothing at that energy still answers.
         return max(1e-12, math.exp(-x * x))
 
     # A notch asked for this session outweighs the standing discovery level:
     # with an energy aimed at, the distance band is twice as wide (Flow
     # Moods plays only what passes the mood, from the Flow's candidates).
     widen = AIMED_BAND_WIDEN if aim is not None else 1.0
-    widen *= min(STREAK_MAX, 1.0 + STREAK_WIDEN * max(0, session.skip_streak() - 1))
+    streak = session.skip_streak()
+    widen *= min(STREAK_MAX, 1.0 + STREAK_WIDEN * max(0, streak - 1))
+
+    origin = _origin(session, styles, memo, info)
+    steps = max(memo.steps, len(session.heard))
+    slack = min(DRIFT_SLACK_MAX, DRIFT_SLACK + DRIFT_GROW * steps)
+    slack += min(DRIFT_STREAK_MAX, DRIFT_STREAK * max(0, streak - 1))
+    style_fit = _style_fit(origin, slack)
 
     def base(c):
         if c.dist == 0.0:
@@ -1428,20 +1883,29 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
         x = (c.dist - level) / (BAND * widen)
         return math.exp(-x * x) * (0.35 + 0.65 * c.rel)
 
+    def steered(c):
+        return base(c) * c.mult * mult.get(c.key, 1.0) * e_fit(c)
+
     def score(c):
-        return max(1e-300, base(c) * c.mult * mult.get(c.key, 1.0) * e_fit(c))
+        s = steered(c) * feedback_of(c, fb)
+        if style_fit is not None:
+            s *= style_fit(_cand_style(c, info))
+        return max(1e-300, s)
 
     # Known titles keep their share of the Flow (known_share), times how much
     # of each group the session and the notch leave standing: with "Intense"
     # asked of a person who plays calm records, their own titles mostly drop
-    # out instead of taking half the picks.
+    # out instead of taking half the picks. The start's genre and the
+    # per-title feedback choose INSIDE a group, not between them: counted in
+    # the share, a Flow kept near its start ran out of new titles near it
+    # first and its known share rose from 38 to 50 % (the ten-hour day).
     share = known_share(level)
     known = [c for c in cands.values() if c.dist == 0.0]
     other = _one_per_title([c for c in cands.values() if c.dist > 0.0])
 
     def kept(group):
         b = sum(base(c) for c in group)
-        return sum(score(c) for c in group) / b if b > 0 else 0.0
+        return sum(steered(c) for c in group) / b if b > 0 else 0.0
 
     wk = share * kept(known) if known else 0.0
     wo = (1.0 - share) * kept(other) if other else 0.0
@@ -1449,6 +1913,11 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
 
     items = [mix.Item(c.key, score(c), artist=_artist_key(c), track=c.track, payload=c)
              for c in group]
+    # What weighs next to nothing is not a candidate: the assembler's artist
+    # gap would otherwise reach past the last near titles for one of them (a
+    # far favourite, measured: 1-3 lo-fi titles in 100 of a techno session).
+    top = max((it.score for it in items), default=0.0)
+    items = [it for it in items if it.score >= top * RELEVANCE_FLOOR]
     fixed = []
     if recent:
         rows = dict(Track.select(Track.id, Track.artist).where(Track.id.in_(list(recent)[-6:])).tuples())
@@ -1457,7 +1926,14 @@ def flow_next(user, level, session, n=1, exclude=(), recent=(), sid=None, rng=No
                           temperature=BAND_TEMPERATURE, cap=PER_ARTIST, gap=3, fixed=fixed)
     out = [it.payload for it in picked[:n]]
     for c in out:
-        c.energy = energies.get(c.track) if c.track is not None else None
+        c.energy = energy_of(c)
+    if out:
+        memo.steps += 1
+        if memo.origin is None and not styles:
+            n0 = _node(_cand_style(out[0], info))
+            if n0:
+                memo.origin = {n0}  # provisional: the first title heard replaces it
+        _remember_served(user, out[:1])
     return out
 
 
