@@ -468,13 +468,16 @@ fn a_skip_during_a_fade_wins_at_once() {
         Duration::from_secs(5),
         |event| matches!(event, EngineEvent::Started { id, .. } if id == "c"),
     );
-    // Buffer by buffer: the first one that is only c's constant 0.25.
+    // Buffer by buffer: the first one that is only c's constant 0.25 (with
+    // the crossfade on, the safety limiter is in the path, last, and its
+    // static make-up lifts it: the web's `effectsOn`).
+    let c_level = 0.25 * nscore::dsp::Compressor::limiter(48_000.0).gain(0.25);
     let mut settled = None;
     for buffer in 1..=20 {
         let block = pump_seconds(&mut sink, 0.01);
         let worst = block
             .iter()
-            .map(|sample| (f64::from(*sample) - 0.25).abs())
+            .map(|sample| (f64::from(*sample) - c_level).abs())
             .fold(0.0, f64::max);
         if worst < 1e-4 {
             settled = Some(buffer * 10);
@@ -644,9 +647,14 @@ fn the_speed_applies_to_an_episode_only_and_keeps_the_pitch() {
 
 /// The normalisation is the web graph's ReplayGain: a track whose measured
 /// loudness is 0 dB comes out 10.4 dB down at `high` (`-(0 + 18.4) + 8`), and
-/// `off` leaves it exactly alone.
+/// `off` leaves it exactly alone. Any effect puts the safety limiter LAST in
+/// the path (graph.js `effectsOn`, the normalisation included), and the Web
+/// Audio limiter's static make-up adds +0.285 dB: the web's own number is
+/// −10.4 + 0.285 dB, which the engine matches since 2026-12-13 (before, the
+/// limiter was absent with a flat EQ and a +12 dB normalisation could clip).
 ///
-/// Measured: **−10.40 dB** at `high`, **0.00 dB** at `off`.
+/// Measured: **−10.12 dB** at `high` (−10.40 dB before the limiter was in the
+/// path), **0.00 dB** at `off`.
 #[test]
 fn the_normalisation_is_the_web_graphs_replaygain() {
     let dir = scratch("dsp-gain");
@@ -680,9 +688,11 @@ fn the_normalisation_is_the_web_graphs_replaygain() {
     let change = db(high / off);
     println!("normalisation: off {off:.4}, high {high:.4}, {change:+.2} dB");
     assert!((off - 0.25).abs() < 1e-6, "off must not touch the samples");
+    let makeup_db = db(nscore::dsp::Compressor::limiter(48_000.0).gain(0.1));
     assert!(
-        (change - (-10.4)).abs() < 0.05,
-        "high must be the web's −10.4 dB, measured {change:+.2}"
+        (change - (-10.4 + makeup_db)).abs() < 0.05,
+        "high must be the web's −10.4 dB plus the limiter's {makeup_db:+.3} dB make-up, \
+         measured {change:+.2}"
     );
 }
 

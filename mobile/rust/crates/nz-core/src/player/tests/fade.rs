@@ -543,3 +543,88 @@ fn a_row_with_no_duration_is_not_faded_out_at_once() {
     assert_eq!(high, 0, "the next title came in {high} windows early");
     player.shutdown();
 }
+
+/// **« Adoucir les changements manuels » softens a pause and a play** (the
+/// owner, 2026-12-13: « sur pause, le gain de transition descend rapidement à
+/// 0, puis met en pause ; sur play il remonte rapidement »), end to end through
+/// the player: `command(Pause)` reports PAUSED at once (the snapshot the
+/// MediaSession and the notification read), while the speaker rides down over
+/// HALF the skip fade (1 s → 0.5 s), then is exactly silent. The person's
+/// volume is untouched. `pause_now` (a headset unplugged) is silent from the
+/// next buffer.
+///
+/// Old code: the first buffer after the pause was exact silence (a click: the
+/// noise stopped mid-waveform). New: sound for **~500 ms** after
+/// the tap, then silence; `pause_now` **0** ms.
+#[test]
+fn a_softened_pause_fades_the_sound_and_reports_paused_at_once() {
+    let dir = TempDir::new("soft-pause");
+    let bench = Bench::start();
+    let a = Fixture::Noise45.write(dir.path());
+    bench.track("a", &a);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.crossfade_s = 3.0;
+    audio.skip_fade_s = 1.0;
+    player.set_audio(audio);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.3);
+    let volume = player.snapshot().volume;
+    player.command(Command::Pause, 2);
+    assert_eq!(
+        player.snapshot().state,
+        crate::player::PlayState::Paused,
+        "the session must say paused at once, whatever the speaker still fades"
+    );
+    let frames = pump(&mut sink, 1.0);
+    let last_sound = frames
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .rposition(|frame| frame[0] != 0.0)
+        .map_or(0, |at| at + 1);
+    let worst = frames
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take(480)
+        .map(|frame| frame[0].abs())
+        .fold(0.0f32, f32::max);
+    println!(
+        "MEASURE soft pause through the player: sound for {:.0} ms after the tap, first 10 ms peak {worst:.3}",
+        last_sound as f64 / 48.0
+    );
+    assert!(
+        worst > 0.05,
+        "the pause cut the sound at once (peak {worst})"
+    );
+    assert!(
+        (400.0..=620.0).contains(&(last_sound as f64 / 48.0)),
+        "the fade lasted {:.0} ms, not half the 1 s skip fade",
+        last_sound as f64 / 48.0
+    );
+    assert_eq!(
+        player.snapshot().volume,
+        volume,
+        "the fade is not the volume"
+    );
+    // Play, then a headset unplugged: silent from the next buffer.
+    player.command(Command::Play, 3);
+    let _ = pump(&mut sink, 1.0);
+    player.pause_now(4);
+    let frames = pump(&mut sink, 0.1);
+    assert!(
+        frames.iter().all(|sample| *sample == 0.0),
+        "pause_now must not fade"
+    );
+    assert_eq!(player.snapshot().state, crate::player::PlayState::Paused);
+    player.shutdown();
+}

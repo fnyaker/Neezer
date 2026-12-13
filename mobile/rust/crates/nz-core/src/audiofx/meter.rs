@@ -4,9 +4,10 @@
 //! # The two halves, and where each number comes from
 //!
 //! - **The peak and the limiter's reduction** are the CHAIN's own numbers: the
-//!   device's DSP computes them per buffer already (`nscore::dsp::Chain`'s meter,
-//!   on only while this card is on screen) and never hides them behind the
-//!   limiter — the SPA's `pre` analyser sat exactly there for the same reason.
+//!   mixer measures them at the limiter itself, per buffer (`nz_audio`'s
+//!   `Master::limit`, on only while this card is on screen): the peak that
+//!   REACHES the limiter — after the volume, the tone and the mono/balance,
+//!   since the limiter is the last stage (2026-12-13) — and what it took off.
 //! - **The ten band levels** come from the analysis tap, which is the sound the
 //!   listeners hear, windowed and transformed here. The plan is one octave per
 //!   slider, centred on that slider's frequency, exactly `saturation.js#bandEdges`

@@ -429,3 +429,127 @@ fn trimming_memory_drops_the_ram_slot_and_the_skip_still_plays() {
     println!("MEASURE next after a trim: {} ms", buffers * 10);
     player.shutdown();
 }
+
+/// **5. A burst of « Suivant » goes straight to the LAST row asked** (reported
+/// 2026-12-13: « quand je change de son plusieurs fois […] ça charge plein de
+/// sons entre deux avant d'arriver au bon »).
+///
+/// Eight taps 120 ms apart over nine rows, with the trim and the normalisation
+/// on and a 400 ms round trip for each row's silence bounds (a mobile link).
+/// The cause was the worker: every tap's `Load` was carried out in turn, each
+/// one priming its row on the network (400 ms, blocking) and then OPENING it, so
+/// the rows in between were fetched, decoded and heard one after the other
+/// before the one the person wanted.
+///
+/// Old code: **6** intermediate `/api/stream` requests, **3 to 6** of the rows
+/// in between heard (two runs: c d h; c d e f g h), « i » audible
+/// **2 820–2 843 ms** after the last tap.
+/// New: **0** requests, **0** rows heard in between (only « b », promoted from
+/// its preload by the first tap), « i » after **1 068 ms** — one 400 ms priming
+/// round trip, then the cold open of a FLAC in a debug build (`/api/stream`
+/// for « i » asked ~413 ms after the tap).
+#[test]
+fn a_burst_of_next_plays_only_the_last_row_asked() {
+    let dir = TempDir::new("next-burst");
+    let bench = Bench::start();
+    let noise = Fixture::Noise45.write(dir.path());
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+    for id in ids {
+        bench.track(id, &noise);
+        bench.edges(id, 0.0, 45.0, 45.0);
+        bench.gains(id, Some(-10.0));
+    }
+    let (core, player) = core_and_player(&dir, bench.base());
+    core.cache()
+        .kv()
+        .set("cache.prefetch", &false)
+        .expect("the setting");
+    let mut audio = player.audio();
+    audio.trim_silence = true;
+    audio.normalization = crate::player::Normalization::Medium;
+    player.set_audio(audio);
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: ids.iter().map(|id| track_ref_of(id, 45)).collect(),
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    pump_until_preloaded(&mut sink, &player, "b");
+    // From here on, every priming waits a mobile round trip.
+    bench.delay_edges(400);
+    let from = bench.requests();
+    let mut heard: Vec<String> = Vec::new();
+    let note = |player: &Player, heard: &mut Vec<String>| {
+        if let Some(id) = player.engine.current_id()
+            && heard.last() != Some(&id)
+        {
+            heard.push(id);
+        }
+    };
+    let mut last_tap = Instant::now();
+    for tap in 0..8u64 {
+        last_tap = Instant::now();
+        player.command(Command::Next, 10 + tap);
+        for _ in 0..12 {
+            let _ = pump_buffers(&mut sink, 1);
+            note(&player, &mut heard);
+        }
+    }
+    let deadline = last_tap + Duration::from_secs(20);
+    loop {
+        let _ = pump_buffers(&mut sink, 1);
+        note(&player, &mut heard);
+        if player.engine.current_id().as_deref() == Some("i") && player.position().position_s > 0.02
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "« i » never sounded; heard {heard:?}, snapshot {:?}",
+            player.snapshot()
+        );
+    }
+    let to_last = last_tap.elapsed().as_millis();
+    let between = ["c", "d", "e", "f", "g", "h"];
+    let fetched = bench
+        .since(from)
+        .iter()
+        .filter(|request| {
+            between
+                .iter()
+                .any(|id| request.target() == format!("/api/stream/{id}"))
+        })
+        .count();
+    let heard_between: Vec<&String> = heard
+        .iter()
+        .filter(|id| between.contains(&id.as_str()))
+        .collect();
+    println!(
+        "MEASURE 8 taps 120 ms apart, 400 ms priming: « i » audible {to_last} ms after the last tap; \
+         {fetched} /api/stream requests for the rows in between; heard {heard:?}"
+    );
+    assert_eq!(
+        player.snapshot().current.map(|now| now.id),
+        Some("i".to_owned()),
+        "the queue must land on the row asked last"
+    );
+    assert_eq!(
+        fetched,
+        0,
+        "the rows in between were opened: {:?}",
+        bench.since(from)
+    );
+    assert!(
+        heard_between.is_empty(),
+        "the rows in between were heard: {heard:?}"
+    );
+    assert!(
+        to_last < 1_500,
+        "« i » took {to_last} ms after the last tap: the worker walked the queue"
+    );
+    player.shutdown();
+}

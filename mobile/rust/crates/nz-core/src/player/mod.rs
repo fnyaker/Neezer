@@ -488,6 +488,16 @@ pub struct Player {
     /// or `Ended` at or below is a voice the stop killed after its event was
     /// already queued, and it must not advance the new queue.
     stop_generation: AtomicU64,
+    /// Latest wins: bumped by every command whose effects OPEN a row (a skip,
+    /// a jump, a new queue, a seek). The worker drops the `Load` and the
+    /// `PreloadNext` of a command a newer one superseded, and a priming round
+    /// trip in flight is abandoned the moment this moves (`prime`). A burst of
+    /// « Suivant » therefore opens the row asked LAST, not every row in between
+    /// (`a_burst_of_next_plays_only_the_last_row_asked`).
+    load_gen: watch::Sender<u64>,
+    /// How many commands' loads the worker dropped as superseded (a test's
+    /// count; never reset).
+    superseded: AtomicU64,
     duration: AtomicU64,
     buffered: AtomicU64,
     /// Where a load or a seek was ASKED to start, until its voice speaks
@@ -754,7 +764,9 @@ enum Action {
 
 /// One piece of work for the player's own thread.
 enum Job {
-    Act(Action, u64),
+    /// A command's action, the instant it was taken, and its load generation
+    /// (`Player::load_gen`; 0 when the command opens no row).
+    Act(Action, u64, u64),
     Engine(EngineEvent),
     Audio,
     Screen(bool),
@@ -812,6 +824,9 @@ struct Work {
     /// buffer be flushed — at a natural end it holds the last second of the
     /// title, which must be heard.
     manual: bool,
+    /// The load generation the row being opened (or primed) was asked under:
+    /// a newer one abandons its priming round trip.
+    gen_at: u64,
 }
 
 impl Player {
@@ -910,6 +925,8 @@ impl Player {
             tap_ns: AtomicU64::new(0),
             first_audible_ns: AtomicU64::new(0),
             stop_generation: AtomicU64::new(0),
+            load_gen: watch::channel(0).0,
+            superseded: AtomicU64::new(0),
             queue_writes: AtomicU64::new(0),
             persist_checks: AtomicU64::new(0),
             persisting: Mutex::new(()),
@@ -969,6 +986,7 @@ impl Player {
                 last_queue_version: queue_version,
                 forgot: std::collections::HashSet::new(),
                 manual: false,
+                gen_at: 0,
             };
             std::thread::Builder::new()
                 .name("nz-player".to_owned())
@@ -1008,7 +1026,7 @@ impl Player {
             let now = player.now_ms();
             let _ = player
                 .jobs
-                .send(Job::Act(Action::Effects(restore_effects), now));
+                .send(Job::Act(Action::Effects(restore_effects), now, 0));
         }
         Ok(player)
     }
@@ -1098,13 +1116,39 @@ impl Player {
         }
         self.last_command_locks
             .store(TAKEN.with(|taken| taken.get()), Ordering::SeqCst);
-        let _ = self.jobs.send(Job::Act(action, now));
+        // Latest wins: a command that opens a row supersedes every load still
+        // waiting in the worker's queue (or priming on the network).
+        let opens = matches!(
+            &action,
+            Action::Effects(effects) | Action::Pause(effects)
+                if effects.iter().any(|effect| matches!(effect, Effect::Load { .. }))
+        );
+        let generation = if opens {
+            let mut generation = 0;
+            self.load_gen.send_modify(|current| {
+                *current += 1;
+                generation = *current;
+            });
+            generation
+        } else {
+            0
+        };
+        let _ = self.jobs.send(Job::Act(action, now, generation));
         self.apply_transport(playing);
         // The volume bar and the mute reach the mixer NOW (two atomic stores):
         // the machine alone changed the number on screen, not the sound.
         if sets_level {
             self.apply_volume();
         }
+    }
+
+    /// A pause that must be heard NOW, without « Adoucir »'s ramp: the
+    /// platform's audio became noisy (a headset unplugged, a Bluetooth sink
+    /// gone), and a fade would play out of the phone's speaker. Otherwise the
+    /// very same `Pause` command (the machine, the listeners, the session).
+    pub fn pause_now(&self, tap_ns: u64) {
+        self.engine.pause_now();
+        self.command(Command::Pause, tap_ns);
     }
 
     /// How many locks the last `command()` took. The acceptance holds it to 1:
@@ -1271,7 +1315,8 @@ impl Player {
     /// A counted subscription to the engine's analysis tap (MB12): the
     /// visualiser and the equalizer card each read their own ring, so both can
     /// be on screen at once and neither takes the other's frames. The frames are
-    /// post-DSP and pre-pan (`nz_audio::tap`).
+    /// after the volume and the tone, before the pan and the limiter
+    /// (`nz_audio::tap`).
     pub fn subscribe_tap(&self) -> Option<nz_audio::TapSubscription> {
         self.engine.subscribe_tap()
     }
@@ -1447,6 +1492,7 @@ impl Player {
             last_queue_version: 0,
             forgot: std::collections::HashSet::new(),
             manual: false,
+            gen_at: 0,
         };
         self.report_progress(now, &mut work, true);
         self.perform(effects, now, Some(&mut work));
@@ -1500,29 +1546,74 @@ impl Player {
         }
     }
 
+    /// A command's effects, minus what a NEWER command superseded: its `Load`
+    /// (the row is no longer the one asked; opening it would fetch, decode and
+    /// play it before the right one) and its `PreloadNext` (the next row of a
+    /// row nobody will hear — `ensure_preload` rebuilds the real one after the
+    /// next `Started`). The listen report and the save stay: they are about
+    /// what really happened.
+    fn unless_superseded(&self, effects: Vec<Effect>, generation: u64) -> Vec<Effect> {
+        if generation == 0 || generation == *self.load_gen.borrow() {
+            return effects;
+        }
+        tracing::debug!(generation, "a newer command superseded this load");
+        self.superseded.fetch_add(1, Ordering::SeqCst);
+        effects
+            .into_iter()
+            .filter(|effect| !matches!(effect, Effect::Load { .. } | Effect::PreloadNext(_)))
+            .collect()
+    }
+
+    /// Whether a command newer than `at` asked to open a row.
+    fn superseded_since(&self, at: u64) -> bool {
+        *self.load_gen.borrow() != at
+    }
+
+    /// `source::block_on`, abandoned (`None`) as soon as a command newer than
+    /// `at` opens a row: a priming round trip for a row skipped over must not
+    /// hold the worker in front of the row asked last.
+    fn block_on_latest<T>(
+        &self,
+        at: u64,
+        future: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let mut gone = self.opener.gone();
+        let mut newer = self.load_gen.subscribe();
+        source::block_on(&self.runtime_handle(), &mut gone, async move {
+            tokio::select! {
+                biased;
+                _ = newer.wait_for(|current| *current != at) => None,
+                value = future => Some(value),
+            }
+        })
+        .flatten()
+    }
+
     fn handle(&self, job: Job, work: &mut Work) {
         // A command is the person's; an engine event, a tick or a warm is not.
         work.manual = matches!(job, Job::Act(..));
         match job {
             Job::Shutdown => {}
-            Job::Act(Action::Effects(effects), now) => {
+            Job::Act(Action::Effects(effects), now, generation) => {
+                let effects = self.unless_superseded(effects, generation);
                 self.perform(effects, now, Some(work));
                 self.offer_work(work);
             }
-            Job::Act(Action::Pause(effects), now) => {
+            Job::Act(Action::Pause(effects), now, generation) => {
+                let effects = self.unless_superseded(effects, generation);
                 self.perform(effects, now, Some(work));
                 self.report_progress(now, work, true);
                 self.offer_work(work);
             }
-            Job::Act(Action::PlayEntity { kind, id, shuffle }, now) => {
+            Job::Act(Action::PlayEntity { kind, id, shuffle }, now, _) => {
                 self.resolve_entity(&kind, &id, shuffle, now, work);
                 self.offer_work(work);
             }
-            Job::Act(Action::Radio { kind, id }, now) => {
+            Job::Act(Action::Radio { kind, id }, now, _) => {
                 self.start_radio(&kind, &id, now, work);
                 self.offer_work(work);
             }
-            Job::Act(Action::Flow { style }, now) => {
+            Job::Act(Action::Flow { style }, now, _) => {
                 self.start_flow(&style, now, work);
                 self.offer_work(work);
             }
@@ -1708,6 +1799,9 @@ impl Player {
             tracing::warn!(title = %entry.title, "a row with no request id cannot be played");
             return;
         };
+        // The generation this open was asked under: a newer command that opens
+        // a row abandons its priming and its open (latest wins).
+        let at = *self.load_gen.borrow();
         // A seek inside the row that is already playing is the ENGINE's plan (a
         // byte range on a finished file, `?start=` on a generated one, or an
         // explicit defer — `lib/audio/seekplan.js`), never a restart at 0.
@@ -1829,9 +1923,16 @@ impl Player {
             }
             let promoted = promoted || adopted;
             if !promoted && let Some(work) = work.as_deref_mut() {
+                work.gen_at = at;
                 self.prime(entry, work, true);
                 let meta = work.meta.get(&reference).copied().unwrap_or_default();
                 self.engine.set_track_meta(&reference, meta);
+            }
+            if !promoted && self.superseded_since(at) {
+                // A newer row was asked while this one primed: it is never
+                // opened, and the newer command's own load follows.
+                tracing::debug!(id = %reference, "superseded while priming: not opened");
+                return;
             }
             if !promoted {
                 self.engine.load(
@@ -2002,7 +2103,14 @@ impl Player {
         let Some(reference) = entry.reference().map(str::to_owned) else {
             return;
         };
+        let at = *self.load_gen.borrow();
+        work.gen_at = at;
         self.prime(entry, work, false);
+        if self.superseded_since(at) {
+            // A command opened another row while this one primed: the next row
+            // is now another one, which that command's effects preload.
+            return;
+        }
         let meta = work.meta.get(&reference).copied().unwrap_or_default();
         self.engine.set_track_meta(&reference, meta);
         self.engine
@@ -2070,12 +2178,7 @@ impl Player {
                     .collect()
             };
             if !ids.is_empty() {
-                let mut gone = self.opener.gone();
-                let answer = source::block_on(
-                    &self.runtime_handle(),
-                    &mut gone,
-                    api.track_gains(ids.clone()),
-                );
+                let answer = self.block_on_latest(work.gen_at, api.track_gains(ids.clone()));
                 // Only an ANSWER is a measurement: a row it names with `null`,
                 // or does not name, is measured as absent. A failed request
                 // (a 503, a dropped link) says nothing about any row, and the
@@ -2100,10 +2203,8 @@ impl Player {
             && !work.edges.contains_key(&edges_key)
             && work.edges_pending.insert(edges_key.clone())
         {
-            let mut gone = self.opener.gone();
-            let answer = source::block_on(
-                &self.runtime_handle(),
-                &mut gone,
+            let answer = self.block_on_latest(
+                work.gen_at,
                 api.audio_edges_on(lane, &reference, f64::from(edges_key.1)),
             );
             work.edges_pending.remove(&edges_key);
@@ -3173,6 +3274,7 @@ impl Player {
         if work.loudness.contains_key(&reference) {
             return;
         }
+        work.gen_at = *self.load_gen.borrow();
         self.prime(&current, work, true);
         let meta = work.meta.get(&reference).copied().unwrap_or_default();
         self.engine.set_track_meta(&reference, meta);

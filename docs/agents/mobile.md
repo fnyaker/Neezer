@@ -10027,3 +10027,46 @@ Signalé par le propriétaire : la couleur des barres ne suivait ni la pochette 
 - **Plus de limite de lettres au clavier voiture** ; `maxLetters` reste lisible pour un ancien fichier. La recherche voiture appelle `screens.searchCar(q)`.
 
 - **La boucle du contrôleur (télécommande) appartient à une époque, pas au drapeau `stop`** (2026-12-13). `ensure` remet `stop` à faux : une boucle endormie (POLL 1 s, reprise jusqu'à 8 s) se réveillait et pilotait le prêt suivant avec le client du précédent, donc la fin du nouveau prêt n'arrivait jamais. `end()` avance `epoch` et réveille la boucle (`Notify`), qui sort aussitôt ; le respawn `wanted` part sur le client courant. Rejoué : `a_claim_right_after_a_loan_ended_drives_the_new_loan` (échouait sur l'ancien code, le nouveau prêt ne lisait jamais son serveur).
+
+## Lecture : l'ordre de la chaîne, les rafales de « Suivant », un gain de transition qui ne saute jamais, la pause adoucie (2026-12-13)
+
+Quatre demandes du propriétaire, le même contrat que le web (`playback.md`, *The output chain's order*).
+Moteur partagé avec le bureau (`desktop/crates/nz-audio`), donc les deux changent ensemble.
+
+- **Ordre** (`nz-audio/src/dsp.rs`, `mixer.rs#finish`) : par voix normalisation · fondu · transport → somme →
+  volume → ton (10 bandes, renfort de basses, son compresseur) → coupure (mute) → prise d'analyse → mono/balance →
+  **limiteur en dernier**. Avant, la balance passait APRÈS le limiteur : à fond à gauche, `L + R` sortait à
+  **1,800** (+5,1 dBFS) ; maintenant **1,0075** (la courbe 20:1 du limiteur Web Audio et son make-up de
+  +0,285 dB). Le limiteur est dans le chemin dès qu'un effet peut dépasser 0 dBFS (une bande, les basses, la
+  normalisation, le fondu enchaîné, mono/balance : le `effectsOn` du web), sinon le chemin reste bit-transparent.
+  Conséquence voulue (parité web) : activer la normalisation seule ajoute le make-up du limiteur, **+0,285 dB**
+  (mesuré +0,29 dB sur un titre sans sonie, `the_normalisation_does_nothing_without_loudness`) ; avant, une
+  normalisation qui monte jusqu'à +12 dB n'avait AUCUN limiteur derrière elle quand l'égaliseur était à plat.
+  `nscore::dsp::Chain::set_limiter(false)` sort le limiteur du ton ; `Compressor::limiter`/`gain` sont publics.
+  Le mètre de l'égaliseur lit le pic qui ATTEINT le limiteur et sa réduction (`Master::limit`). Aucun
+  `AudioEffect` Android n'est posé sur la session : tout est dans le moteur Rust.
+- **Rafale de « Suivant »** : la cause était le worker de `nz-core` qui exécutait CHAQUE `Load` à son tour,
+  chacun amorçant sa ligne sur le réseau (bornes de silence, gains : bloquant) puis l'OUVRANT. Le dernier
+  demandé gagne : `Player::load_gen` (un `watch`) avance à chaque commande qui ouvre une ligne ; le worker
+  retire le `Load` et le `PreloadNext` d'une commande dépassée (`unless_superseded`), un amorçage en vol est
+  abandonné dès qu'il bouge (`block_on_latest`), et une ouverture dépassée pendant son amorçage n'ouvre rien.
+  Banc `a_burst_of_next_plays_only_the_last_row_asked` (8 taps à 120 ms, amorçage à 400 ms) : **6 → 0**
+  requêtes `/api/stream` pour les lignes intermédiaires, **3 à 6 → 0** lignes entendues entre deux, « i » audible
+  **2 820 → 1 068 ms** après le dernier tap (un aller-retour d'amorçage, puis l'ouverture à froid d'un FLAC en
+  debug).
+- **Le gain de transition ne saute jamais** (`mixer.rs`, `Fading`) : jusqu'à 4 voix sortent en même temps,
+  chacune sur sa rampe depuis là où elle EST ; `InstallCurrent(None)` (un saut vers une ligne non préchargée,
+  une file remplacée) donne à la voix entendue la coupe de 60 ms au lieu d'un échantillon. Un seek n'est PAS une
+  transition : il reste exact à l'échantillon (gain de transition à 1 de part et d'autre, comme un seek
+  `<audio>` ; essayé avec une coupe de 60 ms : `seek_in_a_finished_file_lands_within_20_ms` et le début rogné
+  `a_measured_head_and_tail_of_silence_are_both_skipped` cassent). Enveloppe mesurée (voix constantes, fondu, saut pendant le fondu, file remplacée, seek) : pire pas
+  entre deux échantillons **0,300 → 0,000169**, gain exactement 1 au repos.
+- **Pause/lecture adoucies** (seulement avec « Adoucir les changements manuels ») : la pause fait descendre le
+  gain de TRANSPORT (jamais le volume) en moitié du fondu manuel (1 s → **24 000** trames, 500 ms) en laissant
+  tourner la voix, puis le mixeur s'arrête ; la lecture remonte depuis 0 ; un retournement repart de la valeur
+  du moment (12 000 trames après un quart de seconde de montée). L'état de la session dit PAUSE tout de suite
+  (le `Snapshot` de la machine, ce que lit Media3). Notification, bouton du casque, Bluetooth, télécommande et
+  perte de focus passent tous par `PlayerCommand.Pause`. Un casque débranché (`ACTION_AUDIO_BECOMING_NOISY`)
+  passe par `PlayerApi.pauseNow` : silence au buffer suivant, pas de fondu qui sortirait du haut-parleur.
+  Réglage coupé : rien ne change. **Non mesuré sur appareil** : le tampon AAudio (0,5–1 s) retarde le fondu
+  comme il retardait déjà la pause.

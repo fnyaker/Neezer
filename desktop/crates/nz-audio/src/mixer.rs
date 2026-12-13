@@ -10,9 +10,25 @@
 //!
 //! ```text
 //!   current → gain/fade ─┐
-//!   outgoing → gain/fade ┼→ volume → EQ → bass comp → limiter → mute → tap → pan
-//!   party ───────────────┘          (the master chain, on the sum)
+//!   fading  → gain/fade ─┼ · transport → volume → EQ → bass comp → mute → tap → pan → LIMITER
+//!   party ───────────────┘                      (the master chain, on the sum)
 //! ```
+//!
+//! **The limiter is LAST** (the owner's order, 2026-12-13, `dsp.rs`): the
+//! normalisation (per voice) and the volume come first, the tone after them,
+//! and nothing that can raise the level runs after the limiter any more — the
+//! balance used to (a hard pan sums `L + R` on one side, +6 dB past it).
+//!
+//! **The transition gain never jumps** (the owner's rule, same day): a voice
+//! that stops being heard always leaves on a ramp from where its gain IS, never
+//! by a cut. Up to [`MAX_FADING`] voices fade out at once (a skip during a
+//! crossfade, a burst of skips); a dropped row (`InstallCurrent(None)`: a skip
+//! onto a row not preloaded, a queue replaced) gives it the 60 ms cut instead of
+//! silencing it in one sample. A seek is not a transition: it stays
+//! sample-exact, the transition gain at 1 across it (as an `<audio>` seek). With « Adoucir les changements manuels » a pause and a
+//! play ramp the TRANSPORT gain (never the person's volume) over half the skip
+//! fade: the voices keep running until it reaches 0, and only then does the
+//! mixer stop pulling them ([`Transport`]).
 //!
 //! **The volume is a gain BEFORE the equalizer** (the owner's rule, and the
 //! web's real graph: `element.volume` feeds `srcA`, upstream of `eq[0..9]`): a
@@ -20,11 +36,12 @@
 //! limiter instead of hearing it squashed at every level, and the saturation
 //! warning's « Réduire le volume » lowers the reduction it measured. It glides
 //! over [`VOLUME_RAMP_S`] (no zipper noise while a slider is dragged). The
-//! limiter stays the last thing that shapes the sound. **Mute** is a hard mute
-//! after the limiter: exact zeros once its [`MUTE_RAMP_S`] anti-click ramp is
-//! over, whatever the chain still rings. The **tap** reads after both, before
-//! the ears (mono/balance), exactly where `graph.js` taps `output`: the
-//! visualiser and the meter see what is heard, the original stereo image kept.
+//! limiter is the last thing that shapes the sound. **Mute** is a hard gate
+//! after the tone and before the tap and the limiter: exact zeros once its
+//! [`MUTE_RAMP_S`] anti-click ramp is over (nothing that rings comes after it).
+//! The **tap** reads after it, before the ears (mono/balance) and the limiter:
+//! the visualiser and the meter see the mix with the original stereo image
+//! kept, as `graph.js` taps `output`; the limiter's work on a peak is not drawn.
 //!
 //! A fade is armed **at the end of the outgoing track** — `end - fade.seconds`,
 //! where `end` is the trim end when the server measured one — and the handover
@@ -64,6 +81,168 @@ pub(crate) const VOLUME_RAMP_S: f64 = 0.020;
 
 /// The mute's anti-click ramp: short, so a mute is still felt as instant.
 pub(crate) const MUTE_RAMP_S: f64 = 0.005;
+
+/// How many voices can fade out at the same time. A skip during a crossfade
+/// needs two, a burst of skips a few more: each leaves within its own ramp. A
+/// fifth one replaces the quietest of the four (by then near silence).
+pub(crate) const MAX_FADING: usize = 4;
+
+/// The shortest pause/play ramp: below this a ramp is a click with extra steps.
+pub(crate) const MIN_TRANSPORT_RAMP_S: f64 = 0.010;
+
+/// The transport gain: what a soft pause rides down to 0 before the mixer
+/// really stops, and a play rides back up from 0 (« Adoucir les changements
+/// manuels », over half `fade.skipSeconds`). It is a TRANSITION gain on the
+/// voices, not the person's volume, and it moves at a fixed rate from wherever
+/// it is, so a toggle mid-ramp reverses it without a step.
+///
+/// `progress` walks linearly; the gain is the quarter circle of it, the same
+/// curve as every fade here (`nscore::dsp`). At rest it is exactly 1 or 0.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Transport {
+    progress: f64,
+    target: f64,
+    /// Progress per frame while moving.
+    step: f64,
+}
+
+impl Transport {
+    fn new() -> Self {
+        Self {
+            progress: 1.0,
+            target: 1.0,
+            step: 0.0,
+        }
+    }
+
+    fn gain_at(progress: f64) -> f32 {
+        if progress >= 1.0 {
+            1.0
+        } else if progress <= 0.0 {
+            0.0
+        } else {
+            (progress * core::f64::consts::FRAC_PI_2).sin() as f32
+        }
+    }
+
+    /// The gain in force right now.
+    pub(crate) fn gain(&self) -> f32 {
+        Self::gain_at(self.progress)
+    }
+
+    /// At rest at 0: nothing of the voices is heard.
+    pub(crate) fn silent(&self) -> bool {
+        self.progress <= 0.0 && self.target <= 0.0
+    }
+
+    /// Head for `target` (0 or 1): over `frames` for a full swing, or at once.
+    fn aim(&mut self, target: f64, frames: Option<f64>) {
+        self.target = target;
+        match frames {
+            Some(frames) if frames >= 1.0 => self.step = 1.0 / frames,
+            _ => {
+                self.progress = target;
+                self.step = 0.0;
+            }
+        }
+    }
+
+    /// Multiply `frames` interleaved stereo frames in place.
+    fn apply(&mut self, buf: &mut [f32], frames: usize) {
+        if self.progress == self.target {
+            if self.progress >= 1.0 {
+                return;
+            }
+            let gain = self.gain();
+            for sample in buf[..frames * 2].iter_mut() {
+                *sample *= gain;
+            }
+            return;
+        }
+        for frame in buf[..frames * 2].as_chunks_mut::<2>().0 {
+            if self.progress < self.target {
+                self.progress = (self.progress + self.step).min(self.target);
+            } else if self.progress > self.target {
+                self.progress = (self.progress - self.step).max(self.target);
+            }
+            let gain = self.gain();
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+    }
+}
+
+/// The voices fading out: no longer the current one, each on its own ramp to
+/// silence, stopped when it gets there (or when its decoder runs out).
+pub(crate) struct Fading {
+    slots: [Option<Playing>; MAX_FADING],
+}
+
+impl Fading {
+    fn new() -> Self {
+        Self {
+            slots: [const { None }; MAX_FADING],
+        }
+    }
+
+    pub(crate) fn is_some(&self) -> bool {
+        self.slots.iter().any(Option::is_some)
+    }
+
+    pub(crate) fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+
+    /// How many voices are fading out.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    /// One more voice, ALREADY aimed at 0. With every slot taken the quietest
+    /// is let go (it is the one nearest silence: the smallest step there is).
+    fn push(&mut self, playing: Playing) {
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(playing);
+            return;
+        }
+        let quietest = self
+            .slots
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                let fade = |slot: &Option<Playing>| slot.as_ref().map_or(0.0, |p| p.fx.fade());
+                fade(a.1).total_cmp(&fade(b.1))
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        if let Some(old) = self.slots[quietest].replace(playing) {
+            old.voice.stop();
+        }
+    }
+
+    /// Every voice fading out reaches silence within `ms` at most, FROM WHERE
+    /// IT IS (the ramp restarts at its current value: no step).
+    fn hurry(&mut self, ms: f64, sample_rate: u32) {
+        let limit = (ms.max(0.0) * f64::from(sample_rate) / 1_000.0).round() as u64;
+        for playing in self.slots.iter_mut().flatten() {
+            if playing.fx.fade() > 0.0
+                && (playing.fx.fade_left() > limit || playing.fx.fade_left() == 0)
+            {
+                playing.fx.fade_to(0.0, ms);
+            }
+        }
+    }
+
+    /// Let every one go at once: only for a shutdown, or when nothing is heard.
+    fn stop_all(&mut self) {
+        for slot in self.slots.iter_mut() {
+            if let Some(old) = slot.take() {
+                old.voice.stop();
+            }
+        }
+    }
+}
 
 /// A gain that glides linearly to its target instead of stepping. Owned by the
 /// callback: no allocation, no lock.
@@ -145,6 +324,9 @@ pub struct MixerShared {
     volume: AtomicF32,
     muted: AtomicBool,
     paused: AtomicBool,
+    /// The next pause is not softened, whatever « Adoucir » says: a headset
+    /// unplugged must not fade out of the speaker (`Engine::pause_now`).
+    pause_now: AtomicBool,
     /// The generation of the voice the callback is playing, `0` when the queue
     /// ended. Written by the callback at an install, a gapless switch or the
     /// start of a fade, so the engine can name the track that is actually heard.
@@ -169,6 +351,7 @@ impl MixerShared {
             }),
             muted: AtomicBool::new(false),
             paused: AtomicBool::new(true),
+            pause_now: AtomicBool::new(false),
             current_generation: AtomicU64::new(0),
             meter_peak: AtomicU64::new(f64::to_bits(nscore::dsp::METER_FLOOR_DB)),
             meter_reduction: AtomicU64::new(0.0f64.to_bits()),
@@ -228,6 +411,13 @@ impl MixerShared {
 
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::Acquire)
+    }
+
+    /// Pause with no soft ramp (`Engine::pause_now`): the flag is read, and
+    /// cleared, by the callback that sees the pause.
+    pub fn set_paused_now(&self) {
+        self.pause_now.store(true, Ordering::Release);
+        self.paused.store(true, Ordering::Release);
     }
 
     /// The voice the mixer is playing right now (`0` when silent).
@@ -395,14 +585,16 @@ pub(crate) struct Mixer {
     pan: Pan,
     /// The person's volume, before the EQ.
     volume: GainRamp,
-    /// The hard mute, after the limiter.
+    /// The hard mute, after the tone and before the tap and the limiter.
     mute: GainRamp,
+    /// The pause/play ramp on the voices (« Adoucir les changements manuels »).
+    transport: Transport,
     sample_rate: u32,
     current: Option<Playing>,
     next: Option<VoiceConsumer>,
-    /// The voice a fade is taking out. It is no longer the current one: the
-    /// clock, the name and the queue already point at what is fading in.
-    outgoing: Option<Playing>,
+    /// The voices a fade or a change is taking out. None is the current one:
+    /// the clock, the name and the queue already point at what is heard next.
+    outgoing: Fading,
     /// Set by [`MixerCmd::FadeOutCurrent`]: the ramp (ms) the next installed
     /// voice rises over, under the outgoing one still fading.
     skip_in_ms: Option<f64>,
@@ -466,10 +658,11 @@ impl Mixer {
                 pan: Pan::new(sample_rate),
                 volume,
                 mute,
+                transport: Transport::new(),
                 sample_rate,
                 current: None,
                 next: None,
-                outgoing: None,
+                outgoing: Fading::new(),
                 skip_in_ms: None,
                 started: false,
                 ended_gen: None,
@@ -550,8 +743,11 @@ impl Mixer {
             MixerCmd::InstallCurrent(Some(voice)) => {
                 self.install_current(voice);
             }
-            MixerCmd::InstallCurrent(None) | MixerCmd::Shutdown => {
+            MixerCmd::InstallCurrent(None) => {
                 self.drop_all();
+            }
+            MixerCmd::Shutdown => {
+                self.drop_now();
             }
             MixerCmd::InstallNext(Some(voice)) => {
                 if let Some(old) = self.next.replace(voice) {
@@ -591,11 +787,20 @@ impl Mixer {
         }
     }
 
+    /// The voice the engine sent (a load, a seek, a retry) or the gapless
+    /// handover of [`Mixer::retire_current`] becomes the current one. The row it
+    /// replaces stops HERE without a ramp on purpose: a seek and a trimmed start
+    /// are sample-exact (`seek_in_a_finished_file_lands_within_20_ms`,
+    /// `a_measured_head_and_tail_of_silence_are_both_skipped`), as an
+    /// `<audio>` seek is on the web; a change of ROW over an audible voice goes
+    /// through `InstallCurrent(None)` (`Engine::stop_current`) first, which
+    /// gives it the 60 ms cut (`drop_all`).
     fn install_current(&mut self, voice: VoiceConsumer) {
         // A transport action during a fade wins at once: the new track becomes
         // the current one here, and what was audible gets a short cut instead of
         // the rest of a long ramp (`playback.md`, *A transport action always
         // wins*).
+        let cut_ms = crossfade::SKIP_CUT_SECONDS * 1_000.0;
         let cutting = self.outgoing.is_some();
         if let Some(old) = self.current.take() {
             old.voice.stop();
@@ -617,19 +822,13 @@ impl Mixer {
             // the overlap): the softened cut's short rise, never a slow swell
             // out of silence.
             playing.fx.fade_to(0.0, 0.0);
-            playing
-                .fx
-                .fade_to(1.0, crossfade::SKIP_CUT_SECONDS * 1_000.0);
+            playing.fx.fade_to(1.0, cut_ms);
         } else if cutting {
+            // Every voice still leaving is hurried to the 60 ms cut FROM WHERE
+            // IT IS (never restarted from 1, never cut dead).
             playing.fx.fade_to(0.0, 0.0);
-            playing
-                .fx
-                .fade_to(1.0, crossfade::SKIP_CUT_SECONDS * 1_000.0);
-            if let Some(outgoing) = self.outgoing.as_mut() {
-                outgoing
-                    .fx
-                    .fade_to(0.0, crossfade::SKIP_CUT_SECONDS * 1_000.0);
-            }
+            playing.fx.fade_to(1.0, cut_ms);
+            self.outgoing.hurry(cut_ms, self.sample_rate);
         }
         self.shared.clock.start_at(playing.voice.start_s);
         self.shared.note_current(playing.voice.generation);
@@ -642,14 +841,28 @@ impl Mixer {
         self.current = Some(playing);
     }
 
+    /// `InstallCurrent(None)`: the row (and the fades) stop being the mixer's.
+    /// What is HEARD leaves on the 60 ms cut from where its gain is — it used to
+    /// be silenced in one sample, a click on every queue replacement and every
+    /// skip onto a row that was not preloaded. No `Started`/`Ended` is emitted
+    /// for any of them: a fading voice never announces anything.
     fn drop_all(&mut self) {
+        let cut_ms = crossfade::SKIP_CUT_SECONDS * 1_000.0;
         self.skip_in_ms = None;
         self.shared.note_current(0);
-        if let Some(old) = self.current.take() {
-            old.voice.stop();
+        let heard = !self.transport.silent();
+        if let Some(mut old) = self.current.take() {
+            if heard && self.started {
+                old.fx.fade_to(0.0, cut_ms);
+                self.outgoing.push(old);
+            } else {
+                old.voice.stop();
+            }
         }
-        if let Some(old) = self.outgoing.take() {
-            old.voice.stop();
+        if heard {
+            self.outgoing.hurry(cut_ms, self.sample_rate);
+        } else {
+            self.outgoing.stop_all();
         }
         if let Some(old) = self.next.take() {
             old.stop();
@@ -657,6 +870,12 @@ impl Mixer {
         self.started = false;
         self.ended_gen = None;
         self.reported_media = 0;
+    }
+
+    /// The engine is going away: every voice stops NOW.
+    fn drop_now(&mut self) {
+        self.drop_all();
+        self.outgoing.stop_all();
     }
 
     /// Start the end-of-track overlap: the incoming voice becomes the current
@@ -690,7 +909,7 @@ impl Mixer {
         let _ = self.notes.push(MixerNote::Started {
             generation: incoming.voice.generation,
         });
-        self.outgoing = Some(current);
+        self.outgoing.push(current);
         self.current = Some(incoming);
         true
     }
@@ -717,9 +936,8 @@ impl Mixer {
         // les changements manuels » (`fade.onSkip`), the equal-power overlap of
         // `fade.skipSeconds` (`Player.svelte#startSkipCrossfade`). It used to be
         // the 60 ms cut whatever the setting said. An episode on either side is
-        // never blended. A fade already in flight leaves room for one outgoing
-        // voice only: it is stopped, and the voice that was current takes its
-        // place.
+        // never blended. A fade already in flight goes on fading, hurried to
+        // the same length.
         let blend = incoming.voice.allows_fade()
             && self
                 .current
@@ -730,11 +948,13 @@ impl Mixer {
         } else {
             crossfade::SKIP_CUT_SECONDS * 1_000.0
         };
+        // Whatever was already fading leaves within the same ramp, from where
+        // it is (it used to be stopped in one sample: a skip during a
+        // crossfade clicked).
+        self.outgoing.hurry(ms, self.sample_rate);
         if let Some(mut current) = self.current.take() {
             current.fx.fade_to(0.0, ms);
-            if let Some(old) = self.outgoing.replace(current) {
-                old.voice.stop();
-            }
+            self.outgoing.push(current);
         }
         incoming.fx.fade_to(0.0, 0.0);
         incoming.fx.fade_to(1.0, ms);
@@ -764,7 +984,7 @@ impl Mixer {
         let soft = wanted
             && ms > crossfade::SKIP_CUT_SECONDS * 1_000.0
             && self.started
-            && !self.shared.paused()
+            && !self.transport.silent()
             && self
                 .current
                 .as_ref()
@@ -777,10 +997,9 @@ impl Mixer {
             self.drop_all();
             return;
         };
+        self.outgoing.hurry(ms, self.sample_rate);
         current.fx.fade_to(0.0, ms);
-        if let Some(old) = self.outgoing.replace(current) {
-            old.voice.stop();
-        }
+        self.outgoing.push(current);
         self.skip_in_ms = Some(ms);
         self.shared.note_current(0);
         self.started = false;
@@ -881,7 +1100,9 @@ impl Mixer {
         // songs at once is not a feature.
         let taken = self.party.taken_over();
         self.aim_gains();
-        if self.shared.paused() || taken {
+        let paused = self.shared.paused();
+        self.aim_transport(paused, &spec, party_audible);
+        if (paused && self.transport.silent()) || taken {
             if !party_audible {
                 // Nothing audible: a level set now is the one the next sound
                 // starts at, with no fade from the old one.
@@ -899,6 +1120,9 @@ impl Mixer {
             let wrote = self.render_span(out, done, frames, &spec, &mut starved);
             done += wrote;
         }
+        // The pause/play ramp, on the voices' sum (the same factor on every
+        // voice: a per-voice transition gain, upstream of the shared chain).
+        self.transport.apply(out, frames);
 
         self.finish(out, frames);
 
@@ -910,27 +1134,61 @@ impl Mixer {
         }
     }
 
+    /// Where the transport gain must go: 0 paused, 1 playing. With « Adoucir
+    /// les changements manuels » (`fade.onSkip`, the crossfade on) and voices
+    /// that are HEARD, it rides there over half `fade.skipSeconds`; otherwise it
+    /// lands at once — a pause without the setting is exactly what it was.
+    fn aim_transport(&mut self, paused: bool, spec: &Snapshot, party_audible: bool) {
+        let target = if paused { 0.0 } else { 1.0 };
+        if paused && self.shared.pause_now.swap(false, Ordering::AcqRel) {
+            // A pause that must be NOW (a headset unplugged): no ramp, even
+            // from the middle of a soft one.
+            self.transport.aim(0.0, None);
+            return;
+        }
+        if self.transport.target == target {
+            return;
+        }
+        let fade = spec.fade.sanitized();
+        let soft = fade.enabled && fade.on_skip && fade.skip_seconds > 0.0;
+        // Heard: the current voice has sounded (a pause of it, a resume of it)
+        // or a voice is fading out. A voice not started yet has nothing to
+        // ramp, and a party heard through the pause must not dip with it.
+        let heard = (self.started && self.current.is_some()) || self.outgoing.is_some();
+        if soft && heard && !party_audible {
+            let seconds = (fade.skip_seconds / 2.0).max(MIN_TRANSPORT_RAMP_S);
+            self.transport
+                .aim(target, Some(seconds * f64::from(self.sample_rate.max(1))));
+        } else {
+            self.transport.aim(target, None);
+        }
+    }
+
     /// The volume and the mute the app last wrote, as the ramps' targets.
     fn aim_gains(&mut self) {
         self.volume.aim(self.shared.volume());
         self.mute.aim(if self.shared.muted() { 0.0 } else { 1.0 });
     }
 
-    /// The order after the mix (module doc): the volume, the DSP on the SUM,
-    /// the mute, the analysis tap, then the ears (mono/balance).
+    /// The order after the mix (module doc, the owner's rule): the volume, the
+    /// tone on the SUM (EQ, bass lift, its compressor), the mute, the analysis
+    /// tap (the original stereo image), the ears (mono/balance), and the safety
+    /// limiter LAST.
     fn finish(&mut self, out: &mut [f32], frames: usize) {
         let buf = &mut out[..frames * 2];
         self.volume.apply(buf, frames);
-        self.master.process(buf, frames);
-        if self.meter_on {
-            // One buffer's reading, straight from the chain's own numbers
-            // (`saturation.js`), for the equalizer card that asked for it.
-            let meter = self.master.meter();
-            self.shared.note_meter(meter.peak_db, meter.reduction_db);
-        }
+        self.master.tone(buf, frames);
         self.mute.apply(buf, frames);
         self.tap.push(buf);
         self.pan.process(buf, frames);
+        self.master.limit(buf, frames);
+        if self.meter_on {
+            // One buffer's reading, measured at the limiter itself
+            // (`saturation.js`: the peak that reaches it, the reduction it
+            // applied), for the equalizer card that asked for it.
+            let meter = self.master.meter();
+            self.shared.note_meter(meter.peak_db, meter.reduction_db);
+        }
     }
 
     /// Render one decision-free stretch of the buffer, and report how many
@@ -963,7 +1221,7 @@ impl Mixer {
         if let Some(current) = self.current.as_mut() {
             current.sync_gain(spec.normalization);
         }
-        if let Some(outgoing) = self.outgoing.as_mut() {
+        for outgoing in self.outgoing.slots.iter_mut().flatten() {
             outgoing.sync_gain(spec.normalization);
         }
 
@@ -1023,10 +1281,14 @@ impl Mixer {
         // muzzled to what the starving voice produced (DESKCRATES02-03).
         let starving = rendered < limit && self.current.is_some() && !current_ended;
 
-        // 4. The voice a fade is taking out, summed in and faded down.
+        // 4. The voices a fade is taking out, summed in and faded down, each
+        // through the same scratch in turn.
         let mixed_outgoing = self.outgoing.is_some();
-        if let Some(outgoing) = self.outgoing.as_mut() {
-            let want = if starving { limit } else { rendered };
+        let want = if starving { limit } else { rendered };
+        for slot in self.outgoing.slots.iter_mut() {
+            let Some(outgoing) = slot.as_mut() else {
+                continue;
+            };
             let mut taken = 0usize;
             while taken < want {
                 match outgoing.voice.frame() {
@@ -1045,7 +1307,7 @@ impl Mixer {
             }
             let ended = taken < want && outgoing.voice.is_ended();
             if (ended || outgoing.fx.fade() <= 0.0)
-                && let Some(done) = self.outgoing.take()
+                && let Some(done) = slot.take()
             {
                 done.voice.stop();
             }
@@ -1650,7 +1912,12 @@ mod tests {
         cmds.push(MixerCmd::InstallCurrent(Some(consumer))).unwrap();
         let mut out = vec![0.0f32; 2];
         mixer.render(&mut out);
-        let expected = 0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0) as f32;
+        // The normalisation puts the safety limiter in the path (the web's
+        // `effectsOn`), whose static make-up (+0.285 dB, Web Audio's
+        // `DynamicsCompressorNode`) rides on every level under its threshold.
+        let makeup = nscore::dsp::Compressor::limiter(48_000.0).gain(0.1);
+        let expected =
+            (0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0) * makeup) as f32;
         assert!(
             (out[0] - expected).abs() < 1e-5,
             "expected {expected}, got {}",
@@ -1703,7 +1970,12 @@ mod tests {
         let mut out = vec![0.0f32; 2];
         feed(&mut a, 480);
         mixer.render(&mut out);
-        let expected = 0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0) as f32;
+        // The normalisation puts the safety limiter in the path (the web's
+        // `effectsOn`), whose static make-up (+0.285 dB, Web Audio's
+        // `DynamicsCompressorNode`) rides on every level under its threshold.
+        let makeup = nscore::dsp::Compressor::limiter(48_000.0).gain(0.1);
+        let expected =
+            (0.5 * 10f64.powf(dsp::gain_db(Some(0.0), Normalization::High) / 20.0) * makeup) as f32;
         println!(
             "normalisation learned late: off {:.4}, high {:.4} (expected {expected:.4})",
             flat[0], out[0]
@@ -2005,5 +2277,306 @@ mod tests {
         shared.set_volume(f32::NAN);
         shared.set_volume(f32::INFINITY);
         assert_eq!(shared.volume(), 0.4);
+    }
+
+    // --- 2026-12-13: the transition gain never jumps, the soft pause, and the
+    // limiter last. Each test below FAILS on the code before that day (numbers
+    // next to the assertions).
+
+    /// A constant-level voice: what makes the output read as the GAIN itself.
+    fn feed_at(voice: &mut crate::voice::VoiceProducer, frames: usize, level: f32) {
+        for _ in 0..frames {
+            voice.push(&[level, level]);
+        }
+    }
+
+    /// A mixer for the envelope tests: crossfade on (1 s), `on_skip` as asked.
+    fn envelope_rig(on_skip: bool, skip_s: f64) -> (Arc<MixerShared>, Mixer, Producer<MixerCmd>) {
+        let shared = Arc::new(MixerShared::new(48_000, 1.0));
+        shared.set_paused(false);
+        let (note_tx, _note_rx) = RingBuffer::new(256);
+        let settings = Settings::new();
+        settings.set_fade(crate::crossfade::FadeSettings {
+            enabled: true,
+            seconds: 1.0,
+            on_skip,
+            skip_seconds: skip_s,
+        });
+        let (mixer, cmds, _party, _gain) = Mixer::new(
+            Arc::clone(&shared),
+            note_tx,
+            settings,
+            crate::tap::Tap::pair(crate::tap::TAP_FRAMES).0,
+            48_000,
+        );
+        (shared, mixer, cmds)
+    }
+
+    /// A blendable voice of `seconds` of ring, named `generation`, at `start_s`.
+    fn blendable(
+        generation: u64,
+        start_s: f64,
+        duration_s: Option<f64>,
+    ) -> (crate::voice::VoiceProducer, VoiceConsumer) {
+        let (producer, mut consumer, _) = voice_ring(48_000, 4.0, generation, start_s);
+        consumer.set_meta(VoiceMeta {
+            allows_fade: true,
+            duration_s,
+            ..VoiceMeta::default()
+        });
+        (producer, consumer)
+    }
+
+    /// Renders `buffers` of 480 frames, keeping every live voice's ring topped
+    /// up with its constant level, and appends the LEFT channel to `trace`.
+    fn render_trace(
+        mixer: &mut Mixer,
+        voices: &mut [(&mut crate::voice::VoiceProducer, f32)],
+        buffers: usize,
+        trace: &mut Vec<f32>,
+    ) {
+        let mut out = vec![0.0f32; 480 * 2];
+        for _ in 0..buffers {
+            for (voice, level) in voices.iter_mut() {
+                feed_at(voice, 480, *level);
+            }
+            mixer.render(&mut out);
+            trace.extend(out.as_chunks::<2>().0.iter().map(|frame| frame[0]));
+        }
+    }
+
+    fn worst_step(trace: &[f32]) -> (f32, usize) {
+        trace
+            .windows(2)
+            .enumerate()
+            .map(|(at, pair)| ((pair[1] - pair[0]).abs(), at + 1))
+            .fold(
+                (0.0, 0),
+                |worst, step| if step.0 > worst.0 { step } else { worst },
+            )
+    }
+
+    /// **The transition gain never jumps** (the owner, 2026-12-13: « soit elle
+    /// est en train d'évoluer de façon fluide, soit elle est à 1 après une
+    /// transition finie, mais il ne faut jamais qu'elle saute »).
+    ///
+    /// Voices at a constant 0.3, so the output IS 0.3 × the sum of their
+    /// transition gains: a crossfade, a skip DURING it, a queue replaced, a new
+    /// row, a seek over the playing row. The worst step between two consecutive
+    /// samples must stay below 0.005 (a 60 ms quarter circle moves a 0.3 voice
+    /// by at most 1.6e-4 per sample; a cut moves it by 0.3).
+    ///
+    /// Old code: worst step **0.300** (the voice already fading stopped in one
+    /// sample when the skip promoted the next one). New: **≤ 1.7e-4**, and at
+    /// rest the gain is exactly 1.
+    #[test]
+    fn the_transition_gain_never_jumps() {
+        let (_shared, mut mixer, mut cmds) = envelope_rig(false, 1.5);
+        let (mut a, a_consumer) = blendable(1, 0.0, Some(1.3));
+        let (mut b, b_consumer) = blendable(2, 0.0, Some(60.0));
+        let (mut c, c_consumer) = blendable(3, 0.0, Some(60.0));
+        let (mut d, d_consumer) = blendable(4, 0.0, Some(60.0));
+        let (mut e, e_consumer) = blendable(5, 30.0, Some(60.0));
+        let mut trace = Vec::new();
+        cmds.push(MixerCmd::InstallCurrent(Some(a_consumer)))
+            .unwrap();
+        cmds.push(MixerCmd::InstallNext(Some(b_consumer))).unwrap();
+        // 0.5 s: the end-of-track crossfade A → B started at 0.3 s.
+        render_trace(
+            &mut mixer,
+            &mut [(&mut a, 0.3), (&mut b, 0.3)],
+            50,
+            &mut trace,
+        );
+        assert!(mixer.outgoing.is_some(), "the crossfade never began");
+        // A skip DURING the crossfade, onto the preloaded C.
+        cmds.push(MixerCmd::InstallNext(Some(c_consumer))).unwrap();
+        cmds.push(MixerCmd::PromoteNext { generation: 3 }).unwrap();
+        render_trace(
+            &mut mixer,
+            &mut [(&mut a, 0.3), (&mut b, 0.3), (&mut c, 0.3)],
+            10,
+            &mut trace,
+        );
+        assert!(
+            mixer.outgoing.count() <= 2,
+            "the fading voices must leave within the ramp"
+        );
+        // A new queue: the row is dropped, then the new one installed.
+        cmds.push(MixerCmd::InstallCurrent(None)).unwrap();
+        render_trace(
+            &mut mixer,
+            &mut [(&mut b, 0.3), (&mut c, 0.3)],
+            3,
+            &mut trace,
+        );
+        cmds.push(MixerCmd::InstallCurrent(Some(d_consumer)))
+            .unwrap();
+        render_trace(
+            &mut mixer,
+            &mut [(&mut c, 0.3), (&mut d, 0.3)],
+            20,
+            &mut trace,
+        );
+        // A seek over the playing row: a new voice at 30 s replaces D.
+        cmds.push(MixerCmd::InstallCurrent(Some(e_consumer)))
+            .unwrap();
+        render_trace(
+            &mut mixer,
+            &mut [(&mut d, 0.3), (&mut e, 0.3)],
+            30,
+            &mut trace,
+        );
+        let (worst, at) = worst_step(&trace);
+        println!(
+            "MEASURE transition envelope over {} samples: worst step {worst:.6} at sample {at}",
+            trace.len()
+        );
+        assert!(
+            worst < 0.005,
+            "the transition gain jumped by {worst} at sample {at} ({:.1} ms)",
+            at as f64 / 48.0
+        );
+        // At rest: one voice, its transition at exactly 1, nothing fading.
+        assert!(mixer.outgoing.is_none(), "a voice is still fading");
+        let current = mixer.current.as_ref().expect("E plays");
+        assert_eq!(current.fx.fade(), 1.0);
+        assert_eq!(mixer.transport.gain(), 1.0);
+        let makeup = nscore::dsp::Compressor::limiter(48_000.0).gain(0.1) as f32;
+        let last = *trace.last().unwrap();
+        assert!((last - 0.3 * makeup).abs() < 1e-5, "steady level {last}");
+    }
+
+    /// **« Adoucir » softens a pause and a play** (the owner, 2026-12-13): the
+    /// TRANSPORT gain (never the person's volume) rides to 0 over half the skip
+    /// fade before the mixer stops pulling the voice, and back up from 0 on
+    /// play; a toggle mid-ramp reverses from where it is.
+    ///
+    /// Skip fade 1 s → 0.5 s (24 000 frames). Old code: the first paused
+    /// buffer was exact silence (a step of **0.300**). New: silent after
+    /// **24 000** frames, worst step **≤ 2e-5**, volume untouched.
+    #[test]
+    fn a_soft_pause_rides_the_transition_gain_down_and_play_rides_it_up() {
+        let (shared, mut mixer, mut cmds) = envelope_rig(true, 1.0);
+        let (mut a, a_consumer) = blendable(1, 0.0, Some(60.0));
+        cmds.push(MixerCmd::InstallCurrent(Some(a_consumer)))
+            .unwrap();
+        let mut trace = Vec::new();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 10, &mut trace);
+        let clock_before = shared.clock.position();
+        // Pause: the gain rides down, the voice keeps running until silence.
+        shared.set_paused(true);
+        let from = trace.len();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 60, &mut trace);
+        let silent_at = trace[from..]
+            .iter()
+            .position(|sample| *sample == 0.0)
+            .expect("the pause never reached silence");
+        let clock_after = shared.clock.position();
+        println!(
+            "MEASURE soft pause: silent after {silent_at} frames ({:.0} ms), clock moved {:.3} s",
+            silent_at as f64 / 48.0,
+            clock_after - clock_before
+        );
+        assert!(
+            (23_000..=25_000).contains(&silent_at),
+            "the pause took {silent_at} frames, not half the 1 s skip fade"
+        );
+        assert!(trace[from + silent_at..].iter().all(|s| *s == 0.0));
+        assert!(
+            (clock_after - clock_before - 0.5).abs() < 0.02,
+            "the voice must play through the ramp, then stop"
+        );
+        assert_eq!(shared.volume(), 1.0, "the person's volume is not the fade");
+        // Play: from 0, up over 0.5 s; paused again a quarter second in.
+        shared.set_paused(false);
+        let rise = trace.len();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 25, &mut trace);
+        let mid = *trace.last().unwrap();
+        assert!(
+            trace[rise] < 0.01,
+            "play must start from silence, got {}",
+            trace[rise]
+        );
+        assert!(
+            mid > 0.1 && mid < 0.3,
+            "a quarter second up the ramp: {mid}"
+        );
+        shared.set_paused(true);
+        let back = trace.len();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 40, &mut trace);
+        let down = trace[back..]
+            .iter()
+            .position(|sample| *sample == 0.0)
+            .expect("the reversed ramp never reached silence");
+        println!("MEASURE pause a quarter second into a play: silent after {down} frames");
+        assert!(
+            (11_000..=13_000).contains(&down),
+            "a reversal must start from where the gain is: {down} frames"
+        );
+        let (worst, at) = worst_step(&trace);
+        println!("MEASURE soft pause/play envelope: worst step {worst:.6} at sample {at}");
+        assert!(
+            worst < 0.001,
+            "the pause/play gain jumped by {worst} at {at}"
+        );
+        // Playing again, the gain settles at exactly 1.
+        shared.set_paused(false);
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 60, &mut trace);
+        assert_eq!(mixer.transport.gain(), 1.0);
+    }
+
+    /// Without « Adoucir », a pause is what it always was: silent from the next
+    /// buffer, and the play comes back at full level at once.
+    #[test]
+    fn without_the_setting_a_pause_is_immediate() {
+        let (shared, mut mixer, mut cmds) = envelope_rig(false, 1.0);
+        let (mut a, a_consumer) = blendable(1, 0.0, Some(60.0));
+        cmds.push(MixerCmd::InstallCurrent(Some(a_consumer)))
+            .unwrap();
+        let mut trace = Vec::new();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 10, &mut trace);
+        shared.set_paused(true);
+        let from = trace.len();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 2, &mut trace);
+        assert!(trace[from..].iter().all(|s| *s == 0.0));
+        shared.set_paused(false);
+        let back = trace.len();
+        render_trace(&mut mixer, &mut [(&mut a, 0.3)], 1, &mut trace);
+        assert!(trace[back] > 0.29, "play is immediate: {}", trace[back]);
+    }
+
+    /// **The limiter is LAST** (the owner, 2026-12-13: « à la toute fin, le
+    /// limiteur »). A hard left balance folds `L + R` into the left channel
+    /// (the W3C stereo-panner law): 0.9 + 0.9 = 1.8, +5.1 dBFS. With the
+    /// balance after the limiter it reached the converter as is.
+    ///
+    /// Old code: steady left peak **1.800**. New: **1.0075** (the limiter's
+    /// 20:1 curve and its make-up), and the meter reads the +5.11 dBFS that
+    /// reached it and 5.04 dB of reduction.
+    #[test]
+    fn the_limiter_comes_after_the_balance() {
+        let settings = Settings::new();
+        settings.set_balance(-1.0);
+        let (_shared, mut mixer, mut cmds, mut a) = playing_mixer(1.0, settings);
+        let _ = &mut cmds;
+        cmds.push(MixerCmd::Meter(true)).unwrap();
+        let mut trace = Vec::new();
+        // The balance glides (τ 12 ms): 300 ms settles it.
+        render_trace(&mut mixer, &mut [(&mut a, 0.9)], 30, &mut trace);
+        let tail = &trace[trace.len() - 4_800..];
+        let peak = tail.iter().fold(0.0f32, |max, s| max.max(s.abs()));
+        let meter = mixer.master.meter();
+        println!(
+            "MEASURE hard left balance on 0.9/0.9: output peak {peak:.3}, pre-limiter {:.2} dBFS, reduction {:.2} dB",
+            meter.peak_db, meter.reduction_db
+        );
+        // 20:1 above −0.5 dBFS plus Web Audio's +0.285 dB make-up: +5.1 dBFS
+        // in leaves at +0.06 dBFS (1.0075), the web limiter's own curve.
+        assert!(peak <= 1.02, "the balance went past the limiter: {peak}");
+        assert!(
+            meter.peak_db > 4.5,
+            "the meter must read the pan's +5.1 dBFS"
+        );
     }
 }

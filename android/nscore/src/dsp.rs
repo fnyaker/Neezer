@@ -238,9 +238,18 @@ impl Compressor {
         }
     }
 
-    /// The linear gain for a frame whose loudest sample is `peak`.
+    /// The safety limiter graph.js puts LAST (`limiterNode`): a brick wall just
+    /// under full scale, −0.5 dB, 20:1, no knee, 2 ms attack, 60 ms release.
+    pub fn limiter(sr: f64) -> Compressor {
+        let mut l = Compressor::new(sr);
+        l.set(sr, -0.5, 0.0, 20.0, 0.002, 0.06);
+        l
+    }
+
+    /// The linear gain for a frame whose loudest sample is `peak` (the
+    /// envelope moves: call it once per frame).
     #[inline]
-    fn gain(&mut self, peak: f64) -> f64 {
+    pub fn gain(&mut self, peak: f64) -> f64 {
         if self.neutral {
             self.env = 0.0;
             return 1.0;
@@ -264,7 +273,8 @@ impl Compressor {
         self.env
     }
 
-    fn clear(&mut self) {
+    /// Forget the gain reduction in force.
+    pub fn clear(&mut self) {
         self.env = 0.0;
     }
 }
@@ -315,6 +325,10 @@ pub struct Chain {
     /// The compressors in the path (off only for the filter tests, which
     /// measure the filters alone).
     dynamics: bool,
+    /// The safety limiter is this chain's own last stage (the default). A
+    /// caller that has stages to run AFTER the tone (a mono/balance, a mute)
+    /// turns it off here and runs [`Compressor::limiter`] itself, last.
+    limiter_on: bool,
     // The normalization: linear, ramped from `gain_from` toward `gain_to`.
     gain_from: f64,
     gain_to: f64,
@@ -338,12 +352,9 @@ impl Chain {
             eq_db: [0.0; 10],
             bass: Biquad::flat(),
             bass_comp: Compressor::new(sr.max(1.0) as f64),
-            limiter: {
-                let mut l = Compressor::new(sr.max(1.0) as f64);
-                l.set(sr.max(1.0) as f64, -0.5, 0.0, 20.0, 0.002, 0.06);
-                l
-            },
+            limiter: Compressor::limiter(sr.max(1.0) as f64),
             dynamics: true,
+            limiter_on: true,
             gain_from: 1.0,
             gain_to: 1.0,
             gain_len: 0,
@@ -409,6 +420,21 @@ impl Chain {
 
     pub fn fade(&self) -> f64 {
         self.fade.value()
+    }
+
+    /// Samples left before the fade envelope reaches its target (0: settled).
+    pub fn fade_left(&self) -> u64 {
+        self.fade.len.saturating_sub(self.fade.at)
+    }
+
+    /// Whether the safety limiter runs at the end of [`Chain::process`] (on by
+    /// default). Off, the chain stops after the bass compressor and its meter
+    /// reads no reduction.
+    pub fn set_limiter(&mut self, on: bool) {
+        self.limiter_on = on;
+        if !on {
+            self.limiter.clear();
+        }
     }
 
     pub fn set_eq(&mut self, band: usize, db: f64) {
@@ -525,7 +551,12 @@ impl Chain {
             }
             let (gc, gl) = if self.dynamics {
                 let gc = self.bass_comp.gain(peak);
-                (gc, self.limiter.gain(peak * gc))
+                let gl = if self.limiter_on {
+                    self.limiter.gain(peak * gc)
+                } else {
+                    1.0
+                };
+                (gc, gl)
             } else {
                 (1.0, 1.0)
             };

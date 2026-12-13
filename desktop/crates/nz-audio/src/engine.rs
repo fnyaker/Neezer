@@ -861,6 +861,14 @@ impl Engine {
         self.inner.shared.set_paused(true);
     }
 
+    /// A pause that skips « Adoucir »'s ramp: the output goes silent from the
+    /// next buffer (the platform's audio becoming noisy — a headset unplugged,
+    /// a Bluetooth sink gone — must not fade out of the phone's speaker).
+    pub fn pause_now(&self) {
+        self.inner.playing.store(false, Ordering::SeqCst);
+        self.inner.shared.set_paused_now();
+    }
+
     pub fn is_playing(&self) -> bool {
         self.inner.playing.load(Ordering::SeqCst) && !self.inner.shared.paused()
     }
@@ -909,8 +917,8 @@ impl Engine {
         self.inner.shared.set_volume(volume);
     }
 
-    /// A hard mute after the limiter (exact silence after a 5 ms ramp); the
-    /// stored volume is kept.
+    /// A hard mute after the tone and before the limiter (exact silence after
+    /// a 5 ms ramp); the stored volume is kept.
     pub fn set_mute(&self, muted: bool) {
         self.inner.shared.set_muted(muted);
     }

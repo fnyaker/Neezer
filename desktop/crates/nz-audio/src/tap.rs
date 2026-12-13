@@ -5,7 +5,11 @@
 //! EQ, the bass compressor and the limiter, and **before** the mono/balance
 //! stage — a mono fold would erase the two channels the scope exists to draw,
 //! and a balance would move an image the animation is not supposed to inherit
-//! (`pan.js`). This tap is at the same point of the desktop's mix.
+//! (`pan.js`). This tap is at the same point of the desktop's mix, with one
+//! difference since the limiter became the LAST stage (2026-12-13, `dsp.rs`):
+//! it reads after the volume, the tone and the mute, and before the
+//! mono/balance AND the limiter — the original stereo image, without the
+//! limiter's work on the rare peak.
 //!
 //! **It never blocks the output callback.** The callback pushes with
 //! `push_partial_slice` and drops whatever does not fit: a visualiser that is

@@ -562,3 +562,15 @@ allocate, work that must be identical everywhere.
   `onEnded` has run for that track (`endSeenFor`); after it, a press on play at the queue's end restarts as
   before. Measured: `test/player/run.mjs` 23/24 → 24/24 (red on master, now in `webapp.yaml` phone-benches).
 
+
+**The output chain's order, and the transition gain (the owner's contract, 2026-12-13; web and native
+the same).** Decoded source → loudness normalisation (per source) → the person's volume → the tone
+(EQ, bass lift and its compressor, mono/balance) → the safety limiter LAST, right before the output. The
+crossfade/skip/pause gain is a TRANSITION gain per source, upstream of all that; it either ramps from
+where it is or rests at exactly 1, never steps (a skip during a crossfade, a queue replaced: the voice heard
+leaves on the 60 ms cut; a seek is not a transition and stays sample-exact). A burst of next/prev/taps resolves to the LAST row asked: nothing
+in between is fetched beyond what was already in flight, decoded or heard. With « Adoucir les
+changements manuels » a pause rides the transition gain to 0 over half the skip fade and then pauses (the
+session says paused at once), a play rides it back from 0, a toggle mid-ramp reverses from the current
+value; the volume is never touched; without the setting a pause is what it was. Native numbers and the
+mechanisms: [mobile.md](mobile.md) (*Lecture : l'ordre de la chaîne…*).
