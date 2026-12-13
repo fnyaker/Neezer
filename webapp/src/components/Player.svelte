@@ -60,6 +60,8 @@
     tickVolumes,
     requestContextReset,
     directVolumeFor,
+    fadeLevel,
+    syncElementVolume,
   } from "../lib/audio/graph.js";
   import {
     directOutput,
@@ -138,6 +140,7 @@
     ["nsforeground", onNativeForeground],
     ["nsdesync", onNativeDesync],
     ["play", onElPlay],
+    ["playing", onElPlaying],
     ["pause", onElPause],
     ["error", onElError],
     ["stalled", onElStall],
@@ -1037,6 +1040,14 @@
     if (!head || !curIsHead) return;
     const incoming = els.find((e) => e !== head);
     if (!incoming) return; // no idle element: the head's end falls back
+    // Still sounding the title a skip left (retireElement): it is free in one
+    // SKIP_FADE, and the head lasts seconds.
+    if (retiring.has(incoming)) {
+      retired(incoming).then(() => {
+        if (token === loadToken && audio === head && curIsHead && !headHandover) startHeadHandover(track, token);
+      });
+      return;
+    }
     const at = Math.max(0, HEAD_SECONDS - HEAD_SWITCH_AHEAD);
     const h = { track, token, head, incoming, at, done: false, timer: null };
     headHandover = h;
@@ -1108,7 +1119,7 @@
     }
     h.swap = swap;
     incoming.preload = "auto";
-    incoming.volume = head.volume;
+    syncElementVolume(incoming);
     incoming.muted = head.muted;
     // Its gain before its first sample, as a quality switch does it.
     setElementGain(incoming, gainFor(track));
@@ -1316,12 +1327,19 @@
     const srcPromise = adopt
       ? Promise.resolve({ url: audio.src, blob: false })
       : resolveSource(track, curQ, { head: resumeAt < HEAD_SECONDS - 0.5 });
+    // A softened pause still on its way down (a skip pressed right after a
+    // pause): it finishes its ramp — a new source now would cut it where it
+    // is — but no longer pauses anything; the load owns the element.
+    const pausing =
+      pauseFade && pauseFade.el === audio && pauseFade.done && !pauseFade.settled ? pauseFade : null;
+    endSoftPause();
+    rampOnPlay = null; // the load sets this element's gain itself, below
     if (soften) {
       fadeElement(audio, 0, SKIP_FADE);
       // On the fade's own clock, never a bare timer: in the background a
       // timer can hold the skip for up to a minute (graph.js#fadeDone).
       await fadeDone(audio, SKIP_FADE);
-    }
+    } else if (pausing && pausing.done) await pausing.done;
     const src = await srcPromise;
     // A newer load may have superseded us while reading the blob from IndexedDB.
     // By its TOKEN, not the id: A → B → A leaves the id equal for the first
@@ -1841,6 +1859,7 @@
       return;
     }
     cancelSeekChase(); // the swap changes elements — a chase would misfire
+    forceRetired(incoming); // a quality change does not wait on a skip's tail
     switching = true;
     const old = audio;
     // Where the playing element IS, read when it is needed: the preload takes
@@ -1848,7 +1867,7 @@
     // The offset is the OLD source's and stays until the swap: cleared here it
     // left a slice that kept playing (preload, cancel, abort) 5.7 s behind.
     const here = () => (audio === old ? trackTime() : 0);
-    incoming.volume = audio.volume;
+    syncElementVolume(incoming);
     incoming.muted = audio.muted;
     incoming.preload = "auto"; // may carry preload=none from a paused restore
     incoming.src = api.streamUrl(trackRef(cur), newQ);
@@ -2292,19 +2311,133 @@
         // A fade runs on the audio clock, which does not stop with the element:
         // leaving one in flight would keep ramping a track nobody can hear and
         // hand over to the next one while paused.
-        if (xfade) cancelCrossfade();
-        if (!audio.paused) audio.pause();
+        //
+        // With the manual changes softened, the pause is too: the transition
+        // gain goes down to 0 over half the manual-change time, THEN the
+        // element pauses (softPause). The store, the icon, the lock screen and
+        // the listen count have already paused; only the last fraction of a
+        // second of sound is still on its way out.
+        const d = manualFadeSeconds();
+        const soft = d > 0 && !audio.paused && !loadingTrack && canSoften(audio);
+        if (xfade) cancelCrossfade(!soft, soft ? d : SKIP_FADE);
+        if (soft) softPause(audio, d);
+        else if (!audio.paused) {
+          endSoftPause();
+          audio.pause();
+        }
         stuckSince = 0; // a deliberate pause is never a wedge
         stuckNudges = 0;
         setPlaybackStatus("idle"); // paused = not trying to play = no indicator
+      } else if (softPausing(audio)) {
+        // Play pressed while the pause was still fading out: the element never
+        // paused. Back up from where the gain IS — no restart, no step.
+        endSoftPause();
+        rampUp(audio);
       } else if (!switching && !recovering && !chasing && audio.paused && !endPending()) {
         // Playback starts: restore eager buffering if the paused-restore load
         // deferred it (play() fetches regardless, but rebuffers stay eager too).
         // Mid-transition states own their own play(), so don't double-drive here.
         if (audio.preload !== "auto") audio.preload = "auto";
+        endSoftPause();
+        // Softened: the element starts at 0 (it is paused — nothing is heard
+        // moving) and comes up once it actually plays (`playing`, or its first
+        // `timeupdate`). Off: a gain a softened pause left at 0 goes back to 1
+        // while it is still silent.
+        if (manualFadeSeconds() > 0 && canSoften(audio)) {
+          setFade(audio, 0);
+          rampOnPlay = audio;
+        } else if (rampOnPlay === audio) {
+          rampOnPlay = null;
+          setFade(audio, 1);
+        }
         startPlayback("transport");
       }
     });
+
+  // -- pause and play, softened -------------------------------------------------
+  //
+  // « Adoucir les changements manuels » covers play and pause too (the person's
+  // rule, 2026-12-13): a pause takes the TRANSITION gain (never the volume the
+  // person set) down to 0 over HALF the manual-change time, then pauses the
+  // element; a play starts it at 0 and brings it up over the same time. Just
+  // enough to kill the click of a waveform stopped or started mid-cycle. Every
+  // pause goes through the store and the transport block above — the button,
+  // the lock screen, a remote, the listen party, the sleep timer — so every one
+  // of them is softened the same way. Rapid toggles reverse from where the gain
+  // is (graph.js#fadeElement starts every ramp from the envelope's own value).
+  // Not on the Android app's own player (its volume crosses a bridge) nor on
+  // the direct path in a hidden page (a ramp stepped by throttled timers would
+  // hold the pause for up to a minute): there the pause is immediate, as before.
+  let pauseFade = null; // { el, live, deadline, done } — a pause on its way down
+  let rampOnPlay = null; // the element whose gain is parked at 0 until it plays
+
+  function manualFadeSeconds() {
+    if (!get(crossfadeEnabled) || !get(crossfadeOnSkip)) return 0;
+    // « coupe douce » (0 s) is still the 60 ms anti-click ramp: half of it.
+    return Math.max(SKIP_FADE, skipFadeSeconds()) / 2;
+  }
+
+  function canSoften(el) {
+    if (!el || isNativeEl(el)) return false;
+    if (isWired(el)) return true;
+    return isDirect() && !(typeof document !== "undefined" && document.visibilityState === "hidden");
+  }
+
+  function softPausing(el) {
+    return !!(pauseFade && pauseFade.live && pauseFade.el === el && !el.paused);
+  }
+
+  function softPause(el, d) {
+    if (softPausing(el)) return; // already on its way down (the block re-runs 4×/s)
+    endSoftPause();
+    rampOnPlay = null;
+    // As long as the level it has left asks for: a play pressed and undone at
+    // once does not take the full time to go back down.
+    const dd = Math.max(0.02, d * fadeLevel(el));
+    const rec = { el, live: true, settled: false, deadline: Date.now() + dd * 1000 + 250, done: null };
+    pauseFade = rec;
+    if (!fadeElement(el, 0, dd)) {
+      completePause(rec);
+      return;
+    }
+    rec.done = fadeDone(el, dd).then(() => {
+      rec.settled = true;
+      completePause(rec);
+    });
+  }
+
+  // The gain is at 0: pause for real, and keep it there until the next play.
+  function completePause(rec) {
+    if (!rec.live) return;
+    rec.live = false;
+    const el = rec.el;
+    if (el !== audio || get(player).playing) return;
+    if (!el.paused) el.pause();
+    rampOnPlay = el;
+  }
+
+  function endSoftPause() {
+    if (pauseFade) pauseFade.live = false;
+  }
+
+  // Bring an element's gain up to 1 from where it is, over the play time.
+  function rampUp(el) {
+    const d = manualFadeSeconds() || SKIP_FADE;
+    const level = fadeLevel(el);
+    if (level >= 1 - 1e-3) return;
+    fadeElement(el, 1, Math.max(0.02, d * (1 - level)));
+  }
+
+  // The element parked at 0 is playing: up it comes. Called on `playing` and on
+  // every `timeupdate` (the first one is where a resume really starts).
+  function rampIfParked(el) {
+    if (rampOnPlay !== el || el !== audio || el.paused || !get(player).playing) return;
+    rampOnPlay = null;
+    rampUp(el);
+  }
+  function onElPlaying(e) {
+    rampIfParked(e.target);
+  }
   $: if (audio)
     guard("volume", () => {
       // The sleep timer's fade-out rides on top of the volume, so the level the
@@ -2355,7 +2488,10 @@
     // to the next track itself (nativeOwnsTransition).
     if (xfade && xfade.phase === "arming" && nativeOwnsTransition()) cancelCrossfade();
     xfadeTick();
+    // A softened pause's deadline on the media clock too, like the crossfade's.
+    if (pauseFade && pauseFade.live && Date.now() >= pauseFade.deadline) completePause(pauseFade);
     if (e && e.target !== audio) return; // ignore the idle/preloading element
+    rampIfParked(audio);
     if (loadingTrack) return; // a track change is mid-flight — position is stale
     if (chasing) return; // chasing a seek — hold the bar at the target
     // A head reaching the hand-over point moves onto the full stream NOW: the
@@ -2700,7 +2836,11 @@
     // SKIP_READY_MS and then cut anyway (« la transition adoucie n'a pas
     // marché », 2026-12-03). The end-of-track fade keeps the stream: it is
     // armed seconds ahead, and a head is shorter than most fades.
-    const src = await resolveSource(track, mine.q, { head: !!skip });
+    // The idle element may still be RETIRING — the outgoing title of a fade this
+    // skip interrupted, on its way down to 0 (retireElement). A new source now
+    // would cut it where it is; it is free within one SKIP_FADE, read in
+    // parallel with the source.
+    const [src] = await Promise.all([resolveSource(track, mine.q, { head: !!skip }), retired(incoming)]);
     if (xfade !== mine) {
       // Cancelled while we were reading the blob out of IndexedDB.
       if (src.blob) {
@@ -2721,7 +2861,7 @@
     incoming.preload = "auto";
     incoming.src = src.url;
     incoming.load();
-    incoming.volume = audio.volume;
+    syncElementVolume(incoming);
     incoming.muted = audio.muted;
     // A skip's incoming title is what the person just tapped, and it is paused
     // until it can play: netyield must be told, or a prefetch or a download
@@ -3010,16 +3150,11 @@
     if (!x || x.phase !== "fading") return;
     xfade = null;
     clearTimeout(x.endTimer);
-    stopElement(x.old);
-    setFade(x.old, 1); // ready for its next turn as the incoming element
-    if (x.oldBlobUrl && x.oldBlobUrl !== curBlobUrl) {
-      try {
-        URL.revokeObjectURL(x.oldBlobUrl);
-      } catch {
-        /* ignore */
-      }
-    }
-    setFade(audio, 1);
+    // The ramp is over on the audio clock or within a quantum of it (the timer
+    // and the clock are two clocks): retiring stops it at once when it is at 0
+    // and lets the last of the ramp run when it is not — never a cut.
+    retireElement(x.old, SKIP_FADE, x.oldBlobUrl);
+    setFade(audio, 1); // already 1, or reached over a ramp (graph.js#setFade)
     headAfterFade(x);
   }
 
@@ -3042,10 +3177,97 @@
     }
   }
 
+  // -- an element that leaves while it can still be heard ----------------------
+  //
+  // THE TRANSITION GAIN NEVER JUMPS (the person's rule, 2026-12-13: « soit elle
+  // monte ou descend en douceur, soit elle est à 1 après une transition finie »).
+  // An element taken off the air mid-ramp — the outgoing title of a fade that a
+  // skip, a pause or a seek interrupts — used to be stopped where it was: at
+  // 0.6 of its level, a cut, heard as a click and a hole. It is RETIRED instead:
+  // its gain goes on down from where it IS to 0 over `seconds`, then it stops,
+  // goes back to 1 (silent and empty: the gain an idle element carries), and
+  // its blob URL is let go. Whoever wants the element meanwhile waits for
+  // `retired(el)` — at most one SKIP_FADE.
+  const retiring = new Map(); // el -> { done: Promise, url }
+  function retireElement(el, seconds = SKIP_FADE, blobUrl = null) {
+    if (!el) return Promise.resolve();
+    const prev = retiring.get(el);
+    if (prev) {
+      if (blobUrl && !prev.urls.includes(blobUrl)) prev.urls.push(blobUrl);
+      return prev.done;
+    }
+    const rec = { urls: blobUrl ? [blobUrl] : [], done: null };
+    const finish = () => {
+      if (retiring.get(el) !== rec) return;
+      retiring.delete(el);
+      // Taken over meanwhile (it is `audio` again, or loading for someone):
+      // only the URL is ours to drop.
+      if (el !== audio && !(xfade && xfade.el === el)) {
+        stopElement(el);
+        setFade(el, 1);
+      }
+      for (const u of rec.urls) {
+        if (u && u !== curBlobUrl && !(xfade && xfade.blobUrl === u)) {
+          try {
+            URL.revokeObjectURL(u);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    };
+    const level = el.paused ? 0 : fadeLevel(el);
+    if (level <= 1e-3 || !(seconds > 0)) {
+      retiring.set(el, rec);
+      finish();
+      return Promise.resolve();
+    }
+    retiring.set(el, rec);
+    // A fade only as long as the level it has left asks for: a title already
+    // at 0.1 is not dragged out for the whole ramp.
+    const d = Math.max(0.02, seconds * Math.min(1, level));
+    if (!fadeElement(el, 0, d)) {
+      finish();
+      return Promise.resolve();
+    }
+    rec.done = fadeDone(el, d).then(finish);
+    return rec.done;
+  }
+  // Resolves once `el` is free to be given a new source.
+  function retired(el) {
+    const r = el && retiring.get(el);
+    return r && r.done ? r.done : Promise.resolve();
+  }
+  // Something has to take the element NOW (a path change, a hand-over that
+  // cannot wait): what is left of the retirement is cut short.
+  function forceRetired(el) {
+    const r = el && retiring.get(el);
+    if (!r) return;
+    retiring.delete(el);
+    stopElement(el);
+    setFade(el, 1);
+    for (const u of r.urls) {
+      if (u && u !== curBlobUrl) {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
   // Drop whatever is in flight. Before the handover this reverts to the
   // outgoing track; after it, the incoming track is already the current one, so
   // the only thing left to do is end the ramp now instead of later.
-  function cancelCrossfade(restore = true) {
+  //
+  // Nothing here makes a gain jump. The outgoing element of a fade in flight is
+  // RETIRED (down from where it is, then stopped); the incoming one — already
+  // `audio` — keeps its envelope: brought on up to 1 from where it is when the
+  // player stays on it (`restore`), left exactly where it is when the caller
+  // is about to start the next transition from it (a skip, a pause).
+  // `retireSeconds`: how long the outgoing one may take (a pause's own fade).
+  function cancelCrossfade(restore = true, retireSeconds = SKIP_FADE) {
     const x = xfade;
     if (!x) return;
     xfade = null;
@@ -3058,18 +3280,11 @@
     if (x.onReady) x.el.removeEventListener("canplay", x.onReady);
 
     if (x.phase === "fading") {
-      stopElement(x.old);
-      setFade(x.old, 1);
-      if (x.oldBlobUrl && x.oldBlobUrl !== curBlobUrl) {
-        try {
-          URL.revokeObjectURL(x.oldBlobUrl);
-        } catch {
-          /* ignore */
-        }
+      retireElement(x.old, retireSeconds, x.oldBlobUrl);
+      if (restore) {
+        fadeElement(audio, 1, 0.25);
+        headAfterFade(x);
       }
-      setFade(audio, 1);
-      // Not when the caller is about to replace the source (a new load).
-      if (restore) headAfterFade(x);
       return;
     }
 

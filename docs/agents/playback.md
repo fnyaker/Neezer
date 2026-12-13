@@ -138,6 +138,96 @@ each extra second costs 8 KB (half a second of a 16 KB/s link), there is no hole
 and a longer head arrives *later* — the playing element keeps the link until its own file is ahead
 (33.3 s here), so the extra seconds delay the moment a tap could use it.
 
+**THE ORDER OF THE CHAIN** (`lib/audio/graph.js`, the person's rule of 2026-12-13, the same contract as
+the native engine): `source → normalization (per source) → transition fade (per source) → Σ → the
+person's volume → 10 EQ bands → bass shelf → its compressor → LIMITER → output → [mono/balance →
+limiter] → look-ahead (a delay) → destination`. Level first, tone after it, the limiter last:
+- **Normalization and volume before anything non-linear.** Both are scalar gains, so between
+  themselves their order changes nothing; the bass compressor's threshold is absolute and must see the
+  level the person chose. The volume is a shared GainNode (`volumeNode`, τ 10 ms so a slider drag
+  never steps), and a routed element plays at `volume = 1`: the element's own volume is applied before
+  the source node by Chromium, but the spec does not say so and iOS ignores it outright
+  ([Apple, *iOS-specific considerations*](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/Using_HTML5_Audio_Video/Device-SpecificConsiderations/Device-SpecificConsiderations.html)).
+  An element nothing routes (the pure path, the direct path, the app's player) keeps carrying the level
+  on its own volume as before; anything that starts an element calls `syncElementVolume(el)` instead of
+  copying another element's volume (a routed one's is 1, not the level). The share sheet's preview
+  joins after `volumeNode`: it mirrors the level on its own element.
+- **The limiter is the last node that can change a level.** Only `output` (unity), the look-ahead
+  delay and the analysis taps follow it. The balance stage can RAISE a sample (the W3C stereo law
+  folds the far channel into the near one: R + L·sin, +6 dB at a hard pan), so its wet path ends on
+  its own limiter (`panLimiter`, the main one's settings), in the path only while the stage is (6 ms
+  of DynamicsCompressor look-ahead in Chromium, there only). The analysers still read `output`:
+  limited, original stereo.
+- Sources for the order: foobar2000's guidance to put the limiter at the END of the DSP chain because
+  earlier DSPs can push peaks over 0 dBFS ([hydrogenaudio](https://hydrogenaudio.org/index.php/topic,77154.0.html),
+  [ReplayGain applied before DSPs](https://hydrogenaudio.org/index.php/topic,113491.0.html)); Media3's
+  `DefaultAudioSink` runs the user's processors before its own chain and applies `setVolume` at the
+  sink ([DefaultAudioProcessorChain](https://developer.android.com/reference/androidx/media3/exoplayer/audio/DefaultAudioSink.DefaultAudioProcessorChain)).
+`test/audiochain.test.mjs` walks the built graph (a spec-faithful stand-in, `test/fakeaudio.mjs`) from
+the source to the destination and pins this list node by node, with the balance on too (red on master:
+the volume was no node and the balance's wet path ended on the panner).
+
+**THE TRANSITION GAIN NEVER JUMPS** (`graph.js#fadeElement`, `#setFade`, `#valueAt`,
+`Player.svelte#retireElement`, `#cancelCrossfade`). The person's rule, 2026-12-13: with the crossfade on,
+a title's transition gain is either ramping smoothly or at 1 after a finished transition. Three causes
+broke it, each measured on the sound:
+- **A skip in the middle of a fade CUT the outgoing title and SNAPPED the incoming one to 1**
+  (`cancelCrossfade`: `stopElement(x.old)`, `setFade(audio, 1)`): a step of 0.68 and 0.34 of full level
+  in one 128-frame quantum. Now the outgoing title is RETIRED — down from where it is to 0 over
+  `SKIP_FADE × level`, then stopped, reset to 1 (silent and empty: the gain an idle element carries),
+  its blob URL let go — and the incoming one keeps its envelope: taken up to 1 from where it is when the
+  player stays on it, left where it is when the next transition starts from it (a skip, a pause). Whoever
+  needs the retiring element waits for `retired(el)` (≤ one SKIP_FADE: `armCrossfade`,
+  `startHeadHandover`); a quality switch cuts it short (`forceRetired`).
+- **A ramp re-armed from `param.value`**, which is the last RENDERED quantum's value, already behind
+  `currentTime`. The graph now keeps the curve it scheduled and computes the value at the re-arm time
+  the way the spec interpolates a value curve (Web Audio §1.6.3, linear between points) — `valueAt` —
+  and `cancelAndHoldAtTime` holds exactly there ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/AudioParam/cancelAndHoldAtTime);
+  older engines: cancel from the curve's own start). A param moved by automation it does not model
+  (`setTargetAtTime`, a linear ramp) is `forget`-ten and read from `value` as before.
+- **`setFade` is the one instantaneous write, and on an AUDIBLE element** (playing, buffered) a value
+  other than the one it has becomes a 60 ms ramp (`GUARD_RAMP`). On a paused, empty or loading element
+  it lands at once — nothing is heard moving.
+- **`fadeDone` waits for the audio thread's `ended`, the timer is a net at the fade + 0.25 s.** Racing
+  the timer at the fade's own length cut ramps short: the "playback" latency hint renders in bursts, so
+  60 ms of wall clock passed with part of the ramp rendered and the retired title was cut at 0.38.
+Measured (`node test/gainramp/run.mjs`, 44.1 kHz, one sine per title, largest change of a title's level
+between two 2.9 ms quanta; a cut is its level, the steepest ramp the player schedules is ~0.07): a skip
+1.5 s into a 3 s fade **0.681 → 0.055-0.056** (two runs); six « Suivant » 150 ms apart on a fast link **0.959 → 0.073-0.076**,
+and the titles in between, which used to sound at FULL level (1.03) for a moment each, now hold
+0.12-0.34 on their way (they were ready before the next press; on a slow link 0.00) in and out. `test/audiochain.test.mjs` samples the param 1 ms at a time across
+interruptions: a 60 ms ramp interrupted twice, a 3 s fade turned round, `setFade(1)` on an audible
+element at 0.4 — largest step 1.000 on master (a ramp re-armed from a stale `value` started from it),
+≤ 0.026 now.
+
+**Pause and play are softened with the manual changes** (`Player.svelte#softPause`, `#rampUp`,
+`#rampIfParked`, `#manualFadeSeconds`). With « Adoucir les changements manuels » on (`fade.onSkip`,
+under the crossfade), a pause takes the TRANSITION gain — never the person's volume — down to 0 over
+HALF the manual-change time (1.5 s → 0.75 s; « coupe douce » → 30 ms), THEN pauses the element; a play
+sets the paused element's gain to 0 and ramps it up from its `playing` event (or first `timeupdate`,
+whichever comes first). A play during the pause's ramp reverses it from where it is (the element never
+paused), a pause during a play's ramp the same; each ramp takes `d × (level left)`. Every pause goes
+through the store's `playing` → the transport block (button, lock screen, remote, party, sleep timer),
+so all of them are softened alike; the store, the icon and the listen count pause at once, only the
+last 0.75 s of sound is still on its way out (equal-power: half the level 0.5 s in, silent at 0.75 s —
+the « pause in under 500 ms » rule is the person's command taking effect, and it does at once; the
+person ASKED for this tail, and only with the setting on). A skip pressed during that ramp lets it finish before replacing the
+source. Not softened: setting off (unchanged, measured 0.05 s to the element's pause), the app's own
+player (its volume crosses the bridge), and the DIRECT path in a hidden page (timer-stepped volumes
+could hold the pause for a minute) — those pause at once. A pause during a crossfade retires the
+outgoing title over the same time. Measured (`test/gainramp/run.mjs`): pause → silent 0.83 s, element
+paused 0.81 s, largest step **0.006-0.012** (master: 0.904, paused 0.05 s); play → full 0.69 s, step 0.006;
+pause then play 0.3 s later → lowest level 0.74-0.81, never paused, step 0.007.
+
+**A burst of « Suivant » lands on the last title** (`loadToken`, `armCrossfade`'s `xfade !== mine`,
+`cancelCrossfade`'s arming branch). Checked on the web after the native report of 2026-12-13 (« ça
+charge plein de titres entre deux »): six presses 150 ms apart, a 1.5 s link to the first byte — 6
+stream requests started, **1 served** (the last title's; the five others aborted before their first
+byte), **0** audible quanta of the titles in between, the last one heard **1.61-1.71 s** after the last
+press (0.1-0.2 s over the link), with or without the fade; on a fast link 0.13 s. Master did the same with
+the requests; what it got wrong was what was heard (see the transition gain above). No debounce: the
+first press of a burst is still the one that plays at once.
+
 **Crossfade + silence trimming** (`components/Player.svelte`, `lib/edges.js`,
 `neezer/webui/edges.py`). Two ideas that need each other: masters carry a beat of digital silence
 at each end, and a crossfade that ignores them fades one track's silence into another's — the gap it
@@ -296,7 +386,8 @@ anyway. A failed mid-song hand-over is not retried on the same track (each try i
 
 **Mono and left/right balance are for the EARS, never for the analysers** (`lib/audio/pan.js`,
 `graph.js`). The processed chain is `… → limiter → output → [GainNode(channelCount 1, explicit) →
-StereoPannerNode] → look-ahead → destination`; the stage is inserted only while `audio.mono` is on or
+StereoPannerNode → limiter] → look-ahead → destination` (the stage's own limiter: see *The order of
+the chain* below); the stage is inserted only while `audio.mono` is on or
 `audio.balance` ≠ 0, and the default graph connects `output` STRAIGHT to the look-ahead (0 extra
 nodes, 0 added latency). `output → analysisBus → analyserLo/Hi / scope / rhythm` is wired BEFORE the
 stage, so the rhythm analyser, the stereo scope and the visualizer keep the ORIGINAL stereo signal —
@@ -373,9 +464,10 @@ baseline, the gesture window and the monotonic max.
 window still holds the pre-change signal, and a hold started inside it kept the old 9.7 dB reduction for the
 whole episode while the live peak had already fallen (seen in the bench). The volume change also starts a
 fresh episode with a new baseline, so lowering the level to 14 % (the +9 dB case above: 13.2 dB raw → 0)
-takes the banner away instead of leaving the old number standing. The player's volume is the media
-element's own and applies BEFORE its `MediaElementAudioSourceNode` (measured on Chromium: volume 0.5 halved
-the analyser peak), so the warning's "Réduire le volume" really does lower the pre-limiter peak. Presets:
+takes the banner away instead of leaving the old number standing. The player's volume is the graph's
+shared `volume` node, BEFORE the EQ and the limiter (*The order of the chain* below; it used to be the
+element's own volume, which Chromium happens to apply before its `MediaElementAudioSourceNode`), so the
+warning's "Réduire le volume" really does lower the pre-limiter peak. Presets:
 built-ins are code and refuse "Mettre à jour"; a user preset takes the ten bands and the bass lift only (not
 its EQ switch or normalization level), and update/delete ride in a toast with "Annuler" rather than a
 confirmation dialog (`test/eqpresets.test.mjs`).

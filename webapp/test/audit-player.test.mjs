@@ -368,6 +368,8 @@ function switchRig({ offset = 0 } = {}) {
      const api = { streamUrl: (id, q) => "/api/stream/" + id + "?q=" + q };
      const cancelSeekChase = () => {}, registerSource = () => {}, setElementGain = () => {}, gainFor = () => null;
      const resumeAudio = () => {};
+     // A skip's retiring title (none here) and the level an element starts at.
+     const forceRetired = () => {}, syncElementVolume = () => {};
      const toasts = { push: () => {} };
      const needLink = (el, on = true) => env.needs.push([el === env.incoming ? "incoming" : "other", on]);
      const setTimeout = () => 0, clearTimeout = () => {};`,

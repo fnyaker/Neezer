@@ -13,16 +13,44 @@
 // cut background playback, so the default (nothing enabled) never touches Web
 // Audio at all.
 //
-// The chain is:
+// The chain is (the ORDER is the person's own rule, identical in the native
+// app's engine — see docs/agents/playback.md, « the order of the chain »):
 //
 //   elA → srcA → normA → fadeA ─┐
-//   elB → srcB → normB → fadeB ─┼→ input → eq[0..9] → bass → bassComp
-//   preview → normP → fadeP ────┘                              │
+//   elB → srcB → normB → fadeB ─┼→ input → volume → eq[0..9] → bass → bassComp
+//   preview → normP → fadeP ───────────────┘ (after `volume`: the share sheet's
+//                                             element keeps its own volume)
+//                                                              │
 //                                                              ├→ satPre  (the EQ's meter —
 //                                                              ↓            see saturation.js)
-//                                                          limiter → output ─┬→ [mono gain → panner] → lookahead → destination
+//                                                          limiter → output ─┬→ [mono gain → panner → limiter] → lookahead → destination
 //                                                                             ├→ analysisBus → analyserLo/Hi
 //                                                                             └→ analysisBus → scope, rhythm
+//
+//  1. LEVEL first: the track's loudness normalization (`norm`, per source) and
+//     the person's volume (`volume`, shared — their slider, mute and the sleep
+//     timer's fade). Both are plain linear gains, so between themselves their
+//     order changes nothing; what matters is that they come BEFORE anything
+//     that is not linear. The volume used to be the element's own `volume`,
+//     which Chromium applies before the MediaElementAudioSourceNode but the
+//     spec does not promise (and iOS ignores outright): a node says it.
+//  2. TONE after the level: the ten EQ bands, then the bass shelf and the
+//     compressor that tames it. The compressor's threshold is absolute, so it
+//     must see the level the listener chose: a bass lift on a track turned
+//     down is not a bass lift that needs taming. The EQ before the shelf: both
+//     are linear filters (their order is free), the compressor belongs right
+//     after the boost it exists for.
+//  3. The LIMITER last. Nothing after it may raise a sample: `output`, the
+//     look-ahead (a delay) and the analysis taps only copy or delay. The one
+//     stage that can raise one — the balance, whose W3C stereo law folds the
+//     far channel INTO the near one (R + L·sin, up to +6 dB at a hard pan) — is
+//     inserted only while engaged and carries its own limiter at its end, so
+//     the last node the ear path crosses before the destination is always a
+//     limiter. The analysers keep reading `output` (post-limiter, pre-balance:
+//     the original stereo image, see pan.js).
+//
+// The crossfade's `fade` gain is PER SOURCE and upstream of everything shared:
+// the transition envelope of one track, never the person's level.
 //
 // Three things about that shape are load-bearing:
 //
@@ -88,6 +116,10 @@ let analyserHi = null; // fine TIME resolution — transients and the high end
 
 // The DSP nodes, built once with the context.
 let inputNode = null; // every source sums here
+// The person's level (volume × mute × sleep fade), shared: after the sources'
+// normalization, before the tone stage. See the chain above.
+let volumeNode = null;
+let volumeLevel = null; // the level last scheduled on it
 let outputNode = null;
 // What every reader of the sound taps: the processed output, and on the direct
 // path the captured copies of the elements.
@@ -102,6 +134,9 @@ let lookaheadNode = null; // DelayNode, 0 s unless the user asks for compensatio
 let panGain = null; // the mono down-mix (channelCount 1) and the wet gain
 let panNode = null; // StereoPannerNode (the balance), when the browser has one
 let panDry = null; // the dry branch of entering/leaving the stage
+// The stage's own safety limiter, the last node of the wet path: the balance
+// can raise a sample the main limiter already let through (see the chain).
+let panLimiter = null;
 let panStageOn = false; // steady state: the sound goes through panGain/panNode
 let panDirectLive = false; // outputNode → lookaheadNode is the active path
 let panDryLive = false; // outputNode → panDry → lookaheadNode is connected
@@ -287,7 +322,40 @@ let leadSettlesAt = 0; // performance.now() when that ramp lands
 // `t`, so it survives the cancel with its interval still straddling `t`.
 // Scheduling the next fade at `t` then lands inside the live curve and throws.
 // Remembering where the curve starts is what lets us cancel it for real.
+//
+// It also remembers the curve ITSELF (and the last value set), so the value a
+// param has at any time is known exactly — `valueAt`. `param.value` is not
+// that: it is the value of the last quantum the audio thread RENDERED, a few
+// milliseconds behind `currentTime`, so a fade re-armed from it started from a
+// value the envelope had already left (a step of up to 8 % on the 60 ms skip
+// ramp). A transition gain is never allowed to jump (docs/agents/playback.md,
+// « the transition gain never jumps »).
 const runningCurves = new WeakMap();
+// param -> { v, t }: the last value set on a param by setAt.
+const setValues = new WeakMap();
+
+/**
+ * The value our own automation gives `param` at time `t` (seconds, the
+ * context's clock), computed the way the spec interpolates a value curve
+ * (Web Audio §1.6.3, setValueCurveAtTime: linear between the points). Falls
+ * back to `param.value` for a param we scheduled nothing on. Exported for the
+ * tests.
+ */
+export function valueAt(param, t) {
+  const c = runningCurves.get(param);
+  if (c && c.curve) {
+    const v = c.curve;
+    const n = v.length;
+    if (t >= c.end || n < 2) return v[n - 1];
+    if (t <= c.start) return v[0];
+    const k = ((n - 1) * (t - c.start)) / (c.end - c.start);
+    const i = Math.min(n - 2, Math.floor(k));
+    return v[i] + (v[i + 1] - v[i]) * (k - i);
+  }
+  const set = setValues.get(param);
+  if (set && set.t <= t + 1e-9) return set.v;
+  return param.value;
+}
 
 // Cancel whatever automation is scheduled on a param and hold it where it
 // audibly IS. cancelScheduledValues alone is not enough: per spec it misses a
@@ -295,16 +363,18 @@ const runningCurves = new WeakMap();
 // running to its end. cancelAndHoldAtTime is the call that stops it; older
 // engines lack it, and there the curve has to be cancelled from its own start.
 function holdParam(param, t) {
+  // Where the envelope IS at `t`, by our own record: the hold must land there.
+  const v = valueAt(param, t);
   if (typeof param.cancelAndHoldAtTime === "function") {
     try {
       param.cancelAndHoldAtTime(t);
       runningCurves.delete(param);
+      setValues.set(param, { v, t });
       return;
     } catch {
       /* fall through */
     }
   }
-  const v = param.value;
   const curve = runningCurves.get(param);
   // Cancel from the curve's start, not from `t`: only a cancel time at or
   // before the curve's event time actually removes it. This is the whole reason
@@ -333,19 +403,30 @@ function setAt(param, v, t) {
     clearParam(param);
     param.setValueAtTime(v, t);
   }
+  setValues.set(param, { v, t });
+}
+
+// The param is now moved by automation `valueAt` does not model (a
+// setTargetAtTime, a linear ramp): its record no longer describes it, and the
+// next hold reads `param.value` instead.
+function forget(param) {
+  runningCurves.delete(param);
+  setValues.delete(param);
 }
 
 function clearParam(param) {
   param.cancelScheduledValues(0);
   runningCurves.delete(param);
+  setValues.delete(param);
 }
 
 // Schedule the equal-power ramp on a gain param and remember its interval.
 function scheduleFadeCurve(param, from, to, t, seconds) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      param.setValueCurveAtTime(equalPowerCurve(from, to), t, seconds);
-      runningCurves.set(param, { start: t, end: t + seconds });
+      const curve = equalPowerCurve(from, to);
+      param.setValueCurveAtTime(curve, t, seconds);
+      runningCurves.set(param, { start: t, end: t + seconds, curve });
       return;
     } catch {
       // Something an engine left on the timeline is in the way. Clear it and
@@ -383,6 +464,21 @@ export function setParam(param, v, t) {
   setAt(param, v, t);
 }
 
+// The brick-wall safety limiter: threshold just below 0 dBFS, high ratio, fast
+// attack. It only nips the rare peak the stages before it let through, so it
+// stays essentially inaudible while still guaranteeing nothing saturates.
+// Transparent below threshold, so it never touches normal, already-normalized
+// audio.
+function makeLimiter(c) {
+  const l = c.createDynamicsCompressor();
+  l.threshold.value = -0.5;
+  l.knee.value = 0;
+  l.ratio.value = 20;
+  l.attack.value = 0.002;
+  l.release.value = 0.06;
+  return l;
+}
+
 // Build the shared graph once. Returns false if Web Audio is unavailable.
 function ensureGraph() {
   if (ctx) return true;
@@ -397,6 +493,9 @@ function ensureGraph() {
     ctx = new AC({ latencyHint: "playback" });
     ctxSerial++;
     inputNode = ctx.createGain();
+    volumeNode = ctx.createGain();
+    volumeNode.gain.value = baseVolume;
+    volumeLevel = baseVolume;
     outputNode = ctx.createGain();
 
     eqFilters = EQ_FREQS.map((f) => {
@@ -428,12 +527,7 @@ function ensureGraph() {
     // compressor let through, so it stays essentially inaudible while still
     // guaranteeing nothing saturates. Transparent below threshold, so it never
     // touches normal, already-normalized audio.
-    limiterNode = ctx.createDynamicsCompressor();
-    limiterNode.threshold.value = -0.5;
-    limiterNode.knee.value = 0;
-    limiterNode.ratio.value = 20;
-    limiterNode.attack.value = 0.002;
-    limiterNode.release.value = 0.06;
+    limiterNode = makeLimiter(ctx);
 
     // Smoothing stays at 0 on BOTH analysers: the readers run their own
     // attack/release envelopes per band, and the onset detector needs raw,
@@ -462,7 +556,8 @@ function ensureGraph() {
     leadSettlesAt = 0;
 
     // Wire the fixed chain (sources attach to inputNode in wireAudio).
-    let node = inputNode;
+    inputNode.connect(volumeNode);
+    let node = volumeNode;
     for (const b of eqFilters) {
       node.connect(b);
       node = b;
@@ -488,6 +583,7 @@ function ensureGraph() {
     if (panNode) panNode.pan.value = clampBalance(fx.balance);
     panDry = ctx.createGain();
     panDry.gain.value = 1;
+    panLimiter = makeLimiter(ctx);
     panStageOn = false;
     panDirectLive = true;
     panDryLive = false;
@@ -512,7 +608,8 @@ function ensureGraph() {
   } catch {
     ctx = null;
     analysisBus = null;
-    panGain = panNode = panDry = null;
+    volumeNode = null;
+    panGain = panNode = panDry = panLimiter = null;
     panStageOn = panDirectLive = panDryLive = panWetLive = panMonoSet = false;
     panSerial++;
     return false;
@@ -623,6 +720,7 @@ function afterPanFade(token, fn) {
 function rampPan(param, to, t, tau = PAN_FADE_TAU) {
   holdParam(param, t);
   param.setTargetAtTime(to, t, tau);
+  forget(param);
 }
 
 function connectDirect() {
@@ -666,13 +764,16 @@ function disconnectDry() {
 function connectWet() {
   if (panWetLive || !panGain) return;
   outputNode.connect(panGain);
+  // The wet path ends on its own limiter: the balance can raise a sample.
+  const last = panLimiter || lookaheadNode;
   if (panNode) {
     panGain.connect(panNode);
-    panNode.connect(lookaheadNode);
+    panNode.connect(last);
   } else {
     // No StereoPannerNode in this engine: mono still works, balance cannot.
-    panGain.connect(lookaheadNode);
+    panGain.connect(last);
   }
+  if (panLimiter) panLimiter.connect(lookaheadNode);
   panWetLive = true;
 }
 
@@ -691,7 +792,14 @@ function disconnectWet() {
   }
   if (panNode) {
     try {
-      panNode.disconnect(lookaheadNode);
+      panNode.disconnect();
+    } catch {
+      /* already gone */
+    }
+  }
+  if (panLimiter) {
+    try {
+      panLimiter.disconnect(lookaheadNode);
     } catch {
       /* already gone */
     }
@@ -969,13 +1077,40 @@ export function fadeElement(el, to, seconds) {
   if (!strip && (direct || vols.has(el))) return fadeVol(el, to, seconds);
   if (!ctx || !strip) return false;
   const g = strip.fade.gain;
-  // Read where the envelope actually IS before cancelling, so interrupting a
-  // fade continues from the audible value instead of jumping to the last value
-  // that was *scheduled*.
-  const from = g.value;
-  fadeParam(g, from, to, ctx.currentTime, seconds);
+  // Start from where the envelope IS at the moment the new ramp starts, so an
+  // interrupted fade continues from the audible value: not the last value
+  // *scheduled* (the end of the ramp being interrupted), and not `g.value`
+  // either, which is the last RENDERED quantum's and already behind.
+  const t = ctx.currentTime;
+  fadeParam(g, clamp01(valueAt(g, t)), clamp01(to), t, seconds);
   return true;
 }
+
+/**
+ * Where an element's transition gain is right now (0..1): its fade node on
+ * the processed path, its volume envelope on the direct path, 1 for an element
+ * neither steers (nothing fades it).
+ */
+export function fadeLevel(el) {
+  if (!el) return 1;
+  const strip = strips.get(el);
+  if (strip && ctx) return clamp01(valueAt(strip.fade.gain, ctx.currentTime));
+  const v = vols.get(el);
+  if (v) return currentFade(v, performance.now());
+  return 1;
+}
+
+// An element whose output is being heard (or about to be, this quantum).
+// Only such an element's transition gain is held to « never jumps »: a gain
+// set on an element that is paused, has no source or has not buffered moves
+// nothing anybody hears.
+function audible(el) {
+  return !!el && !el.paused && !el.ended && el.readyState >= 2;
+}
+
+// The ramp setFade turns a jump into when the element is audible: the skip's
+// anti-click ramp, long enough to hide the step, too short to hear as a fade.
+const GUARD_RAMP = 0.06;
 
 // Resolve once a fade of `seconds` just started on `el` is over — what a skip
 // waits for before it swaps the source. NOT on a timer alone: a backgrounded
@@ -988,6 +1123,15 @@ export function fadeElement(el, to, seconds) {
 // envelope that is not moving (a suspended context: the element is silent
 // anyway; a short direct ramp in a hidden page: fadeVol snapped it) is not
 // waited for at all.
+//
+// The audio thread's `ended` is THE signal; the timer is only a net under it
+// (a source that could not be built, a context that stopped rendering), set
+// past the fade. Racing it at the fade's own length cut the ramp short: with
+// the "playback" latency hint the context renders in bursts, so `seconds` of
+// wall clock can elapse with only part of the ramp rendered, and whoever was
+// waiting (a retiring title, a softened skip) then cut the element at 0.38
+// of its level (measured in test/gainramp/run.mjs, a burst of « Suivant »).
+const FADE_DONE_SLACK = 0.25;
 export function fadeDone(el, seconds) {
   if (!el || !(seconds > 0)) return Promise.resolve();
   const strip = strips.get(el);
@@ -1012,7 +1156,7 @@ export function fadeDone(el, seconds) {
       }
       resolve();
     };
-    const timer = setTimeout(finish, seconds * 1000);
+    const timer = setTimeout(finish, (seconds + FADE_DONE_SLACK) * 1000);
     try {
       node = ctx.createConstantSource ? ctx.createConstantSource() : ctx.createOscillator();
       // Pulled by the destination (an unconnected source may never be
@@ -1034,12 +1178,24 @@ export function fadeDone(el, seconds) {
 // Put an element's fade gain back to a known value with no ramp — used to arm
 // an incoming source at 0 before it starts, and to reset one after a fade was
 // cancelled.
+//
+// It is the ONE instantaneous write to a transition gain, and it never makes
+// that gain jump: on an element that is audible, a value other than the one the
+// envelope already has is reached over GUARD_RAMP instead (contract: the gain
+// is ramping smoothly or settled, never stepped).
 export function setFade(el, v) {
   if (!el) return false;
+  v = clamp01(v);
   const strip = strips.get(el);
-  if (!strip && (direct || vols.has(el))) return setVolFade(el, v);
+  if (!strip && (direct || vols.has(el))) {
+    if (audible(el) && vols.has(el) && Math.abs(currentFade(vols.get(el), performance.now()) - v) > 1e-3)
+      return fadeVol(el, v, GUARD_RAMP);
+    return setVolFade(el, v);
+  }
   if (!ctx || !strip) return false;
-  setParam(strip.fade.gain, Math.max(0, Math.min(1, v)), ctx.currentTime);
+  const t = ctx.currentTime;
+  if (audible(el) && Math.abs(valueAt(strip.fade.gain, t) - v) > 1e-3) return fadeElement(el, v, GUARD_RAMP);
+  setParam(strip.fade.gain, v, t);
   return true;
 }
 
@@ -1095,7 +1251,7 @@ export function wirePreview(el) {
   }
   if (!ensureGraph()) return;
   releasePreview(); // drop any earlier preview element's source first
-  wireAudio(el);
+  wireStrip(el, true);
   if (strips.has(el)) {
     previewEl = el;
     // The share sheet learns the previewed track's gain while it is still
@@ -1195,6 +1351,12 @@ export function releaseAnalyser() {
 // A crossfade has to arm the element that ISN'T active yet, so wiring can't wait
 // for registerSource. Wiring an idle, silent element costs nothing.
 export function wireAudio(el) {
+  wireStrip(el, false);
+}
+
+// `preview`: the share sheet's element keeps its own volume (it mirrors the
+// player's level itself), so its strip joins AFTER the shared volume node.
+function wireStrip(el, preview) {
   if (!el || strips.has(el)) return;
   if (direct) {
     // Nothing is routed on the direct path. The caller (a crossfade arming its
@@ -1213,18 +1375,20 @@ export function wireAudio(el) {
     fade.gain.value = 1;
     source.connect(norm);
     norm.connect(fade);
-    fade.connect(inputNode);
+    fade.connect(preview ? eqFilters[0] || bassNode : inputNode);
     const gainDb = pendingGain.has(el) ? pendingGain.get(el) : null;
-    // An element that was played direct hands its envelope over to the nodes:
-    // from here the volume is only the player's.
+    // An element that was played direct hands its envelope over to the nodes.
     const was = vols.get(el);
     if (was) {
       fade.gain.value = currentFade(was, performance.now());
       vols.delete(el);
-      el.volume = clamp01(baseVolume);
       if (!vols.size) stopRampTimer();
     }
-    strips.set(el, { source, norm, fade, gainDb });
+    strips.set(el, { source, norm, fade, gainDb, preview });
+    // From here the person's level is the shared volume node's, so the
+    // element plays at unity. Set AFTER the source is routed: for the moment
+    // both apply, the sound dips (volume²) rather than jumps to full.
+    if (!preview && el.volume !== 1) el.volume = 1;
     pendingGain.delete(el);
     // Land the gain on the node NOW, snapped: the strip may have been created
     // under an already-playing element (the user just switched an effect on).
@@ -1576,6 +1740,7 @@ function applyLookahead() {
     p.setTargetAtTime(want, t, 0.25);
     leadSettlesAt = performance.now() + 1500;
   }
+  forget(p);
 }
 
 /**
@@ -1769,11 +1934,32 @@ function setVolFade(el, value) {
  */
 export function setPlayerVolume(v, elements = []) {
   baseVolume = clamp01(+v || 0);
-  for (const el of elements) {
-    if (!el) continue;
-    if (vols.has(el)) applyVol(el);
-    else el.volume = baseVolume;
+  // The routed elements' level: the shared node, smoothed (τ 10 ms, settled in
+  // ~50 ms) so a slider drag never steps the sound — `element.volume` is
+  // applied per buffer, with no ramp.
+  // Only a CHANGE is scheduled: the player calls this on every store tick
+  // (four a second), and each call would otherwise add an event to the
+  // param's timeline.
+  if (ctx && volumeNode && volumeLevel !== baseVolume) {
+    volumeLevel = baseVolume;
+    volumeNode.gain.setTargetAtTime(baseVolume, ctx.currentTime, 0.01);
   }
+  for (const el of elements) syncElementVolume(el);
+}
+
+/**
+ * Give one element the volume it should have for the player's current level:
+ * unity when it is routed (the graph's volume node carries the level), its
+ * envelope on the direct path, the player's level otherwise. What the player
+ * calls on an element it is about to start, instead of copying another
+ * element's volume (a routed element's own volume is 1, not the level).
+ */
+export function syncElementVolume(el) {
+  if (!el) return;
+  if (vols.has(el)) applyVol(el);
+  else if (strips.has(el) && !strips.get(el).preview) {
+    if (el.volume !== 1) el.volume = 1;
+  } else if (el.volume !== baseVolume) el.volume = baseVolume;
 }
 
 // The copies the analysis reads on the direct path: el -> { stream, node,
@@ -1962,10 +2148,10 @@ function closeContext() {
   untapRhythm();
   ctx = null;
   analyserLo = analyserHi = null;
-  inputNode = outputNode = analysisBus = lookaheadNode = null;
+  inputNode = volumeNode = outputNode = analysisBus = lookaheadNode = null;
   // The mono/balance stage's nodes lived in the context that is closing; the
   // next ensureGraph builds them again and re-applies the persisted setting.
-  panGain = panNode = panDry = null;
+  panGain = panNode = panDry = panLimiter = null;
   panStageOn = false;
   panDirectLive = false;
   panDryLive = false;
@@ -2040,7 +2226,9 @@ export function pathState(el) {
       mono: !!fx.mono,
       balance: fx.balance,
       stage: panStageOn,
-      nodes: (panWetLive ? (panNode ? 2 : 1) : 0) + (panDryLive ? 1 : 0),
+      nodes: (panWetLive ? (panNode ? 2 : 1) + (panLimiter ? 1 : 0) : 0) + (panDryLive ? 1 : 0),
+      // The last node of the wet path is a limiter (the balance can raise a sample).
+      limiter: !!(panWetLive && panLimiter),
       channelCount: panStageOn && panGain ? panGain.channelCount : null,
     },
     level,
