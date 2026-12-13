@@ -41,7 +41,7 @@
 //! so its screen can repaint.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -459,6 +459,14 @@ struct Shared {
     skew: AtomicI64,
     /// Ask the loop to stop (the leave, or a grant that ended).
     stop: Mutex<bool>,
+    /// Bumped by every end of a loan. A loop runs for the epoch it started in
+    /// and leaves as soon as it moves — even if a claim has cleared `stop`
+    /// since (`ensure`), so a loop that was asleep when its loan ended can
+    /// never wake up driving the NEXT loan with the previous session's client.
+    epoch: AtomicU64,
+    /// Cuts the loop's sleep short when its loan ends, so a claim made right
+    /// after a leave (or a cut) never waits for the old loop's backoff.
+    woken: tokio::sync::Notify,
     /// Read fast until then (a tap just happened).
     fast_until: Mutex<Option<Instant>>,
     /// One loop per process, whatever a re-login does.
@@ -696,20 +704,35 @@ impl Controller {
 
     /// The loop itself: send what the person asked, read what the owner is
     /// doing, until a leave or a grant that ended.
+    ///
+    /// The loop belongs to the loan it started for (its `epoch`): once that loan
+    /// ends it leaves, whatever `stop` says by the time it wakes. A `stop` flag
+    /// alone was cleared by the next claim's `ensure` while this loop slept, so
+    /// the old loop woke up, kept reading the PREVIOUS client (a dead server, a
+    /// replaced session) forever, and swallowed the new claim's `spawn`: the new
+    /// loan never read once and a cut never reached the screen (the CI failure
+    /// of `the_end_of_a_loan_reaches_the_listeners`, 2026-12-13).
     async fn traffic(&self, api: &Api) {
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
         let mut failures = 0_u32;
         loop {
-            if *lock(&self.shared.stop) {
+            if self.over(epoch) {
                 break;
             }
             self.flush(api).await;
-            match self.read_once(api).await {
+            let step = self.read_once(api).await;
+            if self.over(epoch) {
+                // The loan ended during the read: what it says (a 401 included)
+                // is about that loan, not about whatever was claimed since.
+                break;
+            }
+            match step {
                 ReadStep::Read => {
                     failures = 0;
                 }
                 ReadStep::Failed => {
                     failures += 1;
-                    tokio::time::sleep(retry(failures)).await;
+                    self.pause(epoch, retry(failures)).await;
                     continue;
                 }
                 ReadStep::Ended(error) => {
@@ -718,7 +741,27 @@ impl Controller {
                 }
             }
             let fast = lock(&self.shared.fast_until).is_some_and(|until| Instant::now() < until);
-            tokio::time::sleep(if fast { POLL_FAST } else { POLL }).await;
+            self.pause(epoch, if fast { POLL_FAST } else { POLL }).await;
+        }
+    }
+
+    /// Whether the loan the loop at `epoch` serves is over.
+    fn over(&self, epoch: u64) -> bool {
+        self.shared.epoch.load(Ordering::Acquire) != epoch || *lock(&self.shared.stop)
+    }
+
+    /// Sleep `wait`, or less: the end of the loan wakes the loop at once.
+    async fn pause(&self, epoch: u64, wait: Duration) {
+        let woken = self.shared.woken.notified();
+        let mut woken = std::pin::pin!(woken);
+        // Registered BEFORE the check, so an end between the two still wakes it.
+        woken.as_mut().enable();
+        if self.over(epoch) {
+            return;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = woken => {}
         }
     }
 
@@ -839,6 +882,8 @@ impl Controller {
             status.version += 1;
         }
         *lock(&self.shared.stop) = true;
+        self.shared.epoch.fetch_add(1, Ordering::AcqRel);
+        self.shared.woken.notify_waiters();
         lock(&self.shared.outbox).clear();
     }
 

@@ -886,6 +886,77 @@ async fn the_end_of_a_loan_reaches_the_listeners_async() {
     );
 }
 
+/// **A claim made right after a loan ended drives THE NEW loan.**
+///
+/// The controller's loop is one per process and sleeps between reads (1 s, up
+/// to 8 s of backoff). A leave, a logout or a cut stops it; a claim made while it
+/// still sleeps used to clear that stop (`ensure`) — the old loop woke up and
+/// kept reading the PREVIOUS session's client for good, and the new claim's
+/// `spawn` was turned away as "already looping". The new loan never read once,
+/// and its end never reached the screen (CI, 2026-12-13: whichever test ran
+/// before `the_end_of_a_loan_reaches_the_listeners` decided whether it passed).
+///
+/// Measured here in one test, whatever ran before it: the first loan's server is
+/// gone, so the old loop could only fail; the second loan's reads must reach the
+/// second server, and its cut must end it.
+#[test]
+fn a_claim_right_after_a_loan_ended_drives_the_new_loan() {
+    rt().block_on(a_claim_right_after_a_loan_ended_drives_the_new_loan_async());
+}
+
+async fn a_claim_right_after_a_loan_ended_drives_the_new_loan_async() {
+    let _bench = bench();
+    let deadline = Duration::from_secs(10);
+    {
+        let first = FakeServer::start();
+        let dir = TempDir::new("before");
+        let core = phone(&first, &dir, "friend").await;
+        let link = first.create_link("full", "deskdev1", "Salon", None);
+        let remote = service(&core);
+        remote.claim(&link.token).await.expect("le premier claim");
+        remote.start_loan().await.expect("le premier loan");
+        assert!(
+            wait_until(deadline, || remote.status().phase
+                == nz_remote::controller::Phase::Live),
+            "le premier prêt a lu une fois (sa boucle dort jusqu'à la suivante)"
+        );
+        // The service, then the server, go: the first loan is over while its
+        // loop sleeps.
+    }
+
+    let second = FakeServer::start();
+    let dir = TempDir::new("after");
+    let core = phone(&second, &dir, "friend").await;
+    let link = second.create_link("full", "deskdev1", "Salon", None);
+    let remote = service(&core);
+    remote.claim(&link.token).await.expect("le second claim");
+    remote.start_loan().await.expect("le second loan");
+    assert!(
+        wait_until(deadline, || second
+            .log()
+            .iter()
+            .any(|line| line.contains("/remote/state"))),
+        "la boucle lit le serveur du NOUVEAU prêt (journal : {:?})",
+        second.log()
+    );
+    assert!(
+        wait_until(deadline, || remote.status().phase
+            == nz_remote::controller::Phase::Live),
+        "le nouveau prêt est en direct"
+    );
+
+    let owner = client(&second, "owner").await;
+    owner
+        .remote_revoke(&link.id)
+        .await
+        .expect("le lien est coupé");
+    assert!(
+        wait_until(deadline, || remote.status().phase
+            == nz_remote::controller::Phase::Ended),
+        "la coupure du NOUVEAU prêt le termine"
+    );
+}
+
 /// A listener that keeps the last status it heard.
 struct Last(Mutex<Option<super::StatusView>>);
 
