@@ -625,6 +625,7 @@ fn a_queue_of_4000_rows_costs_less_than_4_mb_counted() {
                     name: "Un autre artiste".to_owned(),
                 },
             ],
+            source: None,
         })
         .collect();
     let started = std::time::Instant::now();
@@ -1448,6 +1449,161 @@ fn a_provider_refusal_passes_to_the_next_row_with_its_cause() {
         Some("Deezer est injoignable depuis le serveur"),
         "the cause is said while the list goes on"
     );
+    player.shutdown();
+}
+
+/// **A YouTube title the server cannot fetch is passed with the web's sentence.**
+///
+/// The owner's report (#518): a YouTube title tapped from the remote. The server
+/// answers `503` + `X-NS-Error: youtube-unreachable` (its 60 s memory of the
+/// failed fetch): final, never asked again, and the list goes on — and the
+/// sentence is the web's own (`Player.svelte`, `${ytRefusal} : titre passé`),
+/// which the remote then shows to the friend (`state.fault`).
+#[test]
+fn a_youtube_refusal_passes_the_title_with_the_webs_sentence() {
+    let dir = TempDir::new("youtube-refusal");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.refuse("a", "youtube-unreachable");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let started = Instant::now();
+    let moved = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.index == Some(1) && snapshot.state == PlayState::Playing
+    });
+    let took = started.elapsed().as_secs_f64();
+    let streams = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a"))
+        .count();
+    println!(
+        "MEASURE youtube refusal: on « b » after {took:.2} s, {streams} request(s) for « a », fault {:?}",
+        moved.fault
+    );
+    assert_eq!(streams, 1, "a final refusal is not asked again");
+    assert!(took < 3.0, "the next row waited {took:.1} s");
+    assert_eq!(
+        moved.fault.as_deref(),
+        Some("YouTube est injoignable depuis le serveur : titre passé"),
+        "the web's sentence, said while the list goes on"
+    );
+    player.shutdown();
+}
+
+/// **A proxy's 502 is a moment, not a verdict about the title.**
+///
+/// A cold YouTube title sends nothing until yt-dlp is done; a reverse proxy in
+/// front of the server may give up first (nginx `proxy_read_timeout` 60 s,
+/// Cloudflare 100 s) and answer its own `502` page, with no `X-NS-Error`. The
+/// fault policy's doc says a `5xx` reopens the same source (2/5/10 s) — but the
+/// bare `ApiError::Http` became a `SourceError::Message`, read as the title's
+/// own failure: the title was SKIPPED. Retried, it joins the server's running
+/// fetch and plays.
+#[test]
+fn a_proxys_bad_gateway_is_retried_not_skipped() {
+    let dir = TempDir::new("proxy-502");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.refuse("a", "502-once");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let started = Instant::now();
+    // The engine's own clock, not the optimistic state: sound came out.
+    let playing = pump_until_audio(&mut sink, &player, 15.0, 0.2);
+    let took = started.elapsed().as_secs_f64();
+    let streams = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a"))
+        .count();
+    println!(
+        "MEASURE proxy 502: playing index {:?} after {took:.2} s, {streams} request(s) for « a »",
+        playing.index
+    );
+    assert_eq!(playing.index, Some(0), "the title was not passed");
+    assert_eq!(playing.state, PlayState::Playing);
+    assert_eq!(streams, 2, "one 502, one retry that played");
+    player.shutdown();
+}
+
+/// **A cold title that sends nothing for 16 s is waited for, not given up.**
+///
+/// The measurement behind #518's first question: the native stream has no
+/// first-byte timeout (`nz-api`'s `stream` keeps only the 4 s connect bound;
+/// `ANSWER_TIMEOUT` 12 s and `STALL_TIMEOUT` 15 s are not applied to it), so a
+/// cold YouTube fetch that answers late still plays, on ONE request — and the
+/// person sees « chargement » the whole time, no fault.
+#[test]
+fn a_cold_title_that_answers_late_is_waited_for_on_one_request() {
+    let dir = TempDir::new("late-first-byte");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    let gate = bench.hold("a");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let started = Instant::now();
+    let _ = pump(&mut sink, 16.0);
+    let waited = player.snapshot();
+    let held = started.elapsed().as_secs_f64();
+    assert!(
+        waited.fault.is_none() && waited.error.is_none(),
+        "no fault while the server works: {:?} / {:?}",
+        waited.fault,
+        waited.error
+    );
+    assert!(
+        matches!(waited.state, PlayState::Playing | PlayState::Buffering),
+        "still asked to play (optimistic) after {held:.1} s: {:?}",
+        waited.state
+    );
+    assert!(player.position().position_s < 0.01, "no sound yet");
+    gate.open();
+    let playing = pump_until_audio(&mut sink, &player, 10.0, 0.2);
+    let took = started.elapsed().as_secs_f64();
+    let streams = bench
+        .since(before)
+        .iter()
+        .filter(|hit| hit.path.starts_with("/api/stream/a"))
+        .count();
+    println!(
+        "MEASURE late first byte: held {held:.1} s ({:?}), playing after {took:.2} s, {streams} stream request(s)",
+        waited.state
+    );
+    assert_eq!(playing.state, PlayState::Playing);
+    assert_eq!(streams, 1, "one request, never a storm");
     player.shutdown();
 }
 

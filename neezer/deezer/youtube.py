@@ -186,6 +186,7 @@ def reset() -> None:
         _search_cache.clear()
         _hits.clear()
         _failed.clear()
+        _live.clear()
         _held_until, _held_reason = 0.0, ""
         _ytmusic = None
 
@@ -272,9 +273,24 @@ def search(query: str, limit: int = SEARCH_LIMIT, store=None) -> list[dict]:
     now = time.monotonic()
     with _lock:
         cached = _search_cache.get(key)
-        if cached is not None and now - cached[0] < SEARCH_TTL:
+        fresh = cached is not None and now - cached[0] < SEARCH_TTL
+        if fresh:
             _search_cache.move_to_end(key)
-            return list(cached[1][:limit])
+            shown = list(cached[1][:limit])
+            # What goes on screen must stay playable: the hit memory (4 096
+            # entries) and its disk copy may both have let these go while the
+            # search answer (a day) did not — the title then streamed as an
+            # unknown id, 400 (#518). Only a hit the memory lost is written
+            # again, so a warm repeat of a search costs no disk write.
+            lost = [h for h in shown if str(track_uuid(h["video_id"])) not in _hits]
+            for h in shown:
+                tid = str(track_uuid(h["video_id"]))
+                if tid in _hits:
+                    _hits.move_to_end(tid)
+    if fresh:
+        for h in lost:
+            remember(h, store)
+        return shown
     _check_held()
     try:
         raw = _client().search(key, filter="songs", limit=SEARCH_LIMIT) or []
@@ -554,6 +570,17 @@ def looks_like_audio(head: bytes) -> bool:
     return head[:4] == b"OggS" or head[4:8] == b"ftyp"
 
 
+# The progress hook of the download running on THIS thread (a live first play,
+# see ``LiveFetch``): read by ``_download`` rather than passed to it, so a
+# caller (or a test's stand-in) that knows nothing of it is unchanged.
+_tls = threading.local()
+
+
+def progress_hook():
+    """The live fetch's hook for the download on this thread, or None."""
+    return getattr(_tls, "progress", None)
+
+
 def _download(video_id: str, workdir: str) -> str:
     """One extraction + one download; returns the remuxed file's path."""
     from yt_dlp import YoutubeDL
@@ -578,6 +605,13 @@ def _download(video_id: str, workdir: str) -> str:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg:
         opts["ffmpeg_location"] = ffmpeg
+    hook = progress_hook()
+    if hook is not None:
+        # yt-dlp calls it after every block it writes to ``<file>.part``
+        # (``downloader/http.py``: 'downloading' with ``tmpfilename``, then one
+        # guaranteed 'finished'): what lets a first play be heard while the
+        # rest is still arriving. ``noprogress`` only silences the console bar.
+        opts["progress_hooks"] = [hook]
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(
             f"https://music.youtube.com/watch?v={video_id}", download=True
@@ -834,3 +868,203 @@ def ensure_archived(
         except Exception:
             logger.debug("Queueing analysis failed for %s", dest, exc_info=True)
         return track
+
+
+# -- a first play, heard while it downloads ---------------------------------------
+
+# A live fetch whose file has not grown for this long is given up by its readers
+# (the download itself goes on, bounded by yt-dlp's own socket timeout).
+LIVE_STALL_SECONDS = 30
+# Bytes a tail reads at once: the block yt-dlp writes is of the same order.
+LIVE_BLOCK = 65536
+
+_live: "dict[str, LiveFetch]" = {}
+
+
+class LiveFetch:
+    """One video's first play while yt-dlp downloads it: what a listener tails.
+
+    The first play used to send nothing until the whole download, the remux,
+    the tags and the thumbnail were done — 10 to 40 s of silence on a slow
+    fetch, long enough for a reverse proxy to give up (#518). yt-dlp writes the
+    audio to ``<file>.part`` sequentially (``downloader/http.py``: ``stream.write``
+    per block, ``'ab'`` across its 10 MiB range chunks, renamed only at the
+    end) and reports each block to a progress hook. When the format is
+    WebM/Opus — YouTube's 251/250, which the format selector asks for first — a
+    reader opens that file and follows it while it grows; an open descriptor
+    survives the rename and the staging cleanup (POSIX). Anything else (an
+    AAC fallback) is served once archived, as before.
+
+    The download is ``ensure_archived`` itself, on a thread of its own: the
+    archive is written once, whoever listens, and a listener who leaves does
+    not cancel it. A second listener of the same video joins this fetch.
+    """
+
+    def __init__(self, video_id: str):
+        self.video_id = video_id
+        self.cond = threading.Condition()
+        self.part: str | None = None  # the file yt-dlp is writing
+        self.opus = False  # WebM/Opus: tailable and remuxable to Ogg as is
+        self.abr = 0  # the source's kbit/s, as YouTube states it
+        self.downloaded = 0
+        self.total: int | None = None  # the download's final size, once finished
+        self.done = False  # ensure_archived returned or raised
+        self.error: BaseException | None = None
+        self.started = time.monotonic()
+        self.first_byte_at: float | None = None
+
+    def progress(self, d: dict) -> None:
+        """yt-dlp's progress hook (``YoutubeDL.py``, *progress_hooks*)."""
+        status = d.get("status")
+        info = d.get("info_dict") or {}
+        with self.cond:
+            if status == "downloading":
+                tmp = d.get("tmpfilename")
+                if tmp and tmp != "-" and self.part is None:
+                    self.part = tmp
+                    self.opus = (
+                        str(info.get("acodec") or "").lower() == "opus"
+                        and str(info.get("ext") or "").lower() == "webm"
+                    )
+                    try:
+                        self.abr = int(float(info.get("abr") or 0))
+                    except (TypeError, ValueError):
+                        self.abr = 0
+                self.downloaded = int(d.get("downloaded_bytes") or 0)
+                if self.downloaded and self.first_byte_at is None:
+                    self.first_byte_at = time.monotonic()
+            elif status == "finished":
+                self.total = int(d.get("total_bytes") or d.get("downloaded_bytes") or 0)
+            self.cond.notify_all()
+
+    def _finish(self, error: BaseException | None) -> None:
+        with self.cond:
+            self.done = True
+            self.error = error
+            self.cond.notify_all()
+        with _lock:
+            if _live.get(self.video_id) is self:
+                del _live[self.video_id]
+
+    def wait_start(self, timeout: float | None = None, tail: bool = True) -> str:
+        """Block until there is something to answer with.
+
+        ``"tail"``: Opus bytes are on disk and growing — open them with
+        ``open_tail``. ``"done"``: the file is archived (or the format is not
+        tailable and it finished). ``"failed"``: see ``error``. ``"waiting"``:
+        ``timeout`` passed first. ``tail=False`` waits for the end only (the
+        ``.part`` was renamed before a reader could open it).
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self.cond:
+            while True:
+                if self.done:
+                    return "failed" if self.error is not None else "done"
+                if tail and self.opus and self.part and self.downloaded > 0:
+                    return "tail"
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    return "waiting"
+                self.cond.wait(left if left is not None else 1.0)
+
+    def open_tail(self):
+        """The ``.part`` file, opened for reading from its first byte, or None
+        when it is already gone (the download finished in between)."""
+        with self.cond:
+            path = self.part
+        try:
+            return open(path, "rb", buffering=0)  # noqa: SIM115 - the tail owns it
+        except (OSError, TypeError):
+            return None
+
+    def tail(self, fh, stall: float = LIVE_STALL_SECONDS):
+        """Every byte of the download, as it is written; ends with the last.
+
+        Raises ``YoutubeError`` when the fetch failed, the file was rewritten
+        under it (yt-dlp restarting a chunk from zero) or nothing came for
+        ``stall`` seconds: the listener's body is then cut, and its player's
+        retry meets the failure the module remembers (``FAIL_TTL``).
+        """
+        pos = 0
+        quiet_since = time.monotonic()
+        try:
+            while True:
+                data = fh.read(LIVE_BLOCK)
+                if data:
+                    pos += len(data)
+                    quiet_since = time.monotonic()
+                    yield data
+                    continue
+                with self.cond:
+                    if self.total is not None and pos >= self.total:
+                        return
+                    if self.done and self.error is not None:
+                        raise YoutubeError(f"YouTube fetch failed: {self.error}")
+                    if self.done and self.total is None:
+                        raise YoutubeError("YouTube fetch ended without its last byte")
+                    try:
+                        size = os.fstat(fh.fileno()).st_size
+                    except OSError:
+                        size = pos
+                    if size < pos:
+                        raise YoutubeError("the download was restarted under its reader")
+                    if size > pos:
+                        continue
+                    if time.monotonic() - quiet_since > stall:
+                        raise YoutubeError(f"YouTube fetch stalled for {stall} s")
+                    self.cond.wait(0.5)
+        finally:
+            fh.close()
+
+
+def live_fetch(video_id: str) -> LiveFetch | None:
+    """The first play of ``video_id`` being fetched right now, if any."""
+    with _lock:
+        return _live.get(video_id)
+
+
+def start_live(track: Track, archive_dir: str, hit: dict | None = None) -> LiveFetch:
+    """The live fetch of this row's video: the running one, or a new one.
+
+    The checks a first play makes before asking YouTube (held, failed a moment
+    ago) are made here, on the caller's thread, so a refusal is answered at
+    once instead of after a thread start.
+    """
+    vid = track.youtube_id
+    if not valid_video_id(vid):
+        raise YoutubeError("not a YouTube track")
+    with _lock:
+        live = _live.get(vid)
+        if live is not None:
+            return live
+    _check_held()
+    _check_failed(vid)
+    with _lock:
+        live = _live.get(vid)
+        if live is not None:
+            return live
+        live = _live[vid] = LiveFetch(vid)
+
+    def run():
+        # The row is saved on this thread: it needs a connection of its own.
+        try:
+            db.connect(reuse_if_open=True)
+        except Exception:  # nosec B110 - the default connection is used instead  # pragma: no cover
+            pass
+        _tls.progress = live.progress
+        error = None
+        try:
+            ensure_archived(track, archive_dir, hit)
+        except BaseException as exc:  # noqa: BLE001 - handed to the listeners
+            error = exc
+        finally:
+            _tls.progress = None
+            live._finish(error)
+            try:
+                db.close()
+            except Exception:  # nosec B110 - the thread is ending either way  # pragma: no cover
+                pass
+
+    threading.Thread(target=run, name=f"youtube-live-{vid}", daemon=True).start()
+    return live
+

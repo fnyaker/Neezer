@@ -73,6 +73,8 @@ pub fn repeat_wire(repeat: crate::player::Repeat) -> &'static str {
     nz_remote::host::repeat_wire(repeat)
 }
 pub use host::{HostNow, HostPlayer};
+/// `state.fault` and the host's 15 s count of it (`nz-remote`'s, one wording).
+pub use nz_remote::host::{Fault, FaultNews};
 pub use view::{ControllerView, GrantView, LinkView, NowView, StatusView};
 pub use wire::Totals;
 

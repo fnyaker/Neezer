@@ -173,6 +173,10 @@ pub struct TrackRef {
     /// empty for a row that names no artist page (then [`TrackRef::artist_id`]
     /// is the only door, as before).
     pub artist_refs: Vec<crate::lists::ArtistRef>,
+    /// `youtube` for the YouTube fallback (`slimTrack`'s `source`), `None` for
+    /// everything else: what a remote command's row says it is, kept so the
+    /// owner's own state publishes it back as one (party-remote.md).
+    pub source: Option<String>,
 }
 
 impl TrackRef {
@@ -283,6 +287,9 @@ impl TrackRef {
                     cover: self.cover.clone(),
                 }
             }),
+            source: self.source.clone().filter(|source| !source.is_empty()),
+            youtube_id: None,
+            bitrate: None,
         })
     }
 }
@@ -428,11 +435,7 @@ impl NowPlaying {
             duration_s: f64::from(entry.duration),
             is_episode: entry.is_podcast(),
             quality: quality.to_owned(),
-            source: if entry.is_local() {
-                "local".to_owned()
-            } else {
-                "deezer".to_owned()
-            },
+            source: entry.source_name().to_owned(),
             liked,
             channel_id: entry.channel_id.clone().filter(|id| !id.is_empty()),
             artist_refs,
@@ -3051,6 +3054,7 @@ impl Player {
                 self.emit_change();
             }
             fault::Action::Skip => {
+                let text = Faults::skip_text(Some(&resolver));
                 self.publish_fault(text.clone());
                 let effects = {
                     let mut machine = self.lock();
@@ -3744,12 +3748,9 @@ fn row_of(entry: &Entry, position: usize) -> crate::lists::Row {
         liked: false,
         disliked: false,
         unavailable: entry.is_unavailable(),
-        downloaded: entry.is_local(),
-        source: if entry.is_local() {
-            "local".to_owned()
-        } else {
-            "deezer".to_owned()
-        },
+        // A YouTube hit arrives `local` (no Deezer id): not a download.
+        downloaded: entry.is_local() && !entry.is_youtube(),
+        source: entry.source_name().to_owned(),
         position: position as u32,
         played_at: 0,
         added_at: 0,

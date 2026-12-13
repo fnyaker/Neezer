@@ -62,6 +62,39 @@ fn slim_track_round_trips_the_row_the_lists_draw() {
     assert_eq!(serde_json::to_value(&entry).unwrap(), fixture["slim_track"]);
 }
 
+/// **A YouTube title crosses as one** (`slimTrack` carries `source`,
+/// `youtube_id`, `bitrate` since #518). The fixture is the SPA's own output for
+/// `/api/youtube/search`'s hit shape. Before, the three keys were dropped on
+/// parse: a hit a friend sent played on the owner's native player as an
+/// anonymous « local » row, and the owner's state published it back without them.
+#[test]
+fn a_youtube_title_keeps_what_marks_it_as_youtube() {
+    let fixture = fixture();
+    let entry: Entry = serde_json::from_value(fixture["youtube_track"].clone()).expect("slimTrack");
+    assert_eq!(entry.source.as_deref(), Some("youtube"));
+    assert_eq!(entry.youtube_id.as_deref(), Some("fa5IWHDbftI"));
+    assert_eq!(entry.bitrate, Some(0));
+    assert!(entry.is_youtube());
+    assert_eq!(entry.source_name(), "youtube");
+    assert_eq!(
+        serde_json::to_value(&entry).unwrap(),
+        fixture["youtube_track"]
+    );
+    // An older SPA (or the desktop) that sends none of them: a catalogue row.
+    let plain: Entry = serde_json::from_value(fixture["slim_track"].clone()).unwrap();
+    assert_eq!((plain.source.as_deref(), plain.is_youtube()), (None, false));
+    assert_eq!(plain.source_name(), "deezer");
+    // A key of the wrong shape reads as absent, never as an unreadable queue.
+    let odd: Entry = serde_json::from_value(serde_json::json!(
+        {"id": "x", "source": 5, "youtube_id": null, "bitrate": 133.4}
+    ))
+    .expect("a tolerant row");
+    assert_eq!(
+        (odd.source, odd.youtube_id, odd.bitrate),
+        (None, None, Some(133))
+    );
+}
+
 #[test]
 fn a_catalogue_row_carries_the_uuid_its_row_will_have() {
     let fixture = fixture();

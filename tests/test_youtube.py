@@ -342,6 +342,36 @@ class YoutubeTestCase(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(Track.get_by_id(tid).title, "One More Time")
 
+    @unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
+    def test_a_search_answered_from_its_cache_still_plays(self):
+        # #518: the 24 h search cache answered without re-remembering its hits.
+        # Once the 4 096-entry memory and the disk copy had both let a hit go,
+        # the title on screen streamed as « unknown id », 400.
+        self._fake_download(kbps=128)
+        self._login()
+        tid = self._search()[0]["deezer_id"]
+        with yt._lock:
+            yt._hits.clear()
+        # The disk copy goes the way the cache's own LRU lets it go (`delete`
+        # refuses a file still inside its minimum time).
+        cache, key = self.app.cache, yt._hit_key(tid)
+        with cache._lock:
+            os.remove(cache._filepath(key))
+            cache._size -= cache._files.pop(key).size
+        self.assertIsNone(yt.recall(tid, cache), "both copies are gone")
+        again = self._search()  # the same words: the cached answer
+        self.assertEqual(len(self.fake.calls), 1, "the cache answered, YouTube was not asked")
+        self.assertEqual(again[0]["deezer_id"], tid)
+        rv = self.client.get(f"/api/stream/{tid}")
+        self.assertEqual(rv.status_code, 200, rv.headers)
+        self.assertEqual(rv.get_data()[:4], b"OggS")
+        rv.close()
+        self.assertEqual(self.downloads, ["fa5IWHDbftI"])
+        # And a restart after that (memory gone again) still finds it on disk.
+        with yt._lock:
+            yt._hits.clear()
+        self.assertIsNotNone(yt.recall(tid, self.app.cache))
+
     # -- the rest of the app --------------------------------------------------
 
     def test_starring_or_adding_a_hit_makes_the_row_and_downloads_nothing(self):

@@ -129,6 +129,25 @@ impl Faults {
         }
     }
 
+    /// The sentence a SKIP carries: the cause, and for a YouTube refusal the
+    /// web's own « : titre passé » (`Player.svelte`, `${ytRefusal} : titre
+    /// passé`) — a YouTube title is a fallback among Deezer ones, so the person
+    /// (or the friend driving this player from the remote, `state.fault`) is
+    /// told that the list went on. A stall keeps the bare cause.
+    pub fn skip_text(cause: Option<&SourceError>) -> String {
+        let text = Self::cause_text(cause);
+        let youtube = matches!(
+            cause,
+            Some(SourceError::Provider { message, .. })
+                if provider_refusal(message).is_some_and(|(_, whole)| !whole)
+        );
+        if youtube {
+            format!("{text} : titre passé")
+        } else {
+            text
+        }
+    }
+
     /// Whether the failure is the PROVIDER's (Deezer out, switched off, or
     /// refused for this account) rather than this title's: the next title would
     /// meet the same refusal, so skipping only eats the queue.
@@ -380,6 +399,16 @@ mod tests {
         assert_eq!(
             Faults::cause_text(Some(&youtube_out)),
             "YouTube est injoignable depuis le serveur"
+        );
+        assert_eq!(
+            Faults::skip_text(Some(&youtube_out)),
+            "YouTube est injoignable depuis le serveur : titre passé",
+            "the web's sentence when the list goes on"
+        );
+        assert_eq!(
+            Faults::skip_text(Some(&deezer_out)),
+            "Deezer est injoignable depuis le serveur",
+            "Deezer's sentence is unchanged"
         );
         assert_eq!(
             Faults::cause_text(Some(&not_found())),

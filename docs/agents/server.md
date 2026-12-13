@@ -444,7 +444,11 @@ by default, asked on Enter or when ticked — never per keystroke) and the repla
   + the disk cache), so starring it, adding it to a playlist or choosing it as a replacement
   creates the row from the search's own answer (`webui/youtube.materialize`, reached from
   `/stream`, `/favorite`, `_resolve_tracks`, `availability._resolve_local`) — no second request.
-  An id whose hit is forgotten is simply unknown.
+  An id whose hit is forgotten is simply unknown. **A search answered from its day-long cache
+  re-remembers the hits the memory lost** (4 096 entries; the disk copy can go too): it used to
+  return them without a word, and the title on screen then streamed as « invalid id », 400
+  (#518, `test_a_search_answered_from_its_cache_still_plays`). Only a hit missing from memory is
+  written again, so a warm repeat costs no disk write.
 - **The audio is fetched once, on the first PLAY** (`ensure_archived`: one extraction + one
   download, ~2 s for five minutes, serialized per video, two at a time), staged in
   `archive_dir/.youtube-staging` (the local scanner skips dot-directories) and published under
@@ -452,6 +456,27 @@ by default, asked on Enter or when ticked — never per keystroke) and the repla
   sidecar. A prefetch (`X-NS-Background`) never fetches; nothing bulk-archives it; the cleanup
   never deletes it (it only considers `deezer_id` rows). Subsonic's `stream` goes through the same
   call (`api/media._ensure_youtube_archived`).
+- **The first play is heard while it downloads** (`youtube.start_live`/`LiveFetch`,
+  `webui/youtube._live_response`): it used to send NOTHING until the download, the remux, the tags
+  and the thumbnail were done — 10 to 40 s of silence on a slow fetch, past a reverse proxy's
+  patience (nginx `proxy_read_timeout` 60 s, Cloudflare 100 s), and a tap that did nothing to a
+  friend driving the player from the remote (#518). yt-dlp writes `<file>.part` sequentially (its
+  HTTP downloader: one `write` per block, `'ab'` across YouTube's 10 MiB range chunks, renamed only at
+  the end) and calls `progress_hooks` after each block with `tmpfilename` and the format's
+  `info_dict` (yt-dlp `downloader/http.py`, `YoutubeDL.py` *progress_hooks*). For WebM/Opus (251/250,
+  the selector's first choice) the route opens that file and follows it, through
+  `ffmpeg -i pipe:0 -c:a copy -f ogg` (`-flush_packets 1 -page_duration 100000`; libopus only when the
+  client asked for less than the source): Ogg on the way out because no player here demuxes WebM.
+  The download is `ensure_archived` itself on a thread of its own (`_tls.progress` hands it the
+  hook, so a stand-in `_download(video_id, workdir)` is unchanged), so the archive is written once
+  whoever listens, a listener who leaves does not cancel it, and a second listener JOINS the running
+  fetch (one download). The body is generated (`Accept-Ranges: none`); a fetch that breaks or stalls
+  `LIVE_STALL_SECONDS` CUTS it (never an end that looks complete), and the player's retry meets the
+  remembered failure, `502 + X-NS-Error`. AAC (no Opus for that video) and a `?start=` slice wait for
+  the whole file, as before. The foreground mark (`_Waited.until_sent`) lasts until the last byte.
+  Measured (`tests/test_youtube_live.py`, a 20 s WebM written in 2.1 s by a stand-in that writes
+  like yt-dlp): first bytes 0.05 s after the ask, against 2.19 s (the whole download) before;
+  the body decodes to 20.01 s; `OPUS_64` of a 128 kbit/s source comes out at 82 kbit/s.
 - **The original stream is kept, never re-encoded**: Opus ~130-160 kbit/s (format 251) remuxed to
   Ogg with `-c copy` (AAC/m4a only when YouTube has no Opus). `/stream` serves the file as is unless
   the client asks for LESS than it holds (`TRANSCODE_MARGIN`), and the player shows the real rate

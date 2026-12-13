@@ -125,6 +125,13 @@ pub struct StatusView {
     pub line: String,
     /// The account the server handed back when the loan ended, if it named one.
     pub restored: Option<String>,
+    /// The sentence the OWNER's player said when it last gave up on a title
+    /// (`state.fault`, `controller.js#sayFault`): its toast is on the owner's
+    /// screen, so the controller says it too.
+    pub fault: Option<String>,
+    /// Bumped once per new [`fault`](Self::fault): the screen toasts when it
+    /// moves, so each give-up is said exactly once.
+    pub faults: u64,
     /// Bumped on every change.
     pub version: u64,
 }
@@ -144,6 +151,8 @@ impl Default for StatusView {
             error: None,
             line: String::new(),
             restored: None,
+            fault: None,
+            faults: 0,
             version: 0,
         }
     }

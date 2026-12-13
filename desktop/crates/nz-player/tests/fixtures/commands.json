@@ -1,6 +1,6 @@
 {
   "source": "webapp/src/lib/remote/commands.js#commandFor (+ controller.js#watchSeek for seek)",
-  "how": "node --import ./register.mjs gen.mjs; register.mjs registers a module hook that stubs ONLY webapp/src/lib/remote/settings.js (it imports svelte/store and the whole app), so commands.js and trackkey.js run unmodified. base commit ebfa7c6; commands.js blob 59c5fc2bf951c3bed17ce117196ed0261453ca73, trackkey.js blob 0a5bec7be9b120751f9c7b9ba88870a804802a33.",
+  "how": "node --import ./register.mjs gen.mjs; register.mjs registers a module hook that stubs ONLY webapp/src/lib/remote/settings.js (it imports svelte/store and the whole app), so commands.js and trackkey.js run unmodified. base commit ebfa7c6; commands.js blob 59c5fc2bf951c3bed17ce117196ed0261453ca73, trackkey.js blob 0a5bec7be9b120751f9c7b9ba88870a804802a33. youtube_track: slimTrack of /api/youtube/search's hit shape (neezer/webui/youtube.py#hit_track), same hook, base commit 525b7ca7, commands.js blob 6777869f5385d34c1c6ee0764e66da5bc47d1184.",
   "slim_track": {
     "title": "Balancing the Dark",
     "duration": 312,
@@ -47,6 +47,35 @@
     "deezer_id": "3000001",
     "artist": {
       "name": "Nova"
+    }
+  },
+  "youtube_track": {
+    "title": "One More Time",
+    "duration": 321,
+    "explicit": false,
+    "local": true,
+    "unavailable": false,
+    "display_artist": "Daft Punk",
+    "source": "youtube",
+    "youtube_id": "fa5IWHDbftI",
+    "bitrate": 0,
+    "id": "6b1b2c43-5a2b-5d7e-9c2f-0f6f6d7a8b9c",
+    "deezer_id": "6b1b2c43-5a2b-5d7e-9c2f-0f6f6d7a8b9c",
+    "artist": {
+      "deezer_id": "",
+      "name": "Daft Punk"
+    },
+    "artists": [
+      {
+        "deezer_id": "",
+        "name": "Daft Punk",
+        "role": "Main"
+      }
+    ],
+    "album": {
+      "deezer_id": "",
+      "title": "Discovery",
+      "cover": "/api/cover/6b1b2c43-5a2b-5d7e-9c2f-0f6f6d7a8b9c"
     }
   },
   "cases": [

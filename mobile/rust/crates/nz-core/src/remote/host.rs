@@ -66,6 +66,11 @@ pub struct HostNow {
     pub status: String,
     /// The track that is playing, as the row a list draws it.
     pub current: Option<Row>,
+    /// The title this player last gave up on, while it is news
+    /// (`nz_remote::host::FaultNews::recent`, 15 s): the person driving it from
+    /// another phone sees no toast here, and without it a tap on a title that
+    /// cannot play (YouTube unreachable, a dead track) seemed to do nothing.
+    pub fault: Option<nz_remote::host::Fault>,
 }
 
 /// What this module asks of the phone's player.
@@ -285,6 +290,7 @@ fn published(now: HostNow) -> Published {
         // as "no context" and the controller's screen ignores. The desktop sends
         // its own; nothing else in the protocol depends on it.
         context: None,
+        fault: now.fault,
     }
 }
 
@@ -309,6 +315,11 @@ fn slim_track(row: &Row) -> Value {
         "unavailable": row.unavailable,
         "local": row.source == "local",
     });
+    if row.source == "youtube" {
+        // `slimTrack`'s `source`: the controller's « YT » chip, and a title it
+        // sends back stays one.
+        out["source"] = json!("youtube");
+    }
     if !row.artists.is_empty() {
         out["artist"] = json!({ "name": row.artists });
     }
@@ -347,6 +358,7 @@ pub(crate) fn entry_of(row: &Row) -> nz_player::Entry {
     entry.duration = row.duration_s;
     entry.cover = row.cover.clone();
     entry.local = (row.source == "local").then_some(true);
+    entry.source = (row.source == "youtube").then(|| row.source.clone());
     entry.unavailable = row.unavailable.then_some(true);
     if !row.artists.is_empty() {
         entry.artist = Some(nz_player::EntryArtist {
@@ -487,6 +499,9 @@ fn track_of(entry: &nz_player::Entry) -> player::TrackRef {
         } else {
             player::entry_artist_refs(entry)
         },
+        // A YouTube hit a friend sent stays one on this player (and in what it
+        // publishes back): `slimTrack`'s `source` since #518.
+        source: entry.source.clone(),
     }
 }
 

@@ -1598,6 +1598,10 @@ pub fn entry_from_track(track: &Track) -> Entry {
             title: track.album.title.clone(),
             cover: track.album.cover.clone(),
         }),
+        // A YouTube title says so on the wire, as `slimTrack` does (#518).
+        source: track.source.clone(),
+        youtube_id: track.youtube_id.clone(),
+        bitrate: track.bitrate,
     }
 }
 

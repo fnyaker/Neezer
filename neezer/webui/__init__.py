@@ -6414,11 +6414,20 @@ def stream(deezer_id):
             if not os.path.isfile(track.path):
                 waited = _Waited()
                 try:
-                    refused = youtube.stream_cold(track)
-                finally:
+                    # A plain play is heard while yt-dlp downloads; a `?start=`
+                    # slice needs the whole file, as before.
+                    answer = youtube.stream_cold(track, bitrate, live=start is None)
+                except BaseException:
                     waited.release()
-                if refused is not None:
-                    return refused
+                    raise
+                if getattr(answer, "ns_live", False):
+                    # The person waits until the last byte is sent: the
+                    # background work stands down that long, not just until
+                    # the first one.
+                    return waited.until_sent(answer)
+                waited.release()
+                if answer is not None:
+                    return answer
                 track = Track.get_by_id(track.id)
             if start is not None:
                 if _ffmpeg_missing():

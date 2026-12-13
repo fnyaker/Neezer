@@ -255,7 +255,8 @@ impl Bench {
     /// verdict about that title and what the fault policy skips.
     /// `/stream/<id>` answers `503` + `X-NS-Error: <code>` (Deezer out, off
     /// or refused — `neezer/webui`'s provider refusal, final by contract), or,
-    /// for the code `409`, "not archived yet" with `Retry-After` (a wait).
+    /// for the code `409`, "not archived yet" with `Retry-After` (a wait), or,
+    /// for `502-once`, a reverse proxy's bare 502 page, once.
     pub fn refuse(&self, id: &str, code: &str) {
         self.state
             .refused
@@ -741,7 +742,19 @@ fn route(
         }
         ("GET", path) if path.starts_with("/api/stream/") => {
             let id = path.trim_start_matches("/api/stream/");
-            if let Some(code) = state.refused.lock().unwrap().get(id).cloned() {
+            let refused = state.refused.lock().unwrap().get(id).cloned();
+            if let Some(code) = refused {
+                if code == "502-once" {
+                    // A reverse proxy that gave up waiting on the server (nginx's
+                    // `proxy_read_timeout`, 60 s by default): its own HTML page,
+                    // no `X-NS-Error`. Once: the next ask reaches the server.
+                    state.refused.lock().unwrap().remove(id);
+                    return Answer::Reply(
+                        502,
+                        "Content-Type: text/html".to_owned(),
+                        b"<html><body><h1>502 Bad Gateway</h1></body></html>".to_vec(),
+                    );
+                }
                 if code == "409" {
                     // "Not archived yet": a wait, which the policy retries.
                     return Answer::Reply(
@@ -1128,6 +1141,7 @@ pub fn track_ref(id: &str) -> crate::player::TrackRef {
         episode: false,
         liked: false,
         artist_refs: Vec::new(),
+        source: None,
     }
 }
 

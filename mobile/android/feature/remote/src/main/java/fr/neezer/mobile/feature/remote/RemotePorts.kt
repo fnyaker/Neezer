@@ -315,6 +315,10 @@ data class RemoteStatusFi(
     val line: String,
     val error: String?,
     val restored: String?,
+    /** What the owner's player said when it last gave up on a title. */
+    val fault: String? = null,
+    /** Moves once per new [fault] (`RemoteStatus.faults`): toast when it moves. */
+    val faults: Long = 0,
 ) {
     /** `« Contrôlé par Léa »`, `« Contrôlé par 2 appareils »`. */
     val live: Boolean get() = driven
@@ -335,7 +339,36 @@ fun RemoteStatus.toFi() = RemoteStatusFi(
     line = line,
     error = error,
     restored = restored,
+    fault = fault,
+    faults = faults.toLong(),
 )
+
+/**
+ * The owner's give-ups this process already said (`controller.js#sayFault`).
+ *
+ * Several models listen to the one service at once (the player bar's button,
+ * the controller screen, the host notice): the toast is the PROCESS's, so the
+ * first model that hears a new count says it and the others find it said. Rust
+ * bumps `faults` only for a give-up that arrived while the loan was reading
+ * (never one from before it joined), and the count only grows in a process.
+ */
+internal object RemoteFaults {
+    private var said = 0L
+
+    /** The sentence to toast for [status], once per new count; null otherwise. */
+    @Synchronized
+    fun news(status: RemoteStatusFi): String? {
+        if (status.faults <= said) return null
+        said = status.faults
+        return status.fault?.takeIf { it.isNotBlank() }
+    }
+
+    /** Tests: a fresh process. */
+    @Synchronized
+    internal fun reset() {
+        said = 0L
+    }
+}
 
 /** The owner's player, as the "Contrôle distant" screen draws it. */
 data class RemoteNowFi(

@@ -66,6 +66,40 @@ class RemoteListenerTest {
     }
 
     /**
+     * #518: the owner's player passed a title the friend tapped. Two models listen
+     * (the player bar's button and the controller screen): the sentence is toasted
+     * ONCE per new count, not once per model, and a repeat of the count is silent.
+     */
+    @Test
+    fun `the owners give up is toasted once whatever listens`() = runTest(dispatcher) {
+        RemoteFaults.reset()
+        val service = FakeRemoteService()
+        val said = mutableListOf<String>()
+        val bar = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { text, _ -> said += text })
+        val screen = RemoteModel(service, backgroundScope, io = dispatcher, writes = backgroundScope, toast = { text, _ -> said += text })
+        bar.resumeHostAtStart()
+        screen.resumeHostAtStart()
+        runCurrent()
+        val sentence = "YouTube est injoignable depuis le serveur : titre passé"
+        val grant = FakeRemoteService.grant()
+        fun live(faults: Long) = FakeRemoteService.statusOf(
+            role = "controller", grant = grant, phase = RemotePhase.LIVE, online = true,
+            fault = sentence.takeIf { faults > 0 }, faults = faults,
+        )
+        service.push(live(0))
+        assertEquals("nothing passed, nothing said", emptyList<String>(), said)
+        service.push(live(1))
+        assertEquals("said once, by one of the two", listOf(sentence), said)
+        service.push(live(1))
+        assertEquals("the same count again is not news", 1, said.size)
+        service.push(live(2))
+        assertEquals("the next give-up is said", 2, said.size)
+        bar.dispose()
+        screen.dispose()
+        RemoteFaults.reset()
+    }
+
+    /**
      * MOBILEKT07-13: Rust pushes a status only on change, so a model subscribing AFTER
      * the host settled never heard it. It now reads the status once on subscription:
      * a friend already driving shows on a fresh model that no listener ever called.

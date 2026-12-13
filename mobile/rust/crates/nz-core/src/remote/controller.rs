@@ -118,6 +118,8 @@ impl Loan {
         view.phase = status.phase();
         view.online = status.online;
         view.error = status.error.clone();
+        view.fault = status.fault.clone();
+        view.faults = status.faults;
         view.grant = status.grant.as_ref().map(GrantView::from);
         view.version = status.version;
         view

@@ -190,6 +190,13 @@ pub struct RemoteStatus {
     pub error: Option<String>,
     /// The account the server handed back when the loan ended, when it named one.
     pub restored: Option<String>,
+    /// What the owner's player said when it last gave up on a title
+    /// (« YouTube est injoignable depuis le serveur : titre passé »).
+    #[uniffi(default = None)]
+    pub fault: Option<String>,
+    /// Moves once per new [`fault`](Self::fault): toast when it changes.
+    #[uniffi(default = 0)]
+    pub faults: u64,
     pub version: u64,
 }
 
@@ -216,6 +223,8 @@ impl From<StatusView> for RemoteStatus {
             line: status.line,
             error: status.error,
             restored: status.restored.filter(|name| !name.is_empty()),
+            fault: status.fault,
+            faults: status.faults,
             version: status.version,
         }
     }
@@ -430,6 +439,9 @@ struct FfiPlayer {
     queue_version: AtomicU64,
     /// Whether a snapshot has ever arrived (before it, ask the player directly).
     seeded: AtomicU64,
+    /// The titles the player gave up on (`on_fault`), published 15 s each as
+    /// `state.fault` so the person driving this phone is told too.
+    faults: Mutex<nz_core::remote::FaultNews>,
 }
 
 impl FfiPlayer {
@@ -454,6 +466,7 @@ impl FfiPlayer {
             }),
             queue_version: AtomicU64::new(0),
             seeded: AtomicU64::new(0),
+            faults: Mutex::new(nz_core::remote::FaultNews::default()),
         })
     }
 
@@ -482,10 +495,11 @@ impl PlayerListener for Feed {
         self.0.queue_version.store(version, Ordering::Release);
     }
 
-    fn on_fault(&self, _cause: String) {
-        // A fault on the owner's own player: the controller sees the player's
-        // state go to `buffering`/`paused` with its cause in `fault`, which the
-        // published state carries (`status`).
+    fn on_fault(&self, cause: String) {
+        // The player gave up on a title (or could not start a list): its toast
+        // is on THIS screen, so the next publishes carry it as `state.fault`
+        // for 15 s and the controller says it once (party-remote.md).
+        lock(&self.0.faults).note(&cause, std::time::Instant::now());
     }
 }
 
@@ -512,6 +526,7 @@ impl HostPlayer for FfiPlayer {
             current: snapshot
                 .current
                 .map(|now| row_of(now, snapshot.index.unwrap_or(0))),
+            fault: lock(&self.faults).recent(std::time::Instant::now()),
         }
     }
 
@@ -641,6 +656,7 @@ fn track_ref(track: core_player::TrackRef) -> TrackRef {
         episode: track.episode,
         liked: track.liked,
         artist_refs: crate::player::people(track.artist_refs),
+        source: track.source,
     }
 }
 
