@@ -8163,6 +8163,7 @@ est une copie floue de la pochette courante, et la colonne vit dans les barres s
   dépendance (Haze, Kyant0/AndroidLiquidGlass : RenderEffect API 31+, AGSL 33+, minSdk 26). **Éco** :
   `s1` opaque, `ln`, ni liseré, ni rebord, ni ombre
   (`html[data-eco]`). Poser `nzGlass` AVANT le `clip` du nœud, sinon le clip mange l'ombre.
+  **Ombre carrée dans les coins (2026-12-13)** : le trait de contact (σ 0,5–1 dp) n'est PAS un rectangle séparable — son copeau de coin (bornes moins arrondi) peignait un point sombre aux coins carrés ; il suit désormais la forme (contour décalé et grossi, moins le contour, `nzContactLayer`). Une ombre dont le flou est petit devant le rayon se dessine d'après le contour, jamais d'après les bornes ; `GlassTest` lit les pixels des coins.
   Paliers : `Card` (NzCard, cartes de recherche), `Float` (mini-carte), `Sheet` (NzSheet, épais 93 %
   car Compose ne floute pas ce qui est derrière), `Thick`.
 - **Un libellé visible est un contrat des scripts d'émulateur.** `release-journey.sh` et
