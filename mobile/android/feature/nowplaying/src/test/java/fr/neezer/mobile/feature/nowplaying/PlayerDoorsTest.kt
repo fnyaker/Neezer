@@ -7,6 +7,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.NzNavigator
@@ -92,6 +94,34 @@ class PlayerDoorsTest {
         rule.onNodeWithContentDescription("Ajouter à une playlist").performClick()
         val request = TrackActions.currentRequest()
         assertTrue("« + » is the picker, not the menu", request?.picker == true)
+    }
+
+    /**
+     * « Alpha feat. Beta »: the name tapped is the artist opened
+     * (`ArtistLine.svelte`, one button per credit), and the ⋯ menu's row carries
+     * both credits, so « Aller à l'artiste » offers each.
+     */
+    @Test
+    fun eachCreditedNameOpensItsOwnArtist() {
+        val duo = FakePlayerPort.track().copy(
+            artists = "Alpha feat. Beta",
+            artistId = "27",
+            artistRefs = listOf(
+                uniffi.nz_ffi.MenuPerson(id = "27", name = "Alpha"),
+                uniffi.nz_ffi.MenuPerson(id = "75", name = "Beta"),
+            ),
+        )
+        render(FakePlayerPort(snapshot = FakePlayerPort.snapshot(current = duo)))
+        rule.onNodeWithText("Alpha feat. Beta").performTouchInput { click(Offset(right - 3f, centerY)) }
+        rule.waitForIdle()
+        assertEquals(listOf<AppLink>(AppLink.Artist("75")), links)
+        rule.onNodeWithText("Alpha feat. Beta").performTouchInput { click(Offset(3f, centerY)) }
+        rule.waitForIdle()
+        assertEquals(listOf<AppLink>(AppLink.Artist("75"), AppLink.Artist("27")), links)
+
+        rule.onNodeWithContentDescription("Plus d'options").performClick()
+        val row = TrackActions.currentRequest()?.row
+        assertEquals(listOf("27", "75"), row?.artistRefs?.map { it.id })
     }
 
     @Test

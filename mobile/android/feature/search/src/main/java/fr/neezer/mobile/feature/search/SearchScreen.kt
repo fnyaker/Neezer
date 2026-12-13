@@ -909,12 +909,10 @@ private fun SearchTrackRow(row: TrackRow, onClick: () -> Unit, onMore: () -> Uni
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
             ) {
-                Text(
-                    text = row.artists,
+                fr.neezer.mobile.designsystem.NzArtistLine(
+                    row = row,
                     style = Sillon.type.rowSub,
                     color = colors.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (row.source == "youtube") {

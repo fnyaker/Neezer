@@ -640,6 +640,7 @@ fn track_ref(track: core_player::TrackRef) -> TrackRef {
         duration_s: track.duration_s,
         episode: track.episode,
         liked: track.liked,
+        artist_refs: crate::player::people(track.artist_refs),
     }
 }
 

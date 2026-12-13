@@ -142,6 +142,12 @@ class AppGraph(private val application: Application) : NzNavigator {
      */
     override fun go(link: AppLink) {
         val nav = controller ?: return
+        // A page opened from the full-screen player (its artist line, its title,
+        // its menu's « Aller à l'artiste », « À propos », the queue) opens IN
+        // FRONT: the player closes on the way, as `ArtistLine.svelte`'s
+        // `navigate` closes the web's. Left open, the page landed behind it and
+        // the tap seemed to do nothing. A title link opens no page: it stays.
+        if (link !is AppLink.Track) NowPlayingState.hide()
         when (link) {
             is AppLink.Home -> nav.navigate(Routes.Home) { launchSingleTop = true }
             is AppLink.Search -> nav.navigate(Routes.Search(link.q)) { launchSingleTop = true }

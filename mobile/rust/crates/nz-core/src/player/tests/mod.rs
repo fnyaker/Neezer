@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 mod audio;
+mod credits;
 mod fade;
 mod offline_only;
 mod preload;
@@ -1126,6 +1127,7 @@ pub fn track_ref(id: &str) -> crate::player::TrackRef {
         duration_s: 200,
         episode: false,
         liked: false,
+        artist_refs: Vec::new(),
     }
 }
 

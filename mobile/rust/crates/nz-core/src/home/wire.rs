@@ -170,6 +170,7 @@ pub(super) fn track_card(track: &Track) -> TrackCard {
             .release
             .as_ref()
             .map(|release| release.deezer_id.to_string()),
+        artist_refs: crate::lists::artist_refs(track),
     }
 }
 
@@ -362,6 +363,42 @@ mod tests {
         let mut youtube = track("Titre", &["Artiste"]);
         youtube.source = Some("youtube".to_owned());
         assert_eq!(track_card(&youtube).source, "youtube");
+    }
+
+    /// « Pour toi » and Nouveautés' rows carry their credits, so a tap on a
+    /// name opens that artist (`ArtistLine.svelte`) and the menu offers
+    /// « Aller à l'artiste »; a home an older build cached reads without them.
+    #[test]
+    fn a_home_row_names_each_credited_artist() {
+        let mut duo = track("Titre", &["Alpha", "Beta"]);
+        duo.artists[0].deezer_id = nz_model::ArtistId::new("27");
+        duo.artists[1].deezer_id = nz_model::ArtistId::new("75");
+        duo.artists[1].role = "Featured".to_owned();
+        let card = track_card(&duo);
+        let ids: Vec<&str> = card
+            .artist_refs
+            .iter()
+            .map(|credit| credit.id.as_str())
+            .collect();
+        assert_eq!(ids, ["27", "75"]);
+        let row = card.to_row(0);
+        assert_eq!(
+            row.artist_refs, card.artist_refs,
+            "the row a tap queues keeps them"
+        );
+        assert!(
+            card.memory_bytes()
+                > TrackCard {
+                    artist_refs: Vec::new(),
+                    ..card.clone()
+                }
+                .memory_bytes(),
+            "the credits are counted"
+        );
+
+        let old: TrackCard = serde_json::from_str(r#"{"key":"1","id":"1","title":"T","artists":"A","album":"","album_id":null,"duration_s":1,"cover":null,"explicit":false,"unavailable":false,"source":"deezer","release":null}"#)
+            .expect("a card cached before the credits");
+        assert!(old.artist_refs.is_empty());
     }
 
     /// The recap card is this year or the last one, and only when the year can

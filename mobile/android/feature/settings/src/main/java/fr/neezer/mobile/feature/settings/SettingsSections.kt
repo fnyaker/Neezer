@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.settings
 
 import android.content.Intent
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -696,15 +697,37 @@ internal fun DislikesList(source: NzRowSource, hidden: Collection<String>, onRem
 @Composable
 private fun DislikeRow(row: uniffi.nz_ffi.TrackRow, onRemove: () -> Unit) {
     val colors = Sillon.colors
+    // `DislikedTracks.svelte`: a right click (a long press) is the title's ONE
+    // menu — where « Retirer de « Je n'aime pas » », « Lire ensuite » and
+    // « Aller à l'artiste » are — reached through the shell's door (this module
+    // cannot depend on the menu's); without the shell, the row has no press.
+    val menu = fr.neezer.mobile.designsystem.LocalNzTrackDoors.current?.trackMenu
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = NzSpacing.xs),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(
+                if (menu == null) {
+                    Modifier
+                } else {
+                    Modifier.combinedClickable(
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        // A row that answers a tap (a tap that does nothing reads as
+                        // a dead row): the list plays nothing, so a tap is the menu too.
+                        onClick = { menu(row) },
+                        onLongClick = { menu(row) },
+                        onLongClickLabel = "Plus d'actions pour ${row.title}",
+                    )
+                },
+            )
+            .padding(vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.id)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(row.title, style = Sillon.type.rowTitle, color = colors.tx, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(row.artists, style = Sillon.type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fr.neezer.mobile.designsystem.NzArtistLine(row = row, style = Sillon.type.rowSub, color = colors.dim)
         }
         NzButton(
             text = "Retirer",

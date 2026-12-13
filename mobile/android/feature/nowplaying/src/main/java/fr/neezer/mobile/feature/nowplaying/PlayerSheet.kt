@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import fr.neezer.mobile.designsystem.NzArtistLine
 import fr.neezer.mobile.designsystem.NzDur
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.animateFloatAsState
@@ -612,21 +613,15 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
                 // stays as close to its artist as the web's.
                 modifier = titleDoor.heightIn(min = NzMinTouchTarget).wrapContentHeight(Alignment.Bottom),
             )
-            // The web's `ArtistLine`: the name opens the artist's page.
-            val artistId = now?.artistId?.takeIf { it.isNotBlank() && !now.isEpisode }
-            Text(
-                text = now?.artists ?: "",
+            // The web's `ArtistLine`: each credited name opens ITS artist's page
+            // (« A feat. B »: B opens B), a long press its menu; the shell's
+            // navigator closes the player on the way (`ArtistLine`'s `navigate`).
+            NzArtistLine(
+                line = now?.artists ?: "",
+                people = nowPeople(now),
                 style = Sillon.type.body.copy(fontSize = 15.sp),
                 color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (artistId != null) {
-                    Modifier.clickable(role = Role.Button, onClickLabel = "Ouvrir l'artiste") {
-                        nav.go(uniffi.nz_ffi.AppLink.Artist(artistId))
-                    }
-                } else {
-                    Modifier
-                },
+                onOpen = { person -> nav.go(uniffi.nz_ffi.AppLink.Artist(person.id)) },
             )
         }
         // « Radio », one tap from the title (reported: too hard to find in the

@@ -9,7 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -362,7 +362,14 @@ private fun ShelfRowView(
         Row(
             modifier = rowModifier
                 .heightIn(min = 56.dp)
-                .clickable(role = Role.Button, onClick = onClick)
+                // `TrackRow.svelte`: a long press anywhere on the row is its menu,
+                // the ⋯ too.
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = onMore,
+                    onLongClickLabel = "Plus d'actions pour ${row.title}",
+                )
                 .padding(horizontal = NzSpacing.pageX, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -370,7 +377,7 @@ private fun ShelfRowView(
             CoverImage(url = row.cover, sizeDp = 40.dp, seed = row.album.ifEmpty { row.key })
             Column(Modifier.weight(1f)) {
                 NzRowTitle(row = row, playing = false)
-                Text(row.artists, style = type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                fr.neezer.mobile.designsystem.NzArtistLine(row = row, style = type.rowSub, color = colors.dim)
             }
             Text(nzDuration(row.durationS.toInt()), style = type.mono, color = colors.dim)
             NzIconButton(

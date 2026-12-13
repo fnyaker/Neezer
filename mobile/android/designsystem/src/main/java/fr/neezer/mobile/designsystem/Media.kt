@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -379,19 +378,15 @@ fun TrackRowView(
         Row(
             modifier = rowModifier
                 .height(56.dp)
-                .then(
-                    if (trailing == null) {
-                        Modifier.clickable(role = Role.Button, onClick = onClick)
-                    } else {
-                        // With its own cell (the phone's « + » and heart) the menu
-                        // moves to a long press, as `TrackRow.svelte` on a phone.
-                        Modifier.combinedClickable(
-                            role = Role.Button,
-                            onClick = onClick,
-                            onLongClick = onMore,
-                            onLongClickLabel = "Plus d'actions pour ${row.title}",
-                        )
-                    },
+                // A long press is the menu on EVERY row (`TrackRow.svelte`: « right-click
+                // or long-press anywhere on it opens its menu »), ⋯ or not; with its
+                // own cell (the phone's « + » and heart) the long press is the only
+                // door. `combinedClickable` buzzes on the long press, as the platform.
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = onMore,
+                    onLongClickLabel = "Plus d'actions pour ${row.title}",
                 )
                 .padding(horizontal = NzSpacing.s, vertical = NzSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
@@ -415,14 +410,8 @@ fun TrackRowView(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 // `.t`: 15 px, 600, with the web's marks (dead, offline, « E »).
                 NzRowTitle(row = row, playing = playing)
-                Text(
-                    text = row.artists,
-                    // `.a`: 13 px.
-                    style = Sillon.type.rowSub,
-                    color = colors.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // `.a`: 13 px, one target per credited name (`ArtistLine.svelte`).
+                NzArtistLine(row = row, style = Sillon.type.rowSub, color = colors.dim)
             }
             if (trailing != null) {
                 trailing()

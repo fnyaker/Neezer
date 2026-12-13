@@ -277,83 +277,107 @@ fun NzApp(graph: AppGraph) {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 640.dp
-        ShellFrame(
-            wide = wide,
-            bottomBar = {
-                Column {
-                    // M6 : la barre « Contrôlé par X · Couper » se glisse
-                    // au-dessus du mini-lecteur, donc visible sur tous les
-                    // écrans de la coquille téléphone (audit, bloqueur 6).
-                    RemoteHostNotice()
-                    // The bar IS the door to the full-screen player on a
-                    // phone (the SPA's `PlayerBar#cardTap`): `MiniPlayer`'s
-                    // default `onClick` is a no-op, so mounting it bare left
-                    // the player unreachable from the bar (measured by MQ2,
-                    // 2026-11-24). `AppGraph.openPlayer()` is the shell's
-                    // one navigator, shared with a deep link.
-                    //
-                    // SB3 : plein écran, la barre est couverte ET le mini-lecteur
-                    // cesse de lire la position quatre fois par seconde pour
-                    // personne.
-                    if (!NowPlayingState.open) MiniPlayer(onClick = { graph.openPlayer() })
-                    TabBarHost(
-                        destination = destination,
-                        pager = pager,
-                        scope = scope,
-                        onOpenTab = { tab -> nav.openTab(tab) },
-                        onOpenSettings = { nav.openSettings() },
-                    )
-                }
-            },
-            rail = { WideShell(nav, destination) },
-            backRow = {
-                // La rangée du retour n'existe que si l'écran n'est pas une
-                // racine d'onglet (ni Réglages) ET qu'il y a quelque part où
-                // revenir : sur l'accueil, la flèche n'aurait rien à faire.
-                if (selectedIndexOf(destination) < 0 && nav.previousBackStackEntry != null) {
-                    DetailBackRow { graph.back() }
-                }
-            },
-            content = {
-                TabLayer(
-                    shown = selectedIndexOf(destination) in Tab.entries.indices,
-                    nav = graph,
-                    pager = pager,
-                    searchQuery = searchQuery,
-                    libraryTab = libraryTab,
+    // Every list's artist line and the lists outside `:feature:trackactions`
+    // (Réglages' « Je n'aime pas ») reach their doors through the shell, ONCE:
+    // a name opens its artist, a long press on it the artist's menu, a row's
+    // long press the one track menu.
+    val doors = remember(graph) {
+        fr.neezer.mobile.designsystem.NzTrackDoors(
+            openArtist = { person -> graph.go(uniffi.nz_ffi.AppLink.Artist(person.id)) },
+            artistMenu = { person ->
+                fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                    fr.neezer.mobile.feature.trackactions.EntityTarget(
+                        kind = "artist",
+                        id = person.id,
+                        title = person.name,
+                    ),
+                    graph,
                 )
-                NavGraph(graph, nav, startRoute)
-                // While the full-screen player is open, the menu and the toasts
-                // are drawn ABOVE it (the overlay below): composed here they sat
-                // UNDER the player, and its « ⋯ », its « + », « Radio lancée » and
-                // every failure toast were invisible (bughunt, 2026-12-01).
-                if (!NowPlayingState.open) TrackActionsHost()
-                if (!NowPlayingState.open) EntityActionsHost()
-                // M2 : la SEULE surface où un toast est dessiné. Il y avait
-                // quarante appels à `NzToasts.show` sur master (réglages, file,
-                // album, party…) et aucune coquille ne montait `NzToastHost` :
-                // chaque phrase partait dans une liste que personne ne
-                // dessinait. Un toast est la moitié d'une règle 3 (un échec dit
-                // pourquoi) : la session expirée est la première à en dépendre
-                // vraiment.
-                if (!NowPlayingState.open) {
-                    NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m)
-                }
             },
-            overlay = {
-                NowPlayingHost(nav = graph)
-                if (NowPlayingState.open) {
-                    TrackActionsHost()
-                    EntityActionsHost()
-                    NzToastHost(
-                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                        bottomPadding = NzSpacing.m,
-                    )
-                }
-            },
+            trackMenu = { row -> TrackActions.open(row, graph) },
         )
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        fr.neezer.mobile.designsystem.LocalNzTrackDoors provides doors,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = maxWidth >= 640.dp
+            ShellFrame(
+                wide = wide,
+                bottomBar = {
+                    Column {
+                        // M6 : la barre « Contrôlé par X · Couper » se glisse
+                        // au-dessus du mini-lecteur, donc visible sur tous les
+                        // écrans de la coquille téléphone (audit, bloqueur 6).
+                        RemoteHostNotice()
+                        // The bar IS the door to the full-screen player on a
+                        // phone (the SPA's `PlayerBar#cardTap`): `MiniPlayer`'s
+                        // default `onClick` is a no-op, so mounting it bare left
+                        // the player unreachable from the bar (measured by MQ2,
+                        // 2026-11-24). `AppGraph.openPlayer()` is the shell's
+                        // one navigator, shared with a deep link.
+                        //
+                        // SB3 : plein écran, la barre est couverte ET le mini-lecteur
+                        // cesse de lire la position quatre fois par seconde pour
+                        // personne.
+                        if (!NowPlayingState.open) MiniPlayer(onClick = { graph.openPlayer() })
+                        TabBarHost(
+                            destination = destination,
+                            pager = pager,
+                            scope = scope,
+                            onOpenTab = { tab -> nav.openTab(tab) },
+                            onOpenSettings = { nav.openSettings() },
+                        )
+                    }
+                },
+                rail = { WideShell(nav, destination) },
+                backRow = {
+                    // La rangée du retour n'existe que si l'écran n'est pas une
+                    // racine d'onglet (ni Réglages) ET qu'il y a quelque part où
+                    // revenir : sur l'accueil, la flèche n'aurait rien à faire.
+                    if (selectedIndexOf(destination) < 0 && nav.previousBackStackEntry != null) {
+                        DetailBackRow { graph.back() }
+                    }
+                },
+                content = {
+                    TabLayer(
+                        shown = selectedIndexOf(destination) in Tab.entries.indices,
+                        nav = graph,
+                        pager = pager,
+                        searchQuery = searchQuery,
+                        libraryTab = libraryTab,
+                    )
+                    NavGraph(graph, nav, startRoute)
+                    // While the full-screen player is open, the menu and the toasts
+                    // are drawn ABOVE it (the overlay below): composed here they sat
+                    // UNDER the player, and its « ⋯ », its « + », « Radio lancée » and
+                    // every failure toast were invisible (bughunt, 2026-12-01).
+                    if (!NowPlayingState.open) TrackActionsHost()
+                    if (!NowPlayingState.open) EntityActionsHost()
+                    // M2 : la SEULE surface où un toast est dessiné. Il y avait
+                    // quarante appels à `NzToasts.show` sur master (réglages, file,
+                    // album, party…) et aucune coquille ne montait `NzToastHost` :
+                    // chaque phrase partait dans une liste que personne ne
+                    // dessinait. Un toast est la moitié d'une règle 3 (un échec dit
+                    // pourquoi) : la session expirée est la première à en dépendre
+                    // vraiment.
+                    if (!NowPlayingState.open) {
+                        NzToastHost(modifier = Modifier.fillMaxSize(), bottomPadding = NzSpacing.m)
+                    }
+                },
+                overlay = {
+                    NowPlayingHost(nav = graph)
+                    if (NowPlayingState.open) {
+                        TrackActionsHost()
+                        EntityActionsHost()
+                        NzToastHost(
+                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                            bottomPadding = NzSpacing.m,
+                        )
+                    }
+                },
+            )
+        }
     }
 }
 

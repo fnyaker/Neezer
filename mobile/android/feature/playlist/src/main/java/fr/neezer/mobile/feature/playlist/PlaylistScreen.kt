@@ -661,12 +661,10 @@ private fun PlaylistRow(
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
                 NzRowTitle(row = row, playing = false, maxLines = 2)
-                Text(
-                    text = row.artists,
+                fr.neezer.mobile.designsystem.NzArtistLine(
+                    row = row,
                     style = Sillon.type.rowSub,
                     color = colors.dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             // The web's row on a phone (`TrackRow.svelte`): the heart and the
@@ -942,12 +940,10 @@ private fun RecommendationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                track.artists,
+            fr.neezer.mobile.designsystem.NzArtistLine(
+                row = track,
                 style = Sillon.type.bodySmall,
                 color = colors.dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Text(nzDuration(track.durationS.toInt()), style = Sillon.type.mono, color = colors.dim)

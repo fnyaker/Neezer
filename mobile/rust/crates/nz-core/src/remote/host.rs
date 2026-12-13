@@ -460,25 +460,11 @@ fn tracks_of(entries: Vec<nz_player::Entry>) -> Vec<player::TrackRef> {
 
 /// One wire entry as the row the phone's player draws and resolves by id.
 fn track_of(entry: &nz_player::Entry) -> player::TrackRef {
-    let artists = {
-        let names = entry
-            .artists
-            .iter()
-            .map(|artist| artist.name.as_str())
-            .filter(|name| !name.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if names.is_empty() {
-            entry.artist_name().to_owned()
-        } else {
-            names
-        }
-    };
     player::TrackRef {
         key: entry.key().to_owned(),
         id: entry.reference().unwrap_or(entry.key()).to_owned(),
         title: entry.title.clone(),
-        artists,
+        artists: player::entry_artist_line(entry),
         album: entry
             .album
             .as_ref()
@@ -496,6 +482,11 @@ fn track_of(entry: &nz_player::Entry) -> player::TrackRef {
         duration_s: entry.duration,
         episode: entry.is_podcast(),
         liked: false,
+        artist_refs: if entry.is_podcast() {
+            Vec::new()
+        } else {
+            player::entry_artist_refs(entry)
+        },
     }
 }
 

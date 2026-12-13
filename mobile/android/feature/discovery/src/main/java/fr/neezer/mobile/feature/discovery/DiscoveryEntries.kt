@@ -58,6 +58,8 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             playGroupAt = model::playGroupAt,
             retry = model::retry,
             openRelease = { release -> nav.go(AppLink.Album(release.key)) },
+            trackMenu = { row -> fr.neezer.mobile.feature.trackactions.TrackActions.open(row, nav) },
+            queueNext = { row -> fr.neezer.mobile.feature.trackactions.TrackActions.queueNext(row) },
             releaseMenu = { release ->
                 fr.neezer.mobile.feature.trackactions.EntityActions.open(
                     fr.neezer.mobile.feature.trackactions.EntityTarget(

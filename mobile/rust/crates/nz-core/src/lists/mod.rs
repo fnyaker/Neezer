@@ -63,7 +63,7 @@ pub struct Row {
 }
 
 /// One credited artist: the id the artist route accepts, and the name.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ArtistRef {
     pub id: String,
     pub name: String,

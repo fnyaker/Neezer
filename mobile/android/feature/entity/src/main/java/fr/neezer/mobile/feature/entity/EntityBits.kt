@@ -412,13 +412,10 @@ internal fun EntityTrackRow(
                 // breaks « Ouver / ture » when a word is wider than the cell,
                 // which read as a clipped row (this lot's first 200 % shot).
                 NzRowTitle(row = row, playing = playing)
-                Text(
-                    text = row.artists,
+                fr.neezer.mobile.designsystem.NzArtistLine(
+                    row = row,
                     style = Sillon.type.rowSub,
                     color = colors.dim,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (onAdd != null) {

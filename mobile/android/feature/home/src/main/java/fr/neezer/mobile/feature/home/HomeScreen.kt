@@ -846,6 +846,9 @@ private fun ArtistsRow(data: HomeData, actions: HomeActions) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val gap = NzSpacing.s
             val cell = (maxWidth - gap * 2) / 3
+            // A long press is the artist's menu (`Home.svelte#artistMenu`:
+            // « Lire », « Ouvrir », « Suivre »), through the shell's door.
+            val artistMenu = fr.neezer.mobile.designsystem.LocalNzTrackDoors.current?.artistMenu
             Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
                 data.artists.take(ARTISTS_SHOWN).chunked(3).forEach { line ->
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -854,7 +857,14 @@ private fun ArtistsRow(data: HomeData, actions: HomeActions) {
                                 Modifier
                                     .width(cell)
                                     .clip(RoundedCornerShape(NzRadius.card))
-                                    .clickable(role = Role.Button) { actions.openArtist(artist.id) }
+                                    .combinedClickable(
+                                        role = Role.Button,
+                                        onClick = { actions.openArtist(artist.id) },
+                                        onLongClick = artistMenu?.let { menu ->
+                                            { menu(uniffi.nz_ffi.MenuPerson(id = artist.id, name = artist.name)) }
+                                        },
+                                        onLongClickLabel = "Plus d'actions pour ${artist.name}",
+                                    )
                                     .padding(start = 2.dp, end = 2.dp, top = NzSpacing.xs, bottom = NzSpacing.s),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(NzSpacing.s),

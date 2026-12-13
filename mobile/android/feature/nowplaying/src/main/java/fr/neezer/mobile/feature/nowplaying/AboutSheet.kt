@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.nowplaying
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -321,9 +322,16 @@ internal fun AboutBody(
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(NzRadius.field))
-                            .clickable(role = Role.Button) {
-                                key?.let { about?.playFrom(player, row, it) }
-                            }
+                            // `NowPlayingMore.svelte` lists them in a `TrackList`: a
+                            // tap plays from there, a long press is the title's menu.
+                            .combinedClickable(
+                                role = Role.Button,
+                                onClick = { key?.let { about?.playFrom(player, row, it) } },
+                                onLongClick = {
+                                    fr.neezer.mobile.feature.trackactions.TrackActions.open(row, nav)
+                                },
+                                onLongClickLabel = "Plus d'actions pour ${row.title}",
+                            )
                             .padding(horizontal = NzSpacing.xs, vertical = NzSpacing.xxs),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -337,12 +345,10 @@ internal fun AboutBody(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                row.artists,
+                            fr.neezer.mobile.designsystem.NzArtistLine(
+                                row = row,
                                 style = Sillon.type.bodySmall,
                                 color = colors.dim,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
