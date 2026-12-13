@@ -6,7 +6,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
@@ -17,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import uniffi.nz_ffi.MenuPerson
 import uniffi.nz_ffi.TrackRow
 
@@ -34,8 +34,13 @@ import uniffi.nz_ffi.TrackRow
  * Counted, not timed: each assertion is the list of calls a gesture made. The
  * text nodes are read UNMERGED: a clickable row merges its children, and the
  * merged node's bounds are the whole row's.
+ *
+ * NATIVE graphics: the legacy mode measures a glyph at 1 px, so « Alpha, Beta »
+ * was 11 px wide and a finger at its right end missed the names (measured on
+ * CI, 2026-12-13); the real text engine draws it at the width a phone does.
  */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 class ArtistLineTest {
     @get:Rule
@@ -70,30 +75,6 @@ class ArtistLineTest {
             }
         }
         rule.waitForIdle()
-    }
-
-    @Test
-    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
-    fun zzNativeLongPress() {
-        render(row("Alpha", listOf(alpha)))
-        rule.onNodeWithText("Alpha", useUnmergedTree = true).performTouchInput { longClick(center) }
-        rule.waitForIdle()
-        assertEquals(listOf("artist-menu:27"), calls)
-    }
-
-    @Test
-    fun zzDiagnostic() {
-        render(row("Alpha, Beta", listOf(alpha, beta)))
-        val text = rule.onNodeWithText("Alpha, Beta", useUnmergedTree = true).fetchSemanticsNode()
-        val all = rule.onRoot(useUnmergedTree = true).fetchSemanticsNode()
-        val sb = StringBuilder()
-        fun dump(n: androidx.compose.ui.semantics.SemanticsNode, depth: Int) {
-            sb.append("\nDIAG " + "  ".repeat(depth) + n.id + " " + n.boundsInRoot + " " + n.config.toString().take(300))
-            n.children.forEach { dump(it, depth + 1) }
-        }
-        dump(all, 0)
-        sb.append("\nDIAG text bounds=" + text.boundsInRoot + " config=" + text.config.toString())
-        org.junit.Assert.fail(sb.toString())
     }
 
     // -- the ranges ------------------------------------------------------------
