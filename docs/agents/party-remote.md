@@ -236,6 +236,13 @@ correction rule are the ones above, unchanged:
   1.6 s before, 1 after); the host republishes on a real change only (6 republishes per 6 progress
   ticks above 1.5 s RTT, 0 after); the « ailleurs » tab takes over when the host tab goes; `party.host`
   carries its `owner`, so another account on the device does not resume it.
+- **A YouTube title crosses as one** (`commands.js#slimTrack` carries `source`, `youtube_id`,
+  `bitrate`): dropped, a hit a friend sent played on the owner's device as an anonymous row (no « YT »
+  chip, no real bitrate). **A title the player gives up on is said on the remote too**: the player's
+  toast is on ITS screen, so `failCurrentTrack`/`passRefused` bump `playbackFault`, the host publishes
+  it for 15 s as `state.fault {n, text}` (server: `_clean_fault`, ≤ 200 chars), and the controller
+  toasts each new `n` once (not one from before it joined). Before, a tap on a YouTube title the
+  server could not fetch did nothing visible on the friend's phone (`test/remote-youtube*.test.mjs`).
 - **Remote control: the controller rebinds `skipNext`, `move` and `clearUpcoming`** (« Suivant »,
   reorder and « Vider » were never sent). No new wire command: `next`, `move`, `clear` already exist in
   `remote.py` OPS, the web host, desktop `nz-player` and mobile `host.rs`.

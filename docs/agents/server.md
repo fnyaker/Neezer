@@ -470,6 +470,15 @@ by default, asked on Enter or when ticked — never per keystroke) and the repla
   refusal is tested BEFORE the "unavailable" markers, which condemned the track for it; an age gate
   ("Sign in to confirm your age") is about that one video — neither a hold on everybody's YouTube
   plays nor a verdict.
+- **One video's failed fetch is remembered a minute** (`FAIL_TTL`, `failed_recently`): the web player
+  reloads a broken stream four times and a native one three, and each reload was a whole new
+  extraction (measured: 4 yt-dlp runs for one tap → 1). **The probe names the cause**
+  (`youtube-unreachable` while held or remembered, `youtube-disabled`, `youtube-denied`, with
+  `retry_in`; `webui/youtube.play_cause`), since `<audio>` cannot read `X-NS-Error`: the web player
+  passes that title at once with YouTube's sentence (`refusal.js#youtubeRefusal`) instead of four
+  reloads ending on « Titre indisponible ». A hit with no row yet is a known, unarchived title to
+  `/stream/<id>/ready` (`ready: false`) and `/head` (503): a 400 there is a verdict to the native
+  players, which skip on a 4xx.
 
 **Importing a shared playlist** (`neezer/linkimport.py` reads the link, `webui/playlist_import.py`
 matches and keeps it, `routes/Import.svelte`; reached from a link pasted into the search box and from

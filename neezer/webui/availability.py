@@ -139,6 +139,16 @@ def probe_track(track_id):
             )
         if track.unavailable is not None and not is_stale(track):
             return jsonify({"available": False, "reason": "unavailable"})
+        from .youtube import play_cause
+
+        why = play_cause(track.youtube_id)
+        if why is not None:
+            # What the stream refuses with (`X-NS-Error`), which an <audio>
+            # element cannot read: never a verdict about the title.
+            code, retry_in = why
+            return jsonify(
+                {"available": True, "reason": "unknown", "cause": code, "retry_in": retry_in}
+            )
         return jsonify({"available": True, "reason": "unknown"})
 
     # A local file: available iff it is on disk. No Deezer involved.

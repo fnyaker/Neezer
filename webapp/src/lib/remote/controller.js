@@ -360,6 +360,18 @@ function applyState(st, ack) {
     };
   });
   setPlaybackStatus(st.status || "idle");
+  sayFault(st.fault);
+}
+
+// The player gave up on a title (its own toast is on ITS screen): say it here
+// too, once per fault. The first state read only sets the mark, so joining
+// never replays a failure from before.
+let faultSeen = null;
+function sayFault(f) {
+  const n = f && typeof f.n === "number" ? f.n : 0;
+  if (faultSeen !== null && n && n !== faultSeen && typeof f.text === "string" && f.text)
+    toasts.push(f.text, "error");
+  faultSeen = n;
 }
 
 function applySettings(settings, version) {

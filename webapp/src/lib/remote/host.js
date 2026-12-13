@@ -17,7 +17,7 @@
 
 import { trackKey } from "../trackkey.js";
 import { get } from "svelte/store";
-import { player, seekTo, playbackStatus, current } from "../stores.js";
+import { player, seekTo, playbackStatus, playbackFault, current } from "../stores.js";
 import { logInfo } from "../log.js";
 import { api } from "../api.js";
 import { deviceId } from "./device.js";
@@ -162,6 +162,7 @@ function watch() {
     })
   );
   unsubs.push(playbackStatus.subscribe(() => publishSoon(150)));
+  unsubs.push(playbackFault.subscribe((f) => f.n && publishSoon(80)));
   for (const [, store] of mirroredEntries()) {
     let first = true;
     unsubs.push(
@@ -178,6 +179,16 @@ function watch() {
     );
   }
   if (!sv) sv = `${page}.0`;
+}
+
+// The title this player last gave up on, and why, while it is news: the person
+// driving it from another phone sees no toast here, and without this a tap on a
+// title that cannot play (YouTube held off, a dead track) seemed to do nothing.
+const FAULT_NEWS_MS = 15000;
+function recentFault() {
+  const f = get(playbackFault);
+  if (!f || !f.n || !f.text || Date.now() - f.at > FAULT_NEWS_MS) return null;
+  return { n: f.n, text: f.text };
 }
 
 function publishSoon(ms) {
@@ -222,6 +233,7 @@ async function publish() {
         status: status && status.state !== "idle" ? status.state : "",
         track: cur ? slimTrack(cur) : null,
         context: s.context || null,
+        fault: recentFault(),
       },
     };
     const sendQueue = queueDirty;

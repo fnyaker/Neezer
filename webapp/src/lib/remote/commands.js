@@ -77,6 +77,13 @@ export function slimTrack(t) {
     "channel_id",
     "cover",
     "display_artist",
+    // A YouTube fallback title says so: the badge, its real bitrate (/probe)
+    // and every "not a catalogue track" rule (playcache.js, TrackBrowser) read
+    // `source`. Dropped, the hit a remote control sent played on the owner's
+    // device as an anonymous upload (no « YT » chip, a catalogue prefetch).
+    "source",
+    "youtube_id",
+    "bitrate",
   ]);
   // The row's UUID names the track; a catalogue result with no row yet keeps
   // the Deezer id it was listed under, the only form the server can still

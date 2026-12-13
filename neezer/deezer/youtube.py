@@ -80,6 +80,11 @@ SEARCH_LIMIT = 20
 # asking again at once is how a short block becomes a long one.
 HOLD_TRANSPORT = 60
 HOLD_REFUSED = 15 * 60
+# How long ONE video's failed fetch is answered from memory. The players reload
+# a broken stream (the web player four times, a native one three): each reload
+# was a whole new extraction against YouTube for an answer that had not changed.
+FAIL_TTL = 60
+FAILED_MAX = 1024
 
 # At most this many downloads at once, whatever the number of listeners.
 _download_slots = threading.BoundedSemaphore(2)
@@ -93,6 +98,8 @@ _track_locks: "weakref.WeakValueDictionary[str, threading.Lock]" = weakref.WeakV
 _held_until = 0.0
 _held_reason = ""
 _ytmusic = None
+# video id -> (monotonic deadline, message): fetches that failed without a verdict.
+_failed: "OrderedDict[str, tuple[float, str]]" = OrderedDict()
 
 
 class YoutubeError(Exception):
@@ -142,12 +149,43 @@ def _check_held() -> None:
         raise YoutubeHeld(f"YouTube paused for {left} s ({why})")
 
 
+def failed_recently(video_id) -> int:
+    """Seconds left on this video's last failed fetch (0: none to recall)."""
+    with _lock:
+        hit = _failed.get(str(video_id))
+    if hit is None:
+        return 0
+    left = hit[0] - time.monotonic()
+    return max(1, int(left)) if left > 0 else 0
+
+
+def _remember_failure(video_id: str, message: str) -> None:
+    with _lock:
+        _failed[video_id] = (time.monotonic() + FAIL_TTL, message[:300])
+        _failed.move_to_end(video_id)
+        while len(_failed) > FAILED_MAX:
+            _failed.popitem(last=False)
+
+
+def _forget_failure(video_id: str) -> None:
+    with _lock:
+        _failed.pop(video_id, None)
+
+
+def _check_failed(video_id: str) -> None:
+    with _lock:
+        hit = _failed.get(video_id)
+    if hit is not None and hit[0] > time.monotonic():
+        raise YoutubeError(f"YouTube fetch of {video_id} failed moments ago: {hit[1]}")
+
+
 def reset() -> None:
     """Forget every cache and hold (tests)."""
     global _held_until, _held_reason, _ytmusic
     with _lock:
         _search_cache.clear()
         _hits.clear()
+        _failed.clear()
         _held_until, _held_reason = 0.0, ""
         _ytmusic = None
 
@@ -712,6 +750,7 @@ def ensure_archived(
         if not (produced and os.path.isfile(produced)):
             # A file already in hand needs nothing from YouTube.
             _check_held()
+            _check_failed(vid)
         hit = hit or hit_from_track(track)
         staging = os.path.join(archive_dir, STAGING_DIR)
         os.makedirs(staging, exist_ok=True)
@@ -730,17 +769,21 @@ def ensure_archived(
                 try:
                     if produced is None:
                         produced = _download(vid, workdir)
-                except YoutubeError:
+                except YoutubeError as exc:
+                    _remember_failure(vid, str(exc))
                     raise
                 except Exception as exc:
                     err = _classify(exc)
                     if isinstance(err, YoutubeUnavailable):
                         logger.info("YouTube has no playable source for %s", vid)
                         library.mark_unavailable(track)
+                    else:
+                        _remember_failure(vid, str(exc))
                     raise err from exc
             with open(produced, "rb") as fh:
                 head = fh.read(16)
             if not looks_like_audio(head):
+                _remember_failure(vid, "not audio")
                 raise YoutubeError("YouTube sent something that is not audio")
             cover = fetch_thumbnail(hit.get("thumb"))
             try:
@@ -760,6 +803,7 @@ def ensure_archived(
                 library.save_album_cover(track.folder, cover)
             except Exception:
                 logger.debug("Cover sidecar failed for %s", dest, exc_info=True)
+        _forget_failure(vid)
         track.path = dest
         track.duration = duration or track.duration
         track.bitrate = bitrate

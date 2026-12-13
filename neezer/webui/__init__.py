@@ -6204,10 +6204,14 @@ def stream_head(deezer_id):
         except ValueError:
             return jsonify({"error": "invalid id"}), 400
         track = Track.get_or_none(Track.id == key)
-        if track is None or not _may_access_track(track):
+        if track is None and youtube.known_hit(key):
+            # A YouTube search hit not played yet: a title that is simply not
+            # archived. A 400 here was read as a verdict by the native players.
+            track = None
+        elif track is None or not _may_access_track(track):
             # Someone else's private upload is indistinguishable from an unknown
-            # id — and a podcast episode or a YouTube hit has no head (out of
-            # scope: their own paths differ).
+            # id — and a podcast episode has no head (out of scope: its own
+            # paths differ).
             return jsonify({"error": "invalid id"}), 400
 
     if track is None or not track.path or not os.path.isfile(track.path):
@@ -6282,8 +6286,13 @@ def stream_ready(deezer_id):
             try:
                 entity = PodcastEpisode[key]
             except PodcastEpisode.DoesNotExist:
-                return jsonify({"error": "invalid id"}), 400
-        if not _may_access_track(entity):
+                if not youtube.known_hit(key):
+                    return jsonify({"error": "invalid id"}), 400
+                # A YouTube search hit not played yet: not archived, and its
+                # first play is what fetches it. Answered without a row or a
+                # request (a 400 read as a verdict and skipped the title).
+                entity = None
+        if entity is not None and not _may_access_track(entity):
             return jsonify({"error": "invalid id"}), 400
 
     path = getattr(entity, "path", None) if entity else None

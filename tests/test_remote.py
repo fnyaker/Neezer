@@ -465,6 +465,28 @@ class RemoteTestCase(unittest.TestCase):
         self.assertNotIn("settings", c.get("/api/remote/state?sv=s1").get_json())
         self.assertEqual([t["deezer_id"] for t in c.get("/api/remote/queue").get_json()["queue"]], ["0", "1", "2"])
 
+    def test_the_title_the_player_gave_up_on_reaches_the_controller(self):
+        """The friend holding the link picks a title the owner's player cannot
+        play (YouTube held off, a dead track): the player says why on ITS
+        screen, and the controller — which plays nothing — heard nothing, so
+        the tap seemed to do nothing. The sentence crosses with the state,
+        bounded and inert like the rest."""
+        c, _ = self._controller("read")
+        self._host_online()
+        sentence = "YouTube est injoignable depuis le serveur : titre passé"
+        self.owner.post(f"/api/remote/host/{DEVICE}", json={
+            "state": {"index": 0, "fault": {"n": 3, "text": sentence}}, "qv": "q1", "sv": "s1"})
+        st = c.get("/api/remote/state").get_json()["state"]
+        self.assertEqual(st["fault"], {"n": 3, "text": sentence})
+        for bad in ({"n": 0, "text": "x"}, {"n": 2, "text": ""}, {"n": "x"}, "boom", [1], None):
+            self.owner.post(f"/api/remote/host/{DEVICE}", json={"state": {"fault": bad}})
+            self.assertIsNone(c.get("/api/remote/state").get_json()["state"]["fault"], bad)
+        self.owner.post(f"/api/remote/host/{DEVICE}", json={
+            "state": {"fault": {"n": 4, "text": "a\x00b" + "x" * 400}}})
+        f = c.get("/api/remote/state").get_json()["state"]["fault"]
+        self.assertEqual(f["text"][:3], "abx")
+        self.assertEqual(len(f["text"]), 200)
+
     def test_a_restart_is_repaired_by_the_player(self):
         """The live channel is memory; the player rebuilds it on its own."""
         self._link("queue")
