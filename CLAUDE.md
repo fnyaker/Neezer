@@ -147,19 +147,16 @@ Onze sous-agents sont définis dans `opencode.json` (prompts dans `.opencode/pro
 avec `@frontend`, `@api`, `@audio`, `@animation`, `@security`, `@android`, `@android-playback`,
 `@data`, `@qa`, `@devops`, `@batch`, ou laisse l'agent principal déléguer.
 
-| Agent | Quand l'appeler |
-|---|---|
-| `frontend` | écran, composant, navigation, offline, copy FR, accessibilité, perf perçue |
-| `api` | route `/api` ou `/rest`, modèle/migration, config, job, fournisseur, archive Deezer |
-| `audio` | lecture, crossfade, trim, latence, ReplayGain, analyser/rhythm, tempo, party audio |
-| `animation` | world, shader, skin, oscilloscope, projector, éco, render bench |
-| `security` | audit, auth, CSRF, SSRF, CSP, secrets, capabilities, Android, dépendances |
-| `android` | Kotlin, WebView, bridge, lecteur natif, offline, updater, login Deezer |
-| `android-playback` | titre suivant qui ne démarre pas en arrière-plan, file gelée, MediaSession/Doze, handoff écran éteint |
-| `data` | écoutes, goûts, styles parents, confiance de l'analyse, seuils de découverte, couverture |
-| `qa` | tests, benches, upgrade, CI rouge, mesures |
-| `devops` | Docker, compose, workflows, release, ffmpeg, multi-arch |
-| `batch` | tâche répétitive, mécanique, scriptable et vérifiable (renommage, même édition sur une liste) |
+Rôles : `frontend` (écrans, navigation, offline, copy), `api` (routes, modèles, jobs, fournisseurs),
+`audio` (lecture, crossfade, rhythm), `animation` (worlds, shaders), `security` (audit, lecture seule),
+`android` (Kotlin, bridge, lecteur natif), `android-playback` (lecture en arrière-plan, MediaSession),
+`data` (écoutes, goûts, seuils), `qa` (tests, benches, CI), `devops` (Docker, workflows, release),
+`batch` (tâche mécanique et vérifiable). Détail par agent : [orchestration.md](docs/agents/orchestration.md).
+
+**Sous-agents de Claude (Claude Code), modèle selon la tâche** (règle du propriétaire) : tâche simple
+et bien définie, même un peu risquée mais claire → Sonnet ; tâche normale ou un peu compliquée →
+Opus en effort moyen ; tâche vraiment complexe (algorithme, système, contrat entre zones) → Opus en
+effort élevé.
 
 - L'agent principal garde le besoin, le contrat entre zones, la vérification finale et le
   commit/PR/merge. Un sous-agent ne commit pas, ne pousse pas et ne fusionne pas.
