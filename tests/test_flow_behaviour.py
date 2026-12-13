@@ -373,7 +373,14 @@ class FeedbackTestCase(_HardLibrary):
         # measured (30 calm sessions of 4): before 0 against 7 (nothing told
         # them apart, the draw did); after 16 against 10: more, not only
         self.assertGreater(good, 1.3 * less)
-        self.assertGreater(less, 0)
+        # « more, not only »: a title left past a third is a mild negative
+        # (x0.89 here), far from the floor, so it stays in the draw. Asserted on
+        # the multiplier: the draws it wins (1 to 4 in 240, measured over nine
+        # hash seeds) are too few to assert on without a flaky zero.
+        for t in left:
+            self.assertGreater(
+                discover.feedback(self.user).get(t.id, 1.0), discover.FEEDBACK_MIN + 0.2
+            )
 
 
 class DriftTestCase(_HardLibrary):
