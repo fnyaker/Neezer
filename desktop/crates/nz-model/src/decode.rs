@@ -44,8 +44,13 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
     match std::str::from_utf8(bytes) {
         Ok(text) => from_str(text),
-        // Not UTF-8: serde_json words the error.
-        Err(_) => serde_json::from_slice(bytes),
+        // Not UTF-8: serde_json words the error, through ONE type for every `T`
+        // (a `from_slice::<T>` here was a second deserializer per type in
+        // `libnz_ffi.so`, whose ceiling `mobile/tools/size-guard.sh` holds).
+        Err(_) => match serde_json::from_slice::<serde::de::IgnoredAny>(bytes) {
+            Err(error) => Err(error),
+            Ok(_) => from_str(&String::from_utf8_lossy(bytes)),
+        },
     }
 }
 
