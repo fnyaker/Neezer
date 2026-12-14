@@ -139,62 +139,17 @@ pub struct DownModel {
 
 pub const DOWN_MODELS: [DownModel; 5] = [
     // 0 unknown: what every genre used to get.
-    DownModel {
-        chord: 1.4,
-        kick: 0.35,
-        low: 0.25,
-        nov: 0.8,
-        snare_down: 0.9,
-        snare_back: 1.0,
-        mid: 0.0,
-        roll: 0.0,
-    },
+    DownModel { chord: 1.4, kick: 0.35, low: 0.25, nov: 0.8, snare_down: 0.9, snare_back: 1.0, mid: 0.0, roll: 0.0 },
     // 1 four on the floor.
-    DownModel {
-        chord: 1.4,
-        kick: 0.0,
-        low: 0.1,
-        nov: 0.8,
-        snare_down: 0.9,
-        snare_back: 1.0,
-        mid: 1.0,
-        roll: 0.8,
-    },
+    DownModel { chord: 1.4, kick: 0.0, low: 0.1, nov: 0.8, snare_down: 0.9, snare_back: 1.0, mid: 1.0, roll: 0.8 },
     // 2 hard dance. The mid band speaks less here: the lead's own note
     // attacks land in it too (frenchcore's bar read 98% with the generic
     // model, 87% with the clap cue at four-on-the-floor's weight).
-    DownModel {
-        chord: 1.4,
-        kick: 0.0,
-        low: 0.1,
-        nov: 0.8,
-        snare_down: 0.9,
-        snare_back: 1.0,
-        mid: 0.3,
-        roll: 1.5,
-    },
+    DownModel { chord: 1.4, kick: 0.0, low: 0.1, nov: 0.8, snare_down: 0.9, snare_back: 1.0, mid: 0.3, roll: 1.5 },
     // 3 broken beat.
-    DownModel {
-        chord: 1.2,
-        kick: 0.7,
-        low: 0.3,
-        nov: 0.6,
-        snare_down: 1.2,
-        snare_back: 1.2,
-        mid: 0.4,
-        roll: 0.0,
-    },
+    DownModel { chord: 1.2, kick: 0.7, low: 0.3, nov: 0.6, snare_down: 1.2, snare_back: 1.2, mid: 0.4, roll: 0.0 },
     // 4 a live kit.
-    DownModel {
-        chord: 1.2,
-        kick: 0.5,
-        low: 0.25,
-        nov: 0.6,
-        snare_down: 1.1,
-        snare_back: 1.1,
-        mid: 0.4,
-        roll: 0.0,
-    },
+    DownModel { chord: 1.2, kick: 0.5, low: 0.25, nov: 0.6, snare_down: 1.1, snare_back: 1.1, mid: 0.4, roll: 0.0 },
 ];
 
 /// How far the grid's period may sit from a served one (see `fixed_period`).
@@ -370,11 +325,7 @@ impl Grid {
         self.phrase_start = 0;
         self.confidence = 0.0;
         self.offbeat = 0.0;
-        self.out = BeatOut {
-            beats_per_bar: 4,
-            period: 0.5,
-            ..BeatOut::default()
-        };
+        self.out = BeatOut { beats_per_bar: 4, period: 0.5, ..BeatOut::default() };
     }
 
     /// Evidence of a beat-ish event at time `t` (seconds, analyser clock).
@@ -450,9 +401,7 @@ impl Grid {
             if age > mem * 1.5 || age < -0.05 {
                 continue;
             }
-            let w = e.w
-                * kw.get(e.kind as usize).copied().unwrap_or(0.22)
-                * (-age.fmax(0.0) / mem).exp() as f32;
+            let w = e.w * kw.get(e.kind as usize).copied().unwrap_or(0.22) * (-age.fmax(0.0) / mem).exp() as f32;
             let psi = wrap((e.t - self.t0) / self.p);
             let pos = (psi + 0.5) * BINS as f64;
             let c = pos.floor() as i64;
@@ -497,8 +446,7 @@ impl Grid {
                 continue;
             }
             // Kicks carry the fit; the rest only where there are no kicks.
-            let w = (e.w * self.kind_weight(e.kind) * self.kind_weight(e.kind)) as f64
-                * (-age / mem).exp();
+            let w = (e.w * self.kind_weight(e.kind) * self.kind_weight(e.kind)) as f64 * (-age / mem).exp();
             // Relative time, so the regression is well conditioned.
             let t = e.t - now;
             sw += w;
@@ -593,11 +541,7 @@ impl Grid {
         let near = self.mass_near(0.0, 0.12);
         let far = self.mass_near(0.5, 0.12);
         let sum: f32 = self.density.iter().sum::<f32>().fmax(1e-9);
-        self.clarity = if total > 0.0 {
-            (near / sum).fmin(1.0)
-        } else {
-            self.clarity * 0.995
-        };
+        self.clarity = if total > 0.0 { (near / sum).fmin(1.0) } else { self.clarity * 0.995 };
         self.offbeat += ((far / (near + far + 1e-6)) - self.offbeat) * (dt as f32 / 2.0).fmin(1.0);
         if total > 0.0 {
             if peak.abs() > JUMP_MIN && peak_v > self.density_at(0.0) * JUMP_RATIO {
@@ -651,8 +595,7 @@ impl Grid {
         } else {
             // A grid starting over after an unlock: its first beat comes after
             // the last one numbered.
-            self.idx_off =
-                self.an_n.fmax(self.last_n) + 1 - ((now - self.t0) / self.p).round() as i64;
+            self.idx_off = self.an_n.fmax(self.last_n) + 1 - ((now - self.t0) / self.p).round() as i64;
         }
         if new_bar {
             self.restart_bar();
@@ -726,11 +669,7 @@ impl Grid {
         let y0 = self.density[(bi + BINS - 1) % BINS];
         let y2 = self.density[(bi + 1) % BINS];
         let den = y0 - 2.0 * y1 + y2;
-        let sh = if den.abs() > 1e-12 {
-            (0.5 * (y0 - y2) / den).clamp(-0.5, 0.5)
-        } else {
-            0.0
-        };
+        let sh = if den.abs() > 1e-12 { (0.5 * (y0 - y2) / den).clamp(-0.5, 0.5) } else { 0.0 };
         let pos = (bi as f64 + 0.5 + sh as f64) / BINS as f64 - 0.5;
         (wrap(pos), y1)
     }
@@ -809,11 +748,7 @@ impl Grid {
     fn score_beat(&mut self, _now: f64) {
         let b = self.pending_beat;
         let tb = self.pending_t;
-        let mut f = BeatFeat {
-            chord: self.pending_chroma_change,
-            level: self.pending_level,
-            ..BeatFeat::default()
-        };
+        let mut f = BeatFeat { chord: self.pending_chroma_change, level: self.pending_level, ..BeatFeat::default() };
         for i in 0..self.ev_len {
             let e = self.ev[(self.ev_head + EV_CAP - 1 - i) % EV_CAP];
             let d = (e.t - tb) / self.p;
@@ -847,8 +782,7 @@ impl Grid {
         // How much this beat looks like the START of a bar, and like beat 2/4,
         // by this genre's own cues (DownModel).
         let m = self.model;
-        let down = f.chord * m.chord + f.kick * m.kick + f.low * m.low + nov.fmin(2.0) * m.nov
-            - f.snare * m.snare_down
+        let down = f.chord * m.chord + f.kick * m.kick + f.low * m.low + nov.fmin(2.0) * m.nov - f.snare * m.snare_down
             - mid * m.mid
             + (prev_roll - f.roll * 0.5) * m.roll;
         let back = f.snare * m.snare_back + mid * m.mid - f.chord * 0.3;

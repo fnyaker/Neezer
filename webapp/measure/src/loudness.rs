@@ -6,11 +6,7 @@
 //! 0.1 LU; this uses exact percentiles, so a small difference there is expected.
 //! Channels are weighted as `ebur128` weights them (`channel_weight`).
 
-struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
+struct Biquad { b: [f64; 3], a: [f64; 2], z: [f64; 2] }
 
 impl Biquad {
     fn run(&mut self, x: f64) -> f64 {
@@ -30,22 +26,14 @@ fn k_weighting(rate: f64) -> (Biquad, Biquad) {
     let vb = vh.powf(0.4996667741545416);
     let a0 = 1.0 + k / q + k * k;
     let shelf = Biquad {
-        b: [
-            (vh + vb * k / q + k * k) / a0,
-            2.0 * (k * k - vh) / a0,
-            (vh - vb * k / q + k * k) / a0,
-        ],
+        b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
         a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
         z: [0.0; 2],
     };
     let (f1, q1) = (38.13547087602444, 0.5003270373238773);
     let k = (pi * f1 / rate).tan();
     let a0 = 1.0 + k / q1 + k * k;
-    let hp = Biquad {
-        b: [1.0, -2.0, 1.0],
-        a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q1 + k * k) / a0],
-        z: [0.0; 2],
-    };
+    let hp = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q1 + k * k) / a0], z: [0.0; 2] };
     (shelf, hp)
 }
 
@@ -106,39 +94,22 @@ pub fn measure(channels: &[&[f32]], rate: f64) -> Option<(f64, f64)> {
     };
     // Integrated: 400 ms momentary blocks.
     let mom = window(4);
-    let above: Vec<f64> = mom
-        .iter()
-        .copied()
-        .filter(|&p| p > 0.0 && lufs(p) > -70.0)
-        .collect();
+    let above: Vec<f64> = mom.iter().copied().filter(|&p| p > 0.0 && lufs(p) > -70.0).collect();
     if above.is_empty() {
         return None;
     }
     let rel = lufs(above.iter().sum::<f64>() / above.len() as f64) - 10.0;
     let kept: Vec<f64> = above.iter().copied().filter(|&p| lufs(p) > rel).collect();
-    let integrated = if kept.is_empty() {
-        lufs(above.iter().sum::<f64>() / above.len() as f64)
-    } else {
-        lufs(kept.iter().sum::<f64>() / kept.len() as f64)
-    };
+    let integrated = if kept.is_empty() { lufs(above.iter().sum::<f64>() / above.len() as f64) } else { lufs(kept.iter().sum::<f64>() / kept.len() as f64) };
     // Range: 3 s short-term blocks.
-    let short: Vec<f64> = window(30)
-        .into_iter()
-        .filter(|&p| p > 0.0 && lufs(p) > -70.0)
-        .collect();
+    let short: Vec<f64> = window(30).into_iter().filter(|&p| p > 0.0 && lufs(p) > -70.0).collect();
     let lra = if short.is_empty() {
         0.0
     } else {
         let rel = lufs(short.iter().sum::<f64>() / short.len() as f64) - 20.0;
-        let mut l: Vec<f64> = short
-            .iter()
-            .map(|&p| lufs(p))
-            .filter(|&v| v > rel)
-            .collect();
+        let mut l: Vec<f64> = short.iter().map(|&p| lufs(p)).filter(|&v| v > rel).collect();
         l.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-        if l.len() < 2 {
-            0.0
-        } else {
+        if l.len() < 2 { 0.0 } else {
             let at = |q: f64| l[((q * (l.len() - 1) as f64).round() as usize).min(l.len() - 1)];
             at(0.95) - at(0.10)
         }
@@ -162,15 +133,7 @@ mod tests {
 
     /// `channels` channels, silent but for `sig` in channel `at`.
     fn layout(channels: usize, at: usize, sig: &[f32]) -> Vec<Vec<f32>> {
-        (0..channels)
-            .map(|c| {
-                if c == at {
-                    sig.to_vec()
-                } else {
-                    vec![0.0; sig.len()]
-                }
-            })
-            .collect()
+        (0..channels).map(|c| if c == at { sig.to_vec() } else { vec![0.0; sig.len()] }).collect()
     }
 
     fn lufs(chs: &[Vec<f32>]) -> Option<f64> {
@@ -187,22 +150,13 @@ mod tests {
         let front = lufs(&layout(6, 0, &sig)).unwrap();
         let centre = lufs(&layout(6, 2, &sig)).unwrap();
         let surround = lufs(&layout(6, 4, &sig)).unwrap();
-        assert!(
-            (centre - front).abs() < 1e-9,
-            "centre {centre} front {front}"
-        );
-        assert!(
-            (surround - front - 10.0 * 1.41f64.log10()).abs() < 1e-6,
-            "surround {surround} front {front}"
-        );
+        assert!((centre - front).abs() < 1e-9, "centre {centre} front {front}");
+        assert!((surround - front - 10.0 * 1.41f64.log10()).abs() < 1e-6, "surround {surround} front {front}");
         // A 5.1 file whose only sound is in the LFE is silent to the meter.
         assert_eq!(lufs(&layout(6, 3, &sig)), None);
         // 7.1 (FL FR FC LFE BL BR SL SR): the four last are surrounds.
         let back = lufs(&layout(8, 7, &sig)).unwrap();
-        assert!(
-            (back - front - 10.0 * 1.41f64.log10()).abs() < 1e-6,
-            "7.1 side {back} front {front}"
-        );
+        assert!((back - front - 10.0 * 1.41f64.log10()).abs() < 1e-6, "7.1 side {back} front {front}");
         // Quad (FL FR BL BR) and 5.0 (FL FR FC BL BR).
         assert!((lufs(&layout(4, 2, &sig)).unwrap() - front - 10.0 * 1.41f64.log10()).abs() < 1e-6);
         assert!((lufs(&layout(5, 2, &sig)).unwrap() - front).abs() < 1e-9);

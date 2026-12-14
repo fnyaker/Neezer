@@ -97,13 +97,7 @@ pub extern "C" fn tr_config(
     grouped: u32,
 ) {
     if let Some(j) = job() {
-        let finite = |v: f64, lo: f64, hi: f64, dflt: f64| {
-            if v.is_finite() {
-                v.clamp(lo, hi)
-            } else {
-                dflt
-            }
-        };
+        let finite = |v: f64, lo: f64, hi: f64, dflt: f64| if v.is_finite() { v.clamp(lo, hi) } else { dflt };
         j.opt = Opts {
             kind: kind.min(1),
             epochs: (epochs as usize).clamp(1, 2000),
@@ -129,11 +123,7 @@ pub extern "C" fn tr_config(
 #[no_mangle]
 pub extern "C" fn tr_pseudo(threshold: f64) {
     if let Some(j) = job() {
-        j.opt.pseudo = if threshold.is_finite() {
-            threshold.clamp(0.0, 0.999) as f32
-        } else {
-            0.0
-        };
+        j.opt.pseudo = if threshold.is_finite() { threshold.clamp(0.0, 0.999) as f32 } else { 0.0 };
     }
 }
 
@@ -190,32 +180,24 @@ pub extern "C" fn tr_res() -> *const f64 {
 /// The held-out confusion matrix, `c × c`, true class by row.
 #[no_mangle]
 pub extern "C" fn tr_conf() -> *const i32 {
-    job()
-        .and_then(|j| j.outcome.as_ref())
-        .map_or(core::ptr::null(), |o| o.confusion.as_ptr())
+    job().and_then(|j| j.outcome.as_ref()).map_or(core::ptr::null(), |o| o.confusion.as_ptr())
 }
 
 /// Every row's held-out logits, `n × c` (before the temperature).
 #[no_mangle]
 pub extern "C" fn tr_held() -> *const f32 {
-    job()
-        .and_then(|j| j.outcome.as_ref())
-        .map_or(core::ptr::null(), |o| o.held.as_ptr())
+    job().and_then(|j| j.outcome.as_ref()).map_or(core::ptr::null(), |o| o.held.as_ptr())
 }
 
 /// 1 where a row was held out by some fold (its logits in `tr_held` mean
 /// something), 0 where no fold could test it.
 #[no_mangle]
 pub extern "C" fn tr_held_mask() -> *const u8 {
-    job()
-        .and_then(|j| j.outcome.as_ref())
-        .map_or(core::ptr::null(), |o| o.held_mask.as_ptr())
+    job().and_then(|j| j.outcome.as_ref()).map_or(core::ptr::null(), |o| o.held_mask.as_ptr())
 }
 
 fn layer(l: u32) -> Option<&'static train::Layer> {
-    job()
-        .and_then(|j| j.outcome.as_ref())
-        .and_then(|o| o.layers.get(l as usize))
+    job().and_then(|j| j.outcome.as_ref()).and_then(|o| o.layers.get(l as usize))
 }
 
 #[no_mangle]
@@ -262,12 +244,7 @@ pub extern "C" fn tr_temp_labels() -> *mut i32 {
 pub extern "C" fn tr_temperature(rows: u32, c: u32) -> f64 {
     unsafe {
         let (rows, c) = (rows as usize, c as usize);
-        if TEMP_LOGITS.len() < rows * c
-            || TEMP_LABELS.len() < rows
-            || TEMP_LABELS[..rows]
-                .iter()
-                .any(|&v| v < 0 || v as usize >= c)
-        {
+        if TEMP_LOGITS.len() < rows * c || TEMP_LABELS.len() < rows || TEMP_LABELS[..rows].iter().any(|&v| v < 0 || v as usize >= c) {
             return 1.0;
         }
         cv::temperature(&TEMP_LOGITS[..rows * c], &TEMP_LABELS[..rows], c)
@@ -288,18 +265,9 @@ mod tests {
     use super::rng::Rng;
     use super::train::{Data, Job, Opts};
 
-    fn clusters(
-        c: usize,
-        per: usize,
-        d: usize,
-        noise: f32,
-        seed: u32,
-        artists_per_class: usize,
-    ) -> Data {
+    fn clusters(c: usize, per: usize, d: usize, noise: f32, seed: u32, artists_per_class: usize) -> Data {
         let mut r = Rng::new(seed);
-        let centres: Vec<Vec<f32>> = (0..c)
-            .map(|_| (0..d).map(|_| (r.next() * 2.0 - 1.0) as f32).collect())
-            .collect();
+        let centres: Vec<Vec<f32>> = (0..c).map(|_| (0..d).map(|_| (r.next() * 2.0 - 1.0) as f32).collect()).collect();
         let n = c * per;
         let mut data = Data::new(n, d, c);
         for k in 0..c {
@@ -322,14 +290,8 @@ mod tests {
         let (assign, folds) = cv::grouped(&data.y, &data.groups, 4, 5, &mut r);
         assert_eq!(folds, 5);
         for g in 0..12 {
-            let f: Vec<i32> = (0..data.n)
-                .filter(|&i| data.groups[i] == g)
-                .map(|i| assign[i])
-                .collect();
-            assert!(
-                f.windows(2).all(|w| w[0] == w[1]),
-                "artist {g} split across folds {f:?}"
-            );
+            let f: Vec<i32> = (0..data.n).filter(|&i| data.groups[i] == g).map(|i| assign[i]).collect();
+            assert!(f.windows(2).all(|w| w[0] == w[1]), "artist {g} split across folds {f:?}");
         }
         // Every fold holds something out.
         for f in 0..folds as i32 {
@@ -400,24 +362,12 @@ mod tests {
         job.start().unwrap();
         job.finish();
         let out = job.outcome.unwrap();
-        assert!(
-            out.fit_balanced - out.balanced < 0.05,
-            "fit {} held {}",
-            out.fit_balanced,
-            out.balanced
-        );
+        assert!(out.fit_balanced - out.balanced < 0.05, "fit {} held {}", out.fit_balanced, out.balanced);
     }
 
     /// `labelled` rows per class plus `pool` unlabelled ones (class -1) drawn
     /// from the same clusters; the pool's true classes are returned too.
-    fn with_pool(
-        c: usize,
-        labelled: usize,
-        pool: usize,
-        d: usize,
-        noise: f32,
-        seed: u32,
-    ) -> (Data, Vec<i32>) {
+    fn with_pool(c: usize, labelled: usize, pool: usize, d: usize, noise: f32, seed: u32) -> (Data, Vec<i32>) {
         let per = labelled + pool / c;
         let full = clusters(c, per, d, noise, seed, per);
         let n = c * per;
@@ -444,12 +394,7 @@ mod tests {
             let x = &data.x[i * d..(i + 1) * d];
             let mut best = (f32::NEG_INFINITY, 0);
             for k in 0..c {
-                let v: f32 = l.w[k * d..(k + 1) * d]
-                    .iter()
-                    .zip(x)
-                    .map(|(a, b)| a * b)
-                    .sum::<f32>()
-                    + l.b[k];
+                let v: f32 = l.w[k * d..(k + 1) * d].iter().zip(x).map(|(a, b)| a * b).sum::<f32>() + l.b[k];
                 if v > best.0 {
                     best = (v, k);
                 }
@@ -498,12 +443,7 @@ mod tests {
             let (t, s) = (run(&data, 0.0), run(&data, 0.9));
             assert!(s.pseudo_balanced >= 0.0);
             if s.pseudo_rows > 0 {
-                assert!(
-                    s.balanced >= t.balanced + 0.01 - 1e-9,
-                    "seed {seed}: {} vs {}",
-                    s.balanced,
-                    t.balanced
-                );
+                assert!(s.balanced >= t.balanced + 0.01 - 1e-9, "seed {seed}: {} vs {}", s.balanced, t.balanced);
                 assert_eq!(s.balanced, s.pseudo_balanced);
             } else {
                 assert_eq!(s.layers[0].w, t.layers[0].w, "seed {seed}");
@@ -525,12 +465,7 @@ mod tests {
             t_pool += pool_accuracy(&run(&data, 0.0), &data, &truth);
             s_pool += pool_accuracy(&run(&data, 0.9), &data, &truth);
         }
-        assert!(
-            s_pool / 10.0 >= t_pool / 10.0 + 0.05,
-            "labels only {:.3}, shipped {:.3}",
-            t_pool / 10.0,
-            s_pool / 10.0
-        );
+        assert!(s_pool / 10.0 >= t_pool / 10.0 + 0.05, "labels only {:.3}, shipped {:.3}", t_pool / 10.0, s_pool / 10.0);
     }
 
     #[test]
@@ -546,11 +481,7 @@ mod tests {
         let out = job.outcome.unwrap();
         assert!(out.pseudo_balanced >= 0.0);
         assert_eq!(out.layers.len(), 2);
-        assert!(out
-            .held_mask
-            .iter()
-            .zip(&data.y)
-            .all(|(&m, &y)| (m == 1) == (y >= 0)));
+        assert!(out.held_mask.iter().zip(&data.y).all(|(&m, &y)| (m == 1) == (y >= 0)));
         let _ = truth;
     }
 
@@ -558,8 +489,7 @@ mod tests {
     #[ignore]
     fn measure_self_training() {
         for &(lab, noise) in &[(4usize, 3.0f32), (4, 4.5), (8, 4.5), (8, 6.0), (16, 6.0)] {
-            let (mut t_pool, mut s_pool, mut t_held, mut s_held, mut shipped) =
-                (0.0, 0.0, 0.0, 0.0, 0);
+            let (mut t_pool, mut s_pool, mut t_held, mut s_held, mut shipped) = (0.0, 0.0, 0.0, 0.0, 0);
             for seed in 1..=10u32 {
                 let (data, truth) = with_pool(6, lab, 600, 64, noise, seed);
                 let (t, s) = (run(&data, 0.0), run(&data, 0.9));

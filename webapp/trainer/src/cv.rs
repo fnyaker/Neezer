@@ -17,12 +17,7 @@ pub fn stratified(y: &[i32], c: usize, want: usize, rng: &mut Rng) -> (Vec<i32>,
     for (i, &k) in y.iter().enumerate() {
         by_class[k as usize].push(i);
     }
-    let smallest = by_class
-        .iter()
-        .map(|l| l.len())
-        .filter(|&l| l > 0)
-        .min()
-        .unwrap_or(2);
+    let smallest = by_class.iter().map(|l| l.len()).filter(|&l| l > 0).min().unwrap_or(2);
     let folds = want.min(smallest).max(2);
     let mut assign = vec![0i32; y.len()];
     for list in by_class.iter_mut() {
@@ -51,13 +46,7 @@ pub fn stratified(y: &[i32], c: usize, want: usize, rng: &mut Rng) -> (Vec<i32>,
 /// close to stratified. A row with no group (-1) is a group of its own. A class
 /// whose every example comes from ONE artist cannot be tested on anyone else,
 /// and it will score what it honestly scores.
-pub fn grouped(
-    y: &[i32],
-    groups: &[i32],
-    c: usize,
-    want: usize,
-    rng: &mut Rng,
-) -> (Vec<i32>, usize) {
+pub fn grouped(y: &[i32], groups: &[i32], c: usize, want: usize, rng: &mut Rng) -> (Vec<i32>, usize) {
     let n = y.len();
     // Group ids are arbitrary; gather rows per distinct id.
     let mut ids: Vec<(i32, usize)> = Vec::with_capacity(n);
@@ -183,11 +172,7 @@ pub fn scores(confusion: &[i32], examples: &[usize], c: usize) -> (f64, f64) {
             }
         }
     }
-    let acc = if total > 0 {
-        round3(correct as f64 / total as f64)
-    } else {
-        0.0
-    };
+    let acc = if total > 0 { round3(correct as f64 / total as f64) } else { 0.0 };
     let bal = round3(recall_sum / classes.max(1) as f64);
     (acc, bal)
 }

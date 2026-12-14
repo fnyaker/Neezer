@@ -24,11 +24,10 @@
 
 use crate::util::{exp64, pow64, MinMax};
 use crate::viz_motion::{
-    Motion, C_BAR, C_DROP, C_KICK, I_ENERGY, I_HAS_ENERGY, O_AIR, O_ATTACK, O_BAR, O_BARS,
-    O_BAR_PHASE, O_BEAT, O_BEATS, O_BEAT_INDEX, O_BPM, O_BREAKDOWN, O_BUILD, O_CALM, O_COUNT,
-    O_DRIVE, O_DROPPED, O_GENRE, O_LEVEL, O_LOCKED, O_LOOK, O_PHRASE, O_PHRASES, O_PHRASE_PHASE,
-    O_ROLL, O_ROLL_DIV, O_STAMP, O_TENSION, O_WEIGHT, S_BIG, S_CHORD, S_DROP, S_HAT, S_KICK,
-    S_MAIN, S_NOTE, S_SNARE,
+    Motion, C_BAR, C_DROP, C_KICK, I_ENERGY, I_HAS_ENERGY, O_AIR, O_ATTACK, O_BAR, O_BARS, O_BAR_PHASE, O_BEAT, O_BEATS,
+    O_BEAT_INDEX, O_BPM, O_BREAKDOWN, O_BUILD, O_CALM, O_COUNT, O_DRIVE, O_DROPPED, O_GENRE, O_LEVEL, O_LOCKED,
+    O_LOOK, O_PHRASE, O_PHRASES, O_PHRASE_PHASE, O_ROLL, O_ROLL_DIV, O_STAMP, O_TENSION, O_WEIGHT, S_BIG, S_CHORD,
+    S_DROP, S_HAT, S_KICK, S_MAIN, S_NOTE, S_SNARE,
 };
 
 pub const SPEC_W: usize = 128;
@@ -42,9 +41,9 @@ pub const MAX_BLOCK: usize = 512;
 
 /// The block's slots, by the names glsl.js gives them.
 pub const SLOTS: &[&str] = &[
-    "uClock", "uPhase", "uHit", "uHit2", "uFlow", "uMood", "uArc", "uLookA", "uLookB", "uBandA",
-    "uBandB", "uChroma", "uCount", "uSince", "uGenre", "uPalLow", "uPalMid", "uPalHigh", "uPalAcc",
-    "uPalBg", "uFrame", "uHole", "uHoleR", "uCtl", "uQual", "uPump",
+    "uClock", "uPhase", "uHit", "uHit2", "uFlow", "uMood", "uArc", "uLookA", "uLookB", "uBandA", "uBandB",
+    "uChroma", "uCount", "uSince", "uGenre", "uPalLow", "uPalMid", "uPalHigh", "uPalAcc", "uPalBg", "uFrame",
+    "uHole", "uHoleR", "uCtl", "uQual", "uPump",
 ];
 const U_CLOCK: usize = 0;
 const U_PHASE: usize = 1;
@@ -176,11 +175,7 @@ fn hsl_linear(h_deg: f64, s: f64, l: f64) -> [f32; 3] {
         (c, 0.0, x)
     };
     let m = l - c / 2.0;
-    [
-        to_linear(r + m) as f32,
-        to_linear(g + m) as f32,
-        to_linear(b + m) as f32,
-    ]
+    [to_linear(r + m) as f32, to_linear(g + m) as f32, to_linear(b + m) as f32]
 }
 
 /// Scale a colour so its luminance lands on `target`, as gl.js#normalise: a
@@ -188,11 +183,7 @@ fn hsl_linear(h_deg: f64, s: f64, l: f64) -> [f32; 3] {
 fn normalise(c: [f32; 3], target: f64) -> [f32; 3] {
     let y = 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
     let k = clamp(target / y.fmax(1e-4), 0.5, 3.5);
-    [
-        (c[0] as f64 * k) as f32,
-        (c[1] as f64 * k) as f32,
-        (c[2] as f64 * k) as f32,
-    ]
+    [(c[0] as f64 * k) as f32, (c[1] as f64 * k) as f32, (c[2] as f64 * k) as f32]
 }
 
 pub struct Scene {
@@ -301,16 +292,7 @@ impl Scene {
     /// One analysis frame: the musical reading (its input already written),
     /// then the spectrum and the features the picture needs.
     #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &mut self,
-        dt: f64,
-        now: f64,
-        nbands: usize,
-        flags: u32,
-        pitch: f64,
-        melody: f64,
-        dynamics: f64,
-    ) {
+    pub fn update(&mut self, dt: f64, now: f64, nbands: usize, flags: u32, pitch: f64, melody: f64, dynamics: f64) {
         self.m.update(dt);
         self.last_update_at = now;
         let n = nbands.min(MAX_BANDS);
@@ -358,11 +340,7 @@ impl Scene {
         // sends none (an older player tab) falls back to the energy bands,
         // whose low end is a quarter of a beat late.
         let way = if flags & F_WAYS != 0 {
-            Some([
-                self.ways_in[0] as f64,
-                self.ways_in[1] as f64,
-                self.ways_in[2] as f64,
-            ])
+            Some([self.ways_in[0] as f64, self.ways_in[1] as f64, self.ways_in[2] as f64])
         } else if self.m.input[I_HAS_ENERGY] != 0.0 {
             let e = &self.m.input[I_ENERGY..I_ENERGY + 6];
             Some([e[0] + e[1], e[2] + e[3], e[4] + e[5]])
@@ -396,11 +374,7 @@ impl Scene {
             if flags & F_MELODY != 0 {
                 self.melody = melody;
             }
-            self.dyn_ = if flags & F_DYNAMICS != 0 {
-                dynamics
-            } else {
-                1.0
-            };
+            self.dyn_ = if flags & F_DYNAMICS != 0 { dynamics } else { 1.0 };
         }
     }
 
@@ -421,22 +395,13 @@ impl Scene {
         for i in 0..SPEC_W {
             let v = self.spec_fast[i] as f64;
             let s = self.spec_smooth[i] as f64;
-            self.spec_smooth[i] = (if v > s {
-                s + (v - s) * 0.65
-            } else {
-                v + (s - v) * rel
-            }) as f32;
+            self.spec_smooth[i] = (if v > s { s + (v - s) * 0.65 } else { v + (s - v) * rel }) as f32;
             self.spec[i] = (clamp(self.spec_smooth[i] as f64, 0.0, 1.0) * 255.0) as u8;
             self.spec[SPEC_W + i] = (clamp(v, 0.0, 1.0) * 255.0) as u8;
             self.spec_fast[i] = (v * 0.4) as f32;
         }
         for i in 0..6 {
-            self.band_smooth[i] = approach(
-                self.band_smooth[i] as f64,
-                self.band_share[i] as f64,
-                beat * 0.2,
-                rdt,
-            ) as f32;
+            self.band_smooth[i] = approach(self.band_smooth[i] as f64, self.band_share[i] as f64, beat * 0.2, rdt) as f32;
             self.band_share[i] = (self.band_share[i] as f64 * 0.5) as f32;
         }
         // A cone is thrown out at once and falls back with its own mass.
@@ -506,104 +471,26 @@ impl Scene {
                 beats_now - beats_now.floor(),
                 (o[O_BAR_PHASE] + ahead / o[O_BAR]) % 1.0,
                 (o[O_PHRASE_PHASE] + ahead / o[O_PHRASE]) % 1.0,
-                if o[O_LOCKED] != 0.0 {
-                    o[O_BPM] / 100.0
-                } else {
-                    0.0
-                },
+                if o[O_LOCKED] != 0.0 { o[O_BPM] / 100.0 } else { 0.0 },
             ],
         );
-        self.put(
-            U_HIT,
-            0,
-            [
-                env(st(S_KICK), 0.35),
-                env(st(S_MAIN), 0.5),
-                env(st(S_BIG), 1.0),
-                env(st(S_SNARE), 0.4),
-            ],
-        );
-        self.put(
-            U_HIT2,
-            0,
-            [
-                env(st(S_HAT), 0.2),
-                env(st(S_NOTE), 0.5),
-                env(st(S_CHORD), 1.5),
-                p[P_FLASH],
-            ],
-        );
+        self.put(U_HIT, 0, [env(st(S_KICK), 0.35), env(st(S_MAIN), 0.5), env(st(S_BIG), 1.0), env(st(S_SNARE), 0.4)]);
+        self.put(U_HIT2, 0, [env(st(S_HAT), 0.2), env(st(S_NOTE), 0.5), env(st(S_CHORD), 1.5), p[P_FLASH]]);
         self.put(U_FLOW, 0, [o[O_DRIVE], o[O_WEIGHT], o[O_AIR], o[O_TENSION]]);
         self.put(U_MOOD, 0, [o[O_CALM], o[O_LEVEL], dyn_smooth, o[O_ATTACK]]);
-        self.put(
-            U_ARC,
-            0,
-            [o[O_DROPPED], o[O_BUILD], o[O_BREAKDOWN], o[O_ROLL]],
-        );
-        self.put(
-            U_LOOK_A,
-            0,
-            [o[O_LOOK], o[O_LOOK + 1], o[O_LOOK + 2], o[O_LOOK + 3]],
-        );
-        self.put(
-            U_LOOK_B,
-            0,
-            [
-                o[O_LOOK + 4],
-                o[O_LOOK + 5],
-                o[O_LOOK + 6],
-                o[O_ROLL_DIV] / 16.0,
-            ],
-        );
+        self.put(U_ARC, 0, [o[O_DROPPED], o[O_BUILD], o[O_BREAKDOWN], o[O_ROLL]]);
+        self.put(U_LOOK_A, 0, [o[O_LOOK], o[O_LOOK + 1], o[O_LOOK + 2], o[O_LOOK + 3]]);
+        self.put(U_LOOK_B, 0, [o[O_LOOK + 4], o[O_LOOK + 5], o[O_LOOK + 6], o[O_ROLL_DIV] / 16.0]);
         let bs = self.band_smooth;
-        self.put(
-            U_BAND_A,
-            0,
-            [bs[0] as f64, bs[1] as f64, bs[2] as f64, bs[3] as f64],
-        );
+        self.put(U_BAND_A, 0, [bs[0] as f64, bs[1] as f64, bs[2] as f64, bs[3] as f64]);
         self.put(U_BAND_B, 0, [bs[4] as f64, bs[5] as f64, pitch, melody]);
-        let c = if self.has_chroma {
-            self.chroma
-        } else {
-            [0.0; 12]
-        };
+        let c = if self.has_chroma { self.chroma } else { [0.0; 12] };
         for i in 0..3 {
-            self.put(
-                U_CHROMA,
-                i,
-                [
-                    c[i * 4] as f64,
-                    c[i * 4 + 1] as f64,
-                    c[i * 4 + 2] as f64,
-                    c[i * 4 + 3] as f64,
-                ],
-            );
+            self.put(U_CHROMA, i, [c[i * 4] as f64, c[i * 4 + 1] as f64, c[i * 4 + 2] as f64, c[i * 4 + 3] as f64]);
         }
-        self.put(
-            U_COUNT,
-            0,
-            [
-                o[O_BEAT_INDEX],
-                o[O_COUNT + C_BAR],
-                o[O_COUNT + C_KICK],
-                o[O_COUNT + C_DROP],
-            ],
-        );
-        self.put(
-            U_GENRE,
-            0,
-            [o[O_GENRE], o[O_GENRE + 1], o[O_GENRE + 2], o[O_GENRE + 3]],
-        );
-        self.put(
-            U_GENRE,
-            1,
-            [
-                o[O_GENRE + 4],
-                o[O_GENRE + 5],
-                o[O_GENRE + 6],
-                o[O_GENRE + 7],
-            ],
-        );
+        self.put(U_COUNT, 0, [o[O_BEAT_INDEX], o[O_COUNT + C_BAR], o[O_COUNT + C_KICK], o[O_COUNT + C_DROP]]);
+        self.put(U_GENRE, 0, [o[O_GENRE], o[O_GENRE + 1], o[O_GENRE + 2], o[O_GENRE + 3]]);
+        self.put(U_GENRE, 1, [o[O_GENRE + 4], o[O_GENRE + 5], o[O_GENRE + 6], o[O_GENRE + 7]]);
         self.put(
             U_SINCE,
             0,
@@ -622,75 +509,25 @@ impl Scene {
         let pal = self.pal;
         self.put3(U_PAL_LOW, pal[0], Some(sat));
         self.put3(U_PAL_MID, pal[1], Some(light));
-        self.put3(
-            U_PAL_HIGH,
-            pal[2],
-            Some(((hue % 360.0 + 360.0) % 360.0) / 360.0),
-        );
+        self.put3(U_PAL_HIGH, pal[2], Some(((hue % 360.0 + 360.0) % 360.0) / 360.0));
         self.put3(U_PAL_ACC, pal[3], Some(p[P_PAL + 6] / 360.0));
         self.put3(U_PAL_BG, pal[4], None);
         // The frame, in p-space (y up, one unit = half the height). `|| 1`.
-        let w = if p[P_CSS_W] != 0.0 && !p[P_CSS_W].is_nan() {
-            p[P_CSS_W]
-        } else {
-            1.0
-        };
-        let h = if p[P_CSS_H] != 0.0 && !p[P_CSS_H].is_nan() {
-            p[P_CSS_H]
-        } else {
-            1.0
-        };
+        let w = if p[P_CSS_W] != 0.0 && !p[P_CSS_W].is_nan() { p[P_CSS_W] } else { 1.0 };
+        let h = if p[P_CSS_H] != 0.0 && !p[P_CSS_H].is_nan() { p[P_CSS_H] } else { 1.0 };
         let dpr = p[P_DPR];
         let scale = p[P_SCALE];
-        self.put(
-            U_FRAME,
-            0,
-            [w * dpr, h * dpr, w / h, 2.0 / (h * dpr * scale)],
-        );
+        self.put(U_FRAME, 0, [w * dpr, h * dpr, w / h, 2.0 / (h * dpr * scale)]);
         let hh = h / 2.0;
-        let [present, hx, hy, ahw, ahh, fy] = [
-            p[P_HOLE],
-            p[P_HOLE + 1],
-            p[P_HOLE + 2],
-            p[P_HOLE + 3],
-            p[P_HOLE + 4],
-            p[P_HOLE + 5],
-        ];
+        let [present, hx, hy, ahw, ahh, fy] = [p[P_HOLE], p[P_HOLE + 1], p[P_HOLE + 2], p[P_HOLE + 3], p[P_HOLE + 4], p[P_HOLE + 5]];
         if present != 0.0 && ahw > 0.0 {
-            self.put(
-                U_HOLE,
-                0,
-                [
-                    (hx - w / 2.0) / hh,
-                    -(hy - h / 2.0) / hh,
-                    ahw / hh,
-                    ahh / hh,
-                ],
-            );
-            self.put(
-                U_HOLE_R,
-                0,
-                [
-                    (ahw.fmin(ahh) / hh) * 0.08,
-                    p[P_HOLE_RATIO],
-                    -(fy - h / 2.0) / hh,
-                    0.0,
-                ],
-            );
+            self.put(U_HOLE, 0, [(hx - w / 2.0) / hh, -(hy - h / 2.0) / hh, ahw / hh, ahh / hh]);
+            self.put(U_HOLE_R, 0, [(ahw.fmin(ahh) / hh) * 0.08, p[P_HOLE_RATIO], -(fy - h / 2.0) / hh, 0.0]);
         } else {
             self.put(U_HOLE, 0, [0.0; 4]);
             self.put(U_HOLE_R, 0, [0.0, 0.0, -1.0 / 3.0, 0.0]);
         }
-        self.put(
-            U_PUMP,
-            0,
-            [
-                self.pump[0] as f64,
-                self.pump[1] as f64,
-                self.pump[2] as f64,
-                0.0,
-            ],
-        );
+        self.put(U_PUMP, 0, [self.pump[0] as f64, self.pump[1] as f64, self.pump[2] as f64, 0.0]);
         self.put(U_CTL, 0, [p[P_INTENSITY], p[P_REDUCED], p[P_STRIP], 0.0]);
         self.put(U_QUAL, 0, [p[P_STEPS], p[P_PARTICLES], p[P_TIER], scale]);
     }
