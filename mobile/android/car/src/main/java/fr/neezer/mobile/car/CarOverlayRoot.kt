@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  * network: everything goes through [CarHost] (see CarModeContract.kt).
  *
  * The card window itself belongs to CarModeService (type, position, size,
- * blur). This root paints the rounded card and swaps the panel, so a size or a
+ * flags). This root paints the rounded card and swaps the panel, so a size or a
  * screen change is a visibility change here.
  *
  * Sizes: FULL and MINI show the player in its rounded card, which fills the

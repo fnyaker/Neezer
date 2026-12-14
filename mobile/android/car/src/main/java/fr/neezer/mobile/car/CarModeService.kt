@@ -86,7 +86,6 @@ class CarModeService : Service(), CarHost {
         private const val RESTYLE_FADE_MS = 180L
         /** The sleeve is sampled at 24 px from a 96 px decode, as the app does. */
         private const val SLEEVE_PX = 96
-        private const val BLUR_DP = 18
         private const val MAX_SPEED = 400.0
         private const val MAX_SEEK = 24.0 * 60 * 60
 
@@ -654,20 +653,15 @@ class CarModeService : Service(), CarHost {
         // covers exactly the card/button and handles its own touches, so it
         // passes nothing and alpha 1 does not block the map next to it.
         params.alpha = 1f
-        // ULTRA is a round button with transparent corners: blurring a 76 dp
-        // square behind it would paint a frosted square around the disc.
-        if (!ultra && Build.VERSION.SDK_INT >= 31) {
-            try {
-                if (windowManager.isCrossWindowBlurEnabled) {
-                    params.flags = params.flags or
-                        WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    params.blurBehindRadius = dp(BLUR_DP)
-                }
-            } catch (_: Exception) {
-                // A device that reports blur but refuses the radius: the card
-                // stays translucent, just not frosted.
-            }
-        }
+        // No FLAG_BLUR_BEHIND, for any size. Android documents blur-behind as
+        // blurring « the whole screen behind the window » (unlike
+        // Window.setBackgroundBlurRadius, which stays inside the window's
+        // bounds), done by a dim layer on the window's container: the whole
+        // display for an overlay. It is the ONLY setting of the bar and the card
+        // that reached beyond them, and with it on, the person's Pixel stopped
+        // sending ANY touch to Waze, while the round button, which never asked
+        // for it, let the map be used (2026-12-14). Every size now has the exact
+        // window the round button proved: its own bounds, nothing behind them.
         return params
     }
 

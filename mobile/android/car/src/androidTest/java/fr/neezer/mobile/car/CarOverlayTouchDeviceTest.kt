@@ -93,6 +93,11 @@ class CarOverlayTouchDeviceTest {
             // The window is the painted card, not a screen-tall strip: the
             // round button's fixed 76 dp is why it never had the problem.
             assertTrue("la fenêtre de la carte couvre l'écran : $room", card.height() < screen.y / 2)
+            // Nothing acts BEHIND the window: blur-behind blurs « the whole
+            // screen behind the window » (WindowManager.LayoutParams), the one
+            // setting the bar and the card had that the round button, which let
+            // Waze be used on the person's Pixel, never had.
+            assertTrue("la fenêtre de la carte agit derrière elle : $room", !actsBehind())
 
             val points = besideTheCard(card, screen.x, screen.y)
             assertTrue("aucun point libre à côté de la carte : $room", points.size >= 6)
@@ -135,6 +140,19 @@ class CarOverlayTouchDeviceTest {
         val dim = (flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
         return "flou inter-fenêtres=$blur, BLUR_BEHIND=$behind (rayon $blurRadius), DIM_BEHIND=$dim"
             .also { android.util.Log.i("CarOverlayTouch", it) }
+    }
+
+    private fun actsBehind(): Boolean {
+        var behind = true
+        instrumentation.runOnMainSync {
+            val lp = CarModeService.live?.overlayRootForTest()?.layoutParams as? android.view.WindowManager.LayoutParams
+                ?: return@runOnMainSync
+            val flags = lp.flags
+            behind = (flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0 ||
+                (flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 ||
+                (android.os.Build.VERSION.SDK_INT >= 31 && lp.blurBehindRadius != 0)
+        }
+        return behind
     }
 
     /** Tap each point once; the ones the probe did not receive. */

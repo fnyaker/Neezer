@@ -6317,7 +6317,7 @@ only its two seams changed:
   core's jar. Covers go through `Screens::cover_path` (Rust fetches and caches;
   Android decodes the file).
 - **Unchanged on purpose**: FULL/MINI/ULTRA and their stored per-(app, size)
-  slots, the drag and its clamps, the 40–80 % fill alpha, the blur rule, the
+  slots, the drag and its clamps, the 40–80 % fill alpha, the window flags (no blur since 2026-12-14), the
   trigger formula (`CarVisibility`), the sticky foreground tracker with its 2 s
   grace, the speed thresholds (5 km/h, 5 s), the pins and their 24 ceiling, the
   Favoris tile, the 700 ms/2-letter search, the wake ladder and the 15-minute job,
@@ -10217,3 +10217,29 @@ qu'une clé ABSENTE), donc toute la page tombait en `CoreError::Internal`. Pas d
   relectures sont indexés par lui). Règle : un champ requis du modèle doit exister dans TOUTES les branches
   du serveur, y compris celles construites depuis Deezer, que le banc de fixtures (bibliothèque seule) ne
   produit pas. Le corps réel est figé dans `playlist::wire::tests::a_deezer_playlist_the_library_does_not_hold_opens`.
+
+## Mode voiture : la carte ne bloque plus Waze (2026-12-14)
+
+**Le symptôme.** Sur un Pixel, la barre ou la carte au-dessus de Waze : plus AUCUN appui n'arrivait
+à Waze, où qu'on touche ; le bouton rond, lui, laissait la carte utilisable.
+
+**Ce qui a été mesuré** (`CarOverlayTouchDeviceTest`, émulateur API 35 de la CI) : la fenêtre de la
+barre fait exactement la barre (MINI 214,1886–865,2033 sur 1080×2400), celle de la carte exactement la
+carte (FULL 21,1285–1059,2033) ; une app plein écran dessous reçoit chaque appui d'une grille autour,
+et une autre UID (Réglages) ne journalise aucun « Untrusted touch ». La géométrie était donc bonne.
+
+**La règle.** Une fenêtre d'overlay ne demande RIEN qui agisse derrière elle : ni `FLAG_BLUR_BEHIND`
+ni `FLAG_DIM_BEHIND`. La documentation de `WindowManager.LayoutParams` dit que le flou derrière
+« blurs the whole screen behind the window » (contrairement à `Window.setBackgroundBlurRadius`, borné
+à la fenêtre), et AOSP le pose par un calque du `Dimmer` sur le conteneur de la fenêtre — tout l'écran
+pour un overlay. C'était le seul réglage de la barre et de la carte que le rond n'avait pas, et le rond
+fonctionnait sur le téléphone de la personne : toutes les tailles ont maintenant la fenêtre du rond
+(drapeaux `NOT_FOCUSABLE | NOT_TOUCH_MODAL`, alpha 1, ses propres bornes). Le verre reste le remplissage
+40–80 % de la carte. Le test l'exige sur la vraie fenêtre (`actsBehind`).
+
+**Ce que l'injection d'appuis apprend** (quatre runs rouges avant la mesure) : sur l'émulateur, le
+premier appui injecté d'un écran neuf est perdu, un appui répété au MÊME endroit l'est une fois sur
+deux, et un `ACTION_UP` daté dans le futur fait rejeter le `DOWN` suivant. Le test amorce donc en
+alternant deux points jusqu'à deux appuis reçus de suite, date chaque événement à son injection, et
+ne tape rien au-dessus de 30 % de la hauteur (la bande des notifications). Un témoin sans carte
+passe avant chaque mesure.

@@ -77,7 +77,6 @@ class CarModeService : Service(), CarHost {
 
         private const val TICK_MS = 1_000L
         private const val REBIND_MS = 1_000L
-        private const val BLUR_DP = 18
         private const val MAX_SPEED = 400.0
         private const val MAX_SEEK = 24.0 * 60 * 60
 
@@ -629,20 +628,10 @@ class CarModeService : Service(), CarHost {
         // covers exactly the card/button and handles its own touches, so it
         // passes nothing and alpha 1 does not block the map next to it.
         params.alpha = 1f
-        // ULTRA is a round button with transparent corners: blurring a 76 dp
-        // square behind it would paint a frosted square around the disc.
-        if (!ultra && Build.VERSION.SDK_INT >= 31) {
-            try {
-                if (windowManager.isCrossWindowBlurEnabled) {
-                    params.flags = params.flags or
-                        WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                    params.blurBehindRadius = dp(BLUR_DP)
-                }
-            } catch (_: Exception) {
-                // A device that reports blur but refuses the radius: the card
-                // stays translucent, just not frosted.
-            }
-        }
+        // No FLAG_BLUR_BEHIND: Android blurs « the whole screen behind the
+        // window » with it, and with it the bar and the card stopped Waze from
+        // taking any touch on a Pixel, while the round button (never blurred)
+        // let the map be used (2026-12-14; the native app's mobile.md).
         return params
     }
 
