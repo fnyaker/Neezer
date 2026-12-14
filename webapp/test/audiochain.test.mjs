@@ -275,3 +275,30 @@ test("valueAt follows the spec's curve interpolation", () => {
 });
 
 S.crossfadeEnabled.set(false);
+
+test("a lagging audio thread: the wait for a ramp ends with the AUDIO clock, not the wall clock", async () => {
+  // On a loaded machine the context renders late: wall clock passes the ramp's
+  // end while the audio thread is still inside it. The net used to resolve at
+  // the fade + 0.25 s of wall clock, and a retiring title was stopped where
+  // its ramp had got to (CI, 2026-12-14: 0.529 of full level, one step).
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const t0 = ctx.currentTime;
+  let resolved = false;
+  const done = G.fadeDone(el, 0.05).then(() => (resolved = true));
+  await sleep(450); // past 0.05 + 0.25 s of wall clock; the audio clock has not moved
+  assert.equal(resolved, false, "resolved while the audio thread was still inside the ramp");
+  ctx.currentTime = t0 + 0.06; // the audio thread catches up past the ramp's end
+  await sleep(400);
+  assert.equal(resolved, true, "still waiting once the ramp was rendered");
+  await done;
+
+  // A context that stops rendering does not hold the caller: suspended, the
+  // net resolves at once.
+  resolved = false;
+  const again = G.fadeDone(el, 0.05).then(() => (resolved = true));
+  ctx.state = "suspended";
+  await sleep(400);
+  ctx.state = "running";
+  assert.equal(resolved, true, "a suspended context held the wait");
+  await again;
+});

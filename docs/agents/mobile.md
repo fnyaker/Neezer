@@ -6795,6 +6795,16 @@ la mesure, le plafond et le dépassement. C'est ce qui manquait: le doublement M
 jouait, et ne rougissait nulle part. Le même passage vérifie les **quatre** APK (signature v1/v2/v3,
 alignement, id de paquet) et qu'ils s'accordent sur `versionCode`.
 
+**Nouvelle référence, 2026-12-14.** Les plafonds datent d'une mesure, pas d'une cible : trois semaines
+de lots (jusqu'à #523) avaient ajouté 5,1 % à la bibliothèque et `armeabi-v7a` a dépassé de 10 424 B sur
+`master` seulement (une PR ne construit que x86_64 : un dépassement d'une autre ABI ne se voit qu'après
+la fusion). Rien n'y était une régression. Le dernier pas, #522 (+61 KB par ABI), se décompose ainsi,
+build release hôte : ~38 KB pour ses fonctions (recherche YouTube élargie, liens partagés, leur glu
+UniFFI) et 22,5 KB pour `nz_model::decode`, ramenés à 13 KB le jour même (un seul appel à serde_json par
+type, le reste hors ligne). La règle n'a pas bougé : plafond = mesuré (`master` af4fc27) + ~5 %, les
+deux références dans l'en-tête de `size-guard.sh`. À la prochaine fois : vérifier que la croissance vient
+de fonctions livrées (diff des lots), mesurer ce qui se coupe sans perte, puis seulement re-mesurer.
+
 **Règles qu'une mesure a apprises** (chacune a coûté un build):
 
 - **Avec `codegen-units = 1`, `lto = "fat"` ne change RIEN**: +384 B et 3,5× le temps de lien. Le

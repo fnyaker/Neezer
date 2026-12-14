@@ -1131,7 +1131,17 @@ const GUARD_RAMP = 0.06;
 // wall clock can elapse with only part of the ramp rendered, and whoever was
 // waiting (a retiring title, a softened skip) then cut the element at 0.38
 // of its level (measured in test/gainramp/run.mjs, a burst of « Suivant »).
+//
+// And the net itself waits for the AUDIO clock, not the wall clock: when it
+// fires while the context still runs and its `currentTime` has not reached the
+// ramp's end, the audio thread is behind (a loaded machine renders late), and
+// it waits for what is left of the ramp instead of letting the caller cut it
+// (measured on CI, 2026-12-14: a title fading out from 0.675 was stopped at
+// 0.529, a step of the whole remaining level; test/output.test.mjs « a lagging
+// audio thread »). `FADE_DONE_CAP` past the fade bounds the wait for a context
+// whose clock stopped while it claims to run.
 const FADE_DONE_SLACK = 0.25;
+const FADE_DONE_CAP = 5;
 export function fadeDone(el, seconds) {
   if (!el || !(seconds > 0)) return Promise.resolve();
   const strip = strips.get(el);
@@ -1156,7 +1166,18 @@ export function fadeDone(el, seconds) {
       }
       resolve();
     };
-    const timer = setTimeout(finish, (seconds + FADE_DONE_SLACK) * 1000);
+    const end = ctx.currentTime + seconds;
+    const giveUpAt = Date.now() + (seconds + FADE_DONE_CAP) * 1000;
+    const net = () => {
+      if (done) return;
+      const left = end - ctx.currentTime;
+      if (ctx.state === "running" && left > 0.003 && Date.now() < giveUpAt) {
+        timer = setTimeout(net, (left + FADE_DONE_SLACK) * 1000);
+        return;
+      }
+      finish();
+    };
+    let timer = setTimeout(net, (seconds + FADE_DONE_SLACK) * 1000);
     try {
       node = ctx.createConstantSource ? ctx.createConstantSource() : ctx.createOscillator();
       // Pulled by the destination (an unconnected source may never be
