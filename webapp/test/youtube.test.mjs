@@ -63,3 +63,49 @@ test("the real rate is asked of our server once per track, and never for Deezer"
   assert.equal(await realBitrate({ ...yt, deezer_id: "other", bitrate: 150 }), 150);
   assert.deepEqual(asked, ["/api/track/" + yt.deezer_id + "/probe"]);
 });
+
+// -- a YouTube video link in the search box (lib/youtube.js#videoLink) ----------
+// The same shapes the server reads (tests/test_youtube_links.py).
+
+import { videoLink } from "../src/lib/youtube.js";
+
+test("every YouTube video link shape names its video", () => {
+  const vid = "dQw4w9WgXcQ";
+  for (const link of [
+    `https://www.youtube.com/watch?v=${vid}`,
+    `https://youtube.com/watch?v=${vid}&t=42s`,
+    `http://m.youtube.com/watch?feature=share&v=${vid}`,
+    `https://music.youtube.com/watch?v=${vid}&si=abc`,
+    `https://youtu.be/${vid}?si=XyZ`,
+    `youtu.be/${vid}`,
+    `  www.youtube.com/watch?v=${vid}  `,
+    `https://www.youtube.com/shorts/${vid}`,
+    `https://www.youtube.com/embed/${vid}?start=3`,
+    `https://www.youtube.com/live/${vid}`,
+    `HTTPS://WWW.YOUTUBE.COM/watch?v=${vid}`,
+  ]) {
+    assert.equal(videoLink(link), vid, link);
+  }
+});
+
+test("anything else is a search, not a video link", () => {
+  const vid = "dQw4w9WgXcQ";
+  for (const text of [
+    "",
+    vid, // eleven letters typed are a search
+    "alors on danse",
+    `https://www.youtube.com/watch?v=${vid.slice(1)}`,
+    "https://www.youtube.com/playlist?list=PL1",
+    "https://www.youtube.com/@RickAstleyYT",
+    `https://evil.example/watch?v=${vid}`,
+    `https://youtube.com.evil.example/watch?v=${vid}`,
+    `https://youtube.com@evil.example/watch?v=${vid}`,
+    `https://user:pw@youtube.com/watch?v=${vid}`,
+    `https://youtube.com:8443/watch?v=${vid}`,
+    `javascript://youtube.com/watch?v=${vid}`,
+    `https://youtu.be/${vid}/extra`,
+    `https://www.youtube.com/watch?v=${vid} et la suite`,
+  ]) {
+    assert.equal(videoLink(text), null, text);
+  }
+});

@@ -15,6 +15,8 @@
 //! | [`link`] | `lib/linkimport.js#playlistLink` (a pasted link is an import) |
 //! | [`Core::search`], [`Core::cached_search`] | `Search.svelte#run`, the visit's copy |
 //! | [`Core::youtube_hits`] | `Search.svelte#runYoutube` |
+//! | [`Core::youtube_wide`] | « Chercher plus largement sur YouTube » (`Search.svelte#runWide`) |
+//! | [`Core::youtube_video`] | a shared YouTube link (the Android share sheet) |
 //! | [`Core::search_as_radio`] | `Search.svelte#launchRadio` |
 //!
 //! # The request budget (rule 3)
@@ -60,7 +62,9 @@ use serde::{Deserialize, Serialize};
 
 pub use link::{PlaylistLink, playlist_link};
 pub use radio::{RADIO_MIN_RESULTS, RadioContext, Seed, offer_radio};
-pub use rank::{CATALOGUE_MIN, Top, YOUTUBE_MIN, match_score, recording_key, top_result};
+pub use rank::{
+    CATALOGUE_MIN, Top, YOUTUBE_MIN, match_score, recording_key, top_result, wide_hits,
+};
 pub use wire::{Highlight, highlight_parts};
 
 use crate::core::{Core, CoreError};
@@ -68,6 +72,9 @@ use crate::lists::Row;
 
 /// The tag every request of this screen is counted under (`NzCore::stats`).
 pub const TAG_SEARCH: &str = "search";
+/// Under this many YouTube rows kept in the list, the screen offers « Chercher
+/// plus largement sur YouTube » (the owner's « peu ou rien »).
+pub const WIDE_OFFER_BELOW: u32 = 3;
 /// How many terms the device remembers (`Search.svelte#RECENT_MAX`).
 pub const RECENT_MAX: usize = 5;
 /// `Search.svelte#TOP_TRACKS`: ten titles is the most that still reads as a
@@ -177,6 +184,21 @@ pub enum YoutubeFailure {
     Offline,
     /// Anything else the server answered.
     Failed,
+}
+
+/// The answer of « Chercher plus largement sur YouTube »: the videos the strict
+/// list did not show, best match first ([`rank::wide_hits`]).
+///
+/// A failure is a STATE, as for the fallback: the list above stays, and the
+/// section says why with « Réessayer ».
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WideYoutube {
+    /// The term this answer is FOR (trimmed): a new query never shows it.
+    pub term: String,
+    pub rows: Vec<Row>,
+    /// How many hits the server sent, before what was on screen was removed.
+    pub received: u32,
+    pub failure: Option<YoutubeFailure>,
 }
 
 /// Everything the search screen draws, in one answer.
@@ -472,6 +494,90 @@ impl Core {
         Ok(self.build(&stored, true))
     }
 
+    /// « Chercher plus largement sur YouTube »: `GET /api/youtube/search?q=&wide=1`,
+    /// ONE request on the `User` lane, counted under [`TAG_SEARCH`].
+    ///
+    /// The hits are NOT held to [`YOUTUBE_MIN`] (the person asked for
+    /// everything); what the list already shows for the term is removed — the
+    /// same identity or the same recording — and the rest is sorted best match
+    /// first ([`rank::wide_hits`]). `fallback` is the screen's chip: with it off
+    /// the plain fallback's videos are not on screen, so they may come back here.
+    ///
+    /// Not kept on disk: it is one press's answer, and the next visit's list is
+    /// the strict one again. A failure — no link included — is
+    /// [`WideYoutube::failure`], never an error.
+    pub async fn youtube_wide(&self, term: &str, fallback: bool) -> WideYoutube {
+        let term = term.trim();
+        let mut answer = WideYoutube {
+            term: term.to_owned(),
+            ..WideYoutube::default()
+        };
+        if term.len() < MIN_TERM {
+            return answer;
+        }
+        let api = match self.api() {
+            Ok(api) => Arc::new(api.with_tag(TAG_SEARCH)),
+            Err(cause) => {
+                answer.failure = Some(youtube_failure(&cause));
+                return answer;
+            }
+        };
+        let before = wire::totals(&api);
+        let fetched = wire::fetch_youtube_wide(&api, term).await;
+        wire::note_traffic(self, &api, before);
+        let hits = match fetched {
+            Ok(hits) => hits,
+            Err(cause) => {
+                tracing::debug!(%cause, "the wide YouTube search failed");
+                answer.failure = Some(youtube_failure(&cause));
+                return answer;
+            }
+        };
+        answer.received = hits.len() as u32;
+        // What the list shows for this term, exactly as `build` weaves it.
+        let shown = match wire::read_snapshot(self, term, Scope::Library) {
+            Some(stored) => {
+                let youtube: &[nz_model::Track] = if stored.youtube_answered && fallback {
+                    &stored.youtube
+                } else {
+                    &[]
+                };
+                rank::rank_search_results(term, &stored.catalogue.tracks, youtube).tracks
+            }
+            None => Vec::new(),
+        };
+        answer.rows = rank::wide_hits(term, &shown, &hits)
+            .iter()
+            .enumerate()
+            .map(|(position, track)| wire::row(track, position as u32))
+            .collect();
+        answer
+    }
+
+    /// A shared YouTube link, as ONE playable row: `GET /api/youtube/video?url=<id>`
+    /// on the `User` lane (the share sheet's tap is the action just taken),
+    /// counted under [`TAG_SEARCH`].
+    ///
+    /// `link` is the share's whole text or a bare id ([`links::youtube_video_id`]).
+    /// Not a YouTube video: [`CoreError::Invalid`] with « Ce lien n'est pas une
+    /// vidéo YouTube. » and **no request**. The server's refusals come back as
+    /// the sentence the person reads ([`video_error`]): the server's own words
+    /// when it gave some, never « Deezer : … ». The row streams through
+    /// `/api/stream/<deezer_id>` like any YouTube search hit.
+    pub async fn youtube_video(&self, link: &str) -> Result<Row, CoreError> {
+        let Some(id) = crate::links::youtube_video_id(link) else {
+            return Err(CoreError::Invalid {
+                detail: NOT_A_VIDEO.to_owned(),
+            });
+        };
+        let api = Arc::new(self.api()?.with_tag(TAG_SEARCH));
+        let before = wire::totals(&api);
+        let answer = wire::fetch_youtube_video(&api, &id).await;
+        wire::note_traffic(self, &api, before);
+        let track = answer.map_err(video_error)?;
+        Ok(wire::row(&track, 0))
+    }
+
     /// « Lancer la radio »: the titles to play NOW, and the context the player
     /// keeps (`queryradio.js#relevantTracks`, `#radioSeed`, `#radioContext`).
     ///
@@ -740,6 +846,60 @@ impl Core {
         format!("search.recent.{}", owner(self))
     }
 }
+
+/// The sentence of a share that names no YouTube video (the owner's words).
+pub const NOT_A_VIDEO: &str = "Ce lien n'est pas une vidéo YouTube.";
+/// A video the server no longer finds (`404` with its JSON refusal).
+pub const VIDEO_GONE: &str = "Cette vidéo YouTube n'est plus disponible.";
+
+/// A refusal of `GET /api/youtube/video`, in the words the person reads.
+///
+/// `nz_error_text` prints an `Invalid`'s detail as it is, so each known refusal
+/// becomes one: the server's own sentence for a YouTube refusal (`X-NS-Error`:
+/// « YouTube est désactivé sur ce serveur », « Vous n'avez pas accès à YouTube
+/// sur ce serveur », « YouTube est injoignable ») — a `Provider` would have
+/// printed « Deezer : … ». A `404` that says nothing but « Not Found » (Flask's
+/// page, or werkzeug's name for it) is a server that predates the route (rule
+/// 7): `Unsupported`, not a dead video. The link, the session and a dated wait
+/// keep their own variants.
+fn video_error(cause: CoreError) -> CoreError {
+    let invalid = |detail: &str| CoreError::Invalid {
+        detail: detail.to_owned(),
+    };
+    match cause {
+        CoreError::Provider { status, detail, .. } => {
+            let detail = detail.trim();
+            if !detail.is_empty() && !detail.starts_with("HTTP ") {
+                invalid(detail)
+            } else if status == 403 {
+                invalid(DENIED)
+            } else {
+                invalid(UNAVAILABLE)
+            }
+        }
+        CoreError::Server { status: 400, .. } => invalid(NOT_A_VIDEO),
+        CoreError::Server {
+            status: 404,
+            detail,
+        } => {
+            let detail = detail.trim();
+            if detail.is_empty() || detail.eq_ignore_ascii_case("not found") {
+                CoreError::Unsupported {
+                    feature: "la lecture des liens YouTube".to_owned(),
+                }
+            } else {
+                invalid(VIDEO_GONE)
+            }
+        }
+        CoreError::Server { status: 403, .. } => invalid(DENIED),
+        CoreError::Server { status: 503, .. } => invalid(UNAVAILABLE),
+        other => other,
+    }
+}
+
+/// The fallback's two refusals, as `SearchScreen.kt#sentenceOf` says them.
+const DENIED: &str = "Vous n'avez pas accès à YouTube sur ce serveur.";
+const UNAVAILABLE: &str = "YouTube ne répond pas pour le moment.";
 
 /// The cause of a failed fallback, as the screen's state.
 fn youtube_failure(cause: &CoreError) -> YoutubeFailure {

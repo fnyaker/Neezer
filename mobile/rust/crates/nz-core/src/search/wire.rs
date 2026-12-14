@@ -142,6 +142,32 @@ pub(super) async fn fetch_youtube(api: &Api, term: &str) -> Result<Vec<Track>, C
     Ok(api.youtube_search(term).await?.tracks)
 }
 
+/// `GET /api/youtube/search?q=&wide=1` — « Chercher plus largement sur
+/// YouTube »: ONE YouTube request on the server (videos too, not only the
+/// songs), on [`nz_api::Lane::User`] — the person pressed the button and waits.
+/// The same refusals as the plain fallback (`503`/`403` with `X-NS-Error`,
+/// `429`), so the screen says the same sentences. An older server ignores
+/// `wide` and answers its plain search: still hits, never an error (rule 7).
+pub(super) async fn fetch_youtube_wide(api: &Api, term: &str) -> Result<Vec<Track>, CoreError> {
+    let path = format!("/youtube/search?q={}&wide=1", encode(term));
+    let answer: nz_model::TrackList = api.get(Lane::User, &path).await?.value;
+    Ok(answer.tracks)
+}
+
+/// `GET /api/youtube/video?url=<id>` — one shared video as a playable track
+/// (`{"track": …}`), on [`nz_api::Lane::User`]: the share sheet's tap is the
+/// action just taken. Only the video's id is sent, never the share's tracking
+/// parameters.
+pub(super) async fn fetch_youtube_video(api: &Api, video_id: &str) -> Result<Track, CoreError> {
+    #[derive(Deserialize)]
+    struct OneTrack {
+        track: Track,
+    }
+    let path = format!("/youtube/video?url={}", encode(video_id));
+    let answer: OneTrack = api.get(Lane::User, &path).await?.value;
+    Ok(answer.track)
+}
+
 /// `GET /api/search/podcasts?q=` — the shows only (the admin's "Émissions").
 pub(super) async fn fetch_shows(api: &Api, term: &str) -> Result<Vec<PodcastCard>, CoreError> {
     Ok(api.search_podcasts(term).await?.podcasts)

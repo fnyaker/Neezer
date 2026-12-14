@@ -205,3 +205,27 @@ test("with nothing close in the catalogue, the radio edit is promoted", () => {
   assert.equal(out.promoted, 1);
   assert.equal(out.tracks[0].title, "Alors on danse (Radio Edit)");
 });
+
+// -- the wide search's section (lib/searchrank.js#wideResults) -----------------
+
+import { wideResults } from "../src/lib/searchrank.js";
+
+test("the wide videos drop what is already listed and keep every other one, best first", () => {
+  const S = "alors on danse stromae";
+  const shown = [deezer("Alors on danse", "Stromae"), yt("Alors on danse (Radio Edit)", "Stromae", { youtube_id: "AAAAAAAAAAA" })];
+  const wide = [
+    yt("Alors on danse (Live à Montréal)", "Stromae", { deezer_id: "w1", youtube_id: "BBBBBBBBBBB" }),
+    yt("Alors on danse (Clip officiel)", "Stromae", { deezer_id: "w2", youtube_id: "CCCCCCCCCCC" }), // = the Deezer row
+    yt("Alors on danse (Radio Edit)", "Stromae", { deezer_id: "w3", youtube_id: "AAAAAAAAAAA" }), // the same video
+    yt("Tuto danse", "Danse Académie", { deezer_id: "w4", youtube_id: "DDDDDDDDDDD" }),
+    yt("Stromae - Alors on danse (Official Video)", "StromaeVEVO", { deezer_id: "w5", youtube_id: "EEEEEEEEEEE" }),
+    yt("Alors on danse (Live à Montréal)", "Stromae", { deezer_id: "w6", youtube_id: "FFFFFFFFFFF" }), // a repeat
+  ];
+  const out = wideResults(S, shown, wide).map((t) => t.deezer_id);
+  // Nothing dropped for scoring low ("Tuto danse" stays, last).
+  assert.deepEqual(out, ["w5", "w1", "w4"]);
+  const scores = wideResults(S, shown, wide).map((t) => matchScore(S, t));
+  for (let i = 1; i < scores.length; i++) assert.ok(scores[i - 1] >= scores[i]);
+  assert.ok(scores.at(-1) < YOUTUBE_MIN);
+  assert.deepEqual(wideResults(S, shown, null), []);
+});

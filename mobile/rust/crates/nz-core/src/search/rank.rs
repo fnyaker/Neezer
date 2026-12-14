@@ -32,7 +32,13 @@ use nz_model::{Album, Artist, PodcastCard, Track};
 /// The main source's bar: below it, a catalogue row is not a comparable match.
 pub const CATALOGUE_MIN: f64 = 0.5;
 /// YouTube's bar: a video must be a real match, not just a word in its title.
-pub const YOUTUBE_MIN: f64 = 0.75;
+///
+/// 0.6 since 2026-12-14 (was 0.75, the owner: « un peu plus tolérant »): a title
+/// typed whole with its artist and ONE version marker nobody typed (0.9 × 0.72 =
+/// 0.648) now clears it, two markers (≤ 0.43) still do not. Still above
+/// [`CATALOGUE_MIN`], and a video still only LEADS when strictly closer than the
+/// best catalogue answer.
+pub const YOUTUBE_MIN: f64 = 0.6;
 
 /// How many leading answers are candidates for the "best result" card
 /// (`searchrank.js#topResult`'s `slice(0, 3)`: the catalogue lists by
@@ -198,11 +204,21 @@ fn overlap_f1(asked: &BTreeSet<String>, got: &BTreeSet<String>) -> f64 {
 
 /// A version marker the query did not ask for demotes a title. Capped at three
 /// steps so a pile of suffixes cannot reach zero.
+///
+/// "Radio Edit" is ONE marker, not two: the two words name a single version (the
+/// single's cut), and counting them twice sank « Alors on danse (Radio Edit) »
+/// to 0.45 for « alors on danse stromae » (`searchrank.js#variantPenalty`, the
+/// same rule).
 fn variant_penalty(title_words: &[String], asked: &BTreeSet<String>) -> f64 {
-    let extra = title_words
+    let unasked: Vec<&str> = title_words
         .iter()
         .filter(|word| VARIANT.contains(&word.as_str()) && !asked.contains(*word))
-        .count();
+        .map(String::as_str)
+        .collect();
+    let mut extra = unasked.len();
+    if unasked.contains(&"radio") && unasked.contains(&"edit") {
+        extra -= 1;
+    }
     if extra == 0 {
         1.0
     } else {
@@ -466,6 +482,37 @@ pub fn rank_search_results(query: &str, catalogue: &[Track], youtube: &[Track]) 
     ranked
 }
 
+/// The wide YouTube search's hits (`GET /api/youtube/search?wide=1`), as the
+/// « Vidéos YouTube » section draws them.
+///
+/// NOT filtered by [`YOUTUBE_MIN`]: the person asked for « absolument tout »
+/// after the strict list found little. A hit is dropped only when it is already
+/// on screen — the same identity, or the same recording once the cosmetic
+/// decorations are stripped ([`recording_key`]) — or repeats an earlier hit; the
+/// rest is sorted by [`match_score`], best first, stable (the provider's order
+/// breaks a tie).
+pub fn wide_hits(query: &str, shown: &[Track], wide: &[Track]) -> Vec<Track> {
+    let mut ids: BTreeSet<String> = shown.iter().map(identity).collect();
+    let mut seen: BTreeSet<String> = shown
+        .iter()
+        .map(recording_key)
+        .filter(|key| !key.is_empty())
+        .collect();
+    let mut kept: Vec<(Track, f64)> = Vec::new();
+    for track in wide {
+        if !ids.insert(identity(track)) {
+            continue;
+        }
+        let key = recording_key(track);
+        if !key.is_empty() && !seen.insert(key) {
+            continue;
+        }
+        kept.push((track.clone(), match_score(query, track)));
+    }
+    kept.sort_by(|a, b| b.1.total_cmp(&a.1));
+    kept.into_iter().map(|(track, _)| track).collect()
+}
+
 /// A row's own identity, as the wire names it: its row UUID when the library
 /// holds it, else the provider's id (`trackkey.js#trackKey`'s rule, without the
 /// UUID hash: two forms of one row always share their [`recording_key`]).
@@ -627,11 +674,15 @@ mod tests {
     }
 
     #[test]
-    fn another_artist_does_not_clear_youtubes_bar() {
+    fn another_artist_scores_below_the_right_one_and_a_partial_title_by_it_is_dropped() {
         let right = match_score(Q, &youtube("Dernière danse", "Indila"));
         let wrong = match_score(Q, &youtube("Dernière danse", "The Cover Band"));
-        assert!(wrong < right);
-        assert!(wrong < YOUTUBE_MIN, "the wrong artist scored {wrong}");
+        assert!(wrong < right, "{wrong} vs {right}");
+        // Since the bar is 0.6, the whole title by another artist (0.733) is kept
+        // — after the catalogue, never promoted over an exact answer; a part of
+        // the title by another artist (0.417) is not.
+        let partial = match_score(Q, &youtube("Danse", "The Cover Band"));
+        assert!(partial < YOUTUBE_MIN, "the wrong artist scored {partial}");
     }
 
     #[test]
@@ -646,8 +697,13 @@ mod tests {
         ] {
             let score = match_score(Q, &youtube(title, "Indila"));
             assert!(score < plain, "{title}: {score} vs {plain}");
-            assert!(score < YOUTUBE_MIN, "{title} scored {score}");
+            // One marker nobody typed: 0.9 × 0.72 = 0.648, kept since the bar
+            // is 0.6 — below the plain title, so after it.
+            assert!(score >= YOUTUBE_MIN, "{title} scored {score}");
         }
+        // Two markers nobody typed stay under the bar (0.833 × 0.72² = 0.43).
+        let two = match_score(Q, &youtube("Dernière danse (Live Remix)", "Indila"));
+        assert!(two < YOUTUBE_MIN, "two markers scored {two}");
         // Typing "live" asks for that recording, so it is not a version.
         assert!(
             match_score(
@@ -735,12 +791,65 @@ mod tests {
             Q,
             std::slice::from_ref(&deezer),
             &[
-                youtube("Dernière danse (Live)", "Indila"),
-                youtube("Dernière danse", "The Cover Band"),
+                youtube("Dernière danse (Live Remix)", "Indila"),
+                youtube("Danse", "The Cover Band"),
             ],
         );
         assert_eq!(out.tracks, vec![deezer]);
         assert_eq!(out.dropped, 2);
+    }
+
+    /// The owner's case (2026-12-14): « alors on danse stromae » found nothing on
+    /// YouTube because "Radio Edit" counted as two versions (0.875 × 0.72² =
+    /// 0.45). One marker now: 0.875 × 0.72 = 0.63, over the 0.6 bar.
+    #[test]
+    fn a_radio_edit_is_one_version_marker_and_clears_the_bar() {
+        let query = "alors on danse stromae";
+        let edit = youtube("Alors on danse (Radio Edit)", "Stromae");
+        let score = match_score(query, &edit);
+        assert!((score - 0.875 * 0.72).abs() < 1e-9, "scored {score}");
+        assert!(score >= YOUTUBE_MIN);
+        let out = rank_search_results(query, &[], std::slice::from_ref(&edit));
+        assert_eq!(out.tracks, vec![edit], "kept, not dropped");
+        // Each word alone is still one marker, and a third word is a second one.
+        let radio = match_score(query, &youtube("Alors on danse (Radio)", "Stromae"));
+        let cut = match_score(query, &youtube("Alors on danse (Edit)", "Stromae"));
+        let remix = match_score(
+            query,
+            &youtube("Alors on danse (Radio Edit Remix)", "Stromae"),
+        );
+        assert!(radio > score, "two words of title against one: {radio}");
+        assert!(cut > score);
+        assert!(remix < score && remix < YOUTUBE_MIN, "remix scored {remix}");
+    }
+
+    /// The wide search: nothing already on screen comes back, two uploads of
+    /// one recording are one line, and no score bar — the best match first.
+    #[test]
+    fn the_wide_hits_skip_what_is_shown_and_keep_everything_else_best_first() {
+        let deezer = catalogue("Dernière danse", "Indila");
+        let shown_video = youtube("Dernière danse (Live)", "Indila");
+        let wide = [
+            youtube("Indila en concert à Paris", "Fan Channel"),
+            youtube("Dernière danse (Clip officiel)", "Indila"),
+            youtube("Dernière danse (Live)", "Indila"),
+            youtube("Dernière danse (Piano Cover)", "Indila"),
+            youtube("Dernière danse (Piano Cover)", "Indila"),
+            youtube("Dernière danse (Lyrics)", "Indila Lyrics"),
+        ];
+        let out = wide_hits(Q, &[deezer, shown_video], &wide);
+        let titles: Vec<&str> = out.iter().map(|track| track.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Dernière danse (Lyrics)",
+                "Dernière danse (Piano Cover)",
+                "Indila en concert à Paris",
+            ],
+            "the clip is the catalogue's recording, the live is on screen, the \
+             second cover is the same id; a weak hit is kept, last"
+        );
+        assert!(match_score(Q, &out[2]) < YOUTUBE_MIN, "no bar on the wide list");
     }
 
     #[test]

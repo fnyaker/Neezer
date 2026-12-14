@@ -245,3 +245,36 @@ export function rankSearchResults(query, catalogue = [], youtube = []) {
     dropped,
   };
 }
+
+/**
+ * The wide search's videos (« Chercher plus largement sur YouTube »), for the
+ * « Vidéos YouTube » section under the titles: what is already in the list
+ * above (same id, same video, or the same recording once its decorations are
+ * stripped) and repeats are dropped; the rest is sorted by `matchScore`, best
+ * first (YouTube's own order on a tie), and NOT filtered by YOUTUBE_MIN — the
+ * person asked to see everything YouTube has, the bar is what hid it.
+ */
+export function wideResults(query, shown = [], wide = []) {
+  const above = Array.isArray(shown) ? shown : [];
+  const ids = new Set();
+  const keys = new Set();
+  const note = (t) => {
+    if (t?.deezer_id) ids.add(String(t.deezer_id));
+    if (t?.youtube_id) ids.add("yt:" + t.youtube_id);
+    const key = recordingKey(t);
+    if (key) keys.add(key);
+  };
+  for (const t of above) note(t);
+  const kept = [];
+  (Array.isArray(wide) ? wide : []).forEach((t, i) => {
+    if (!t) return;
+    if (t.deezer_id && ids.has(String(t.deezer_id))) return;
+    if (t.youtube_id && ids.has("yt:" + t.youtube_id)) return;
+    const key = recordingKey(t);
+    if (key && keys.has(key)) return;
+    note(t);
+    kept.push({ track: t, score: matchScore(query, t), i });
+  });
+  kept.sort((a, b) => b.score - a.score || a.i - b.i);
+  return kept.map((k) => k.track);
+}

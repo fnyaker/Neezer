@@ -53,3 +53,39 @@ export async function realBitrate(track) {
     return 0;
   }
 }
+
+// -- a YouTube video link typed or pasted into the search box -----------------
+//
+// Only RECOGNISES one, to ask /api/youtube/video instead of searching YouTube
+// for the link's text; the server reads the link again and is the judge
+// (neezer/deezer/youtube.py#video_id_from_link — the same shapes). A link with
+// a playlist in it (`&list=`) is lib/linkimport.js's import offer, not this.
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const LINK_HOSTS = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"]);
+const SHORT_HOSTS = new Set(["youtu.be", "www.youtu.be"]);
+const PATH_KINDS = new Set(["shorts", "embed", "live", "v"]);
+
+/** The video id a YouTube video link names, or null (a bare id is NOT a link
+ *  here: eleven letters typed into a search box are a search). */
+export function videoLink(text) {
+  let raw = String(text || "").trim();
+  if (!raw || raw.length > 2048 || /\s/.test(raw)) return null;
+  if (!raw.includes("://")) raw = "https://" + raw;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.username || u.password || (u.port && u.port !== "80" && u.port !== "443")) return null;
+  const host = u.hostname.toLowerCase();
+  const segs = u.pathname.split("/").filter(Boolean);
+  let id = null;
+  if (SHORT_HOSTS.has(host)) id = segs.length === 1 ? segs[0] : null;
+  else if (LINK_HOSTS.has(host)) {
+    if (segs.length === 1 && segs[0] === "watch") id = u.searchParams.get("v");
+    else if (segs.length === 2 && PATH_KINDS.has(segs[0])) id = segs[1];
+  }
+  return id && VIDEO_ID.test(id) ? id : null;
+}
