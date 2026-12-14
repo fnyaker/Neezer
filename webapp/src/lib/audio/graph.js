@@ -1132,17 +1132,19 @@ const GUARD_RAMP = 0.06;
 // waiting (a retiring title, a softened skip) then cut the element at 0.38
 // of its level (measured in test/gainramp/run.mjs, a burst of « Suivant »).
 //
-// And the net itself waits for the AUDIO clock, not the wall clock: when it
-// fires while the context still runs and its `currentTime` has not reached the
-// ramp's end, the audio thread is behind (a loaded machine renders late), and
-// it waits for what is left of the ramp instead of letting the caller cut it
-// (measured on CI, 2026-12-14: a title fading out from 0.675 was stopped at
-// 0.529, a step of the whole remaining level; test/output.test.mjs « a lagging
-// audio thread »). `FADE_DONE_CAP` past the fade bounds the wait for a context
-// whose clock stopped while it claims to run.
+// `audioClock`: the net then goes by the AUDIO clock — when it fires while the
+// context still runs and its `currentTime` has not reached the ramp's end, the
+// audio thread is behind (a loaded machine renders late), and it waits for
+// what is left of the ramp, at most `FADE_DONE_CAP` more. ONLY for a title
+// leaving the air (`Player.svelte#retireElement`): its timer cut it where its
+// ramp had got to (CI, 2026-12-14: a title fading out from 0.675 stopped at
+// 0.529, one step). Never for a wait a person is behind: a « Suivant » awaits
+// this, and on the audio clock a lagging context held the tap until the next
+// one replaced it (CI, same day, flowfade: 2 moves for 3 taps). A tap plays
+// NOW (rule 1); a late click on an overloaded machine is the lesser harm.
 const FADE_DONE_SLACK = 0.25;
-const FADE_DONE_CAP = 5;
-export function fadeDone(el, seconds) {
+const FADE_DONE_CAP = 1.5;
+export function fadeDone(el, seconds, { audioClock = false } = {}) {
   if (!el || !(seconds > 0)) return Promise.resolve();
   const strip = strips.get(el);
   if (!strip) {
@@ -1171,7 +1173,7 @@ export function fadeDone(el, seconds) {
     const net = () => {
       if (done) return;
       const left = end - ctx.currentTime;
-      if (ctx.state === "running" && left > 0.003 && Date.now() < giveUpAt) {
+      if (audioClock && ctx.state === "running" && left > 0.003 && Date.now() < giveUpAt) {
         timer = setTimeout(net, (left + FADE_DONE_SLACK) * 1000);
         return;
       }
