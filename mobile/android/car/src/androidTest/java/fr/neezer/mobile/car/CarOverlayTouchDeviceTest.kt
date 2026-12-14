@@ -221,10 +221,14 @@ class CarOverlayTouchDeviceTest {
     }
 
     private fun tap(x: Int, y: Int) {
+        // Both events carry the time they are injected at: an UP stamped in the
+        // future made the NEXT tap's DOWN older than it, and the dispatcher
+        // dropped that DOWN as out of order (run 49366262657, the bar's first
+        // point right after the warm-up tap on the same spot).
         val down = SystemClock.uptimeMillis()
         val ui = instrumentation.uiAutomation
-        for ((action, time) in listOf(MotionEvent.ACTION_DOWN to down, MotionEvent.ACTION_UP to down + 40)) {
-            val event = MotionEvent.obtain(down, time, action, x.toFloat(), y.toFloat(), 0)
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x.toFloat(), y.toFloat(), 0)
             event.source = InputDevice.SOURCE_TOUCHSCREEN
             ui.injectInputEvent(event, true)
             event.recycle()
