@@ -158,9 +158,6 @@ class CarOverlayTouchDeviceTest {
         scenario: ActivityScenario<TouchProbeActivity>,
         points: List<Pair<Int, Int>>,
     ): List<Pair<Int, Int>> {
-        val screen = screenSize()
-        // Off the grid, and above any card (their tops sit below 50 %).
-        warmUp(scenario, screen.x / 2 to (screen.y * 0.38f).toInt())
         // Each point gets up to five taps. A window that takes the touch takes
         // it EVERY time; the emulator also loses a short run of taps now and
         // then with no card at all (run 49376433989: four in a row on the
@@ -174,32 +171,6 @@ class CarOverlayTouchDeviceTest {
                 scenario.onActivity { a -> landed = a.landed.toList() }
                 landed.any { (lx, ly) -> abs(lx - x) <= 2 && abs(ly - y) <= 2 }
             }
-        }
-    }
-
-    /**
-     * The FIRST injected tap of a fresh screen is dropped on this emulator,
-     * card or no card (runs 49361295542 and 49363924625: the control lost
-     * exactly its first point each time; run 49368512356 lost the next one
-     * after a single landed warm-up). Tap one point off the grid until two
-     * land in a row, then count.
-     */
-    private fun warmUp(scenario: ActivityScenario<TouchProbeActivity>, point: Pair<Int, Int>) {
-        // Two spots 120 px apart, in turn: a tap repeated on the SAME spot is
-        // dropped every other time on this emulator (run 49370950636: one
-        // spot, landed/lost alternating, never two in a row).
-        var inARow = 0
-        var turn = 0
-        waitUntil("l'écran sous la carte reçoit deux appuis de suite") {
-            var before = 0
-            scenario.onActivity { before = it.downs.get() }
-            val dx = if (turn++ % 2 == 0) 0 else 120
-            tap(point.first + dx, point.second)
-            instrumentation.waitForIdleSync()
-            var after = 0
-            scenario.onActivity { after = it.downs.get() }
-            inARow = if (after > before) inARow + 1 else 0
-            inARow >= 2
         }
     }
 

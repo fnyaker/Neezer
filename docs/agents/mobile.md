@@ -10240,7 +10240,7 @@ fonctionnait sur le téléphone de la personne : toutes les tailles ont maintena
 **Ce que l'injection d'appuis apprend** (cinq runs rouges avant la mesure) : des événements construits
 à la main et passés à `UiAutomation.injectInputEvent` perdaient un appui sur deux sur l'émulateur,
 carte ou pas (le témoin sans carte échouait aussi). Le test tape avec la commande de la plateforme,
-`input touchscreen tap x y`, amorce jusqu'à deux appuis reçus de suite, donne à chaque point jusqu'à
+`input touchscreen tap x y`, donne à chaque point jusqu'à
 cinq appuis (une fenêtre qui prend le toucher le prend à chaque fois ; l'émulateur, lui, perd parfois
 une courte rafale sans aucune carte), ne tape rien au-dessus de 30 %
 de la hauteur (la bande des notifications), et passe un témoin sans carte avant chaque mesure.
