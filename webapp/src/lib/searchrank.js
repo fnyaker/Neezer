@@ -71,12 +71,13 @@ export function mixPodcasts(albums, podcasts, after = 2) {
 /** The main source's bar: below it, a catalogue row is not a comparable match. */
 export const CATALOGUE_MIN = 0.5;
 /** YouTube's bar: a video must be a real match, not just a word in its title.
- *  0.6, not 0.75: the owner found 0.75 a little too strict — it hid a title as
- *  typed carrying ONE version marker ("Alors on danse (Radio Edit)", 0.63) and
- *  the same title under another uploader (0.73). Such a hit is still demoted
- *  below the plain one, and follows the catalogue unless it is closer. Mirrored
- *  in mobile/rust/crates/nz-core/src/search/rank.rs: keep them equal. */
-export const YOUTUBE_MIN = 0.6;
+ *  0.65, not 0.75: the owner found 0.75 « un tout petit peu trop restrictive »
+ *  (2026-12-14). It now keeps the whole title under another uploader (0.733),
+ *  still below the right artist and after the catalogue; a version nobody
+ *  asked for (one marker: 0.648) stays under it — "very slightly" wider, not
+ *  live and remix takes. Mirrored in
+ *  mobile/rust/crates/nz-core/src/search/rank.rs: keep them equal. */
+export const YOUTUBE_MIN = 0.65;
 
 // Words that name a DIFFERENT recording of a title: a plain query does not
 // ask for them, so a video carrying one is demoted below the studio version.
@@ -118,17 +119,17 @@ function overlapF1(a, b) {
 /** A version marker the query did not ask for (live, remix, cover…) demotes a
  *  title. Capped at three steps so a pile of suffixes cannot reach zero.
  *
- *  "Radio Edit" is ONE marker, not two: the two words name a single version
- *  (the single's cut, the name YouTube Music gives most singles), and counting
- *  them twice sank « Alors on danse (Radio Edit) » to 0.45 for « alors on
- *  danse stromae ». The rule, mirrored word for word by
+ *  "Radio Edit" is NOT a version: it is the single's cut, the name YouTube
+ *  Music gives most singles, and counting its two words sank « Alors on danse
+ *  (Radio Edit) » to 0.45 for « alors on danse stromae » (now 0.875). The
+ *  rule, mirrored word for word by
  *  mobile/rust/crates/nz-core/src/search/rank.rs#variant_penalty: count the
  *  title's words (repeats included) that are VARIANT words the query does not
- *  hold; when "radio" AND "edit" are both among them, count one less. */
+ *  hold; when "radio" AND "edit" are both among them, count two less. */
 function variantPenalty(titleWords, asked) {
   const unasked = titleWords.filter((w) => VARIANT.has(w) && !asked.has(w));
   let extra = unasked.length;
-  if (unasked.includes("radio") && unasked.includes("edit")) extra--;
+  if (unasked.includes("radio") && unasked.includes("edit")) extra -= 2;
   return extra ? Math.pow(0.72, Math.min(extra, 3)) : 1;
 }
 

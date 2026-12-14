@@ -84,9 +84,9 @@ test("a partial title scores above zero but below the exact one", () => {
   assert.ok(matchScore("derniere", yt("Dernière danse")) > 0.6);
 });
 
-test("the bar is 0.6, between the catalogue's and the old 0.75", () => {
+test("the bar is 0.65, between the catalogue's and the old 0.75", () => {
   // Mirrored by mobile/rust/crates/nz-core/src/search/rank.rs: keep them equal.
-  assert.equal(YOUTUBE_MIN, 0.6);
+  assert.equal(YOUTUBE_MIN, 0.65);
 });
 
 test("another artist clears the bar but stays below the right one", () => {
@@ -111,8 +111,9 @@ test("cover, live, remix and other versions are demoted below the plain title", 
   ]) {
     const score = matchScore(Q, yt(title));
     assert.ok(score < plain, title);
-    // One marker the query did not ask for: 0.648, just over the bar.
+    // One marker the query did not ask for: 0.648, just under the bar.
     assert.ok(Math.abs(score - 0.648) < 1e-9, `${title} scored ${score}`);
+    assert.ok(score < YOUTUBE_MIN, title);
   }
   // Two markers fall under it (0.432).
   assert.ok(matchScore(Q, yt("Dernière danse (Live Remix)")) < YOUTUBE_MIN);
@@ -120,12 +121,12 @@ test("cover, live, remix and other versions are demoted below the plain title", 
   assert.equal(matchScore("derniere danse live indila", yt("Dernière danse (Live)")), 1);
 });
 
-test("\"radio edit\" is one version marker, not two", () => {
+test("\"radio edit\" is not a version marker", () => {
   const S = "alors on danse stromae";
   const plain = matchScore(S, yt("Alors on danse", "Stromae"));
   const radio = matchScore(S, yt("Alors on danse (Radio Edit)", "Stromae"));
-  // 0.875 x 0.72 = 0.63 (it was 0.875 x 0.72² = 0.45, under any bar).
-  assert.ok(Math.abs(radio - 0.63) < 1e-9, `radio edit scored ${radio}`);
+  // 0.875: the title's F1 alone (it was 0.875 x 0.72² = 0.45, under any bar).
+  assert.ok(Math.abs(radio - 0.875) < 1e-9, `radio edit scored ${radio}`);
   assert.ok(radio >= YOUTUBE_MIN && radio < plain);
   // Spelt with a dash, the same words once folded.
   assert.equal(matchScore(S, yt("Alors on danse - Radio-Edit", "Stromae")), radio);
@@ -135,7 +136,7 @@ test("\"radio edit\" is one version marker, not two", () => {
   assert.equal(matchScore(S, yt("Alors on danse (Radio)", "Stromae")), matchScore(S, yt("Alors on danse (Edit)", "Stromae")));
   // A query holding one of the two words leaves the other as the one marker.
   assert.ok(matchScore("alors on danse radio stromae", yt("Alors on danse (Radio Edit)", "Stromae")) >= YOUTUBE_MIN);
-  // And with another marker it is two steps: under the bar.
+  // And another marker is still one: under the bar.
   assert.ok(matchScore(S, yt("Alors on danse (Radio Edit) [Live]", "Stromae")) < YOUTUBE_MIN);
 });
 
@@ -194,11 +195,11 @@ test("a version or another uploader follows the catalogue; a weak hit is dropped
   // Never ahead of the exact catalogue answer, the closer of the two first.
   assert.deepEqual(
     out.tracks.map((t) => `${t.title} / ${t.display_artist || t.artist.name}`),
-    ["Dernière danse / Indila", "Dernière danse / The Cover Band", "Dernière danse (Live) / Indila"],
+    ["Dernière danse / Indila", "Dernière danse / The Cover Band"],
   );
   assert.equal(out.promoted, 0);
-  assert.equal(out.appended, 2);
-  assert.equal(out.dropped, 2);
+  assert.equal(out.appended, 1);
+  assert.equal(out.dropped, 3);
 });
 
 test("with nothing close in the catalogue, the radio edit is promoted", () => {

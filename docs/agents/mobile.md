@@ -3369,7 +3369,7 @@ so the phone shows the SPA's list for the same answer and the tests are the SPA'
   sockets, asserted at the peer.
 - **YouTube inside the SAME list, ON by default.** `rank_search_results` keeps the catalogue's
   order, keeps library rows first, promotes a video only when it matches strictly closer than the
-  best catalogue answer (`YOUTUBE_MIN` 0.75 > `CATALOGUE_MIN` 0.5), drops an identical recording
+  best catalogue answer (`YOUTUBE_MIN` 0.65 since 2026-12-14, was 0.75, > `CATALOGUE_MIN` 0.5), drops an identical recording
   (cosmetic decorations stripped) and appends the rest. The chip takes them out again for **0
   requests**: `search(term, scope, fallback = false)` re-reads the kept answer.
 - **« Lancer la radio » costs 0 requests.** The answer on screen IS the opening queue and the
@@ -10145,11 +10145,11 @@ pour tout chercher sur YouTube (vidéos comprises) ; et « l'application doit po
 si on lui partage un lien ». Le natif porte le web (`lib/searchrank.js`, `routes/Search.svelte`), pas
 l'inverse.
 
-- **Barre YouTube 0,75 → 0,6, « Radio Edit » = UNE marque de version** (`search/rank.rs`, même règle que
-  `searchrank.js#variantPenalty` : `radio` ET `edit` non demandés comptent une fois). Pourquoi : « alors on
-  danse stromae » ne gardait pas « Alors on danse (Radio Edit) » (0,875 × 0,72² = 0,45). Après : 0,63, gardé.
-  Une seule marque non tapée passe (0,9 × 0,72 = 0,648), deux non (≤ 0,43) ; le titre exact d'un autre
-  artiste passe aussi (0,733) mais reste APRÈS le catalogue (une vidéo ne mène que strictement plus proche).
+- **Barre YouTube 0,75 → 0,65, « Radio Edit » n'est PAS une version** (`search/rank.rs`, même règle que
+  `searchrank.js#variantPenalty` : `radio` ET `edit` non demandés ne comptent pas). Pourquoi : « alors on
+  danse stromae » ne gardait pas « Alors on danse (Radio Edit) » (0,875 × 0,72² = 0,45). Après : 0,875, gardé.
+  « Très légèrement » plus tolérant : une vraie version non tapée (live, remix : 0,9 × 0,72 = 0,648) reste
+  sous la barre ; le titre exact d'un autre artiste passe (0,733) mais reste APRÈS le catalogue.
   `YOUTUBE_MIN > CATALOGUE_MIN` est toujours tenu par un test.
 - **« Chercher plus largement sur YouTube »** : offert sous les titres (onglets Tout et Titres, et sous
   « Aucun résultat ») quand le repli a répondu pour CE terme, sans échec, avec moins de 3 lignes YouTube
@@ -10180,3 +10180,23 @@ l'inverse.
   récents (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`) ; `onNewIntent` couvre l'app déjà ouverte.
 - **Kotlin non compilé ici** (pas de SDK Android dans le conteneur) : `SearchModelTest` (3 tests),
   `SearchBlocksTest` (2), `SharedLinksTest` (5, JVM pur) sont à faire tourner en CI.
+
+## Une valeur `null` du serveur ne fait plus échouer un écran natif (2026-12-14)
+
+« Certaines pages d'artistes plantent sur l'app native, le web marche ». Cause : pour un artiste que la
+bibliothèque ne contient pas, le serveur construit la page depuis Deezer (`_album_api`), et les entrées de
+`/artist/{id}/albums` de Deezer n'ont pas de `nb_tracks` : le serveur envoie `"nb_tracks": null`. Le web lit
+« pas de compte » ; `serde` refuse un `null` dans un `u32` même avec `#[serde(default)]` (qui ne couvre
+qu'une clé ABSENTE), donc toute la page tombait en `CoreError::Internal`. Pas de lien avec YouTube.
+
+- **Une seule porte** : `nz_model::decode::{from_str, from_slice, from_value}` retire chaque membre `null`
+  d'un objet avant la passe typée (les cases de tableau restent : ce sont des positions). Le champ prend sa
+  valeur par défaut, exactement le `x?.y ?? défaut` du SPA. Un corps sans `null` passe tout droit.
+- **Tous les sites** du cœur et de `nz-api` (67) y passent ; `nz-core/tests/decode_guard.rs` fait échouer la
+  compilation des tests si un `serde_json::from_*` typé revient hors des modules de test (une lecture en
+  `serde_json::Value` reste permise).
+- **Le contrat** : `nz-model/tests/fixtures.rs#every_fixture_reads_a_null_member_as_an_absent_one` met
+  chaque membre des 107 réponses réelles à `null`, un par un (2 015 essais, 0,37 s) : il doit se lire comme
+  si la clé manquait. Contre l'ancien décodage il échoue dès `/me` (`user.access`).
+- Côté serveur, l'artiste absent de ces albums Deezer donnait `"deezer_id": "None"` : c'est maintenant `""`
+  (pas de page à ouvrir), testé dans `tests/test_webui.py#test_artist_page` avec la vraie forme Deezer.

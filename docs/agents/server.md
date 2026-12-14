@@ -439,12 +439,12 @@ replacement sheet's *Chercher aussi sur YouTube*, and a **YouTube video link** p
 or shared to the native app. Every rule is about calling YouTube as little as possible:
 - **Search is ONE request** to YouTube Music's API (`ytmusicapi`, `filter="songs"`: title, artists,
   album, duration, square art; ~0.9 s), kept a day per query, empty answers too. yt-dlp never
-  searches. The web keeps a hit at `matchScore ≥ YOUTUBE_MIN` = **0.6** (`lib/searchrank.js`, mirrored
-  by `mobile/…/search/rank.rs`; was 0.75, which the owner found a little strict: it hid « Alors on
-  danse (Radio Edit) » for « alors on danse stromae », 0.45, and the same title by another uploader,
-  0.733). "Radio Edit" is ONE version marker (the variant words the query lacks, minus one when both
-  "radio" and "edit" are among them): 0.63 instead of 0.45. One marker now clears the bar (0.648),
-  two do not (0.432).
+  searches. The web keeps a hit at `matchScore ≥ YOUTUBE_MIN` = **0.65** (`lib/searchrank.js`, mirrored
+  by `mobile/…/search/rank.rs`; was 0.75, which the owner found « un tout petit peu trop
+  restrictive »: it hid « Alors on danse (Radio Edit) » for « alors on danse stromae », 0.45, and the
+  same title by another uploader, 0.733). "Radio Edit" is NO version marker (the variant words the
+  query lacks, minus two when both "radio" and "edit" are among them): 0.875 instead of 0.45. A real
+  version nobody typed (live, remix…: 0.648) stays under the bar — "very slightly" wider, on purpose.
 - **The wide search is the same ONE request with `filter="videos"`** (`GET /api/youtube/search?q=…&wide=1`
   → `{"tracks": […], "wide": true}`; `youtube.search(wide=True)`), cached a day apart from the songs
   (key `videos\0<query>`), behind the same switch, `youtube:search`, per-account limiter and hold. It

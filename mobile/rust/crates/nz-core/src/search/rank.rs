@@ -33,12 +33,12 @@ use nz_model::{Album, Artist, PodcastCard, Track};
 pub const CATALOGUE_MIN: f64 = 0.5;
 /// YouTube's bar: a video must be a real match, not just a word in its title.
 ///
-/// 0.6 since 2026-12-14 (was 0.75, the owner: « un peu plus tolérant »): a title
-/// typed whole with its artist and ONE version marker nobody typed (0.9 × 0.72 =
-/// 0.648) now clears it, two markers (≤ 0.43) still do not. Still above
-/// [`CATALOGUE_MIN`], and a video still only LEADS when strictly closer than the
-/// best catalogue answer.
-pub const YOUTUBE_MIN: f64 = 0.6;
+/// 0.65 since 2026-12-14 (was 0.75, the owner: « un tout petit peu trop
+/// restrictive »): the whole title under another uploader (0.733) now clears it,
+/// after the catalogue; a version nobody typed (one marker: 0.9 × 0.72 = 0.648)
+/// still does not. Still above [`CATALOGUE_MIN`], and a video still only LEADS
+/// when strictly closer than the best catalogue answer (`searchrank.js`).
+pub const YOUTUBE_MIN: f64 = 0.65;
 
 /// How many leading answers are candidates for the "best result" card
 /// (`searchrank.js#topResult`'s `slice(0, 3)`: the catalogue lists by
@@ -205,10 +205,9 @@ fn overlap_f1(asked: &BTreeSet<String>, got: &BTreeSet<String>) -> f64 {
 /// A version marker the query did not ask for demotes a title. Capped at three
 /// steps so a pile of suffixes cannot reach zero.
 ///
-/// "Radio Edit" is ONE marker, not two: the two words name a single version (the
-/// single's cut), and counting them twice sank « Alors on danse (Radio Edit) »
-/// to 0.45 for « alors on danse stromae » (`searchrank.js#variantPenalty`, the
-/// same rule).
+/// "Radio Edit" is NOT a version: it is the single's cut, and counting its two
+/// words sank « Alors on danse (Radio Edit) » to 0.45 for « alors on danse
+/// stromae » (now 0.875; `searchrank.js#variantPenalty`, the same rule).
 fn variant_penalty(title_words: &[String], asked: &BTreeSet<String>) -> f64 {
     let unasked: Vec<&str> = title_words
         .iter()
@@ -217,7 +216,7 @@ fn variant_penalty(title_words: &[String], asked: &BTreeSet<String>) -> f64 {
         .collect();
     let mut extra = unasked.len();
     if unasked.contains(&"radio") && unasked.contains(&"edit") {
-        extra -= 1;
+        extra -= 2;
     }
     if extra == 0 {
         1.0
@@ -713,9 +712,9 @@ mod tests {
         ] {
             let score = match_score(Q, &youtube(title, "Indila"));
             assert!(score < plain, "{title}: {score} vs {plain}");
-            // One marker nobody typed: 0.9 × 0.72 = 0.648, kept since the bar
-            // is 0.6 — below the plain title, so after it.
-            assert!(score >= YOUTUBE_MIN, "{title} scored {score}");
+            // One marker nobody typed: 0.9 × 0.72 = 0.648, just under 0.65.
+            assert!((score - 0.648).abs() < 1e-9, "{title} scored {score}");
+            assert!(score < YOUTUBE_MIN, "{title} scored {score}");
         }
         // Two markers nobody typed stay under the bar (0.833 × 0.72² = 0.43).
         let two = match_score(Q, &youtube("Dernière danse (Live Remix)", "Indila"));
@@ -817,13 +816,13 @@ mod tests {
 
     /// The owner's case (2026-12-14): « alors on danse stromae » found nothing on
     /// YouTube because "Radio Edit" counted as two versions (0.875 × 0.72² =
-    /// 0.45). One marker now: 0.875 × 0.72 = 0.63, over the 0.6 bar.
+    /// 0.45). It is no version at all now: 0.875, over the 0.65 bar.
     #[test]
-    fn a_radio_edit_is_one_version_marker_and_clears_the_bar() {
+    fn a_radio_edit_is_not_a_version_and_clears_the_bar() {
         let query = "alors on danse stromae";
         let edit = youtube("Alors on danse (Radio Edit)", "Stromae");
         let score = match_score(query, &edit);
-        assert!((score - 0.875 * 0.72).abs() < 1e-9, "scored {score}");
+        assert!((score - 0.875).abs() < 1e-9, "scored {score}");
         assert!(score >= YOUTUBE_MIN);
         let out = rank_search_results(query, &[], std::slice::from_ref(&edit));
         assert_eq!(out.tracks, vec![edit], "kept, not dropped");
@@ -834,8 +833,8 @@ mod tests {
             query,
             &youtube("Alors on danse (Radio Edit Remix)", "Stromae"),
         );
-        assert!(radio > score, "two words of title against one: {radio}");
-        assert!(cut > score);
+        assert!(radio < score, "one word alone is a marker: {radio}");
+        assert!(cut < score);
         assert!(remix < score && remix < YOUTUBE_MIN, "remix scored {remix}");
     }
 

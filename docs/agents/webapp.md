@@ -580,7 +580,7 @@ the library answers alone: titles, and the artists and albums by NAME that hold 
 (titles, artists, albums, playlists, shows — each counted once, the fallback's hits only once that source has
 answered, shows only for the admin who sees them) a primary "Lancer la radio" button rides the search field: 44 px,
 full-width under the field on a phone. It opens with the titles **above the search's own bar** (`CATALOGUE_MIN` 0.5,
-`YOUTUBE_MIN` 0.6), strongest first (a library row wins a tie) — the first one plays at once, before any request —
+`YOUTUBE_MIN` 0.65), strongest first (a library row wins a tie) — the first one plays at once, before any request —
 then one `POST /api/radio/next` seeds from the best title (with its artist, for the catalogue row not in the library
 yet) or from the best artist, and appends what is new. A queue of three titles or fewer is left to
 `Player.svelte#ensureUpcoming`, which tops it up at once anyway: that is what keeps one press to ONE radio request.
@@ -595,8 +595,8 @@ recent term or a deep link, and never when the account lacks `youtube:search` or
 per search, not one per letter. Its hits are woven into the Titres list (no second section): the catalogue's order
 is kept and library rows stay first; an identical recording (same id, or same title+artist once cosmetic
 decorations such as "Clip officiel" are stripped) is dropped; a video only LEADS when its match is strictly closer
-than the best catalogue answer (`YOUTUBE_MIN` 0.6 > `CATALOGUE_MIN` 0.5; 0.75 until 2026-12 — one version marker
-the query lacks, "Radio Edit" counting as one, or the same title by another uploader now clears it, two markers or another
+than the best catalogue answer (`YOUTUBE_MIN` 0.65 > `CATALOGUE_MIN` 0.5; 0.75 until 2026-12 — "Radio Edit" is no version marker
+any more and the same title by another uploader (0.733) now clears it; a live/remix nobody typed (0.648) or another
 artist with a marker do not), otherwise it follows the catalogue. When the songs search kept fewer than 3 hits, the
 bottom of the titles offers « Chercher plus largement sur YouTube »: ONE `?wide=1` request (optimistic busy state on the
 pill, a double tap is one request), then a « Vidéos YouTube » section (`wideResults`: deduplicated against the list, not
