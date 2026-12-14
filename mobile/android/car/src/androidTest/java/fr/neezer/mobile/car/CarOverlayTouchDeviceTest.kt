@@ -3,8 +3,6 @@ package fr.neezer.mobile.car
 import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -248,19 +246,14 @@ class CarOverlayTouchDeviceTest {
         return out
     }
 
+    /**
+     * One tap through the platform's own `input tap`, which builds, stamps and
+     * injects the pair and waits for it to be dispatched. Events hand-built
+     * with UiAutomation.injectInputEvent lost one tap in two on this emulator
+     * (runs 49361295542 to 49374324676), card or no card.
+     */
     private fun tap(x: Int, y: Int) {
-        // Both events carry the time they are injected at: an UP stamped in the
-        // future made the NEXT tap's DOWN older than it, and the dispatcher
-        // dropped that DOWN as out of order (run 49366262657, the bar's first
-        // point right after the warm-up tap on the same spot).
-        val down = SystemClock.uptimeMillis()
-        val ui = instrumentation.uiAutomation
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x.toFloat(), y.toFloat(), 0)
-            event.source = InputDevice.SOURCE_TOUCHSCREEN
-            ui.injectInputEvent(event, true)
-            event.recycle()
-        }
+        shell("input touchscreen tap $x $y")
     }
 
     private fun shell(command: String): String {

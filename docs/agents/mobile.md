@@ -10237,9 +10237,8 @@ fonctionnait sur le téléphone de la personne : toutes les tailles ont maintena
 (drapeaux `NOT_FOCUSABLE | NOT_TOUCH_MODAL`, alpha 1, ses propres bornes). Le verre reste le remplissage
 40–80 % de la carte. Le test l'exige sur la vraie fenêtre (`actsBehind`).
 
-**Ce que l'injection d'appuis apprend** (quatre runs rouges avant la mesure) : sur l'émulateur, le
-premier appui injecté d'un écran neuf est perdu, un appui répété au MÊME endroit l'est une fois sur
-deux, et un `ACTION_UP` daté dans le futur fait rejeter le `DOWN` suivant. Le test amorce donc en
-alternant deux points jusqu'à deux appuis reçus de suite, date chaque événement à son injection, et
-ne tape rien au-dessus de 30 % de la hauteur (la bande des notifications). Un témoin sans carte
-passe avant chaque mesure.
+**Ce que l'injection d'appuis apprend** (cinq runs rouges avant la mesure) : des événements construits
+à la main et passés à `UiAutomation.injectInputEvent` perdaient un appui sur deux sur l'émulateur,
+carte ou pas (le témoin sans carte échouait aussi). Le test tape avec la commande de la plateforme,
+`input touchscreen tap x y`, amorce jusqu'à deux appuis reçus de suite, ne tape rien au-dessus de 30 %
+de la hauteur (la bande des notifications), et passe un témoin sans carte avant chaque mesure.
