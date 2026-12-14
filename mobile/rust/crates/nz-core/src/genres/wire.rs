@@ -399,7 +399,7 @@ pub(super) async fn tree_edit(
 
 /// The answer of a tree write, as the tree it is.
 fn tree_of(answer: Value) -> Result<GenreTree, CoreError> {
-    serde_json::from_value(answer).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
         detail: format!("arbre illisible: {error}"),
     })
 }
@@ -448,7 +448,7 @@ pub(super) async fn embeddings(api: &Api, ids: &[String]) -> Result<EmbeddingsWi
         .ok_or_else(|| CoreError::Internal {
             detail: "empreintes : le serveur n'a rien répondu".to_owned(),
         })?;
-    serde_json::from_value(answer).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
         detail: format!("empreintes illisibles: {error}"),
     })
 }
@@ -490,7 +490,7 @@ pub(super) async fn bulk_preview(
     tag: &str,
 ) -> Result<BulkPreviewWire, CoreError> {
     let answer = api.genre_bulk_preview(scope, tag).await?;
-    serde_json::from_value(answer).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
         detail: format!("aperçu de lot illisible: {error}"),
     })
 }
@@ -502,7 +502,7 @@ pub(super) async fn bulk(
     tag: &str,
 ) -> Result<BulkAppliedWire, CoreError> {
     let answer = api.genre_bulk(tracks, tag).await?;
-    serde_json::from_value(answer).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
         detail: format!("réponse de lot illisible: {error}"),
     })
 }
@@ -571,7 +571,7 @@ impl Snapshot {
     pub(super) fn read(core: &Core) -> Snapshot {
         std::fs::read_to_string(snapshot_path(core))
             .ok()
-            .and_then(|body| serde_json::from_str(&body).ok())
+            .and_then(|body| nz_model::decode::from_str(&body).ok())
             .unwrap_or_default()
     }
 

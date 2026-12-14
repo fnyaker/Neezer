@@ -150,7 +150,7 @@ async fn read_matrix(api: &nz_api::Api, self_train: bool) -> Result<Matrix, Core
     let rows: Vec<Labelled> = labelled
         .labelled
         .iter()
-        .filter_map(|row| serde_json::from_value::<Labelled>(row.clone()).ok())
+        .filter_map(|row| nz_model::decode::from_value::<Labelled>(row.clone()).ok())
         .collect();
     if rows.is_empty() {
         return Err(CoreError::Invalid {

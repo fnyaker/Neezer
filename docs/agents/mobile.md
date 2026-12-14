@@ -3369,7 +3369,7 @@ so the phone shows the SPA's list for the same answer and the tests are the SPA'
   sockets, asserted at the peer.
 - **YouTube inside the SAME list, ON by default.** `rank_search_results` keeps the catalogue's
   order, keeps library rows first, promotes a video only when it matches strictly closer than the
-  best catalogue answer (`YOUTUBE_MIN` 0.75 > `CATALOGUE_MIN` 0.5), drops an identical recording
+  best catalogue answer (`YOUTUBE_MIN` 0.65 since 2026-12-14, was 0.75, > `CATALOGUE_MIN` 0.5), drops an identical recording
   (cosmetic decorations stripped) and appends the rest. The chip takes them out again for **0
   requests**: `search(term, scope, fallback = false)` re-reads the kept answer.
 - **« Lancer la radio » costs 0 requests.** The answer on screen IS the opening queue and the
@@ -10137,3 +10137,66 @@ Un ami pilotait le téléphone du propriétaire avec un lien de télécommande ;
   (`TrackRef.source` a `#[uniffi(default = None)]` : les appels Kotlin existants compilent tels quels).
   **Kotlin non compilé ici** (pas de Gradle dans le conteneur) : `RemoteListenerTest`
   « the owners give up is toasted once whatever listens » est à faire tourner en CI.
+
+## YouTube : recherche plus tolérante, « Chercher plus largement », lien partagé (2026-12-14)
+
+Le propriétaire : la recherche YouTube un peu plus tolérante ; quand elle trouve peu ou rien, un bouton
+pour tout chercher sur YouTube (vidéos comprises) ; et « l'application doit pouvoir lire des vidéos YouTube
+si on lui partage un lien ». Le natif porte le web (`lib/searchrank.js`, `routes/Search.svelte`), pas
+l'inverse.
+
+- **Barre YouTube 0,75 → 0,65, « Radio Edit » n'est PAS une version** (`search/rank.rs`, même règle que
+  `searchrank.js#variantPenalty` : `radio` ET `edit` non demandés ne comptent pas). Pourquoi : « alors on
+  danse stromae » ne gardait pas « Alors on danse (Radio Edit) » (0,875 × 0,72² = 0,45). Après : 0,875, gardé.
+  « Très légèrement » plus tolérant : une vraie version non tapée (live, remix : 0,9 × 0,72 = 0,648) reste
+  sous la barre ; le titre exact d'un autre artiste passe (0,733) mais reste APRÈS le catalogue.
+  `YOUTUBE_MIN > CATALOGUE_MIN` est toujours tenu par un test.
+- **« Chercher plus largement sur YouTube »** : offert sous les titres (onglets Tout et Titres, et sous
+  « Aucun résultat ») quand le repli a répondu pour CE terme, sans échec, avec moins de 3 lignes YouTube
+  gardées (`WIDE_OFFER_BELOW`, `nz_search_wide_offer_below`), puce YouTube allumée. Pressé : UNE requête
+  `GET /api/youtube/search?q=&wide=1` (lane `User`, tag `search`) via `Core::youtube_wide` →
+  `Screens::youtube_wide` ; un second appui pendant la requête n'en envoie pas d'autre. Les résultats ne sont
+  PAS filtrés par la barre ; on retire ce que la liste montre déjà (même ligne, même id fournisseur, même
+  `youtube_id`, même `recording_key`) et les doublons, tri par `match_score` (`rank::wide_hits` =
+  `searchrank.js#wideResults`). Section « Vidéos YouTube », même ligne que les titres (tap = lecture puis
+  radio, appui long = menu) ; refus = phrase + « Réessayer » ; vide = « Aucune autre vidéo sur YouTube pour
+  « … ». ». Tout ce qui arrive après la première image entre avec `NzAppearOnMount` / le `NzSwap` du bloc.
+  Un nouveau terme, la puce éteinte ou un changement de source efface la section (`WideUi` porte son terme).
+  Mesures (`search::lot_tests`) : 1 requête, 5 résultats reçus, 3 gardés ; un 503 nu = les 3 essais bornés de
+  `nz-api` (le vrai refus a `X-NS-Error`, non réessayé) ; hors ligne = 0 socket.
+- **Lien partagé** : `MainActivity` (`singleTask`, filtre `ACTION_SEND text/plain` déjà déclaré) passe le
+  texte à `SharedLinks`. Le texte est lu en RUST (`links::share`, testé en CI : 31 formes) :
+  `nz_shared_youtube_video` rend l'id (11 caractères) d'UNE vidéo (`youtu.be/`, `watch?v=`, `shorts/`,
+  `live/`, `embed/`, `music.`/`m.`/no-cookie, texte autour, sans schéma) ; une vidéo jouée depuis un mix
+  (`watch?v=…&list=RD…`) est la VIDÉO, une playlist seule reste l'import. Puis `Screens::youtube_video(id)`
+  (`GET /api/youtube/video?url=<id>`, UNE requête, seul l'id part, jamais le `si=` du partage) → la ligne
+  joue comme un tap de recherche et le lecteur plein écran s'ouvre ; un toast dit « Vidéo YouTube :
+  lancement… » tout de suite (le serveur interroge YouTube d'abord). Un autre lien que l'app ouvre
+  (`nz_shared_url` puis `resolve_link`) garde sa route ; le reste : « Ce lien n'est pas une vidéo YouTube. ».
+  Pas de serveur ou pas de session : la cause, aucune requête. Erreurs lues en phrase (`search::video_error`) :
+  la phrase du serveur pour un refus `X-NS-Error` (jamais « Deezer : … »), « Cette vidéo YouTube n'est plus
+  disponible. » sur un 404 JSON, `Unsupported` sur un 404 sans phrase (serveur trop ancien, règle 7).
+  Un partage n'est JAMAIS rejoué : ni sur une activité recréée (`savedInstanceState`), ni relancée depuis les
+  récents (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`) ; `onNewIntent` couvre l'app déjà ouverte.
+- **Kotlin non compilé ici** (pas de SDK Android dans le conteneur) : `SearchModelTest` (3 tests),
+  `SearchBlocksTest` (2), `SharedLinksTest` (5, JVM pur) sont à faire tourner en CI.
+
+## Une valeur `null` du serveur ne fait plus échouer un écran natif (2026-12-14)
+
+« Certaines pages d'artistes plantent sur l'app native, le web marche ». Cause : pour un artiste que la
+bibliothèque ne contient pas, le serveur construit la page depuis Deezer (`_album_api`), et les entrées de
+`/artist/{id}/albums` de Deezer n'ont pas de `nb_tracks` : le serveur envoie `"nb_tracks": null`. Le web lit
+« pas de compte » ; `serde` refuse un `null` dans un `u32` même avec `#[serde(default)]` (qui ne couvre
+qu'une clé ABSENTE), donc toute la page tombait en `CoreError::Internal`. Pas de lien avec YouTube.
+
+- **Une seule porte** : `nz_model::decode::{from_str, from_slice, from_value}` retire chaque membre `null`
+  d'un objet avant la passe typée (les cases de tableau restent : ce sont des positions). Le champ prend sa
+  valeur par défaut, exactement le `x?.y ?? défaut` du SPA. Un corps sans `null` passe tout droit.
+- **Tous les sites** du cœur et de `nz-api` (67) y passent ; `nz-core/tests/decode_guard.rs` fait échouer la
+  compilation des tests si un `serde_json::from_*` typé revient hors des modules de test (une lecture en
+  `serde_json::Value` reste permise).
+- **Le contrat** : `nz-model/tests/fixtures.rs#every_fixture_reads_a_null_member_as_an_absent_one` met
+  chaque membre des 107 réponses réelles à `null`, un par un (2 015 essais, 0,37 s) : il doit se lire comme
+  si la clé manquait. Contre l'ancien décodage il échoue dès `/me` (`user.access`).
+- Côté serveur, l'artiste absent de ces albums Deezer donnait `"deezer_id": "None"` : c'est maintenant `""`
+  (pas de page à ouvrir), testé dans `tests/test_webui.py#test_artist_page` avec la vraie forme Deezer.

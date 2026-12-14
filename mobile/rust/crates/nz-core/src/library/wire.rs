@@ -52,7 +52,7 @@ pub(super) async fn fetch_text(api: &Api, path: &str) -> Result<String, CoreErro
 /// A body, parsed. A refusal to parse is an internal fault with the path in it —
 /// never a silent empty list.
 pub(super) fn parse<T: DeserializeOwned>(path: &str, body: &str) -> Result<T, CoreError> {
-    serde_json::from_str(body).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_str(body).map_err(|error| CoreError::Internal {
         detail: format!("{path} : {error}"),
     })
 }

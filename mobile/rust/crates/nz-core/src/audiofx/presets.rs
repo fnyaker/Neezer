@@ -341,7 +341,7 @@ pub fn parse_presets(json: Option<&str>) -> Vec<Preset> {
     // next save rewrites the list it read).
     let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
     rows.into_iter()
-        .filter_map(|row| serde_json::from_value::<Preset>(row).ok())
+        .filter_map(|row| nz_model::decode::from_value::<Preset>(row).ok())
         .filter(|p| !p.id.is_empty())
         .collect()
 }

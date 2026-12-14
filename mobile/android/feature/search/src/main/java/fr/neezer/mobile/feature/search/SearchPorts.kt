@@ -17,8 +17,10 @@ import uniffi.nz_ffi.TopResult
 import uniffi.nz_ffi.TrackRef
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.TranscriptHit
+import uniffi.nz_ffi.WideYoutubeResults
 import uniffi.nz_ffi.nzSearchMinTerm
 import uniffi.nz_ffi.nzSearchTopTracks
+import uniffi.nz_ffi.nzSearchWideOfferBelow
 
 /**
  * One answer of the search screen, as the screen draws it (lot MB6).
@@ -90,6 +92,13 @@ interface SearchService {
     /** `GET /api/youtube/search` — the fallback, its rows woven into the list. */
     suspend fun youtubeHits(term: String): SearchAnswer
 
+    /**
+     * `GET /api/youtube/search?wide=1` — « Chercher plus largement sur YouTube »:
+     * ONE request, the videos the list does not already show, best match first.
+     * A refusal is [WideYoutubeResults.failure], never an exception.
+     */
+    suspend fun youtubeWide(term: String, fallback: Boolean): WideYoutubeResults
+
     /** The radio's opening titles and the context the player keeps. */
     suspend fun searchAsRadio(term: String): RadioPlan
 
@@ -116,6 +125,9 @@ interface SearchService {
 
     /** How many titles the "Tout" tab shows before "Tout afficher" takes over. */
     val topTracks: Int
+
+    /** Under this many YouTube rows in the list, « Chercher plus largement » is offered. */
+    val wideOfferBelow: Int get() = SearchModel.WIDE_OFFER_BELOW
 }
 
 /** The one real implementation: this lot's `nz-ffi` methods, converted. */
@@ -135,6 +147,9 @@ class NzSearchService(private val screens: Screens) : SearchService {
     override suspend fun youtubeHits(term: String): SearchAnswer =
         screens.youtubeHits(term).toAnswer()
 
+    override suspend fun youtubeWide(term: String, fallback: Boolean): WideYoutubeResults =
+        screens.youtubeWide(term, fallback)
+
     override suspend fun searchAsRadio(term: String): RadioPlan = screens.searchAsRadio(term)
 
     override fun recentSearches(): List<String> = screens.recentSearches()
@@ -152,6 +167,8 @@ class NzSearchService(private val screens: Screens) : SearchService {
     override val minTerm: Int get() = nzSearchMinTerm().toInt()
 
     override val topTracks: Int get() = nzSearchTopTracks().toInt()
+
+    override val wideOfferBelow: Int get() = nzSearchWideOfferBelow().toInt()
 }
 
 /** The FFI's answer, read the way the screen draws it. */

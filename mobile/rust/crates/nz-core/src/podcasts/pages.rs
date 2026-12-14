@@ -96,7 +96,7 @@ pub(super) fn read(core: &Core, id: &str) -> Option<Arc<ShowPage>> {
     // under the older stamp, so the next read sees a mismatch and reads again
     // (never the other way round).
     let body = store::read(core, store::SHOW, id)?;
-    let page: ShowPage = serde_json::from_str(&body).ok()?;
+    let page: ShowPage = nz_model::decode::from_str(&body).ok()?;
     let page = Arc::new(page);
     remember(path, now, Arc::clone(&page));
     Some(page)

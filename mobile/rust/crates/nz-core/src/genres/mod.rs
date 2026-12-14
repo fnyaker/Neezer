@@ -363,7 +363,7 @@ impl Studio {
         let rows: Vec<wire::CandidateWire> = page
             .candidates
             .iter()
-            .filter_map(|row| serde_json::from_value(row.clone()).ok())
+            .filter_map(|row| nz_model::decode::from_value(row.clone()).ok())
             .collect();
         for row in &rows {
             self.remember_scores(&row.reference(), row.score_tuples());
@@ -1071,9 +1071,9 @@ impl Studio {
         let answer = wire::model_put(&api, &payload).await;
         self.inner.core.note_genre_traffic(&api, before);
         let answer = answer?;
-        let relabel = answer
-            .get("relabel")
-            .and_then(|job| serde_json::from_value::<nz_model::GenreRelabel>(job.clone()).ok());
+        let relabel = answer.get("relabel").and_then(|job| {
+            nz_model::decode::from_value::<nz_model::GenreRelabel>(job.clone()).ok()
+        });
         if let Some(job) = &relabel {
             wire::Snapshot::write(&self.inner.core, |snapshot| {
                 snapshot.relabel = Some(job.clone());
@@ -1408,7 +1408,7 @@ fn candidates_view(copy: &wire::CandidatesCopy) -> CandidatesView {
     let rows: Vec<CandidateView> = copy
         .rows
         .iter()
-        .filter_map(|row| serde_json::from_value::<wire::CandidateWire>(row.clone()).ok())
+        .filter_map(|row| nz_model::decode::from_value::<wire::CandidateWire>(row.clone()).ok())
         .map(|row| CandidateView::of(&row))
         .collect();
     CandidatesView {

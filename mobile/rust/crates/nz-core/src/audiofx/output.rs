@@ -348,10 +348,10 @@ pub fn parse_verdicts(json: Option<&str>) -> Verdicts {
         return Verdicts::default();
     };
     let rows: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(json).unwrap_or_default();
+        nz_model::decode::from_str(json).unwrap_or_default();
     Verdicts(
         rows.into_iter()
-            .filter_map(|(key, row)| Some((key, serde_json::from_value(row).ok()?)))
+            .filter_map(|(key, row)| Some((key, nz_model::decode::from_value(row).ok()?)))
             .collect(),
     )
 }

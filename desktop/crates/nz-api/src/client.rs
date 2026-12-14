@@ -595,7 +595,7 @@ impl Api {
 
     fn cached_value<T: DeserializeOwned>(&self, owner: &str, path: &str) -> Option<T> {
         let body = self.cache.get(owner, path)?;
-        match serde_json::from_str::<T>(&body) {
+        match nz_model::decode::from_str::<T>(&body) {
             Ok(value) => Some(value),
             Err(err) => {
                 // Rule 7: an older copy of a payload this build reads
@@ -664,7 +664,7 @@ impl Api {
                 if let Some(owner) = owner.as_deref() {
                     self.cache.put(owner, path, &body);
                 }
-                serde_json::from_str::<T>(&body)
+                nz_model::decode::from_str::<T>(&body)
                     .map(|value| Fresh {
                         value,
                         from_cache: false,
@@ -739,7 +739,7 @@ impl Api {
             Answer::NotModified => Ok(None),
             Answer::Body(body) => {
                 let body = String::from_utf8_lossy(&body);
-                serde_json::from_str::<T>(&body)
+                nz_model::decode::from_str::<T>(&body)
                     .map(Some)
                     .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
             }
@@ -778,7 +778,7 @@ impl Api {
             return Ok(None);
         }
         let answer = String::from_utf8_lossy(&answer);
-        serde_json::from_str::<T>(&answer)
+        nz_model::decode::from_str::<T>(&answer)
             .map(Some)
             .map_err(|err| ApiError::Decode(format!("{path}: {err}")))
     }
@@ -888,7 +888,7 @@ impl Api {
         if !(200..300).contains(&status) {
             return Err(self.classify(status, &headers, &body, Lane::Bulk));
         }
-        serde_json::from_str(&body).map_err(|err| ApiError::Decode(format!("/upload: {err}")))
+        nz_model::decode::from_str(&body).map_err(|err| ApiError::Decode(format!("/upload: {err}")))
     }
 
     /// A GET whose answer is BYTES: an archived sleeve (`/api/cover/<id>`).

@@ -465,7 +465,7 @@ impl Core {
             .await?;
         let grants: std::collections::BTreeMap<String, Vec<String>> = answer
             .get("grants")
-            .and_then(|grants| serde_json::from_value(grants.clone()).ok())
+            .and_then(|grants| nz_model::decode::from_value(grants.clone()).ok())
             .unwrap_or_default();
         Ok(view::grants(&grants))
     }

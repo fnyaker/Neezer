@@ -433,12 +433,42 @@ refetching on sheet-close re-read the old state and the row flickered back.
 **YouTube is a FALLBACK, never a second catalogue** (`neezer/deezer/youtube.py`,
 `neezer/webui/youtube.py`, `webapp/src/lib/youtube.js`; optional extra `neezer[youtube]`:
 `ytmusicapi` + `yt-dlp` + `yt-dlp-ejs`, with Deno in the image for yt-dlp's challenge solver). It
-is reached in exactly two ways, both a person asking: the search screen's **YouTube** box (unticked
-by default, asked on Enter or when ticked — never per keystroke) and the replacement sheet's
-*Chercher aussi sur YouTube*. Every rule is about calling YouTube as little as possible:
+is reached only by a person asking, in four ways: the search screen's **YouTube** results (asked once
+the query settles — never per keystroke), its **« Chercher plus largement sur YouTube »** button, the
+replacement sheet's *Chercher aussi sur YouTube*, and a **YouTube video link** pasted into the search
+or shared to the native app. Every rule is about calling YouTube as little as possible:
 - **Search is ONE request** to YouTube Music's API (`ytmusicapi`, `filter="songs"`: title, artists,
   album, duration, square art; ~0.9 s), kept a day per query, empty answers too. yt-dlp never
-  searches.
+  searches. The web keeps a hit at `matchScore ≥ YOUTUBE_MIN` = **0.65** (`lib/searchrank.js`, mirrored
+  by `mobile/…/search/rank.rs`; was 0.75, which the owner found « un tout petit peu trop
+  restrictive »: it hid « Alors on danse (Radio Edit) » for « alors on danse stromae », 0.45, and the
+  same title by another uploader, 0.733). "Radio Edit" is NO version marker (the variant words the
+  query lacks, minus two when both "radio" and "edit" are among them): 0.875 instead of 0.45. A real
+  version nobody typed (live, remix…: 0.648) stays under the bar — "very slightly" wider, on purpose.
+- **The wide search is the same ONE request with `filter="videos"`** (`GET /api/youtube/search?q=…&wide=1`
+  → `{"tracks": […], "wide": true}`; `youtube.search(wide=True)`), cached a day apart from the songs
+  (key `videos\0<query>`), behind the same switch, `youtube:search`, per-account limiter and hold. It
+  is offered at the bottom of the titles only when the songs search kept fewer than 3 hits after
+  ranking (`promoted + appended < 3`, none included); pressed, it is ONE request and a « Vidéos
+  YouTube » section under the titles, without the bar (`searchrank.js#wideResults`: what the list
+  already shows — id, video id or same recording — dropped, the rest by `matchScore`, best first).
+  ytmusicapi answers a video in the song's shape (`parse_search_result`: `videoId`, `title`, the
+  channel as `artists`, `duration_seconds`, a 16:9 `i.ytimg.com` frame; no album, no explicit badge);
+  an entry it greys out (`isAvailable: false`) is dropped for both filters. A video plays exactly
+  like a song: only its audio stream is downloaded (the clip is never fetched).
+- **A link is ONE metadata request, once** (`GET /api/youtube/video?url=…` → `{"track": …}`;
+  `youtube.video_id_from_link` + `video_hit`). The id is read with `urllib.parse` on youtube.com,
+  www./m./music.youtube.com (`/watch?v=`, `/shorts/`, `/embed/`, `/live/`, `/v/`) and youtu.be,
+  other parameters ignored; a `user@`, another port or scheme, or any other host is
+  `400 not-a-youtube-video`. A row (`find_track`) or a remembered hit answers with 0 requests;
+  otherwise ytmusicapi `get_song(videoId)` — one POST to YouTube Music's `player` endpoint, whose
+  `videoDetails` hold title, channel (`" - Topic"`/`"VEVO"` trimmed), `lengthSeconds` and art; it
+  downloads nothing (yt-dlp's extraction would cost the signature challenge for the same four
+  fields). `playabilityStatus` `ERROR`, or a reason `_classify` calls gone (private, removed) with no
+  details, is `404 youtube-video-gone` « Cette vidéo n'est pas disponible. » and is kept a day like
+  an empty search; a bot check holds YouTube like a search's (503 `youtube-unreachable`). Measured
+  (`tests/test_youtube_links.py`, fake client): first link 1 `get_song`, the same video under
+  another link shape 0, a video a search already answered 0, a video already a row 0.
 - **A hit costs nothing until it is played.** It is served under the UUID its row WILL have
   (`ids.youtube_track_uuid(video_id)`) and its metadata is remembered (`remember`/`recall`: memory
   + the disk cache), so starring it, adding it to a playlist or choosing it as a replacement

@@ -114,7 +114,7 @@ pub fn cached_peek(cache: &Cache, id: &str) -> Option<PartyState> {
     if now.saturating_sub(at) > PEEK_TTL_MS {
         return None;
     }
-    serde_json::from_value(value.get("state")?.clone()).ok()
+    nz_model::decode::from_value(value.get("state")?.clone()).ok()
 }
 
 /// Keep one answer for the next open.

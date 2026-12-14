@@ -42,7 +42,7 @@ fn path(core: &Core, owner: &str, parent: &str) -> PathBuf {
 /// second page of the same browse).
 pub(super) fn read(core: &Core, owner: &str, parent: &str) -> Option<Vec<Item>> {
     let body = std::fs::read(path(core, owner, parent)).ok()?;
-    let items: Vec<Item> = serde_json::from_slice(&body).ok()?;
+    let items: Vec<Item> = nz_model::decode::from_slice(&body).ok()?;
     (!items.is_empty()).then_some(items)
 }
 
@@ -62,7 +62,7 @@ pub(super) fn read_if_fresh(
         return None;
     }
     let body = std::fs::read(&path).ok()?;
-    let items: Vec<Item> = serde_json::from_slice(&body).ok()?;
+    let items: Vec<Item> = nz_model::decode::from_slice(&body).ok()?;
     (!items.is_empty()).then_some(items)
 }
 

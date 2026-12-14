@@ -65,7 +65,7 @@ pub(super) async fn search_podcasts(api: &Api, q: &str) -> Result<PodcastSearch,
 /// and the page it lands on needs none.
 pub(super) async fn subscribe(api: &Api, url: &str) -> Result<PodcastPage, CoreError> {
     let answer: Value = api.subscribe_podcast(url).await?;
-    serde_json::from_value(answer).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
         detail: format!("podcast souscrit illisible : {error}"),
     })
 }

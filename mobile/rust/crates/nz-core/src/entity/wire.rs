@@ -44,7 +44,7 @@ pub(super) async fn fetch_text(api: &Api, path: &str) -> Result<String, CoreErro
 /// A body, parsed. A refusal to parse is an internal fault with the path in it —
 /// never a silent empty screen.
 fn parse<T: DeserializeOwned>(path: &str, body: &str) -> Result<T, CoreError> {
-    serde_json::from_str(body).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_str(body).map_err(|error| CoreError::Internal {
         detail: format!("{path} : {error}"),
     })
 }
@@ -587,5 +587,60 @@ mod tests {
             "both roles are kept for the chip filter"
         );
         assert_eq!(page.tracks[0].album, "Pastel Blues");
+    }
+
+    /// The page of an artist the library does not hold, as the server built it
+    /// from Deezer (`_artist_api` + `_album_api`): Deezer's `/artist/{id}/albums`
+    /// entries carry no `nb_tracks`, so the server sends `null`. Before
+    /// `nz_model::decode`, this body failed whole and the phone showed an error
+    /// where the web showed the page (2026-12-14).
+    #[test]
+    fn an_artist_page_from_deezer_with_null_counts_opens() {
+        let body = r#"{"artist": {"deezer_id": "4050205", "name": "Indila",
+            "picture": "https://cdn/x.jpg", "nb_fan": 1234567, "is_favorite": false},
+            "bio": null, "top": [], "related": [],
+            "albums": [
+              {"deezer_id": "7090505", "title": "Mini World", "cover": null,
+               "artist": {"deezer_id": "", "name": ""}, "nb_tracks": null, "year": "2014"},
+              {"deezer_id": "1", "title": null, "cover": null, "artist": null,
+               "nb_tracks": null, "year": null}
+            ]}"#;
+        let page = artist("4050205", body).expect("the page opens");
+        assert_eq!(page.name, "Indila");
+        assert_eq!(page.fans, Some(1234567));
+        assert_eq!(page.albums.len(), 2);
+        assert_eq!(page.albums[0].nb_tracks, 0);
+        assert_eq!(page.albums[0].year.as_deref(), Some("2014"));
+        assert_eq!(page.albums[1].title, "");
+        // And the provider's half of a library artist's page, same shape.
+        let more =
+            album_cards(r#"{"albums": [{"deezer_id": "2", "title": "B", "nb_tracks": null}]}"#)
+                .expect("the provider's albums open");
+        assert_eq!(more.len(), 1);
+    }
+
+    /// A library artist whose rows came from YouTube (no Deezer id): `""` ids,
+    /// `null` picture/fans/year, tracks marked `source: "youtube"`.
+    #[test]
+    fn a_youtube_artist_page_opens() {
+        let body = r#"{"artist": {"id": "6f1c2d3e-0000-5000-8000-000000000001", "deezer_id": "",
+              "name": "Chaîne", "picture": null, "nb_fan": null, "is_favorite": false},
+            "bio": null, "library": true, "credited": 0, "related": [],
+            "albums": [{"id": "6f1c2d3e-0000-5000-8000-000000000002", "deezer_id": "",
+              "title": "Clip", "cover": "/api/cover/x", "release_date": null,
+              "artist": {"id": "6f1c2d3e-0000-5000-8000-000000000001", "deezer_id": "", "name": "Chaîne"},
+              "nb_tracks": 1, "year": null}],
+            "top": [{"id": "6f1c2d3e-0000-5000-8000-000000000003",
+              "deezer_id": "6f1c2d3e-0000-5000-8000-000000000003", "local": true,
+              "title": "Clip", "duration": 0, "release_date": null, "explicit": false,
+              "unavailable": false, "gain": null, "source": "youtube", "youtube_id": "dQw4w9WgXcQ",
+              "bitrate": 0, "artist": {"deezer_id": "", "name": "Chaîne"},
+              "artists": [{"deezer_id": "", "name": "Chaîne", "role": "Main"}],
+              "display_artist": "Chaîne",
+              "album": {"deezer_id": "", "title": "Clip", "cover": "/api/cover/x"}}]}"#;
+        let page = artist("6f1c2d3e-0000-5000-8000-000000000001", body).expect("the page opens");
+        assert_eq!(page.id, "6f1c2d3e-0000-5000-8000-000000000001");
+        assert_eq!(page.top.len(), 1);
+        assert_eq!(page.albums.len(), 1);
     }
 }

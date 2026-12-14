@@ -23,6 +23,7 @@
 pub mod admin;
 pub mod album;
 pub mod artist;
+pub mod decode;
 pub mod discovery;
 pub mod ids;
 pub mod lan;

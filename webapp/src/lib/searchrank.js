@@ -70,8 +70,14 @@ export function mixPodcasts(albums, podcasts, after = 2) {
 
 /** The main source's bar: below it, a catalogue row is not a comparable match. */
 export const CATALOGUE_MIN = 0.5;
-/** YouTube's bar: a video must be a real match, not just a word in its title. */
-export const YOUTUBE_MIN = 0.75;
+/** YouTube's bar: a video must be a real match, not just a word in its title.
+ *  0.65, not 0.75: the owner found 0.75 « un tout petit peu trop restrictive »
+ *  (2026-12-14). It now keeps the whole title under another uploader (0.733),
+ *  still below the right artist and after the catalogue; a version nobody
+ *  asked for (one marker: 0.648) stays under it — "very slightly" wider, not
+ *  live and remix takes. Mirrored in
+ *  mobile/rust/crates/nz-core/src/search/rank.rs: keep them equal. */
+export const YOUTUBE_MIN = 0.65;
 
 // Words that name a DIFFERENT recording of a title: a plain query does not
 // ask for them, so a video carrying one is demoted below the studio version.
@@ -111,10 +117,19 @@ function overlapF1(a, b) {
 }
 
 /** A version marker the query did not ask for (live, remix, cover…) demotes a
- *  title. Capped at three steps so a pile of suffixes cannot reach zero. */
+ *  title. Capped at three steps so a pile of suffixes cannot reach zero.
+ *
+ *  "Radio Edit" is NOT a version: it is the single's cut, the name YouTube
+ *  Music gives most singles, and counting its two words sank « Alors on danse
+ *  (Radio Edit) » to 0.45 for « alors on danse stromae » (now 0.875). The
+ *  rule, mirrored word for word by
+ *  mobile/rust/crates/nz-core/src/search/rank.rs#variant_penalty: count the
+ *  title's words (repeats included) that are VARIANT words the query does not
+ *  hold; when "radio" AND "edit" are both among them, count two less. */
 function variantPenalty(titleWords, asked) {
-  let extra = 0;
-  for (const w of titleWords) if (VARIANT.has(w) && !asked.has(w)) extra++;
+  const unasked = titleWords.filter((w) => VARIANT.has(w) && !asked.has(w));
+  let extra = unasked.length;
+  if (unasked.includes("radio") && unasked.includes("edit")) extra -= 2;
   return extra ? Math.pow(0.72, Math.min(extra, 3)) : 1;
 }
 
@@ -225,4 +240,37 @@ export function rankSearchResults(query, catalogue = [], youtube = []) {
     appended: appended.length,
     dropped,
   };
+}
+
+/**
+ * The wide search's videos (« Chercher plus largement sur YouTube »), for the
+ * « Vidéos YouTube » section under the titles: what is already in the list
+ * above (same id, same video, or the same recording once its decorations are
+ * stripped) and repeats are dropped; the rest is sorted by `matchScore`, best
+ * first (YouTube's own order on a tie), and NOT filtered by YOUTUBE_MIN — the
+ * person asked to see everything YouTube has, the bar is what hid it.
+ */
+export function wideResults(query, shown = [], wide = []) {
+  const above = Array.isArray(shown) ? shown : [];
+  const ids = new Set();
+  const keys = new Set();
+  const note = (t) => {
+    if (t?.deezer_id) ids.add(String(t.deezer_id));
+    if (t?.youtube_id) ids.add("yt:" + t.youtube_id);
+    const key = recordingKey(t);
+    if (key) keys.add(key);
+  };
+  for (const t of above) note(t);
+  const kept = [];
+  (Array.isArray(wide) ? wide : []).forEach((t, i) => {
+    if (!t) return;
+    if (t.deezer_id && ids.has(String(t.deezer_id))) return;
+    if (t.youtube_id && ids.has("yt:" + t.youtube_id)) return;
+    const key = recordingKey(t);
+    if (key && keys.has(key)) return;
+    note(t);
+    kept.push({ track: t, score: matchScore(query, t), i });
+  });
+  kept.sort((a, b) => b.score - a.score || a.i - b.i);
+  return kept.map((k) => k.track);
 }

@@ -232,7 +232,7 @@ pub(super) fn seed() -> String {
 pub(super) fn read_snapshot(core: &Core) -> Option<super::HomeData> {
     let path = snapshot_path(core);
     let body = std::fs::read_to_string(&path).ok()?;
-    serde_json::from_str(&body).ok()
+    nz_model::decode::from_str(&body).ok()
 }
 
 /// Writes it whole, through a temporary file and a rename: a process killed
@@ -249,7 +249,7 @@ fn snapshot_path(core: &Core) -> PathBuf {
 /// The styles the last visit kept for this account.
 pub(super) fn read_styles(core: &Core) -> Option<Vec<FlowStyleRow>> {
     let body = std::fs::read_to_string(styles_path(core)).ok()?;
-    serde_json::from_str::<Vec<FlowStyleRow>>(&body).ok()
+    nz_model::decode::from_str::<Vec<FlowStyleRow>>(&body).ok()
 }
 
 pub(super) fn write_styles(core: &Core, rows: &[FlowStyleRow]) -> Result<(), CoreError> {

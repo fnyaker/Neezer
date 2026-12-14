@@ -664,6 +664,12 @@ export const api = {
   // The YouTube fallback: opt-in per search (lib/youtube.js). Its hits are
   // ordinary tracks whose id is the row they become once played or kept.
   youtubeSearch: (q) => req("/youtube/search?q=" + encodeURIComponent(q), SLOW_GET),
+  // « Chercher plus largement sur YouTube »: videos too, not only songs (ONE
+  // request, cached a day on the server apart from the songs).
+  youtubeWide: (q) => req("/youtube/search?wide=1&q=" + encodeURIComponent(q), SLOW_GET),
+  // A YouTube link (or an 11-character id) as the one track it plays:
+  // {track}, 400 not a video link, 404 gone, 503 + X-NS-Error.
+  youtubeVideo: (url) => req("/youtube/video?url=" + encodeURIComponent(url), SLOW_GET),
 
   // A playlist somebody shared (Deezer, Spotify, YouTube, Apple Music): read
   // and matched on the server as a job — see neezer/webui/playlist_import.py.

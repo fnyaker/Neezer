@@ -19,6 +19,10 @@
 
 use crate::core::Url;
 
+mod share;
+
+pub use share::{VIDEO_ID_LEN, is_video_id, shared_url, youtube_video_id};
+
 /// A route an incoming link names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppLink {

@@ -187,7 +187,7 @@ impl Core {
         let body = api.bytes(Lane::User, "/version").await?;
         self.meter().record(TAG_SESSION, body.len() as u64, 0);
         let version: nz_model::Version =
-            serde_json::from_slice(&body).map_err(|error| CoreError::Internal {
+            nz_model::decode::from_slice(&body).map_err(|error| CoreError::Internal {
                 detail: format!("version illisible : {error}"),
             })?;
 

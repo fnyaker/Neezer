@@ -10,6 +10,7 @@ import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchScope
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.TranscriptHit
+import uniffi.nz_ffi.WideYoutubeResults
 
 /**
  * The two seams, as a test sees them: every call counted, and a failure or a
@@ -33,6 +34,16 @@ class FakeSearchService(
     var cacheReads = 0
     var radioCalls = 0
     var cancelled = 0
+    var wides = 0
+
+    /** The chip each wide search was asked with. */
+    val wideFallbackFlags = mutableListOf<Boolean>()
+
+    /** What `youtubeWide` answers for a term: two videos by default. */
+    var wide: (String) -> WideYoutubeResults = { term -> wideAnswer(term) }
+
+    /** A failure the next `youtubeWide` throws (the FFI itself failing). */
+    var wideFailure: Throwable? = null
 
     /** Zeroes the counters, so a second measure is not the sum of both. */
     fun forget() {
@@ -41,6 +52,7 @@ class FakeSearchService(
         cacheReads = 0
         radioCalls = 0
         cancelled = 0
+        wides = 0
     }
 
     /** The terms searched, in order. */
@@ -102,6 +114,13 @@ class FakeSearchService(
         fallbacks += 1
         fallbackFailure?.let { throw it }
         return woven.copy(term = term)
+    }
+
+    override suspend fun youtubeWide(term: String, fallback: Boolean): WideYoutubeResults {
+        wides += 1
+        wideFallbackFlags += fallback
+        wideFailure?.let { throw it }
+        return wide(term)
     }
 
     override suspend fun searchAsRadio(term: String): RadioPlan {
@@ -189,3 +208,19 @@ fun rowsOf(answer: SearchAnswer): NzRowSource = answer.tracks
 /** A fallback's own refusal, as the core hands it over. */
 fun failedFallback(): SearchAnswer =
     SearchFixtures.answer(youtubeFailure = SearchFallback.UNAVAILABLE)
+
+/** A wide YouTube answer: [count] videos, or the [failure] the core reports. */
+fun wideAnswer(
+    term: String,
+    count: Int = 2,
+    failure: SearchFallback? = null,
+): WideYoutubeResults = WideYoutubeResults(
+    term = term,
+    tracks = if (failure != null) {
+        emptyList()
+    } else {
+        SearchFixtures.rows(count).map { it.copy(key = "yt:${it.key}", id = "yt-${it.id}", source = "youtube") }
+    },
+    received = (count + 2).toUInt(),
+    failure = failure,
+)

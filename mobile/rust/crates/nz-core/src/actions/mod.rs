@@ -310,7 +310,7 @@ impl Core {
     /// the first time, which is the one moment the picker shows a skeleton.
     pub fn cached_menu_playlists(&self) -> Option<Vec<PlaylistChoice>> {
         let body = store::read_playlists(self)?;
-        let list: nz_model::PlaylistList = serde_json::from_str(&body).ok()?;
+        let list: nz_model::PlaylistList = nz_model::decode::from_str(&body).ok()?;
         Some(self.choices(list.playlists))
     }
 
@@ -327,7 +327,7 @@ impl Core {
             tracing::debug!(%cause, "the picker's playlist copy was not kept");
         }
         let list: nz_model::PlaylistList =
-            serde_json::from_str(&body).map_err(|error| CoreError::Internal {
+            nz_model::decode::from_str(&body).map_err(|error| CoreError::Internal {
                 detail: format!("/me/playlists : {error}"),
             })?;
         Ok(self.choices(list.playlists))

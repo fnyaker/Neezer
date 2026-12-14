@@ -286,7 +286,8 @@ fn load(path: &Path) -> Option<BTreeMap<String, Vec<(String, String)>>> {
     if raw.len() > 64 * 1024 {
         return None;
     }
-    let parsed: BTreeMap<String, Vec<(String, String)>> = serde_json::from_slice(&raw).ok()?;
+    let parsed: BTreeMap<String, Vec<(String, String)>> =
+        nz_model::decode::from_slice(&raw).ok()?;
     // Bound what a hand-written file can put in memory.
     let mut bounded = BTreeMap::new();
     for (origin, cookies) in parsed {

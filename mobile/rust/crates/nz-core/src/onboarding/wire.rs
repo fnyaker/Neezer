@@ -399,7 +399,7 @@ pub(super) async fn post_redeem(
     {
         Ok(Some(answer)) => {
             let user = answer.get("user").cloned().unwrap_or(Value::Null);
-            let user: User = serde_json::from_value(user).map_err(|error| {
+            let user: User = nz_model::decode::from_value(user).map_err(|error| {
                 RedeemFailure::Other(CoreError::Internal {
                     detail: format!("invitation : la réponse n'a pas de personne ({error})"),
                 })
@@ -701,7 +701,7 @@ pub(super) fn read_snapshot(core: &Core) -> Option<OnboardingData> {
 
 pub(super) fn read_snapshot_at(core: &Core, now: u64) -> Option<OnboardingData> {
     let body = std::fs::read_to_string(snapshot_path(core)).ok()?;
-    let snapshot: Snapshot = serde_json::from_str(&body).ok()?;
+    let snapshot: Snapshot = nz_model::decode::from_str(&body).ok()?;
     // A stale copy is not drawn at all: the SPA's sessionStorage entry expires,
     // and a step from half an hour ago could offer a form the server has already
     // left.

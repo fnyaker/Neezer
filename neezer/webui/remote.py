@@ -196,6 +196,7 @@ POLICY = {
     "search": "read",
     "search_podcasts": "read",
     "youtube_search": "read",
+    "youtube_video": "read",  # a pasted/shared link: the same cost as a search
     "import_playlist_start": "read",
     "import_playlist_status": "read",
     "youtube_status": "read",
