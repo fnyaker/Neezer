@@ -218,7 +218,7 @@ def search_tracks(query: str, limit: int = yt.SEARCH_LIMIT) -> list:
     try:
         return hits_as_tracks(yt.search(query, limit, _store()))
     except yt.YoutubeError:
-        logger.info("YouTube search failed for %r", query, exc_info=True)
+        logger.info("YouTube search failed for %r", _loggable(query), exc_info=True)
         return []
 
 
@@ -295,11 +295,17 @@ def youtube_search():
     try:
         hits = yt.search(query, limit, _store(), wide=wide)
     except yt.YoutubeError:
-        logger.info("YouTube search failed for %r (wide: %s)", query, wide, exc_info=True)
+        logger.info("YouTube search failed for %r (wide: %s)", _loggable(query), wide, exc_info=True)
         return _unreachable()
     if wide:
         return jsonify({"tracks": hits_as_tracks(hits), "wide": True})
     return jsonify({"tracks": hits_as_tracks(hits)})
+
+
+def _loggable(text) -> str:
+    """What a person typed, safe in one log line: no line break can forge an
+    entry, and a long query is cut."""
+    return str(text).replace("\r", " ").replace("\n", " ")[:200]
 
 
 NOT_A_VIDEO = "not-a-youtube-video"
@@ -332,10 +338,10 @@ def youtube_video():
         try:
             hit = yt.video_hit(video_id)
         except yt.YoutubeUnavailable:
-            logger.info("YouTube video %s is not available", video_id)
+            logger.info("YouTube video %s is not available", _loggable(video_id))
             return jsonify({"error": "Cette vidéo n'est pas disponible.", "code": VIDEO_GONE}), 404
         except yt.YoutubeError:
-            logger.info("YouTube lookup of %s failed", video_id, exc_info=True)
+            logger.info("YouTube lookup of %s failed", _loggable(video_id), exc_info=True)
             return _unreachable()
         yt.remember(hit, _store())
     if hit is None:
