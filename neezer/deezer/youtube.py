@@ -5,10 +5,12 @@
 
 """YouTube as a FALLBACK source: for a track Deezer does not have.
 
-Never a second catalogue. It is reached in exactly two ways, both of them a
-person asking for it: the search screen's "YouTube" box (off by default) and
-the "search YouTube too" button of a dead track's replacement sheet. Every
-design choice below is about calling YouTube as little as possible:
+Never a second catalogue. It is reached only by a person asking for it: the
+search screen's YouTube results, its « Chercher plus largement sur YouTube »
+button (``search(wide=True)``: videos, not only songs), the "search YouTube
+too" button of a dead track's replacement sheet, and a YouTube link pasted
+into the search or shared to the app (``video_hit``). Every design choice
+below is about calling YouTube as little as possible:
 
 - **Searching is ONE request** to YouTube Music's own API (``ytmusicapi``,
   ``filter="songs"``: title, artists, album, duration and square art in one
@@ -233,11 +235,20 @@ def _best_thumb(thumbs) -> str | None:
 
 
 def normalize_hit(raw: dict) -> dict | None:
-    """A YouTube Music search entry -> the few fields we keep. None if unusable."""
+    """A YouTube Music search entry -> the few fields we keep. None if unusable.
+
+    A song (``filter="songs"``) and a video (``filter="videos"``, the wide
+    search) come back in the same shape from ``ytmusicapi`` (its
+    ``parse_search_result``: ``videoId``, ``title``, ``artists`` — for a video,
+    the channel —, ``duration_seconds``, ``thumbnails``); a video has no album
+    and no explicit badge, and its art is a 16:9 ``i.ytimg.com`` frame. An
+    entry YouTube Music greys out (``isAvailable: False``) cannot be played."""
     if not isinstance(raw, dict):
         return None
     vid = raw.get("videoId")
     if not valid_video_id(vid):
+        return None
+    if raw.get("isAvailable") is False:
         return None
     artists = [
         {"id": str(a.get("id") or ""), "name": str(a.get("name") or "")[:255]}
@@ -261,50 +272,198 @@ def normalize_hit(raw: dict) -> dict | None:
     }
 
 
-def search(query: str, limit: int = SEARCH_LIMIT, store=None) -> list[dict]:
+def search(query: str, limit: int = SEARCH_LIMIT, store=None, wide: bool = False) -> list[dict]:
     """Songs matching ``query``: one request, cached a day (misses too).
+
+    ``wide``: the search screen's « Chercher plus largement » — the same ONE
+    request with ``filter="videos"`` (every upload: clips, lives, a channel's
+    own copy), cached apart from the songs under the same rules. Only the
+    audio of a video is ever fetched, so a video hit plays like a song.
 
     Raises ``YoutubeError`` when YouTube could not be asked — the caller shows
     that, rather than an empty list that would read as "nothing on YouTube".
     """
-    key = _norm_query(query)
-    if not key:
+    norm = _norm_query(query)
+    if not norm:
         return []
-    now = time.monotonic()
-    with _lock:
-        cached = _search_cache.get(key)
-        fresh = cached is not None and now - cached[0] < SEARCH_TTL
-        if fresh:
-            _search_cache.move_to_end(key)
-            shown = list(cached[1][:limit])
-            # What goes on screen must stay playable: the hit memory (4 096
-            # entries) and its disk copy may both have let these go while the
-            # search answer (a day) did not — the title then streamed as an
-            # unknown id, 400 (#518). Only a hit the memory lost is written
-            # again, so a warm repeat of a search costs no disk write.
-            lost = [h for h in shown if str(track_uuid(h["video_id"])) not in _hits]
-            for h in shown:
-                tid = str(track_uuid(h["video_id"]))
-                if tid in _hits:
-                    _hits.move_to_end(tid)
-    if fresh:
-        for h in lost:
-            remember(h, store)
+    key = ("videos\u0000" + norm) if wide else norm
+    shown = _cached(key, limit, store)
+    if shown is not None:
         return shown
     _check_held()
     try:
-        raw = _client().search(key, filter="songs", limit=SEARCH_LIMIT) or []
+        raw = _client().search(norm, filter="videos" if wide else "songs", limit=SEARCH_LIMIT) or []
     except Exception as exc:
         _hold_for(exc)
         raise YoutubeError(f"YouTube search failed: {exc}") from exc
     hits = [h for h in (normalize_hit(r) for r in raw) if h is not None]
-    with _lock:
-        _search_cache[key] = (now, hits)
-        while len(_search_cache) > SEARCH_CACHE_MAX:
-            _search_cache.popitem(last=False)
+    _store_answer(key, hits)
     for h in hits:
         remember(h, store)
     return list(hits[:limit])
+
+
+def _cached(key: str, limit: int, store) -> list[dict] | None:
+    """A fresh cached answer for ``key`` (None: ask YouTube)."""
+    now = time.monotonic()
+    with _lock:
+        cached = _search_cache.get(key)
+        fresh = cached is not None and now - cached[0] < SEARCH_TTL
+        if not fresh:
+            return None
+        _search_cache.move_to_end(key)
+        shown = list(cached[1][:limit])
+        # What goes on screen must stay playable: the hit memory (4 096
+        # entries) and its disk copy may both have let these go while the
+        # search answer (a day) did not — the title then streamed as an
+        # unknown id, 400 (#518). Only a hit the memory lost is written
+        # again, so a warm repeat of a search costs no disk write.
+        lost = [h for h in shown if str(track_uuid(h["video_id"])) not in _hits]
+        for h in shown:
+            tid = str(track_uuid(h["video_id"]))
+            if tid in _hits:
+                _hits.move_to_end(tid)
+    for h in lost:
+        remember(h, store)
+    return shown
+
+
+def _store_answer(key: str, hits: list) -> None:
+    with _lock:
+        _search_cache[key] = (time.monotonic(), hits)
+        while len(_search_cache) > SEARCH_CACHE_MAX:
+            _search_cache.popitem(last=False)
+
+
+# -- a link somebody shared or pasted ------------------------------------------
+
+# The hosts a YouTube video link is written on (www., m. and music. are the
+# same site; youtu.be is its short link). Anything else is not a video link.
+_LINK_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+_SHORT_HOSTS = {"youtu.be", "www.youtu.be"}
+# /shorts/<id>, /embed/<id>, /live/<id> and the old /v/<id>: the id is the
+# path's second segment.
+_PATH_KINDS = {"shorts", "embed", "live", "v"}
+MAX_LINK = 2048
+
+
+def video_id_from_link(text) -> str | None:
+    """The video id a YouTube link (or a bare 11-character id) names, or None.
+
+    Read with ``urllib.parse`` (never a regex over the whole string), so a host
+    hidden after a ``user@`` or in the query is not mistaken for YouTube's:
+    ``https://youtube.com@evil.example/watch?v=…`` is evil.example's link."""
+    from urllib.parse import parse_qs, urlsplit
+
+    text = str(text or "").strip()
+    if not text or len(text) > MAX_LINK:
+        return None
+    if valid_video_id(text):
+        return text
+    if "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or parts.username or parts.password:
+        return None
+    if port not in (None, 80, 443):
+        return None
+    segments = [p for p in parts.path.split("/") if p]
+    if host in _SHORT_HOSTS:
+        vid = segments[0] if len(segments) == 1 else None
+    elif host in _LINK_HOSTS:
+        if segments == ["watch"]:
+            values = parse_qs(parts.query).get("v") or []
+            vid = values[0] if values else None
+        elif len(segments) == 2 and segments[0] in _PATH_KINDS:
+            vid = segments[1]
+        else:
+            vid = None
+    else:
+        return None
+    return vid if valid_video_id(vid) else None
+
+
+def _clean_author(name: str) -> str:
+    """A channel's name as the person's: YouTube's auto-generated channels are
+    "<Artist> - Topic", and a label's are "<Artist>VEVO"."""
+    name = (name or "").strip()
+    if name.endswith(" - Topic"):
+        name = name[: -len(" - Topic")].strip()
+    if len(name) > 4 and name.endswith("VEVO"):
+        name = name[:-4].strip()
+    return name
+
+
+def video_hit(video_id: str) -> dict:
+    """One video's metadata, from ONE request to YouTube Music's ``player``
+    endpoint (``ytmusicapi`` ``get_song``: ``videoDetails`` holds the title,
+    the channel, ``lengthSeconds`` and the art). Nothing is downloaded.
+
+    Raises ``YoutubeUnavailable`` when YouTube answered that the video cannot
+    be had (``playabilityStatus`` ERROR, "Video unavailable", private, removed,
+    with no details), ``YoutubeError`` when it could not be asked (a refusal
+    holds YouTube off like a search's). An answer about this video is kept a
+    day like a search's, a "gone" one too."""
+    if not valid_video_id(video_id):
+        raise YoutubeUnavailable(f"not a video id: {video_id!r}")
+    key = "video\u0000" + video_id
+    with _lock:
+        cached = _search_cache.get(key)
+        if cached is not None and time.monotonic() - cached[0] < SEARCH_TTL:
+            _search_cache.move_to_end(key)
+            if not cached[1]:
+                raise YoutubeUnavailable(f"YouTube video {video_id} is not available")
+            return cached[1][0]
+    _check_held()
+    try:
+        answer = _client().get_song(video_id) or {}
+    except Exception as exc:
+        _hold_for(exc)
+        raise YoutubeError(f"YouTube video lookup failed: {exc}") from exc
+    hit = _hit_from_player(video_id, answer)
+    if hit is None:
+        status = answer.get("playabilityStatus") if isinstance(answer, dict) else None
+        status = status if isinstance(status, dict) else {}
+        reason = str(status.get("reason") or "")
+        if str(status.get("status") or "").upper() == "ERROR":
+            _store_answer(key, [])
+            raise YoutubeUnavailable(f"YouTube video {video_id}: {reason or 'unavailable'}")
+        err = _classify(Exception(reason or "no details for this video"))
+        if isinstance(err, YoutubeUnavailable):
+            _store_answer(key, [])
+        raise err
+    _store_answer(key, [hit])
+    return hit
+
+
+def _hit_from_player(video_id: str, answer) -> dict | None:
+    """``get_song``'s ``videoDetails`` as a hit, or None when it says nothing."""
+    if not isinstance(answer, dict):
+        return None
+    details = answer.get("videoDetails")
+    if not isinstance(details, dict) or details.get("videoId") != video_id:
+        return None
+    title = str(details.get("title") or "").strip()
+    if not title:
+        return None
+    author = _clean_author(str(details.get("author") or ""))
+    thumb = details.get("thumbnail") if isinstance(details.get("thumbnail"), dict) else {}
+    return normalize_hit(
+        {
+            "videoId": video_id,
+            "title": title,
+            "artists": [{"name": author, "id": str(details.get("channelId") or "")[:64]}]
+            if author
+            else [],
+            "duration_seconds": details.get("lengthSeconds"),
+            "thumbnails": thumb.get("thumbnails"),
+        }
+    )
 
 
 def _hold_for(exc: Exception) -> None:

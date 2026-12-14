@@ -70,8 +70,13 @@ export function mixPodcasts(albums, podcasts, after = 2) {
 
 /** The main source's bar: below it, a catalogue row is not a comparable match. */
 export const CATALOGUE_MIN = 0.5;
-/** YouTube's bar: a video must be a real match, not just a word in its title. */
-export const YOUTUBE_MIN = 0.75;
+/** YouTube's bar: a video must be a real match, not just a word in its title.
+ *  0.6, not 0.75: the owner found 0.75 a little too strict — it hid a title as
+ *  typed carrying ONE version marker ("Alors on danse (Radio Edit)", 0.63) and
+ *  the same title under another uploader (0.73). Such a hit is still demoted
+ *  below the plain one, and follows the catalogue unless it is closer. Mirrored
+ *  in mobile/rust/crates/nz-core/src/search/rank.rs: keep them equal. */
+export const YOUTUBE_MIN = 0.6;
 
 // Words that name a DIFFERENT recording of a title: a plain query does not
 // ask for them, so a video carrying one is demoted below the studio version.
@@ -111,10 +116,24 @@ function overlapF1(a, b) {
 }
 
 /** A version marker the query did not ask for (live, remix, cover…) demotes a
- *  title. Capped at three steps so a pile of suffixes cannot reach zero. */
+ *  title. Capped at three steps so a pile of suffixes cannot reach zero.
+ *
+ *  "radio edit" (the two words in a row) is ONE marker, not two: it is the
+ *  single cut a label sends to radio — the song itself, under the name YouTube
+ *  Music gives most singles ("Alors on danse (Radio Edit)"). Counted twice it
+ *  cost 0.72² and buried the very song typed. Not counted when the query
+ *  holds "radio" or "edit". */
 function variantPenalty(titleWords, asked) {
   let extra = 0;
-  for (const w of titleWords) if (VARIANT.has(w) && !asked.has(w)) extra++;
+  for (let i = 0; i < titleWords.length; i++) {
+    const w = titleWords[i];
+    if (w === "radio" && titleWords[i + 1] === "edit") {
+      if (!asked.has("radio") && !asked.has("edit")) extra++;
+      i++;
+      continue;
+    }
+    if (VARIANT.has(w) && !asked.has(w)) extra++;
+  }
   return extra ? Math.pow(0.72, Math.min(extra, 3)) : 1;
 }
 

@@ -5,7 +5,9 @@
 
 """The web side of the YouTube fallback (see ``deezer/youtube.py``).
 
-``/youtube/search`` is the search screen's opt-in box; a hit comes back shaped
+``/youtube/search`` is the search screen's YouTube results (``wide=1``: its
+« Chercher plus largement » button, videos too), ``/youtube/video`` turns a
+pasted or shared YouTube link into its one track; a hit comes back shaped
 like any track, with the UUID its row WILL have, so the player, the queue, the
 favourites and the playlists take it unchanged. Nothing is created until one of
 those touches it (``materialize``), and nothing is downloaded until it is
@@ -259,12 +261,24 @@ def youtube_settings():
     return youtube_status()
 
 
+def _too_many(retry_in):
+    resp = jsonify({"error": "Trop de recherches. Réessayez dans un instant."})
+    resp.status_code = 429
+    resp.headers["Retry-After"] = str(max(1, int(retry_in)))
+    return resp
+
+
+def _flag(name) -> bool:
+    return (request.args.get(name) or "").strip().lower() in ("1", "true", "yes")
+
+
 @webapi.route("/youtube/search")
 @login_required
 def youtube_search():
     query = (request.args.get("q") or "").strip()
+    wide = _flag("wide")
     if not query:
-        return jsonify({"tracks": []})
+        return jsonify({"tracks": [], "wide": True} if wide else {"tracks": []})
     if not enabled():
         return _disabled()
     if not allowed("search"):
@@ -273,20 +287,60 @@ def youtube_search():
         return jsonify({"error": "La recherche est trop longue."}), 400
     ok, retry_in = _search_limiter.allow(str(request.webuser.id))
     if not ok:
-        resp = jsonify({"error": "Trop de recherches. Réessayez dans un instant."})
-        resp.status_code = 429
-        resp.headers["Retry-After"] = str(max(1, int(retry_in)))
-        return resp
+        return _too_many(retry_in)
     try:
         limit = max(1, min(int(request.args.get("limit", yt.SEARCH_LIMIT)), yt.SEARCH_LIMIT))
     except (TypeError, ValueError):
         limit = yt.SEARCH_LIMIT
     try:
-        hits = yt.search(query, limit, _store())
+        hits = yt.search(query, limit, _store(), wide=wide)
     except yt.YoutubeError:
-        logger.info("YouTube search failed for %r", query, exc_info=True)
+        logger.info("YouTube search failed for %r (wide: %s)", query, wide, exc_info=True)
         return _unreachable()
+    if wide:
+        return jsonify({"tracks": hits_as_tracks(hits), "wide": True})
     return jsonify({"tracks": hits_as_tracks(hits)})
+
+
+NOT_A_VIDEO = "not-a-youtube-video"
+VIDEO_GONE = "youtube-video-gone"
+
+
+@webapi.route("/youtube/video")
+@login_required
+def youtube_video():
+    """A YouTube link (or an 11-character id) as the one track it plays.
+
+    Free when the video is already a row or a remembered hit; otherwise ONE
+    metadata request (``yt.video_hit``), remembered like a search's hit, so
+    playing, starring or adding it costs nothing more. Only the audio is ever
+    fetched, on the first play — a clip's picture is dropped."""
+    link = (request.args.get("url") or "").strip()
+    if not enabled():
+        return _disabled()
+    if not allowed("search"):
+        return _denied()
+    video_id = yt.video_id_from_link(link)
+    if video_id is None:
+        return jsonify({"error": "Ce lien n'est pas une vidéo YouTube.", "code": NOT_A_VIDEO}), 400
+    row = yt.find_track(video_id)
+    hit = None if row is not None else yt.recall(yt.track_uuid(video_id), _store())
+    if row is None and hit is None:
+        ok, retry_in = _search_limiter.allow(str(request.webuser.id))
+        if not ok:
+            return _too_many(retry_in)
+        try:
+            hit = yt.video_hit(video_id)
+        except yt.YoutubeUnavailable:
+            logger.info("YouTube video %s is not available", video_id)
+            return jsonify({"error": "Cette vidéo n'est pas disponible.", "code": VIDEO_GONE}), 404
+        except yt.YoutubeError:
+            logger.info("YouTube lookup of %s failed", video_id, exc_info=True)
+            return _unreachable()
+        yt.remember(hit, _store())
+    if hit is None:
+        hit = yt.hit_from_track(row)
+    return jsonify({"track": hits_as_tracks([hit])[0]})
 
 
 # -- the audio ---------------------------------------------------------------------

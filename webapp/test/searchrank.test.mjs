@@ -84,11 +84,20 @@ test("a partial title scores above zero but below the exact one", () => {
   assert.ok(matchScore("derniere", yt("Dernière danse")) > 0.6);
 });
 
-test("another artist does not clear YouTube's bar", () => {
+test("the bar is 0.6, between the catalogue's and the old 0.75", () => {
+  // Mirrored by mobile/rust/crates/nz-core/src/search/rank.rs: keep them equal.
+  assert.equal(YOUTUBE_MIN, 0.6);
+});
+
+test("another artist clears the bar but stays below the right one", () => {
   const right = matchScore(Q, yt("Dernière danse", "Indila"));
   const wrong = matchScore(Q, yt("Dernière danse", "The Cover Band"));
   assert.ok(wrong < right);
-  assert.ok(wrong < YOUTUBE_MIN, `wrong artist scored ${wrong}`);
+  // 0.733: the same title under another uploader is shown (the owner found
+  // 0.75 too strict), never ahead of the right artist.
+  assert.ok(wrong >= YOUTUBE_MIN, `wrong artist scored ${wrong}`);
+  // Another artist AND a version marker is not the song typed: 0.48.
+  assert.ok(matchScore(Q, yt("Dernière danse (Live)", "The Cover Band")) < YOUTUBE_MIN);
 });
 
 test("cover, live, remix and other versions are demoted below the plain title", () => {
@@ -102,10 +111,30 @@ test("cover, live, remix and other versions are demoted below the plain title", 
   ]) {
     const score = matchScore(Q, yt(title));
     assert.ok(score < plain, title);
-    assert.ok(score < YOUTUBE_MIN, `${title} scored ${score}`);
+    // One marker the query did not ask for: 0.648, just over the bar.
+    assert.ok(Math.abs(score - 0.648) < 1e-9, `${title} scored ${score}`);
   }
+  // Two markers fall under it (0.432).
+  assert.ok(matchScore(Q, yt("Dernière danse (Live Remix)")) < YOUTUBE_MIN);
   // Typing "live" makes it the recording that was asked for, not a version.
-  assert.ok(matchScore("derniere danse live indila", yt("Dernière danse (Live)")) >= YOUTUBE_MIN);
+  assert.equal(matchScore("derniere danse live indila", yt("Dernière danse (Live)")), 1);
+});
+
+test("\"radio edit\" is one version marker, not two", () => {
+  const S = "alors on danse stromae";
+  const plain = matchScore(S, yt("Alors on danse", "Stromae"));
+  const radio = matchScore(S, yt("Alors on danse (Radio Edit)", "Stromae"));
+  // 0.875 x 0.72 = 0.63 (it was 0.875 x 0.72² = 0.45, under any bar).
+  assert.ok(Math.abs(radio - 0.63) < 1e-9, `radio edit scored ${radio}`);
+  assert.ok(radio >= YOUTUBE_MIN && radio < plain);
+  // Spelt with a dash, the same words once folded.
+  assert.equal(matchScore(S, yt("Alors on danse - Radio-Edit", "Stromae")), radio);
+  // Asked for: no penalty at all.
+  assert.equal(matchScore("alors on danse radio edit stromae", yt("Alors on danse (Radio Edit)", "Stromae")), 1);
+  // "radio" alone, or apart from "edit", is still a marker each.
+  assert.ok(matchScore(S, yt("Alors on danse (Edit) Radio", "Stromae")) < YOUTUBE_MIN);
+  // And with another marker it is two steps: under the bar.
+  assert.ok(matchScore(S, yt("Alors on danse (Radio Edit) [Live]", "Stromae")) < YOUTUBE_MIN);
 });
 
 test("the cosmetic decorations of an upload do not make it another recording", () => {
@@ -152,12 +181,27 @@ test("a tie keeps the Deezer result in front", () => {
   assert.equal(out.appended, 1);
 });
 
-test("a weak or wrong-artist video is dropped, not appended", () => {
+test("a version or another uploader follows the catalogue; a weak hit is dropped", () => {
   const d = deezer("Dernière danse");
   const out = rankSearchResults(Q, [d], [
     yt("Dernière danse (Live)"),
     yt("Dernière danse", "The Cover Band"),
+    yt("Dernière danse (Live)", "The Cover Band"),
+    yt("Tourner dans le vide"),
   ]);
-  assert.deepEqual(out.tracks, [d]);
+  // Never ahead of the exact catalogue answer, the closer of the two first.
+  assert.deepEqual(
+    out.tracks.map((t) => `${t.title} / ${t.display_artist || t.artist.name}`),
+    ["Dernière danse / Indila", "Dernière danse / The Cover Band", "Dernière danse (Live) / Indila"],
+  );
+  assert.equal(out.promoted, 0);
+  assert.equal(out.appended, 2);
   assert.equal(out.dropped, 2);
+});
+
+test("with nothing close in the catalogue, the radio edit is promoted", () => {
+  const S = "alors on danse stromae";
+  const out = rankSearchResults(S, [deezer("Papaoutai", "Stromae")], [yt("Alors on danse (Radio Edit)", "Stromae")]);
+  assert.equal(out.promoted, 1);
+  assert.equal(out.tracks[0].title, "Alors on danse (Radio Edit)");
 });
