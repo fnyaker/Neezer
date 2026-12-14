@@ -161,11 +161,16 @@ class CarOverlayTouchDeviceTest {
      * land in a row, then count.
      */
     private fun warmUp(scenario: ActivityScenario<TouchProbeActivity>, point: Pair<Int, Int>) {
+        // Two spots 120 px apart, in turn: a tap repeated on the SAME spot is
+        // dropped every other time on this emulator (run 49370950636: one
+        // spot, landed/lost alternating, never two in a row).
         var inARow = 0
+        var turn = 0
         waitUntil("l'écran sous la carte reçoit deux appuis de suite") {
             var before = 0
             scenario.onActivity { before = it.downs.get() }
-            tap(point.first, point.second)
+            val dx = if (turn++ % 2 == 0) 0 else 120
+            tap(point.first + dx, point.second)
             instrumentation.waitForIdleSync()
             var after = 0
             scenario.onActivity { after = it.downs.get() }
