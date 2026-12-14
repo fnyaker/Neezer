@@ -26,7 +26,7 @@ pub(super) fn all(core: &Core) -> BTreeMap<String, Vec<Marker>> {
     let Some(body) = store::read(core, store::MARKERS, "") else {
         return BTreeMap::new();
     };
-    serde_json::from_str(&body).unwrap_or_default()
+    nz_model::decode::from_str(&body).unwrap_or_default()
 }
 
 /// One episode's markers, in position order.

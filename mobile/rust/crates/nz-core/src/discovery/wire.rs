@@ -332,7 +332,7 @@ pub(super) fn snapshot_path(core: &Core, name: &str) -> PathBuf {
 /// Reads one JSON snapshot, `None` when it is absent or unreadable.
 pub(super) fn read_snapshot<T: serde::de::DeserializeOwned>(core: &Core, name: &str) -> Option<T> {
     let body = std::fs::read_to_string(snapshot_path(core, name)).ok()?;
-    serde_json::from_str(&body).ok()
+    nz_model::decode::from_str(&body).ok()
 }
 
 /// Writes it whole, through a temporary file and a rename: a process killed

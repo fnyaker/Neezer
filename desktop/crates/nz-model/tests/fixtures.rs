@@ -35,7 +35,7 @@ macro_rules! fixtures {
         const FIXTURES: &[Fixture] = &[
             $(Fixture {
                 name: $name,
-                parse: |text| serde_json::from_str::<$ty>(text).map(|_| ()),
+                parse: |text| nz_model::decode::from_str::<$ty>(text).map(|_| ()),
             }),*
         ];
     };
@@ -446,4 +446,66 @@ fn every_fixture_parses_with_every_optional_field_removed() {
         stripped > tried / 2,
         "only {stripped} of {tried} keys were optional: the model is too strict"
     );
+}
+
+/// Sets the value at `path` to `null`, if it is still there.
+fn null_at(value: &mut Value, path: &[Step]) -> bool {
+    let mut node = value;
+    for step in path {
+        node = match (node, step) {
+            (Value::Object(map), Step::Key(key)) => match map.get_mut(key) {
+                Some(child) => child,
+                None => return false,
+            },
+            (Value::Array(items), Step::Index(index)) => match items.get_mut(*index) {
+                Some(child) => child,
+                None => return false,
+            },
+            _ => return false,
+        };
+    }
+    *node = Value::Null;
+    true
+}
+
+/// A Python server writes what it does not know as `null` (`jsonify(None)`):
+/// any member a payload may LACK, it may also send as `null`, and the model
+/// must read both the same. Each key is set to `null` alone; the payload must
+/// still decode whenever the same key REMOVED decodes. The 2026-12-14 native
+/// artist page failed on exactly this (`"nb_tracks": null` from Deezer's
+/// albums) while every fixture had a number there.
+#[test]
+fn every_fixture_reads_a_null_member_as_an_absent_one() {
+    let started = Instant::now();
+    let mut tried = 0usize;
+    for fixture in FIXTURES {
+        let mut value: Value = serde_json::from_str(&read(fixture.name))
+            .unwrap_or_else(|error| panic!("{} is not JSON: {error}", fixture.name));
+        shrink(&mut value);
+        let mut paths = Vec::new();
+        key_paths(&value, &mut Vec::new(), &mut paths);
+        for path in paths {
+            let mut nulled = value.clone();
+            if !null_at(&mut nulled, &path) {
+                continue;
+            }
+            tried += 1;
+            if parse(fixture, &nulled).is_ok() {
+                continue;
+            }
+            let mut removed = value.clone();
+            if remove_at(&mut removed, &path) && parse(fixture, &removed).is_ok() {
+                panic!(
+                    "{}: {:?} may be absent but not null — decode it with nz_model::decode",
+                    fixture.name, path
+                );
+            }
+        }
+    }
+    println!(
+        "{tried} members set to null across {} fixtures in {:.1} ms",
+        FIXTURES.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    assert!(tried > 500, "only {tried} members were tried");
 }

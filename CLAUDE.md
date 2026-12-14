@@ -82,6 +82,8 @@ And the architecture's own rules, detailed in the area notes:
   unreachable; what needs Deezer fails fast. **A failure to reach a provider is never a verdict**
   about a track or a show. Nothing the user does writes to the Deezer account
   (`tests/test_detach_guard.py`). → [server.md](docs/agents/server.md), [providers.md](docs/agents/providers.md)
+- **A server `null` never breaks a native screen**: every body the Rust core reads goes through
+  `nz_model::decode` (`nz-core/tests/decode_guard.rs`).
 - **Security.** Every route `@login_required` (or a capability token), ids validated, ownership
   checked, client-supplied ids/paths never trusted, hostile input neither crashes nor leaks. Never
   commit secrets: the ARL is a full-account credential; `.env`, `config/neezer.conf`, `dist/`

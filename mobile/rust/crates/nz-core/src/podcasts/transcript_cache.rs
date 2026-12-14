@@ -232,7 +232,7 @@ pub(super) fn stats(core: &Core) -> (usize, u64, usize) {
         let Ok(body) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(file) = serde_json::from_str::<EpisodeFile>(&body) else {
+        let Ok(file) = nz_model::decode::from_str::<EpisodeFile>(&body) else {
             continue;
         };
         pages += file.pages.len();
@@ -243,7 +243,7 @@ pub(super) fn stats(core: &Core) -> (usize, u64, usize) {
 
 fn load(core: &Core, episode_id: &str) -> Option<EpisodeFile> {
     let body = store::read(core, store::TRANSCRIPT, episode_id)?;
-    serde_json::from_str(&body).ok()
+    nz_model::decode::from_str(&body).ok()
 }
 
 fn save(core: &Core, episode_id: &str, file: &EpisodeFile) -> bool {
@@ -268,7 +268,7 @@ fn prune(core: &Core, keep: &str) {
         let Ok(body) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(file) = serde_json::from_str::<EpisodeFile>(&body) else {
+        let Ok(file) = nz_model::decode::from_str::<EpisodeFile>(&body) else {
             continue;
         };
         pages += file.pages.len();
@@ -288,7 +288,7 @@ fn prune(core: &Core, keep: &str) {
         let Ok(body) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let size = serde_json::from_str::<EpisodeFile>(&body)
+        let size = nz_model::decode::from_str::<EpisodeFile>(&body)
             .map(|file| file.bytes())
             .unwrap_or(0);
         if std::fs::remove_file(&path).is_ok() {

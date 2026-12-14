@@ -471,7 +471,9 @@ def _album_api(a):
         "deezer_id": str(a.get("id")),
         "title": a.get("title", ""),
         "cover": _pic(a, "cover_medium", "cover_big", "cover"),
-        "artist": {"deezer_id": str(art.get("id")), "name": art.get("name", "")},
+        # Deezer's /artist/{id}/albums entries carry neither the artist nor a
+        # track count: "" (no page to open) and null (not known), never "None".
+        "artist": {"deezer_id": str(art.get("id") or ""), "name": art.get("name") or ""},
         "nb_tracks": a.get("nb_tracks"),
         "year": (str(a.get("release_date") or "")[:4]) or None,
     }

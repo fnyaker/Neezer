@@ -423,7 +423,7 @@ pub(super) fn write_car_snapshot(core: &Core, stored: &Stored) -> Result<(), Cor
 
 fn read_at(path: PathBuf, term: &str, scope: Scope) -> Option<Stored> {
     let body = std::fs::read_to_string(path).ok()?;
-    let stored: Stored = serde_json::from_str(&body).ok()?;
+    let stored: Stored = nz_model::decode::from_str(&body).ok()?;
     // A file written by another term (a hash collision, a hand-edited file) is
     // not this answer: the screen would draw another query's results.
     (stored.term == term.trim() && stored.scope == scope).then_some(stored)

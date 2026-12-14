@@ -262,8 +262,10 @@ class MockApi:
         return {"data": [api_track(i) for i in range(1, min(limit, 15) + 1)]}
 
     def get_artist_albums(self, artist_id, limit=50, **kw):
+        # Deezer's real entries here carry neither `nb_tracks` nor `artist`
+        # (the album's own page does): the server must not invent either.
         return {"data": [{"id": 10, "title": "Bar", "cover_medium": "https://img/a.jpg",
-                          "nb_tracks": 12, "artist": {"id": 9, "name": "Foo"}}]}
+                          "release_date": "2020-01-01", "record_type": "album"}]}
 
     def get_artist_related(self, artist_id, limit=20, **kw):
         return {"data": [{"id": 8, "name": "Rel", "picture_medium": "https://img/r.jpg"}]}
@@ -405,6 +407,10 @@ class WebUITestCase(unittest.TestCase):
         self.assertEqual(data["top"], [])
         self.assertTrue(data["albums"])
         self.assertEqual(data["related"], [])
+        # Deezer's /artist/{id}/albums entries name no artist: an empty id (no
+        # page to open), never the text "None" a client would try to open.
+        for album in data["albums"]:
+            self.assertNotEqual(album["artist"]["deezer_id"], "None")
 
     def test_favorite_toggle(self):
         self._login()

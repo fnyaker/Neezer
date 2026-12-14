@@ -145,7 +145,7 @@ pub(super) fn cached_page(core: &Core, id: &str) -> Option<PlaylistPage> {
     let owner = core.me()?.user.id.as_str().to_owned();
     let cache: &dyn nz_api::ResponseCache = core.cache();
     let body = cache.get(&owner, &page_path(id))?;
-    serde_json::from_str::<PlaylistPage>(&body).ok()
+    nz_model::decode::from_str::<PlaylistPage>(&body).ok()
 }
 
 fn page_path(id: &str) -> String {
@@ -450,7 +450,7 @@ impl MemberAnswer {
         let members = value
             .get("members")
             .and_then(|members| {
-                serde_json::from_value::<Vec<nz_model::PlaylistMember>>(members.clone()).ok()
+                nz_model::decode::from_value::<Vec<nz_model::PlaylistMember>>(members.clone()).ok()
             })
             .unwrap_or_default()
             .into_iter()
@@ -586,7 +586,7 @@ pub(super) async fn read_version(core: &Core, id: &str) -> Result<VersionProbe, 
     })
     .await?;
     let answer: nz_model::PlaylistVersion =
-        serde_json::from_slice(&bytes).map_err(|error| Failure {
+        nz_model::decode::from_slice(&bytes).map_err(|error| Failure {
             cause: CoreError::Invalid {
                 detail: format!("réponse de version illisible : {error}"),
             },
@@ -770,7 +770,7 @@ pub(super) async fn read_shared(core: &Core, token: &str) -> Result<SharedData, 
 pub(super) fn cached_shared(core: &Core, token: &str) -> Option<SharedData> {
     let path = shared_path(core, token);
     let body = std::fs::read_to_string(path).ok()?;
-    let snapshot: SharedSnapshot = serde_json::from_str(&body).ok()?;
+    let snapshot: SharedSnapshot = nz_model::decode::from_str(&body).ok()?;
     let rows = snapshot
         .rows
         .into_iter()
@@ -1164,7 +1164,7 @@ fn import_status(value: &serde_json::Value, job: &str) -> ImportStatus {
                         },
                         track: row
                             .get("track")
-                            .and_then(|track| serde_json::from_value::<Track>(track.clone()).ok())
+                            .and_then(|track| nz_model::decode::from_value::<Track>(track.clone()).ok())
                             .map(|track| row_of(&track, 0)),
                         via: row
                             .get("via")

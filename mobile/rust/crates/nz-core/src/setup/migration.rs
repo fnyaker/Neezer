@@ -272,7 +272,7 @@ impl Core {
             .cache()
             .kv()
             .get::<serde_json::Value>(KEY_REPORT)
-            .and_then(|value| serde_json::from_value(value).ok());
+            .and_then(|value| nz_model::decode::from_value(value).ok());
         let offline = self
             .old_offline_dir()
             .map(|dir| {

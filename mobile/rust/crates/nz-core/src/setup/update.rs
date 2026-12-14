@@ -84,7 +84,7 @@ impl Core {
         let api = self.api()?;
         let body = api.bytes(nz_api::Lane::Bulk, "/version").await?;
         let version: nz_model::Version =
-            serde_json::from_slice(&body).map_err(|error| CoreError::Internal {
+            nz_model::decode::from_slice(&body).map_err(|error| CoreError::Internal {
                 detail: format!("version illisible : {error}"),
             })?;
         let Some(native) = version.android.native else {

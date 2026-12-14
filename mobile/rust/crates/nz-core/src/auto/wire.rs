@@ -122,7 +122,7 @@ fn order_key(playlist: &Playlist) -> (u8, u32, String) {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(route: &str, body: &str) -> Result<T, CoreError> {
-    serde_json::from_str(body).map_err(|error| CoreError::Internal {
+    nz_model::decode::from_str(body).map_err(|error| CoreError::Internal {
         detail: format!("{route} : {error}"),
     })
 }

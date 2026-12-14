@@ -335,7 +335,7 @@ impl Reports {
         }
         let whole = pending.len() <= FLUSH_BATCH;
         for (episode, body) in pending.iter().take(FLUSH_BATCH) {
-            let row: PendingBody = serde_json::from_str(body).unwrap_or_default();
+            let row: PendingBody = nz_model::decode::from_str(body).unwrap_or_default();
             let Ok(api) = self.core.api() else {
                 return;
             };

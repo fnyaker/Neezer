@@ -153,7 +153,7 @@ impl Core {
         let user: AdminUser = answer
             .get("user")
             .cloned()
-            .map(serde_json::from_value)
+            .map(nz_model::decode::from_value)
             .transpose()
             .map_err(|error| CoreError::Internal {
                 detail: format!("/api/admin/users/{id}: {error}"),
@@ -219,7 +219,7 @@ impl Core {
         let user: AdminUser = answer
             .get("user")
             .cloned()
-            .map(serde_json::from_value)
+            .map(nz_model::decode::from_value)
             .transpose()
             .map_err(|error| CoreError::Internal {
                 detail: format!("/api/admin/users/{id}: {error}"),
@@ -351,7 +351,7 @@ impl Core {
         let invite: nz_model::AdminInvite = answer
             .get("invite")
             .cloned()
-            .map(serde_json::from_value)
+            .map(nz_model::decode::from_value)
             .transpose()
             .map_err(|error| CoreError::Internal {
                 detail: format!("/api/admin/invites: {error}"),
@@ -506,7 +506,7 @@ impl Core {
             });
         }
         let value: serde_json::Value =
-            serde_json::from_str(value).map_err(|error| CoreError::Invalid {
+            nz_model::decode::from_str(value).map_err(|error| CoreError::Invalid {
                 detail: format!("{field} : {error}"),
             })?;
         let api = self.admin_api()?;
@@ -963,7 +963,7 @@ impl Core {
             });
         }
         let value: serde_json::Value =
-            serde_json::from_str(value).map_err(|error| CoreError::Invalid {
+            nz_model::decode::from_str(value).map_err(|error| CoreError::Invalid {
                 detail: format!("{field} : {error}"),
             })?;
         let api = self.admin_api()?;

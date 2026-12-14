@@ -259,7 +259,7 @@ fn split_analysis(mut answer: Value) -> super::AnalysisJob {
     // numbers, and a server that renames one must not turn a running job into a
     // `LoadFailed` (rule 7). The keys this build reads are the ones `nz-model`
     // declares, and the desktop's own fixtures pin them.
-    let job: AnalysisBackfill = serde_json::from_value(answer).unwrap_or_default();
+    let job: AnalysisBackfill = nz_model::decode::from_value(answer).unwrap_or_default();
     super::AnalysisJob { job, paused }
 }
 
@@ -441,7 +441,7 @@ impl Snapshot {
     pub(super) fn read(core: &Core) -> Snapshot {
         std::fs::read_to_string(snapshot_path(core))
             .ok()
-            .and_then(|body| serde_json::from_str(&body).ok())
+            .and_then(|body| nz_model::decode::from_str(&body).ok())
             .unwrap_or_default()
     }
 

@@ -224,7 +224,7 @@ fn job_of(answer: &serde_json::Value) -> Result<String, CoreError> {
 /// server's `_track_api`), sometimes with `local: true` (a file already here) and
 /// sometimes with a fallback `source` (`youtube`).
 pub(super) fn candidate(value: &serde_json::Value) -> Option<super::ReplaceCandidate> {
-    let track: Track = serde_json::from_value(value.clone()).ok()?;
+    let track: Track = nz_model::decode::from_value(value.clone()).ok()?;
     Some(super::ReplaceCandidate {
         key: row_key(&track),
         id: track.deezer_id.to_string(),

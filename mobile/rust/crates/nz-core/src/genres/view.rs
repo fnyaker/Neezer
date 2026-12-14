@@ -601,7 +601,7 @@ impl BulkPreviewView {
             .tracks
             .iter()
             .filter_map(|value| {
-                serde_json::from_value::<super::wire::BulkRowWire>(value.clone()).ok()
+                nz_model::decode::from_value::<super::wire::BulkRowWire>(value.clone()).ok()
             })
             .map(|row| BulkRowView {
                 reference: row.reference(),

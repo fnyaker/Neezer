@@ -129,7 +129,7 @@ impl Core {
     /// The shows this device kept, for the first frame — disk only, no request.
     pub fn cached_podcasts(&self) -> Option<Vec<ShowCard>> {
         let body = store::read(self, store::SHOWS, "")?;
-        let stored: StoredShows = serde_json::from_str(&body).ok()?;
+        let stored: StoredShows = nz_model::decode::from_str(&body).ok()?;
         Some(stored.shows)
     }
 
@@ -341,7 +341,7 @@ impl Core {
             Ok(answer) => {
                 // The answer is the channel's payload flattened beside `queued`,
                 // so it decodes as the show it is.
-                let card = serde_json::from_value::<nz_model::PodcastShow>(
+                let card = nz_model::decode::from_value::<nz_model::PodcastShow>(
                     serde_json::Value::Object(answer.show.clone()),
                 )
                 .map(|show| ShowCard::from(&show))
@@ -415,7 +415,7 @@ impl Core {
         let answer = wire::set_show_transcribe(&api, id, &serde_json::Value::Object(payload)).await;
         self.note_podcasts_traffic(&api, before);
         let answer = answer?;
-        let card = serde_json::from_value::<nz_model::PodcastShow>(answer.clone())
+        let card = nz_model::decode::from_value::<nz_model::PodcastShow>(answer.clone())
             .ok()
             .map(|show| ShowCard::from(&show));
         // The answer is the channel alone: what the DEVICE knew about the page
@@ -514,7 +514,7 @@ impl Core {
         let Some(body) = store::read(self, store::PROGRESS, "") else {
             return BTreeMap::new();
         };
-        serde_json::from_str::<StoredProgress>(&body)
+        nz_model::decode::from_str::<StoredProgress>(&body)
             .map(|stored| stored.entries)
             .unwrap_or_default()
     }

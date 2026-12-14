@@ -153,7 +153,7 @@ impl<'a> Store<'a> {
             context: stored
                 .context
                 .as_deref()
-                .and_then(|text| serde_json::from_str::<Context>(text).ok()),
+                .and_then(|text| nz_model::decode::from_str::<Context>(text).ok()),
             volume: transport.volume,
             muted: transport.muted,
             // The un-shuffle order is NOT restored: `PlayerState::restore`

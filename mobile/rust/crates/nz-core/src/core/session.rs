@@ -92,7 +92,7 @@ impl Core {
             Ok(body) => {
                 self.meter().record(TAG_SESSION, body.len() as u64, 0);
                 let me: Me =
-                    serde_json::from_slice(&body).map_err(|error| CoreError::Internal {
+                    nz_model::decode::from_slice(&body).map_err(|error| CoreError::Internal {
                         detail: format!("profil illisible : {error}"),
                     })?;
                 api.set_owner(Some(me.user.id.as_str().to_owned()));
