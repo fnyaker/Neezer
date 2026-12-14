@@ -142,7 +142,9 @@ class CarOverlayTouchDeviceTest {
         scenario: ActivityScenario<TouchProbeActivity>,
         points: List<Pair<Int, Int>>,
     ): List<Pair<Int, Int>> {
-        warmUp(scenario, points.first())
+        val screen = screenSize()
+        // Off the grid, and above any card (their tops sit below 50 %).
+        warmUp(scenario, screen.x / 2 to (screen.y * 0.38f).toInt())
         scenario.onActivity { it.landed.clear() }
         for ((x, y) in points) tap(x, y)
         instrumentation.waitForIdleSync()
@@ -154,18 +156,21 @@ class CarOverlayTouchDeviceTest {
     /**
      * The FIRST injected tap of a fresh screen is dropped on this emulator,
      * card or no card (runs 49361295542 and 49363924625: the control lost
-     * exactly its first point each time). Tap one free point until it lands,
-     * then count.
+     * exactly its first point each time; run 49368512356 lost the next one
+     * after a single landed warm-up). Tap one point off the grid until two
+     * land in a row, then count.
      */
     private fun warmUp(scenario: ActivityScenario<TouchProbeActivity>, point: Pair<Int, Int>) {
-        waitUntil("l'écran sous la carte reçoit un premier appui") {
+        var inARow = 0
+        waitUntil("l'écran sous la carte reçoit deux appuis de suite") {
             var before = 0
             scenario.onActivity { before = it.downs.get() }
             tap(point.first, point.second)
             instrumentation.waitForIdleSync()
             var after = 0
             scenario.onActivity { after = it.downs.get() }
-            after > before
+            inARow = if (after > before) inARow + 1 else 0
+            inARow >= 2
         }
     }
 
