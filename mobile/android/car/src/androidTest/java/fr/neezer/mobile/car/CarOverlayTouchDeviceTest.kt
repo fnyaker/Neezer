@@ -89,7 +89,7 @@ class CarOverlayTouchDeviceTest {
             card = cardOnScreen()!!
 
             val screen = screenSize()
-            val room = "carte $size à $card sur un écran ${screen.x}×${screen.y}"
+            val room = "carte $size à $card sur un écran ${screen.x}×${screen.y}, ${windowFacts()}"
             // The window is the painted card, not a screen-tall strip: the
             // round button's fixed 76 dp is why it never had the problem.
             assertTrue("la fenêtre de la carte couvre l'écran : $room", card.height() < screen.y / 2)
@@ -115,8 +115,26 @@ class CarOverlayTouchDeviceTest {
             val blocked = shell("logcat -d -s InputDispatcher:*").lines()
                 .filter { it.contains("Untrusted touch") && it.contains(context.packageName) }
             assertFalse("Android a bloqué des appuis à cause de la carte ($room) : $blocked", blocked.isNotEmpty())
+            android.util.Log.i("CarOverlayTouch", "autre UID : 0 appui bloqué, $room")
             shell("input keyevent KEYCODE_HOME")
         }
+    }
+
+    /** Whether this device blurs across windows, and what the card's window asks for. */
+    private fun windowFacts(): String {
+        var flags = 0
+        var blurRadius = -1
+        instrumentation.runOnMainSync {
+            val lp = CarModeService.live?.overlayRootForTest()?.layoutParams as? android.view.WindowManager.LayoutParams
+            flags = lp?.flags ?: 0
+            if (android.os.Build.VERSION.SDK_INT >= 31) blurRadius = lp?.blurBehindRadius ?: -1
+        }
+        val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+        val blur = if (android.os.Build.VERSION.SDK_INT >= 31) wm.isCrossWindowBlurEnabled else false
+        val behind = (flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND) != 0
+        val dim = (flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+        return "flou inter-fenêtres=$blur, BLUR_BEHIND=$behind (rayon $blurRadius), DIM_BEHIND=$dim"
+            .also { android.util.Log.i("CarOverlayTouch", it) }
     }
 
     /** Tap each point once; the ones the probe did not receive. */
@@ -165,12 +183,15 @@ class CarOverlayTouchDeviceTest {
 
     /**
      * A grid over the screen, minus the card (with a 24 px margin) and the
-     * system bars' bands at the top and bottom.
+     * system bars' bands at the top and bottom. Nothing above 30 %: on the
+     * emulator a tap at 15 % is lost with NO card up (the control, run
+     * 49361295542: 1 then 2 of the 3 points at y = 360 of 2 400), the band
+     * heads-up notifications use.
      */
     private fun besideTheCard(card: Rect, width: Int, height: Int): List<Pair<Int, Int>> {
         val keepOut = Rect(card).apply { inset(-24, -24) }
         val out = mutableListOf<Pair<Int, Int>>()
-        for (fy in listOf(0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.88f)) {
+        for (fy in listOf(0.3f, 0.45f, 0.6f, 0.75f, 0.88f)) {
             for (fx in listOf(0.12f, 0.5f, 0.88f)) {
                 val x = (width * fx).toInt()
                 val y = (height * fy).toInt()
