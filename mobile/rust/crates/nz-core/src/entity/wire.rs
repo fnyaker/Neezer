@@ -613,8 +613,9 @@ mod tests {
         assert_eq!(page.albums[0].year.as_deref(), Some("2014"));
         assert_eq!(page.albums[1].title, "");
         // And the provider's half of a library artist's page, same shape.
-        let more = album_cards(r#"{"albums": [{"deezer_id": "2", "title": "B", "nb_tracks": null}]}"#)
-            .expect("the provider's albums open");
+        let more =
+            album_cards(r#"{"albums": [{"deezer_id": "2", "title": "B", "nb_tracks": null}]}"#)
+                .expect("the provider's albums open");
         assert_eq!(more.len(), 1);
     }
 

@@ -7,7 +7,9 @@ fn read_f32(path: &str) -> Vec<f32> {
     let mut f = std::fs::File::open(path).expect("file");
     let mut raw = Vec::new();
     f.read_to_end(&mut raw).unwrap();
-    raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+    raw.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
 }
 
 fn main() {

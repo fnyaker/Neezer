@@ -38,7 +38,8 @@ pub fn patch_offsets(n_samples: usize, take: usize) -> Vec<usize> {
     let step = (total - 1) as f64 / (take - 1) as f64;
     let mut out: Vec<usize> = Vec::new();
     for i in 0..take {
-        let off = last.min(((i as f64 * step).round_ties_even() as usize) * PATCH_FRAMES * HOP_SIZE);
+        let off =
+            last.min(((i as f64 * step).round_ties_even() as usize) * PATCH_FRAMES * HOP_SIZE);
         if out.last().map_or(true, |l| *l != off) {
             out.push(off);
         }
@@ -51,7 +52,11 @@ fn hz_to_mel(f: f64) -> f64 {
     let min_log_hz = 1000.0;
     let min_log_mel = min_log_hz / f_sp;
     let logstep = 6.4f64.ln() / 27.0;
-    if f >= min_log_hz { min_log_mel + (f / min_log_hz).ln() / logstep } else { f / f_sp }
+    if f >= min_log_hz {
+        min_log_mel + (f / min_log_hz).ln() / logstep
+    } else {
+        f / f_sp
+    }
 }
 
 fn mel_to_hz(m: f64) -> f64 {
@@ -59,13 +64,19 @@ fn mel_to_hz(m: f64) -> f64 {
     let min_log_hz = 1000.0;
     let min_log_mel = min_log_hz / f_sp;
     let logstep = 6.4f64.ln() / 27.0;
-    if m >= min_log_mel { min_log_hz * (logstep * (m - min_log_mel)).exp() } else { f_sp * m }
+    if m >= min_log_mel {
+        min_log_hz * (logstep * (m - min_log_mel)).exp()
+    } else {
+        f_sp * m
+    }
 }
 
 /// Slaney-scale triangular mel filters, area-normalised (librosa's `htk=False, norm='slaney'`).
 pub fn filterbank() -> Vec<f32> {
     let bins = FRAME_SIZE / 2 + 1;
-    let fft_freqs: Vec<f64> = (0..bins).map(|k| k as f64 * (SAMPLE_RATE as f64 / 2.0) / (bins - 1) as f64).collect();
+    let fft_freqs: Vec<f64> = (0..bins)
+        .map(|k| k as f64 * (SAMPLE_RATE as f64 / 2.0) / (bins - 1) as f64)
+        .collect();
     let (lo, hi) = (hz_to_mel(0.0), hz_to_mel(SAMPLE_RATE as f64 / 2.0));
     let hz_pts: Vec<f64> = (0..MEL_BANDS + 2)
         .map(|i| mel_to_hz(lo + (hi - lo) * i as f64 / (MEL_BANDS + 1) as f64))
@@ -93,7 +104,9 @@ pub fn log_mel_patches(samples: &[f32], offsets: &[usize]) -> Option<Vec<f32>> {
     let bins = FRAME_SIZE / 2 + 1;
     let fb = filterbank();
     let window: Vec<f32> = (0..FRAME_SIZE)
-        .map(|i| (0.5 - 0.5 * (2.0 * core::f64::consts::PI * i as f64 / FRAME_SIZE as f64).cos()) as f32)
+        .map(|i| {
+            (0.5 - 0.5 * (2.0 * core::f64::consts::PI * i as f64 / FRAME_SIZE as f64).cos()) as f32
+        })
         .collect();
     let mut fft = Fft::new(FRAME_SIZE);
     let mut re = vec![0.0f64; FRAME_SIZE];
@@ -137,7 +150,8 @@ pub fn patch_loudness(samples: &[f32], offsets: &[usize]) -> Vec<f64> {
             let rms = if seg.is_empty() {
                 0.0
             } else {
-                (seg.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / seg.len() as f64).sqrt()
+                (seg.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / seg.len() as f64)
+                    .sqrt()
             };
             20.0 * rms.max(1e-9).log10()
         })
@@ -152,11 +166,16 @@ pub fn loud_half(loudness: &[f64]) -> Vec<usize> {
     let mut ranked = loudness.to_vec();
     ranked.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
     let median = ranked[ranked.len() / 2];
-    (0..loudness.len()).filter(|i| loudness[*i] >= median).collect()
+    (0..loudness.len())
+        .filter(|i| loudness[*i] >= median)
+        .collect()
 }
 
 fn norm(v: &[f32]) -> f64 {
-    v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>().sqrt()
+    v.iter()
+        .map(|x| (*x as f64) * (*x as f64))
+        .sum::<f64>()
+        .sqrt()
 }
 
 /// Per-patch embeddings `(n, 1280)` -> the stored 3840-d vector: mean + spread (the v2 vector,
@@ -181,18 +200,33 @@ pub fn aggregate(rows: &[f32], n: usize, loudness: Option<&[f64]>) -> Option<Vec
     }
     let col_mean = |idx: &[usize]| -> Vec<f32> {
         (0..MODEL_DIM)
-            .map(|j| (idx.iter().map(|i| x[i * MODEL_DIM + j] as f64).sum::<f64>() / idx.len() as f64) as f32)
+            .map(|j| {
+                (idx.iter().map(|i| x[i * MODEL_DIM + j] as f64).sum::<f64>() / idx.len() as f64)
+                    as f32
+            })
             .collect()
     };
     let all: Vec<usize> = (0..n).collect();
     let loud_rows = loudness.map(loud_half).unwrap_or_default();
-    let loud = if loud_rows.is_empty() { col_mean(&all) } else { col_mean(&loud_rows) };
+    let loud = if loud_rows.is_empty() {
+        col_mean(&all)
+    } else {
+        col_mean(&loud_rows)
+    };
     let mean = col_mean(&all);
     let std: Vec<f32> = if n > 1 {
         (0..MODEL_DIM)
             .map(|j| {
                 let m = mean[j] as f64;
-                ((all.iter().map(|i| { let d = x[i * MODEL_DIM + j] as f64 - m; d * d }).sum::<f64>()) / n as f64).sqrt() as f32
+                ((all
+                    .iter()
+                    .map(|i| {
+                        let d = x[i * MODEL_DIM + j] as f64 - m;
+                        d * d
+                    })
+                    .sum::<f64>())
+                    / n as f64)
+                    .sqrt() as f32
             })
             .collect()
     } else {
@@ -200,7 +234,11 @@ pub fn aggregate(rows: &[f32], n: usize, loudness: Option<&[f64]>) -> Option<Vec
     };
     let unit = |h: &[f32]| -> Vec<f32> {
         let nn = norm(h);
-        if nn > HALF_FLOOR { h.iter().map(|v| (*v as f64 / nn) as f32).collect() } else { vec![0.0; h.len()] }
+        if nn > HALF_FLOOR {
+            h.iter().map(|v| (*v as f64 / nn) as f32).collect()
+        } else {
+            vec![0.0; h.len()]
+        }
     };
     let mut vec2: Vec<f32> = unit(&mean).into_iter().chain(unit(&std)).collect();
     let nv = norm(&vec2);
@@ -211,6 +249,12 @@ pub fn aggregate(rows: &[f32], n: usize, loudness: Option<&[f64]>) -> Option<Vec
     }
     let weight = norm(&vec2[..MODEL_DIM]);
     let nl = norm(&loud);
-    let loud: Vec<f32> = if nl > HALF_FLOOR { loud.iter().map(|v| (*v as f64 * (weight / nl)) as f32).collect() } else { vec![0.0; MODEL_DIM] };
+    let loud: Vec<f32> = if nl > HALF_FLOOR {
+        loud.iter()
+            .map(|v| (*v as f64 * (weight / nl)) as f32)
+            .collect()
+    } else {
+        vec![0.0; MODEL_DIM]
+    };
     Some(vec2.into_iter().chain(loud).collect())
 }

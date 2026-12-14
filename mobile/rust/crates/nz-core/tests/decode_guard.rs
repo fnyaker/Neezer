@@ -30,14 +30,20 @@ fn production_lines(text: &str) -> Vec<(usize, &str)> {
     for (index, line) in lines.iter().enumerate() {
         let next = lines.get(index + 1).map(|l| l.trim()).unwrap_or("");
         if line.trim() == "#[cfg(test)]"
-            && (next.starts_with("mod ") || next.starts_with("pub mod ") || next.starts_with("pub(crate) mod "))
+            && (next.starts_with("mod ")
+                || next.starts_with("pub mod ")
+                || next.starts_with("pub(crate) mod "))
             && !next.ends_with(';')
         {
             end = index;
             break;
         }
     }
-    lines[..end].iter().enumerate().map(|(i, l)| (i + 1, *l)).collect()
+    lines[..end]
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i + 1, *l))
+        .collect()
 }
 
 fn is_test_file(path: &Path) -> bool {
@@ -58,14 +64,22 @@ fn every_server_body_is_decoded_null_tolerant() {
     for dir in &dirs {
         rust_files(dir, &mut files);
     }
-    assert!(files.len() > 100, "only {} files found: wrong root?", files.len());
+    assert!(
+        files.len() > 100,
+        "only {} files found: wrong root?",
+        files.len()
+    );
     let mut offenders = Vec::new();
     for file in files.iter().filter(|f| !is_test_file(f)) {
         let text = std::fs::read_to_string(file).expect("a readable source");
         for (number, line) in production_lines(&text) {
-            let raw = ["serde_json::from_str", "serde_json::from_slice", "serde_json::from_value"]
-                .iter()
-                .any(|call| line.contains(call));
+            let raw = [
+                "serde_json::from_str",
+                "serde_json::from_slice",
+                "serde_json::from_value",
+            ]
+            .iter()
+            .any(|call| line.contains(call));
             let into_value = line.contains("::<serde_json::Value>")
                 || line.contains(": Value =")
                 || line.contains(": serde_json::Value =")

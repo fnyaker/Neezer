@@ -79,10 +79,40 @@ pub struct Opts {
 
 impl Opts {
     pub fn linear() -> Opts {
-        Opts { kind: 0, epochs: 60, lr: 0.08, l2: 1e-4, batch: 32, folds: 5, proj: 256, bag: 3, hidden: 0, hidden2: 0, noise: 0.0, seed: 1, grouped: false, pseudo: 0.0 }
+        Opts {
+            kind: 0,
+            epochs: 60,
+            lr: 0.08,
+            l2: 1e-4,
+            batch: 32,
+            folds: 5,
+            proj: 256,
+            bag: 3,
+            hidden: 0,
+            hidden2: 0,
+            noise: 0.0,
+            seed: 1,
+            grouped: false,
+            pseudo: 0.0,
+        }
     }
     pub fn deep() -> Opts {
-        Opts { kind: 1, epochs: 120, lr: 0.02, l2: 3e-4, batch: 32, folds: 3, proj: 0, bag: 1, hidden: 256, hidden2: 0, noise: 0.0, seed: 1, grouped: false, pseudo: 0.0 }
+        Opts {
+            kind: 1,
+            epochs: 120,
+            lr: 0.02,
+            l2: 3e-4,
+            batch: 32,
+            folds: 3,
+            proj: 0,
+            bag: 1,
+            hidden: 256,
+            hidden2: 0,
+            noise: 0.0,
+            seed: 1,
+            grouped: false,
+            pseudo: 0.0,
+        }
     }
 }
 
@@ -99,7 +129,15 @@ pub struct Data {
 
 impl Data {
     pub fn new(n: usize, d: usize, c: usize) -> Data {
-        Data { n, d, c, x: vec![0.0; n * d], y: vec![0; n], groups: vec![-1; n], rw: vec![1.0; n] }
+        Data {
+            n,
+            d,
+            c,
+            x: vec![0.0; n * d],
+            y: vec![0; n],
+            groups: vec![-1; n],
+            rw: vec![1.0; n],
+        }
     }
 }
 
@@ -228,7 +266,11 @@ fn class_weights(y: &[i32], rows: &[u32], c: usize) -> Vec<f32> {
     let mut cw = vec![0f32; c];
     let mut sum = 0f32;
     for k in 0..c {
-        cw[k] = if counts[k] > 0.0 { n / (c as f32 * counts[k]) } else { 0.0 };
+        cw[k] = if counts[k] > 0.0 {
+            n / (c as f32 * counts[k])
+        } else {
+            0.0
+        };
         sum += cw[k];
     }
     let norm = c as f32 / if sum != 0.0 { sum } else { 1.0 };
@@ -303,7 +345,14 @@ fn accumulate<'a>(y: &mut [f32], terms: &[(f32, usize)], row: impl Fn(usize) -> 
     let mut j = 0;
     while j + 4 <= terms.len() {
         let (t0, t1, t2, t3) = (terms[j], terms[j + 1], terms[j + 2], terms[j + 3]);
-        axpy4(y, [t0.0, t1.0, t2.0, t3.0], row(t0.1), row(t1.1), row(t2.1), row(t3.1));
+        axpy4(
+            y,
+            [t0.0, t1.0, t2.0, t3.0],
+            row(t0.1),
+            row(t1.1),
+            row(t2.1),
+            row(t3.1),
+        );
         j += 4;
     }
     while j < terms.len() {
@@ -369,7 +418,8 @@ impl LinFit {
                 let wt = self.cw[yi] * data.rw[i as usize];
                 wsum += wt;
                 for cl in 0..c {
-                    lg[cl] = flush((wt as f64 * (self.p[cl] - if cl == yi { 1.0 } else { 0.0 })) as f32);
+                    lg[cl] =
+                        flush((wt as f64 * (self.p[cl] - if cl == yi { 1.0 } else { 0.0 })) as f32);
                 }
             }
             // Gradient: every class row takes the whole batch, four examples
@@ -392,8 +442,28 @@ impl LinFit {
             self.t += 1;
             let bc1 = (1.0 - 0.9f64.powi(self.t)) as f32;
             let bc2 = (1.0 - 0.999f64.powi(self.t)) as f32;
-            adam(&mut self.w, &mut self.mw, &mut self.vw, &mut self.gw, inv, o.lr, o.l2, bc1, bc2);
-            adam(&mut self.b, &mut self.mb, &mut self.vb, &mut self.gb, inv, o.lr, 0.0, bc1, bc2);
+            adam(
+                &mut self.w,
+                &mut self.mw,
+                &mut self.vw,
+                &mut self.gw,
+                inv,
+                o.lr,
+                o.l2,
+                bc1,
+                bc2,
+            );
+            adam(
+                &mut self.b,
+                &mut self.mb,
+                &mut self.vb,
+                &mut self.gb,
+                inv,
+                o.lr,
+                0.0,
+                bc1,
+                bc2,
+            );
             start = end;
         }
     }
@@ -453,7 +523,14 @@ impl Net {
         let delta = layers.iter().map(|l| vec![0f32; batch * l.out]).collect();
         let c = widths[widths.len() - 1];
         let widest = widths.iter().copied().max().unwrap_or(1).max(batch);
-        Net { layers, batch, acts, delta, p: vec![0.0; c], nz: Vec::with_capacity(widest) }
+        Net {
+            layers,
+            batch,
+            acts,
+            delta,
+            p: vec![0.0; c],
+            nz: Vec::with_capacity(widest),
+        }
     }
 
     /// Forward the examples `rows` (at most `batch`), leaving every
@@ -469,7 +546,11 @@ impl Net {
             let input = |k: usize| -> &[f32] {
                 if l == 0 {
                     let i = rows[k] as usize;
-                    if train { sp.train_row(data, i) } else { sp.row(data, i) }
+                    if train {
+                        sp.train_row(data, i)
+                    } else {
+                        sp.row(data, i)
+                    }
                 } else {
                     &before[l - 1][k * li..(k + 1) * li]
                 }
@@ -519,7 +600,11 @@ impl Net {
             let (lo, li) = (layer.out, layer.inp);
             let acts = &self.acts;
             let a_prev = |k: usize| -> &[f32] {
-                if l == 0 { sp.train_row(data, rows[k] as usize) } else { &acts[l - 1][k * li..(k + 1) * li] }
+                if l == 0 {
+                    sp.train_row(data, rows[k] as usize)
+                } else {
+                    &acts[l - 1][k * li..(k + 1) * li]
+                }
             };
             let nz = &mut self.nz;
             for r in 0..lo {
@@ -577,8 +662,13 @@ impl MlpFit {
         // Cosine decay to a quarter of the rate: a big net trains fast at first
         // and then needs to settle.
         let lr = (o.lr as f64
-            * (0.25 + 0.75 * (0.5 + 0.5 * (core::f64::consts::PI * self.epoch as f64 / o.epochs.max(1) as f64).cos())))
-            as f32;
+            * (0.25
+                + 0.75
+                    * (0.5
+                        + 0.5
+                            * (core::f64::consts::PI * self.epoch as f64
+                                / o.epochs.max(1) as f64)
+                                .cos()))) as f32;
         rng.shuffle(&mut self.order);
         let len = self.order.len();
         let last = self.net.layers.len() - 1;
@@ -597,7 +687,8 @@ impl MlpFit {
                     let wt = cw[yi] * data.rw[i as usize];
                     wsum += wt;
                     for cl in 0..c {
-                        delta[last][k * c + cl] = flush((wt as f64 * (p[cl] - if cl == yi { 1.0 } else { 0.0 })) as f32);
+                        delta[last][k * c + cl] =
+                            flush((wt as f64 * (p[cl] - if cl == yi { 1.0 } else { 0.0 })) as f32);
                     }
                 }
             }
@@ -607,8 +698,28 @@ impl MlpFit {
             let bc1 = (1.0 - 0.9f64.powi(self.t)) as f32;
             let bc2 = (1.0 - 0.999f64.powi(self.t)) as f32;
             for layer in self.net.layers.iter_mut() {
-                adam(&mut layer.w, &mut layer.mw, &mut layer.vw, &mut layer.gw, scale, lr, o.l2, bc1, bc2);
-                adam(&mut layer.b, &mut layer.mb, &mut layer.vb, &mut layer.gb, scale, lr, 0.0, bc1, bc2);
+                adam(
+                    &mut layer.w,
+                    &mut layer.mw,
+                    &mut layer.vw,
+                    &mut layer.gw,
+                    scale,
+                    lr,
+                    o.l2,
+                    bc1,
+                    bc2,
+                );
+                adam(
+                    &mut layer.b,
+                    &mut layer.mb,
+                    &mut layer.vb,
+                    &mut layer.gb,
+                    scale,
+                    lr,
+                    0.0,
+                    bc1,
+                    bc2,
+                );
             }
             start = end;
         }
@@ -621,7 +732,12 @@ impl MlpFit {
 enum Target {
     /// Held-out: the logits of these rows, averaged over `members` fits.
     /// `student` is the self-trained second fit of fold `fold`.
-    Fold { test: Vec<u32>, members: usize, fold: usize, student: bool },
+    Fold {
+        test: Vec<u32>,
+        members: usize,
+        fold: usize,
+        student: bool,
+    },
     /// A member of the shipped head (or of its self-trained alternative).
     Final { members: usize, student: bool },
 }
@@ -702,7 +818,13 @@ pub struct Job {
 
 /// The pool rows a head is sure enough about, most confident first, at most
 /// `cap[k]` per class: `(row, class)`.
-fn pick_pool(logits: &[f32], pool: &[u32], c: usize, threshold: f32, cap: &[usize]) -> Vec<(u32, i32)> {
+fn pick_pool(
+    logits: &[f32],
+    pool: &[u32],
+    c: usize,
+    threshold: f32,
+    cap: &[usize],
+) -> Vec<(u32, i32)> {
     let mut p = vec![0f64; c];
     let mut sure: Vec<(f64, u32, usize)> = Vec::new();
     for (j, &i) in pool.iter().enumerate() {
@@ -717,7 +839,11 @@ fn pick_pool(logits: &[f32], pool: &[u32], c: usize, threshold: f32, cap: &[usiz
             sure.push((p[k], i, k));
         }
     }
-    sure.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(core::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    sure.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(core::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
     let mut taken = vec![0usize; c];
     let mut out = Vec::new();
     for (_, i, k) in sure {
@@ -738,7 +864,10 @@ fn pool_cap(y: &[i32], rows: &[u32], c: usize) -> Vec<usize> {
             counts[k as usize] += 1;
         }
     }
-    counts.iter().map(|&n| (n as f64 * PSEUDO_RATIO).floor() as usize).collect()
+    counts
+        .iter()
+        .map(|&n| (n as f64 * PSEUDO_RATIO).floor() as usize)
+        .collect()
 }
 
 impl Job {
@@ -782,15 +911,22 @@ impl Job {
         }
         // Class -1 is an unlabelled row: the self-training pool, and nothing at
         // all when self-training is off.
-        if d == 0 || self.data.x.len() != n * d || self.data.y.iter().any(|&v| v < -1 || v as i64 >= c as i64) {
+        if d == 0
+            || self.data.x.len() != n * d
+            || self.data.y.iter().any(|&v| v < -1 || v as i64 >= c as i64)
+        {
             return Err(StartError::BadData);
         }
         if self.data.x.iter().any(|v| !v.is_finite()) {
             return Err(StartError::BadData);
         }
-        self.real = (0..n as u32).filter(|&i| self.data.y[i as usize] >= 0).collect();
+        self.real = (0..n as u32)
+            .filter(|&i| self.data.y[i as usize] >= 0)
+            .collect();
         self.pool = if self.opt.pseudo > 0.0 {
-            (0..n as u32).filter(|&i| self.data.y[i as usize] < 0).collect()
+            (0..n as u32)
+                .filter(|&i| self.data.y[i as usize] < 0)
+                .collect()
         } else {
             Vec::new()
         };
@@ -811,7 +947,11 @@ impl Job {
         // The folds are dealt over the LABELLED rows only: a pool row is never
         // held out, since there is no answer to hold it against.
         let y: Vec<i32> = self.real.iter().map(|&i| self.data.y[i as usize]).collect();
-        let g: Vec<i32> = self.real.iter().map(|&i| self.data.groups[i as usize]).collect();
+        let g: Vec<i32> = self
+            .real
+            .iter()
+            .map(|&i| self.data.groups[i as usize])
+            .collect();
         let (sub, folds) = if self.opt.grouped {
             cv::grouped(&y, &g, c, self.opt.folds, &mut self.rng)
         } else {
@@ -831,7 +971,11 @@ impl Job {
 
     fn begin_run(&mut self, proj: usize) {
         let (n, c) = (self.data.n, self.data.c);
-        let noise = if self.opt.kind == 0 { self.opt.noise.max(0.0) } else { 0.0 };
+        let noise = if self.opt.kind == 0 {
+            self.opt.noise.max(0.0)
+        } else {
+            0.0
+        };
         let space = Space::new(&self.data, proj, noise, &mut self.rng);
         let dim = space.dim;
         self.widths = if self.opt.hidden2 > 0 {
@@ -859,7 +1003,12 @@ impl Job {
             for _ in 0..members {
                 tasks.push_back(Task {
                     rows: train.clone(),
-                    target: Target::Fold { test: test.clone(), members, fold: f, student: false },
+                    target: Target::Fold {
+                        test: test.clone(),
+                        members,
+                        fold: f,
+                        student: false,
+                    },
                     labels: Vec::new(),
                 });
             }
@@ -868,7 +1017,10 @@ impl Job {
         for _ in 0..members {
             tasks.push_back(Task {
                 rows: self.real.clone(),
-                target: Target::Final { members, student: false },
+                target: Target::Final {
+                    members,
+                    student: false,
+                },
                 labels: Vec::new(),
             });
         }
@@ -883,13 +1035,25 @@ impl Job {
             planned,
             done: 0,
             teacher: Heads::new(n, c, lin_dim),
-            student: Heads::new(if pseudo { n } else { 0 }, c, if pseudo { lin_dim } else { 0 }),
+            student: Heads::new(
+                if pseudo { n } else { 0 },
+                c,
+                if pseudo { lin_dim } else { 0 },
+            ),
             fit_conf: vec![0; c * c],
             final_members: members,
             pseudo,
-            pool_logits: if pseudo { vec![vec![0.0; pool_n * c]; self.folds] } else { Vec::new() },
+            pool_logits: if pseudo {
+                vec![vec![0.0; pool_n * c]; self.folds]
+            } else {
+                Vec::new()
+            },
             pool_left,
-            final_pool: if pseudo { vec![0.0; pool_n * c] } else { Vec::new() },
+            final_pool: if pseudo {
+                vec![0.0; pool_n * c]
+            } else {
+                Vec::new()
+            },
             final_left: members,
             picked_final: 0,
         });
@@ -934,7 +1098,9 @@ impl Job {
 
     /// One epoch of the current fit (starting or ending fits as needed).
     fn advance(&mut self) -> bool {
-        let Some(run) = self.run.as_mut() else { return false };
+        let Some(run) = self.run.as_mut() else {
+            return false;
+        };
         if run.cur.is_none() {
             match run.tasks.pop_front() {
                 Some(task) => {
@@ -943,10 +1109,21 @@ impl Job {
                         self.data.y[i as usize] = k;
                     }
                     let fit = if self.opt.kind == 0 {
-                        Fit::Lin(LinFit::new(run.space.dim, self.data.c, &task.rows, &self.data.y, self.opt.batch))
+                        Fit::Lin(LinFit::new(
+                            run.space.dim,
+                            self.data.c,
+                            &task.rows,
+                            &self.data.y,
+                            self.opt.batch,
+                        ))
                     } else {
                         let net = Net::new(&self.widths, self.opt.batch, &mut self.rng);
-                        Fit::Mlp(MlpFit { net, order: task.rows.clone(), t: 0, epoch: 0 })
+                        Fit::Mlp(MlpFit {
+                            net,
+                            order: task.rows.clone(),
+                            t: 0,
+                            epoch: 0,
+                        })
                     };
                     run.cur = Some((task, fit, 0));
                 }
@@ -959,13 +1136,24 @@ impl Job {
         let (_task, fit, ep) = run.cur.as_mut().unwrap();
         match fit {
             Fit::Lin(f) => f.epoch(&self.data, &run.space, &self.opt, &mut self.rng),
-            Fit::Mlp(f) => f.epoch(&self.data, &run.space, &self.opt, &self.cw_all, &mut self.rng),
+            Fit::Mlp(f) => f.epoch(
+                &self.data,
+                &run.space,
+                &self.opt,
+                &self.cw_all,
+                &mut self.rng,
+            ),
         }
         *ep += 1;
         run.done += 1;
         if *ep >= self.opt.epochs.max(1) {
             let (task, fit, _) = run.cur.take().unwrap();
-            let ctx = PoolCtx { pool: &self.pool, threshold: self.opt.pseudo, epochs: self.opt.epochs.max(1), real: &self.real };
+            let ctx = PoolCtx {
+                pool: &self.pool,
+                threshold: self.opt.pseudo,
+                epochs: self.opt.epochs.max(1),
+                real: &self.real,
+            };
             Self::close_fit(run, &self.data, task, fit, &ctx);
         }
         true
@@ -975,7 +1163,12 @@ impl Job {
         let c = data.c;
         let dim = run.space.dim;
         match task.target {
-            Target::Fold { test, members, fold, student } => {
+            Target::Fold {
+                test,
+                members,
+                fold,
+                student,
+            } => {
                 // The held-out verdict is the AVERAGE of the fold's members, the
                 // same object as the head that ships (itself an average). The
                 // JavaScript summed them here while shipping the average, so the
@@ -983,7 +1176,11 @@ impl Job {
                 // shipped head came out that much too diffident — its good calls
                 // then fell under the server's confidence gate.
                 let inv = 1.0 / members as f32;
-                let heads = if student { &mut run.student } else { &mut run.teacher };
+                let heads = if student {
+                    &mut run.student
+                } else {
+                    &mut run.teacher
+                };
                 let teach = run.pseudo && !student;
                 let mut logits = vec![0f32; c];
                 match &fit {
@@ -1004,7 +1201,14 @@ impl Job {
                         if teach {
                             let pl = &mut run.pool_logits[fold];
                             for (j, &i) in ctx.pool.iter().enumerate() {
-                                forward(&f.w, &f.b, run.space.row(data, i as usize), &mut logits, c, dim);
+                                forward(
+                                    &f.w,
+                                    &f.b,
+                                    run.space.row(data, i as usize),
+                                    &mut logits,
+                                    c,
+                                    dim,
+                                );
                                 axpy(&mut pl[j * c..(j + 1) * c], inv, &logits);
                             }
                         }
@@ -1046,13 +1250,15 @@ impl Job {
                     run.pool_left[fold] -= 1;
                     if run.pool_left[fold] == 0 {
                         let cap = pool_cap(&data.y, &task.rows, c);
-                        let labels = pick_pool(&run.pool_logits[fold], ctx.pool, c, ctx.threshold, &cap);
+                        let labels =
+                            pick_pool(&run.pool_logits[fold], ctx.pool, c, ctx.threshold, &cap);
                         if labels.is_empty() {
                             // Nothing the fold's head is sure of: its second fit
                             // would be its first, so its verdicts are copied.
                             for &i in &test {
                                 let i = i as usize;
-                                run.student.held[i * c..(i + 1) * c].copy_from_slice(&run.teacher.held[i * c..(i + 1) * c]);
+                                run.student.held[i * c..(i + 1) * c]
+                                    .copy_from_slice(&run.teacher.held[i * c..(i + 1) * c]);
                                 run.student.held_mask[i] = true;
                             }
                             run.done += members * ctx.epochs;
@@ -1062,7 +1268,12 @@ impl Job {
                             for _ in 0..members {
                                 run.tasks.push_back(Task {
                                     rows: rows.clone(),
-                                    target: Target::Fold { test: test.clone(), members, fold, student: true },
+                                    target: Target::Fold {
+                                        test: test.clone(),
+                                        members,
+                                        fold,
+                                        student: true,
+                                    },
                                     labels: labels.clone(),
                                 });
                             }
@@ -1071,7 +1282,11 @@ impl Job {
                 }
             }
             Target::Final { members, student } => {
-                let heads = if student { &mut run.student } else { &mut run.teacher };
+                let heads = if student {
+                    &mut run.student
+                } else {
+                    &mut run.teacher
+                };
                 match fit {
                     Fit::Lin(f) => {
                         let inv = 1.0 / members as f32;
@@ -1085,7 +1300,8 @@ impl Job {
                             for chunk in ctx.pool.chunks(batch) {
                                 m.net.forward(chunk, data, &run.space, false);
                                 for k in 0..chunk.len() {
-                                    run.final_pool[j * c..(j + 1) * c].copy_from_slice(m.net.logits(k));
+                                    run.final_pool[j * c..(j + 1) * c]
+                                        .copy_from_slice(m.net.logits(k));
                                     j += 1;
                                 }
                             }
@@ -1099,7 +1315,14 @@ impl Job {
                         if !run.teacher.final_w.is_empty() {
                             let mut logits = vec![0f32; c];
                             for (j, &i) in ctx.pool.iter().enumerate() {
-                                forward(&run.teacher.final_w, &run.teacher.final_b, run.space.row(data, i as usize), &mut logits, c, dim);
+                                forward(
+                                    &run.teacher.final_w,
+                                    &run.teacher.final_b,
+                                    run.space.row(data, i as usize),
+                                    &mut logits,
+                                    c,
+                                    dim,
+                                );
                                 run.final_pool[j * c..(j + 1) * c].copy_from_slice(&logits);
                             }
                         }
@@ -1114,7 +1337,10 @@ impl Job {
                             for _ in 0..members {
                                 run.tasks.push_back(Task {
                                     rows: rows.clone(),
-                                    target: Target::Final { members, student: true },
+                                    target: Target::Final {
+                                        members,
+                                        student: true,
+                                    },
                                     labels: labels.clone(),
                                 });
                             }
@@ -1161,7 +1387,12 @@ impl Job {
                 Some(p) => unproject(&heads.final_w, p, c, dim, d),
                 None => heads.final_w,
             };
-            vec![Layer { rows: c, cols: d, w, b: heads.final_b }]
+            vec![Layer {
+                rows: c,
+                cols: d,
+                w,
+                b: heads.final_b,
+            }]
         } else {
             let net = heads.final_net.expect("the final fit");
             net.layers
@@ -1171,8 +1402,18 @@ impl Job {
                     // The first layer is linear in its input, so a projection
                     // folds straight back into it: what ships is a plain MLP
                     // over the original embedding.
-                    (Some(p), 0) => Layer { rows: layer.out, cols: d, w: unproject(&layer.w, p, layer.out, dim, d), b: layer.b },
-                    _ => Layer { rows: layer.out, cols: layer.inp, w: layer.w, b: layer.b },
+                    (Some(p), 0) => Layer {
+                        rows: layer.out,
+                        cols: d,
+                        w: unproject(&layer.w, p, layer.out, dim, d),
+                        b: layer.b,
+                    },
+                    _ => Layer {
+                        rows: layer.out,
+                        cols: layer.inp,
+                        w: layer.w,
+                        b: layer.b,
+                    },
                 })
                 .collect()
         }
@@ -1183,7 +1424,15 @@ impl Job {
         let c = self.data.c;
         let (confusion, accuracy, balanced, temperature, evaluated) = self.judge(&run.teacher);
         let (_, fit_balanced) = cv::scores(&run.fit_conf, &self.examples, c);
-        let Run { space, teacher, student, final_members, pseudo, picked_final, .. } = run;
+        let Run {
+            space,
+            teacher,
+            student,
+            final_members,
+            pseudo,
+            picked_final,
+            ..
+        } = run;
         let mut pseudo_balanced = -1.0;
         let mut outcome = None;
         if pseudo {
@@ -1238,20 +1487,34 @@ impl Job {
                 }
             }
         };
-        outcome.kind = if self.opt.kind == 0 { 0 } else if self.opt.hidden2 > 0 { 2 } else { 1 };
+        outcome.kind = if self.opt.kind == 0 {
+            0
+        } else if self.opt.hidden2 > 0 {
+            2
+        } else {
+            1
+        };
         outcome.projected = if space.p.is_some() { space.dim } else { 0 };
         outcome.bagged = if final_members > 1 { final_members } else { 0 };
         // Projection costs a few percent of distance, which is nothing on
         // clustered data and everything on classes barely apart: a weak score
         // is retried at full width and the better model ships.
-        if self.opt.kind == 0 && self.first.is_none() && self.retry_possible && outcome.balanced < RETRY_BELOW {
+        if self.opt.kind == 0
+            && self.first.is_none()
+            && self.retry_possible
+            && outcome.balanced < RETRY_BELOW
+        {
             self.first = Some(outcome);
             self.begin_run(0);
             return;
         }
         self.outcome = Some(match self.first.take() {
             Some(first) => {
-                let mut winner = if outcome.balanced > first.balanced { outcome } else { first };
+                let mut winner = if outcome.balanced > first.balanced {
+                    outcome
+                } else {
+                    first
+                };
                 winner.retried = true;
                 winner
             }

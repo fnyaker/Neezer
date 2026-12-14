@@ -11,8 +11,8 @@
 //! removed and a Schmitt trigger, the harmonic/percussive split carrying the
 //! chroma — is the same arithmetic.
 
-use crate::util::{alpha, fast_log10, fast_log2};
 use crate::util::MinMax;
+use crate::util::{alpha, fast_log10, fast_log2};
 
 const LOG_C: f32 = 1000.0;
 const ODF_LAG: f32 = 0.022;
@@ -40,7 +40,9 @@ const KICK_ON: f32 = 0.52;
 const KICK_OFF: f32 = 0.18;
 const SCALE_TAU: f32 = 9.0;
 const SCALE_UP: f32 = 0.4;
-const CM_HZ: [f32; 9] = [30.0, 80.0, 160.0, 320.0, 700.0, 1500.0, 3500.0, 8000.0, 16000.0];
+const CM_HZ: [f32; 9] = [
+    30.0, 80.0, 160.0, 320.0, 700.0, 1500.0, 3500.0, 8000.0, 16000.0,
+];
 const CM_N: usize = 8;
 /// How long after a frame its piep line is checked for having died away, in
 /// frames (~64 ms at 48 kHz): a squeak with an 11 ms decay is 17 dB down by
@@ -196,7 +198,9 @@ impl FeatureExtractor {
         let n_hi = fft_hi / 2;
         let nyquist = sr / 2.0;
         let hz_per_bin = nyquist / n_hi as f32;
-        let b = |hz: f32| -> usize { ((hz / hz_per_bin).round() as i64).clamp(0, n_hi as i64 - 1) as usize };
+        let b = |hz: f32| -> usize {
+            ((hz / hz_per_bin).round() as i64).clamp(0, n_hi as i64 - 1) as usize
+        };
         let low0 = b(25.0);
         let low1 = b(180.0);
         let reg0 = b(28.0);
@@ -488,7 +492,11 @@ impl FeatureExtractor {
         let mut peak = 0f32;
         let mut cm_sum = [0f32; CM_N];
         for i in 0..=top {
-            let m = if hi_mag[i] > floor_mag { hi_mag[i] } else { floor_mag };
+            let m = if hi_mag[i] > floor_mag {
+                hi_mag[i]
+            } else {
+                floor_mag
+            };
             self.mag[i] = m;
             self.log_mag[i] = fast_log10(1.0 + LOG_C * m);
             sum += m;
@@ -506,7 +514,11 @@ impl FeatureExtractor {
         let o = &mut self.out;
         o.peak = peak;
         o.crest = if rms > 1e-6 { peak / rms } else { 0.0 };
-        let rms_db = if rms > 1e-7 { 20.0 * fast_log10(rms) } else { self.floor_db };
+        let rms_db = if rms > 1e-7 {
+            20.0 * fast_log10(rms)
+        } else {
+            self.floor_db
+        };
         o.level_db = rms_db;
         let lvl = ((rms_db + 78.0) / 70.0).clamp(0.0, 1.0);
         self.s_level = if lvl > self.s_level {
@@ -594,7 +606,11 @@ impl FeatureExtractor {
             cm_now[j] = 20.0 * fast_log10((cm_sum[j] / self.cm_width[j]).fmax(1e-9));
         }
         let reg_db = 20.0 * fast_log10((reg_sum / self.reg_wt_sum).fmax(1e-9));
-        let reg_cent = if reg_sum > 1e-12 { reg_w / reg_sum } else { self.log2hz[self.reg0] };
+        let reg_cent = if reg_sum > 1e-12 {
+            reg_w / reg_sum
+        } else {
+            self.log2hz[self.reg0]
+        };
         let click_db = 20.0 * fast_log10(click_lo);
         if !self.kick_primed {
             self.kick_primed = true;
@@ -656,7 +672,8 @@ impl FeatureExtractor {
             self.reg_top = reg_db;
         }
         adapt(&mut self.reg_top, reg_db);
-        let voiced = ((REG_MUTE_DB - (self.reg_top - reg_db)) / (REG_MUTE_DB - REG_VOICED_DB)).clamp(0.0, 1.0);
+        let voiced = ((REG_MUTE_DB - (self.reg_top - reg_db)) / (REG_MUTE_DB - REG_VOICED_DB))
+            .clamp(0.0, 1.0);
         let w_lift = lift_db.fmax(0.0) / MIN_LIFT_DB.fmax(self.lift_ref);
         let w_pitch = (voiced * pitch_oct.fmax(0.0)) / MIN_PITCH_OCT.fmax(self.pitch_ref);
         let w_click = click_step_db.fmax(0.0) / MIN_CLICK_DB.fmax(self.click_ref);
@@ -685,7 +702,8 @@ impl FeatureExtractor {
         let struck = w_click >= STRIKE_MIN;
         let low = low_side >= LOW_STRONG || (w_pitch >= RESTART_MIN && w_click >= RESTART_MIN);
         let mut kick_now = if (struck && low) || w_sub >= SUB_ALONE {
-            best.fmin(if votes >= 2 { 1.0 } else { KICK_ON * 0.9 }).fmax(0.0)
+            best.fmin(if votes >= 2 { 1.0 } else { KICK_ON * 0.9 })
+                .fmax(0.0)
         } else {
             0.0
         };
@@ -713,7 +731,11 @@ impl FeatureExtractor {
             kick_now = kick_now.fmin(self.last_kick_strength);
         }
         kick_now *= sd;
-        o.kick = if kick_now > o.kick { kick_now } else { o.kick * (1.0 - dtc / 0.16).fmax(0.0) };
+        o.kick = if kick_now > o.kick {
+            kick_now
+        } else {
+            o.kick * (1.0 - dtc / 0.16).fmax(0.0)
+        };
         o.kick_strength = self.last_kick_strength;
         o.low_flux = low_odf + 0.0025 * lift_db.fmax(0.0);
 
@@ -732,7 +754,11 @@ impl FeatureExtractor {
             total_sum += m;
         }
         self.piep();
-        let tonal_share = if total_sum > 1e-9 { tonal_sum / total_sum } else { 0.0 };
+        let tonal_share = if total_sum > 1e-9 {
+            tonal_sum / total_sum
+        } else {
+            0.0
+        };
         self.s_tonal += (tonal_share - self.s_tonal) * 0.05;
         let o = &mut self.out;
         o.tonal = self.s_tonal;
@@ -759,7 +785,11 @@ impl FeatureExtractor {
         for c in chroma.iter() {
             c_sum += *c;
         }
-        let salience = if mel_energy > 1e-9 { c_sum / mel_energy } else { 0.0 };
+        let salience = if mel_energy > 1e-9 {
+            c_sum / mel_energy
+        } else {
+            0.0
+        };
         let mut c_max = 0f32;
         let mut c_avg_raw = 0f32;
         for k in 0..12 {
@@ -776,7 +806,11 @@ impl FeatureExtractor {
         } else {
             chroma = [0.0; 12];
         }
-        let c_avg = if c_max > 1e-9 { c_avg_raw / (12.0 * c_max) } else { 1.0 };
+        let c_avg = if c_max > 1e-9 {
+            c_avg_raw / (12.0 * c_max)
+        } else {
+            1.0
+        };
         let clarity = ((1.0 - c_avg) * 1.6).clamp(0.0, 1.0);
         let strength = (salience * 9.0).clamp(0.0, 1.0);
         self.s_melody += (clarity * strength * (o.tonal * 2.2).fmin(1.0) - self.s_melody) * 0.06;
@@ -829,14 +863,26 @@ impl FeatureExtractor {
         let mut arith = 0f32;
         let mut cnt = 0f32;
         for i in self.mid0..=self.mid1 {
-            let m = if self.mag[i] > 1e-7 { self.mag[i] } else { 1e-7 };
+            let m = if self.mag[i] > 1e-7 {
+                self.mag[i]
+            } else {
+                1e-7
+            };
             log_sum += fast_log2(m);
             arith += m;
             cnt += 1.0;
         }
-        let geo = if cnt > 0.0 { (log_sum / cnt * core::f32::consts::LN_2).exp() } else { 0.0 };
+        let geo = if cnt > 0.0 {
+            (log_sum / cnt * core::f32::consts::LN_2).exp()
+        } else {
+            0.0
+        };
         let ari = if cnt > 0.0 { arith / cnt } else { 0.0 };
-        let flat = if ari > 1e-7 { (geo / ari).clamp(0.0, 1.0) } else { 0.0 };
+        let flat = if ari > 1e-7 {
+            (geo / ari).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.s_flatness = flat * 0.06 + self.s_flatness * 0.94;
         o.flatness = self.s_flatness;
 
@@ -853,8 +899,16 @@ impl FeatureExtractor {
             h_cnt += 1.0;
         }
         o.harm_mid = if h_cnt > 0.0 { h_ari / h_cnt } else { 0.0 };
-        let h_geo = if h_cnt > 0.0 { (h_log / h_cnt * core::f32::consts::LN_2).exp() } else { 0.0 };
-        o.harm_flat = if h_ari > 1e-7 { (h_geo / (h_ari / h_cnt.fmax(1.0))).clamp(0.0, 1.0) } else { 0.0 };
+        let h_geo = if h_cnt > 0.0 {
+            (h_log / h_cnt * core::f32::consts::LN_2).exp()
+        } else {
+            0.0
+        };
+        o.harm_flat = if h_ari > 1e-7 {
+            (h_geo / (h_ari / h_cnt.fmax(1.0))).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         // 85% rolloff.
         let target = msum * 0.85;
@@ -890,11 +944,14 @@ impl FeatureExtractor {
         mid_e /= (self.mid1 - self.mid0 + 1).fmax(1) as f32;
         self.mid_fast += (mid_e - self.mid_fast) * alpha(dt, 0.045);
         self.mid_slow += (mid_e - self.mid_slow) * alpha(dt, 0.9);
-        let mod_raw = if self.mid_slow > 1e-6 { (self.mid_fast - self.mid_slow).abs() / self.mid_slow } else { 0.0 };
+        let mod_raw = if self.mid_slow > 1e-6 {
+            (self.mid_fast - self.mid_slow).abs() / self.mid_slow
+        } else {
+            0.0
+        };
         self.mod_avg += (mod_raw.fmin(1.5) - self.mod_avg) * alpha(dt, 1.6);
         o.vocal_mod = (self.mod_avg * 1.6 * (1.0 - o.flatness * 1.4)).clamp(0.0, 1.0);
 
         &self.out
     }
-
 }

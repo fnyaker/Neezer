@@ -21,7 +21,9 @@
 
 use crate::viz_bars::{Bars, MAX_BARS};
 use crate::viz_motion::{layout_text, IN_FIELDS, IN_LEN, OUT_FIELDS, OUT_LEN};
-use crate::viz_scene::{Scene, MAX_BANDS, MAX_BLOCK, PACK_FIELDS, PACK_LEN, PREP_FIELDS, PREP_LEN, SLOTS, SPEC_W};
+use crate::viz_scene::{
+    Scene, MAX_BANDS, MAX_BLOCK, PACK_FIELDS, PACK_LEN, PREP_FIELDS, PREP_LEN, SLOTS, SPEC_W,
+};
 use crate::viz_scope::{Scope, ScopeCfg, MAX_COLS, STATE_LEN, TRACE_LEN};
 
 struct Viz {
@@ -41,7 +43,12 @@ fn v() -> &'static mut Viz {
     // runs to completion before the next one is called.
     unsafe {
         if V.is_none() {
-            V = Some(Viz { scopes: Vec::new(), bars: Vec::new(), scenes: Vec::new(), text: String::new() });
+            V = Some(Viz {
+                scopes: Vec::new(),
+                bars: Vec::new(),
+                scenes: Vec::new(),
+                text: String::new(),
+            });
         }
         V.as_mut().unwrap()
     }
@@ -58,7 +65,8 @@ fn put<T>(slab: &mut Vec<Option<T>>, t: T) -> u32 {
 }
 
 fn get<T>(slab: &mut [Option<T>], h: u32) -> Option<&mut T> {
-    slab.get_mut((h as usize).wrapping_sub(1)).and_then(|s| s.as_mut())
+    slab.get_mut((h as usize).wrapping_sub(1))
+        .and_then(|s| s.as_mut())
 }
 
 fn drop_at<T>(slab: &mut [Option<T>], h: u32) {
@@ -97,7 +105,12 @@ pub extern "C" fn viz_scope_state_len() -> u32 {
 #[no_mangle]
 pub extern "C" fn viz_scope_config(h: u32, search_ms: f64, exact: u32, fine: u32, interp: u32) {
     if let Some(s) = get(&mut v().scopes, h) {
-        s.cfg = ScopeCfg { search_ms, exact: exact != 0, fine: fine != 0, interp: interp != 0 };
+        s.cfg = ScopeCfg {
+            search_ms,
+            exact: exact != 0,
+            fine: fine != 0,
+            interp: interp != 0,
+        };
     }
 }
 
@@ -305,7 +318,16 @@ pub extern "C" fn viz_scene_block_len(h: u32, len: u32) {
 /// One analysis frame (the reading's input and the bands already written).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn viz_scene_update(h: u32, dt: f64, now: f64, nbands: u32, flags: u32, pitch: f64, melody: f64, dynamics: f64) {
+pub extern "C" fn viz_scene_update(
+    h: u32,
+    dt: f64,
+    now: f64,
+    nbands: u32,
+    flags: u32,
+    pitch: f64,
+    melody: f64,
+    dynamics: f64,
+) {
     if let Some(s) = get(&mut v().scenes, h) {
         s.update(dt, now, nbands as usize, flags, pitch, melody, dynamics);
     }

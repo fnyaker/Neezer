@@ -68,7 +68,8 @@ fn put<T>(slab: &mut Vec<Option<T>>, t: T) -> u32 {
 }
 
 fn get<T>(slab: &mut [Option<T>], h: u32) -> Option<&mut T> {
-    slab.get_mut((h as usize).wrapping_sub(1)).and_then(|s| s.as_mut())
+    slab.get_mut((h as usize).wrapping_sub(1))
+        .and_then(|s| s.as_mut())
 }
 
 fn drop_at<T>(slab: &mut [Option<T>], h: u32) {
@@ -93,7 +94,10 @@ pub extern "C" fn appcore_out() -> *const f64 {
 
 #[no_mangle]
 pub extern "C" fn clock_new(max: u32, window_ms: f64, fit_span_ms: f64) -> u32 {
-    put(&mut c().clocks, ClockEstimator::new(max as usize, window_ms, fit_span_ms))
+    put(
+        &mut c().clocks,
+        ClockEstimator::new(max as usize, window_ms, fit_span_ms),
+    )
 }
 
 #[no_mangle]
@@ -125,7 +129,9 @@ pub extern "C" fn clock_add(h: u32, at: f64, rtt: f64, offset: f64) {
 #[no_mangle]
 pub extern "C" fn clock_estimate(h: u32, now: f64) -> u32 {
     let core = c();
-    let Some(e) = get(&mut core.clocks, h) else { return 0 };
+    let Some(e) = get(&mut core.clocks, h) else {
+        return 0;
+    };
     match e.estimate(now) {
         None => 0,
         Some(est) => {
@@ -170,7 +176,9 @@ pub extern "C" fn fit_add(h: u32, perf_ms: f64, pos: f64) -> u32 {
 /// NaN with no reading.
 #[no_mangle]
 pub extern "C" fn fit_position(h: u32, perf_ms: f64) -> f64 {
-    get(&mut c().fits, h).and_then(|f| f.position_at(perf_ms)).unwrap_or(f64::NAN)
+    get(&mut c().fits, h)
+        .and_then(|f| f.position_at(perf_ms))
+        .unwrap_or(f64::NAN)
 }
 
 // --- a guest's audio clock ---------------------------------------------------------------
@@ -210,7 +218,9 @@ pub extern "C" fn bridge_median(h: u32) -> f64 {
 /// NaN until there are enough readings.
 #[no_mangle]
 pub extern "C" fn bridge_output_lag(h: u32) -> f64 {
-    get(&mut c().bridges, h).and_then(|b| b.output_lag()).unwrap_or(f64::NAN)
+    get(&mut c().bridges, h)
+        .and_then(|b| b.output_lag())
+        .unwrap_or(f64::NAN)
 }
 
 // --- the output clock --------------------------------------------------------------------
@@ -249,13 +259,17 @@ pub extern "C" fn out_note_lag(h: u32, lag: f64) {
 /// NaN while there is no mapping.
 #[no_mangle]
 pub extern "C" fn out_d_median(h: u32) -> f64 {
-    get(&mut c().outputs, h).and_then(|o| o.d_median()).unwrap_or(f64::NAN)
+    get(&mut c().outputs, h)
+        .and_then(|o| o.d_median())
+        .unwrap_or(f64::NAN)
 }
 
 /// NaN while there is no lag reading.
 #[no_mangle]
 pub extern "C" fn out_lag_median(h: u32) -> f64 {
-    get(&mut c().outputs, h).and_then(|o| o.lag_median()).unwrap_or(f64::NAN)
+    get(&mut c().outputs, h)
+        .and_then(|o| o.lag_median())
+        .unwrap_or(f64::NAN)
 }
 
 #[no_mangle]

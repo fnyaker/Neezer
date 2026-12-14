@@ -1164,7 +1164,9 @@ fn import_status(value: &serde_json::Value, job: &str) -> ImportStatus {
                         },
                         track: row
                             .get("track")
-                            .and_then(|track| nz_model::decode::from_value::<Track>(track.clone()).ok())
+                            .and_then(|track| {
+                                nz_model::decode::from_value::<Track>(track.clone()).ok()
+                            })
                             .map(|track| row_of(&track, 0)),
                         via: row
                             .get("via")

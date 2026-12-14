@@ -1071,9 +1071,9 @@ impl Studio {
         let answer = wire::model_put(&api, &payload).await;
         self.inner.core.note_genre_traffic(&api, before);
         let answer = answer?;
-        let relabel = answer
-            .get("relabel")
-            .and_then(|job| nz_model::decode::from_value::<nz_model::GenreRelabel>(job.clone()).ok());
+        let relabel = answer.get("relabel").and_then(|job| {
+            nz_model::decode::from_value::<nz_model::GenreRelabel>(job.clone()).ok()
+        });
         if let Some(job) = &relabel {
             wire::Snapshot::write(&self.inner.core, |snapshot| {
                 snapshot.relabel = Some(job.clone());
