@@ -516,9 +516,10 @@ Measured in dp: 411 × 891 → FULL 395 × 286 at (8, 92), top 513, bounds x 0�
 ULTRA at x=321 (14 from the end), bottom 104, top 711, bounds x 0–335 / bottom 48–791. 360 × 640 →
 FULL 344 wide at (8, 92), top 262; ULTRA x=270, top 460. `CarSettingsActivity`'s Position card
 explains the gesture and resets all apps or one, immediately and with a toast (no dialog).
-Cross-window
-blur is requested only for FULL/MINI and only where the WindowManager reports it enabled (a square
-of frost around the round ULTRA disc would be visible). The window alpha is 1: Android 12's
+No size asks
+for `FLAG_BLUR_BEHIND` (2026-12-14): Android blurs « the whole screen behind the window » with it,
+and with it the bar and the card stopped Waze from taking any touch on a Pixel while the never-blurred
+round button did not (mobile.md, « la carte ne bloque plus Waze »). The window alpha is 1: Android 12's
 untrusted-touch cap applies to a window that lets a touch PASS THROUGH it, and this one is touchable
 and sized to the card, so nothing passes. The person's 40–80 % opacity (default 62) is the card
 FILL's alpha, `CarOverlayRoot.setCardOpacity`, as in the prototype's `rgba(14,14,12,glass)`:
