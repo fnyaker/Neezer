@@ -26,23 +26,124 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// A server body as `T`, `null` members read as absent.
+///
+/// The members are cut from the TEXT ([`strip_null_members`], one linear pass)
+/// and the result goes through `serde_json::from_str` once: one deserializer per
+/// type in the binary, and the speed of a plain parse. Going through a
+/// `serde_json::Value` instead cost 5–7× the parse (45 ms against 7 ms for a
+/// 4 000-title list, release build) and a second copy of every type's
+/// deserializer, +1 MB of `libnz_ffi.so` (`mobile/tools/size-guard.sh`).
 pub fn from_str<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
-    if !text.contains("null") {
-        return serde_json::from_str(text);
+    match strip_null_members(text) {
+        Some(stripped) => serde_json::from_str(&stripped),
+        None => serde_json::from_str(text),
     }
-    let mut value: Value = serde_json::from_str(text)?;
-    drop_nulls(&mut value);
-    serde_json::from_value(value)
 }
 
 /// [`from_str`] for raw bytes (the body as it came off the wire).
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
-    if !bytes.windows(4).any(|w| w == b"null") {
-        return serde_json::from_slice(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => from_str(text),
+        // Not UTF-8: serde_json words the error.
+        Err(_) => serde_json::from_slice(bytes),
     }
-    let mut value: Value = serde_json::from_slice(bytes)?;
-    drop_nulls(&mut value);
-    serde_json::from_value(value)
+}
+
+/// `text` without its `"key": null` object members, or `None` when it has none
+/// (the caller then parses the original, no copy made).
+///
+/// A tokenizer, not a parser: it follows strings (escapes included) and the
+/// nesting of objects and arrays, and removes a member whose value is the
+/// literal `null` together with the comma that separated it. A `null` in an
+/// array is a position and stays. Malformed JSON comes out as malformed as it
+/// went in, for serde_json to refuse with its own message.
+pub fn strip_null_members(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    if !bytes.windows(4).any(|window| window == b"null") {
+        return None;
+    }
+    // One frame per open container: whether it is an object, where its current
+    // member began in `out` (its comma, or just after the brace), and whether a
+    // member was cut right after the brace (its following comma must go too).
+    struct Frame {
+        object: bool,
+        member_start: usize,
+        drop_comma: bool,
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut cut = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        match byte {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\\' => i += 2,
+                        b'"' => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                let end = i.min(bytes.len());
+                out.extend_from_slice(&bytes[start..end]);
+                continue;
+            }
+            b'{' | b'[' => {
+                out.push(byte);
+                stack.push(Frame {
+                    object: byte == b'{',
+                    member_start: out.len(),
+                    drop_comma: false,
+                });
+            }
+            b'}' | b']' => {
+                stack.pop();
+                out.push(byte);
+            }
+            b',' => match stack.last_mut() {
+                Some(frame) if frame.object && frame.drop_comma => {
+                    // The member before this comma was cut right after `{`.
+                    frame.drop_comma = false;
+                }
+                Some(frame) if frame.object => {
+                    frame.member_start = out.len();
+                    out.push(byte);
+                }
+                _ => out.push(byte),
+            },
+            b'n' if bytes[i..].starts_with(b"null") => {
+                let after_colon = out
+                    .iter()
+                    .rev()
+                    .find(|b| !b.is_ascii_whitespace())
+                    .is_some_and(|b| *b == b':');
+                match stack.last_mut() {
+                    Some(frame) if frame.object && after_colon => {
+                        let opened = out.get(frame.member_start).is_none_or(|b| *b != b',');
+                        out.truncate(frame.member_start);
+                        frame.drop_comma = opened;
+                        cut = true;
+                    }
+                    _ => out.extend_from_slice(b"null"),
+                }
+                i += 4;
+                continue;
+            }
+            _ => out.push(byte),
+        }
+        i += 1;
+    }
+    if !cut {
+        return None;
+    }
+    // Only ASCII bytes were removed, between whole tokens: still UTF-8.
+    String::from_utf8(out).ok()
 }
 
 /// [`from_str`] for a document already parsed (a member of a bigger body).
@@ -119,5 +220,33 @@ mod tests {
         let mut value: Value = serde_json::from_str(r#"{"a": [1, null, {"b": null}]}"#).unwrap();
         drop_nulls(&mut value);
         assert_eq!(value, serde_json::json!({"a": [1, null, {}]}));
+    }
+
+    #[test]
+    fn the_text_pass_and_the_value_pass_agree() {
+        let cases = [
+            r#"{"a":null}"#,
+            r#"{"a":null,"b":1}"#,
+            r#"{"b":1,"a":null}"#,
+            r#"{ "a" : null , "b" : null , "c" : [null, {"d": null}, "null"] }"#,
+            r#"{"s":"a \" null, \\","n":null,"o":{"x":null,"y":{"z":null}}}"#,
+            r#"[{"a":null},{"b":2,"c":null,"d":3}]"#,
+            r#"{"nullable":"null","nu":null}"#,
+            r#"{"a":[],"b":{},"c":null}"#,
+        ];
+        for text in cases {
+            let stripped = strip_null_members(text).unwrap_or_else(|| text.to_owned());
+            let via_text: Value = serde_json::from_str(&stripped)
+                .unwrap_or_else(|e| panic!("{text} -> {stripped}: {e}"));
+            let mut via_value: Value = serde_json::from_str(text).unwrap();
+            drop_nulls(&mut via_value);
+            assert_eq!(via_text, via_value, "{text} -> {stripped}");
+        }
+        assert_eq!(
+            strip_null_members(r#"{"a":1,"b":[null]}"#),
+            None,
+            "nothing cut, no copy"
+        );
+        assert_eq!(strip_null_members(r#"{"a":"x"}"#), None);
     }
 }
