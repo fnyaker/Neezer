@@ -1131,8 +1131,20 @@ const GUARD_RAMP = 0.06;
 // wall clock can elapse with only part of the ramp rendered, and whoever was
 // waiting (a retiring title, a softened skip) then cut the element at 0.38
 // of its level (measured in test/gainramp/run.mjs, a burst of « Suivant »).
+//
+// `audioClock`: the net then goes by the AUDIO clock — when it fires while the
+// context still runs and its `currentTime` has not reached the ramp's end, the
+// audio thread is behind (a loaded machine renders late), and it waits for
+// what is left of the ramp, at most `FADE_DONE_CAP` more. ONLY for a title
+// leaving the air (`Player.svelte#retireElement`): its timer cut it where its
+// ramp had got to (CI, 2026-12-14: a title fading out from 0.675 stopped at
+// 0.529, one step). Never for a wait a person is behind: a « Suivant » awaits
+// this, and on the audio clock a lagging context held the tap until the next
+// one replaced it (CI, same day, flowfade: 2 moves for 3 taps). A tap plays
+// NOW (rule 1); a late click on an overloaded machine is the lesser harm.
 const FADE_DONE_SLACK = 0.25;
-export function fadeDone(el, seconds) {
+const FADE_DONE_CAP = 1.5;
+export function fadeDone(el, seconds, { audioClock = false } = {}) {
   if (!el || !(seconds > 0)) return Promise.resolve();
   const strip = strips.get(el);
   if (!strip) {
@@ -1156,7 +1168,18 @@ export function fadeDone(el, seconds) {
       }
       resolve();
     };
-    const timer = setTimeout(finish, (seconds + FADE_DONE_SLACK) * 1000);
+    const end = ctx.currentTime + seconds;
+    const giveUpAt = Date.now() + (seconds + FADE_DONE_CAP) * 1000;
+    const net = () => {
+      if (done) return;
+      const left = end - ctx.currentTime;
+      if (audioClock && ctx.state === "running" && left > 0.003 && Date.now() < giveUpAt) {
+        timer = setTimeout(net, (left + FADE_DONE_SLACK) * 1000);
+        return;
+      }
+      finish();
+    };
+    let timer = setTimeout(net, (seconds + FADE_DONE_SLACK) * 1000);
     try {
       node = ctx.createConstantSource ? ctx.createConstantSource() : ctx.createOscillator();
       // Pulled by the destination (an unconnected source may never be

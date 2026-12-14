@@ -3230,7 +3230,9 @@
       finish();
       return Promise.resolve();
     }
-    rec.done = fadeDone(el, d).then(finish);
+    // On the audio clock: nobody waits on this but `retired(el)`, and a timer
+    // racing a late audio thread stopped the title mid-ramp (graph.js#fadeDone).
+    rec.done = fadeDone(el, d, { audioClock: true }).then(finish);
     return rec.done;
   }
   // Resolves once `el` is free to be given a new source.

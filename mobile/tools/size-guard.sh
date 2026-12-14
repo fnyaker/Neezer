@@ -11,22 +11,29 @@
 # at MQ2 — passes every other check there is: it compiles, it plays, and the only
 # symptom is a download nobody measures.
 #
-# WHY THESE NUMBERS. Each ceiling is the size MEASURED on 2026-11-24 (the run
-# that cut the library by 18,2 %) plus ~5 %, so a real regression is caught and a
-# routine a-few-bytes change is not. They are deliberately NOT the note's targets:
-# see "MQ2 — la taille" for why 9 MB for the library cannot be reached with the
-# features the app owes, and why 45 MB is a per-ABI download, not the universal
-# APK's three ABIs in one file.
+# WHY THESE NUMBERS. Each ceiling is the size MEASURED on a reference run plus
+# ~5 %, so a real regression is caught and a routine a-few-bytes change is not.
+# They are deliberately NOT the note's targets: see "MQ2 — la taille" for why
+# 9 MB for the library cannot be reached with the features the app owes, and
+# why 45 MB is a per-ABI download, not the universal APK's three ABIs in one
+# file.
 #
-# Artifact                              measured B    ceiling B
-# ------------------------------------  ----------    ---------
-# libnz_ffi.so arm64-v8a                 16 322 520   17 150 000
-# libnz_ffi.so armeabi-v7a               11 473 160   12 050 000
-# libnz_ffi.so x86_64                    20 739 864   21 800 000
-# app-arm64-v8a-release.apk              21 473 481   22 550 000
-# app-armeabi-v7a-release.apk            16 574 985   17 400 000
-# app-x86_64-release.apk                 25 841 660   27 150 000
-# app-universal-release.apk              54 580 998   57 300 000
+# Reference runs. 2026-11-24 (the run that cut the library by 18,2 %), then
+# 2026-12-14 (`master` af4fc27): three weeks of features (lots up to #523)
+# had added 5,1 % to the library and armeabi-v7a crossed by 10 424 B, none of
+# it a regression (the last 22,5 KB were #522's null-tolerant decoder, cut to
+# 13 KB the same day; docs/agents/mobile.md "La garde"). The measure moved,
+# the rule did not: measured + ~5 %.
+#
+# Artifact                        2026-11-24    2026-12-14    ceiling B
+# ------------------------------  ----------    ----------    ---------
+# libnz_ffi.so arm64-v8a          16 322 520    17 121 752    17 980 000
+# libnz_ffi.so armeabi-v7a        11 473 160    12 060 424    12 670 000
+# libnz_ffi.so x86_64             20 739 864    21 753 376    22 850 000
+# app-arm64-v8a-release.apk       21 473 481    22 307 903    23 430 000
+# app-armeabi-v7a-release.apk     16 574 985    17 197 447    18 060 000
+# app-x86_64-release.apk          25 841 660    26 890 375    28 240 000
+# app-universal-release.apk       54 580 998    57 022 350    59 880 000
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,13 +60,13 @@ done
 
 ceiling_of() {
     case "$1" in
-        libnz_ffi.so:arm64-v8a) printf '%s\n' 17150000 ;;
-        libnz_ffi.so:armeabi-v7a) printf '%s\n' 12050000 ;;
-        libnz_ffi.so:x86_64) printf '%s\n' 21800000 ;;
-        app-arm64-v8a-release.apk) printf '%s\n' 22550000 ;;
-        app-armeabi-v7a-release.apk) printf '%s\n' 17400000 ;;
-        app-x86_64-release.apk) printf '%s\n' 27150000 ;;
-        app-universal-release.apk) printf '%s\n' 57300000 ;;
+        libnz_ffi.so:arm64-v8a) printf '%s\n' 17980000 ;;
+        libnz_ffi.so:armeabi-v7a) printf '%s\n' 12670000 ;;
+        libnz_ffi.so:x86_64) printf '%s\n' 22850000 ;;
+        app-arm64-v8a-release.apk) printf '%s\n' 23430000 ;;
+        app-armeabi-v7a-release.apk) printf '%s\n' 18060000 ;;
+        app-x86_64-release.apk) printf '%s\n' 28240000 ;;
+        app-universal-release.apk) printf '%s\n' 59880000 ;;
         *) printf '' ;;
     esac
 }

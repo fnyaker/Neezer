@@ -191,6 +191,14 @@ broke it, each measured on the sound:
 - **`fadeDone` waits for the audio thread's `ended`, the timer is a net at the fade + 0.25 s.** Racing
   the timer at the fade's own length cut ramps short: the "playback" latency hint renders in bursts, so
   60 ms of wall clock passed with part of the ramp rendered and the retired title was cut at 0.38.
+  For a title LEAVING the air only (`retireElement`, `fadeDone(..., { audioClock: true })`), the net goes
+  by the AUDIO clock (2026-12-14): fired while the context runs and `currentTime` is short of the ramp's
+  end, it waits for what is left, at most 1.5 s more. One CI run in ~16 had cut a title fading out from
+  0.675 at 0.529. **Never for a wait a person is behind**: the same rule applied to every `fadeDone` held a
+  « Suivant » (it awaits its soft ramp) up to fade + 5 s on a lagging CI context, the next tap replaced it,
+  and `test/flowfade/run.mjs` counted 2 moves for 3 taps. A tap plays NOW; a late click on an overloaded
+  machine is the lesser harm. `test/audiochain.test.mjs` « a lagging audio thread » holds the clock still
+  and checks both sides, and the cap.
 Measured (`node test/gainramp/run.mjs`, 44.1 kHz, one sine per title, largest change of a title's level
 between two 2.9 ms quanta; a cut is its level, the steepest ramp the player schedules is ~0.07): a skip
 1.5 s into a 3 s fade **0.681 → 0.055-0.056** (two runs); six « Suivant » 150 ms apart on a fast link **0.959 → 0.073-0.076**,

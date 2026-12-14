@@ -34,23 +34,39 @@ use serde_json::Value;
 /// 4 000-title list, release build) and a second copy of every type's
 /// deserializer, +1 MB of `libnz_ffi.so` (`mobile/tools/size-guard.sh`).
 pub fn from_str<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
-    match strip_null_members(text) {
-        Some(stripped) => serde_json::from_str(&stripped),
-        None => serde_json::from_str(text),
-    }
+    serde_json::from_str(&without_nulls(text))
 }
 
 /// [`from_str`] for raw bytes (the body as it came off the wire).
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    serde_json::from_str(&without_nulls(&text_of(bytes)?))
+}
+
+/// Everything that does not depend on `T` lives here, out of line, once: the
+/// generic functions above are ONE call to serde_json each, what a parse site
+/// paid before this module. Calling it from two branches (stripped or not) was
+/// a second call per type: 22,5 KB of `libnz_ffi.so` over plain serde_json,
+/// 13 KB in this form (host release build, 2026-12-14; the `armeabi-v7a`
+/// library had crossed `mobile/tools/size-guard.sh`'s ceiling).
+#[inline(never)]
+fn without_nulls(text: &str) -> std::borrow::Cow<'_, str> {
+    match strip_null_members(text) {
+        Some(stripped) => std::borrow::Cow::Owned(stripped),
+        None => std::borrow::Cow::Borrowed(text),
+    }
+}
+
+/// The body as text. Not UTF-8: serde_json words the error, through ONE type
+/// for every `T` (a `from_slice::<T>` here was a second deserializer per type);
+/// a body it would still accept is read lossily.
+#[inline(never)]
+fn text_of(bytes: &[u8]) -> serde_json::Result<std::borrow::Cow<'_, str>> {
     match std::str::from_utf8(bytes) {
-        Ok(text) => from_str(text),
-        // Not UTF-8: serde_json words the error, through ONE type for every `T`
-        // (a `from_slice::<T>` here was a second deserializer per type in
-        // `libnz_ffi.so`, whose ceiling `mobile/tools/size-guard.sh` holds).
-        Err(_) => match serde_json::from_slice::<serde::de::IgnoredAny>(bytes) {
-            Err(error) => Err(error),
-            Ok(_) => from_str(&String::from_utf8_lossy(bytes)),
-        },
+        Ok(text) => Ok(std::borrow::Cow::Borrowed(text)),
+        Err(_) => {
+            serde_json::from_slice::<serde::de::IgnoredAny>(bytes)?;
+            Ok(String::from_utf8_lossy(bytes))
+        }
     }
 }
 
