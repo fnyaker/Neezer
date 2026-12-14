@@ -133,10 +133,21 @@ where
 
 /// `GET /api/playlist/<id>` — ONE request, the whole 4 000-row tracklist.
 pub(super) async fn read_page(core: &Core, id: &str) -> Result<PlaylistPage, Failure> {
-    counted(core, |api| async move {
+    let page = counted(core, |api| async move {
         api.playlist(id).await.map_err(Failure::from)
     })
-    .await
+    .await?;
+    Ok(named(page, id))
+}
+
+/// A Deezer playlist the library does not hold comes with `deezer_id` alone
+/// (`_playlist`/`_playlist_api` on the server): the page is keyed, cached and
+/// re-read by the id it was opened with, so that id fills the gap.
+fn named(mut page: PlaylistPage, id: &str) -> PlaylistPage {
+    if page.playlist.id.is_empty() {
+        page.playlist.id = id.into();
+    }
+    page
 }
 
 /// The page this device kept for `id` (`lib/apicache.js`'s `/playlist/` entry),
@@ -145,7 +156,9 @@ pub(super) fn cached_page(core: &Core, id: &str) -> Option<PlaylistPage> {
     let owner = core.me()?.user.id.as_str().to_owned();
     let cache: &dyn nz_api::ResponseCache = core.cache();
     let body = cache.get(&owner, &page_path(id))?;
-    nz_model::decode::from_str::<PlaylistPage>(&body).ok()
+    nz_model::decode::from_str::<PlaylistPage>(&body)
+        .ok()
+        .map(|page| named(page, id))
 }
 
 fn page_path(id: &str) -> String {
@@ -1277,6 +1290,58 @@ mod tests {
         let row = row_of(&track, 0);
         assert_eq!(row.id, "3000168");
         assert_eq!(row.key, "deezer:3000168");
+    }
+
+    /// A Deezer playlist the library does not hold (an editorial or recommended
+    /// one) carries `deezer_id` and no `id`: the body below is the server's own
+    /// answer to `GET /api/playlist/7371445944` (`tests/test_webui.py`'s mocked
+    /// gateway, two of its five rows). It used to fail the whole page with a
+    /// "missing field `id`" (2026-12-14): the page opens, named by the id it was
+    /// opened with, which is what the cache and every re-read key it by.
+    #[test]
+    fn a_deezer_playlist_the_library_does_not_hold_opens() {
+        let body = r#"{"playlist": {"cover": "https://e-cdns-images.dzcdn.net/images/playlist/pp/500x500-000000-80-0-0.jpg",
+            "deezer_id": "7371445944", "description": "desc", "duration": 400, "editable": false,
+            "is_favorite": false, "nb_tracks": 2, "owner": "tester", "title": "My PL"},
+          "tracks": [
+            {"added": 0, "album": {"cover": "https://e-cdns-images.dzcdn.net/images/cover/md5c/500x500-000000-80-0-0.jpg",
+              "deezer_id": "10", "title": "Album"}, "artist": {"deezer_id": "1", "name": "Artist"},
+             "artists": [{"deezer_id": "1", "name": "Artist", "role": "Main"}], "deezer_id": "1",
+             "display_artist": "Artist", "duration": 200, "explicit": false, "gain": -7.0, "title": "T1"},
+            {"added": 0, "album": {"cover": null, "deezer_id": "10", "title": "Album"},
+             "artist": {"deezer_id": "1", "name": "Artist"}, "artists": [], "deezer_id": "2",
+             "display_artist": "Artist", "duration": 200, "explicit": false, "gain": null, "title": "T2"}]}"#;
+        assert!(
+            serde_json::from_str::<PlaylistPage>(body).is_ok(),
+            "the model reads a page with no `id`"
+        );
+        let page = named(
+            nz_model::decode::from_str::<PlaylistPage>(body).expect("the page"),
+            "7371445944",
+        );
+        let data = data(page);
+        assert_eq!(
+            data.meta.id, "7371445944",
+            "named by the id it was opened with"
+        );
+        assert_eq!(data.meta.deezer_id.as_deref(), Some("7371445944"));
+        assert_eq!(data.meta.title, "My PL");
+        assert!(!data.editable, "a Deezer page is read-only");
+        assert_eq!(data.rows.len(), 2);
+        assert_eq!(data.rows[0].key, "deezer:1");
+
+        // A library playlist keeps its own UUID: the gap alone is filled.
+        let page = PlaylistPage {
+            playlist: nz_model::Playlist {
+                id: "b8a1e106-0000-4000-8000-00000000000a".into(),
+                ..Default::default()
+            },
+            tracks: Vec::new(),
+        };
+        assert_eq!(
+            named(page, "something-else").playlist.id.as_str(),
+            "b8a1e106-0000-4000-8000-00000000000a"
+        );
     }
 
     /// A `409` keeps its scope through the wrapper, which is what lets the screen

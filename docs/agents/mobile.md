@@ -10200,3 +10200,10 @@ qu'une clé ABSENTE), donc toute la page tombait en `CoreError::Internal`. Pas d
   si la clé manquait. Contre l'ancien décodage il échoue dès `/me` (`user.access`).
 - Côté serveur, l'artiste absent de ces albums Deezer donnait `"deezer_id": "None"` : c'est maintenant `""`
   (pas de page à ouvrir), testé dans `tests/test_webui.py#test_artist_page` avec la vraie forme Deezer.
+- **Une clé ABSENTE est l'autre moitié** (même jour, « certaines playlists plantent ») : une playlist Deezer
+  que la bibliothèque n'a pas (éditoriale, recommandée) est construite par `_playlist`/`_playlist_api`, avec
+  `deezer_id` et SANS `id` ; `nz_model::Playlist::id` était obligatoire, toute la page tombait. `id` est
+  maintenant `#[serde(default)]` et `playlist::wire::named` le remplit avec l'id ouvert (le cache et les
+  relectures sont indexés par lui). Règle : un champ requis du modèle doit exister dans TOUTES les branches
+  du serveur, y compris celles construites depuis Deezer, que le banc de fixtures (bibliothèque seule) ne
+  produit pas. Le corps réel est figé dans `playlist::wire::tests::a_deezer_playlist_the_library_does_not_hold_opens`.
