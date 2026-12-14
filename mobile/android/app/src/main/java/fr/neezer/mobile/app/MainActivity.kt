@@ -187,7 +187,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // `singleTask`: a share while the app runs lands HERE, never in onCreate.
-        setIntent(intent)
+        // No `setIntent`: nothing reads the activity's intent again (a
+        // re-creation is guarded by `savedInstanceState`), and swapping it loses
+        // the activity for whoever tracks it by its launch intent
+        // (`ActivityScenario`, AppLinkColdStartTest's warm link).
         handleIntent(intent, replayed = false)
     }
 
