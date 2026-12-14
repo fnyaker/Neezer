@@ -161,12 +161,20 @@ class CarOverlayTouchDeviceTest {
         val screen = screenSize()
         // Off the grid, and above any card (their tops sit below 50 %).
         warmUp(scenario, screen.x / 2 to (screen.y * 0.38f).toInt())
-        scenario.onActivity { it.landed.clear() }
-        for ((x, y) in points) tap(x, y)
-        instrumentation.waitForIdleSync()
-        var landed = emptyList<Pair<Int, Int>>()
-        scenario.onActivity { landed = it.landed.toList() }
-        return points.filter { (x, y) -> landed.none { (lx, ly) -> abs(lx - x) <= 2 && abs(ly - y) <= 2 } }
+        // Each point gets up to five taps. A window that takes the touch takes
+        // it EVERY time; the emulator also loses a short run of taps now and
+        // then with no card at all (run 49376433989: four in a row on the
+        // control), and a retry tells the two apart.
+        return points.filter { (x, y) ->
+            (1..5).none {
+                scenario.onActivity { a -> a.landed.clear() }
+                tap(x, y)
+                instrumentation.waitForIdleSync()
+                var landed = emptyList<Pair<Int, Int>>()
+                scenario.onActivity { a -> landed = a.landed.toList() }
+                landed.any { (lx, ly) -> abs(lx - x) <= 2 && abs(ly - y) <= 2 }
+            }
+        }
     }
 
     /**
