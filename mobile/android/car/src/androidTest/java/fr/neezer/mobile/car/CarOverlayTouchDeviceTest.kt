@@ -67,7 +67,7 @@ class CarOverlayTouchDeviceTest {
     private fun besideTheCardTheMapGetsTheTouch(size: CarSize) {
         ActivityScenario.launch(TouchProbeActivity::class.java).use { scenario ->
             assertTrue("le mode voiture n'a pas démarré", CarModeService.start(context))
-            waitUntil("la carte s'affiche") { CarModeService.live?.overlayRootForTest()?.isAttachedToWindow == true }
+            waitUntil("la carte s'affiche") { cardOnScreen() != null }
             val service = CarModeService.live
             assertNotNull(service)
             service!!.setSize(size)
@@ -171,9 +171,9 @@ class CarOverlayTouchDeviceTest {
     private fun waitUntil(what: String, condition: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
-            var ok = false
-            instrumentation.runOnMainSync { ok = condition() }
-            if (ok) return
+            // The condition runs on the test thread: one that reads views
+            // posts to the main thread itself (cardOnScreen).
+            if (condition()) return
             instrumentation.waitForIdleSync()
             SystemClock.sleep(50)
         }
