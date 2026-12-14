@@ -9,13 +9,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
 /**
  * The car card over a navigation app: a finger anywhere BESIDE the card goes
@@ -66,6 +66,14 @@ class CarOverlayTouchDeviceTest {
 
     private fun besideTheCardTheMapGetsTheTouch(size: CarSize) {
         ActivityScenario.launch(TouchProbeActivity::class.java).use { scenario ->
+            instrumentation.waitForIdleSync()
+            // The control: the same grid with no card up must all land, or the
+            // harness (not the card) loses taps.
+            val screen0 = screenSize()
+            val control = besideTheCard(Rect(), screen0.x, screen0.y)
+            val controlMissed = missed(scenario, control)
+            assertTrue("sans la carte, des appuis se perdent déjà : $controlMissed", controlMissed.isEmpty())
+
             assertTrue("le mode voiture n'a pas démarré", CarModeService.start(context))
             waitUntil("la carte s'affiche") { cardOnScreen() != null }
             val service = CarModeService.live
@@ -89,15 +97,12 @@ class CarOverlayTouchDeviceTest {
             val points = besideTheCard(card, screen.x, screen.y)
             assertTrue("aucun point libre à côté de la carte : $room", points.size >= 6)
 
-            var probeDowns = 0
-            scenario.onActivity { probeDowns = it.downs.get() }
-            for ((x, y) in points) tap(x, y)
-            instrumentation.waitForIdleSync()
-            scenario.onActivity { probeDowns = it.downs.get() - probeDowns }
-            assertEquals(
-                "la carte a pris des appuis destinés à l'app sous elle ($room, points $points)",
-                points.size,
-                probeDowns,
+            shell("logcat -c")
+            val lost = missed(scenario, points)
+            assertTrue(
+                "la carte a pris des appuis destinés à l'app sous elle ($room) : perdus $lost " +
+                    "sur ${points.size} ; InputDispatcher : ${dispatcherLog()} ; fenêtres : ${inputWindows()}",
+                lost.isEmpty(),
             )
 
             // Another UID under the card, as Waze is: Android 12 drops a touch
@@ -107,12 +112,35 @@ class CarOverlayTouchDeviceTest {
             instrumentation.waitForIdleSync()
             for ((x, y) in points.take(3)) tap(x, y)
             instrumentation.waitForIdleSync()
-            val log = shell("logcat -d -s InputDispatcher:*")
-            val blocked = log.lines().filter { it.contains("Untrusted touch") && it.contains(context.packageName) }
+            val blocked = shell("logcat -d -s InputDispatcher:*").lines()
+                .filter { it.contains("Untrusted touch") && it.contains(context.packageName) }
             assertFalse("Android a bloqué des appuis à cause de la carte ($room) : $blocked", blocked.isNotEmpty())
             shell("input keyevent KEYCODE_HOME")
         }
     }
+
+    /** Tap each point once; the ones the probe did not receive. */
+    private fun missed(
+        scenario: ActivityScenario<TouchProbeActivity>,
+        points: List<Pair<Int, Int>>,
+    ): List<Pair<Int, Int>> {
+        scenario.onActivity { it.landed.clear() }
+        for ((x, y) in points) tap(x, y)
+        instrumentation.waitForIdleSync()
+        var landed = emptyList<Pair<Int, Int>>()
+        scenario.onActivity { landed = it.landed.toList() }
+        return points.filter { (x, y) -> landed.none { (lx, ly) -> abs(lx - x) <= 2 && abs(ly - y) <= 2 } }
+    }
+
+    private fun dispatcherLog(): List<String> =
+        shell("logcat -d -s InputDispatcher:*").lines().filter { it.isNotBlank() }.takeLast(20)
+
+    /** The input windows that name this package, as the dispatcher sees them. */
+    private fun inputWindows(): List<String> =
+        shell("dumpsys input").lines()
+            .filter { it.contains(context.packageName) || it.contains("touchableRegion") }
+            .map { it.trim().take(400) }
+            .take(16)
 
     /** The card window's bounds on screen, read from its root view. */
     private fun cardOnScreen(): Rect? {
