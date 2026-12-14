@@ -90,6 +90,7 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             clearRecent = model::clearRecent,
             launchRadio = model::launchRadio,
             retryFallback = model::retryFallback,
+            searchWide = model::searchWide,
             // A title plays and then its radio: the queue is that title alone with
             // the `radio` context, and the player's own refill tops it up.
             playTrack = { row -> TrackActions.tap(row, nav) { player.play(listOf(row), "radio", "track:${row.id}") } },

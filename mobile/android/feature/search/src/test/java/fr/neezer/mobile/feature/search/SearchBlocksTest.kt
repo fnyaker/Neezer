@@ -185,4 +185,62 @@ class SearchBlocksTest {
         )
         assertEquals(listOf(SearchBlock.Header), blocks)
     }
+
+    /**
+     * The wide search's door sits right under the titles (and their fallback
+     * line), before the cards; with no result at all, under the empty line.
+     */
+    @Test
+    fun theWideButtonSitsUnderTheTitles() {
+        val answer = SearchFixtures.answer()
+        val blocks = searchBlocks(
+            SearchModel.State(
+                query = "daft punk",
+                answer = answer,
+                youtube = SearchModel.YoutubeUi.Added(0),
+                youtubeAvailable = true,
+            ),
+            10,
+        )
+        val button = blocks.indexOf(SearchBlock.WideButton(busy = false))
+        val nothing = blocks.indexOf(SearchBlock.Fallback(FallbackStatus.NothingMore("daft punk")))
+        val artists = blocks.indexOf(SearchBlock.Section(SearchSection.Artists, more = 1))
+        assertTrue(blocks.toString(), nothing in 0 until button)
+        assertTrue(blocks.toString(), button < artists)
+
+        val empty = searchBlocks(
+            SearchModel.State(
+                query = "zzz",
+                answer = emptyAnswer("zzz"),
+                youtube = SearchModel.YoutubeUi.Added(0),
+                youtubeAvailable = true,
+            ),
+            10,
+        )
+        assertEquals(
+            listOf(
+                SearchBlock.Header,
+                SearchBlock.Tabs,
+                SearchBlock.Note("Aucun résultat pour « zzz »."),
+                SearchBlock.WideButton(busy = false),
+            ),
+            empty,
+        )
+    }
+
+    /** Another term's videos are never drawn under this one. */
+    @Test
+    fun anotherTermsWideAnswerIsNotDrawn() {
+        val blocks = searchBlocks(
+            SearchModel.State(
+                query = "justice",
+                answer = SearchFixtures.answer(term = "justice"),
+                youtube = SearchModel.YoutubeUi.Added(5),
+                youtubeAvailable = true,
+                wide = SearchModel.WideUi.Done("daft punk", SearchFixtures.rows(2)),
+            ),
+            10,
+        )
+        assertTrue(blocks.none { it is SearchBlock.WideTrack || it is SearchBlock.WideButton })
+    }
 }

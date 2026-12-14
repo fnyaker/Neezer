@@ -112,6 +112,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- A shared link (ACTION_SEND text/plain) and the app's own scheme.
+                 The share is what lists Neezer in the YouTube app's and a
+                 browser's share sheet: a shared YouTube video PLAYS at once
+                 (`SharedLinks`), any other link the app knows opens its page.
                  The OLD app declares neither, so `neezer://` cannot be stolen
                  from it; should a future app handle it too, Android 12+ shows
                  the chooser instead of opening one by default. -->

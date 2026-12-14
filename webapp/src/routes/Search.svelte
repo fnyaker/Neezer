@@ -23,7 +23,8 @@
   import { playlistLink, importRoute } from "../lib/linkimport.js";
   import { entityRef } from "../lib/entity.js";
   import { compactNumber } from "../lib/format.js";
-  import { topResult, mixPodcasts, rankSearchResults } from "../lib/searchrank.js";
+  import { topResult, mixPodcasts, rankSearchResults, wideResults } from "../lib/searchrank.js";
+  import { videoLink } from "../lib/youtube.js";
   import {
     countSearchResults,
     createRadioLauncher,
@@ -160,7 +161,7 @@
   let recent = readRecent();
   function noteSearch(term) {
     const t = String(term || "").trim();
-    if (t.length < 2 || playlistLink(t)) return;
+    if (t.length < 2 || playlistLink(t) || videoLink(t)) return;
     const next = [t, ...recent.filter((x) => x.toLowerCase() !== t.toLowerCase())].slice(0, RECENT_MAX);
     recent = next;
     try {
@@ -215,11 +216,15 @@
   // How each fallback source is searched from here; one without an entry is
   // not offered.
   const SEARCHERS = { youtube: (term) => api.youtubeSearch(term) };
+  // A YouTube video link in the box is not words to search for: the video it
+  // names is the answer (ONE /api/youtube/video, free when already known).
+  const LINKERS = { youtube: (term) => api.youtubeVideo(term).then((r) => ({ tracks: [r.track] })) };
   $: fb = $fallbackSources.find((f) => SEARCHERS[f.id] && $access.can(f.id, "search")) || null;
   $: ytAvailable = !!fb;
   $: ytTerm = q.trim();
   $: ytErrorHere = !!ytError && ytErrorFor === ytTerm;
   $: ytAnswerHere = !!ytTerm && ytFor === ytTerm;
+  $: ytLink = !!fb && !!LINKERS[fb.id] && !!videoLink(ytTerm);
   // Waiting for the fallback: the query is ahead of what it answered, or the
   // request is in flight. Both are states the screen says out loud.
   $: ytWaiting =
@@ -237,7 +242,8 @@
     ytError = "";
     ytErrorFor = "";
     try {
-      const r = await SEARCHERS[fb.id](term);
+      const link = LINKERS[fb.id] && videoLink(term);
+      const r = await (link ? LINKERS[fb.id] : SEARCHERS[fb.id])(term);
       if (mine !== ytSeq) return;
       ytTracks = r.tracks || [];
       ytFor = term;
@@ -248,15 +254,21 @@
       // again on its own, but the Retry button below can.
       ytFor = term;
       ytErrorFor = term;
-      ytError =
-        e?.status === 403
-          ? `Vous n'avez pas accès à ${fb.name} sur ce serveur.`
-          : e?.status === 503
-            ? `${fb.name} ne répond pas pour le moment.`
-            : `La recherche sur ${fb.name} a échoué.`;
+      ytError = fallbackFailure(e, `La recherche sur ${fb.name} a échoué.`);
     } finally {
       if (mine === ytSeq) ytLoading = false;
     }
+  }
+
+  // Why the fallback failed, in the person's words. A link's own verdicts
+  // (not a video link, a video YouTube says is gone) are the server's.
+  function fallbackFailure(e, otherwise) {
+    if (e?.status === 403) return `Vous n'avez pas accès à ${fb.name} sur ce serveur.`;
+    if (e?.status === 503) return `${fb.name} ne répond pas pour le moment.`;
+    if (e?.status === 429) return "Trop de recherches. Réessayez dans un instant.";
+    if (e?.status === 404) return "Cette vidéo n'est pas disponible.";
+    if (e?.status === 400) return "Ce lien n'est pas une vidéo YouTube.";
+    return otherwise;
   }
 
   // One settled query, one fallback request. The timer is cleared on every
@@ -276,7 +288,8 @@
       !ytErrorHere &&
       ytTerm !== ytAttemptFor
     ) {
-      ytTimer = setTimeout(() => runYoutube(), YT_DELAY);
+      // A pasted link is a finished thought: asked at once.
+      ytTimer = setTimeout(() => runYoutube(), videoLink(ytTerm) ? 0 : YT_DELAY);
     }
   }
 
@@ -285,6 +298,51 @@
     // Turning it back on retries a failed term rather than showing the error
     // again; an already answered term is not re-requested.
     if (yt) runYoutube(ytErrorHere);
+  }
+
+  // -- « Chercher plus largement sur YouTube » -----------------------------------
+  // The songs search finds a song YouTube Music files as a song. When it kept
+  // fewer than WIDE_UNDER hits for this query (or none), the bottom of the
+  // titles offers ONE wider request — every video, clips, lives, a channel's
+  // upload (`/api/youtube/search?wide=1`, cached a day on the server). Its
+  // answer is a section of its own, « Vidéos YouTube », not filtered by the
+  // bar (lib/searchrank.js#wideResults): the person asked for everything.
+  // Playing one plays its audio only, like any YouTube title.
+  const WIDE_UNDER = 3;
+  let wideFor = saved?.wideFor ?? "";
+  let wideTracks = saved?.wideTracks ?? [];
+  let wideError = saved?.wideError ?? "";
+  let wideBusyFor = "";
+  let wideSeq = 0;
+  // A new query is a new question: the section and its answer go.
+  $: if (wideFor && wideFor !== ytTerm) {
+    wideFor = "";
+    wideTracks = [];
+    wideError = "";
+  }
+  $: wideHere = !!ytTerm && wideFor === ytTerm;
+  $: wideBusy = !!ytTerm && wideBusyFor === ytTerm;
+
+  async function runWide() {
+    const term = ytTerm;
+    // Synchronous, before the first await: a double tap is one request.
+    if (!term || !fb || wideBusyFor === term) return;
+    const mine = ++wideSeq;
+    wideBusyFor = term;
+    try {
+      const r = await api.youtubeWide(term);
+      if (mine !== wideSeq || term !== ytTerm) return;
+      wideTracks = r.tracks || [];
+      wideError = "";
+      wideFor = term;
+    } catch (e) {
+      if (mine !== wideSeq || term !== ytTerm) return;
+      wideTracks = [];
+      wideError = fallbackFailure(e, `La recherche élargie sur ${fb.name} a échoué.`);
+      wideFor = term;
+    } finally {
+      if (wideBusyFor === term) wideBusyFor = "";
+    }
   }
 
   // The library is what every search reaches; the fallback chip adds a source
@@ -323,6 +381,9 @@
     ytFor,
     ytError,
     ytErrorFor,
+    wideFor,
+    wideTracks,
+    wideError,
     scope,
     podsTab,
     trHits,
@@ -490,6 +551,16 @@
       loadError = null;
       return;
     }
+    // A YouTube video link: the catalogue has nothing under a URL, so it is
+    // not asked (one request saved); the fallback answers with the video.
+    if (videoLink(term)) {
+      results = EMPTY;
+      resultsFor = term;
+      searchedFor = term;
+      loading = false;
+      loadError = null;
+      return;
+    }
     searchedFor = term;
     loading = true;
     loadError = null;
@@ -570,9 +641,26 @@
   // (lib/searchrank.js — a video leads only when it matches the query better
   // than the best catalogue answer; an identical one is dropped). `ytFor`
   // gates them: a late answer to the previous query never lands under this one.
-  $: mixed = rankSearchResults(ytTerm, results.tracks || [], yt && ytAnswerHere ? ytTracks : []);
+  // A pasted video link's answer IS the result: no words to rank it against.
+  $: mixed =
+    ytLink && yt && ytAnswerHere
+      ? { tracks: [...ytTracks, ...(results.tracks || [])], promoted: ytTracks.length, appended: 0, dropped: 0 }
+      : rankSearchResults(ytTerm, results.tracks || [], yt && ytAnswerHere ? ytTracks : []);
   $: allTracks = mixed.tracks;
   $: mixedYt = allTracks.filter((t) => t.source === "youtube").length;
+  // The wider search is offered once the songs search has answered this query
+  // with fewer than WIDE_UNDER hits kept (never for a link: it names its video).
+  $: wideOffer =
+    scope === "library" &&
+    !loading &&
+    !shared &&
+    !ytLink &&
+    yt &&
+    ytAvailable &&
+    ytAnswerHere &&
+    !ytErrorHere &&
+    mixed.promoted + mixed.appended < WIDE_UNDER;
+  $: wideShown = wideHere && !wideError ? wideResults(ytTerm, allTracks, wideTracks) : [];
 
   $: hasResults =
     results.artists?.length ||
@@ -881,7 +969,7 @@
 {:else if loadError && !hasResults}
   <LoadFailed error={loadError} inline on:retry={() => run(searchedFor || q.trim())} />
 {:else if !hasResults}
-  {#if !(yt && ytAvailable && ytWaiting) && !shared}
+  {#if !(yt && ytAvailable && ytWaiting) && !shared && !ytLink}
     <p class="muted hint">Aucun résultat pour « {q} ».</p>
   {/if}
 {:else}
@@ -930,6 +1018,42 @@
     </p>
   {:else if ytAnswerHere && !mixedYt && allTracks.length}
     <p class="ytstatus muted">Rien de plus sur {fb.name} pour « {ytTerm} ».</p>
+  {/if}
+{/if}
+
+<!-- « Chercher plus largement » sits at the bottom of the titles when the songs
+     search kept few hits; pressed, it becomes the « Vidéos YouTube » section
+     (the wide answer, everything YouTube has for the query). -->
+{#if scope === "library" && !loading && !shared && ytAvailable && fb.id === "youtube" && ytTerm && (tab === "all" || tab === "tracks")}
+  {#if wideHere}
+    <section class="widesec" in:rise>
+      <h2>Vidéos {fb.name}</h2>
+      {#if wideBusy}
+        <p class="ytstatus" role="status" aria-live="polite">
+          <span class="ytspin" aria-hidden="true" data-motion="status"></span> Recherche sur {fb.name}…
+        </p>
+      {:else if wideError}
+        <p class="ytstatus" role="alert">
+          {wideError}
+          <button class="ytretry" on:click={runWide}>Réessayer</button>
+        </p>
+      {:else if wideShown.length}
+        <TrackList tracks={wideShown} />
+      {:else}
+        <p class="ytstatus muted">Aucune autre vidéo sur {fb.name} pour « {ytTerm} ».</p>
+      {/if}
+    </section>
+  {:else if wideOffer || wideBusy}
+    <div class="wideoffer" in:fadeIn>
+      <button class="btn btn-ghost btn-sm widebtn" on:click={runWide} aria-busy={wideBusy}>
+        {#if wideBusy}
+          <span class="ytspin" aria-hidden="true" data-motion="status"></span>
+        {:else}
+          <Icon name="search" size={15} />
+        {/if}
+        Chercher plus largement sur {fb.name}
+      </button>
+    </div>
   {/if}
 {/if}
 
@@ -1108,6 +1232,29 @@
     font-size: 0.8rem;
     line-height: 1.4;
     color: var(--dim);
+  }
+  /* The wider search: one quiet pill under the titles, the section it opens
+     spaced like the shelves below it. */
+  .wideoffer {
+    display: flex;
+    margin: 14px 0 0;
+  }
+  .widebtn {
+    color: var(--dim);
+    transition:
+      background-color var(--dur-instant) var(--ease-standard),
+      color var(--dur-instant) var(--ease-standard);
+  }
+  .widebtn:hover,
+  .widebtn[aria-busy="true"] {
+    color: var(--tx);
+  }
+  .widebtn[aria-busy="true"] {
+    cursor: progress;
+  }
+  .widesec {
+    min-width: 0;
+    margin-top: 28px;
   }
   .ytretry {
     padding: 4px 12px;

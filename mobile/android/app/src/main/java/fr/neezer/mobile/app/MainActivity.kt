@@ -13,15 +13,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import fr.neezer.mobile.bridge.CoilCovers
+import fr.neezer.mobile.bridge.NzBridge
+import fr.neezer.mobile.bridge.NzErrors
+import fr.neezer.mobile.designsystem.NzToasts
 import fr.neezer.mobile.designsystem.LocalNzCoverLoader
 import fr.neezer.mobile.designsystem.NzCoverLoader
 import fr.neezer.mobile.feature.settings.AppSettings
 import fr.neezer.mobile.feature.settings.NzAppearance
 import fr.neezer.mobile.feature.settings.NzAppearanceTheme
 import fr.neezer.mobile.feature.remote.RemoteHostKeeper
+import fr.neezer.mobile.feature.nowplaying.NowPlayingState
+import fr.neezer.mobile.feature.search.NzSearchPlayer
+import fr.neezer.mobile.feature.search.SearchPlayerHolder
 import fr.neezer.mobile.playback.NzMediaService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import uniffi.nz_ffi.nzSharedUrl
+import uniffi.nz_ffi.nzSharedYoutubeVideo
+import uniffi.nz_ffi.resolveLink
 
 /**
  * The app's ONE activity (docs/agents/mobile.md, "Navigation, screens and the
@@ -33,13 +42,52 @@ import kotlinx.coroutines.launch
  *
  * Incoming intents:
  *
- * - `ACTION_SEND` of `text/plain`: a link somebody shared — it becomes a route
- *   through [AppGraph.openLinkLater] (the import, a party, a playlist…);
+ * - `ACTION_SEND` of `text/plain`: a text somebody shared ([SharedLinks]) — a
+ *   YouTube video PLAYS at once (`GET /api/youtube/video`, the full-screen
+ *   player opens), any other link the app opens becomes a route through
+ *   [AppGraph.openLinkLater] (the import, a party, a playlist…);
  * - `ACTION_VIEW` of `neezer://…` or a `/app/#/…` URL: the same door.
  */
 class MainActivity : ComponentActivity() {
 
     private lateinit var graph: AppGraph
+
+    /** The share sheet's door: a YouTube video plays, another link opens. */
+    private val shared: SharedLinks by lazy {
+        SharedLinks(
+            scope = lifecycleScope,
+            videoId = { text -> nzSharedYoutubeVideo(text) },
+            firstUrl = { text -> nzSharedUrl(text) },
+            opensInApp = { url -> resolveLink(url) != null },
+            openLink = { url -> graph.openLinkLater(url) },
+            blocked = ::shareBlocked,
+            fetch = { id ->
+                val screens = NzBridge.core?.screens() ?: error(SharedLinks.NO_CORE)
+                screens.youtubeVideo(id)
+            },
+            // The search's own tap (`SearchEntry`'s `playTrack`): the row alone,
+            // then the player's refill — one queue rule for one kind of row.
+            play = { row ->
+                val api = SearchPlayerHolder.api()
+                if (api == null) {
+                    NzToasts.show(SharedLinks.NO_CORE)
+                } else {
+                    NzSearchPlayer(api).play(listOf(row), "radio", "track:${row.id}")
+                }
+            },
+            openPlayer = { NowPlayingState.show() },
+            toast = { text -> NzToasts.show(text) },
+            describe = { e -> NzErrors.text(e) },
+        )
+    }
+
+    /** Why a shared video cannot be asked for right now, or `null`. No request. */
+    private fun shareBlocked(): String? {
+        val core = NzBridge.core ?: return SharedLinks.NO_CORE
+        if (core.server() == null) return SharedLinks.SIGN_IN
+        if (core.me() == null && !core.hasSession()) return SharedLinks.SIGN_IN
+        return null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +109,10 @@ class MainActivity : ComponentActivity() {
         // Encre first.
         NzAppearance.load(AppSettings.service())
 
-        handleIntent(intent)
+        // A share is ACTED ON once: a process restored from the recents, or an
+        // activity re-created from saved state, hands back the SAME intent, and
+        // replaying it would start the shared video again.
+        handleIntent(intent, replayed = savedInstanceState != null || launchedFromHistory(intent))
 
         setContent {
             // The theme, the accent and the eco switch are Réglages' (MB16):
@@ -135,18 +186,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIntent(intent)
+        // `singleTask`: a share while the app runs lands HERE, never in onCreate.
+        setIntent(intent)
+        handleIntent(intent, replayed = false)
     }
 
+    /** Whether the system re-delivered an old intent from the recents. */
+    private fun launchedFromHistory(intent: Intent?): Boolean =
+        intent != null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+
     /** A share or a deep link, whichever the intent carries. */
-    private fun handleIntent(intent: Intent?) {
+    private fun handleIntent(intent: Intent?, replayed: Boolean) {
         if (intent == null) return
-        val url = when (intent.action) {
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (replayed) return
+                // `getCharSequenceExtra`: a browser may share a styled text, which
+                // `getStringExtra` reads as null.
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                if (text.isNullOrBlank()) {
+                    NzToasts.show(SharedLinks.NOT_A_VIDEO)
+                    return
+                }
+                shared.handle(text)
+            }
             Intent.ACTION_VIEW -> intent.dataString
-            else -> null
+                ?.takeIf { it.isNotBlank() }
+                ?.let(graph::openLinkLater)
         }
-        url?.takeIf { it.isNotBlank() }?.let(graph::openLinkLater)
     }
 }
 

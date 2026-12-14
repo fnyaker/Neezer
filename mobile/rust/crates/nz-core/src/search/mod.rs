@@ -558,7 +558,8 @@ impl Core {
     /// on the `User` lane (the share sheet's tap is the action just taken),
     /// counted under [`TAG_SEARCH`].
     ///
-    /// `link` is the share's whole text or a bare id ([`links::youtube_video_id`]).
+    /// `link` is the share's whole text or a bare id
+    /// ([`crate::links::youtube_video_id`]).
     /// Not a YouTube video: [`CoreError::Invalid`] with « Ce lien n'est pas une
     /// vidéo YouTube. » and **no request**. The server's refusals come back as
     /// the sentence the person reads ([`video_error`]): the server's own words
@@ -1668,5 +1669,208 @@ mod lot_tests {
         let (server, _dir, core) = testing::configured().await;
         server.break_route("/api/search", 503);
         assert!(core.search_car("daft punk").await.is_err());
+    }
+
+    /// « Chercher plus largement sur YouTube »: ONE request (`wide=1`), what the
+    /// list already shows never comes back, no score bar, best match first.
+    ///
+    /// Numbers this test holds: 1 request, 5 hits received, 3 rows kept (the
+    /// clip is the catalogue's recording, the exact title is already woven in).
+    #[tokio::test]
+    async fn the_wide_search_is_one_request_and_never_repeats_the_list() {
+        let (server, _dir, core) = testing::configured().await;
+        core.search("daft punk", Scope::Library, true)
+            .await
+            .expect("a search");
+        core.youtube_hits("daft punk").await.expect("the fallback");
+        server.forget();
+
+        let wide = core.youtube_wide("  daft punk ", true).await;
+        assert_eq!(
+            server.routes(),
+            vec!["GET /api/youtube/search"],
+            "one request"
+        );
+        assert_eq!(
+            server.last_query("/api/youtube/search", "wide").as_deref(),
+            Some("1")
+        );
+        assert_eq!(wide.term, "daft punk");
+        assert_eq!(wide.failure, None);
+        assert_eq!(wide.received, 5);
+        let titles: Vec<&str> = wide.rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Around the World (Official Video)",
+                "Daft Punk documentary",
+                "Live at Coachella 2006",
+            ],
+            "best match first, nothing the list shows"
+        );
+        assert!(wide.rows.iter().all(|row| row.source == "youtube"));
+        assert_eq!(
+            wide.rows.iter().map(|row| row.position).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(wide.rows[0].id, "yt-w3", "it plays under its own id");
+        println!(
+            "MEASURE wide youtube: {} request, {} hits received, {} rows kept",
+            server.count(),
+            wide.received,
+            wide.rows.len()
+        );
+
+        // The chip off: the plain fallback's video is not on screen, so the wide
+        // answer may show it.
+        let chip_off = core.youtube_wide("daft punk", false).await;
+        assert!(
+            chip_off.rows.iter().any(|row| row.id == "yt-2"),
+            "the woven video is only « shown » while the chip is on"
+        );
+        assert!(chip_off.rows.iter().all(|row| row.id != "yt-1"));
+    }
+
+    /// A refused or impossible wide search is a STATE with its cause, never an
+    /// error, and a dead link opens no socket.
+    #[tokio::test]
+    async fn a_refused_wide_search_says_why_and_a_dead_link_asks_nothing() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        server.break_route("/api/youtube/search", 503);
+        let refused = core.youtube_wide("daft punk", true).await;
+        assert_eq!(refused.failure, Some(YoutubeFailure::Unavailable));
+        assert!(refused.rows.is_empty());
+        // A BARE `503` is `nz-api`'s transient 5xx: its bounded three tries on a
+        // `User` GET, never more (the server's real refusal carries
+        // `X-NS-Error` and is not retried).
+        assert_eq!(server.count(), 3, "nz-api's bounded retry, no storm");
+
+        server.forget();
+        let before = server.accepted();
+        core.set_network(NetworkState::None);
+        let offline = core.youtube_wide("daft punk", true).await;
+        assert_eq!(offline.failure, Some(YoutubeFailure::Offline));
+        assert_eq!(server.accepted(), before, "not one socket");
+
+        let short = core.youtube_wide("d", true).await;
+        assert_eq!(
+            short.failure, None,
+            "too short: nothing asked, nothing failed"
+        );
+    }
+
+    /// A shared YouTube link becomes ONE playable row with ONE request that
+    /// carries only the video's id (never the share's `si=` tracker).
+    #[tokio::test]
+    async fn a_shared_youtube_link_is_one_request_and_one_playable_row() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let row = core
+            .youtube_video("Never Gonna Give You Up https://youtu.be/dQw4w9WgXcQ?si=TRACKER")
+            .await
+            .expect("a row");
+        assert_eq!(server.routes(), vec!["GET /api/youtube/video"]);
+        assert_eq!(
+            server.last_query("/api/youtube/video", "url").as_deref(),
+            Some(testing::VIDEO_ID)
+        );
+        assert!(
+            server
+                .hits()
+                .iter()
+                .all(|hit| !hit.path.contains("TRACKER")),
+            "the tracking parameter never leaves the phone"
+        );
+        assert_eq!(row.title, "Never Gonna Give You Up");
+        assert_eq!(row.artists, "Rick Astley");
+        assert_eq!(row.source, "youtube");
+        assert_eq!(row.id, "9b2f0000-0000-4000-8000-00000000abcd");
+        assert_eq!(row.key, row.id);
+        assert_eq!(row.duration_s, 213);
+    }
+
+    /// What a share cannot play says why, in the person's words: no request for
+    /// a text that names no video, the dead video, the old server (rule 7), a
+    /// refusal — never « Deezer : … ».
+    #[tokio::test]
+    async fn a_share_that_cannot_play_says_why() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        for text in [
+            "https://www.youtube.com/playlist?list=PL123",
+            "https://www.deezer.com/track/1",
+            "bonjour",
+        ] {
+            assert_eq!(
+                core.youtube_video(text).await,
+                Err(CoreError::Invalid {
+                    detail: NOT_A_VIDEO.to_owned()
+                }),
+                "{text}"
+            );
+        }
+        assert_eq!(server.count(), 0, "a text without a video asks nothing");
+
+        assert_eq!(
+            core.youtube_video(testing::GONE_ID).await,
+            Err(CoreError::Invalid {
+                detail: VIDEO_GONE.to_owned()
+            })
+        );
+        assert!(matches!(
+            core.youtube_video(testing::OLD_SERVER_ID).await,
+            Err(CoreError::Unsupported { .. })
+        ));
+        server.break_route("/api/youtube/video", 403);
+        assert_eq!(
+            core.youtube_video(testing::VIDEO_ID).await,
+            Err(CoreError::Invalid {
+                detail: DENIED.to_owned()
+            })
+        );
+        server.break_route("/api/youtube/video", 503);
+        assert_eq!(
+            core.youtube_video(testing::VIDEO_ID).await,
+            Err(CoreError::Invalid {
+                detail: UNAVAILABLE.to_owned()
+            })
+        );
+        // The gone video, the old server and the 403: one request each; the
+        // bare 503: `nz-api`'s bounded three tries.
+        assert_eq!(server.count(), 6, "bounded, no retry storm");
+    }
+
+    /// The server's own refusal sentence (`X-NS-Error`) is what the person
+    /// reads, not « Deezer : … » nor a status.
+    #[test]
+    fn a_youtube_refusal_reads_as_the_servers_sentence() {
+        let provider = CoreError::Provider {
+            status: 503,
+            code: Some("youtube-disabled".to_owned()),
+            detail: "YouTube est désactivé sur ce serveur".to_owned(),
+        };
+        assert_eq!(
+            video_error(provider),
+            CoreError::Invalid {
+                detail: "YouTube est désactivé sur ce serveur".to_owned()
+            }
+        );
+        let bare = CoreError::Provider {
+            status: 403,
+            code: Some("youtube-denied".to_owned()),
+            detail: "HTTP 403".to_owned(),
+        };
+        assert_eq!(
+            video_error(bare),
+            CoreError::Invalid {
+                detail: DENIED.to_owned()
+            }
+        );
+        assert_eq!(video_error(CoreError::Offline), CoreError::Offline);
+        assert_eq!(
+            video_error(CoreError::NotReady { retry_after_s: 7 }),
+            CoreError::NotReady { retry_after_s: 7 }
+        );
     }
 }

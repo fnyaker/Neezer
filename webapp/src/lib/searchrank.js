@@ -118,22 +118,17 @@ function overlapF1(a, b) {
 /** A version marker the query did not ask for (live, remix, cover…) demotes a
  *  title. Capped at three steps so a pile of suffixes cannot reach zero.
  *
- *  "radio edit" (the two words in a row) is ONE marker, not two: it is the
- *  single cut a label sends to radio — the song itself, under the name YouTube
- *  Music gives most singles ("Alors on danse (Radio Edit)"). Counted twice it
- *  cost 0.72² and buried the very song typed. Not counted when the query
- *  holds "radio" or "edit". */
+ *  "Radio Edit" is ONE marker, not two: the two words name a single version
+ *  (the single's cut, the name YouTube Music gives most singles), and counting
+ *  them twice sank « Alors on danse (Radio Edit) » to 0.45 for « alors on
+ *  danse stromae ». The rule, mirrored word for word by
+ *  mobile/rust/crates/nz-core/src/search/rank.rs#variant_penalty: count the
+ *  title's words (repeats included) that are VARIANT words the query does not
+ *  hold; when "radio" AND "edit" are both among them, count one less. */
 function variantPenalty(titleWords, asked) {
-  let extra = 0;
-  for (let i = 0; i < titleWords.length; i++) {
-    const w = titleWords[i];
-    if (w === "radio" && titleWords[i + 1] === "edit") {
-      if (!asked.has("radio") && !asked.has("edit")) extra++;
-      i++;
-      continue;
-    }
-    if (VARIANT.has(w) && !asked.has(w)) extra++;
-  }
+  const unasked = titleWords.filter((w) => VARIANT.has(w) && !asked.has(w));
+  let extra = unasked.length;
+  if (unasked.includes("radio") && unasked.includes("edit")) extra--;
   return extra ? Math.pow(0.72, Math.min(extra, 3)) : 1;
 }
 

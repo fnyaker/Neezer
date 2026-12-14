@@ -348,6 +348,46 @@ const YOUTUBE: &str = r#"{"tracks":[
   "artist":{"deezer_id":"","name":"The Cover Band"},"display_artist":"The Cover Band",
   "album":{"deezer_id":"","title":"Covers","cover":"/api/cover/yt-3"}}]}"#;
 
+/// `/api/youtube/search?q=daft punk&wide=1`: « absolument tout » — the plain
+/// fallback's clip and its exact title again (both already on screen), and
+/// three videos the strict list never showed, in an order that is NOT the
+/// score's (a concert, a documentary, the official video).
+const YOUTUBE_WIDE: &str = r#"{"wide":true,"tracks":[
+ {"deezer_id":"yt-w1","local":true,"source":"youtube","youtube_id":"w1",
+  "title":"Live at Coachella 2006","duration":5400,
+  "artist":{"deezer_id":"","name":"Daft Punk Archives"},"display_artist":"Daft Punk Archives",
+  "album":{"deezer_id":"","title":"Live at Coachella 2006","cover":"/api/cover/yt-w1"}},
+ {"deezer_id":"yt-1","local":true,"source":"youtube","youtube_id":"v1",
+  "title":"Get Lucky (Clip officiel)","duration":369,
+  "artist":{"deezer_id":"","name":"Daft Punk"},"display_artist":"Daft Punk",
+  "album":{"deezer_id":"","title":"Get Lucky","cover":"/api/cover/yt-1"}},
+ {"deezer_id":"yt-w2","local":true,"source":"youtube","youtube_id":"w2",
+  "title":"Daft Punk documentary","duration":3600,
+  "artist":{"deezer_id":"","name":"Arte"},"display_artist":"Arte",
+  "album":{"deezer_id":"","title":"Daft Punk documentary","cover":"/api/cover/yt-w2"}},
+ {"deezer_id":"yt-2","local":true,"source":"youtube","youtube_id":"v2",
+  "title":"Daft Punk","duration":240,
+  "artist":{"deezer_id":"","name":"Daft Punk"},"display_artist":"Daft Punk",
+  "album":{"deezer_id":"","title":"Daft Punk","cover":"/api/cover/yt-2"}},
+ {"deezer_id":"yt-w3","local":true,"source":"youtube","youtube_id":"w3",
+  "title":"Around the World (Official Video)","duration":239,
+  "artist":{"deezer_id":"","name":"Daft Punk"},"display_artist":"Daft Punk",
+  "album":{"deezer_id":"","title":"Around the World","cover":"/api/cover/yt-w3"}}]}"#;
+
+/// The video a share names: `GET /api/youtube/video?url=dQw4w9WgXcQ`.
+pub const VIDEO_ID: &str = "dQw4w9WgXcQ";
+/// An id whose video is gone (the server's JSON `404`).
+pub const GONE_ID: &str = "goneGONE123";
+/// An id asked of a server that predates the route (Flask's HTML `404`).
+pub const OLD_SERVER_ID: &str = "oldSERVER11";
+
+const YOUTUBE_VIDEO: &str = r#"{"track":
+ {"deezer_id":"9b2f0000-0000-4000-8000-00000000abcd","local":true,"source":"youtube",
+  "youtube_id":"dQw4w9WgXcQ","title":"Never Gonna Give You Up","duration":213,
+  "artist":{"deezer_id":"","name":"Rick Astley"},"display_artist":"Rick Astley",
+  "album":{"deezer_id":"","title":"Never Gonna Give You Up",
+           "cover":"/api/cover/9b2f0000-0000-4000-8000-00000000abcd"}}}"#;
+
 /// `/api/transcripts/search?q=memoire`: one passage, one episode scanned.
 const TRANSCRIPTS: &str = r#"{"q":"memoire","hits":[
  {"idx":0,"start":600.0,"end":615.0,"text":"la memoire de la ville","score":1.5,
@@ -389,6 +429,32 @@ fn answer_for(method: &str, route: &str, path: &str, _body: &str) -> (u16, Strin
     // titles reversed), so a test can tell whose order the screen drew.
     if (method, route) == ("GET", "/api/search") && path.contains("bias=car") {
         return (200, json.to_owned(), car_answer().into_bytes());
+    }
+    // « Chercher plus largement »: the same route, `wide=1`.
+    if (method, route) == ("GET", "/api/youtube/search") && path.contains("wide=1") {
+        return (200, json.to_owned(), YOUTUBE_WIDE.as_bytes().to_vec());
+    }
+    if (method, route) == ("GET", "/api/youtube/video") {
+        if path.contains(GONE_ID) {
+            return (
+                404,
+                json.to_owned(),
+                r#"{"error":"Cette vidéo n'existe plus sur YouTube."}"#
+                    .as_bytes()
+                    .to_vec(),
+            );
+        }
+        if path.contains(OLD_SERVER_ID) {
+            return (
+                404,
+                "Content-Type: text/html".to_owned(),
+                b"<!doctype html><title>404 Not Found</title>".to_vec(),
+            );
+        }
+        if path.contains(VIDEO_ID) {
+            return (200, json.to_owned(), YOUTUBE_VIDEO.as_bytes().to_vec());
+        }
+        return (400, json.to_owned(), br#"{"error":"not a video"}"#.to_vec());
     }
     match (method, route) {
         ("GET", "/api/version") => (

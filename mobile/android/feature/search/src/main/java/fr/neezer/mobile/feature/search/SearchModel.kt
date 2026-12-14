@@ -18,6 +18,7 @@ import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.SearchFallback
 import uniffi.nz_ffi.SearchEntity
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.TrackRow
 
 /** The tabs of the library scope (`Search.svelte`'s `all | tracks | artists | albums | playlists`). */
 enum class SearchTab { All, Tracks, Artists, Albums, Playlists }
@@ -98,6 +99,10 @@ class SearchModel(
         val subscribing: String? = null,
         /** The show a subscribe answered: the entry opens it once, then clears it. */
         val openShow: String? = null,
+        /** « Chercher plus largement sur YouTube »: where the wide search stands. */
+        val wide: WideUi = WideUi.Idle,
+        /** Under this many YouTube rows in the list, the wide search is offered (3). */
+        val wideOfferBelow: Int = WIDE_OFFER_BELOW,
     ) {
         /** The term the answer is about, trimmed ("" when nothing was searched). */
         val term: String get() = query.trim()
@@ -107,6 +112,27 @@ class SearchModel(
 
         /** The tabs of the current scope. */
         val podcasts: Boolean get() = scope == SearchScope.PODCASTS
+
+        /** The wide search's state FOR the term on screen (`null`: none for it). */
+        val wideHere: WideUi?
+            get() = wide.takeIf { it.term == term && it !is WideUi.Idle }
+
+        /**
+         * The button is offered: the library's answer for this term is on screen,
+         * YouTube can be asked and is on, and its fallback kept fewer than
+         * [wideOfferBelow] rows (or none) — the owner's « peu ou rien ».
+         */
+        val offersWide: Boolean
+            get() {
+                val added = youtube as? YoutubeUi.Added ?: return false
+                return scope == SearchScope.LIBRARY &&
+                    importOffer == null &&
+                    youtubeAvailable &&
+                    youtubeOn &&
+                    answer?.term == term &&
+                    term.isNotEmpty() &&
+                    added.rows < wideOfferBelow
+            }
     }
 
     /** Where the fallback stands (`Search.svelte`'s `ytWaiting`/`ytErrorHere`/`ytAnswerHere`). */
@@ -117,9 +143,31 @@ class SearchModel(
         data class Failed(val failure: SearchFallback) : YoutubeUi
     }
 
+    /**
+     * « Chercher plus largement sur YouTube » (`Search.svelte`'s wide search):
+     * offered, asked, answered or refused — always FOR one term, so a new query
+     * never shows another's videos.
+     */
+    sealed interface WideUi {
+        val term: String
+
+        data object Idle : WideUi {
+            override val term: String get() = ""
+        }
+
+        data class Loading(override val term: String) : WideUi
+
+        /** The videos the list did not show, best match first (maybe none). */
+        data class Done(override val term: String, val rows: List<TrackRow>) : WideUi
+
+        data class Failed(override val term: String, val failure: SearchFallback) : WideUi
+    }
+
     // « Récents » are read by `start()`, on `io`: building the model costs no
     // disk read on the main thread.
-    private val _state = MutableStateFlow(State())
+    private val _state = MutableStateFlow(
+        State(wideOfferBelow = runCatching { service.wideOfferBelow }.getOrDefault(WIDE_OFFER_BELOW)),
+    )
     val state: StateFlow<State> = _state.asStateFlow()
 
     /** The debounced read (the list and, after it, the fallback). */
@@ -130,6 +178,9 @@ class SearchModel(
 
     /** The last of the device-term reads/writes: the next one runs after it. */
     private var kvJob: Job? = null
+
+    /** The wide YouTube search in flight (one at a time, cancelled by a new term). */
+    private var wideJob: Job? = null
 
     /**
      * A read or write of the device's terms, on [io] and in call order (each
@@ -186,6 +237,9 @@ class SearchModel(
         if (shown != null && offer == null) return
         loadJob?.cancel()
         youtubeJob?.cancel()
+        // A new term: the wide search was the previous one's.
+        wideJob?.cancel()
+        _state.update { it.copy(wide = WideUi.Idle) }
         if (offer != null || term.length < service.minTerm) {
             // Nothing to search: a link is an import, and a one-letter term names
             // nothing (`Search.svelte#run`'s own two guards).
@@ -279,9 +333,11 @@ class SearchModel(
         // The fallback of the library read still in flight must not land on this
         // scope (its rows are library rows), and its line is not this scope's.
         youtubeJob?.cancel()
+        wideJob?.cancel()
         _state.update {
             it.copy(
                 scope = next,
+                wide = WideUi.Idle,
                 answer = null,
                 failure = null,
                 stale = false,
@@ -328,7 +384,9 @@ class SearchModel(
      */
     fun toggleYoutube() {
         val on = !_state.value.youtubeOn
-        _state.update { it.copy(youtubeOn = on) }
+        if (!on) wideJob?.cancel()
+        // Off: YouTube is off for this screen, its wide videos go with it.
+        _state.update { it.copy(youtubeOn = on, wide = if (on) it.wide else WideUi.Idle) }
         youtubeJob?.cancel()
         val term = _state.value.term
         youtubeJob = scope.launch {
@@ -349,6 +407,46 @@ class SearchModel(
                 _state.update { it.copy(youtube = YoutubeUi.Added(answer.youtube)) }
             } else {
                 askFallback(term, wait = false)
+            }
+        }
+    }
+
+    // -- the wide YouTube search -------------------------------------------------
+
+    /**
+     * « Chercher plus largement sur YouTube » (and its « Réessayer »): ONE
+     * request, `wide=1`, for the term on screen. The button says it is working
+     * at once; a second press while it is in flight is ignored. The answer is
+     * the videos the list does not show, best match first; a refusal is the
+     * section's own sentence with « Réessayer », the list above untouched.
+     */
+    fun searchWide() {
+        val current = _state.value
+        val term = current.term
+        if (term.length < service.minTerm || current.scope != SearchScope.LIBRARY) return
+        if (current.wideHere is WideUi.Loading) return
+        wideJob?.cancel()
+        _state.update { it.copy(wide = WideUi.Loading(term)) }
+        wideJob = scope.launch {
+            try {
+                val fallback = _state.value.youtubeOn
+                val answer = withContext(io) { service.youtubeWide(term, fallback) }
+                if (term != _state.value.term || _state.value.scope != SearchScope.LIBRARY) return@launch
+                val failure = answer.failure
+                _state.update {
+                    it.copy(
+                        wide = if (failure != null) {
+                            WideUi.Failed(term, failure)
+                        } else {
+                            WideUi.Done(term, answer.tracks)
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (term != _state.value.term) return@launch
+                _state.update { it.copy(wide = WideUi.Failed(term, SearchFallback.FAILED)) }
             }
         }
     }
@@ -567,5 +665,8 @@ class SearchModel(
 
         /** The SPA's `RECENT_MAX`. */
         const val RECENT_MAX = 5
+
+        /** `nz_search_wide_offer_below()`: under 3 YouTube rows, the wide search is offered. */
+        const val WIDE_OFFER_BELOW = 3
     }
 }

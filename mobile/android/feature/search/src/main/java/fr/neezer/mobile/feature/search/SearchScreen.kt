@@ -76,6 +76,7 @@ import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
+import fr.neezer.mobile.designsystem.NzAppearOnMount
 import fr.neezer.mobile.designsystem.NzGlassTier
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzGlass
@@ -133,6 +134,8 @@ data class SearchActions(
     val launchRadio: () -> Unit = {},
     /** The fallback's own « Réessayer ». */
     val retryFallback: () -> Unit = {},
+    /** « Chercher plus largement sur YouTube », and its « Réessayer ». */
+    val searchWide: () -> Unit = {},
     /** A title: play it, then its radio (the SPA's `TrackList radio`). */
     val playTrack: (TrackRow) -> Unit = { _ -> },
     /** A row's ⋯ — MB10's ONE context menu. */
@@ -154,7 +157,7 @@ data class SearchActions(
 )
 
 /** The headings of the shelves: the four families, and the titles above them. */
-enum class SearchSection { Titles, Artists, Albums, Playlists, Shows }
+enum class SearchSection { Titles, Artists, Albums, Playlists, Shows, Videos }
 
 /** One block of the page: the list is BUILT by [searchBlocks], so its order is testable. */
 sealed interface SearchBlock {
@@ -187,6 +190,15 @@ sealed interface SearchBlock {
 
     /** What the fallback is doing, when it has nothing to add (`Search.svelte`'s line). */
     data class Fallback(val status: FallbackStatus) : SearchBlock
+
+    /** « Chercher plus largement sur YouTube » (busy while the wide search runs). */
+    data class WideButton(val busy: Boolean) : SearchBlock
+
+    /** One video of the wide search, by index in its answer (« Vidéos YouTube »). */
+    data class WideTrack(val index: Int) : SearchBlock
+
+    /** The wide search was refused: its cause and « Réessayer ». */
+    data class WideFailed(val failure: SearchFallback) : SearchBlock
 
     /** One spoken passage. */
     data class Passage(val index: Int) : SearchBlock
@@ -274,6 +286,8 @@ fun searchBlocks(state: SearchModel.State, topTracks: Int): List<SearchBlock> {
     if (!answer.hasResults) {
         if (state.youtube !is SearchModel.YoutubeUi.Waiting) {
             blocks += SearchBlock.Note("Aucun résultat pour « $term ».")
+            // Nothing at all, YouTube included: the wide search is the one door.
+            blocks += wideBlocks(state)
         } else {
             blocks += SearchBlock.Loading
         }
@@ -288,6 +302,7 @@ fun searchBlocks(state: SearchModel.State, topTracks: Int): List<SearchBlock> {
                 for (index in 0 until shown) blocks += SearchBlock.Track(index)
             }
             fallbackLine(state, answer)?.let { blocks += it }
+            blocks += wideBlocks(state)
             for ((section, rows) in families(answer)) {
                 if (rows.isEmpty()) continue
                 blocks += SearchBlock.Section(section, more = if (rows.size > 1) 1 else 0)
@@ -297,6 +312,7 @@ fun searchBlocks(state: SearchModel.State, topTracks: Int): List<SearchBlock> {
         SearchTab.Tracks -> {
             for (index in 0 until answer.trackCount) blocks += SearchBlock.Track(index)
             fallbackLine(state, answer)?.let { blocks += it }
+            blocks += wideBlocks(state)
         }
         SearchTab.Artists -> whole(blocks, answer, SearchSection.Artists)
         SearchTab.Albums -> whole(blocks, answer, SearchSection.Albums)
@@ -325,7 +341,7 @@ fun families(answer: SearchAnswer): List<Pair<SearchSection, List<SearchEntity>>
 
 /** The cards a shelf draws. */
 fun entitiesOf(answer: SearchAnswer, section: SearchSection): List<SearchEntity> = when (section) {
-    SearchSection.Titles -> emptyList()
+    SearchSection.Titles, SearchSection.Videos -> emptyList()
     SearchSection.Artists -> answer.artists
     SearchSection.Albums -> answer.albums
     SearchSection.Playlists -> answer.playlists
@@ -343,6 +359,32 @@ private fun fallbackLine(state: SearchModel.State, answer: SearchAnswer): Search
             } else {
                 null
             }
+    }
+
+/**
+ * « Chercher plus largement sur YouTube », under the titles: the button while it
+ * is offered or running, then « Vidéos YouTube » and its rows, or the cause of a
+ * refusal with « Réessayer ». Only ever the CURRENT term's (`wideHere`).
+ */
+internal fun wideBlocks(state: SearchModel.State): List<SearchBlock> =
+    when (val wide = state.wideHere) {
+        null -> if (state.offersWide) listOf(SearchBlock.WideButton(busy = false)) else emptyList()
+        is SearchModel.WideUi.Loading -> listOf(SearchBlock.WideButton(busy = true))
+        is SearchModel.WideUi.Done ->
+            if (wide.rows.isEmpty()) {
+                listOf(
+                    SearchBlock.Section(SearchSection.Videos, more = 0),
+                    SearchBlock.Note("Aucune autre vidéo sur YouTube pour « ${wide.term} »."),
+                )
+            } else {
+                listOf(SearchBlock.Section(SearchSection.Videos, more = 0)) +
+                    wide.rows.indices.map { SearchBlock.WideTrack(it) }
+            }
+        is SearchModel.WideUi.Failed -> listOf(
+            SearchBlock.Section(SearchSection.Videos, more = 0),
+            SearchBlock.WideFailed(wide.failure),
+        )
+        SearchModel.WideUi.Idle -> emptyList()
     }
 
 private fun showsCount(count: Int): String =
@@ -466,6 +508,11 @@ private fun blockPhaseKey(block: SearchBlock, window: ListWindow?): String = whe
     is SearchBlock.Passage -> "passage:${block.index}"
     is SearchBlock.Note -> "note:${block.text}"
     is SearchBlock.Fallback -> "repli:${block.status}"
+    // One phase for the idle and the busy button: only its label changes, the
+    // button is not re-created under the finger.
+    is SearchBlock.WideButton -> "large"
+    is SearchBlock.WideTrack -> "video:${block.index}"
+    is SearchBlock.WideFailed -> "large-echec:${block.failure}"
 }
 
 @Composable
@@ -498,6 +545,14 @@ private fun Block(
         is SearchBlock.Shelf -> ShelfView(block, answer, actions)
         is SearchBlock.Track -> TrackBlock(window?.rowAt(block.index), state, actions)
         is SearchBlock.Fallback -> FallbackLine(block.status, actions)
+        // What the wide search adds arrives after the first paint: each piece
+        // fades and rises in as it joins the list, never pops (the motion
+        // settings decide how much, `NzAppearOnMount`).
+        is SearchBlock.WideButton -> NzAppearOnMount { WideButton(block.busy, actions) }
+        is SearchBlock.WideTrack -> (state.wideHere as? SearchModel.WideUi.Done)
+            ?.rows?.getOrNull(block.index)
+            ?.let { row -> NzAppearOnMount { TrackBlock(row, state, actions) } }
+        is SearchBlock.WideFailed -> NzAppearOnMount { WideFailedLine(block.failure, actions) }
         is SearchBlock.Passage -> answer?.transcripts?.getOrNull(block.index)
             ?.let { PassageRow(it, actions) }
         SearchBlock.Stale -> StaleNote()
@@ -815,6 +870,7 @@ private fun SectionHeading(
         SearchSection.Albums -> "Albums"
         SearchSection.Playlists -> "Playlists"
         SearchSection.Shows -> "Émissions"
+        SearchSection.Videos -> "Vidéos YouTube"
     }
     val total = when (block.section) {
         SearchSection.Titles -> answer?.trackCount ?: 0
@@ -1117,6 +1173,61 @@ private fun FallbackLine(status: FallbackStatus, actions: SearchActions) {
                     glyph = NzGlyph.Refresh,
                 )
             }
+        }
+    }
+}
+
+/**
+ * « Chercher plus largement sur YouTube » (`Search.svelte`'s `.widebtn`: the
+ * search glyph, a quiet button): full width on a phone (44 dp+, `NzButton`'s own
+ * sleeve), its label saying it works while the one request runs (the web's
+ * « Recherche sur YouTube… » status).
+ */
+@Composable
+private fun WideButton(busy: Boolean, actions: SearchActions) {
+    NzButton(
+        text = if (busy) "Recherche sur YouTube…" else "Chercher plus largement sur YouTube",
+        onClick = { actions.searchWide() },
+        kind = NzButtonKind.Secondary,
+        glyph = NzGlyph.Search,
+        enabled = !busy,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = NzSpacing.xs)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+/**
+ * The wide search's refusal: the fallback's own sentences (`fallbackFailure`),
+ * the web's « La recherche élargie sur YouTube a échoué. » for anything else,
+ * and « Réessayer ».
+ */
+@Composable
+private fun WideFailedLine(failure: SearchFallback, actions: SearchActions) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Text(
+            text = if (failure == SearchFallback.FAILED) {
+                "La recherche élargie sur YouTube a échoué."
+            } else {
+                sentenceOf(failure)
+            },
+            style = Sillon.type.bodySmall,
+            color = Sillon.colors.dim,
+            modifier = Modifier
+                .weight(1f)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        if (failure != SearchFallback.OFFLINE) {
+            NzButton(
+                text = "Réessayer",
+                onClick = { actions.searchWide() },
+                kind = NzButtonKind.Secondary,
+                glyph = NzGlyph.Refresh,
+            )
         }
     }
 }

@@ -223,6 +223,84 @@ class SearchModelTest {
         )
     }
 
+    /**
+     * « Chercher plus largement sur YouTube »: offered when the fallback kept
+     * fewer than three rows, ONE request per press (a second press while it runs
+     * is nothing), the videos for THIS term only, gone with a new query.
+     */
+    @Test
+    fun theWideSearchIsOneRequestAndBelongsToItsTerm() = bench { bench ->
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        val before = bench.model.state.value
+        assertEquals(SearchModel.YoutubeUi.Added(1), before.youtube)
+        assertTrue("one YouTube row: the button is offered", before.offersWide)
+        assertTrue(searchBlocks(before, 10).contains(SearchBlock.WideButton(busy = false)))
+
+        bench.model.searchWide()
+        assertEquals("the button says it works at once", SearchModel.WideUi.Loading("daft punk"), bench.model.state.value.wide)
+        bench.model.searchWide()
+        advanceUntilIdle()
+        assertEquals("two presses, one request", 1, bench.service.wides)
+        assertEquals(listOf(true), bench.service.wideFallbackFlags)
+        val done = bench.model.state.value
+        val wide = done.wideHere as SearchModel.WideUi.Done
+        assertEquals(2, wide.rows.size)
+        val blocks = searchBlocks(done, 10)
+        assertTrue(blocks.contains(SearchBlock.Section(SearchSection.Videos, more = 0)))
+        assertEquals(listOf(0, 1), blocks.filterIsInstance<SearchBlock.WideTrack>().map { it.index })
+        assertTrue("the button gave way to its answer", blocks.none { it is SearchBlock.WideButton })
+        assertEquals("the list itself was not asked again", 1, bench.service.searches)
+
+        bench.model.onQuery("justice")
+        assertEquals("a new term drops the videos at once", SearchModel.WideUi.Idle, bench.model.state.value.wide)
+        assertTrue(searchBlocks(bench.model.state.value, 10).none { it is SearchBlock.WideTrack })
+    }
+
+    /** Three YouTube rows or more, or the chip off: no button. */
+    @Test
+    fun theWideSearchIsOfferedOnlyWhenYoutubeFoundLittle() = bench { bench ->
+        bench.service.woven = SearchFixtures.answer(trackCount = 5, youtubeAt = 4).copy(youtube = 3)
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        assertEquals(SearchModel.YoutubeUi.Added(3), bench.model.state.value.youtube)
+        assertFalse(bench.model.state.value.offersWide)
+
+        bench.service.woven = SearchFixtures.answer(trackCount = 5)
+        bench.model.onQuery("air")
+        advanceUntilIdle()
+        assertEquals(SearchModel.YoutubeUi.Added(0), bench.model.state.value.youtube)
+        assertTrue("YouTube answered nothing: offered", bench.model.state.value.offersWide)
+        bench.model.toggleYoutube()
+        advanceUntilIdle()
+        assertFalse("the chip off: YouTube is off here", bench.model.state.value.offersWide)
+        assertEquals(0, bench.service.wides)
+    }
+
+    /** A refused wide search says why under the list, and « Réessayer » asks ONCE more. */
+    @Test
+    fun aRefusedWideSearchSaysWhyAndRetriesOnce() = bench { bench ->
+        bench.service.wide = { term -> wideAnswer(term, failure = SearchFallback.UNAVAILABLE) }
+        bench.model.onQuery("daft punk")
+        advanceUntilIdle()
+        bench.model.searchWide()
+        advanceUntilIdle()
+        val state = bench.model.state.value
+        assertEquals(SearchModel.WideUi.Failed("daft punk", SearchFallback.UNAVAILABLE), state.wide)
+        assertNotNull("the list above is untouched", state.answer)
+        assertTrue(searchBlocks(state, 10).contains(SearchBlock.WideFailed(SearchFallback.UNAVAILABLE)))
+
+        bench.service.wide = { term -> wideAnswer(term, count = 0) }
+        bench.model.searchWide()
+        advanceUntilIdle()
+        assertEquals(2, bench.service.wides)
+        assertTrue(
+            "nothing more is said, not hidden",
+            searchBlocks(bench.model.state.value, 10)
+                .contains(SearchBlock.Note("Aucune autre vidéo sur YouTube pour « daft punk »."))
+        )
+    }
+
     /** A refused fallback keeps the list and says why, with its own retry. */
     @Test
     fun aRefusedFallbackKeepsTheList() = bench { bench ->

@@ -19,6 +19,12 @@
 //! - **The track list crosses as a `ListHandle`**, never whole: a search answer is
 //!   small today, but the rule is the lists' (rule 4) and the screen draws it
 //!   windowed like every other list.
+//! - **`youtube_wide`** is « Chercher plus largement sur YouTube »: ONE request
+//!   (`wide=1`), its rows deduplicated against the list and sorted in Rust, a
+//!   failure a STATE (`failure`). A handful of rows: they cross as a `Vec`.
+//! - **`youtube_video`** is a shared YouTube link as ONE playable row (the
+//!   Android share sheet); `nz_shared_youtube_video`/`nz_shared_url` read the
+//!   shared text without a request.
 //! - **`search_as_radio`** answers the plan (the opening titles and the context
 //!   the player keeps); it asks nothing when the screen already has its answer.
 //!
@@ -216,6 +222,19 @@ pub struct SearchResults {
     pub has_results: bool,
 }
 
+/// « Chercher plus largement sur YouTube »: the videos the strict list did not
+/// show, best match first. A failure is `failure` (the screen's sentence and
+/// « Réessayer »), never an error: the list above stays.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct WideYoutubeResults {
+    /// The term this answer is FOR: a new query never shows it.
+    pub term: String,
+    pub tracks: Vec<TrackRow>,
+    /// How many hits the server sent, before what the list shows was removed.
+    pub received: u32,
+    pub failure: Option<SearchFallback>,
+}
+
 /// A radio started from a search: the titles to play NOW, and the context the
 /// player keeps for the top-ups (`queryradio.js`).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
@@ -368,6 +387,33 @@ impl Screens {
         Ok(results(self.core(), data))
     }
 
+    /// « Chercher plus largement sur YouTube » (`GET /api/youtube/search?wide=1`):
+    /// ONE request on the `User` lane. `fallback` is the screen's chip (the
+    /// woven videos are only « on screen » while it is on).
+    pub async fn youtube_wide(&self, term: String, fallback: bool) -> WideYoutubeResults {
+        let wide = self.core().youtube_wide(&term, fallback).await;
+        WideYoutubeResults {
+            term: wide.term,
+            tracks: rows(wide.rows),
+            received: wide.received,
+            failure: wide.failure.map(Into::into),
+        }
+    }
+
+    /// A shared YouTube link (the share's whole text, or a bare id) as ONE
+    /// playable row: `GET /api/youtube/video?url=<id>` on the `User` lane. A text
+    /// that names no video is `Invalid` (« Ce lien n'est pas une vidéo
+    /// YouTube. ») without a request; every failure reads through
+    /// `nz_error_text` as the sentence to show.
+    pub async fn youtube_video(&self, link: String) -> Result<TrackRow, NzError> {
+        let row = self
+            .core()
+            .youtube_video(&link)
+            .await
+            .map_err(NzError::from)?;
+        Ok(TrackRow::from(row))
+    }
+
     /// « Lancer la radio »: the opening titles and the context the player keeps.
     /// Asks nothing when the screen already has its answer.
     pub async fn search_as_radio(&self, term: String) -> Result<RadioPlan, NzError> {
@@ -440,9 +486,50 @@ pub fn nz_search_top_tracks() -> u32 {
     core::TOP_TRACKS as u32
 }
 
+/// Under this many YouTube rows kept in the list, the screen offers « Chercher
+/// plus largement sur YouTube » (3: the owner's « peu ou rien »).
+#[uniffi::export]
+pub fn nz_search_wide_offer_below() -> u32 {
+    core::WIDE_OFFER_BELOW
+}
+
+/// The id of the ONE YouTube video a shared text names (`ACTION_SEND`'s
+/// `EXTRA_TEXT`: « Titre https://youtu.be/… », a `watch?v=`, a short…), or
+/// `None`. No request: the share sheet's door decides with it.
+#[uniffi::export]
+pub fn nz_shared_youtube_video(text: String) -> Option<String> {
+    nz_core::links::youtube_video_id(&text)
+}
+
+/// The first link of a shared text, its trailing punctuation off, or `None`:
+/// what `resolve_link` is then given (a share is text, not a URL).
+#[uniffi::export]
+pub fn nz_shared_url(text: String) -> Option<String> {
+    nz_core::links::shared_url(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The share sheet's two reads cross as the core decides them.
+    #[test]
+    fn a_shared_text_crosses_as_its_video_or_its_link() {
+        assert_eq!(
+            nz_shared_youtube_video("Titre https://youtu.be/dQw4w9WgXcQ?si=x".into()).as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            nz_shared_youtube_video("https://www.youtube.com/playlist?list=PL1".into()),
+            None
+        );
+        assert_eq!(
+            nz_shared_url("Écoute https://www.deezer.com/playlist/9, top".into()).as_deref(),
+            Some("https://www.deezer.com/playlist/9")
+        );
+        assert_eq!(nz_shared_url("rien".into()), None);
+        assert_eq!(nz_search_wide_offer_below(), 3);
+    }
 
     /// Every scope and every kind crosses both ways: a screen never has to map a
     /// string, and a new core variant is a compile error here.

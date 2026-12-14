@@ -131,8 +131,10 @@ test("\"radio edit\" is one version marker, not two", () => {
   assert.equal(matchScore(S, yt("Alors on danse - Radio-Edit", "Stromae")), radio);
   // Asked for: no penalty at all.
   assert.equal(matchScore("alors on danse radio edit stromae", yt("Alors on danse (Radio Edit)", "Stromae")), 1);
-  // "radio" alone, or apart from "edit", is still a marker each.
-  assert.ok(matchScore(S, yt("Alors on danse (Edit) Radio", "Stromae")) < YOUTUBE_MIN);
+  // "radio" or "edit" alone is one marker, like any other.
+  assert.equal(matchScore(S, yt("Alors on danse (Radio)", "Stromae")), matchScore(S, yt("Alors on danse (Edit)", "Stromae")));
+  // A query holding one of the two words leaves the other as the one marker.
+  assert.ok(matchScore("alors on danse radio stromae", yt("Alors on danse (Radio Edit)", "Stromae")) >= YOUTUBE_MIN);
   // And with another marker it is two steps: under the bar.
   assert.ok(matchScore(S, yt("Alors on danse (Radio Edit) [Live]", "Stromae")) < YOUTUBE_MIN);
 });

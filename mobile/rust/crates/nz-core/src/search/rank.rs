@@ -483,16 +483,27 @@ pub fn rank_search_results(query: &str, catalogue: &[Track], youtube: &[Track]) 
 }
 
 /// The wide YouTube search's hits (`GET /api/youtube/search?wide=1`), as the
-/// « Vidéos YouTube » section draws them.
+/// « Vidéos YouTube » section draws them (`searchrank.js#wideResults`).
 ///
 /// NOT filtered by [`YOUTUBE_MIN`]: the person asked for « absolument tout »
 /// after the strict list found little. A hit is dropped only when it is already
-/// on screen — the same identity, or the same recording once the cosmetic
-/// decorations are stripped ([`recording_key`]) — or repeats an earlier hit; the
-/// rest is sorted by [`match_score`], best first, stable (the provider's order
-/// breaks a tie).
+/// on screen or repeats an earlier hit — the same row, the same provider id, the
+/// same video (`youtube_id`), or the same recording once the cosmetic
+/// decorations are stripped ([`recording_key`]); the rest is sorted by
+/// [`match_score`], best first, stable (the provider's order breaks a tie).
 pub fn wide_hits(query: &str, shown: &[Track], wide: &[Track]) -> Vec<Track> {
-    let mut ids: BTreeSet<String> = shown.iter().map(identity).collect();
+    let names = |track: &Track| -> Vec<String> {
+        let mut names = vec![identity(track)];
+        let provider = track.deezer_id.to_string();
+        if !provider.is_empty() {
+            names.push(provider);
+        }
+        if let Some(video) = track.youtube_id.as_deref().filter(|id| !id.is_empty()) {
+            names.push(format!("yt:{video}"));
+        }
+        names
+    };
+    let mut ids: BTreeSet<String> = shown.iter().flat_map(names).collect();
     let mut seen: BTreeSet<String> = shown
         .iter()
         .map(recording_key)
@@ -500,12 +511,17 @@ pub fn wide_hits(query: &str, shown: &[Track], wide: &[Track]) -> Vec<Track> {
         .collect();
     let mut kept: Vec<(Track, f64)> = Vec::new();
     for track in wide {
-        if !ids.insert(identity(track)) {
+        let own = names(track);
+        if own.iter().any(|name| ids.contains(name)) {
             continue;
         }
         let key = recording_key(track);
-        if !key.is_empty() && !seen.insert(key) {
+        if !key.is_empty() && seen.contains(&key) {
             continue;
+        }
+        ids.extend(own);
+        if !key.is_empty() {
+            seen.insert(key);
         }
         kept.push((track.clone(), match_score(query, track)));
     }
@@ -837,6 +853,11 @@ mod tests {
             youtube("Dernière danse (Piano Cover)", "Indila"),
             youtube("Dernière danse (Lyrics)", "Indila Lyrics"),
         ];
+        let mut same_video = youtube("Une autre mise en ligne", "Indila");
+        same_video.youtube_id = Some("v-live".to_owned());
+        let mut shown_video = shown_video;
+        shown_video.youtube_id = Some("v-live".to_owned());
+        let wide: Vec<Track> = wide.into_iter().chain([same_video]).collect();
         let out = wide_hits(Q, &[deezer, shown_video], &wide);
         let titles: Vec<&str> = out.iter().map(|track| track.title.as_str()).collect();
         assert_eq!(
@@ -849,7 +870,10 @@ mod tests {
             "the clip is the catalogue's recording, the live is on screen, the \
              second cover is the same id; a weak hit is kept, last"
         );
-        assert!(match_score(Q, &out[2]) < YOUTUBE_MIN, "no bar on the wide list");
+        assert!(
+            match_score(Q, &out[2]) < YOUTUBE_MIN,
+            "no bar on the wide list"
+        );
     }
 
     #[test]
