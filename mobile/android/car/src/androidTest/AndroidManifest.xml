@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The device tests' own screen: a full-screen app under the car card, which
+     counts the touches it receives (CarOverlayTouchDeviceTest). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="fr.neezer.mobile.car.TouchProbeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+    </application>
+</manifest>

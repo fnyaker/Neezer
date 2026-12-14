@@ -93,6 +93,15 @@ class CarModeService : Service(), CarHost {
         @Volatile
         private var running = false
 
+        /**
+         * The live service, for the device test that lays a full-screen app
+         * under the card and taps beside it (CarOverlayTouchDeviceTest). Never
+         * read by the app itself.
+         */
+        @Volatile
+        internal var live: CarModeService? = null
+            private set
+
         /** True while a CarModeService instance is alive (the quick tile reads it). */
         fun isRunning(): Boolean = running
 
@@ -476,6 +485,7 @@ class CarModeService : Service(), CarHost {
     override fun onCreate() {
         super.onCreate()
         running = true
+        live = this
         carPrefs = CarPrefs(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         ensureChannel(this)
@@ -660,6 +670,9 @@ class CarModeService : Service(), CarHost {
         }
         return params
     }
+
+    /** The card's window root, for the device test only. */
+    internal fun overlayRootForTest(): android.view.View? = overlay?.takeIf { overlayAttached }
 
     /** Put [slot] (dp, from the START edge / bottom) on [params]. */
     private fun applySlot(
@@ -1547,6 +1560,7 @@ class CarModeService : Service(), CarHost {
 
     override fun onDestroy() {
         destroying = true
+        if (live === this) live = null
         running = false
         main.removeCallbacksAndMessages(null)
         trigger?.stop()

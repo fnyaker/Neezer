@@ -1,0 +1,182 @@
+package fr.neezer.mobile.car
+
+import android.graphics.Rect
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The car card over a navigation app: a finger anywhere BESIDE the card goes
+ * to the map, never to the card.
+ *
+ * The person's report (2026-12-14, Waze): with the bar or the full card up,
+ * « peu importe où je mets mon doigt », Waze got no touch at all and the card
+ * had to be closed to use the map. The round button had worked.
+ *
+ * A full-screen [TouchProbeActivity] stands in for the map. For the bar and the
+ * card, the test reads the card window's real bounds on screen, taps a grid of
+ * points outside them, and counts what the probe received: every tap must
+ * land. Then the same taps go to another app (the system Settings, another
+ * UID, as Waze is) and InputDispatcher's log must not name this package as an
+ * untrusted occluder (Android 12's rule on touches passing through an
+ * overlay).
+ */
+@RunWith(AndroidJUnit4::class)
+class CarOverlayTouchDeviceTest {
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    @Before
+    fun grantAndQuiet() {
+        shell("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow")
+        shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
+        // A manual start, no trigger: nothing else may take the card away
+        // while the test taps (the trigger would hide it over a non-GPS app).
+        CarPrefs(context).apply {
+            gpsTrigger = false
+            bluetoothTrigger = false
+            titleBubble = false
+        }
+    }
+
+    @After
+    fun stop() {
+        CarModeService.stop(context)
+        waitUntil("le service s'arrête") { CarModeService.live == null }
+    }
+
+    @Test
+    fun theBarLetsTheMapBesideItTakeEveryTouch() = besideTheCardTheMapGetsTheTouch(CarSize.MINI)
+
+    @Test
+    fun theFullCardLetsTheMapBesideItTakeEveryTouch() = besideTheCardTheMapGetsTheTouch(CarSize.FULL)
+
+    private fun besideTheCardTheMapGetsTheTouch(size: CarSize) {
+        ActivityScenario.launch(TouchProbeActivity::class.java).use { scenario ->
+            assertTrue("le mode voiture n'a pas démarré", CarModeService.start(context))
+            waitUntil("la carte s'affiche") { CarModeService.live?.overlayRootForTest()?.isAttachedToWindow == true }
+            val service = CarModeService.live
+            assertNotNull(service)
+            service!!.setSize(size)
+            // The window follows the new size after one layout pass.
+            var card = Rect()
+            waitUntil("la carte ($size) est posée") {
+                card = cardOnScreen() ?: return@waitUntil false
+                !card.isEmpty
+            }
+            instrumentation.waitForIdleSync()
+            card = cardOnScreen()!!
+
+            val screen = screenSize()
+            val room = "carte $size à $card sur un écran ${screen.x}×${screen.y}"
+            // The window is the painted card, not a screen-tall strip: the
+            // round button's fixed 76 dp is why it never had the problem.
+            assertTrue("la fenêtre de la carte couvre l'écran : $room", card.height() < screen.y / 2)
+
+            val points = besideTheCard(card, screen.x, screen.y)
+            assertTrue("aucun point libre à côté de la carte : $room", points.size >= 6)
+
+            var probeDowns = 0
+            scenario.onActivity { probeDowns = it.downs.get() }
+            for ((x, y) in points) tap(x, y)
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { probeDowns = it.downs.get() - probeDowns }
+            assertEquals(
+                "la carte a pris des appuis destinés à l'app sous elle ($room, points $points)",
+                points.size,
+                probeDowns,
+            )
+
+            // Another UID under the card, as Waze is: Android 12 drops a touch
+            // that passes through an untrusted overlay, and says so in the log.
+            shell("logcat -c")
+            shell("am start -W -a android.settings.SETTINGS")
+            instrumentation.waitForIdleSync()
+            for ((x, y) in points.take(3)) tap(x, y)
+            instrumentation.waitForIdleSync()
+            val log = shell("logcat -d -s InputDispatcher:*")
+            val blocked = log.lines().filter { it.contains("Untrusted touch") && it.contains(context.packageName) }
+            assertFalse("Android a bloqué des appuis à cause de la carte ($room) : $blocked", blocked.isNotEmpty())
+            shell("input keyevent KEYCODE_HOME")
+        }
+    }
+
+    /** The card window's bounds on screen, read from its root view. */
+    private fun cardOnScreen(): Rect? {
+        var out: Rect? = null
+        instrumentation.runOnMainSync {
+            val root = CarModeService.live?.overlayRootForTest() ?: return@runOnMainSync
+            if (!root.isAttachedToWindow || root.width <= 0 || root.height <= 0) return@runOnMainSync
+            val at = IntArray(2)
+            root.getLocationOnScreen(at)
+            out = Rect(at[0], at[1], at[0] + root.width, at[1] + root.height)
+        }
+        return out
+    }
+
+    private fun screenSize(): android.graphics.Point {
+        val wm = context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+        val point = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealSize(point)
+        return point
+    }
+
+    /**
+     * A grid over the screen, minus the card (with a 24 px margin) and the
+     * system bars' bands at the top and bottom.
+     */
+    private fun besideTheCard(card: Rect, width: Int, height: Int): List<Pair<Int, Int>> {
+        val keepOut = Rect(card).apply { inset(-24, -24) }
+        val out = mutableListOf<Pair<Int, Int>>()
+        for (fy in listOf(0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.88f)) {
+            for (fx in listOf(0.12f, 0.5f, 0.88f)) {
+                val x = (width * fx).toInt()
+                val y = (height * fy).toInt()
+                if (!keepOut.contains(x, y)) out += x to y
+            }
+        }
+        return out
+    }
+
+    private fun tap(x: Int, y: Int) {
+        val down = SystemClock.uptimeMillis()
+        val ui = instrumentation.uiAutomation
+        for ((action, time) in listOf(MotionEvent.ACTION_DOWN to down, MotionEvent.ACTION_UP to down + 40)) {
+            val event = MotionEvent.obtain(down, time, action, x.toFloat(), y.toFloat(), 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            ui.injectInputEvent(event, true)
+            event.recycle()
+        }
+    }
+
+    private fun shell(command: String): String {
+        val pfd: ParcelFileDescriptor = instrumentation.uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes().decodeToString() }
+    }
+
+    private fun waitUntil(what: String, condition: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            var ok = false
+            instrumentation.runOnMainSync { ok = condition() }
+            if (ok) return
+            instrumentation.waitForIdleSync()
+            SystemClock.sleep(50)
+        }
+        throw AssertionError("délai dépassé : $what")
+    }
+}
