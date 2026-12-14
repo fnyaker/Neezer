@@ -12,8 +12,14 @@ use crate::track::Track;
 /// list fills `folder_id`/`position`. `deezer_id` is the provider's id when the
 /// playlist came from Deezer and `null` for a local one — never use it to open
 /// the page, `id` is what every route takes.
+///
+/// `id` is absent from a Deezer playlist the library does not hold (an
+/// editorial or recommended one: the server builds it from Deezer with
+/// `deezer_id` alone), so it defaults to `""` and the reader fills it with the
+/// id the page was opened with (`nz-core`'s `playlist::wire::read_page`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Playlist {
+    #[serde(default)]
     pub id: PlaylistId,
     #[serde(default)]
     pub deezer_id: Option<String>,
