@@ -705,6 +705,14 @@ recipe) and runs the shell smoke, the RELEASE JOURNEY (`mobile/tools/release-jou
 on the minified APK, then its eight doors — see *Pitfalls*) and the Macrobenchmark job on an API 35
 x86_64 emulator against `tools/perf_api.py --serve` reached at `10.0.2.2`.
 
+**Every module's test APK sets `targetSdk`, or Android covers the screen under test.** A library
+module's androidTest APK otherwise targets its minSdk (26), and API 35 paints its « built for an older
+version » dialog mid-screen: `:car`'s `CarOverlayTouchDeviceTest` lost its no-card control's centre
+taps (1, 5, then 3 of 13 points; runs 49384242595, 49387995188, 49468638558) while the edge points
+landed. The same test now clears its probe once per point and polls up to 1.5 s per try (`input tap`
+returns before the app reads the event), and on a lost tap prints the visible input windows, the
+focus and the dispatcher's log instead of a bare list of points.
+
 **The nightly crawler is the net under T1's gate.** `mobile/tools/release-journey.sh` walks eight
 known doors deterministically; the crashes nobody scripted need a crawler, so `mobile/tools/monkey.sh`
 boots through `emu.sh`, installs the universal RELEASE APK, signs it in through `release-signin.sh`,
