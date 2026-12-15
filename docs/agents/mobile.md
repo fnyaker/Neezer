@@ -713,6 +713,14 @@ landed. The same test now clears its probe once per point and polls up to 1.5 s 
 returns before the app reads the event), and on a lost tap prints the visible input windows, the
 focus and the dispatcher's log instead of a bare list of points.
 
+**A device test counts the glitches of ITS OWN window, and says which.** The engine outlives every
+test of the process and `output_stats().underruns` is a total since it started (device xruns +
+mixer starvations): `NzMediaServiceTest.the_queue_advances_through_three_titles` read that total and
+went red at 1 (runs 49468638558, 49532316881, the v1.6.25 tag) with no way to tell which test, which
+title or which side missed. It now asserts the difference over its own queue, `device_underruns`
+(new in `OutputStats`) splits the device's xruns from the decoder's starvations, and a change of the
+count is logged with its time, title and position.
+
 **The nightly crawler is the net under T1's gate.** `mobile/tools/release-journey.sh` walks eight
 known doors deterministically; the crashes nobody scripted need a crawler, so `mobile/tools/monkey.sh`
 boots through `emu.sh`, installs the universal RELEASE APK, signs it in through `release-signin.sh`,
