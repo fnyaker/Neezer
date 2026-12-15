@@ -23,6 +23,12 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
+        // The test APK is an APP on the device: below the device's own targetSdk
+        // Android paints its "built for an older version" dialog in the middle
+        // of the screen, over the probe CarOverlayTouchDeviceTest taps (its
+        // no-card control lost the centre points: runs 49384242595,
+        // 49387995188, 49468638558).
+        targetSdk = libs.versions.targetSdk.get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

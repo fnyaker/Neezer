@@ -70,7 +70,10 @@ class CarOverlayTouchDeviceTest {
             val screen0 = screenSize()
             val control = besideTheCard(Rect(), screen0.x, screen0.y)
             val controlMissed = missed(scenario, control)
-            assertTrue("sans la carte, des appuis se perdent déjà : $controlMissed", controlMissed.isEmpty())
+            assertTrue(
+                "sans la carte, des appuis se perdent déjà : $controlMissed ; au premier raté : $missDiag",
+                controlMissed.isEmpty(),
+            )
 
             assertTrue("le mode voiture n'a pas démarré", CarModeService.start(context))
             waitUntil("la carte s'affiche") { cardOnScreen() != null }
@@ -168,17 +171,52 @@ class CarOverlayTouchDeviceTest {
         // the input channel: on a loaded emulator the DOWN arrives late. The
         // list is cleared ONCE per point (a late landing from an earlier try
         // still counts) and each try waits for the landing itself, up to
-        // 1.5 s. Clearing before every try erased those late landings: runs
-        // 49384242595 and 49387995188 « lost » 1 then 5 points of the control,
-        // no card up. A window that takes the touch never lets it land, so the
-        // longer wait costs time only on a real failure.
+        // 1.5 s. A window that takes the touch never lets it land, so the
+        // longer wait costs time only on a real failure. (The control's lost
+        // centre points of runs 49384242595 to 49468638558 were Android's
+        // « built for an older version » dialog: the module's targetSdk.)
+        missDiag = ""
+        shell("logcat -c")
         return points.filter { (x, y) ->
             scenario.onActivity { a -> a.landed.clear() }
-            (1..5).none {
+            val lost = (1..5).none {
                 tap(x, y)
                 landedNear(scenario, x, y, 1_500)
             }
+            // The first lost point says WHERE the tap went: the windows the
+            // dispatcher could route it to, the focus, and its own log.
+            if (lost && missDiag.isEmpty()) missDiag = touchDiagnosis(scenario)
+            lost
         }
+    }
+
+    /** What the probe saw, and what the system had on screen, when a tap was lost. */
+    private var missDiag = ""
+
+    private fun touchDiagnosis(scenario: ActivityScenario<TouchProbeActivity>): String {
+        var landed = emptyList<Pair<Int, Int>>()
+        var focus = false
+        scenario.onActivity { a ->
+            landed = a.landed.toList()
+            focus = a.hasWindowFocus()
+        }
+        val windows = shell("dumpsys input").lines()
+            .map { it.trim() }
+            .filter { it.contains("frame=[") && !it.contains("NOT_VISIBLE") }
+            .map { line ->
+                val name = Regex("name='([^']*)'").find(line)?.groupValues?.get(1) ?: line.take(80)
+                val frame = Regex("frame=\\[[^ ]*").find(line)?.value ?: ""
+                val touchable = Regex("touchableRegion=\\[[^\\]]*]").find(line)?.value ?: ""
+                "$name $frame $touchable"
+            }
+            .take(12)
+        val focused = shell("dumpsys window").lines()
+            .filter { it.contains("mCurrentFocus") || it.contains("mFocusedApp") }
+            .map { it.trim() }
+        val dispatcher = shell("logcat -d -s InputDispatcher:* InputReader:* WindowManager:W").lines()
+            .filter { it.isNotBlank() }.takeLast(12)
+        return "probe reçu=$landed, focus probe=$focus, focus système=$focused, " +
+            "fenêtres visibles=$windows, journal=$dispatcher"
     }
 
     /** Whether the probe received a finger at ([x], [y]) within [timeoutMs]. */
