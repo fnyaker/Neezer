@@ -1154,6 +1154,12 @@ impl Engine {
         self.inner.shared.underruns()
     }
 
+    /// The device's own xruns alone, the mixer's starvations excluded: tells a
+    /// late output (the platform missed its deadline) from a late decoder.
+    pub fn device_underruns(&self) -> u64 {
+        self.inner.shared.device_underruns()
+    }
+
     pub fn output_info(&self) -> OutputInfo {
         self.inner
             .output

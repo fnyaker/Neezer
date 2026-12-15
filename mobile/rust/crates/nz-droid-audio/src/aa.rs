@@ -44,6 +44,32 @@ use crate::pull::{Handback, Pull};
 /// the stream.
 const TICK: Duration = Duration::from_secs(1);
 
+/// How often the xrun count is read while a flushed stream restarts (see
+/// [`Settle`]): short, so an xrun of the restart is told from a later one.
+const SETTLE_TICK: Duration = Duration::from_millis(20);
+
+/// **An xrun AAudio counts while it restarts from a buffer we emptied on
+/// purpose is the start of the chosen row, not a stutter of the music.** A
+/// manual change flushes the device (`flush.rs`): pause, flush, start. The
+/// device then begins with nothing queued, and on a slow device (the CI
+/// emulator) its first read beats the first data callback and counts one xrun
+/// at position 0 of the new row — measured: `NzMediaServiceTest`'s queue
+/// replacement, `underruns 0 → 1, dont appareil 1` at « 0.00 s » of its first
+/// title (run 49539813130), the run red although nothing was heard. Those
+/// xruns are left out of `underruns()` (and logged) until the restarted stream
+/// has read one whole buffer, or twice the buffer's duration has passed; any
+/// xrun after that is counted as before.
+#[derive(Clone, Copy)]
+struct Settle {
+    /// The stream's xrun count already accounted for.
+    xruns: u64,
+    /// The window ends once the device has read up to here...
+    until_read: i64,
+    /// ...or at this instant, whichever comes first (a stalled device must not
+    /// make the window last for ever).
+    deadline: std::time::Instant,
+}
+
 /// The output state and the thread that owns the AAudio stream.
 pub(crate) struct Runner {
     ctl: Arc<Ctl>,
@@ -316,16 +342,59 @@ fn run(
                     let _ = ready.send(Ok(info));
                 }
                 let mut stop = false;
+                // This stream's restart xruns left out (see [`Settle`]).
+                let mut forgiven = 0u64;
+                let mut settle: Option<Settle> = None;
                 loop {
-                    let (wake, generation) = ctl.wait(seen, Some(TICK));
+                    let tick = if settle.is_some() { SETTLE_TICK } else { TICK };
+                    let (wake, generation) = ctl.wait(seen, Some(tick));
                     seen = generation;
                     if let Wake::Flush(ticket) = wake {
-                        flush_stream(&stream);
+                        let before = stream.x_run_count().max(0) as u64;
+                        let restarted = flush_stream(&stream);
                         acks.ack(ticket);
+                        if restarted {
+                            let published = output::published(&shared);
+                            let buffer = i64::from(published.buffer_frames.max(1));
+                            let rate = u64::from(published.info.sample_rate.max(1));
+                            drop(published);
+                            let buffer_ms = (buffer as u64 * 1_000 / rate).max(250);
+                            settle = Some(Settle {
+                                xruns: settle.map_or(before, |s| s.xruns.min(before)),
+                                until_read: stream.frames_read() + buffer,
+                                deadline: std::time::Instant::now()
+                                    + Duration::from_millis(buffer_ms * 2),
+                            });
+                        }
                         continue;
                     }
                     let xruns = stream.x_run_count().max(0) as u64;
-                    supervise(&engine, &stream, xrun_base + xruns, &shared);
+                    if let Some(window) = settle {
+                        if xruns > window.xruns {
+                            forgiven += xruns - window.xruns;
+                            tracing::info!(
+                                target: "nz_droid_audio",
+                                xruns = xruns - window.xruns,
+                                "xrun au redémarrage après vidage, hors du compte des coupures"
+                            );
+                        }
+                        settle = if stream.frames_read() >= window.until_read
+                            || std::time::Instant::now() >= window.deadline
+                        {
+                            None
+                        } else {
+                            Some(Settle {
+                                xruns: xruns.max(window.xruns),
+                                ..window
+                            })
+                        };
+                    }
+                    supervise(
+                        &engine,
+                        &stream,
+                        xrun_base + xruns.saturating_sub(forgiven),
+                        &shared,
+                    );
                     match wake {
                         Wake::Stop => {
                             stop = true;
@@ -352,7 +421,7 @@ fn run(
                         }
                     }
                 }
-                xrun_base += close(stream);
+                xrun_base += close(stream).saturating_sub(forgiven);
                 if stop {
                     return;
                 }
@@ -546,10 +615,11 @@ fn supervise(engine: &Engine, stream: &AudioStream, xruns: u64, shared: &Shared)
 /// pause, flush — only legal on a paused output stream — and start again. Each
 /// step waits on AAudio's own state machine, bounded, and a refusal leaves the
 /// stream playing as it was (the change is then heard after the buffer, as
-/// before). NOT measured on a device yet.
-fn flush_stream(stream: &AudioStream) {
+/// before). Answers whether the stream was paused and asked to start again:
+/// only then does it restart from an empty buffer ([`Settle`]).
+fn flush_stream(stream: &AudioStream) -> bool {
     if stream.request_pause().is_err() {
-        return;
+        return false;
     }
     let mut state = stream.state();
     for _ in 0..4 {
@@ -579,7 +649,9 @@ fn flush_stream(stream: &AudioStream) {
             error = %error.to_text(),
             "AAudio n'a pas repris après le vidage"
         );
+        return false;
     }
+    true
 }
 
 /// Close a stream the way AAudio asks: request a stop, let it reach one, then

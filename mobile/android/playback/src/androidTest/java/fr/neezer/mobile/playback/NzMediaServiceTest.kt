@@ -150,13 +150,20 @@ class NzMediaServiceTest {
     @Test
     fun the_device_output_opened_at_fifty_milliseconds_a_second() {
         val player = connect()
+        val before = api.outputStats()
         onMain { player.play() }
         assertTrue("le son n'est jamais venu : ${soundState()}", waitForSound())
 
         val stats = api.outputStats()
         assertEquals("the engine's rate", 48_000u, stats.sampleRate)
         assertTrue("the HAL granted only ${stats.bufferMs} ms", stats.bufferMs >= 500u)
-        assertEquals("the platform's own xruns", 0uL, stats.underruns)
+        // The device's own count, and only since this test started: the
+        // engine outlives each test, its totals carry the earlier ones.
+        assertEquals(
+            "the platform's own xruns (avant $before, après $stats)",
+            0uL,
+            stats.deviceUnderruns - before.deviceUnderruns,
+        )
         val handle = NzMediaService.outputHandle
         assertNotNull("the service never started the output", handle)
         assertTrue("the AAudio stream never opened", (handle?.opens() ?: 0uL) >= 1uL)
@@ -170,17 +177,40 @@ class NzMediaServiceTest {
     @Test
     fun the_queue_advances_through_three_titles() {
         val player = connect()
+        // The engine lives as long as the process, and its counters are totals
+        // since it started: every test of the class (and of the module) before
+        // this one adds to them. What THIS test owns is the difference.
+        val before = api.outputStats()
         val seen = linkedSetOf<String>()
         api.snapshot().current?.let { seen.add(it.key) }
+        // Every change of the glitch count, with when, which title and where
+        // in it, and whether the device or the decoder missed: a red run says
+        // what was heard instead of a bare number.
+        val timeline = mutableListOf<String>()
+        var lastGlitches = before.underruns
+        val start = SystemClock.uptimeMillis()
         onMain { player.play() }
-        val deadline = SystemClock.uptimeMillis() + 60_000
+        val deadline = start + 60_000
         while (seen.size < 4 && SystemClock.uptimeMillis() < deadline) {
             api.snapshot().current?.let { seen.add(it.key) }
+            val now = api.outputStats()
+            if (now.underruns != lastGlitches) {
+                lastGlitches = now.underruns
+                timeline += "+${SystemClock.uptimeMillis() - start} ms sur ${api.snapshot().current?.key} " +
+                    "à ${"%.2f".format(api.position().positionS)} s : total ${now.underruns}, " +
+                    "dont appareil ${now.deviceUnderruns}"
+            }
             SystemClock.sleep(25)
         }
         assertTrue("only ${seen.size} titles played: $seen", seen.size >= 4)
-        assertEquals("glitches the person would hear", 0uL, api.outputStats().underruns)
-        assertEquals("the source starved", 0uL, api.outputStats().rebuffers)
+        val after = api.outputStats()
+        assertEquals(
+            "glitches the person would hear during this queue (avant $before, après $after, " +
+                "titres $seen, quand : $timeline)",
+            0uL,
+            after.underruns - before.underruns,
+        )
+        assertEquals("the source starved", 0uL, after.rebuffers - before.rebuffers)
     }
 
     /**

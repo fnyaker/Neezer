@@ -1234,6 +1234,13 @@ def main():
         "gzip, and check the exact totals the plan pins",
     )
     ap.add_argument(
+        "--report-times",
+        action="store_true",
+        help="print the --recap timings without failing on them: for a check of "
+        "something else (the seed's clock) run inside a loaded parallel suite, where "
+        "a wall-clock cap measures the machine; the counts stay strict",
+    )
+    ap.add_argument(
         "--dist",
         help="serve the SPA from this directory instead of neezer/webui/dist "
         "(a vite build --outDir elsewhere), for a browser bench",
@@ -1532,6 +1539,15 @@ def main():
             if not cond:
                 failures.append(what)
 
+        def ok_time(cond, what):
+            # A wall-clock cap: enforced by the bench itself, only printed under
+            # --report-times (tests/test_perf_api_recap_clock.py: 148.8 ms for
+            # the 100 ms cap of /api/recap/years beside 3 000 tests in parallel).
+            if args.report_times:
+                print(f"  {'ok  ' if cond else 'slow'} {what}")
+            else:
+                ok(cond, what)
+
         def probe(url, headers=None):
             with count_statements() as counts:
                 t0 = time.perf_counter()
@@ -1588,7 +1604,7 @@ def main():
             ok(rv.headers.get("ETag", "").startswith("W/"), f"{year}: weak ETag")
             ok(len(body) <= 12_000, f"{year}: {len(body)} bytes <= 12 000")
             ok(gz <= 4_000, f"{year}: {gz} gzip bytes <= 4 000")
-            ok(cold <= 600, f"{year}: {cold:.1f} ms cold (plan <= 150, hard cap 600)")
+            ok_time(cold <= 600, f"{year}: {cold:.1f} ms cold (plan <= 150, hard cap 600)")
             for key, want in expected.items():
                 ok(totals[key] == want, f"{year}: totals.{key} = {totals.get(key)} (want {want})")
             ok(totals["neutrals"] == 0, f"{year}: no neutral event")
@@ -1661,7 +1677,7 @@ def main():
         ok(rv304.status_code == 304 and not body304, f"years: conditional GET is a 304 ({rv304.status_code})")
         ok(len(body) <= 1_000, f"years: {len(body)} bytes <= 1 000")
         ok(gz <= 400, f"years: {gz} gzip bytes <= 400")
-        ok(cold <= 100, f"years: {cold:.1f} ms cold (plan <= 25, hard cap 100)")
+        ok_time(cold <= 100, f"years: {cold:.1f} ms cold (plan <= 25, hard cap 100)")
         ok([row["year"] for row in years] == [current, past], f"years: exactly [{current}, {past}]")
         ok(all(row["events"] > 0 for row in years), "years: only years that hold an event")
         ok(empty not in [row["year"] for row in years], f"years: no {empty}")
@@ -1692,7 +1708,7 @@ def main():
         # the plan's 700 was an estimate, the honest bound is the shape's size.
         ok(len(body) <= 1_200, f"empty {empty}: {len(body)} bytes <= 1 200 (plan said 700)")
         ok(gz <= 500, f"empty {empty}: {gz} gzip bytes <= 500 (plan said 300)")
-        ok(cold <= 40, f"empty {empty}: {cold:.1f} ms cold (plan <= 10, hard cap 40)")
+        ok_time(cold <= 40, f"empty {empty}: {cold:.1f} ms cold (plan <= 10, hard cap 40)")
         ok(empty_payload["totals"]["events"] == 0, f"empty {empty}: events = 0")
         ok(empty_payload["cards"] == [], f"empty {empty}: no card")
         ok(empty_payload["enough"] is False, f"empty {empty}: not enough")

@@ -1417,6 +1417,7 @@ impl Player {
         let rate = info.sample_rate.max(1);
         OutputStats {
             underruns: self.engine.underruns(),
+            device_underruns: self.engine.device_underruns(),
             rebuffers: self.rebuffers.load(Ordering::SeqCst),
             buffer_ms: 0,
             sample_rate: info.sample_rate,
@@ -3589,6 +3590,9 @@ impl Player {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OutputStats {
     pub underruns: u64,
+    /// The part of `underruns` the DEVICE counted (AAudio `getXRunCount`); the
+    /// rest is the mixer's own starvations (the decoder fell behind).
+    pub device_underruns: u64,
     pub rebuffers: u64,
     pub buffer_ms: u32,
     pub sample_rate: u32,

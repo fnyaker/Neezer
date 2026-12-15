@@ -225,6 +225,11 @@ the one place a green check does not mean "measured"; the number that replaces i
 dedicated hardware that the area note records. Skipping is for timing comparisons only — a
 functional test that happens to be slow still runs on CI.
 
+A test that drives a bench for SOMETHING ELSE switches the bench's clock caps to a printout, never
+its counts: `tests/test_perf_api_recap_clock.py` checks the seed's date and passes `--report-times`
+to `perf_api.py --recap` (red at **148.8 ms** for the 100 ms `/api/recap/years` cap beside the
+3 000-test parallel suite, PR #527); statements, bytes and totals stay asserted.
+
 ## CI tests what ships
 
 Owner, 2026-11-25 (« revérifie entièrement les workflows, je ne veux plus voir ce genre de

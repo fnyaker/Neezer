@@ -239,6 +239,9 @@ pub struct OutputStats {
     /// The mixer's starvations plus the device's xruns: glitches the person
     /// heard.
     pub underruns: u64,
+    /// The part of `underruns` the device counted (AAudio `getXRunCount`);
+    /// the rest is the mixer's own starvations: the decoder fell behind.
+    pub device_underruns: u64,
     /// The SOURCE starved (a deferred seek, a link that went away) — it needs
     /// the opposite fix from an underrun (android.md, bridge 12).
     pub rebuffers: u64,
@@ -546,6 +549,7 @@ impl PlayerApi {
         };
         OutputStats {
             underruns: stats.underruns,
+            device_underruns: stats.device_underruns,
             rebuffers: stats.rebuffers,
             buffer_ms,
             sample_rate,
