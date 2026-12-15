@@ -721,6 +721,14 @@ title or which side missed. It now asserts the difference over its own queue, `d
 (new in `OutputStats`) splits the device's xruns from the decoder's starvations, and a change of the
 count is logged with its time, title and position.
 
+**A flushed AAudio stream's restart xrun is not a glitch.** That timeline named the red at once:
+`+1003 ms sur tone3-1 à 0.00 s : total 1, dont appareil 1` (run 49539813130). Every manual change
+(the test's queue replacement included) flushes the device (`flush.rs`: pause, flush, start); the
+device restarts with nothing queued and, on the emulator, its first read beats the first data
+callback: one xrun, before the chosen row's first sample, nothing heard. `aa.rs` (`Settle`) leaves
+the xruns of that restart out of `underruns()` (logged instead) until the stream has read one whole
+buffer or twice its duration has passed; every later xrun counts as before.
+
 **The nightly crawler is the net under T1's gate.** `mobile/tools/release-journey.sh` walks eight
 known doors deterministically; the crashes nobody scripted need a crawler, so `mobile/tools/monkey.sh`
 boots through `emu.sh`, installs the universal RELEASE APK, signs it in through `release-signin.sh`,
