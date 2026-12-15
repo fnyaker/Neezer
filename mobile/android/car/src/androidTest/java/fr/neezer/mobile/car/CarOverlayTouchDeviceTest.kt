@@ -162,15 +162,39 @@ class CarOverlayTouchDeviceTest {
         // it EVERY time; the emulator also loses a short run of taps now and
         // then with no card at all (run 49376433989: four in a row on the
         // control), and a retry tells the two apart.
+        //
+        // `input tap` returns once the event is dispatched, not once the app
+        // has read it, and waitForIdleSync does not wait for an event still in
+        // the input channel: on a loaded emulator the DOWN arrives late. The
+        // list is cleared ONCE per point (a late landing from an earlier try
+        // still counts) and each try waits for the landing itself, up to
+        // 1.5 s. Clearing before every try erased those late landings: runs
+        // 49384242595 and 49387995188 « lost » 1 then 5 points of the control,
+        // no card up. A window that takes the touch never lets it land, so the
+        // longer wait costs time only on a real failure.
         return points.filter { (x, y) ->
+            scenario.onActivity { a -> a.landed.clear() }
             (1..5).none {
-                scenario.onActivity { a -> a.landed.clear() }
                 tap(x, y)
-                instrumentation.waitForIdleSync()
-                var landed = emptyList<Pair<Int, Int>>()
-                scenario.onActivity { a -> landed = a.landed.toList() }
-                landed.any { (lx, ly) -> abs(lx - x) <= 2 && abs(ly - y) <= 2 }
+                landedNear(scenario, x, y, 1_500)
             }
+        }
+    }
+
+    /** Whether the probe received a finger at ([x], [y]) within [timeoutMs]. */
+    private fun landedNear(
+        scenario: ActivityScenario<TouchProbeActivity>,
+        x: Int,
+        y: Int,
+        timeoutMs: Long,
+    ): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            var landed = emptyList<Pair<Int, Int>>()
+            scenario.onActivity { a -> landed = a.landed.toList() }
+            if (landed.any { (lx, ly) -> abs(lx - x) <= 2 && abs(ly - y) <= 2 }) return true
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            SystemClock.sleep(25)
         }
     }
 
