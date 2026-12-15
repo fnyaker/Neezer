@@ -9,6 +9,11 @@ November 13th the last of them is in the future, the recap route (which counts
 only what is already played) disagrees with the seed's own checks, and
 ``--recap`` exits 1 before it serves: the nightly bughunt and the recap,
 swipe and menu benches would all be red from 2027-01-01 to 2027-11-12.
+
+The subject is the DATE: the bench's wall-clock caps are printed, not
+enforced (``--report-times``), since this runs beside the whole suite in
+parallel (148.8 ms for a 100 ms cap on a loaded runner). Every count —
+statements, bytes, totals — stays strict.
 """
 
 import os
@@ -31,7 +36,8 @@ RUNNER = textwrap.dedent(
     neezer.db.now = lambda: FAKE
     neezer.recap.now = lambda: FAKE
     sys.argv = ["perf_api.py", "--recap", "--tracks", "400", "--playlists", "3",
-                "--favorites", "50", "--runs", "1"]
+                "--favorites", "50", "--runs", "1",
+                "--report-times"]
     runpy.run_path({tool!r}, run_name="__main__")
     """
 )
