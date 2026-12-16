@@ -120,6 +120,12 @@ interface OfflinePort {
     suspend fun playCacheBytes(): Long
 
     suspend fun subscribe(listener: OfflineListener)
+
+    /** « Retélécharger en… »: the set's titles fetched again at [quality]. */
+    suspend fun requalifySet(kind: String, id: String, quality: String) = Unit
+
+    /** « Copie téléchargée de qualité inférieure » : `true` asks the server. */
+    suspend fun setPreferServerQuality(on: Boolean) = Unit
 }
 
 /** `OfflinePort` over the Rust service. Every call binds the service first. */
@@ -190,6 +196,14 @@ internal class FfiOfflinePort : OfflinePort {
     override suspend fun facts(keys: List<String>): List<DownloadEntry> = api().downloadFacts(keys)
 
     override suspend fun playCacheBytes(): Long = api().playCacheBytes().toLong()
+
+    override suspend fun requalifySet(kind: String, id: String, quality: String) {
+        api().requalifySet(kind, id, quality)
+    }
+
+    override suspend fun setPreferServerQuality(on: Boolean) {
+        api().setPreferServerQuality(on)
+    }
 
     override suspend fun subscribe(listener: OfflineListener) {
         // Cheap on the Rust side (it pushes the current state at once), but it

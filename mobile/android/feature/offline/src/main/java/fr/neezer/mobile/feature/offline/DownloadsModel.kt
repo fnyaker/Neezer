@@ -8,6 +8,7 @@ import fr.neezer.mobile.designsystem.NzListRows
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,38 @@ import uniffi.nz_ffi.StorageReport
 import java.io.File
 
 /**
+ * What keeps a download's error from ever taking the app down (the owner's
+ * rule, 2026-12-16): a download that goes wrong fails with its cause, the app
+ * stays up.
+ *
+ * - [handler] sits on every scope the downloads run on (this model's, the
+ *   transfer job's, the startup's): an exception nobody caught in a `launch`
+ *   would otherwise reach the thread's default handler, and Android kills the
+ *   process. It is logged with its stack instead.
+ * - [run] wraps the Rust listener's two callbacks: a Kotlin throw there becomes
+ *   a Rust panic in the thread that publishes the progress. It catches
+ *   `Throwable` (an `Error` too), because JNA hands anything that escapes a
+ *   callback to the process.
+ */
+object DownloadGuard {
+    private const val TAG = "NeezerDownloads"
+
+    val handler = CoroutineExceptionHandler { _, error -> log("tâche", error) }
+
+    inline fun run(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (error: Throwable) {
+            log(what, error)
+        }
+    }
+
+    fun log(what: String, error: Throwable) {
+        runCatching { android.util.Log.e(TAG, "téléchargements : $what a échoué", error) }
+    }
+}
+
+/**
  * The downloads' state machine (lot MB15), `lib/offline.js` + `lib/playcache.js`
  * + Réglages → Téléchargements PORTED.
  *
@@ -46,7 +79,9 @@ import java.io.File
 @Stable
 class DownloadsModel(
     private val port: OfflinePort,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val scope: CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + DownloadGuard.handler,
+    ),
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** The disk's free space, in bytes: `StatFs`'s, never Rust's (see the FFI). */
     private val freeSpace: () -> Long = { 0L },
@@ -136,13 +171,16 @@ class DownloadsModel(
                     port.subscribe(object : OfflineListener {
                         override fun onProgress(state: OfflineState) {
                             // A Rust thread: hand it to the flow and return.
-                            apply(state)
+                            // Nothing escapes: a throw here is a panic in Rust.
+                            DownloadGuard.run("progrès") { apply(state) }
                         }
 
                         override fun onFailure(key: String, cause: String) {
                             // The CAUSE, in the person's words (rule 2), from a
                             // Rust thread: a toast is a state write, not work.
-                            toast("Téléchargement impossible : $cause", null, null)
+                            DownloadGuard.run("échec") {
+                                toast("Téléchargement impossible : $cause", null, null)
+                            }
                         }
                     })
                 }
@@ -353,6 +391,56 @@ class DownloadsModel(
             } catch (e: Exception) {
                 _state.update { state -> state.copy(sets = state.sets + previous) }
                 toast("Retrait impossible : ${causeText(e)}", "Réessayer") { removeSet(context) }
+            }
+        }
+    }
+
+    /**
+     * « Retélécharger en… »: every title of [context] fetched again at
+     * [quality]. The set turns « running » at once (optimistic); each title
+     * keeps playing from its older copy until the new file lands.
+     */
+    fun requalify(context: String, quality: String) {
+        val previous = _state.value.set(context) ?: return
+        _state.update { state ->
+            state.copy(sets = state.sets.map { if (it.context == context) it.copy(running = true) else it })
+        }
+        scope.launch {
+            try {
+                val (kind, id) = splitContext(context)
+                withContext(io) { port.requalifySet(kind, id, quality) }
+                toast(
+                    "« ${previous.title.ifEmpty { context }} » : nouveau téléchargement en ${qualityLabel(quality)}",
+                    null,
+                    null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state ->
+                    state.copy(sets = state.sets.map { if (it.context == context) previous else it })
+                }
+                toast("Nouveau téléchargement impossible : ${causeText(e)}", "Réessayer") {
+                    requalify(context, quality)
+                }
+            }
+        }
+    }
+
+    /** « Copie téléchargée de qualité inférieure » : play it, or ask the server. */
+    fun setPreferServerQuality(on: Boolean) {
+        val previous = _state.value.settings
+        _state.update { state ->
+            state.copy(settings = state.settings?.copy(preferServerQuality = on) ?: state.settings)
+        }
+        scope.launch {
+            try {
+                withContext(io) { port.setPreferServerQuality(on) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(settings = previous) }
+                toast("Réglage non enregistré : ${causeText(e)}", "Réessayer") { setPreferServerQuality(on) }
             }
         }
     }

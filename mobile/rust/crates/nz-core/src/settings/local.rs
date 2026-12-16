@@ -270,12 +270,15 @@ fn check(key: &str, value: &Value) -> Result<Value, CoreError> {
                 .ok_or_else(|| invalid("couleur invalide : six chiffres hexadécimaux"))?;
             Ok(Value::String(hex))
         }
-        "viz.eco" | "ui.motionOff" | "viz.beat" | "offline.onlyDownloaded" | "cache.prefetch" => {
-            value
-                .as_bool()
-                .map(Value::Bool)
-                .ok_or_else(|| invalid("un booléen était attendu"))
-        }
+        "viz.eco"
+        | "ui.motionOff"
+        | "viz.beat"
+        | "offline.onlyDownloaded"
+        | "cache.prefetch"
+        | "offline.preferServerQuality" => value
+            .as_bool()
+            .map(Value::Bool)
+            .ok_or_else(|| invalid("un booléen était attendu")),
         "viz.mode" => {
             let mode = value
                 .as_str()

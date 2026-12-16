@@ -77,6 +77,11 @@ pub const KEY_SET_PREFIX: &str = "offline.set.";
 /// reads unchanged: a missing blob is an empty list.
 pub const KEY_ALIAS_PREFIX: &str = "offline.alias.";
 
+/// `offline.preferServerQuality`: a downloaded copy BELOW the rung the player
+/// wants is skipped for the server's (when it is reachable). Off by default: the
+/// copy plays, which is what a download is for. A device setting.
+pub const KEY_PREFER_SERVER_QUALITY: &str = "offline.preferServerQuality";
+
 /// The idle loop's period: a download that finishes is reported within a second,
 /// and an idle app costs one integer comparison every two (the same trade
 /// `nz-offline`'s own worker makes).
@@ -232,7 +237,7 @@ impl Offline {
         let looped = Arc::clone(&inner);
         let spawned = std::thread::Builder::new()
             .name("nz-offline".to_owned())
-            .spawn(move || run(looped));
+            .spawn(move || supervise(looped));
         match spawned {
             Ok(thread) => *lock(&inner.thread) = Some(thread),
             Err(error) => warn!(%error, "le guetteur hors ligne n'a pas démarré"),
@@ -634,7 +639,40 @@ impl Offline {
             play_cache_cap: settings.play_cache_cap,
             prefetch: self.prefetch(),
             prefetch_count: self.prefetch_count(),
+            prefer_server_quality: self
+                .inner
+                .core
+                .cache()
+                .kv()
+                .get::<bool>(KEY_PREFER_SERVER_QUALITY)
+                .unwrap_or(false),
         }
+    }
+
+    /// « Copie téléchargée de qualité inférieure » : play it, or ask the server.
+    pub fn set_prefer_server_quality(&self, on: bool) -> Result<(), CoreError> {
+        self.inner
+            .core
+            .set_local_setting(KEY_PREFER_SERVER_QUALITY, serde_json::Value::from(on))
+            .map(|_| ())
+    }
+
+    /// « Retélécharger en… »: every title of a set fetched again at `quality`,
+    /// each older copy playing until its new file lands (`nz-cache`'s
+    /// `requalify_set`). Returns at once; the worker says the rest.
+    pub fn requalify_set(&self, kind: &str, id: &str, quality: &str) -> Result<(), CoreError> {
+        let quality = Quality::parse(Some(quality)).ok_or_else(|| CoreError::Internal {
+            detail: format!("qualité inconnue : {quality}"),
+        })?;
+        let id = if kind == "track" {
+            self.stored_key(id)
+        } else {
+            id.to_owned()
+        };
+        self.configure();
+        self.inner.worker.requalify_set(kind, &id, quality);
+        self.wake();
+        Ok(())
     }
 
     /// `cache.prefetch`, as the warmer reads it.
@@ -1083,7 +1121,7 @@ impl Offline {
         // listener is called with NO lock held: a Kotlin callback that reads
         // the state back must not deadlock the worker.
         let state = self.state();
-        sink.progress(&state);
+        tell(&sink, |sink| sink.progress(&state));
     }
 
     /// The last rate the link meter measured, in bytes per second — the number
@@ -1133,14 +1171,14 @@ impl Offline {
             return;
         }
         for listener in listeners {
-            listener.progress(state);
+            tell(&listener, |listener| listener.progress(state));
         }
     }
 
     fn publish_failure(&self, key: &str, cause: &str) {
         let listeners: Vec<Arc<dyn ProgressSink>> = lock(&self.inner.listeners).clone();
         for listener in listeners {
-            listener.failure(key, cause);
+            tell(&listener, |listener| listener.failure(key, cause));
         }
     }
 }
@@ -1175,6 +1213,47 @@ impl Doorbell {
 /// The loop: sample the link while a download is queued, and publish when the
 /// worker's version moved. Nothing is published on a timer — the version is what
 /// decides (`nz-offline` bumps it only on change).
+/// Calls one listener, and keeps a failing one from taking the loop with it.
+///
+/// A Kotlin listener that throws reaches Rust as a PANIC (UniFFI's callback
+/// contract for a method with no error type). Uncaught, it ended the
+/// `nz-offline` thread: no progress, no failure toast, no « téléchargé » row for
+/// the rest of the process, while `nz-bulk` kept downloading unseen. One bad
+/// call is logged and skipped; the next change is told again.
+fn tell<L: ?Sized>(listener: &Arc<L>, call: impl FnOnce(&L)) {
+    if let Err(payload) =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(listener.as_ref())))
+    {
+        warn!(
+            message = nz_offline::panic_text(payload.as_ref()),
+            "un écouteur des téléchargements a échoué"
+        );
+    }
+}
+
+/// [`run`], restarted after a pause when it panics (a store read, a label):
+/// the downloads keep their progress and their causes for the whole process.
+/// A stop ends it.
+fn supervise(inner: Arc<Inner>) {
+    let mut pause = Duration::from_secs(2);
+    loop {
+        let looped = Arc::clone(&inner);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(looped)));
+        if inner.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let Err(payload) = outcome else {
+            return;
+        };
+        tracing::error!(
+            message = nz_offline::panic_text(payload.as_ref()),
+            "le guetteur hors ligne a planté : il repart"
+        );
+        inner.bell.wait(pause);
+        pause = (pause * 2).min(Duration::from_secs(300));
+    }
+}
+
 fn run(inner: Arc<Inner>) {
     let mut seen_version = 0u64;
     let mut seen_failures: HashSet<String> = HashSet::new();

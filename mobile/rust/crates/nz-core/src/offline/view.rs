@@ -142,6 +142,9 @@ pub struct OfflineSettingsView {
     pub prefetch: bool,
     /// `cache.prefetchCount`: how many of them, nearest first (1…10).
     pub prefetch_count: u32,
+    /// `offline.preferServerQuality`: a downloaded copy below the wanted rung
+    /// streams from the server instead (when reachable).
+    pub prefer_server_quality: bool,
 }
 
 /// The whole offline state, as one value: what was published, and the version a

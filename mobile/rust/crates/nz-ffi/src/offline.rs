@@ -100,6 +100,10 @@ pub struct OfflineSettings {
     /// `cache.prefetchCount`: how many titles ahead (1…10).
     #[uniffi(default = 1)]
     pub prefetch_count: u32,
+    /// « Copie téléchargée de qualité inférieure » : `true` streams the wanted
+    /// rung from the server (when reachable), `false` plays the copy.
+    #[uniffi(default = false)]
+    pub prefer_server_quality: bool,
 }
 
 /// One row of « Titres téléchargés »: the labels the set was queued with, and
@@ -215,6 +219,7 @@ impl From<core::OfflineSettingsView> for OfflineSettings {
             play_cache_cap: view.play_cache_cap,
             prefetch: view.prefetch,
             prefetch_count: view.prefetch_count,
+            prefer_server_quality: view.prefer_server_quality,
         }
     }
 }
@@ -337,6 +342,22 @@ impl OfflineApi {
         self.service()?
             .remove_set(&kind, &id)
             .await
+            .map_err(NzError::from)
+    }
+
+    /// « Retélécharger en… »: every title of a set fetched again at `quality`
+    /// (`FLAC`, `OPUS_320`…); each older copy keeps playing until its new file
+    /// lands. Returns at once: the listener says the rest.
+    pub fn requalify_set(&self, kind: String, id: String, quality: String) -> Result<(), NzError> {
+        self.service()?
+            .requalify_set(&kind, &id, &quality)
+            .map_err(NzError::from)
+    }
+
+    /// « Copie téléchargée de qualité inférieure » (see [`OfflineSettings`]).
+    pub fn set_prefer_server_quality(&self, on: bool) -> Result<(), NzError> {
+        self.service()?
+            .set_prefer_server_quality(on)
             .map_err(NzError::from)
     }
 

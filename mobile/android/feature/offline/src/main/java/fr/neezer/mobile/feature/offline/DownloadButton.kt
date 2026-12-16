@@ -5,8 +5,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -14,6 +22,10 @@ import androidx.compose.ui.semantics.semantics
 import fr.neezer.mobile.bridge.DevicePrompts
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
+import fr.neezer.mobile.designsystem.NzChip
+import fr.neezer.mobile.designsystem.NzSheetWindow
+import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzToasts
 import uniffi.nz_ffi.RunningDownload
@@ -30,8 +42,8 @@ import uniffi.nz_ffi.SetProgress
  * | state | the button says | a tap does |
  * |---|---|---|
  * | nothing queued | « Télécharger » | queues the set (optimistic) |
- * | queued or running | « 12 / 200 » (disabled) | — (it is already working) |
- * | every title here | « Téléchargé » (disabled) | — (the bin is in Réglages) |
+ * | queued or running | « 12 / 200 » | opens the sheet: « Annuler le téléchargement » |
+ * | every title here | « Téléchargé » | opens the sheet: « Retélécharger en… », « Retirer » |
  * | some titles failed | « Réessayer » | retries the failures |
  * | the core said no | « Télécharger » | tries again |
  *
@@ -82,10 +94,31 @@ fun DownloadButton(
     val bytes = state.runningFor(context)?.takeIf { total <= 1 && it.bytes > 0uL }
     val progress = bytes?.let(::bytesText)
 
+    // The set's own actions (2026-12-16: « il faut un bouton pour annuler /
+    // retirer une playlist des téléchargements », and re-download in another
+    // quality). A sheet, not a direct tap: both actions delete files.
+    var sheet by remember { mutableStateOf(false) }
+    if (set != null) {
+        DownloadSetSheet(
+            visible = sheet,
+            set = set,
+            running = running,
+            onDismiss = { sheet = false },
+            onRemove = {
+                sheet = false
+                model.removeSet(set.context)
+            },
+            onRequalify = { rung ->
+                sheet = false
+                model.requalify(set.context, rung)
+            },
+        )
+    }
+
     when {
         running -> NzButton(
             text = progress ?: if (total > 0) "$done / $total" else "En file",
-            onClick = {},
+            onClick = { if (set != null) sheet = true },
             modifier = modifier.semantics {
                 contentDescription = when {
                     progress != null -> "Téléchargement en cours, $progress"
@@ -95,7 +128,7 @@ fun DownloadButton(
             },
             kind = NzButtonKind.Ghost,
             glyph = NzGlyph.Download,
-            enabled = false,
+            enabled = set != null,
         )
 
         set != null && failed > 0 -> NzButton(
@@ -110,13 +143,12 @@ fun DownloadButton(
 
         set != null && total > 0 && done >= total -> NzButton(
             text = "Téléchargé",
-            onClick = {},
+            onClick = { sheet = true },
             modifier = modifier.semantics {
-                contentDescription = "Téléchargé : ${set.title.ifEmpty { context }} est sur cet appareil"
+                contentDescription = "Téléchargé : ${set.title.ifEmpty { context }} est sur cet appareil. Options du téléchargement"
             },
             kind = NzButtonKind.Ghost,
             glyph = NzGlyph.Downloaded,
-            enabled = false,
         )
 
         else -> NzButton(
@@ -132,6 +164,55 @@ fun DownloadButton(
             modifier = modifier,
             kind = NzButtonKind.Secondary,
             glyph = NzGlyph.Download,
+        )
+    }
+}
+
+/**
+ * A set's download actions: while it runs, « Annuler le téléchargement »;
+ * once it is here, « Retélécharger en » one of the rungs, and « Retirer des
+ * téléchargements ». Removing takes the set's files back (`remove_set`); a
+ * re-download keeps every title playable from its older copy until the new
+ * file lands.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadSetSheet(
+    visible: Boolean,
+    set: SetProgress,
+    running: Boolean,
+    onDismiss: () -> Unit,
+    onRemove: () -> Unit,
+    onRequalify: (String) -> Unit,
+) {
+    NzSheetWindow(visible = visible, onDismiss = onDismiss) {
+        Text(
+            text = set.title.ifEmpty { "Téléchargement" },
+            style = Sillon.type.titleSmall,
+            color = Sillon.colors.tx,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!running) {
+            Text("Retélécharger en", style = Sillon.type.label, color = Sillon.colors.dim)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            ) {
+                DownloadsModel.QUALITIES.forEach { (rung, _) ->
+                    NzChip(
+                        text = DownloadsModel.qualityLabel(rung),
+                        onClick = { onRequalify(rung) },
+                    )
+                }
+            }
+        }
+        NzButton(
+            text = if (running) "Annuler le téléchargement" else "Retirer des téléchargements",
+            onClick = onRemove,
+            modifier = Modifier.fillMaxWidth(),
+            kind = NzButtonKind.Danger,
+            glyph = if (running) NzGlyph.Close else NzGlyph.Trash,
         )
     }
 }

@@ -495,6 +495,64 @@ its PATH; Android decodes it (Coil 3 with a custom `Fetcher` + `Keyer` that call
 downsampled to the view's size). Decoding in Rust and copying RGBA across JNI would cost more than
 the platform decoder.
 
+### A download never takes the app down; a death always names its cause (2026-12-16)
+
+The owner's report: « l'app crashe pendant un téléchargement en arrière-plan », and the phone
+slows down meanwhile. Their logcat (Pixel 8, Android 17) showed **no crash at all**: the crash
+buffer was empty, and the process simply stopped mid-download twice (06:13:26, 06:36:50) and was
+started again 4 s later by the system. What it did show:
+
+- **The Rust journal had no level filter.** `paranoid_android::init` took every event of every
+  crate: h2 wrote ~10 trace lines per 16 KiB DATA frame — **70 000 lines written and 267 000
+  dropped by `liblog`** in a few minutes, each one formatted, allocated and sent to `logd` while
+  the person browsed. `core::platform::journal_filter` now keeps `nz_*` down to `debug` and the
+  rest from `warn` (a filtered callsite is `Interest::never`: one branch). Test:
+  `the_journal_keeps_our_causes_and_drops_the_dependencies_chatter`.
+- **A Rust panic was invisible**: the default hook writes to stderr, which Android discards.
+  `log_panics` writes thread, place and message as an `error!` line.
+- **A system kill left nothing.** `CrashLog` only sees a Kotlin exception. `ExitReasons` (`:app`)
+  reads `ApplicationExitInfo` (API 30+) once per start and writes an abnormal death — native
+  crash, ANR (with its trace), resources, freezer, or any kill of a process that was in use
+  (importance < cached) — into « Dernier incident » and logcat (`NeezerExit`). A cached app
+  reclaimed, a force stop, an update are not incidents (`ExitReasonsTest`). **Ask for that card
+  before guessing a cause.**
+
+The rules that make a download's error unable to crash anything:
+
+- `nz-offline` catches a panic inside ONE title's fetch (`fetch_guarded`): that title fails with
+  « erreur interne du téléchargement (message) », the queue goes on; during a stop it is an
+  interruption. The `nz-bulk` and `nz-offline` threads are supervised (restart after 2 s,
+  doubling to 5 min): before, one panic ended the thread and every later title stayed « en file »
+  silently. Tests: `a_panicking_download_fails_its_title_and_the_queue_goes_on`,
+  `a_failing_listener_never_stops_the_progress` (both fail on the old code).
+- A Kotlin listener that throws reaches Rust as a panic (UniFFI): every listener call goes
+  through `tell` (caught, logged), and the Kotlin callbacks through `DownloadGuard.run`
+  (`Throwable`). Every scope the downloads run on carries `DownloadGuard.handler`: an uncaught
+  exception in a `launch` there would reach the default handler and kill the process.
+
+- **The LAN timer re-reads nothing when nothing changed.** The same log showed the index rebuilding
+  its whole inventory every 5 s (`REFRESH_EVERY`), 200–500 ms each on the Pixel 8 (~1 800 `stat`,
+  up to ~3 600 more in `forget_stale_tags`) with nothing changing. The timer now calls
+  `refresh_if_changed`: `PRAGMA data_version` unchanged → one statement and out; changed (any
+  write, a kv one too) → the rows are read and fingerprinted, and only a different fingerprint
+  pays the full pass. A full check still runs every `FULL_CHECK_EVERY` (300 s) for a file removed
+  behind the store's back. Measured on 8 000 downloads: idle pass 1 statement, kv write 4
+  statements and no version bump (`the_timer_refresh_does_nothing_when_nothing_changed`).
+
+### A download set can be cancelled, removed or fetched again in another quality (2026-12-16)
+
+- The download button opens a sheet (never a direct action: both delete files): while running,
+  « Annuler le téléchargement »; once settled, « Retirer des téléchargements » and « Retélécharger
+  en » one chip per quality (`requalify_set` → `Job::Requalify`, rows back to `pending`).
+- **A re-download never leaves a hole.** `reserve` keeps the older file in the row while the new
+  quality downloads; `local()`/`published()` treat a row whose file extension is not its asked
+  quality as playable (`PLAYABLE`), and `publish` deletes the older file only once the new one
+  landed. A failed re-download keeps the older copy (nz-cache tests).
+- **Lower copy vs wanted quality is the person's choice** (`offline.preferServerQuality`, Réglages
+  → « Copie téléchargée de qualité inférieure »). Default: play the copy (no data used). On: a
+  copy below the asked quality is skipped only while the server is online
+  (`source::plays_the_copy`; an equal or better copy never reads the setting).
+
 ### Auth, security, data
 
 - `POST /api/login`, cookie jar `SessionJar::at(filesDir/neezer/session.json)` (app-private).

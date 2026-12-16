@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use nz_api::{Api, Quality, TrackId};
 use nz_cache::{Cache, DownloadState, DownloadTrack};
 use tokio::sync::watch;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::download::{ApiDownloader, Downloader, Fetched, Outcome, Progress, Stop};
 use crate::settings::{COVERS_CAP_BYTES, LABELS_KEY, Settings, bytes_label, quality_label};
@@ -61,6 +61,13 @@ enum Job {
     DropSet {
         kind: String,
         ident: String,
+    },
+    /// « Retélécharger en… »: every title of a set asked again at `quality`,
+    /// each older copy kept playable until its new file lands.
+    Requalify {
+        kind: String,
+        ident: String,
+        quality: Quality,
     },
     DropTrack {
         track: String,
@@ -361,7 +368,7 @@ impl Offline {
             .name("nz-bulk".to_owned())
             .spawn(move || {
                 lower_priority();
-                run(looped);
+                supervise(looped);
             });
         match spawned {
             Ok(thread) => *Shared::lock(&worker.thread) = Some(thread),
@@ -508,6 +515,16 @@ impl Offline {
         Shared::lock(&self.shared.jobs).push_back(Job::DropSet {
             kind: kind.to_owned(),
             ident: ident.to_owned(),
+        });
+        self.shared.nudge();
+    }
+
+    /// Download a set again at another quality (`Job::Requalify`).
+    pub fn requalify_set(&self, kind: &str, ident: &str, quality: Quality) {
+        Shared::lock(&self.shared.jobs).push_back(Job::Requalify {
+            kind: kind.to_owned(),
+            ident: ident.to_owned(),
+            quality,
         });
         self.shared.nudge();
     }
@@ -789,6 +806,42 @@ unsafe extern "C" {
 const IDLE_POLL: Duration = Duration::from_secs(2);
 /// A pause is checked often enough that a resume feels immediate.
 const PAUSE_POLL: Duration = Duration::from_millis(400);
+
+/// The longest pause between two restarts of a loop that keeps panicking.
+const RESTART_CAP: Duration = Duration::from_secs(300);
+
+/// [`run`], restarted when it panics.
+///
+/// A panic outside a title's fetch (the store, a label, a bug in the queue's
+/// own bookkeeping) used to end the `nz-bulk` thread for the rest of the
+/// process: every later download sat « en file » for ever, silently. The panic
+/// is logged with its message, the state says the queue stopped and why, and
+/// the loop starts again after a pause that doubles up to [`RESTART_CAP`] — a
+/// bug that fires on every pass costs one line a few minutes, never a spin.
+/// A stop ends it: the shutdown's own panics are not restarted.
+fn supervise(shared: Arc<Shared>) {
+    let mut pause = Duration::from_secs(2);
+    loop {
+        let looped = Arc::clone(&shared);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || run(looped)));
+        if shared.stop.stopped() {
+            return;
+        }
+        let Err(payload) = outcome else {
+            return;
+        };
+        let message = panic_text(payload.as_ref());
+        error!(%message, "la file de téléchargement a planté : elle repart");
+        shared.publish(|snapshot| {
+            snapshot.running = None;
+            snapshot.state = WorkerState::Blocked(format!(
+                "la file s'est arrêtée sur une erreur interne ({message}), elle repart"
+            ));
+        });
+        shared.wait(pause);
+        pause = (pause * 2).min(RESTART_CAP);
+    }
+}
 
 fn run(shared: Arc<Shared>) {
     // The owner whose store the snapshot last described. A cold start with no
@@ -1218,6 +1271,28 @@ fn apply(shared: &Shared, store: &Cache, owner: &str, job: Job) {
                 }
             }
         }
+        Job::Requalify {
+            kind,
+            ident,
+            quality,
+        } => match store
+            .downloads()
+            .requalify_set(owner, &kind, &ident, quality)
+        {
+            Ok(count) => {
+                shared.publish(|snapshot| {
+                    snapshot.note = Some(format!(
+                        "{count} titre{} à retélécharger",
+                        if count > 1 { "s" } else { "" }
+                    ));
+                });
+            }
+            Err(error) => {
+                let cause = format!("nouveau téléchargement impossible : {error}");
+                warn!(%cause);
+                shared.publish(|snapshot| snapshot.note = Some(cause));
+            }
+        },
         Job::DropTrack { track } => {
             let id = TrackId::new(track.clone());
             match store.downloads().remove(owner, &id) {
@@ -1411,7 +1486,7 @@ fn step(
     });
 
     let started = Instant::now();
-    match fetch(shared, store, owner, job, downloader) {
+    match fetch_guarded(shared, store, owner, job, downloader) {
         Ok(fetched) => {
             info!(
                 track = job.track.as_str(),
@@ -1491,6 +1566,51 @@ fn step(
             refresh(shared, store, owner);
         }
     }
+}
+
+/// [`fetch`], with a panic turned into THIS title's failure.
+///
+/// A download is the most hostile path the app has (a server's bytes, a peer's,
+/// a disk that fills up), and the owner's rule is that a download that goes
+/// wrong never takes the app down: one title fails with its cause, and the
+/// queue goes on. The panic is NOT hidden — its message is the cause the person
+/// reads and the `error!` line the log keeps — it only stops at the title it
+/// belongs to. A panic while the worker is being stopped is the shutdown's
+/// (the runtime going away under a request), not a verdict about the track:
+/// the row stays `active` for the next start, exactly as an interruption.
+fn fetch_guarded(
+    shared: &Shared,
+    store: &Cache,
+    owner: &str,
+    job: &nz_cache::DownloadJob,
+    downloader: &Arc<dyn Downloader>,
+) -> Result<Fetched, Outcome> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fetch(shared, store, owner, job, downloader)
+    })) {
+        Ok(result) => result,
+        Err(_) if shared.stop.stopped() => Err(Outcome::Interrupted),
+        Err(payload) => {
+            let message = panic_text(payload.as_ref());
+            error!(
+                track = job.track.as_str(),
+                %message,
+                "le téléchargement a planté : ce titre échoue, la file continue"
+            );
+            Err(Outcome::Failed(format!(
+                "erreur interne du téléchargement ({message})"
+            )))
+        }
+    }
+}
+
+/// The text a panic carried (`panic!("…")` gives a `&str` or a `String`).
+pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "cause inconnue".to_owned())
 }
 
 /// Reserve the `.part`, let the fetcher fill it, then publish it — the store's

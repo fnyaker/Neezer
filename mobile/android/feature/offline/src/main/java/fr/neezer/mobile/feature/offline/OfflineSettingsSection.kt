@@ -133,6 +133,7 @@ fun OfflineSettingsSection(
                 else -> Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.l)) {
                     QueueCard(model, state)
                     QualityCard(model, state)
+                    LowerCopyCard(model, state)
                     StorageCard(model, state)
                     PlayCacheCard(model, state)
                     DownloadsRow(state) { downloadsOpen = true }
@@ -294,6 +295,33 @@ private fun QualityCard(model: DownloadsModel, state: DownloadsModel.State) {
                     onSelect = { model.setQuality(rung) },
                 )
             }
+        }
+    }
+}
+
+/**
+ * `offline.preferServerQuality`: what plays when the downloaded copy is BELOW
+ * the rung the player wants (an album taken at Opus 128, a player at 320).
+ * Offline, the copy always plays.
+ */
+@Composable
+private fun LowerCopyCard(model: DownloadsModel, state: DownloadsModel.State) {
+    val server = state.settings?.preferServerQuality ?: false
+    NzCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+            Text("Copie téléchargée de qualité inférieure", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
+            ChoiceRow(
+                label = "Jouer la copie téléchargée",
+                hint = "Aucune donnée utilisée",
+                selected = !server,
+                onSelect = { model.setPreferServerQuality(false) },
+            )
+            ChoiceRow(
+                label = "Charger la qualité voulue",
+                hint = "Depuis le serveur quand il est joignable",
+                selected = server,
+                onSelect = { model.setPreferServerQuality(true) },
+            )
         }
     }
 }

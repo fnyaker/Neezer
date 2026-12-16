@@ -289,7 +289,7 @@ fn on_device(
 ) -> Option<(PathBuf, bool)> {
     // A set download is stored under the stream id, the row under its UUID:
     // the alias is followed, or the warmer fetched a title already kept whole.
-    if let Some(path) = super::source::downloaded(core, track.as_str()) {
+    if let Some(path) = super::source::downloaded_for(core, track.as_str(), quality) {
         return Some((path, true));
     }
     core.cache()

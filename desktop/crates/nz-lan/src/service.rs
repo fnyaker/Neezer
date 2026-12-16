@@ -2013,7 +2013,7 @@ impl Driver {
             self.shared.index.version(),
             self.shared.index.sets_version(),
         );
-        self.shared.index.refresh();
+        self.shared.index.refresh_if_changed();
         let after = (
             self.shared.index.version(),
             self.shared.index.sets_version(),

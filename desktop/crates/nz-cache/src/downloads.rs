@@ -25,6 +25,23 @@ use tracing::debug;
 
 use crate::{Cache, Quality, Result, TrackId, now_ms, parse_quality, quality_name, track_digest};
 
+/// A row whose file can be played: published (`done`), or a re-download still
+/// holding its older copy — the file's extension names another quality than the
+/// row asks for (a fresh reservation's file is named for the row's own quality,
+/// and is not on the disk before it is published). On the `downloads` table
+/// aliased `d`.
+const PLAYABLE: &str = "(d.state = 'done' OR (d.file IS NOT NULL \
+     AND substr(d.file, length(d.file) - length(d.quality)) != '.' || d.quality))";
+
+/// The quality a published file is named for (`<digest>.<QUALITY>`).
+fn quality_of_file(file: &str) -> Option<Quality> {
+    let (_, extension) = file.rsplit_once('.')?;
+    if extension == "part" {
+        return None;
+    }
+    parse_quality(extension)
+}
+
 /// Where a download is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DownloadState {
@@ -181,6 +198,32 @@ impl<'a> Downloads<'a> {
                 )?;
             }
             Ok(linked)
+        })
+    }
+
+    /// Asks every title of a set again at `quality` (« Retélécharger en… »).
+    ///
+    /// A title already on the device at another quality goes back to
+    /// `pending` with its file KEPT: it plays (and counts as downloaded) until
+    /// the new file is published, which then deletes it (`reserve` keeps it,
+    /// `publish` replaces it). A title being fetched right now is left to
+    /// finish. Returns how many titles were queued again.
+    pub fn requalify_set(
+        &self,
+        owner: &str,
+        kind: &str,
+        ident: &str,
+        quality: Quality,
+    ) -> Result<usize> {
+        self.cache.write(|cache, conn| {
+            cache.exec(
+                conn,
+                "UPDATE downloads SET quality = ?4, state = 'pending', error = NULL \
+                 WHERE owner = ?1 AND state != 'active' AND quality != ?4 \
+                   AND track IN (SELECT track FROM download_members \
+                                 WHERE owner = ?1 AND kind = ?2 AND ident = ?3)",
+                params![owner, kind, ident, quality_name(quality)],
+            )
         })
     }
 
@@ -372,6 +415,7 @@ impl<'a> Downloads<'a> {
         fs::write(&partial, b"")?;
         let file = format!("{digest}.{}", quality_name(quality));
 
+        let offline = self.cache.offline_dir();
         let previous = self.cache.write(|cache, conn| {
             let previous: Option<String> = cache
                 .query_optional(
@@ -381,15 +425,30 @@ impl<'a> Downloads<'a> {
                     |row| row.get(0),
                 )?
                 .flatten();
+            // A copy at ANOTHER quality that is really on the disk (a
+            // re-download, `requalify_set`) stays the row's file until the new
+            // one is published: the title keeps playing offline meanwhile, and
+            // `publish` deletes it once the new file is in place.
+            let keep = previous.as_deref().filter(|previous| {
+                *previous != file
+                    && quality_of_file(previous).is_some()
+                    && offline.join(previous).is_file()
+            });
             cache.exec(
                 conn,
                 "INSERT INTO downloads(owner, track, quality, file, bytes, state, error, added_at) \
                  VALUES(?1, ?2, ?3, ?4, NULL, 'active', NULL, ?5) \
                  ON CONFLICT(owner, track) DO UPDATE SET quality = excluded.quality, \
                  file = excluded.file, bytes = NULL, state = 'active', error = NULL",
-                params![owner, track.as_str(), quality_name(quality), file, now_ms()],
+                params![
+                    owner,
+                    track.as_str(),
+                    quality_name(quality),
+                    keep.unwrap_or(&file),
+                    now_ms()
+                ],
             )?;
-            Ok(previous)
+            Ok(if keep.is_some() { None } else { previous })
         })?;
 
         if let Some(previous) = previous
@@ -646,19 +705,35 @@ impl<'a> Downloads<'a> {
         let row = self.cache.read(|conn| {
             self.cache.query_optional(
                 conn,
-                "SELECT file, quality FROM downloads \
-                 WHERE owner = ?1 AND track = ?2 AND state = 'done'",
+                &format!(
+                    "SELECT file, quality, state FROM downloads d \
+                     WHERE owner = ?1 AND track = ?2 AND {PLAYABLE}"
+                ),
                 params![owner, track.as_str()],
-                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
         })?;
-        let Some((file, quality)) = row else {
+        let Some((file, quality, state)) = row else {
             return Ok(None);
         };
-        let (Some(file), Some(quality)) = (file, parse_quality(&quality)) else {
+        let Some(file) = file else {
+            return Ok(None);
+        };
+        // A re-download in progress: the row asks for the new quality, the file
+        // is still the older copy, and that copy is what plays (its own rung).
+        let Some(quality) = quality_of_file(&file).or_else(|| parse_quality(&quality)) else {
             return Ok(None);
         };
         let path = self.cache.offline_dir().join(&file);
+        if !path.is_file() && state != DownloadState::Done.as_str() {
+            return Ok(None);
+        }
         if !path.is_file() {
             self.mark(
                 owner,
@@ -722,7 +797,7 @@ impl<'a> Downloads<'a> {
         self.cache.read(|conn| {
             self.cache.rows(
                 conn,
-                "SELECT track FROM downloads WHERE owner = ?1 AND state = 'done'",
+                &format!("SELECT track FROM downloads d WHERE owner = ?1 AND {PLAYABLE}"),
                 params![owner],
                 |row| row.get::<_, String>(0),
             )
@@ -827,6 +902,94 @@ mod tests {
             downloads.published("another-owner")?.is_empty(),
             "the set is per account, like every other row"
         );
+        Ok(())
+    }
+
+    /// **« Retélécharger en… » never leaves a title unplayable.** A set at
+    /// Opus 128 is asked again at Opus 320: the title goes back to the queue at
+    /// 320, and until the new file lands the 128 copy is still what `local`
+    /// answers (at ITS rung), still listed as published, and still on the disk
+    /// after the 320 reservation. Publishing the 320 file deletes the 128 one.
+    /// A second requalify to the same rung queues nothing.
+    #[test]
+    fn a_redownload_keeps_the_older_copy_playable_until_the_new_one_lands() -> Result<()> {
+        let dir = TempDir::new("dl-requalify");
+        let cache = dir.open();
+        let downloads = cache.downloads();
+        let id = TrackId::new("a");
+        downloads.add_set(
+            "42",
+            "playlist",
+            "p1",
+            "Soirée",
+            &[DownloadTrack {
+                track: id.clone(),
+                quality: Quality::Opus128,
+            }],
+        )?;
+        let partial = downloads.reserve("42", &id, Quality::Opus128)?;
+        fs::write(&partial, vec![1u8; 100])?;
+        let old = downloads.complete("42", &id, 100)?;
+
+        assert_eq!(
+            downloads.requalify_set("42", "playlist", "p1", Quality::Opus320)?,
+            1
+        );
+        let jobs = downloads.pending("42", 10)?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].quality, Quality::Opus320, "queued at the new rung");
+        assert_eq!(
+            downloads.local("42", &id)?,
+            Some((old.clone(), Quality::Opus128))
+        );
+        assert_eq!(downloads.published("42")?, vec!["a".to_owned()]);
+        assert_eq!(
+            downloads.sets("42")?[0].done,
+            0,
+            "the set counts the re-download"
+        );
+
+        let partial = downloads.reserve("42", &id, Quality::Opus320)?;
+        assert!(old.is_file(), "the reservation keeps the older copy");
+        assert_eq!(
+            downloads.local("42", &id)?,
+            Some((old.clone(), Quality::Opus128))
+        );
+
+        fs::write(&partial, vec![2u8; 300])?;
+        let new = downloads.complete("42", &id, 300)?;
+        assert_ne!(new, old);
+        assert!(
+            !old.exists(),
+            "the older copy goes once the new one is in place"
+        );
+        assert_eq!(downloads.local("42", &id)?, Some((new, Quality::Opus320)));
+        assert_eq!(downloads.sets("42")?[0].done, 1);
+        assert_eq!(
+            downloads.requalify_set("42", "playlist", "p1", Quality::Opus320)?,
+            0
+        );
+        Ok(())
+    }
+
+    /// A re-download that FAILS keeps the older copy: still local, still
+    /// published, with the failure's cause on the row.
+    #[test]
+    fn a_failed_redownload_keeps_the_older_copy() -> Result<()> {
+        let dir = TempDir::new("dl-requalify-failed");
+        let cache = dir.open();
+        let downloads = cache.downloads();
+        let id = TrackId::new("b");
+        downloads.add_set("42", "album", "a1", "Album", &[one("b")])?;
+        let partial = downloads.reserve("42", &id, Quality::Opus320)?;
+        fs::write(&partial, vec![1u8; 10])?;
+        let old = downloads.complete("42", &id, 10)?;
+
+        downloads.requalify_set("42", "album", "a1", Quality::Flac)?;
+        let _ = downloads.reserve("42", &id, Quality::Flac)?;
+        downloads.mark("42", &id, DownloadState::Failed, Some("HTTP 503"))?;
+        assert_eq!(downloads.local("42", &id)?, Some((old, Quality::Opus320)));
+        assert_eq!(downloads.published("42")?, vec!["b".to_owned()]);
         Ok(())
     }
 

@@ -47,6 +47,9 @@ class NzApplication : Application() {
         // token, and the next Réglages visit asks again — which is what makes the
         // administrator categories reappear once the link is back.
         processScope.launch { restoreSession() }
+        // Why the previous process ended, when Android ended it (a kill, a native
+        // crash, an ANR): written to « Dernier incident ». Off the main thread.
+        processScope.launch { ExitReasons.record(this@NzApplication) }
         // A process Android killed while the player played or was lent leaves a
         // flag behind; it is read here, ONCE per process, before anything below
         // writes it again (the battery-exemption offer, MainActivity).

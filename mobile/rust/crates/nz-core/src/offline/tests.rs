@@ -1231,3 +1231,80 @@ fn the_label_index_agrees_with_the_scan() {
     assert_eq!(compared, 4_200);
     assert_eq!(index.len(), 4_100, "every labelled id once");
 }
+
+/// A listener that throws, as a Kotlin callback reaches Rust: a panic.
+struct Throws;
+
+impl ProgressSink for Throws {
+    fn progress(&self, _state: &OfflineState) {
+        panic!("l'écouteur Kotlin a levé une exception");
+    }
+
+    fn failure(&self, _key: &str, _cause: &str) {
+        panic!("l'écouteur Kotlin a levé une exception");
+    }
+}
+
+/// Counts what it is told.
+#[derive(Default)]
+struct Counts(std::sync::atomic::AtomicUsize);
+
+impl ProgressSink for Counts {
+    fn progress(&self, _state: &OfflineState) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn failure(&self, _key: &str, _cause: &str) {}
+}
+
+/// **A listener that fails never stops the downloads' progress.** A Kotlin
+/// callback that throws is a panic on the `nz-offline` thread; it used to end
+/// that thread, and from then on no screen, notification or « téléchargé » row
+/// moved again for the whole process.
+///
+/// Measured: the throwing listener is told first, every time, and the counting
+/// one still hears the download through to its end (≥ 2 values after the
+/// subscribe's own). Before the fix: the first publication killed the thread,
+/// and the counter stayed at the subscribe's single value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_listener_never_stops_the_progress() {
+    let scratch = Scratch::new("throwing-listener");
+    let server = Fake::start(
+        None,
+        stream_bodies(&["301", "302"], 8 * 1024),
+        playlist_json("7", "Écoute", &["301", "302"]),
+    );
+    let core = core_for(&server, &scratch).await;
+    let offline = Offline::start(Arc::clone(&core));
+    offline.subscribe(Arc::new(Throws));
+    let counts = Arc::new(Counts::default());
+    offline.subscribe(Arc::clone(&counts) as Arc<dyn ProgressSink>);
+    let told_at_subscribe = counts.0.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(told_at_subscribe, 1, "the subscribe paints at once");
+
+    offline
+        .add_set("playlist", "7", "OPUS_320", "", "")
+        .await
+        .expect("the set is queued");
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            offline
+                .state()
+                .sets
+                .first()
+                .is_some_and(|set| set.done == 2 && set.settled())
+        })
+        .await,
+        "the set downloads: {:?}",
+        offline.state().sets
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            counts.0.load(std::sync::atomic::Ordering::Relaxed) >= told_at_subscribe + 2
+        })
+        .await,
+        "the progress kept reaching the other listener: {} value(s)",
+        counts.0.load(std::sync::atomic::Ordering::Relaxed)
+    );
+    offline.shutdown();
+}
