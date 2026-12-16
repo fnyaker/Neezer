@@ -1703,6 +1703,65 @@ fn a_stall_after_the_retries_is_a_pause_not_an_endless_buffering() {
     player.shutdown();
 }
 
+/// **A pause during a retry IS a pause, at once, and the retry does not undo
+/// it.** The server says "not archived yet" (`409`), the row reads BUFFERING
+/// (« reprise »); the person pauses (or a call takes the focus, or the headset
+/// key): the transport must say PAUSED now — Media3 maps BUFFERING to "play
+/// when ready", so the pause was invisible to the controller and to the
+/// headset key (v1.6.26 `NzMediaServiceTest`: focus and headset tests failed
+/// together). The server then answers: the retry reopens the row PAUSED, no
+/// audio, and Play plays it. Fails on the old code: BUFFERING after the pause,
+/// then audio under a paused transport once the retry lands.
+#[test]
+fn a_pause_during_a_retry_is_a_pause_and_the_retry_keeps_it() {
+    let dir = TempDir::new("retry-pause");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.refuse("a", "409");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.state == PlayState::Buffering
+    });
+    player.command(Command::Pause, 2);
+    let paused = pump_until(&mut sink, &player, 1.0, |snapshot| {
+        snapshot.state != PlayState::Buffering
+    });
+    assert_eq!(paused.state, PlayState::Paused, "the pause shows at once");
+    bench.admit("a");
+    let from = bench.requests();
+    // The retry budget's first steps (2 then 5 s) are well inside 12 s.
+    let mut asked = false;
+    let mut loud = 0.0f32;
+    for _ in 0..12 {
+        let frames = pump(&mut sink, 1.0);
+        asked |= bench.since(from).iter().any(|r| r.target().contains("/a"));
+        loud = loud.max(peak(&frames));
+        assert_eq!(
+            player.snapshot().state,
+            PlayState::Paused,
+            "it stays paused"
+        );
+    }
+    println!("MEASURE retry-pause: retried {asked}, peak while paused {loud}");
+    assert!(
+        loud < 1e-3,
+        "no audio under a paused transport: peak {loud}"
+    );
+    player.command(Command::Play, 3);
+    pump_until_audio(&mut sink, &player, 10.0, 0.2);
+    player.shutdown();
+}
+
 /// **A title restored at a position plays from there even when the server has
 /// not archived it**: the whole body is asked (which starts the server's
 /// download) and the head is decoded away up to the position.

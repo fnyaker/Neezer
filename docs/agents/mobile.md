@@ -9173,6 +9173,27 @@ test qui échoue sur l'ancien code (`player/tests/rules.rs`) :
 Règle : un test de lecture qui ne passe que par le banc FLAC ne prouve rien pour le vrai serveur
 (Opus généré, sans longueur, `X-NS-Error`, `409`) — rejouer le scénario contre `perf_api --serve`.
 
+**Une pause pendant une reprise EST une pause** (2026-12-16, v1.6.26, CI Mobile tag, run
+49777245857). `play_state()` donnait `BUFFERING` dès que `retrying` était vrai, même en pause, et
+`NzPlayer` publie `BUFFERING` comme `playWhenReady = true` : une perte de focus ou la touche du
+casque pendant une reprise mettait le Rust en pause sans que le contrôleur Media3 le voie
+(`a_transient_focus_loss_pauses_and_the_gain_resumes` et `the_headset_keys_work_with_the_screen_off`
+tombés ensemble, même SHA vert sur `master` : intermittent, il faut une faute au bon moment). Et
+`retry_current` rechargeait avec `autoplay = true` : le son repartait sous un transport « en
+pause ». Règle : **l'intention de la personne (`state.playing()`) passe avant `retrying`** —
+`Paused` d'abord, `BUFFERING` seulement si elle veut jouer, et une reprise rouvre le titre dans
+l'état où elle l'a laissé. Tenu par `a_pause_during_a_retry_is_a_pause_and_the_retry_keeps_it`
+(échoue sur l'ancien code : `BUFFERING` après la pause ; mesuré sur le correctif : reprise faite,
+crête 0 pendant 12 s de pause, puis Lecture rend le son). Le test de focus rend son focus dans un
+`finally` : gardé après un échec, il laissait le service en perte transitoire pour le test suivant
+(Media3 lit alors la touche du casque comme « lecture »). Le CI de la PR #530 a refait tomber le test de focus
+seul (le casque passait) : **une demande de focus refusée est redemandée** (toutes les 500 ms,
+20 fois au plus, tant que la musique joue ; `FocusController.retry`). Avant, un refus (Android 15
+refuse le focus à une app ni au premier plan ni en service de premier plan, et Media3 ne prend le
+premier plan qu'à sa notification) laissait toute la séance sans focus. Si le test retombe, son
+message porte la pile de focus de `dumpsys audio` et les refus `NzFocus` : lire ces lignes avant
+toute nouvelle théorie.
+
 ### NC3 — « Pour toi » joue un autre titre ; YouTube ne joue pas (2026-11-30, v1.6.11)
 
 1. **Un tap « Pour toi » jouait le premier titre de la radio, pas celui touché.** L'accueil met

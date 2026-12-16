@@ -265,6 +265,11 @@ impl Bench {
             .insert(id.to_owned(), code.to_owned());
     }
 
+    /// The server answers `id` again: a refusal set by [`Bench::refuse`] lifts.
+    pub fn admit(&self, id: &str) {
+        self.state.refused.lock().unwrap().remove(id);
+    }
+
     /// `id` is a cold title (see [`BenchState::cold`]).
     pub fn cold(&self, id: &str) {
         self.state.cold.lock().unwrap().insert(id.to_owned());
