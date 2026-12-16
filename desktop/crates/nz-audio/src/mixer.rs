@@ -90,6 +90,17 @@ pub(crate) const MAX_FADING: usize = 4;
 /// The shortest pause/play ramp: below this a ramp is a click with extra steps.
 pub(crate) const MIN_TRANSPORT_RAMP_S: f64 = 0.010;
 
+/// Seconds a voice must hold before its first sample plays: half of its 0.5 s
+/// ring. Played from its first decoded packet, a voice starved when the device
+/// pulled faster than its decoder had started — on the emulator, one underrun
+/// 518 ms after the tap, at 0.00 s of the first title, with no device xrun
+/// (`NzMediaServiceTest.the_queue_advances_through_three_titles`, run
+/// 49745596126). `AudioTrack` starts at a full buffer by default
+/// (`getStartThresholdInFrames`), Media3 waits for 1 s of local media
+/// (`DefaultLoadControl`); a quarter second costs only its decoding time, far
+/// below the device's own 500 ms buffer.
+pub(crate) const PREROLL_S: f64 = 0.25;
+
 /// The transport gain: what a soft pause rides down to 0 before the mixer
 /// really stops, and a play rides back up from 0 (« Adoucir les changements
 /// manuels », over half `fade.skipSeconds`). It is a TRANSITION gain on the
@@ -601,6 +612,10 @@ pub(crate) struct Mixer {
     /// Has the current voice produced at least one sample? Before that, an empty
     /// ring is buffering, not an underrun.
     started: bool,
+    /// Frames a voice must hold before its first sample is played
+    /// ([`PREROLL_S`]); `0` in this module's unit tests, which feed voices a
+    /// frame at a time.
+    preroll: usize,
     /// The voice whose `Ended` note was already sent.
     ended_gen: Option<u64>,
     /// Scratch for the outgoing voice of a fade, interleaved stereo.
@@ -665,6 +680,11 @@ impl Mixer {
                 outgoing: Fading::new(),
                 skip_in_ms: None,
                 started: false,
+                preroll: if cfg!(test) {
+                    0
+                } else {
+                    (PREROLL_S * f64::from(sample_rate)).round() as usize
+                },
                 ended_gen: None,
                 spare,
                 reported_media: 0,
@@ -1246,10 +1266,13 @@ impl Mixer {
             return 0;
         }
 
-        // 3. The current voice.
+        // 3. The current voice. Not started yet, it waits for its pre-roll: a
+        // voice played from its first decoded packet starved as soon as the
+        // device pulled faster than the decoder had started (`PREROLL_S`).
         let mut rendered = 0usize;
         if let Some(current) = self.current.as_mut() {
-            while rendered < limit {
+            let waiting = !self.started && !current.voice.primed(self.preroll);
+            while !waiting && rendered < limit {
                 match current.voice.frame() {
                     Some((left, right)) => {
                         out[(start + rendered) * 2] = left;
@@ -1402,6 +1425,56 @@ mod tests {
         mixer.render(&mut out);
         assert_eq!(shared.underruns(), 2, "one per buffer, not one per sample");
         assert_eq!(note_rx.pop().unwrap(), MixerNote::Underrun);
+    }
+
+    /// A voice waits for its pre-roll before its first sample: a lone decoded
+    /// packet no longer starts it (it starved right after, run 49745596126),
+    /// the wait is buffering and never an underrun, and a track shorter than
+    /// the pre-roll still plays once its decoder ended. Old code: the first
+    /// render played the four frames, the second counted an underrun.
+    #[test]
+    fn a_voice_waits_for_its_preroll_and_never_starves_at_its_start() {
+        let shared = Arc::new(MixerShared::new(48_000, 1.0));
+        shared.set_paused(false);
+        let (note_tx, _note_rx) = RingBuffer::new(64);
+        let (mut mixer, mut cmds, _party, _gain) = Mixer::new(
+            Arc::clone(&shared),
+            note_tx,
+            Settings::new(),
+            crate::tap::Tap::pair(crate::tap::TAP_FRAMES).0,
+            48_000,
+        );
+        mixer.preroll = (PREROLL_S * 48_000.0) as usize;
+        let (mut producer, consumer, _status) = voice_ring(48_000, 0.5, 1, 0.0);
+        cmds.push(MixerCmd::InstallCurrent(Some(consumer))).unwrap();
+        let mut out = vec![0.0f32; 480 * 2];
+
+        // One packet decoded: not played, not an underrun.
+        producer.push(&[0.5; 960 * 2]);
+        mixer.render(&mut out);
+        mixer.render(&mut out);
+        assert!(out.iter().all(|s| *s == 0.0), "a lone packet is held");
+        assert_eq!(shared.underruns(), 0);
+
+        // The pre-roll is there: the first buffer is audio, all of it.
+        producer.push(&vec![0.5; 12_000 * 2]);
+        mixer.render(&mut out);
+        assert!(out.iter().all(|s| *s != 0.0), "the whole buffer plays");
+        assert_eq!(shared.underruns(), 0);
+
+        // A track shorter than the pre-roll plays once its decoder ended.
+        let (mut short, consumer, status) = voice_ring(48_000, 0.5, 2, 0.0);
+        cmds.push(MixerCmd::InstallCurrent(Some(consumer))).unwrap();
+        short.push(&[0.25; 100 * 2]);
+        // The voice it replaced leaves on its 60 ms cut (six buffers).
+        for _ in 0..8 {
+            mixer.render(&mut out);
+        }
+        assert!(out.iter().all(|s| *s == 0.0), "held until its decoder ends");
+        status.finish();
+        mixer.render(&mut out);
+        assert_eq!(out[0], 0.25, "the short track is heard");
+        assert_eq!(shared.underruns(), 0);
     }
 
     #[test]

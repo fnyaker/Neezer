@@ -711,13 +711,17 @@ mod tests {
             "the track started"
         );
         engine.play();
-        // Rendered, not slept: the mixer only needs buffers, and the close must
-        // land while the prefetch is still in its quiet period.
+        // Rendered until the first sound: the mixer holds a voice until its
+        // pre-roll is decoded (`nz-audio` `PREROLL_S`), and this body comes over
+        // a slow link. The prefetch stays parked meanwhile: the playhead's
+        // 60 s body is still arriving, so the User lane is busy.
         let mut buffer = vec![0f32; 480 * 2];
         let mut heard = 0.0f32;
-        for _ in 0..20 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while heard <= 0.001 && Instant::now() < deadline {
             sink.render(&mut buffer);
             heard = heard.max(buffer.iter().fold(0.0f32, |top, s| top.max(s.abs())));
+            std::thread::sleep(Duration::from_millis(5));
         }
         assert!(heard > 0.001, "the playing track was audible ({heard:.4})");
         assert!(
