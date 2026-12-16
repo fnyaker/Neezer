@@ -787,6 +787,17 @@ callback: one xrun, before the chosen row's first sample, nothing heard. `aa.rs`
 the xruns of that restart out of `underruns()` (logged instead) until the stream has read one whole
 buffer or twice its duration has passed; every later xrun counts as before.
 
+**A voice waits for its pre-roll before its first sample (2026-12-16).** The same test went red
+once more with `+518 ms sur tone3-1 à 0.00 s : total 1, dont appareil 0` (run 49745596126): a
+MIXER starvation, not a device xrun. The mixer played a voice from its first decoded packet, so a
+decoder that had not yet found its pace starved it in the very first buffers. `nz-audio`'s mixer
+now holds a voice until it has `PREROLL_S` (0.25 s, half its ring) decoded or its decoder ended;
+the wait is buffering, never an underrun. AudioTrack starts at a full buffer by default
+(`getStartThresholdInFrames`), Media3 waits for 1 s of local media (`DefaultLoadControl`). Cost
+measured on a local FLAC (`click_to_first_sample_from_a_local_file_is_under_50_ms`, debug): median
+1.2 → 2.3 ms. The lib's unit tests run with a pre-roll of 0 (they feed a frame at a time) except
+`a_voice_waits_for_its_preroll_and_never_starves_at_its_start`, red on the old code.
+
 **The nightly crawler is the net under T1's gate.** `mobile/tools/release-journey.sh` walks eight
 known doors deterministically; the crashes nobody scripted need a crawler, so `mobile/tools/monkey.sh`
 boots through `emu.sh`, installs the universal RELEASE APK, signs it in through `release-signin.sh`,

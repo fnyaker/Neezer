@@ -130,6 +130,16 @@ impl VoiceConsumer {
         self.status.is_ended()
     }
 
+    /// May the mixer start popping this voice? Once `preroll` frames are
+    /// decoded (capped below the ring's capacity, which a decoder pushing whole
+    /// packets may never fill to the last frame), or once the decoder ended (a
+    /// track shorter than the pre-roll). See `mixer.rs#PREROLL_S`.
+    pub(crate) fn primed(&self, preroll: usize) -> bool {
+        let capacity = self.ring.buffer().capacity() / 2;
+        let wanted = preroll.min(capacity * 9 / 10);
+        self.ring.slots() / 2 >= wanted || self.is_ended()
+    }
+
     /// The voice died on an error, not on the end of its track.
     pub(crate) fn is_failed(&self) -> bool {
         self.status.is_failed()
