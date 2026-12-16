@@ -77,6 +77,11 @@ pub const KEY_SET_PREFIX: &str = "offline.set.";
 /// reads unchanged: a missing blob is an empty list.
 pub const KEY_ALIAS_PREFIX: &str = "offline.alias.";
 
+/// `offline.preferServerQuality`: a downloaded copy BELOW the rung the player
+/// wants is skipped for the server's (when it is reachable). Off by default: the
+/// copy plays, which is what a download is for. A device setting.
+pub const KEY_PREFER_SERVER_QUALITY: &str = "offline.preferServerQuality";
+
 /// The idle loop's period: a download that finishes is reported within a second,
 /// and an idle app costs one integer comparison every two (the same trade
 /// `nz-offline`'s own worker makes).
@@ -634,7 +639,40 @@ impl Offline {
             play_cache_cap: settings.play_cache_cap,
             prefetch: self.prefetch(),
             prefetch_count: self.prefetch_count(),
+            prefer_server_quality: self
+                .inner
+                .core
+                .cache()
+                .kv()
+                .get::<bool>(KEY_PREFER_SERVER_QUALITY)
+                .unwrap_or(false),
         }
+    }
+
+    /// « Copie téléchargée de qualité inférieure » : play it, or ask the server.
+    pub fn set_prefer_server_quality(&self, on: bool) -> Result<(), CoreError> {
+        self.inner
+            .core
+            .set_local_setting(KEY_PREFER_SERVER_QUALITY, serde_json::Value::from(on))
+            .map(|_| ())
+    }
+
+    /// « Retélécharger en… »: every title of a set fetched again at `quality`,
+    /// each older copy playing until its new file lands (`nz-cache`'s
+    /// `requalify_set`). Returns at once; the worker says the rest.
+    pub fn requalify_set(&self, kind: &str, id: &str, quality: &str) -> Result<(), CoreError> {
+        let quality = Quality::parse(Some(quality)).ok_or_else(|| CoreError::Internal {
+            detail: format!("qualité inconnue : {quality}"),
+        })?;
+        let id = if kind == "track" {
+            self.stored_key(id)
+        } else {
+            id.to_owned()
+        };
+        self.configure();
+        self.inner.worker.requalify_set(kind, &id, quality);
+        self.wake();
+        Ok(())
     }
 
     /// `cache.prefetch`, as the warmer reads it.

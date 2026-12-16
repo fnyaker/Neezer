@@ -2716,9 +2716,11 @@ first.
 - **A track in three set pages answers ONE cover.** `Meta` is per track, so three playlists whose
   members are the same tracks pin one sleeve; giving each playlist its own eight tracks (out of the
   2 000) is what makes three lists look like three lists offline.
-- **The LAN index re-reads `nz-cache` on its own 5 s timer.** A download is `Local` for the node one
-  refresh later (`REFRESH_EVERY`), so "the phone plays what it took" waits for the index version,
-  never for a sleep.
+- **The LAN index checks `nz-cache` on its own 5 s timer, and re-reads it only when it changed.** A
+  download is `Local` for the node one refresh later (`REFRESH_EVERY`), so "the phone plays what it
+  took" waits for the index version, never for a sleep. The timer calls `refresh_if_changed`
+  (`PRAGMA data_version`, then a fingerprint of the rows; a full pass every `FULL_CHECK_EVERY`):
+  an idle tick is 1 statement on 8 000 downloads instead of a 200–500 ms rebuild on a phone.
 - **`cargo ndk` by hand links the SHARED libc++ — on an example too.** The pushed binary died with
   `CANNOT LINK EXECUTABLE … "libc++_shared.so" not found`; the project's recipe
   (`CXXSTDLIB=c++_static`, `-C link-arg=-lc++abi`, `build-android.sh`'s) gives a binary whose

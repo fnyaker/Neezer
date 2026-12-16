@@ -36,7 +36,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, Params};
 use tokio::sync::watch;
@@ -308,7 +308,27 @@ struct Inner {
     /// Statements THIS crate issued against the two databases, which is the
     /// acceptance's "≤ 5 statements to index 8 000 tracks".
     statements: AtomicU64,
+    /// What the last full pass saw, so the timer's pass can skip the work when
+    /// nothing moved ([`Index::refresh_if_changed`]).
+    seen: Mutex<Seen>,
 }
+
+/// The cheap signals of « nothing changed since the last full pass ».
+#[derive(Debug, Default)]
+struct Seen {
+    /// `PRAGMA data_version` of the read connection: it moves when ANOTHER
+    /// connection commits to `nz-cache`'s file, and never otherwise.
+    data_version: Option<i64>,
+    /// A fingerprint of the complete rows and of the sets, as last indexed.
+    rows: Option<u64>,
+    /// When the files were last checked on disk.
+    full_at: Option<Instant>,
+}
+
+/// How often the timer's pass checks the files on disk even when `nz-cache`
+/// did not move: a file deleted behind the app (storage cleaned by hand) is
+/// left out within this time.
+pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(300);
 
 impl fmt::Debug for Index {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -345,6 +365,7 @@ impl Index {
                 events: watch::channel(0).0,
                 hashed: watch::channel(0).0,
                 statements: AtomicU64::new(0),
+                seen: Mutex::new(Seen::default()),
             }),
         }
     }
@@ -361,15 +382,81 @@ impl Index {
     /// the downloads, the complete play-cache files, the hashes already paid for,
     /// and the download sets' summary.
     pub fn refresh(&self) {
+        self.refresh_with(true);
+    }
+
+    /// The timer's refresh: the full pass only when `nz-cache` moved.
+    ///
+    /// The 5 s timer used to run the full pass every time: on the owner's Pixel
+    /// 8 (1 628 titles, 2026-12-16) that was 200–500 ms each — about 1 800
+    /// `stat`s, up to twice as many again in `forget_stale_tags`, and four
+    /// statements — every 5 s, idle or not, with nothing changed. Now:
+    ///
+    /// - `nz-cache`'s file untouched since the last pass (`PRAGMA
+    ///   data_version`, one statement that reads no page): nothing else;
+    /// - the file moved but its complete rows and sets are the same (a queue
+    ///   save, a setting): the two reads, and no file is checked;
+    /// - otherwise, or every [`FULL_CHECK_EVERY`]: the full pass.
+    pub fn refresh_if_changed(&self) {
+        self.refresh_with(false);
+    }
+
+    fn refresh_with(&self, forced: bool) {
         let started = std::time::Instant::now();
+        let mut seen = self.inner.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let full_due = forced
+            || seen
+                .full_at
+                .is_none_or(|at| at.elapsed() >= FULL_CHECK_EVERY);
+        let data_version = self.data_version();
+        if !full_due && data_version.is_some() && data_version == seen.data_version {
+            return;
+        }
         let rows = self.complete_rows();
-        // One statement: every hash this device already holds.
-        self.inner.statements.fetch_add(1, Ordering::Relaxed);
-        let tags = self.inner.store.tags();
         // One statement: the sets, for their version (their members are read on
         // the request that serves them, so a `Sets` page costs what it sends).
         self.inner.statements.fetch_add(1, Ordering::Relaxed);
         let sets = self.inner.cache.downloads().sets(&self.inner.owner);
+        let fingerprint = sets.as_ref().ok().map(|sets| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            for row in &rows {
+                std::hash::Hash::hash(
+                    &(&row.track, row.index, &row.file, row.download),
+                    &mut hasher,
+                );
+            }
+            std::hash::Hash::hash(&sets_fingerprint(sets), &mut hasher);
+            std::hash::Hasher::finish(&hasher)
+        });
+        if !full_due && fingerprint.is_some() && fingerprint == seen.rows {
+            seen.data_version = data_version;
+            return;
+        }
+        seen.data_version = data_version;
+        seen.rows = fingerprint;
+        seen.full_at = Some(Instant::now());
+        drop(seen);
+        self.full_pass(started, rows, sets);
+    }
+
+    /// `PRAGMA data_version` on the read connection (counted as a statement).
+    fn data_version(&self) -> Option<i64> {
+        let read = self.inner.read.as_ref()?;
+        self.inner.statements.fetch_add(1, Ordering::Relaxed);
+        let conn = read.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+            .ok()
+    }
+
+    fn full_pass(
+        &self,
+        started: Instant,
+        rows: Vec<Row>,
+        sets: nz_cache::Result<Vec<nz_cache::DownloadSet>>,
+    ) {
+        // One statement: every hash this device already holds.
+        self.inner.statements.fetch_add(1, Ordering::Relaxed);
+        let tags = self.inner.store.tags();
 
         let mut items = self.build_items(rows);
         self.forget_stale_tags(&tags, &items);

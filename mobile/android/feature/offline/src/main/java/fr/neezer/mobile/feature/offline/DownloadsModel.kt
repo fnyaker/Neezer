@@ -395,6 +395,56 @@ class DownloadsModel(
         }
     }
 
+    /**
+     * « Retélécharger en… »: every title of [context] fetched again at
+     * [quality]. The set turns « running » at once (optimistic); each title
+     * keeps playing from its older copy until the new file lands.
+     */
+    fun requalify(context: String, quality: String) {
+        val previous = _state.value.set(context) ?: return
+        _state.update { state ->
+            state.copy(sets = state.sets.map { if (it.context == context) it.copy(running = true) else it })
+        }
+        scope.launch {
+            try {
+                val (kind, id) = splitContext(context)
+                withContext(io) { port.requalifySet(kind, id, quality) }
+                toast(
+                    "« ${previous.title.ifEmpty { context }} » : nouveau téléchargement en ${qualityLabel(quality)}",
+                    null,
+                    null,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state ->
+                    state.copy(sets = state.sets.map { if (it.context == context) previous else it })
+                }
+                toast("Nouveau téléchargement impossible : ${causeText(e)}", "Réessayer") {
+                    requalify(context, quality)
+                }
+            }
+        }
+    }
+
+    /** « Copie téléchargée de qualité inférieure » : play it, or ask the server. */
+    fun setPreferServerQuality(on: Boolean) {
+        val previous = _state.value.settings
+        _state.update { state ->
+            state.copy(settings = state.settings?.copy(preferServerQuality = on) ?: state.settings)
+        }
+        scope.launch {
+            try {
+                withContext(io) { port.setPreferServerQuality(on) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(settings = previous) }
+                toast("Réglage non enregistré : ${causeText(e)}", "Réessayer") { setPreferServerQuality(on) }
+            }
+        }
+    }
+
     /** Removes ONE downloaded title. */
     fun removeDownload(key: String) {
         val previous = _state.value

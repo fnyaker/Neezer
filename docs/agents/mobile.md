@@ -530,9 +530,28 @@ The rules that make a download's error unable to crash anything:
   (`Throwable`). Every scope the downloads run on carries `DownloadGuard.handler`: an uncaught
   exception in a `launch` there would reach the default handler and kill the process.
 
-Still open (measured in the same log): the LAN index refreshes its whole inventory every 5 s
-(`REFRESH_EVERY`), 200–500 ms each on the Pixel 8 — ~1 800 `stat` + up to ~3 600 more in
-`forget_stale_tags` — even with nothing changing.
+- **The LAN timer re-reads nothing when nothing changed.** The same log showed the index rebuilding
+  its whole inventory every 5 s (`REFRESH_EVERY`), 200–500 ms each on the Pixel 8 (~1 800 `stat`,
+  up to ~3 600 more in `forget_stale_tags`) with nothing changing. The timer now calls
+  `refresh_if_changed`: `PRAGMA data_version` unchanged → one statement and out; changed (any
+  write, a kv one too) → the rows are read and fingerprinted, and only a different fingerprint
+  pays the full pass. A full check still runs every `FULL_CHECK_EVERY` (300 s) for a file removed
+  behind the store's back. Measured on 8 000 downloads: idle pass 1 statement, kv write 4
+  statements and no version bump (`the_timer_refresh_does_nothing_when_nothing_changed`).
+
+### A download set can be cancelled, removed or fetched again in another quality (2026-12-16)
+
+- The download button opens a sheet (never a direct action: both delete files): while running,
+  « Annuler le téléchargement »; once settled, « Retirer des téléchargements » and « Retélécharger
+  en » one chip per quality (`requalify_set` → `Job::Requalify`, rows back to `pending`).
+- **A re-download never leaves a hole.** `reserve` keeps the older file in the row while the new
+  quality downloads; `local()`/`published()` treat a row whose file extension is not its asked
+  quality as playable (`PLAYABLE`), and `publish` deletes the older file only once the new one
+  landed. A failed re-download keeps the older copy (nz-cache tests).
+- **Lower copy vs wanted quality is the person's choice** (`offline.preferServerQuality`, Réglages
+  → « Copie téléchargée de qualité inférieure »). Default: play the copy (no data used). On: a
+  copy below the asked quality is skipped only while the server is online
+  (`source::plays_the_copy`; an equal or better copy never reads the setting).
 
 ### Auth, security, data
 

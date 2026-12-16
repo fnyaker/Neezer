@@ -232,6 +232,49 @@ fn the_index_derives_the_names_nz_cache_writes() {
 
 // --- indexing: time, statements, memory -------------------------------------
 
+/// **The 5 s timer costs nothing while nothing changes.** On the owner's Pixel 8
+/// (1 628 titles, 2026-12-16) every timer pass was the full one: 200–500 ms of
+/// `stat`s and four statements, every 5 s, idle or not.
+///
+/// Measured on 8 000 downloads: a timer pass with `nz-cache` untouched is **1
+/// statement** (`PRAGMA data_version`) and well under a millisecond; a write
+/// that is not the inventory's (a setting) costs the 3 reads and no file check
+/// (no `tags` statement, no version bump); a new download is listed by the very
+/// next timer pass.
+#[test]
+fn the_timer_refresh_does_nothing_when_nothing_changed() {
+    let fixture = Fixture::new("timer");
+    fixture.many_downloads(0, 8_000, 1_024);
+    let index = fixture.index();
+    index.refresh();
+    let version = index.version();
+
+    let before = index.statements();
+    let started = Instant::now();
+    index.refresh_if_changed();
+    let idle = started.elapsed();
+    assert_eq!(index.statements() - before, 1, "an idle pass is one PRAGMA");
+    assert_eq!(index.version(), version);
+    eprintln!("idle timer pass over 8 000 tracks: {idle:?}");
+
+    // A write elsewhere in the file: the rows are read, the disk is not.
+    fixture.cache.kv().set("un.reglage", &1).expect("a setting");
+    let before = index.statements();
+    index.refresh_if_changed();
+    assert_eq!(
+        index.statements() - before,
+        4,
+        "data_version, the two inventories and the sets — no tags read, no file checked"
+    );
+    assert_eq!(index.version(), version, "nothing the node serves moved");
+
+    // A real change is seen by the next pass.
+    fixture.download("41", nz_model::Quality::Flac, &[1u8; 512]);
+    index.refresh_if_changed();
+    assert_eq!(index.tracks(), 8_001, "the new download is listed");
+    assert!(index.version() > version);
+}
+
 /// Acceptance: "an 8 000-track cache indexed in ≤ 200 ms (counted SQL statements
 /// ≤ 5), `Index::memory()` ≤ 64 B per item".
 ///

@@ -117,6 +117,14 @@ class FakeOfflinePort : OfflinePort {
         calls += "setPrefetch:$on:$count"
     }
 
+    override suspend fun requalifySet(kind: String, id: String, quality: String) {
+        calls += "requalifySet:$kind:$id:$quality"
+    }
+
+    override suspend fun setPreferServerQuality(on: Boolean) {
+        calls += "setPreferServerQuality:$on"
+    }
+
     override suspend fun setPlayCacheCap(bytes: Long) {
         calls += "setPlayCacheCap:$bytes"
         failCap?.let { throw it }

@@ -62,6 +62,13 @@ enum Job {
         kind: String,
         ident: String,
     },
+    /// « Retélécharger en… »: every title of a set asked again at `quality`,
+    /// each older copy kept playable until its new file lands.
+    Requalify {
+        kind: String,
+        ident: String,
+        quality: Quality,
+    },
     DropTrack {
         track: String,
     },
@@ -508,6 +515,16 @@ impl Offline {
         Shared::lock(&self.shared.jobs).push_back(Job::DropSet {
             kind: kind.to_owned(),
             ident: ident.to_owned(),
+        });
+        self.shared.nudge();
+    }
+
+    /// Download a set again at another quality (`Job::Requalify`).
+    pub fn requalify_set(&self, kind: &str, ident: &str, quality: Quality) {
+        Shared::lock(&self.shared.jobs).push_back(Job::Requalify {
+            kind: kind.to_owned(),
+            ident: ident.to_owned(),
+            quality,
         });
         self.shared.nudge();
     }
@@ -1254,6 +1271,28 @@ fn apply(shared: &Shared, store: &Cache, owner: &str, job: Job) {
                 }
             }
         }
+        Job::Requalify {
+            kind,
+            ident,
+            quality,
+        } => match store
+            .downloads()
+            .requalify_set(owner, &kind, &ident, quality)
+        {
+            Ok(count) => {
+                shared.publish(|snapshot| {
+                    snapshot.note = Some(format!(
+                        "{count} titre{} à retélécharger",
+                        if count > 1 { "s" } else { "" }
+                    ));
+                });
+            }
+            Err(error) => {
+                let cause = format!("nouveau téléchargement impossible : {error}");
+                warn!(%cause);
+                shared.publish(|snapshot| snapshot.note = Some(cause));
+            }
+        },
         Job::DropTrack { track } => {
             let id = TrackId::new(track.clone());
             match store.downloads().remove(owner, &id) {

@@ -1247,3 +1247,82 @@ fn a_panicking_download_fails_its_title_and_the_queue_goes_on() {
     assert_eq!(fetched.load(std::sync::atomic::Ordering::Relaxed), 3);
     service.shutdown();
 }
+
+/// Serves whatever quality it is asked for, and counts the asks per quality.
+#[derive(Default)]
+struct AtAskedQuality {
+    asked: std::sync::Mutex<Vec<Quality>>,
+}
+
+impl Downloader for AtAskedQuality {
+    fn fetch(
+        &self,
+        _track: &TrackId,
+        quality: Quality,
+        part: &std::path::Path,
+        _stop: &Stop,
+        progress: &mut dyn Progress,
+    ) -> Result<Fetched, Outcome> {
+        self.asked.lock().unwrap().push(quality);
+        std::fs::write(part, vec![0x44u8; 256])
+            .map_err(|error| Outcome::Failed(format!("écriture : {error}")))?;
+        progress.total(Some(256));
+        progress.written(256);
+        Ok(Fetched {
+            bytes: 256,
+            quality,
+        })
+    }
+}
+
+/// **« Retélécharger en… »**: a set downloaded at Opus 128 is fetched again at
+/// Opus 320 — every title asked once more at the new rung, the published files
+/// now Opus 320, and the title stayed playable (listed as downloaded) the whole
+/// time.
+#[test]
+fn a_set_downloads_again_at_another_quality() {
+    let scratch = Scratch::new("requalify");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["r1"], 256));
+    let api = api_for(&server, &store, &scratch);
+    let fetcher = Arc::new(AtAskedQuality::default());
+    let service = Offline::start(store.clone());
+    service.configure_with(api, Arc::clone(&fetcher) as Arc<dyn Downloader>);
+
+    let tracks: Vec<Choice> = ["r1", "r2"]
+        .iter()
+        .map(|id| {
+            let mut choice = choices(&[id]).remove(0);
+            choice.quality = Some(Quality::Opus128);
+            choice
+        })
+        .collect();
+    service.choose("playlist", "q1", "Deux titres", tracks);
+    assert!(wait_for(Duration::from_secs(20), || service
+        .snapshot()
+        .progress
+        .done
+        == 2));
+    assert_eq!(service.local("r1").map(|(_, q)| q), Some(Quality::Opus128));
+
+    service.requalify_set("playlist", "q1", Quality::Opus320);
+    assert!(
+        wait_for(Duration::from_secs(20), || {
+            fetcher.asked.lock().unwrap().len() == 4 && service.snapshot().progress.done == 2
+        }),
+        "both titles asked again: {:?}",
+        fetcher.asked.lock().unwrap()
+    );
+    assert!(
+        wait_for(Duration::from_secs(10), || {
+            service.local("r1").map(|(_, q)| q) == Some(Quality::Opus320)
+                && service.local("r2").map(|(_, q)| q) == Some(Quality::Opus320)
+        }),
+        "the new files are published at the new rung"
+    );
+    assert_eq!(
+        &fetcher.asked.lock().unwrap()[2..],
+        &[Quality::Opus320, Quality::Opus320]
+    );
+    service.shutdown();
+}

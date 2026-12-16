@@ -234,6 +234,30 @@ class DownloadsModelTest {
         assertEquals("Réessayer", toasts.single().second)
     }
 
+    /** « Retélécharger en » : one call naming the set and the rung, the set runs at once. */
+    @Test
+    fun a_redownload_runs_at_once_and_names_the_quality() {
+        port.stateFlow.value = offlineState()
+        val (model, toasts) = model()
+        model.start()
+
+        model.requalify("playlist:42", "FLAC")
+        assertEquals(listOf("requalifySet:playlist:42:FLAC"), port.calls.filter { it.startsWith("requalifySet") })
+        assertTrue("the button runs before the worker answers", model.state.value.set("playlist:42")!!.running)
+        assertEquals("« Nuit » : nouveau téléchargement en FLAC", toasts.single().first)
+    }
+
+    /** The lower-copy choice is one call, painted first. */
+    @Test
+    fun the_lower_copy_choice_is_one_call() {
+        port.stateFlow.value = offlineState()
+        val (model, _) = model()
+        model.start()
+
+        model.setPreferServerQuality(true)
+        assertEquals(listOf("setPreferServerQuality:true"), port.calls.filter { it.startsWith("setPrefer") })
+    }
+
     /** « Tout effacer »: one call to the core, a toast that says it, the sets gone. */
     @Test
     fun clearing_everything_is_one_call_and_says_so() {

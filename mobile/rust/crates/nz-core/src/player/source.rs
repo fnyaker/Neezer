@@ -206,7 +206,7 @@ impl StreamOpener for ServerOpener {
     fn local(&self, id: &str, quality: nz_audio::Quality) -> Option<PathBuf> {
         let cache = self.core.cache();
         let track = nz_model::TrackId::new(id);
-        if let Some(path) = downloaded(&self.core, id) {
+        if let Some(path) = downloaded_for(&self.core, id, api_quality(quality)) {
             return Some(path);
         }
         cache
@@ -236,7 +236,40 @@ impl StreamOpener for ServerOpener {
 /// was meant to save. The set's aliases (`offline.alias.<context>`, `[stream id,
 /// row id]` pairs) name the stream id; they are read only after the direct
 /// lookup missed, one `kv` row per downloaded set.
-pub(crate) fn downloaded(core: &crate::core::Core, id: &str) -> Option<PathBuf> {
+///
+/// `wanted` is the rung the engine asks for. A copy BELOW it plays unless the
+/// person chose « Charger la qualité voulue » (`offline.preferServerQuality`)
+/// and the server is reachable: then the title streams at `wanted` (the play
+/// cache keeps it), and the download stays for when the link is gone.
+pub(crate) fn downloaded_for(
+    core: &crate::core::Core,
+    id: &str,
+    wanted: nz_api::Quality,
+) -> Option<PathBuf> {
+    let (path, have) = downloaded(core, id)?;
+    plays_the_copy(have, wanted, || prefers_server_quality(core)).then_some(path)
+}
+
+/// A copy at least as good as asked always plays; a lower one plays unless the
+/// person chose the server's quality (read only then: one kv read saved).
+fn plays_the_copy(
+    have: nz_api::Quality,
+    wanted: nz_api::Quality,
+    prefers_server: impl FnOnce() -> bool,
+) -> bool {
+    have >= wanted || !prefers_server()
+}
+
+/// The person's choice, and a link to honour it with.
+fn prefers_server_quality(core: &crate::core::Core) -> bool {
+    core.cache()
+        .kv()
+        .get::<bool>(crate::offline::KEY_PREFER_SERVER_QUALITY)
+        .unwrap_or(false)
+        && core.api_snapshot().is_some_and(|api| api.is_online())
+}
+
+pub(crate) fn downloaded(core: &crate::core::Core, id: &str) -> Option<(PathBuf, nz_api::Quality)> {
     let cache = core.cache();
     let owner = core.me().map(|me| me.user.id.to_string())?;
     let downloads = cache.downloads();
@@ -245,7 +278,6 @@ pub(crate) fn downloaded(core: &crate::core::Core, id: &str) -> Option<PathBuf> 
             .local(&owner, &nz_model::TrackId::new(track))
             .ok()
             .flatten()
-            .map(|(path, _quality)| path)
     };
     if let Some(path) = find(id) {
         return Some(path);
@@ -588,6 +620,20 @@ mod tests {
             }),
             SourceError::Message(_)
         ));
+    }
+
+    /// A lower copy plays by default (no data used), the server's stream only
+    /// when the person chose it; an equal or better copy always plays and
+    /// never reads the choice.
+    #[test]
+    fn a_lower_copy_plays_unless_the_person_prefers_the_server() {
+        use nz_api::Quality::{Flac, Opus128, Opus320};
+        assert!(plays_the_copy(Opus128, Opus320, || false));
+        assert!(!plays_the_copy(Opus128, Opus320, || true));
+        assert!(plays_the_copy(Flac, Opus320, || panic!("read for nothing")));
+        assert!(plays_the_copy(Opus320, Opus320, || panic!(
+            "read for nothing"
+        )));
     }
 
     /// The failure table is per track and forgets a track once it plays.
