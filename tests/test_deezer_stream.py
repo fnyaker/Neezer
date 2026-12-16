@@ -1009,7 +1009,12 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         finally:
             held.lock.release()
             listener.join(10)
-        self.assertEqual(heard, [FLAC])
+        # Two orders are right, and which one runs is the scheduler's: a
+        # listener that tailed the `.part` heard the stream's own bytes; one
+        # that looked after the download had finished waited for the publish
+        # and read the archive on disk, the archiver's copy (CI run
+        # 49762133355, four test workers). Either way it heard ONE whole file.
+        self.assertIn(heard, ([FLAC], [other]))
         self.assertEqual(Path(self.track.path).read_bytes(), other)
         self.assertEqual(self._leftovers(), [])
         self.assertEqual(self.analysed, [])
