@@ -54,8 +54,8 @@ pub mod testing;
 
 pub use download::{ApiDownloader, Downloader, Fetched, Outcome, Progress, Stop};
 pub use service::{
-    Offline, keep_downloaded, keep_downloaded_with, local_path, note_stream_bytes, settings,
-    shutdown_process,
+    Offline, keep_downloaded, keep_downloaded_with, local_path, note_stream_bytes, panic_text,
+    settings, shutdown_process,
 };
 pub use settings::{
     COVERS_CAP_BYTES, DEFAULT_PLAY_CACHE_CAP, LABELS_KEY, OFFLINE_ONLY_KEY, PLAY_CACHE_CAP_KEY,

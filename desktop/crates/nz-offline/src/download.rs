@@ -99,8 +99,10 @@ impl Stop {
     /// a runtime that is shutting down — tokio PANICS on
     /// `TimerEntry::poll_elapsed` — and joining the thread before the runtime
     /// goes is what guarantees it (`crate::service::Worker::stop`). A panic
-    /// swallowed here would turn a real bug into « le réseau est coupé » and
-    /// still print the message.
+    /// swallowed here would turn a real bug into « le réseau est coupé ». The
+    /// worker catches it one level up instead (`service::fetch_guarded`), where
+    /// it becomes THAT title's failure with the panic's own message as its
+    /// cause: visible, and never the end of the queue or of the app.
     pub fn drive<T>(
         &self,
         handle: &tokio::runtime::Handle,

@@ -495,6 +495,45 @@ its PATH; Android decodes it (Coil 3 with a custom `Fetcher` + `Keyer` that call
 downsampled to the view's size). Decoding in Rust and copying RGBA across JNI would cost more than
 the platform decoder.
 
+### A download never takes the app down; a death always names its cause (2026-12-16)
+
+The owner's report: « l'app crashe pendant un téléchargement en arrière-plan », and the phone
+slows down meanwhile. Their logcat (Pixel 8, Android 17) showed **no crash at all**: the crash
+buffer was empty, and the process simply stopped mid-download twice (06:13:26, 06:36:50) and was
+started again 4 s later by the system. What it did show:
+
+- **The Rust journal had no level filter.** `paranoid_android::init` took every event of every
+  crate: h2 wrote ~10 trace lines per 16 KiB DATA frame — **70 000 lines written and 267 000
+  dropped by `liblog`** in a few minutes, each one formatted, allocated and sent to `logd` while
+  the person browsed. `core::platform::journal_filter` now keeps `nz_*` down to `debug` and the
+  rest from `warn` (a filtered callsite is `Interest::never`: one branch). Test:
+  `the_journal_keeps_our_causes_and_drops_the_dependencies_chatter`.
+- **A Rust panic was invisible**: the default hook writes to stderr, which Android discards.
+  `log_panics` writes thread, place and message as an `error!` line.
+- **A system kill left nothing.** `CrashLog` only sees a Kotlin exception. `ExitReasons` (`:app`)
+  reads `ApplicationExitInfo` (API 30+) once per start and writes an abnormal death — native
+  crash, ANR (with its trace), resources, freezer, or any kill of a process that was in use
+  (importance < cached) — into « Dernier incident » and logcat (`NeezerExit`). A cached app
+  reclaimed, a force stop, an update are not incidents (`ExitReasonsTest`). **Ask for that card
+  before guessing a cause.**
+
+The rules that make a download's error unable to crash anything:
+
+- `nz-offline` catches a panic inside ONE title's fetch (`fetch_guarded`): that title fails with
+  « erreur interne du téléchargement (message) », the queue goes on; during a stop it is an
+  interruption. The `nz-bulk` and `nz-offline` threads are supervised (restart after 2 s,
+  doubling to 5 min): before, one panic ended the thread and every later title stayed « en file »
+  silently. Tests: `a_panicking_download_fails_its_title_and_the_queue_goes_on`,
+  `a_failing_listener_never_stops_the_progress` (both fail on the old code).
+- A Kotlin listener that throws reaches Rust as a panic (UniFFI): every listener call goes
+  through `tell` (caught, logged), and the Kotlin callbacks through `DownloadGuard.run`
+  (`Throwable`). Every scope the downloads run on carries `DownloadGuard.handler`: an uncaught
+  exception in a `launch` there would reach the default handler and kill the process.
+
+Still open (measured in the same log): the LAN index refreshes its whole inventory every 5 s
+(`REFRESH_EVERY`), 200–500 ms each on the Pixel 8 — ~1 800 `stat` + up to ~3 600 more in
+`forget_stale_tags` — even with nothing changing.
+
 ### Auth, security, data
 
 - `POST /api/login`, cookie jar `SessionJar::at(filesDir/neezer/session.json)` (app-private).

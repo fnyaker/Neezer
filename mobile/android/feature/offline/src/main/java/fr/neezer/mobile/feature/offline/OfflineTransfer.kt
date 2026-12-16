@@ -246,7 +246,9 @@ object OfflineStartup {
     private val started = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** The process's: the watch outlives any activity (Android kills it). */
-    private val processScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val processScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + DownloadGuard.handler)
+    }
 
     /** Once per process; the second call is a no-op. Call it on the main thread. */
     fun launch(context: Context, scope: CoroutineScope = processScope) {
@@ -324,7 +326,7 @@ class OfflineTransferJobService : JobService() {
         // A user-initiated job MUST post its notification at once (the system
         // stops the job and reports an ANR otherwise): it was never posted.
         notify(params, OfflineTransfer.progressNotification(this, model.state.value), detach = false)
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + DownloadGuard.handler)
         this.scope = scope
         val seen = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         watcher = scope.launch {

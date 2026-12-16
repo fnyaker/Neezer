@@ -1158,3 +1158,92 @@ fn a_cold_start_without_a_link_shows_what_is_on_the_device() {
     assert_eq!(server.hits("c1"), hits, "no request while offline");
     service.shutdown();
 }
+
+/// A fetcher that panics on one title and serves the others.
+struct PanicsOn {
+    track: &'static str,
+    fetched: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Downloader for PanicsOn {
+    fn fetch(
+        &self,
+        track: &TrackId,
+        _quality: Quality,
+        part: &std::path::Path,
+        _stop: &Stop,
+        progress: &mut dyn Progress,
+    ) -> Result<Fetched, Outcome> {
+        if track.as_str() == self.track {
+            panic!("corps illisible");
+        }
+        self.fetched
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::fs::write(part, vec![0x33u8; 1024])
+            .map_err(|error| Outcome::Failed(format!("écriture : {error}")))?;
+        progress.total(Some(1024));
+        progress.written(1024);
+        Ok(Fetched {
+            bytes: 1024,
+            quality: Quality::Flac,
+        })
+    }
+}
+
+/// **A download that panics fails ITS title, with the panic as the cause, and
+/// the queue goes on** — the owner's rule: a download that goes wrong never
+/// takes the app (or the rest of the queue) down.
+///
+/// Measured: the panicking title is `failed` with « erreur interne du
+/// téléchargement (corps illisible) », the two others are `done` (2 fetches),
+/// and a title queued AFTER the panic still downloads — the `nz-bulk` thread is
+/// alive. Before the fix the thread died on the panic: 0 titles after it.
+#[test]
+fn a_panicking_download_fails_its_title_and_the_queue_goes_on() {
+    let scratch = Scratch::new("panicking-fetch");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["p1"], 1024));
+    let api = api_for(&server, &store, &scratch);
+    let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let service = Offline::start(store.clone());
+    service.configure_with(
+        api,
+        Arc::new(PanicsOn {
+            track: "boom",
+            fetched: Arc::clone(&fetched),
+        }),
+    );
+    service.choose(
+        "playlist",
+        "p1",
+        "Avec un titre cassé",
+        choices(&["a", "boom", "b"]),
+    );
+    assert!(
+        wait_for(Duration::from_secs(20), || {
+            let snapshot = service.snapshot();
+            snapshot.progress.done == 2 && snapshot.progress.failed == 1
+        }),
+        "the queue went past the panicking title: {:?}",
+        service.snapshot().progress
+    );
+    let failures = service.snapshot().failures;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].track, "boom");
+    assert!(
+        failures[0].cause.contains("corps illisible"),
+        "the cause is the panic's own message: {}",
+        failures[0].cause
+    );
+
+    // The worker thread survived: a title queued after the panic is fetched.
+    service.choose_track(choices(&["c"]).remove(0));
+    assert!(
+        wait_for(Duration::from_secs(20), || service.snapshot().progress.done
+            == 3),
+        "a title queued after the panic still downloads: {:?}",
+        service.snapshot().progress
+    );
+    assert_eq!(fetched.load(std::sync::atomic::Ordering::Relaxed), 3);
+    service.shutdown();
+}

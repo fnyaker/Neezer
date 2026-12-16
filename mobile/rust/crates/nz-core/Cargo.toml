@@ -36,6 +36,15 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+# The journal's level filter (`core::platform::journal_filter`). The same crate
+# and the same two features `paranoid-android` already builds into the `.so`
+# (`fmt`, `smallvec`), plus `std` for `filter::Targets`: no new package, and not
+# `env-filter` (its regex engine would add size for a filter that is fixed).
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+    "std",
+    "fmt",
+    "smallvec",
+] }
 
 [dev-dependencies]
 # LN13's "10 min idle with the paused clock": `tokio::time::pause`/`advance` are
