@@ -26,6 +26,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -278,10 +279,20 @@ class NzMediaServiceTest {
                 .build()
         assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(request))
         try {
-            assertTrue(
-                "the player kept playing through a focus loss",
-                player.awaitState("Paused by the focus") { !it.playWhenReady },
-            )
+            val paused = player.awaitState("Paused by the focus") { !it.playWhenReady }
+            if (!paused) {
+                // What the platform itself says: whether the service held the
+                // focus at all, and the service's own refusals.
+                val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
+                val stack = shellText(ui, "dumpsys audio")
+                    .substringAfter("Audio Focus stack", "(no focus stack)")
+                    .lineSequence().take(12).joinToString("\n")
+                val refusals = shellText(ui, "logcat -d -s NzFocus:I").takeLast(1500)
+                fail(
+                    "the player kept playing through a focus loss: ${soundState()}\n" +
+                        "focus stack: $stack\nNzFocus: $refusals",
+                )
+            }
         } finally {
             // Held past a failure, the test's focus left the service in a
             // transient loss for the NEXT test: Media3 reads the headset key

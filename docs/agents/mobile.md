@@ -9186,7 +9186,13 @@ l'état où elle l'a laissé. Tenu par `a_pause_during_a_retry_is_a_pause_and_th
 (échoue sur l'ancien code : `BUFFERING` après la pause ; mesuré sur le correctif : reprise faite,
 crête 0 pendant 12 s de pause, puis Lecture rend le son). Le test de focus rend son focus dans un
 `finally` : gardé après un échec, il laissait le service en perte transitoire pour le test suivant
-(Media3 lit alors la touche du casque comme « lecture »).
+(Media3 lit alors la touche du casque comme « lecture »). Le CI de la PR #530 a refait tomber le test de focus
+seul (le casque passait) : **une demande de focus refusée est redemandée** (toutes les 500 ms,
+20 fois au plus, tant que la musique joue ; `FocusController.retry`). Avant, un refus (Android 15
+refuse le focus à une app ni au premier plan ni en service de premier plan, et Media3 ne prend le
+premier plan qu'à sa notification) laissait toute la séance sans focus. Si le test retombe, son
+message porte la pile de focus de `dumpsys audio` et les refus `NzFocus` : lire ces lignes avant
+toute nouvelle théorie.
 
 ### NC3 — « Pour toi » joue un autre titre ; YouTube ne joue pas (2026-11-30, v1.6.11)
 

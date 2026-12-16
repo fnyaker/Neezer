@@ -63,7 +63,23 @@ class FocusController(
         apply(action)
     }
 
-    /** Ask once. `false` when the platform refused — the caller plays anyway. */
+    /** Refusals in a row while playing; the retry stops at [RETRIES]. */
+    private var refusals = 0
+
+    /**
+     * A refused request is asked again while the music plays: Android 15 refuses
+     * focus to an app that is neither on top nor in a foreground service, and
+     * Media3 takes the foreground only once its notification is up, which can
+     * be a moment AFTER the first snapshot says PLAYING. Asked once, a refusal
+     * meant the whole session played without focus: a call or another app's
+     * music would not pause it (suspected cause of the intermittent v1.6.26
+     * `NzMediaServiceTest` focus failure; the test now prints the focus stack).
+     */
+    private val retry = Runnable {
+        if (request == null && wasPlaying()) request()
+    }
+
+    /** `false` when the platform refused — the caller plays anyway, and it is asked again. */
     fun request(): Boolean {
         if (request != null) return true
         val attributes =
@@ -82,14 +98,21 @@ class FocusController(
         val answer = audio?.requestAudioFocus(built)
         if (answer == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             request = built
+            refusals = 0
+            handler.removeCallbacks(retry)
             return true
         }
-        Log.i(TAG, "audio focus refused ($answer): playing without it")
+        refusals += 1
+        Log.i(TAG, "audio focus refused ($answer, $refusals in a row): playing without it")
+        handler.removeCallbacks(retry)
+        if (refusals < RETRIES) handler.postDelayed(retry, RETRY_MS)
         return false
     }
 
     /** Give it back, and forget the ducking we applied on the way. */
     fun abandon() {
+        handler.removeCallbacks(retry)
+        refusals = 0
         val current = request ?: return
         request = null
         if (ducked) {
@@ -108,5 +131,9 @@ class FocusController(
 
     private companion object {
         const val TAG = "NzFocus"
+
+        /** 20 × 500 ms: past the few hundred ms the foreground takes, bounded. */
+        const val RETRIES = 20
+        const val RETRY_MS = 500L
     }
 }
