@@ -277,12 +277,18 @@ class NzMediaServiceTest {
                 .setOnAudioFocusChangeListener(listener)
                 .build()
         assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(request))
-        assertTrue(
-            "the player kept playing through a focus loss",
-            player.awaitState("Paused by the focus") { !it.playWhenReady },
-        )
-
-        audio.abandonAudioFocusRequest(request)
+        try {
+            assertTrue(
+                "the player kept playing through a focus loss",
+                player.awaitState("Paused by the focus") { !it.playWhenReady },
+            )
+        } finally {
+            // Held past a failure, the test's focus left the service in a
+            // transient loss for the NEXT test: Media3 reads the headset key
+            // as "play" while playback is suppressed (v1.6.26: the headset test
+            // failed behind this one).
+            audio.abandonAudioFocusRequest(request)
+        }
         assertTrue(
             "the player never came back after the focus returned",
             player.awaitState("resumed") { it.playWhenReady && it.playbackState == Player.STATE_READY },

@@ -722,14 +722,18 @@ impl Machine {
         if self.state.current().is_none() {
             return PlayState::Stopped;
         }
-        if self.retrying {
+        if !self.state.playing() {
+            // The person's pause wins over a retry in flight: read BUFFERING,
+            // a paused row was "play when ready" to Media3, so a focus loss or
+            // the headset key paused it and nothing changed on the controller
+            // (v1.6.26 `NzMediaServiceTest`, both focus and headset failed).
+            PlayState::Paused
+        } else if self.retrying {
             // A retry in flight says "reprise" — not a pause over silence, and
             // not PLAYING over a bar that does not move.
             PlayState::Buffering
-        } else if self.state.playing() {
-            PlayState::Playing
         } else {
-            PlayState::Paused
+            PlayState::Playing
         }
     }
 
@@ -3159,8 +3163,12 @@ impl Player {
             machine.state.current().cloned()
         };
         if let Some(entry) = entry {
+            // A retry reopens the row as the person left it: paused while it
+            // was in flight, it stays paused (autoplay used to restart the
+            // audio under a "Paused" transport).
+            let playing = self.lock().state.playing();
             let position = self.engine.position();
-            self.load(&entry, true, position, now, Some(work));
+            self.load(&entry, playing, position, now, Some(work));
         }
     }
 
