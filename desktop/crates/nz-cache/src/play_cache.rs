@@ -176,6 +176,41 @@ impl<'a> PlayCache<'a> {
         Ok(Some(path))
     }
 
+    /// The replayable copy of a track at `wanted` **or better**, bumping its
+    /// recency: the cheapest rung that is still at least as good, so a title
+    /// kept at Opus 320 is not fetched again because Auto stepped down to 128
+    /// (a second download of the same song on the link that made Auto step
+    /// down). With `or_lower`, and nothing at `wanted` or above, the best copy
+    /// BELOW it plays instead — the link is gone and any copy beats silence.
+    pub fn lookup_at_least(
+        &self,
+        track: &TrackId,
+        wanted: Quality,
+        or_lower: bool,
+    ) -> Result<Option<(PathBuf, Quality)>> {
+        let rows = self.cache.read(|conn| {
+            self.cache.rows(
+                conn,
+                "SELECT quality FROM play_cache WHERE track = ?1 AND complete = 1",
+                params![track.as_str()],
+                |row| row.get::<_, String>(0),
+            )
+        })?;
+        let mut have: Vec<Quality> = rows.iter().filter_map(|raw| parse_quality(raw)).collect();
+        have.sort();
+        let (below, from): (Vec<_>, Vec<_>) = have.into_iter().partition(|q| *q < wanted);
+        let mut order = from;
+        if or_lower {
+            order.extend(below.into_iter().rev());
+        }
+        for quality in order {
+            if let Some(path) = self.lookup(track, quality)? {
+                return Ok(Some((path, quality)));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether a replayable copy exists (no recency change, no file read).
     pub fn contains(&self, track: &TrackId, quality: Quality) -> bool {
         self.cache
@@ -559,6 +594,81 @@ mod tests {
 
         assert!(fresh.exists(), "a reservation being written is spared");
         assert!(!old.exists(), "an hour-old reservation is taken back");
+        Ok(())
+    }
+
+    fn put(play: &super::PlayCache<'_>, id: &str, quality: Quality, bytes: usize) -> Result<()> {
+        let id = TrackId::new(id);
+        let part = play.reserve(&id, quality)?;
+        fs::write(&part, vec![9u8; bytes])?;
+        play.complete(&id, quality, bytes as u64)?;
+        Ok(())
+    }
+
+    /// The person's rule for the preload: titles arrive one by one, each with
+    /// the newest stamp; a title READ again takes a new stamp; when the cache
+    /// is over its cap the oldest stamps go first.
+    #[test]
+    fn titles_arrive_newest_reads_refresh_and_the_oldest_leave_first() -> Result<()> {
+        let dir = TempDir::new("play-lru-sequence");
+        let cache = dir.open();
+        let play = cache.play_cache();
+        for (n, id) in ["t1", "t2", "t3"].into_iter().enumerate() {
+            put(&play, id, Quality::Opus128, 1000)?;
+            // Distinct, increasing stamps: the order of arrival, not the clock.
+            cache.write(|cache, conn| {
+                cache.exec(
+                    conn,
+                    "UPDATE play_cache SET used_at = ?2 WHERE track = ?1",
+                    rusqlite::params![id, 1_000 + n as i64],
+                )?;
+                Ok(())
+            })?;
+        }
+        // t1 is heard again: it is now the most recent.
+        assert!(
+            play.lookup(&TrackId::new("t1"), Quality::Opus128)?
+                .is_some()
+        );
+        // The cap holds two of the three: t2, the oldest stamp, goes.
+        play.evict_to(2000)?;
+        assert!(play.contains(&TrackId::new("t1"), Quality::Opus128));
+        assert!(!play.contains(&TrackId::new("t2"), Quality::Opus128));
+        assert!(play.contains(&TrackId::new("t3"), Quality::Opus128));
+        Ok(())
+    }
+
+    /// A copy at a better rung serves a lower ask (no second download of the
+    /// same song); a lower copy serves only when the caller allows it.
+    #[test]
+    fn a_better_copy_answers_a_lower_ask() -> Result<()> {
+        let dir = TempDir::new("play-at-least");
+        let cache = dir.open();
+        let play = cache.play_cache();
+        put(&play, "a", Quality::Opus320, 500)?;
+        put(&play, "a", Quality::Opus64, 100)?;
+
+        let (_, got) = play
+            .lookup_at_least(&TrackId::new("a"), Quality::Opus128, false)?
+            .expect("320 answers 128");
+        assert_eq!(
+            got,
+            Quality::Opus320,
+            "the cheapest copy that is good enough"
+        );
+        assert!(
+            play.lookup_at_least(&TrackId::new("a"), Quality::Flac, false)?
+                .is_none(),
+            "nothing as good as FLAC: fetch it"
+        );
+        let (_, got) = play
+            .lookup_at_least(&TrackId::new("a"), Quality::Flac, true)?
+            .expect("offline: the best copy there is");
+        assert_eq!(got, Quality::Opus320);
+        assert!(
+            play.lookup_at_least(&TrackId::new("zzz"), Quality::Opus64, true)?
+                .is_none()
+        );
         Ok(())
     }
 }

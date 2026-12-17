@@ -9099,6 +9099,25 @@ Quatre causes, chacune tenue par un test qui échoue sur l'ancien code :
    Test : `the_next_titles_are_kept_whole_on_the_device_while_one_plays` (prefetchCount = 2 : b et c
    dans le cache, **0** requête pour d). Le banc `a_preloaded_voice_reads_its_cap…` mesure le moteur
    SEUL : il coupe `cache.prefetch`.
+   **Audit du 2026-12-17 (le préchargement, titre par titre, en faible priorité).** `warm.rs` est
+   UN worker qui prend, dans le plan courant, le premier titre voulu pas encore traité (`State`,
+   `tried`) : titre 1, puis 2, puis 3, jamais deux à la fois. Il vit tant que le plan a quelque
+   chose à faire, et le plan qui GLISSE d'un cran (le suivant devient le titre entendu) ne jette
+   plus le téléchargement en vol : il continue tant que le plan veut encore ce titre
+   (`still_wanted`) ; seule une qualité qui MONTE (la personne l'a demandé) repart de zéro, un palier
+   qui DESCEND (Auto) est lu par les titres suivants (`Plan::same_work_as`). Le plan reste dans
+   `PlayCache` (LRU par `used_at`) : un titre qui arrive y prend l'horodatage du moment, un titre
+   relu (`lookup`) le renouvelle, `evict_to(cap)` retire les plus anciens, jamais un téléchargement.
+   `PlayCache::lookup_at_least` : une copie à la qualité demandée OU MIEUX sert (Auto qui passe de
+   320 à 128 ne retélécharge plus ce que 320 a déjà) ; hors ligne, la meilleure copie plus basse
+   sert aussi. Chien de garde : `StreamResponse::chunk` coupe un corps muet depuis
+   `STALL_TIMEOUT` (15 s) en `Offline`, que le joueur rouvre — avant, un tunnel gelait la lecture sans
+   erreur. Tests : `the_upcoming_titles_are_fetched_one_at_a_time_in_queue_order` (c jamais demandé
+   avant b gardé, d jamais avant c ; b, c, d en 5,7 s sur un corps de 256 Kio/s),
+   `titles_arrive_newest_reads_refresh_and_the_oldest_leave_first`, `a_better_copy_answers_a_lower_ask`,
+   `a_body_that_stops_sending_ends_in_an_error_not_a_hang` (échoue sur l'ancien code : pas de borne).
+   **Pas encore faits** (constats de l'audit) : B/C (réseau et `Persist` complet dans le worker de
+   commandes), G (débit de la voie `Prefetch`), H (tempête d'`Underrun`), I, J, K.
 3. **Le geste de fermeture mesurait une vitesse nulle.** `PlayerSheetFrame` nourrissait le
    `VelocityTracker` avec `change.position`, LOCALE au nœud — et ce nœud suit le doigt 1:1. Sur un
    appareil (une frame entre deux mouvements) la position locale reste fixe : ≈ 0 dp/s, seule la

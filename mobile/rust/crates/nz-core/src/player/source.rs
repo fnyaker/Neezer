@@ -209,11 +209,15 @@ impl StreamOpener for ServerOpener {
         if let Some(path) = downloaded_for(&self.core, id, api_quality(quality)) {
             return Some(path);
         }
+        // A copy at the asked rung or BETTER plays (Auto stepping down must not
+        // fetch again what 320 already holds); with the link gone, any copy.
+        let offline = self.core.api_snapshot().is_none_or(|api| !api.is_online());
         cache
             .play_cache()
-            .lookup(&track, api_quality(quality))
+            .lookup_at_least(&track, api_quality(quality), offline)
             .ok()
             .flatten()
+            .map(|(path, _)| path)
     }
 
     /// The next row's whole file when the RAM slot holds it (`ram.rs`).
