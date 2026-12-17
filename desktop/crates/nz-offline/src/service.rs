@@ -1553,6 +1553,18 @@ fn step(
             // file the next `reserve` overwrites, and the next start resumes.
             debug!(track = job.track.as_str(), "téléchargement interrompu");
         }
+        Err(Outcome::Gone(cause)) => {
+            // Not a failure to retry: the title leaves the queue AND its sets, so
+            // a playlist with one dead title still reads « téléchargé ».
+            forget_deferral(shared, store, job.track.as_str());
+            info!(track = job.track.as_str(), %cause, "titre indisponible retiré");
+            let _ = store.downloads().remove(owner, &job.track);
+            shared.publish(|snapshot| {
+                snapshot.running = None;
+                snapshot.note = Some(format!("« {title} » {cause}"));
+            });
+            refresh(shared, store, owner);
+        }
         Err(Outcome::Failed(cause)) => {
             forget_deferral(shared, store, job.track.as_str());
             warn!(track = job.track.as_str(), %cause, "téléchargement abandonné");

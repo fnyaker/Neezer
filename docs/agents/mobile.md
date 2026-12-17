@@ -9135,6 +9135,15 @@ Quatre causes, chacune tenue par un test qui échoue sur l'ancien code :
    avant b gardé, d jamais avant c ; b, c, d en 5,7 s sur un corps de 256 Kio/s),
    `titles_arrive_newest_reads_refresh_and_the_oldest_leave_first`, `a_better_copy_answers_a_lower_ask`,
    `a_body_that_stops_sending_ends_in_an_error_not_a_hang` (échoue sur l'ancien code : pas de borne).
+   **Téléchargements, titres indisponibles (2026-12-17).** `nz-offline::download::classify` distingue
+   maintenant trois sorts : un `410` (« aucune source jouable », verdict final du serveur) devient
+   `Outcome::Gone` — la ligne ET son appartenance aux ensembles sont retirées avec une note, le
+   téléchargement n'est plus un échec rouge que « Réessayer » redemande en vain ; un
+   `deezer-unreachable` (le serveur ne joint pas Deezer pour un titre non archivé) devient un
+   « plus tard » de `retry_in` secondes (au moins 30), car joindre un fournisseur n'est jamais un
+   verdict sur le titre ; le reste reste un échec avec sa cause. Tests :
+   `an_unavailable_title_leaves_the_queue_instead_of_staying_a_failure` et
+   `a_provider_that_cannot_be_reached_is_a_wait_not_a_failure` (échouent sur l'ancien code).
    **Pas encore faits** (constats de l'audit) : B/C (réseau et `Persist` complet dans le worker de
    commandes), G (débit de la voie `Prefetch`), H (tempête d'`Underrun`), I, J, K.
 3. **Le geste de fermeture mesurait une vitesse nulle.** `PlayerSheetFrame` nourrissait le
