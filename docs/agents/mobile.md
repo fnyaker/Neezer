@@ -1246,6 +1246,18 @@ autre ligne reçoit une boîte fixe.
 | Coexistence | `mobile/tools/coexist.sh` on emulator-5620 (API 35 x86_64, `-no-window -no-audio`, boot **10 s**): old APK then native APK on the SAME device; packages, launchers, processes, media services; each channel downloaded from a local server (`/api/android/apk` vs `/api/android/native-apk?abi=`) and updated; uninstall one, check the other; then `NzMediaServiceTest` against `mobile/tools/tone-server.py` | **both installed** (old 7 979 817 B / native universal 54 633 838 B, data dirs `/data/user/0/{org.nsupysonic.app,fr.neezer.mobile}`), **both launched** (pids 2031 / 2067 alive together), **both media services declared**; channels: old **7 979 816 B** `org.nsupysonic.app`, native **54 633 848 B** `fr.neezer.mobile`, both byte-identical to the files served, `X-NS-Version 9.0.0 / 9.1.0`; updates **9001 → 9002** on each, the other app's `versionCode` and `lastUpdateTime` unchanged; uninstall old → native stays, uninstall native → old stays; final state both installed. **Playback: 7/7 `NzMediaServiceTest` pass** on the rebased tree (clock moved, AAudio 48 000 Hz / 500 ms, **0 underrun**, queue advanced through 4 titles, notification title/artist/artwork, headset keys, focus/noisy). Native splits: arm64-v8a **21 489 457 B**, armeabi-v7a **16 587 250 B**, x86_64 **25 861 732 B**. |
 | Worlds | — | **non livré — MB22/MB23 en pause à la demande de l'utilisateur (2026-11-23)**. |
 
+**Two jobs run only on master pushes, so a pull request never shows them red** (the perf gate and
+*Release upgrade in place*): read their result on the merge commit's run, not just the PR's checks.
+Three causes were found there (runs 49362113514, 49665757460, 49813677192, 50019018866) and fixed:
+(1) *Release upgrade* took the newest release, but a tag's native APKs are attached ~15 min after it
+is published (v1.6.28: published 09:31, APKs 09:47) → « no assets match »; it now takes the newest
+release that carries `neezer-native.apk`. (2) `playerOpen` waited for « Pause » after `Lire`, but
+the fixture album is two 4.8 s titles and on a loaded emulator they have ended by then (session
+PLAYING 10:07:40, PAUSED 10:08:04) → `Journey.playAlbumToBar` waits for the bar the bench taps next.
+(3) `Journey.screenTree` printed nothing: `uiautomator dump` through the shell is refused while the
+instrumentation holds the UiAutomation connection (`registerUiTestAutomationService` in logcat); it
+uses `UiDevice.dumpWindowHierarchy` now, so the next failure names its screen.
+
 **The nightly gate.** The four *Smoothness* and *Cold start* numbers above are also a regression
 gate: `mobile.yaml`'s `perf` job runs `StartupBenchmark#startupColdWithoutProfile` and
 `JourneyListsBenchmark`'s `favoritesScroll8000`, `playlistScroll4000` and `playerOpen` once a night
