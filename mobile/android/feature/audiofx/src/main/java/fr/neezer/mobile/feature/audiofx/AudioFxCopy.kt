@@ -40,6 +40,7 @@ internal object FxCopy {
 
     const val EQ_TITLE = "Égaliseur"
     const val EQ_SWITCH = "Égaliseur 10 bandes"
+    const val EQ_OFF = "Inactif"
     const val BUILTINS = "Intégrés"
     const val MINE = "Mes préréglages"
     const val NO_PRESETS = "Aucun préréglage enregistré."
@@ -60,6 +61,10 @@ internal object FxCopy {
     const val METER_IDLE = "Mesure pendant la lecture."
     const val METER_DIRECT = "Mesure indisponible : le son ne traverse pas l'égaliseur."
     const val METER_NATIVE = "Mesure indisponible avec le lecteur de l'application."
+
+    /** The meter line's longest sentence: the line is always as tall as it. */
+    val METER_LONGEST: String =
+        listOf(METER_PENDING, METER_IDLE, METER_DIRECT, METER_NATIVE).maxBy { it.length }
 
     /**
      * The sentence under « Niveau par bande » when there are no readings to show,

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
@@ -37,9 +36,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,11 +54,13 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSegmented
+import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.QualityBadge
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzSliderStop
 import fr.neezer.mobile.designsystem.rememberListWindow
 import kotlinx.coroutines.launch
 import uniffi.nz_ffi.DownloadEntry
@@ -448,16 +449,7 @@ private fun PlayCacheCard(model: DownloadsModel, state: DownloadsModel.State) {
                 )
             }
             if (prefetch) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Titres préchargés d'avance",
-                        style = Sillon.type.label,
-                        color = colors.dim,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("$ahead", style = Sillon.type.title, color = colors.ac)
-                }
-                AheadSteps(ahead = ahead, onPick = { model.setPrefetch(true, it) })
+                AheadSlider(ahead = ahead, onCommit = { model.setPrefetch(true, it) })
             }
             Box(
                 Modifier
@@ -522,40 +514,57 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * `.steps`: ten equal targets, at least 44 dp wide with 8 dp between them, that
- * wrap onto a second row on a narrow phone rather than shrink (the SPA's
- * `repeat(auto-fit, minmax(44px, 1fr))`). A scrolled row hid 6–10 off-screen.
+ * « Titres préchargés d'avance », 1…[DownloadsModel.PREFETCH_MAX], as ONE
+ * horizontal slider with its count on the right (reported 2026-12-17: ten
+ * numbered buttons, two rows on a phone, read as a keypad for a setting that is
+ * a quantity). The count follows the finger locally while it moves; the setting
+ * is written ONCE, when the gesture ends and only if it changed — a drag across
+ * the rail used to be up to ten writes of `cache.prefetchCount`.
  */
 @Composable
-private fun AheadSteps(ahead: Int, onPick: (Int) -> Unit) {
+private fun AheadSlider(ahead: Int, onCommit: (Int) -> Unit) {
     val colors = Sillon.colors
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val gap = NzSpacing.xs
-        val columns = ((maxWidth + gap) / (44.dp + gap)).toInt().coerceIn(1, DownloadsModel.AHEAD_STEPS.size)
-        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-            DownloadsModel.AHEAD_STEPS.chunked(columns).forEach { line ->
-                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    line.forEach { count ->
-                        val selected = ahead == count
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(NzMinTouchTarget)
-                                .clip(RoundedCornerShape(NzRadius.field))
-                                .background(if (selected) colors.ac else colors.s2)
-                                .clickable(role = Role.RadioButton, onClick = { onPick(count) })
-                                .semantics { this.selected = selected },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("$count", style = Sillon.type.label, color = if (selected) colors.onac else colors.tx)
-                        }
-                    }
-                    // The last line keeps the grid's column width.
-                    repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
+    var dragging by remember { mutableStateOf<Int?>(null) }
+    val shown = dragging ?: ahead
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                AHEAD_LABEL,
+                style = Sillon.type.label,
+                color = colors.dim,
+                modifier = Modifier.weight(1f),
+            )
+            // Tabular figures: the count does not wobble as it follows the finger.
+            Text(
+                "$shown",
+                style = Sillon.type.title.copy(fontFeatureSettings = "tnum"),
+                color = colors.ac,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
+        NzSlider(
+            value = AheadScale.fraction(shown),
+            onValueChange = { fraction -> dragging = AheadScale.count(fraction) },
+            label = AHEAD_LABEL,
+            positions = DownloadsModel.PREFETCH_MAX,
+            onValueChangeFinished = {
+                val picked = dragging
+                dragging = null
+                if (picked != null && picked != ahead) onCommit(picked)
+            },
+            stateText = "$shown",
+        )
     }
+}
+
+internal const val AHEAD_LABEL = "Titres préchargés d'avance"
+
+/** The prefetch count on [NzSlider]'s 0…1 rail: ten stops, 1 at the left, 10 at the right. */
+internal object AheadScale {
+    fun fraction(count: Int): Float =
+        (count.coerceIn(1, DownloadsModel.PREFETCH_MAX) - 1).toFloat() / (DownloadsModel.PREFETCH_MAX - 1)
+
+    fun count(fraction: Float): Int = 1 + nzSliderStop(fraction, DownloadsModel.PREFETCH_MAX)
 }
 
 /** The row that opens the per-title list, with what is in it (the SPA's `subnav`). */

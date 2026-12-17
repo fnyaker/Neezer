@@ -590,7 +590,7 @@ class DownloadsModel(
      */
     fun setPrefetch(on: Boolean, count: Int) {
         val previous = _state.value.settings
-        val clamped = count.coerceIn(1, 10)
+        val clamped = count.coerceIn(1, PREFETCH_MAX)
         _state.update { state ->
             state.copy(
                 settings = state.settings?.copy(prefetch = on, prefetchCount = clamped.toUInt())
@@ -657,11 +657,11 @@ class DownloadsModel(
         )
 
         /**
-         * `Settings.svelte#AHEAD_STEPS`: every count 1…`PREFETCH_MAX` (10), the
-         * SPA's own targets. Five hand-picked steps left 4 and 6–9 unreachable
-         * from the device, so a count set on the web showed no selected chip.
+         * `cache.prefetchCount`'s ceiling, the SPA's `PREFETCH_MAX`: « Titres
+         * préchargés d'avance » goes 1…10, every count reachable (five
+         * hand-picked steps once left 4 and 6–9 out of reach from the device).
          */
-        val AHEAD_STEPS = (1..10).toList()
+        const val PREFETCH_MAX = 10
 
         /** `settings.svelte`'s five caps, in bytes and as they are read. */
         val CACHE_CAPS: List<Pair<Long, String>> = listOf(
