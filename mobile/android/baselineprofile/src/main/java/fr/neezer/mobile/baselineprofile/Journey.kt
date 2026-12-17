@@ -106,10 +106,26 @@ object Journey {
     fun awaitDesc(device: UiDevice, desc: String, timeoutMs: Long = SCREEN_TIMEOUT_MS): UiObject2 {
         val found = device.wait(Until.findObject(By.desc(desc)), timeoutMs)
         check(found != null) {
-            "no node with the description « $desc » within ${timeoutMs}ms; screen: ${screenTree(device)}"
+            "no node with the description « $desc » within ${timeoutMs}ms; " +
+                "screenshot: ${screenshotOnFailure(device)}; screen: ${screenTree(device)}"
         }
         return found
     }
+
+    /**
+     * A PNG of what the emulator shows when a wait gives up, in the directory the
+     * benchmark runner pulls back (`perf-reports` artifact). The accessibility
+     * tree of the `playerOpen` failures is EMPTY (every node « invisible »), so
+     * it cannot say whether the screen is the app, a dialog, or black.
+     */
+    private fun screenshotOnFailure(device: UiDevice): String = runCatching {
+        val dir = androidx.test.platform.app.InstrumentationRegistry.getArguments()
+            .getString("additionalTestOutputDir")
+            ?: return@runCatching "(no output directory)"
+        val file = java.io.File(dir, "failure-${System.currentTimeMillis()}.png")
+        file.parentFile?.mkdirs()
+        if (device.takeScreenshot(file)) file.absolutePath else "(takeScreenshot refused)"
+    }.getOrElse { "(screenshot failed: ${it.javaClass.simpleName})" }
 
     /**
      * Taps the node whose text is exactly [text], by the node's own bounds.
