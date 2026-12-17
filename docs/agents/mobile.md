@@ -10337,6 +10337,16 @@ qu'une clé ABSENTE), donc toute la page tombait en `CoreError::Internal`. Pas d
   si la clé manquait. Contre l'ancien décodage il échoue dès `/me` (`user.access`).
 - Côté serveur, l'artiste absent de ces albums Deezer donnait `"deezer_id": "None"` : c'est maintenant `""`
   (pas de page à ouvrir), testé dans `tests/test_webui.py#test_artist_page` avec la vraie forme Deezer.
+- **Une MAUVAISE FORME est la troisième moitié** (2026-12-17, « Voisins sonores : Erreur interne :
+  /similar/rebuild: invalid type: string "2026-11-01T17:14:55", expected i64 »). Le serveur horodate ses jobs
+  avec `now().isoformat()` (texte naïf) et les modèles admin lisaient un entier : neuf champs
+  (`started`/`finished`/`at`) faisaient tomber la carte entière dès que le job avait tourné UNE fois. Les
+  fixtures venaient d'un serveur qui n'avait rien lancé (tout `null`), donc rien ne l'avait vu. Un horodatage
+  passe maintenant par `admin::stamp` (nombre, texte ISO avec ou sans zone, ou `null`, jamais une erreur :
+  illisible = absent ; un texte sans zone est lu en UTC, c'est l'horloge du serveur, bonne pour ordonner et
+  dater, pas une heure absolue). Test : `admin::stamp_tests` (valeurs recoupées avec `calendar.timegm`).
+  **Règle** : un champ de date du serveur n'est JAMAIS un `i64` nu ; et une fixture qui ne contient que des
+  `null` ne prouve rien sur la forme du champ.
 - **Une clé ABSENTE est l'autre moitié** (même jour, « certaines playlists plantent ») : une playlist Deezer
   que la bibliothèque n'a pas (éditoriale, recommandée) est construite par `_playlist`/`_playlist_api`, avec
   `deezer_id` et SANS `id` ; `nz_model::Playlist::id` était obligatoire, toute la page tombait. `id` est
