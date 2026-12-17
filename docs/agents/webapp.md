@@ -643,12 +643,31 @@ pane). Every preset is reachable; the active one is highlighted and **revealed w
 ten-preset rail it would otherwise mount out of view). Clicking applies the whole stored chain (EQ, curve,
 bass, normalization). A selected user preset that has been edited says « modifié » and enables « Mettre à
 jour », which writes the ten bands and the bass lift only; a built-in is code, so it offers « Enregistrer
-comme… » instead. Update and delete are undoable toasts, never a confirmation dialog. The live per-band
-meter and its saturation warning sit above the faders; the meter's subscription is scoped to the card being
-on screen and the page visible, and the warning's « Réduire le volume de X dB » lowers the player volume
-optimistically with an undo toast (cost, colours and the peak-hold reset: playback.md). Measured 390x844:
-card 350 px wide, no sideways overflow, chips 44 px, all 15 presets in the DOM and the rail scrollable; at
-1440: 760 px card, bars centred on their frequency labels to 0.01 px.
+comme… » instead. Update and delete are undoable toasts, never a confirmation dialog. The meter's
+subscription is scoped to the card being on screen and the page visible, and the warning's « Réduire le volume
+de X dB » lowers the player volume optimistically with an undo toast (cost, colours and the peak-hold reset:
+playback.md). Measured 390x844: card 350 px wide, no sideways overflow, chips 44 px, all 15 presets in the DOM
+and the rail scrollable; at 1440: 760 px card, bars centred on their frequency labels to 0.01 px.
+**Nothing that comes and goes may move a fader** (the person asked: « l'avertissement de saturation ne doit
+surtout pas faire bouger les sliders », on every client). The warning lives in a RESERVED slot UNDER the faders
+(72 px, 140 px when the card is ≤ 600 px — a container query on `.meter-block`, the detail clamped to two
+lines) and fades in/out through `lib/motion.js#fade`; the meter's status above them is a fixed two-line box
+(readout as label-over-value cells, or the reason it is off). Before, the banner was inserted above the faders
+and the readout wrapped: the first fader jumped **78 px at 1280 and 165 px at 390** under the finger; now
+**0 px** over 22 samples before/during/after (`test/eq/run.mjs` §6, measured against the card so scroll
+anchoring cannot hide it). **On a phone the faders are horizontal rows** — `@media (max-width: 720px),
+(pointer: coarse)`, the same DOM restyled: frequency, a full-width 44 px slider filled from its 0 dB mark
+(`--z`, a signed `scaleX`), the value in dB; columns stay on a wide screen with a mouse. The script reads the
+orientation off the fader's box. A row is `touch-action: pan-y`: a touch waits 8 px for its intent, so a
+vertical swipe across ten stacked rows scrolls the page and sets nothing, a sideways drag or a tap sets the
+band (§7, CDP touch events; red on the old columns).
+
+**The prefetch depth is a slider** (Réglages › Téléchargements › Cache de lecture, `.ahead`): a native
+`<input type=range>` 1..`PREFETCH_MAX` over a painted track whose ends are the thumb's extreme centres, one
+tick per stop (fill end on the tick to 0.03 px). The drag only moves the number shown (`aheadDraft`);
+`setPrefetchCount` runs at `change` — measured: a 21-step mouse drag writes `cache.prefetchCount` **once**,
+at the release, and each arrow key once — because every write re-arms the player's preloads and is mirrored
+to a remote control. The stored key and its range are unchanged.
 
 **Long grids grow as they scroll** (`lib/grow.js`: `STEP`, `use:nearEnd` on a sentinel after the last tile;
 Library's Artistes, Albums, Playlists). 300 followed artists mounted at once cost 1.2 s of main thread on the

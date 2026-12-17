@@ -480,13 +480,15 @@ built-ins are code and refuse "Mettre à jour"; a user preset takes the ten band
 its EQ switch or normalization level), and update/delete ride in a toast with "Annuler" rather than a
 confirmation dialog (`test/eqpresets.test.mjs`).
 
-**The ten faders are vertical at every width** (`AudioEffects.svelte`). The track is an 8 px groove inside
-a 44 px hit area, the 22 px thumb is drawn in CSS and placed on the value (not a native thumb whose travel
-and alignment differ by browser), the setting fills the groove from the bottom to the thumb with a 2 px tick
-at 0 dB, and the measured band level is the 30 % tint behind it (its own −60..0 dBFS scale, never read as a
-gain). At ≤640 px the ten faders are a 5×2 grid instead of one row (ten 44 px targets do not fit 390 px), so
-the phone and the desktop keep the same vertical metaphor. Measured in headless Chromium: thumb axis and
-value off by 0.00 px, fader 44×192 px (desktop) / 44×154 (phone), no horizontal overflow at 1280 or 390.
+**The ten faders are columns on a wide screen with a mouse, rows on a phone** (`AudioEffects.svelte`;
+`@media (max-width: 720px), (pointer: coarse)` — the owner asked for horizontal EQ sliders on mobile, see
+webapp.md). The track is an 8 px groove inside a 44 px hit area, the 22 px thumb is drawn in CSS and placed on
+the value (not a native thumb whose travel and alignment differ by browser), with a tick at 0 dB, and the
+measured band level is the 30 % tint behind it (its own −60..0 dBFS scale, never read as a gain). A column
+fills the groove from the bottom to the thumb; a row fills from its 0 dB mark to the thumb (`--z`, a signed
+`scaleX`) and runs the level from the left. Measured in headless Chromium: thumb axis and value off by
+0.00 / 0.01 px, fader 44×192 px (desktop) / 213×44 (390 px phone, 163×44 at 340), row fill from zero to
+the thumb within 0.02 px, no horizontal overflow at 1280 or 390.
 The master volume is the same drawing horizontally: a 44 px row, an 8 px track inset by the 11 px knob
 radius, the fill inside it, and the same 0.00 px alignment; the bass, crossfade, trim and balance sliders
 share the 6 px track, the 20 px thumb (24 px on touch for the balance) and the 44 px hit area.

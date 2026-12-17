@@ -59,10 +59,23 @@
     { id: "OPUS_128", label: "Opus 128", hint: "Standard, léger" },
     { id: "OPUS_64", label: "Opus 64", hint: "Données réduites" },
   ];
-  // How many upcoming tracks to keep buffered ahead. Discrete steps rather than
-  // a slider: it's a small integer people pick once, and 1..10 taps are easier
-  // to hit accurately than a 10-stop slider on a phone.
-  const AHEAD_STEPS = Array.from({ length: PREFETCH_MAX }, (_, i) => i + 1);
+  // How many upcoming tracks to keep buffered ahead: a 1..PREFETCH_MAX slider
+  // with a tick per stop. The drag only moves the number on screen; the store
+  // (which re-arms the player's preloads and is mirrored to a remote control)
+  // is written once, at `change` — the release, or each arrow key.
+  const AHEAD_TICKS = Array.from({ length: PREFETCH_MAX }, (_, i) => i + 1);
+  let aheadDraft = null;
+  $: aheadShown = aheadDraft ?? $prefetchCount;
+  $: aheadPct = PREFETCH_MAX > 1 ? (aheadShown - 1) / (PREFETCH_MAX - 1) : 0;
+  const titresLabel = (n) => `${n} titre${n > 1 ? "s" : ""}`;
+  function aheadInput(e) {
+    aheadDraft = Math.round(+e.currentTarget.value) || 1;
+  }
+  function aheadCommit(e) {
+    const v = Math.round(+e.currentTarget.value) || 1;
+    aheadDraft = null;
+    if (v !== $prefetchCount) setPrefetchCount(v);
+  }
   // Size caps for the playback cache (the prefetch buffer, not downloads).
   const CACHE_LIMITS = [
     { v: 256 * 1024 ** 2, label: "256 Mo" },
@@ -887,18 +900,29 @@
 
   {#if $prefetchEnabled}
     <div class="ahead">
-      <div class="ahead-head">
-        <span class="tg-title">Titres préchargés d'avance</span>
-        <span class="ahead-val">{$prefetchCount}</span>
-      </div>
-      <div class="steps" role="group" aria-label="Nombre de titres préchargés">
-        {#each AHEAD_STEPS as n}
-          <button
-            class="step"
-            class:sel={$prefetchCount === n}
-            aria-pressed={$prefetchCount === n}
-            on:click={() => setPrefetchCount(n)}>{n}</button>
-        {/each}
+      <span class="tg-title">Titres préchargés d'avance</span>
+      <div class="ahead-row">
+        <div class="ahead-slider" style={`--p:${aheadPct.toFixed(4)}`}>
+          <span class="ahead-track" aria-hidden="true">
+            <span class="ahead-fill"></span>
+            <span class="ahead-ticks">
+              {#each AHEAD_TICKS as n}<i class:on={n <= aheadShown} style={`left:${(100 * (n - 1)) / (PREFETCH_MAX - 1)}%`}></i>{/each}
+            </span>
+          </span>
+          <input
+            type="range"
+            min="1"
+            max={PREFETCH_MAX}
+            step="1"
+            value={aheadShown}
+            on:input={aheadInput}
+            on:change={aheadCommit}
+            on:blur={(e) => aheadDraft !== null && aheadCommit(e)}
+            aria-label="Nombre de titres préchargés"
+            aria-valuetext={titresLabel(aheadShown)}
+          />
+        </div>
+        <span class="ahead-val" aria-hidden="true">{aheadShown}</span>
       </div>
     </div>
   {/if}
@@ -2038,53 +2062,125 @@
   }
 
   /* -- prefetch depth --------------------------------------------------- */
+  /* Its own band between two rules: the cache gauge below is a bar too, and
+     must not read as the slider's track. */
   .ahead {
-    margin-top: 14px;
-    padding-top: 14px;
+    margin: 14px 0 16px;
+    padding: 14px 0 8px;
     border-top: 1px solid var(--bg-hover);
+    border-bottom: 1px solid var(--bg-hover);
   }
-  .ahead-head {
+  .ahead-row {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
+    align-items: center;
+    gap: 14px;
+    margin-top: 4px;
   }
   .ahead-val {
+    flex: none;
+    min-width: 2ch;
+    text-align: right;
     font-size: 1.4rem;
     font-weight: 800;
     line-height: 1;
     color: var(--btn);
     font-variant-numeric: tabular-nums;
   }
-  .ahead .tg-hint {
-    display: block;
-    margin: 6px 0 12px;
+  /* A native range (keyboard, screen readers, a touch that scrolls the page
+     vertically) over a painted track: the track runs between the thumb's two
+     extreme centres, so the fill and the ten ticks land under the thumb. */
+  .ahead-slider {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 44px;
   }
-  .steps {
-    display: grid;
-    /* Ten targets that stay comfortably tappable: they wrap to two rows on a
-       narrow phone rather than shrinking into a row of slivers. */
-    grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));
-    gap: 8px;
-  }
-  .step {
-    padding: 11px 0;
-    border-radius: 10px;
-    border: 1px solid var(--bg-hover);
+  .ahead-track {
+    position: absolute;
+    left: 11px;
+    right: 11px;
+    top: 50%;
+    height: 8px;
+    border-radius: 4px;
     background: var(--bg);
-    font-weight: 700;
-    font-size: 0.95rem;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tx) 14%, transparent);
+    transform: translateY(-50%);
+    pointer-events: none;
   }
-  .step:hover {
-    color: var(--text);
-    border-color: var(--text-dim);
+  .ahead-fill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 100%;
+    border-radius: 4px;
+    background: var(--accent);
+    transform: scaleX(var(--p, 0));
+    transform-origin: 0 50%;
   }
-  .step.sel {
-    border-color: var(--btn);
-    background: color-mix(in srgb, var(--accent) 18%, var(--bg));
-    color: var(--text);
+  .ahead-ticks {
+    position: absolute;
+    inset: 0;
+  }
+  .ahead-ticks i {
+    position: absolute;
+    top: 50%;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--tx) 32%, transparent);
+    transform: translate(-50%, -50%);
+  }
+  .ahead-ticks i.on {
+    background: color-mix(in srgb, var(--onac, #000) 55%, transparent);
+  }
+  .ahead-slider input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    -webkit-appearance: none;
+    appearance: none;
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+  .ahead-slider input::-webkit-slider-runnable-track {
+    height: 100%;
+    background: transparent;
+  }
+  .ahead-slider input::-moz-range-track {
+    background: transparent;
+  }
+  .ahead-slider input::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 22px;
+    height: 22px;
+    margin-top: 11px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+  }
+  .ahead-slider input::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32);
+  }
+  .ahead-slider input:focus-visible {
+    outline: none;
+  }
+  .ahead-slider input:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .ahead-slider input:focus-visible::-moz-range-thumb {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   /* -- Deezer credential ---------------------------------------------- */
