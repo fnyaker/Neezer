@@ -59,6 +59,7 @@
     faultHolds,
     clearNativeFault,
   } from "../lib/audio/nativeplayer.js";
+  import { fade } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
 
   // -- where the sound goes (lib/audio/output.js) ------------------------------
@@ -176,30 +177,70 @@
 
   $: bassPct = Math.round($bassBoost * 100);
 
+  // The faders are vertical columns on a wide screen with a mouse, and
+  // horizontal rows on a phone or any touch screen (the CSS decides, see
+  // `@media (max-width: 720px), (pointer: coarse)`): the script reads the
+  // orientation off the fader's own box, so one DOM serves both.
   const FADER_THUMB = 22;
+  // A finger has to travel this far before a row knows whether it means the
+  // slider (sideways) or the page (up/down): ten 44 px rows fill a phone.
+  const FADER_SLOP = 8;
   function faderStyle(db) {
     const v = Math.max(EQ_MIN_DB, Math.min(EQ_MAX_DB, +db || 0));
     const p = (v - EQ_MIN_DB) / (EQ_MAX_DB - EQ_MIN_DB);
-    return `--p:${p.toFixed(4)}`;
+    // --z: the fill measured from the zero mark, -1..1 (the rows fill from 0 dB).
+    return `--p:${p.toFixed(4)};--z:${(2 * p - 1).toFixed(4)}`;
   }
+  const isRow = (r) => r.width > r.height;
   function faderAt(e, i, node) {
     const r = node.getBoundingClientRect();
-    const span = Math.max(1, r.height - FADER_THUMB);
-    const t = (r.bottom - FADER_THUMB / 2 - e.clientY) / span;
+    const row = isRow(r);
+    const span = Math.max(1, (row ? r.width : r.height) - FADER_THUMB);
+    const t = row
+      ? (e.clientX - r.left - FADER_THUMB / 2) / span
+      : (r.bottom - FADER_THUMB / 2 - e.clientY) / span;
     const db = Math.round(EQ_MIN_DB + Math.max(0, Math.min(1, t)) * (EQ_MAX_DB - EQ_MIN_DB));
     setBand(i, db);
   }
+  function grabFader(e, i, node) {
+    node.querySelector("input")?.focus({ preventScroll: true });
+    node.setPointerCapture?.(e.pointerId);
+    faderAt(e, i, node);
+  }
+  // A touch on a row waits for its intent: a sideways move or a tap sets the
+  // band, a vertical move is the page scrolling (`touch-action: pan-y`, the
+  // browser then cancels the pointer) and changes nothing.
+  let faderPending = null;
   function faderDown(e, i) {
     if (!$eqEnabled) return;
+    const node = e.currentTarget;
+    if (e.pointerType === "touch" && isRow(node.getBoundingClientRect())) {
+      faderPending = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      return;
+    }
     e.preventDefault();
-    e.currentTarget.querySelector("input")?.focus({ preventScroll: true });
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    faderAt(e, i, e.currentTarget);
+    grabFader(e, i, node);
   }
   function faderMove(e, i) {
     const node = e.currentTarget;
+    if (faderPending && faderPending.id === e.pointerId) {
+      const dx = Math.abs(e.clientX - faderPending.x);
+      const dy = Math.abs(e.clientY - faderPending.y);
+      if (dx < FADER_SLOP && dy < FADER_SLOP) return;
+      faderPending = null;
+      if (dx > dy) grabFader(e, i, node);
+      return;
+    }
     if (!node.hasPointerCapture?.(e.pointerId)) return;
     faderAt(e, i, node);
+  }
+  function faderUp(e, i) {
+    if (!faderPending || faderPending.id !== e.pointerId) return;
+    faderPending = null;
+    grabFader(e, i, e.currentTarget);
+  }
+  function faderCancel(e) {
+    if (faderPending && faderPending.id === e.pointerId) faderPending = null;
   }
   function volAt(e, node) {
     const r = node.getBoundingClientRect();
@@ -943,47 +984,38 @@
 
   <!-- The live meter: one snapshot at 25 Hz, bars painted by hand ----------- -->
   <div class="meter-block" class:off={!meterAvailable}>
+    <!-- A fixed two-line status box: the readout (label over value) or the
+         reason there is none. Whichever it holds, the faders stay put. -->
     <div class="meter-head">
       <span class="meter-title"><Icon name="activity" size={14} /> Niveau par bande</span>
-      {#if meterState === "live"}
-        <span class="meter-read">
-          <span>Pic <span class="mv" use:readout={"peak"}></span></span>
-          <span>Marge <span class="mv" use:readout={"headroom"}></span></span>
-          <span>Limiteur <span class="mv" use:readout={"reduction"}></span></span>
-        </span>
-      {:else if meterState === "pending"}
-        <span class="meter-read">Mesure en cours…</span>
-      {:else}
-        <span class="meter-read meter-offtxt">{unavailableText}</span>
-      {/if}
+      <span class="meter-status">
+        {#if meterState === "live"}
+          <span class="meter-read meter-cells">
+            <span class="mcell"><span class="mk">Pic</span> <span class="mv" use:readout={"peak"}></span></span>
+            <span class="mcell"><span class="mk">Marge</span> <span class="mv" use:readout={"headroom"}></span></span>
+            <span class="mcell"><span class="mk">Limiteur</span> <span class="mv" use:readout={"reduction"}></span></span>
+          </span>
+        {:else if meterState === "pending"}
+          <span class="meter-read meter-msg">Mesure en cours…</span>
+        {:else}
+          <span class="meter-read meter-msg meter-offtxt">{unavailableText}</span>
+        {/if}
+      </span>
     </div>
 
-    {#if warn}
-      <div class="warn" class:clip={warn.tone === "clip"}>
-        <span class="warn-ico"><Icon name="alert" size={18} /></span>
-        <span class="warn-txt">
-          <strong>{warn.tone === "clip" ? "Saturation" : "Risque de saturation"}</strong>
-          <span class="muted">
-            {#if warn.reduction >= 0.1}Le limiteur réduit de {fmtDb(warn.reduction)}{warn.fromChange ? " de plus depuis votre réglage" : ""}.{:else}Le signal dépasse
-              0 dBFS.{/if}
-          </span>
-        </span>
-        <button class="warn-btn" on:click={reduceVolume} disabled={!canReduce}>
-          Réduire le volume de {fmtDb(warn.cut)}
-        </button>
-      </div>
-    {/if}
     <span class="sr-live" aria-live="polite">{warnAnnounce}</span>
 
     <div class="eq" class:dim={!$eqEnabled} data-risk={meterRisk}>
       {#each EQ_FREQS as hz, i}
         <div class="band">
-          <span class="gain">{$eqBands[i] > 0 ? "+" : ""}{$eqBands[i]}</span>
+          <span class="gain">{$eqBands[i] > 0 ? "+" : ""}{$eqBands[i]}<span class="unit">&nbsp;dB</span></span>
           <div
             class="fader"
             style={faderStyle($eqBands[i])}
             on:pointerdown={(e) => faderDown(e, i)}
             on:pointermove={(e) => faderMove(e, i)}
+            on:pointerup={(e) => faderUp(e, i)}
+            on:pointercancel={faderCancel}
           >
             <span class="fader-track" aria-hidden="true">
               <span class="fader-level" use:levelBar={i}></span>
@@ -1007,6 +1039,27 @@
           <span class="freq">{freqLabel(hz)}</span>
         </div>
       {/each}
+    </div>
+
+    <!-- The warning's slot is reserved and sits UNDER the faders: whether it
+         shows, changes tone or wraps, nothing above it moves (a finger in the
+         middle of a drag stays on its band). -->
+    <div class="warn-slot">
+      {#if warn}
+        <div class="warn" class:clip={warn.tone === "clip"} transition:fade>
+          <span class="warn-ico"><Icon name="alert" size={18} /></span>
+          <span class="warn-txt">
+            <strong>{warn.tone === "clip" ? "Saturation" : "Risque de saturation"}</strong>
+            <span class="muted warn-detail">
+              {#if warn.reduction >= 0.1}Le limiteur réduit de {fmtDb(warn.reduction)}{warn.fromChange ? " de plus depuis votre réglage" : ""}.{:else}Le signal dépasse
+                0 dBFS.{/if}
+            </span>
+          </span>
+          <button class="warn-btn" on:click={reduceVolume} disabled={!canReduce}>
+            Réduire le volume de {fmtDb(warn.cut)}
+          </button>
+        </div>
+      {/if}
     </div>
   </div>
 </section>
@@ -1759,13 +1812,15 @@
   /* -- the live meter: peak, margin, limiter work, and the warning ---------- */
   .meter-block {
     margin-top: 4px;
+    /* The warning's slot picks its shape from the card's width, not the
+       window's: the same card sits in a 760 px pane and on a 390 px phone. */
+    container: meter / inline-size;
   }
   .meter-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 4px 14px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 14px;
     margin-bottom: 8px;
   }
   .meter-title {
@@ -1778,17 +1833,44 @@
     text-transform: uppercase;
     color: var(--text-dim);
   }
-  .meter-read {
+  /* Two lines, always: the box does not grow when the readout replaces
+     « Mesure pendant la lecture. », nor when a reason wraps. */
+  .meter-status {
     display: flex;
-    flex-wrap: wrap;
-    gap: 2px 14px;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+    height: calc(2 * 1.4 * 0.72rem);
+  }
+  .meter-read {
     font-family: var(--font-mono);
     font-size: 0.72rem;
     line-height: 1.4;
     color: var(--text-dim);
     font-variant-numeric: tabular-nums;
   }
-  .meter-read .lit {
+  .meter-cells {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 0 18px;
+  }
+  .mcell {
+    display: flex;
+    flex-direction: column;
+  }
+  .mk {
+    font-family: inherit;
+    opacity: 0.8;
+  }
+  .meter-msg {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    text-align: right;
+  }
+  .meter-read :global(.lit) {
     color: var(--m-warn);
   }
   /* Fixed slots: the numbers change five times a second, the line must not. */
@@ -1797,16 +1879,39 @@
     min-width: 7.5ch;
     font-variant-numeric: tabular-nums;
   }
+  @container meter (max-width: 600px) {
+    .meter-head {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .meter-status {
+      justify-content: flex-start;
+    }
+    .meter-msg {
+      text-align: left;
+    }
+  }
   .meter-block.off .meter-read {
     font-family: inherit;
   }
+  /* A reserved slot under the faders, out of their flow: the warning fades in
+     and out inside it and never moves a fader (one row: icon, text, button). */
+  .warn-slot {
+    position: relative;
+    height: 72px;
+    margin-top: 14px;
+  }
   .warn {
-    display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "ico txt btn";
+    align-items: center;
+    align-content: center;
     gap: 8px 12px;
-    margin: 0 0 12px;
-    padding: 12px 14px;
+    padding: 0 14px;
+    overflow: hidden;
     border-radius: 12px;
     background: color-mix(in srgb, var(--m-warn) 12%, transparent);
     border: 1px solid color-mix(in srgb, var(--m-warn) 45%, transparent);
@@ -1816,16 +1921,17 @@
     border-color: color-mix(in srgb, var(--m-clip) 48%, transparent);
   }
   .warn-ico {
+    grid-area: ico;
     display: flex;
-    flex: none;
-    padding-top: 1px;
+    align-self: start;
+    padding-top: 2px;
     color: var(--m-warn);
   }
   .warn.clip .warn-ico {
     color: var(--m-clip);
   }
   .warn-txt {
-    flex: 1 1 220px;
+    grid-area: txt;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -1836,10 +1942,18 @@
   .warn-txt strong {
     font-size: 0.9rem;
   }
+  /* Two lines at most, whatever the width: the slot's height is fixed. */
+  .warn-detail {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
   .warn-btn {
-    flex: none;
-    margin-left: auto;
+    grid-area: btn;
     min-height: 40px;
+    white-space: nowrap;
     padding: 0 14px;
     border-radius: 999px;
     border: 1px solid color-mix(in srgb, var(--m-warn) 60%, var(--ln));
@@ -1857,6 +1971,24 @@
   .warn-btn:disabled {
     opacity: 0.55;
     cursor: default;
+  }
+  /* Narrow (a phone, a split window): the button takes its own full-width
+     row. The slot is sized for the longest copy on two lines of detail. */
+  @container meter (max-width: 600px) {
+    .warn-slot {
+      height: 140px;
+    }
+    .warn {
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-areas:
+        "ico txt"
+        "btn btn";
+      padding: 12px 14px;
+    }
+    .warn-btn {
+      width: 100%;
+      min-height: 44px;
+    }
   }
   .sr-live {
     position: absolute;
@@ -1988,6 +2120,10 @@
     color: var(--text-dim);
     min-height: 1em;
   }
+  /* The column's value is a bare number; a row has room for its unit. */
+  .gain .unit {
+    display: none;
+  }
   .freq {
     font-size: 0.72rem;
     color: var(--text-dim);
@@ -2034,30 +2170,100 @@
     .pname {
       flex: 0 1 auto;
     }
+  }
+
+  /* -- the faders as horizontal rows: a phone, a narrow window, any touch
+     screen. One row per band: frequency, a full-width 44 px slider filled
+     from its 0 dB mark, the value in dB. The live level runs along the same
+     track, scaled from the left (transform only, as in the columns). ------- */
+  @media (max-width: 720px), (pointer: coarse) {
     .eq {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(44px, 1fr));
-      gap: 16px 4px;
-      padding: 4px 0 2px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 2px 0 0;
     }
     .band {
+      display: grid;
+      /* The labels take what they need ("16k", "+16 dB" in tabular figures),
+         the slider everything else: 33 stops want the length. */
+      grid-template-columns: 2.1rem minmax(0, 1fr) 3.1rem;
+      grid-template-areas: "freq fader gain";
+      align-items: center;
+      gap: 0 6px;
       width: 100%;
       min-width: 0;
-      gap: 4px;
-    }
-    .fader {
-      --track-h: 132px;
-    }
-    .gain {
-      font-size: 0.76rem;
     }
     .freq {
-      font-size: 0.72rem;
+      grid-area: freq;
+      font-size: 0.78rem;
+      font-variant-numeric: tabular-nums;
     }
-    .warn-btn {
-      flex: 1 1 100%;
-      margin-left: 0;
-      min-height: 44px;
+    .gain {
+      grid-area: gain;
+      text-align: right;
+      font-size: 0.8rem;
+      white-space: nowrap;
+    }
+    .gain .unit {
+      display: inline;
+    }
+    .fader {
+      grid-area: fader;
+      width: 100%;
+      height: 44px;
+      /* The page still scrolls through ten stacked rows: a vertical swipe
+         is the page's, a sideways one is the slider's (faderMove). */
+      touch-action: pan-y;
+    }
+    .fader-track {
+      left: 11px;
+      right: 11px;
+      top: 50%;
+      bottom: auto;
+      width: auto;
+      height: 8px;
+      transform: translateY(-50%);
+    }
+    .fader-level {
+      top: 0;
+      bottom: 0;
+      left: 0;
+      right: auto;
+      width: 100%;
+      height: auto;
+      transform: scaleX(var(--lvl, 0));
+      transform-origin: 0 50%;
+    }
+    .fader-fill {
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      right: auto;
+      width: 50%;
+      height: auto;
+      border-radius: 0;
+      /* From the zero mark: a cut grows left (a negative scale), a boost right. */
+      transform: scaleX(var(--z, 0));
+      transform-origin: 0 50%;
+    }
+    .fader-zero {
+      left: 50%;
+      top: 50%;
+      bottom: auto;
+      width: 2px;
+      height: 18px;
+      transform: translate(-50%, -50%);
+    }
+    .fader-thumb {
+      left: calc(11px + (100% - 22px) * var(--p, 0.5));
+      top: 50%;
+      bottom: auto;
+      transform: translate(-50%, -50%);
+    }
+    .fader input.vert {
+      writing-mode: horizontal-tb;
+      direction: ltr;
     }
   }
   @media (pointer: coarse) {

@@ -10,7 +10,13 @@
 //  - "Plat" takes it away, because a flat curve adds no energy;
 //  - a flat curve with a loud, heavily normalized master never warns at all,
 //    however hard the safety limiter works;
-//  - switching the equalizer off hides it at once.
+//  - switching the equalizer off hides it at once;
+//  - the warning NEVER moves a fader: appearing, updating or going, at 1280
+//    (columns) and at 390 (rows), every fader keeps its top to the pixel;
+//  - on a phone the faders are horizontal rows filled from 0 dB, and a
+//    vertical swipe across them scrolls the page without touching a band.
+//
+// SHOTS=<dir> keeps a picture of the card with and without the warning.
 import { loadPlaywright, startServer, login, checker, installSessionPrefix, deezerHost, pathOn } from "../harness.mjs";
 
 const RATE = 48000;
@@ -84,8 +90,24 @@ const song = (id, gain = null, duration = LEN) => ({
   album: { deezer_id: "al1", title: "Album", cover: "" },
 });
 
-async function open({ bands, bass = 0, normalize = "off", gain = null, tracks = 1, body = wav, duration = LEN }) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const SHOTS = process.env.SHOTS || "";
+async function open({
+  bands,
+  bass = 0,
+  normalize = "off",
+  gain = null,
+  tracks = 1,
+  body = wav,
+  duration = LEN,
+  viewport = { width: 1280, height: 900 },
+  touch = false,
+}) {
+  // The desktop shell starts the playback (its footer player); a phone size
+  // is set once the title plays, before Réglages opens.
+  const ctx = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    ...(touch ? { hasTouch: true } : {}),
+  });
   await ctx.route(deezerHost, (r) => r.abort());
   await ctx.route(pathOn("/api/stream/"), (r) =>
     r.fulfill({ status: 200, body, headers: { "Content-Type": "audio/wav", "Accept-Ranges": "none" } })
@@ -138,6 +160,7 @@ async function open({ bands, bass = 0, normalize = "off", gain = null, tracks = 
     null,
     { timeout: 30000 }
   );
+  if (viewport.width !== 1280 || viewport.height !== 900) await page.setViewportSize(viewport);
   // Hash routing: the page (and the audio graph) stays alive.
   await page.evaluate(() => {
     location.hash = "#/settings/playback";
@@ -172,13 +195,16 @@ async function bandPoint(page, i, db) {
       const f = document.querySelectorAll(".eq-card .eq .fader")[i];
       const r = f.getBoundingClientRect();
       const p = (db + 16) / 32;
-      return { x: r.left + r.width / 2, y: r.bottom - 11 - p * (r.height - 22) };
+      // A column on a desktop, a row on a phone (the CSS decides).
+      return r.width > r.height
+        ? { x: r.left + 11 + p * (r.width - 22), y: r.top + r.height / 2 }
+        : { x: r.left + r.width / 2, y: r.bottom - 11 - p * (r.height - 22) };
     },
     [i, db]
   );
 }
-async function clickBand(page, i, db) {
-  await page.locator(".eq-card").scrollIntoViewIfNeeded();
+async function clickBand(page, i, db, { scroll = true } = {}) {
+  if (scroll) await page.locator(".eq-card").scrollIntoViewIfNeeded();
   const pt = await bandPoint(page, i, db);
   await page.mouse.click(pt.x, pt.y);
 }
@@ -349,14 +375,28 @@ const clock = (page) =>
         const track = box(band.querySelector(".fader-track"));
         const thumb = box(band.querySelector(".fader-thumb"));
         const p = (bands[i] + 16) / 32;
+        const row = fader.w > fader.h;
+        const fill = box(band.querySelector(".fader-fill"));
+        const zero = track.x + track.w / 2;
         return {
           i,
+          row,
           fader,
           track,
           thumb,
-          axis: Math.abs(thumb.cx - track.cx),
-          value: Math.abs(thumb.cy - (track.y + (1 - p) * track.h)),
-          thinner: track.w < thumb.w,
+          axis: row ? Math.abs(thumb.cy - track.cy) : Math.abs(thumb.cx - track.cx),
+          value: row
+            ? Math.abs(thumb.cx - (track.x + p * track.w))
+            : Math.abs(thumb.cy - (track.y + (1 - p) * track.h)),
+          thinner: row ? track.h < thumb.h : track.w < thumb.w,
+          // A row fills from its 0 dB mark to the thumb (a boost right, a cut left).
+          fromZero: !row
+            ? 0
+            : bands[i] === 0
+              ? fill.w
+              : bands[i] > 0
+                ? Math.abs(fill.x - zero) + Math.abs(fill.x + fill.w - thumb.cx)
+                : Math.abs(fill.x + fill.w - zero) + Math.abs(fill.x - thumb.cx),
         };
       });
       const volTrack = box(document.querySelector(".vol-track"));
@@ -374,8 +414,17 @@ const clock = (page) =>
         vw: window.innerWidth,
       };
     });
-  const report = async (label) => {
+  const report = async (label, rows) => {
     const g = await geometry();
+    check(
+      g.rows.every((r) => r.row === rows),
+      `${label}: the faders are ${rows ? "horizontal rows" : "vertical columns"}`,
+      `${g.rows.filter((r) => r.row).length}/10 rows`
+    );
+    if (rows) {
+      const worstFill = Math.max(...g.rows.map((r) => r.fromZero));
+      check(worstFill <= 1, `${label}: every row is filled from 0 dB to its thumb`, `${worstFill.toFixed(2)} px off`);
+    }
     const worstAxis = Math.max(...g.rows.map((r) => r.axis));
     const worstValue = Math.max(...g.rows.map((r) => r.value));
     const minHit = Math.min(...g.rows.map((r) => Math.min(r.fader.w, r.fader.h)));
@@ -396,11 +445,11 @@ const clock = (page) =>
   await page.locator(".eq-card").scrollIntoViewIfNeeded();
   await setVolume(page, 0.72);
   await page.waitForTimeout(400);
-  await report("1280");
+  await report("1280", false);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator(".eq-card").scrollIntoViewIfNeeded();
   await page.waitForTimeout(400);
-  await report("390");
+  await report("390", true);
   await page.locator("div.vol").scrollIntoViewIfNeeded();
   const volBox = await page.locator("div.vol").boundingBox();
   await page.mouse.click(volBox.x + 11 + 0.14 * (volBox.width - 22), volBox.y + volBox.height / 2);
@@ -408,6 +457,130 @@ const clock = (page) =>
     () => document.querySelector("div.vol").parentElement.querySelector(".val").textContent
   );
   check(volPct === "14%", "clicking the volume track sets that level", volPct);
+  await ctx.close();
+}
+
+// -- 6. the warning never moves a fader, on a desktop and on a phone ----------
+// The faders' tops are read against the card (document layout, not the
+// viewport, so a scroll anchoring cannot hide a shift): before the warning,
+// on every sample while it shows and updates, and after « Plat » took it away.
+for (const vp of [
+  { label: "1280", viewport: { width: 1280, height: 900 } },
+  { label: "390", viewport: { width: 390, height: 844 }, touch: true },
+]) {
+  const { ctx, page } = await open({
+    bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    body: wavLong, // 30 s of a loud 60 Hz: still playing when the band is raised
+    duration: LONG_LEN,
+    viewport: vp.viewport,
+    touch: vp.touch,
+  });
+  const tops = () =>
+    page.evaluate(() => {
+      const card = document.querySelector(".eq-card").getBoundingClientRect().top;
+      return [...document.querySelectorAll(".eq-card .eq .fader")].map((f) =>
+        Math.round((f.getBoundingClientRect().top - card) * 100) / 100
+      );
+    });
+  const shot = async (name) => {
+    if (!SHOTS) return;
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(SHOTS, { recursive: true });
+    await page.locator(".eq-card .meter-block").screenshot({ path: `${SHOTS}/eq-${vp.label}-${name}.png` });
+  };
+  await page.locator(".eq-card .eq").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(600);
+  check((await page.locator(".eq-card .warn").count()) === 0, `${vp.label}: a flat curve starts without a warning`);
+  const before = await tops();
+  await shot("calm");
+  // A row brought to mid-screen first: on a phone the mini player covers the bottom.
+  const centre = (sel, i = 0) =>
+    page.evaluate(([sel, i]) => document.querySelectorAll(sel)[i].scrollIntoView({ block: "center" }), [sel, i]);
+  // Raise the 62 Hz band to +16 by pointer, as a person would (a mouse
+  // click): the 60 Hz tone takes all of it, so the limiter's work is new.
+  await centre(".eq-card .eq .band", 1);
+  await clickBand(page, 1, 16, { scroll: false });
+  const raised = await page.evaluate(() => JSON.parse(localStorage.getItem("fx.eq.bands") || "[]"));
+  check(raised[1] === 16, `${vp.label}: a click puts the 62 Hz band at +16 dB`, raised.join(" "));
+  await page.locator(".eq-card .warn").waitFor({ state: "visible", timeout: 15000 });
+  const samples = [];
+  const texts = new Set();
+  for (let k = 0; k < 20; k++) {
+    samples.push(await tops());
+    texts.add(await warnText(page));
+    await page.waitForTimeout(100);
+  }
+  await shot("warn");
+  await page.locator(".pitem", { hasText: "Plat" }).evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.locator(".pitem", { hasText: "Plat" }).click();
+  await page.locator(".eq-card .warn").waitFor({ state: "detached", timeout: 3000 });
+  const after = await tops();
+  const all = [before, ...samples, after];
+  const moved = Math.max(...all.flatMap((t) => t.map((v, i) => Math.abs(v - before[i]))));
+  const distinct = new Set(all.map((t) => t[0])).size;
+  console.log(
+    `    ${vp.label}: first fader top ${before[0]} px before, ${samples[0][0]} px with the warning ` +
+      `(${texts.size} text(s) over ${samples.length} samples), ${after[0]} px after`
+  );
+  check(distinct === 1, `${vp.label}: the first fader's top is the same before, during and after the warning`, `${distinct} distinct value(s)`);
+  check(moved === 0, `${vp.label}: no fader moves at all`, `${moved} px at worst`);
+  await ctx.close();
+}
+
+// -- 7. a phone: a vertical swipe over the rows scrolls, a sideways one sets --
+{
+  const { ctx, page } = await open({
+    bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    viewport: { width: 390, height: 844 },
+    touch: true,
+  });
+  const cdp = await ctx.newCDPSession(page);
+  const touch = async (type, x, y) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }],
+    });
+  const swipe = async (from, to, steps = 12) => {
+    await touch("touchStart", from.x, from.y);
+    for (let k = 1; k <= steps; k++) {
+      await touch("touchMove", from.x + ((to.x - from.x) * k) / steps, from.y + ((to.y - from.y) * k) / steps);
+      await page.waitForTimeout(16);
+    }
+    await touch("touchEnd");
+    await page.waitForTimeout(200);
+  };
+  const bandsNow = () => page.evaluate(() => JSON.parse(localStorage.getItem("fx.eq.bands") || "[]"));
+  const scrollTop = () =>
+    page.evaluate(() => {
+      const el = document.querySelector(".eq-card");
+      let n = el.parentElement;
+      while (n && n.scrollHeight <= n.clientHeight) n = n.parentElement;
+      return (n || document.scrollingElement).scrollTop;
+    });
+  await page.locator(".eq-card .eq .band").nth(2).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  const start = await bandPoint(page, 4, 6);
+  check(
+    await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".fader"), [start.x, start.y]),
+    "the swipe starts on a row's slider"
+  );
+  const top0 = await scrollTop();
+  await swipe(start, { x: start.x, y: start.y - 260 });
+  const top1 = await scrollTop();
+  check(top1 !== top0, "a vertical swipe across the rows scrolls the page", `scrollTop ${top0} → ${top1}`);
+  check((await bandsNow()).every((g) => g === 0), "and leaves every band where it was", (await bandsNow()).join(" "));
+  await page.evaluate(() => document.querySelectorAll(".eq-card .eq .band")[3].scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(300);
+  const a = await bandPoint(page, 3, 0);
+  const b = await bandPoint(page, 3, 8);
+  await swipe(a, b);
+  const now = await bandsNow();
+  check(now[3] === 8 && now.filter((g, i) => i !== 3).every((g) => g === 0), "a sideways drag on a row sets that band", now.join(" "));
+  const t = await bandPoint(page, 6, -6);
+  await touch("touchStart", t.x, t.y);
+  await touch("touchEnd");
+  await page.waitForTimeout(200);
+  check((await bandsNow())[6] === -6, "a tap on a row sets the band there", String((await bandsNow())[6]));
   await ctx.close();
 }
 
