@@ -802,6 +802,8 @@ class CarModeService : Service(), CarHost {
         // [restyle] rebuilds it when the theme, the accent or the sleeve moves.
         CarStyle.refresh()
         restylePending = false
+        // The size this navigation app's card was last left in.
+        applyRememberedSize()
         val root = CarOverlayRoot(this, this, carPrefs)
         if (fade) root.alpha = 0f
         overlay = root
@@ -987,8 +989,10 @@ class CarModeService : Service(), CarHost {
                 if (!overlayAttached) {
                     attachOverlay()
                 } else if (packageChanged) {
-                    // Maps → Waze: the new app's own saved place, live.
+                    // Maps → Waze: the new app's own saved size and place, live.
+                    applyRememberedSize()
                     updateOverlayParams()
+                    overlay?.post { enforceBounds() }
                 }
             }
         } else if (CarVisibility.shouldDetach(state.decided, state.visible, overlayAttached)) {
@@ -1329,9 +1333,25 @@ class CarModeService : Service(), CarHost {
         }
     }
 
+    /**
+     * The size [gpsPackage]'s card was last left in, put back without writing it
+     * again. Nothing stored for this app: the card keeps the size it has.
+     */
+    private fun applyRememberedSize() {
+        if (!::carPrefs.isInitialized) return
+        val saved = carPrefs.size(gpsPackage) ?: return
+        if (saved == desiredSize) return
+        desiredSize = saved
+        if (saved == CarSize.ULTRA) desiredScreen = CarScreen.PLAYER
+        overlay?.setSize(saved)
+    }
+
     override fun setSize(size: CarSize) {
         runMain {
             desiredSize = size
+            // The person's own choice: the next time the card opens (in this
+            // app), it opens like this.
+            carPrefs.setSize(gpsPackage, size)
             if (size == CarSize.ULTRA) desiredScreen = CarScreen.PLAYER
             overlay?.setSize(size)
             if (overlayAttached) {

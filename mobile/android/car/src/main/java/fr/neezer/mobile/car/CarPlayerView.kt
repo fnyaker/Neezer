@@ -98,6 +98,10 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
     private var shownPlaying = false
     private var shownFavorite = false
     private var shownShuffle = false
+    /** Whole seconds drawn on the FULL card's clocks (-1: not drawn yet). */
+    private var shownElapsed = -1L
+    private var shownTotal = -1L
+    private var lastNow: CarNow? = null
     private var shownUltraDescription = DEFAULT_ULTRA_DESCRIPTION
 
     private val gestures = mutableListOf<Gesture>()
@@ -229,6 +233,38 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
         addView(fullReduce, LinearLayout.LayoutParams(dp(48f), dp(48f)))
     }
 
+    /** Where the title stands: the clock played, the line, the clock of its length. */
+    private val fullElapsed = label("0:00", 13f, CarStyle.DIM).apply {
+        // Digits of one width, so the clock does not shiver as it counts.
+        fontFeatureSettings = "tnum"
+    }
+
+    private val fullLength = label("0:00", 13f, CarStyle.DIM).apply {
+        fontFeatureSettings = "tnum"
+        gravity = Gravity.END
+    }
+
+    private val fullLine = CarProgressView(context).apply {
+        trackColor = veil(CarStyle.TX, 0.18f)
+        fillColor = CarStyle.AC
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private val fullProgress = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(fullElapsed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(
+            fullLine,
+            LinearLayout.LayoutParams(0, dp(4f), 1f).apply {
+                marginStart = dp(10f)
+                marginEnd = dp(10f)
+            },
+        )
+        addView(fullLength, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
     private val heartIcon = icon("heart", 30, CarStyle.TX)
 
     private val fullHeart = iconButton(
@@ -304,6 +340,14 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
         orientation = LinearLayout.VERTICAL
         setPadding(dp(14f), dp(14f), dp(14f), dp(16f))
         addView(fullHeader, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(
+            fullProgress,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10f)
+                marginStart = dp(4f)
+                marginEnd = dp(4f)
+            },
+        )
         addView(
             fullControls,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14f) },
@@ -420,11 +464,13 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
 
     /**
      * Draws [now], or the empty state when the service has nothing yet. Only
-     * the fields the car shows are touched: the position is deliberately not
-     * drawn, so ticks cost a comparison.
+     * the fields the car shows are touched: the position is drawn on the FULL
+     * card alone, and only when its whole second moves, so a tick of the bar or
+     * the dot costs a comparison.
      */
     fun render(now: CarNow?) {
         val n = now ?: CarNow()
+        lastNow = n
 
         val title = n.title.ifBlank { "Aucun titre" }
         if (title != shownTitle) {
@@ -482,8 +528,22 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
             paintShuffle(n.shuffle, animate = isAttachedToWindow)
         }
 
+        paintProgress(n)
         updateUltraDescription()
         updateBarDescription()
+    }
+
+    /** The clocks and the line of the FULL card; nothing is drawn while another size shows. */
+    private fun paintProgress(n: CarNow) {
+        if (size != CarSize.FULL) return
+        val elapsed = if (n.position.isFinite()) n.position.toLong().coerceAtLeast(0L) else 0L
+        val total = if (n.duration.isFinite()) n.duration.toLong().coerceAtLeast(0L) else 0L
+        if (elapsed == shownElapsed && total == shownTotal) return
+        if (elapsed != shownElapsed) fullElapsed.text = CarProgress.clock(n.position)
+        if (total != shownTotal) fullLength.text = CarProgress.clock(n.duration)
+        shownElapsed = elapsed
+        shownTotal = total
+        fullLine.setFraction(CarProgress.fraction(n.position, n.duration))
     }
 
     /** Shows one of the three sizes, the new face fading in. ULTRA is 76 dp square. */
@@ -506,6 +566,12 @@ class CarPlayerView(context: Context, private val host: CarHost) : FrameLayout(c
                 .setInterpolator(DecelerateInterpolator()).start()
         } else {
             shown.alpha = 1f
+        }
+        // The clocks were not kept up while another size showed.
+        if (value == CarSize.FULL) {
+            shownElapsed = -1L
+            shownTotal = -1L
+            lastNow?.let { paintProgress(it) }
         }
         requestLayout()
         invalidate()

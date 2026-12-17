@@ -6529,6 +6529,19 @@ only cost a refused cover, never a request to the person's home network.
 `CarServer.kt`, their resources and manifest, its build file's three literal
 dependencies), `mobile/rust/crates/nz-ffi/src/car.rs`, this section.
 
+**The card comes back as it was left, and the big one says where the title stands
+(2026-12-17).** `desiredSize` lived in memory, so every new drive opened the FULL card even
+after the person had reduced it to the bar or the dot. The size is now stored per navigation
+app like the place (`CarPrefs.size`/`setSize`, key `size:<package>`, empty package = manual
+start): written when the person changes it (`CarModeService.setSize`), read when the card opens
+and when the navigation app in front changes (`applyRememberedSize`; an app with nothing stored
+keeps the current size). « Remettre la position » forgets the places, not the sizes. The FULL card
+draws `CarNow.position`/`duration` (`CarProgress`, `CarProgressView`: `m:ss` clocks and a 4 dp
+read-only line — a drag there would fight the card's own swipes). The 1 Hz tick still costs a
+comparison: the clocks are touched only when the WHOLE second moves, never while the bar or the dot
+shows, and a card reopened repaints from the last state (`lastNow`) instead of waiting a tick.
+Tests: `CarProgressTest`.
+
 **Left to other lots** (none is a car rule): a Réglages entry for « Mode
 voiture » (`:feature/settings` is MB16's), a route to the setup screen (MB4's),
 `MainActivity.onResume → CarModeService.startIfEnabled` (`:app`'s), and the
