@@ -297,6 +297,7 @@ class YoutubeTestCase(unittest.TestCase):
         self.assertEqual(rv.status_code, 503)
         self.assertEqual(self.downloads, [])
 
+    @unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
     def test_a_download_of_a_cold_title_has_it_archived_behind_everything_else(self):
         # What the native app sends for « Télécharger »: background AND wanted.
         # A prefetch is told "not yet" and nothing is fetched; a download is told
@@ -322,6 +323,7 @@ class YoutubeTestCase(unittest.TestCase):
         self.assertEqual(body[:4], b"OggS")
         self.assertEqual(self.downloads, ["fa5IWHDbftI"])
 
+    @unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
     def test_a_download_waits_for_the_person_in_front_of_the_app(self):
         from neezer.deezer import workload
 
