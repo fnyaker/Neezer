@@ -1155,11 +1155,15 @@ mod tests {
         );
         // ... and then the node, which is what this lot adds to that list.
         shutdown_process();
+        // `join` returns as soon as the thread has released its id, a moment
+        // BEFORE the kernel drops its `/proc/self/task` entry: on a loaded runner
+        // the census read a thread that was already joined (one `nz-lan` left of
+        // two, seen once in CI). The census therefore gets a short, bounded
+        // grace for the kernel's own bookkeeping — a thread that is really still
+        // running outlives it (the driver's smallest timer is seconds).
+        let gone = wait_for(Duration::from_millis(500), || lan_threads().is_empty());
         let left = lan_threads();
-        assert!(
-            left.is_empty(),
-            "0 nz-lan threads when the close returns: {left:?}"
-        );
+        assert!(gone, "0 nz-lan threads when the close returns: {left:?}");
         assert!(current().is_none());
         // Idempotent: a second close (the tests' `Node` drop, a panic) is free.
         shutdown_process();
