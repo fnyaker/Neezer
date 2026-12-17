@@ -5885,6 +5885,21 @@ def _opus_live_generator(first, source, bitrate):
         raise RuntimeError("incomplete live transcode")
 
 
+def _holds_less_than(track, bitrate) -> bool:
+    """Whether an IMPORTED file (no Deezer id: an upload, a library scan) is
+    already at or under ``bitrate`` kbit/s, within the margin the YouTube
+    fallback uses. A Deezer row is a FLAC master and is always encoded to the
+    rung asked."""
+    from .youtube import TRANSCODE_MARGIN
+
+    source = int(track.bitrate or 0)
+    return (
+        track.deezer_id is None
+        and source > 0
+        and bitrate >= source - TRANSCODE_MARGIN
+    )
+
+
 def _stream_episode(episode, bitrate, start=None):
     """Stream a podcast episode: archived MP3 from disk, Opus-transcoded on
     request (cached), archiving from the podcast host on first play."""
@@ -6545,6 +6560,14 @@ def stream(deezer_id):
         return _slice_response(
             track.path, _clamped_offset(start, track.duration), bitrate
         )
+
+    if bitrate and _holds_less_than(track, bitrate):
+        # An import that is already at (or under) the quality asked: as it is.
+        # Encoding it to Opus 320 would only make a bigger file with nothing
+        # more in it, after a transcode the phone waits for.
+        resp = send_file(track.path, mimetype=track.mimetype, conditional=True)
+        resp.headers["X-NS-Source-Bitrate"] = str(int(track.bitrate))
+        return resp
 
     if bitrate:
         cache = current_app.transcode_cache

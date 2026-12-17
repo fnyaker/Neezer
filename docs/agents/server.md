@@ -483,8 +483,15 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   download, ~2 s for five minutes, serialized per video, two at a time), staged in
   `archive_dir/.youtube-staging` (the local scanner skips dot-directories) and published under
   `archive_dir/YouTube/<artist>/<album>/<title> [<id>].opus` with tags, cover and a `.json`
-  sidecar. A prefetch (`X-NS-Background`) never fetches; nothing bulk-archives it; the cleanup
-  never deletes it (it only considers `deezer_id` rows). Subsonic's `stream` goes through the same
+  sidecar. A prefetch (`X-NS-Background`) never fetches; the cleanup
+  never deletes it (it only considers `deezer_id` rows). **A DOWNLOAD does** (2026-12-17): the
+  native downloader sends `X-NS-Download: 1` with `X-NS-Background` (`Api::stream_wanted`, only
+  `ApiDownloader`: analysis and prefetch reads on the same Bulk lane do not), and `stream_cold`
+  queues the video on ONE reniced worker (`youtube.queue_archive`: one job per video, 512 waiting at
+  most, `quiet_wait` before each) and answers `503 {"queued": true}` + `Retry-After: 30`; the next
+  ask is the file, or the cause (`youtube-unreachable` 502 while the last failure is remembered,
+  410 once YouTube said gone). Before: every never-played YouTube title answered `503 queued:false`
+  for ever and ended « le serveur n'a pas pu préparer ce titre ». Subsonic's `stream` goes through the same
   call (`api/media._ensure_youtube_archived`).
 - **The first play is heard while it downloads** (`youtube.start_live`/`LiveFetch`,
   `webui/youtube._live_response`): it used to send NOTHING until the download, the remux, the tags
@@ -511,6 +518,11 @@ or shared to the native app. Every rule is about calling YouTube as little as po
   Ogg with `-c copy` (AAC/m4a only when YouTube has no Opus). `/stream` serves the file as is unless
   the client asks for LESS than it holds (`TRANSCODE_MARGIN`), and the player shows the real rate
   (`SourceBadge.svelte`: "YT 133k" beside a FLAC or Opus 320 chip; read once from `/probe`).
+  **The same holds for an IMPORTED file** (no Deezer id: upload, library scan): a 128 kbit/s MP3
+  asked at `OPUS_320` or `OPUS_128` is served as is (`_holds_less_than`, `X-NS-Source-Bitrate`);
+  it was re-encoded UP before (180 KB → 403 KB of Opus, after a transcode the phone waited for).
+  Only a lower rung encodes. A Deezer row is a FLAC master: always encoded to the rung asked.
+  Tests: `tests/test_stream_as_is.py`, `test_youtube` (*download*).
 - A row is `deezer_id NULL` + `youtube_id` set, so it is NOT an upload: `scan_local` never prunes
   it, `/me/local` and the local search skip it until it is archived, the probe answers "unknown"
   without asking anyone, and `verify_gone` only accepts YouTube's own verdict. Its artist/album

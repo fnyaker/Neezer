@@ -297,6 +297,72 @@ class YoutubeTestCase(unittest.TestCase):
         self.assertEqual(rv.status_code, 503)
         self.assertEqual(self.downloads, [])
 
+    @unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
+    def test_a_download_of_a_cold_title_has_it_archived_behind_everything_else(self):
+        # What the native app sends for « Télécharger »: background AND wanted.
+        # A prefetch is told "not yet" and nothing is fetched; a download is told
+        # "queued", the server archives it at bulk priority, and the next ask
+        # gets the file. Before: 503 "queued": false for ever, and the title
+        # ended « le serveur n'a pas pu préparer ce titre ».
+        self._fake_download()
+        self._login()
+        tid = self._search()[0]["deezer_id"]
+        wanted = {"X-NS-Background": "1", "X-NS-Download": "1"}
+        rv = self.client.get(f"/api/stream/{tid}", headers=wanted)
+        self.assertEqual(rv.status_code, 503)
+        self.assertTrue(rv.get_json()["queued"])
+        self.assertTrue(int(rv.headers["Retry-After"]) >= 1)
+        # Asked again while it is queued or running: still ONE download.
+        self.client.get(f"/api/stream/{tid}", headers=wanted).close()
+        self.assertTrue(yt.wait_bulk(30))
+        self.assertEqual(self.downloads, ["fa5IWHDbftI"])
+        rv = self.client.get(f"/api/stream/{tid}", query_string={"q": "OPUS_320"}, headers=wanted)
+        body = rv.get_data()
+        rv.close()
+        self.assertEqual(rv.status_code, 200)
+        self.assertEqual(body[:4], b"OggS")
+        self.assertEqual(self.downloads, ["fa5IWHDbftI"])
+
+    @unittest.skipUnless(HAS_FFMPEG, "needs ffmpeg")
+    def test_a_download_waits_for_the_person_in_front_of_the_app(self):
+        from neezer.deezer import workload
+
+        self._fake_download()
+        self._login()
+        tid = self._search()[0]["deezer_id"]
+        seen = []
+        real = workload.quiet_wait
+        with mock.patch.object(workload, "quiet_wait", lambda *a, **k: seen.append(1) or real(0)):
+            self.client.get(
+                f"/api/stream/{tid}", headers={"X-NS-Background": "1", "X-NS-Download": "1"}
+            ).close()
+            self.assertTrue(yt.wait_bulk(30))
+        self.assertTrue(seen)
+
+    def test_a_download_that_youtube_refuses_says_why_and_is_not_asked_in_a_loop(self):
+        self._fake_download(error=RuntimeError("Unable to download webpage: timed out"))
+        self._login()
+        tid = self._search()[0]["deezer_id"]
+        wanted = {"X-NS-Background": "1", "X-NS-Download": "1"}
+        self.client.get(f"/api/stream/{tid}", headers=wanted).close()
+        self.assertTrue(yt.wait_bulk(30))
+        rv = self.client.get(f"/api/stream/{tid}", headers=wanted)
+        self.assertEqual(rv.status_code, 502)
+        self.assertEqual(rv.headers["X-NS-Error"], "youtube-unreachable")
+        self.assertEqual(len(self.downloads), 1)
+        with self.app.app_context():
+            self.assertIsNone(Track.get_by_id(tid).unavailable)
+
+    def test_a_download_of_a_video_that_is_gone_is_a_verdict(self):
+        self._fake_download(error=RuntimeError("ERROR: [youtube] x: Video unavailable"))
+        self._login()
+        tid = self._search()[0]["deezer_id"]
+        wanted = {"X-NS-Background": "1", "X-NS-Download": "1"}
+        self.client.get(f"/api/stream/{tid}", headers=wanted).close()
+        self.assertTrue(yt.wait_bulk(30))
+        rv = self.client.get(f"/api/stream/{tid}", headers=wanted)
+        self.assertEqual(rv.status_code, 410)
+
     def test_youtube_saying_gone_is_a_verdict(self):
         self._fake_download(error=RuntimeError("ERROR: [youtube] x: Video unavailable"))
         self._login()
