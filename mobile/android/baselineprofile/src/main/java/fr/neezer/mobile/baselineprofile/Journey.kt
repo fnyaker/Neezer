@@ -423,6 +423,35 @@ object Journey {
     }
 
     /**
+     * The album's « Lire », then the BAR the person taps next — not « Pause ».
+     *
+     * The keyboard must be gone first: the search field's keyboard stayed up over
+     * the album and covered the bar, so « Ouvrir le lecteur plein écran » was never
+     * on screen and `playerOpen` waited 30 s for it (the perf gate's failure
+     * screenshot, run 50178242465; the accessibility tree was empty because the
+     * keyboard's window was the active one). The app now hides it when the search
+     * screen leaves; the bench ASSERTS it instead of pressing Back, which would
+     * hide the very bug.
+     */
+    fun playAlbumToBar(scope: MacrobenchmarkScope) {
+        val device = scope.device
+        check(waitKeyboardGone(device)) { "the keyboard is still up over the album: it covers the mini-player" }
+        tapText(device, "Lire")
+        awaitDesc(device, "Ouvrir le lecteur plein écran", 30_000)
+    }
+
+    /** True once the soft keyboard is hidden (bounded: the hide is an animation). */
+    private fun waitKeyboardGone(device: UiDevice, timeoutMs: Long = 5_000): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            val shown = device.executeShellCommand("dumpsys input_method").contains("mInputShown=true")
+            if (!shown) return true
+            Thread.sleep(200)
+        }
+        return false
+    }
+
+    /**
      * The album's « Lire », and the UI's own answer to the tap: the mini-player's
      * button says « Pause » once the app is playing.
      *
@@ -433,22 +462,6 @@ object Journey {
      * by MB7/MB11's device tests); this one is reported beside it as the number a
      * person's eye can check.
      */
-    /**
-     * The album's « Lire », then the BAR the person taps next — not « Pause ».
-     *
-     * The fixture album is two 4.8 s titles: on a loaded emulator the tap's own
-     * `waitForIdle` returns after the second title has ended, « Pause » is
-     * already « Lecture » and [playAlbum] waits 30 s for a node that is gone
-     * (`playerOpen`, 4 of the last 14 master runs; the logcat shows the session
-     * PLAYING at 10:07:40, PAUSED at 10:08:04). A bench that only needs the
-     * player open asks for the bar, which stays for the whole queue.
-     */
-    fun playAlbumToBar(scope: MacrobenchmarkScope) {
-        val device = scope.device
-        tapText(device, "Lire")
-        awaitDesc(device, "Ouvrir le lecteur plein écran", 30_000)
-    }
-
     fun playAlbum(scope: MacrobenchmarkScope): Long {
         val device = scope.device
         val tapAt = SystemClock.uptimeMillis()
