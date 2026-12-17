@@ -1456,8 +1456,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName')"
-          [[ -n "$tag" ]] || { echo "::error::no published release to install: the upgrade job has nothing to prove"; exit 1; }
+          # The newest release THAT CARRIES the universal native APK, not the newest
+          # release: a tag is published first and its APKs are attached by the
+          # `release` workflow ~15 min later (v1.6.28: published 09:31, APKs 09:47),
+          # so a master push in that window read an empty release and failed with
+          # « no assets match » (twice: v1.6.25, v1.6.28).
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" \
+            --jq '[.[] | select(.draft|not) | select(any(.assets[]; .name=="neezer-native.apk"))][0].tag_name // empty')"
+          [[ -n "$tag" ]] || { echo "::error::no published release carries neezer-native.apk: the upgrade job has nothing to prove"; exit 1; }
           echo "   previous release: $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 

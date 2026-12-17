@@ -80,7 +80,7 @@ class JourneyListsBenchmark {
         setupBlock = {
             Journey.restart(this)
             Journey.searchToAlbum(this)
-            Journey.playAlbum(this)
+            Journey.playAlbumToBar(this)
         },
     ) {
         // The sheet's own marker, not « EN LECTURE »: the label follows the

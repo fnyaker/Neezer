@@ -75,8 +75,15 @@ object Journey {
      * which screen was open).
      */
     fun screenTree(device: UiDevice): String = runCatching {
-        device.executeShellCommand("uiautomator dump /sdcard/nz-bench.xml >/dev/null 2>&1")
-        device.executeShellCommand("cat /sdcard/nz-bench.xml").take(2_000)
+        // NOT `uiautomator dump` through the shell: the instrumentation already
+        // holds the one UiAutomation connection, the shell tool's own
+        // `registerUiTestAutomationService` is refused (logcat of run 50019018866)
+        // and the file stays empty — every failure since 2026-12-14 printed
+        // « screen: » followed by nothing. The device's own dump shares the
+        // connection.
+        val out = java.io.ByteArrayOutputStream()
+        device.dumpWindowHierarchy(out)
+        out.toString(Charsets.UTF_8.name()).take(3_000)
     }.getOrDefault("(tree unavailable)")
 
     /** Waits for a node with exactly [text]; fails naming it, never silently. */
@@ -410,6 +417,22 @@ object Journey {
      * by MB7/MB11's device tests); this one is reported beside it as the number a
      * person's eye can check.
      */
+    /**
+     * The album's « Lire », then the BAR the person taps next — not « Pause ».
+     *
+     * The fixture album is two 4.8 s titles: on a loaded emulator the tap's own
+     * `waitForIdle` returns after the second title has ended, « Pause » is
+     * already « Lecture » and [playAlbum] waits 30 s for a node that is gone
+     * (`playerOpen`, 4 of the last 14 master runs; the logcat shows the session
+     * PLAYING at 10:07:40, PAUSED at 10:08:04). A bench that only needs the
+     * player open asks for the bar, which stays for the whole queue.
+     */
+    fun playAlbumToBar(scope: MacrobenchmarkScope) {
+        val device = scope.device
+        tapText(device, "Lire")
+        awaitDesc(device, "Ouvrir le lecteur plein écran", 30_000)
+    }
+
     fun playAlbum(scope: MacrobenchmarkScope): Long {
         val device = scope.device
         val tapAt = SystemClock.uptimeMillis()
