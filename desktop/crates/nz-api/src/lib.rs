@@ -52,9 +52,9 @@ pub mod stats;
 pub use cache_trait::{NoCache, ResponseCache, is_cacheable};
 pub use cert::{CertificateInfo, PROBE_TIMEOUT, fingerprint, hex_fingerprint, parse_fingerprint};
 pub use client::{
-    ANSWER_TIMEOUT, Api, ApiBuilder, BACKGROUND_HEADER, CONNECT_TIMEOUT, DownloadReport, Fresh,
-    MAX_REDIRECTS, NO_RETRY_HEADER, Quality, STALL_TIMEOUT, START_HEADER, StreamReady,
-    StreamResponse, TrackId,
+    ANSWER_TIMEOUT, Api, ApiBuilder, BACKGROUND_HEADER, CONNECT_TIMEOUT, DOWNLOAD_HEADER,
+    DownloadReport, Fresh, MAX_REDIRECTS, NO_RETRY_HEADER, Quality, STALL_TIMEOUT, START_HEADER,
+    StreamReady, StreamResponse, TrackId,
 };
 pub use endpoints::entities::RadioSeed;
 pub use endpoints::library::DownloadQueued;

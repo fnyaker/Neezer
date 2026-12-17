@@ -45,6 +45,7 @@ import json
 import logging
 import os
 import os.path
+import queue
 import re
 import shutil
 import tempfile
@@ -1027,6 +1028,95 @@ def ensure_archived(
         except Exception:
             logger.debug("Queueing analysis failed for %s", dest, exc_info=True)
         return track
+
+
+# -- a title somebody asked to KEEP, fetched behind everything else ----------------
+#
+# A download on a phone is a background request (CLAUDE.md rule 1) that is still
+# WANTED: unlike a prefetch (the next track, which a real play fetches anyway), no
+# play is coming, so refusing it with « pas encore » for ever left every
+# never-played YouTube title « le serveur n'a pas pu préparer ce titre ». The
+# client names the difference (`X-NS-Download: 1`); the title is archived here,
+# one at a time, reniced, after the person in front of the app (`quiet_wait`),
+# and the client's next ask finds the file.
+
+# Titles waiting at once: a playlist of 4 000 YouTube titles asks one by one and
+# never fills this; past it the answer is « plus tard », not a growing queue.
+BULK_QUEUE_MAX = 512
+_bulk_jobs: "queue.Queue[tuple[Track, str, dict | None]]" = queue.Queue()
+_bulk_pending: "set[str]" = set()
+_bulk_cond = threading.Condition()
+_bulk_thread: "threading.Thread | None" = None
+
+
+def queue_archive(track: Track, archive_dir: str, hit: dict | None = None) -> bool:
+    """Archive this row's video in the background, behind every person's play.
+
+    ``True`` when it is queued or already running (one download per video, whoever
+    asks and however often), ``False`` when the queue is full and the caller
+    must ask again later.
+    """
+    global _bulk_thread
+    vid = track.youtube_id
+    if not valid_video_id(vid):
+        raise YoutubeError("not a YouTube track")
+    with _bulk_cond:
+        if vid in _bulk_pending:
+            return True
+        if len(_bulk_pending) >= BULK_QUEUE_MAX:
+            return False
+        _bulk_pending.add(vid)
+        _bulk_jobs.put((track, archive_dir, hit))
+        if _bulk_thread is None or not _bulk_thread.is_alive():
+            _bulk_thread = threading.Thread(target=_bulk_run, name="youtube-bulk", daemon=True)
+            _bulk_thread.start()
+    return True
+
+
+def wait_bulk(timeout: float = 30.0) -> bool:
+    """Block until the background queue is empty (tests, shutdown)."""
+    with _bulk_cond:
+        return _bulk_cond.wait_for(lambda: not _bulk_pending, timeout)
+
+
+def _bulk_run() -> None:
+    global _bulk_thread
+    from . import workload
+
+    workload.renice()
+    while True:
+        try:
+            track, archive_dir, hit = _bulk_jobs.get(timeout=60)
+        except queue.Empty:
+            with _bulk_cond:
+                # A job queued between the timeout and this lock is not lost.
+                if _bulk_jobs.empty():
+                    _bulk_thread = None
+                    return
+            continue
+        vid = track.youtube_id
+        try:
+            # The person in front of the app comes first: wait out their play.
+            workload.quiet_wait()
+            try:
+                db.connect(reuse_if_open=True)
+            except Exception:  # nosec B110 - the default connection is used instead  # pragma: no cover
+                pass
+            ensure_archived(track, archive_dir, hit)
+        except YoutubeError as exc:
+            # Remembered (`failed_recently`) or marked unavailable by
+            # `ensure_archived`: the client's next ask is answered with the cause.
+            logger.info("YouTube background archive of %s failed: %s", vid, exc)
+        except Exception:
+            logger.warning("YouTube background archive of %s crashed", vid, exc_info=True)
+        finally:
+            try:
+                db.close()
+            except Exception:  # nosec B110 - the thread goes on either way  # pragma: no cover
+                pass
+            with _bulk_cond:
+                _bulk_pending.discard(vid)
+                _bulk_cond.notify_all()
 
 
 # -- a first play, heard while it downloads ---------------------------------------

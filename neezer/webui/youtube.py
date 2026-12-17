@@ -361,7 +361,11 @@ def stream_cold(track: Track, bitrate=None, live: bool = True):
     foreground mark). A request nobody is listening to (a prefetch) never costs
     a YouTube call: it is told "not yet" and the real play fetches it.
     """
-    if getattr(request, "ns_background", False):
+    background = getattr(request, "ns_background", False)
+    # `X-NS-Download: 1` is a title the person asked to KEEP: nobody waits for it
+    # (it yields), but no play is coming to fetch it either.
+    wanted = background and request.headers.get("X-NS-Download") == "1"
+    if background and not wanted:
         resp = jsonify({"error": "not archived yet", "queued": False})
         resp.status_code = 503
         resp.headers["Retry-After"] = "60"
@@ -374,6 +378,8 @@ def stream_cold(track: Track, bitrate=None, live: bool = True):
     if not archive_dir:
         return jsonify({"error": "archive_dir not configured"}), 503
     hit = yt.recall(track.id, _store())
+    if wanted:
+        return _queue_download(track, archive_dir, hit)
     try:
         if not live:
             yt.ensure_archived(track, archive_dir, hit)
@@ -401,6 +407,23 @@ def stream_cold(track: Track, bitrate=None, live: bool = True):
         logger.warning("YouTube fetch of %s failed: %s", track.youtube_id, exc)
         return _refusal(YOUTUBE_UNREACHABLE, "YouTube est injoignable", 502)
     return None
+
+
+def _queue_download(track: Track, archive_dir: str, hit):
+    """A download's first ask: archive the title behind everything else and say
+    when to come back. What the last try ended on is answered as its cause (a
+    verdict only when YouTube said the video is gone), never as « plus tard »."""
+    if track.unavailable:
+        return jsonify({"error": "track unavailable", "unavailable": True}), 410
+    cause = play_cause(track.youtube_id)
+    if cause is not None:
+        code, _left = cause
+        return _refusal(code, "YouTube est injoignable", 502)
+    queued = yt.queue_archive(track, archive_dir, hit)
+    resp = jsonify({"error": "not archived yet", "queued": queued})
+    resp.status_code = 503
+    resp.headers["Retry-After"] = "30" if queued else "60"
+    return resp
 
 
 def _live_response(fetch, fh, bitrate):

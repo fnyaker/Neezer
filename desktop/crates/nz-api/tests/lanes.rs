@@ -70,6 +70,8 @@ impl Reply {
 struct Hit {
     path: String,
     background: bool,
+    /// `X-NS-Download: 1`: a title the person asked to keep.
+    download: bool,
     accept_encoding: Option<String>,
     range: Option<String>,
     /// When the request line was read.
@@ -140,6 +142,7 @@ fn serve(mut stream: TcpStream, hits: &Mutex<Vec<Hit>>, plan: &Plan) {
         .unwrap_or("/")
         .to_owned();
     let mut background = false;
+    let mut download = false;
     let mut accept_encoding = None;
     let mut range = None;
     let mut length = 0usize;
@@ -150,6 +153,7 @@ fn serve(mut stream: TcpStream, hits: &Mutex<Vec<Hit>>, plan: &Plan) {
         let value = value.trim().to_owned();
         match name.to_ascii_lowercase().as_str() {
             "x-ns-background" => background = value == "1",
+            "x-ns-download" => download = value == "1",
             "accept-encoding" => accept_encoding = Some(value),
             "range" => range = Some(value),
             "content-length" => length = value.parse().unwrap_or(0),
@@ -174,6 +178,7 @@ fn serve(mut stream: TcpStream, hits: &Mutex<Vec<Hit>>, plan: &Plan) {
         hits.push(Hit {
             path: path.clone(),
             background,
+            download,
             accept_encoding,
             range,
             at,
@@ -653,5 +658,44 @@ async fn an_html_error_page_is_named_by_its_status_not_its_markup() {
         said.cause_fr(),
         "HTTP 404 : plain words",
         "a plain body still says what it says"
+    );
+}
+
+/// **Only a download says « wanted ».** The server archives a title it does not
+/// hold yet (a YouTube video never played) for a request that carries
+/// `X-NS-Download: 1`, and refuses a prefetch or an analysis read « pas encore »:
+/// without the header a phone's download of such a title could never complete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_download_stream_is_marked_wanted() {
+    let bench = Bench::start(|_, _| Reply::ok("audio"));
+    let api = client(&bench, Arc::new(MemoryCache::default()));
+    let id = TrackId::from("6b730279-bfbe-5a4d-8017-e8270dc462d8");
+    api.stream_wanted(Lane::Bulk, &id, Quality::Opus320, None, None)
+        .await
+        .expect("a download stream");
+    api.stream(Lane::Bulk, &id, Quality::Flac, None, None)
+        .await
+        .expect("an analysis stream");
+    api.stream(Lane::Prefetch, &id, Quality::Opus320, None, None)
+        .await
+        .expect("a prefetch stream");
+    api.stream_wanted(Lane::User, &id, Quality::Opus320, None, None)
+        .await
+        .expect("a stream the person waits for");
+
+    let hits = bench.hits();
+    assert_eq!(hits.len(), 4);
+    assert!(
+        hits[0].background && hits[0].download,
+        "a download is wanted"
+    );
+    assert!(
+        hits[1].background && !hits[1].download,
+        "an analysis read is not"
+    );
+    assert!(hits[2].background && !hits[2].download, "a prefetch is not");
+    assert!(
+        !hits[3].background && !hits[3].download,
+        "a person waiting is served at once, whatever the call"
     );
 }

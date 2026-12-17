@@ -194,6 +194,11 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
 /// The header the server reads to know a request is nobody's priority.
 pub const BACKGROUND_HEADER: &str = "X-NS-Background";
+/// Sent with [`BACKGROUND_HEADER`] by a download (`Api::stream_wanted`): nobody
+/// waits for these bytes, but no play is coming to fetch them either, so a
+/// source that is not archived yet (a YouTube title never played) is fetched
+/// behind everything else instead of being refused « pas encore » for ever.
+pub const DOWNLOAD_HEADER: &str = "X-NS-Download";
 /// The header that makes a failure about the PROVIDER, not this server.
 pub const NO_RETRY_HEADER: &str = "X-NS-Error";
 /// Where the server says an earlier stream actually began (`?start=`).
@@ -1375,6 +1380,34 @@ impl Api {
         start: Option<f64>,
         from_byte: Option<u64>,
     ) -> Result<StreamResponse, ApiError> {
+        self.open_stream(lane, id, q, start, from_byte, false).await
+    }
+
+    /// [`Api::stream`] for a title the person asked to KEEP (a download): the
+    /// same lane and the same throttle, plus [`DOWNLOAD_HEADER`] so the server
+    /// archives a source it does not hold yet at bulk priority and answers
+    /// `503` + `Retry-After` until it is ready. An older server ignores the
+    /// header and answers as before.
+    pub async fn stream_wanted(
+        &self,
+        lane: Lane,
+        id: &TrackId,
+        q: Quality,
+        start: Option<f64>,
+        from_byte: Option<u64>,
+    ) -> Result<StreamResponse, ApiError> {
+        self.open_stream(lane, id, q, start, from_byte, true).await
+    }
+
+    async fn open_stream(
+        &self,
+        lane: Lane,
+        id: &TrackId,
+        q: Quality,
+        start: Option<f64>,
+        from_byte: Option<u64>,
+        wanted: bool,
+    ) -> Result<StreamResponse, ApiError> {
         let path = stream_path(id, q, start);
         let guard = self.gates.acquire(lane).await;
         let mut url = self.hop(self.endpoint(&path))?;
@@ -1391,6 +1424,9 @@ impl Api {
                 .header(reqwest::header::ACCEPT, "*/*");
             if guard.lane().is_background() {
                 request = request.header(BACKGROUND_HEADER, "1");
+                if wanted {
+                    request = request.header(DOWNLOAD_HEADER, "1");
+                }
             }
             if let Some(byte) = from_byte {
                 request = request.header(reqwest::header::RANGE, format!("bytes={byte}-"));
