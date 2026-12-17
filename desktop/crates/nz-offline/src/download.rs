@@ -42,6 +42,11 @@ pub enum Outcome {
     Interrupted,
     /// A cause the person can read, stored with the row.
     Failed(String),
+    /// The server's own verdict that the title cannot be served at all (`410`,
+    /// « no playable source »): nothing the person can retry. The row leaves
+    /// the queue and its sets with a note, instead of staying a red failure
+    /// that every « Réessayer » asks the server again.
+    Gone(String),
 }
 
 /// The stop of a worker, in the two forms a fetcher needs: a flag it checks
@@ -453,6 +458,19 @@ fn classify(error: ApiError) -> Outcome {
         ApiError::Unauthorized => Outcome::Later(
             Duration::from_secs(5),
             "session expirée : reconnectez-vous".to_owned(),
+        ),
+        // The title has no playable source: the server's verdict, final.
+        ApiError::Http { status: 410, .. } => Outcome::Gone(
+            "n'est plus disponible chez le fournisseur : retiré des téléchargements".to_owned(),
+        ),
+        // The server could not REACH Deezer for a title it has not archived: that
+        // says nothing about the title (CLAUDE.md: a failure to reach a provider is
+        // never a verdict). It is a « later », with the wait the server named.
+        ApiError::Provider {
+            ref code, retry_in, ..
+        } if code == "deezer-unreachable" => Outcome::Later(
+            Duration::from_secs(u64::from(retry_in).max(30)),
+            "Deezer est injoignable pour le moment".to_owned(),
         ),
         other => Outcome::Failed(other.cause_fr()),
     }

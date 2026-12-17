@@ -458,7 +458,7 @@ fn fetch_from_peer(lan: &Lan, track: &str, out: &Path) -> Result<(), String> {
             &mut progress,
         )
         .map_err(|outcome| match outcome {
-            Outcome::Failed(cause) => cause,
+            Outcome::Failed(cause) | Outcome::Gone(cause) => cause,
             Outcome::Later(_, cause) => cause,
             Outcome::Offline => "aucune source".to_owned(),
             Outcome::Interrupted => "interrompu".to_owned(),

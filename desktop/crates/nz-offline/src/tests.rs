@@ -108,6 +108,81 @@ fn a_failure_keeps_its_cause_and_the_queue_moves_on() {
     assert!(service.snapshot().failures[0].cause.contains("404"));
 }
 
+/// A title the server says has NO playable source (`410`) is a final verdict,
+/// and not a red failure that stays in the list: the row and its set membership
+/// leave, the note names it, the queue moves on and the set can finish.
+#[test]
+fn an_unavailable_title_leaves_the_queue_instead_of_staying_a_failure() {
+    let scratch = Scratch::new("unavailable");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["ok"], 2048));
+    server.script(
+        "dead",
+        Script {
+            status: 410,
+            headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+            body: r#"{"error":"track unavailable","unavailable":true}"#.to_owned(),
+        },
+    );
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.configure(api, runtime.handle().clone());
+
+    service.choose("album", "a1", "Album", choices(&["dead", "ok"]));
+    assert!(wait_for(Duration::from_secs(20), || {
+        let snapshot = service.snapshot();
+        snapshot.progress.done == 1 && snapshot.progress.pending == 0
+    }));
+    let snapshot = service.snapshot();
+    assert_eq!(
+        snapshot.progress.failed, 0,
+        "an unavailable title is not a failure"
+    );
+    assert!(snapshot.failures.is_empty(), "{:?}", snapshot.failures);
+}
+
+/// Deezer being unreachable says nothing about the TITLE: the server's own
+/// `retry_in` makes it a « later », never a stored failure.
+#[test]
+fn a_provider_that_cannot_be_reached_is_a_wait_not_a_failure() {
+    let scratch = Scratch::new("provider-later");
+    let store = scratch.store();
+    let server = TestServer::start(Link::new(None), body_map(&["cold"], 2048));
+    for _ in 0..2 {
+        server.script(
+            "cold",
+            Script {
+                status: 503,
+                headers: vec![
+                    ("X-NS-Error".to_owned(), "deezer-unreachable".to_owned()),
+                    ("Content-Type".to_owned(), "application/json".to_owned()),
+                ],
+                body: r#"{"error":"deezer unreachable","retry_in":1}"#.to_owned(),
+            },
+        );
+    }
+    let runtime = runtime();
+    let api = api_for(&server, &store, &scratch);
+    let service = Offline::start(store.clone());
+    service.configure(api, runtime.handle().clone());
+    service.set_retry_policy_for_test(crate::service::RetryPolicy {
+        floor: Duration::from_millis(100),
+        cap: Duration::from_millis(300),
+        attempts: 8,
+    });
+
+    service.choose("playlist", "p1", "Froid", choices(&["cold"]));
+    assert!(
+        wait_for(Duration::from_secs(40), || service.snapshot().progress.done
+            == 1),
+        "the title came once the provider answered: hits={} {:?}",
+        server.hits("cold"),
+        service.snapshot().progress
+    );
+    assert_eq!(service.snapshot().progress.failed, 0);
+}
+
 /// A server that says "later" is not a verdict about the track: the row
 /// stays pending and the download completes once the answer comes.
 #[test]
