@@ -201,6 +201,22 @@ object CarPins {
 }
 
 /**
+ * The storage key of the card's SIZE (the dot, the bar or the card) for one
+ * navigation app, beside the per-(app, size) places of [CarPositions]: the card
+ * comes back as the person left it, in the app they left it in. An empty package
+ * is the manual/Bluetooth case, as there.
+ */
+object CarSizes {
+    private const val PREFIX = "size:"
+
+    fun key(pkg: String?): String = "$PREFIX${pkg.orEmpty()}"
+
+    /** The size a stored name stands for, or null for anything unknown. */
+    fun decode(raw: String?): CarSize? =
+        CarSize.values().firstOrNull { it.name == raw }
+}
+
+/**
  * The car mode's own preferences, in the app's SharedPreferences convention
  * (no DataStore dependency, no server round-trip). Everything is on this
  * device: visibility, opacity, keyboard, triggers, the pinned order and the
@@ -355,6 +371,14 @@ class CarPrefs(context: Context) {
         sp.edit()
             .putString(CarPositions.key(pkg, size), CarPositions.encode(slot))
             .apply()
+    }
+
+    /** The size the card was last left in for [pkg], or null when it never changed there. */
+    fun size(pkg: String?): CarSize? = CarSizes.decode(sp.getString(CarSizes.key(pkg), null))
+
+    /** Remember the card's size for [pkg]; the next drive in that app opens in it. */
+    fun setSize(pkg: String?, size: CarSize) {
+        sp.edit().putString(CarSizes.key(pkg), size.name).apply()
     }
 
     /** Forget every size of one navigation app (null = the no-app slot). */

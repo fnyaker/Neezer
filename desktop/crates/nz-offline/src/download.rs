@@ -306,7 +306,8 @@ impl Downloader for ApiDownloader {
             let from = resume.map(|(offset, _)| offset);
             let answer = match stop.drive(
                 &self.runtime,
-                self.api.stream(Lane::Bulk, track, quality, None, from),
+                self.api
+                    .stream_wanted(Lane::Bulk, track, quality, None, from),
             ) {
                 Some(Ok(response)) => response,
                 Some(Err(error)) => {
