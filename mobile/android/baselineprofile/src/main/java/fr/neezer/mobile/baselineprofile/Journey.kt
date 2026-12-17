@@ -119,9 +119,9 @@ object Journey {
      * it cannot say whether the screen is the app, a dialog, or black.
      */
     private fun screenshotOnFailure(device: UiDevice): String = runCatching {
-        val dir = androidx.test.platform.app.InstrumentationRegistry.getArguments()
-            .getString("additionalTestOutputDir")
-            ?: return@runCatching "(no output directory)"
+        // The runner's own output directory (`benchmarkData.json` lands there and
+        // the Gradle plugin pulls it back); the test APK's package is the folder.
+        val dir = "/sdcard/Android/media/fr.neezer.mobile.baselineprofile/additional_test_output"
         val file = java.io.File(dir, "failure-${System.currentTimeMillis()}.png")
         file.parentFile?.mkdirs()
         if (device.takeScreenshot(file)) file.absolutePath else "(takeScreenshot refused)"
