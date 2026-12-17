@@ -326,6 +326,93 @@ fn the_next_titles_are_kept_whole_on_the_device_while_one_plays() {
     player.shutdown();
 }
 
+/// **The upcoming titles are fetched ONE AT A TIME, in queue order**: the
+/// person's rule for the preload (« titre 1, puis titre 2, puis titre 3 »).
+/// « b » is slow on the wire; « c » must not be asked before « b » is on the
+/// device, and « d » not before « c » — and each lands in the play cache.
+#[test]
+fn the_upcoming_titles_are_fetched_one_at_a_time_in_queue_order() {
+    let dir = TempDir::new("warm-sequence");
+    let bench = Bench::start();
+    let a = Fixture::Noise45.write(dir.path());
+    let b = Fixture::Noise45.write(dir.path());
+    let c = Fixture::Tone440.write(dir.path());
+    let d = Fixture::Tone610.write(dir.path());
+    bench.track("a", &a);
+    bench.track("b", &b);
+    bench.track("c", &c);
+    bench.track("d", &d);
+    // A body that takes a few seconds: a second fetch started meanwhile would
+    // show up as « c » asked while « b » is not yet kept.
+    bench.slow("b", 256 * 1024);
+    let (core, player) = core_and_player(&dir, bench.base());
+    core.cache()
+        .kv()
+        .set("cache.prefetchCount", &3u32)
+        .expect("the setting");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![
+                track_ref_of("a", 45),
+                track_ref_of("b", 45),
+                track_ref_of("c", 3),
+                track_ref_of("d", 3),
+            ],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let cached = |id: &str| {
+        core.cache()
+            .play_cache()
+            .entries()
+            .unwrap_or_default()
+            .iter()
+            .any(|(track, _)| track.as_str() == id)
+    };
+    let asked = |id: &str| {
+        bench
+            .recorded()
+            .iter()
+            .any(|hit| hit.path.starts_with(&format!("/api/stream/{id}")))
+    };
+    let started = Instant::now();
+    let mut c_asked_with_b_missing = false;
+    let mut d_asked_with_c_missing = false;
+    while !(cached("b") && cached("c") && cached("d"))
+        && started.elapsed() < Duration::from_secs(40)
+    {
+        let _ = pump(&mut sink, 0.02);
+        // « c » is asked by nothing but the warmer while « a » plays.
+        if asked("c") && !cached("b") {
+            c_asked_with_b_missing = true;
+        }
+        if asked("d") && !cached("c") {
+            d_asked_with_c_missing = true;
+        }
+    }
+    println!(
+        "MEASURE warm sequence: b, c, d kept {:.1} s after « a » became audible",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(
+        cached("b") && cached("c") && cached("d"),
+        "not every title was kept"
+    );
+    assert!(
+        !c_asked_with_b_missing,
+        "« c » was asked before « b » was kept"
+    );
+    assert!(
+        !d_asked_with_c_missing,
+        "« d » was asked before « c » was kept"
+    );
+    player.shutdown();
+}
+
 /// **An unreadable copy in the play cache is forgotten and the row plays from
 /// the network** — it is not skipped, and not skipped again on every play.
 ///

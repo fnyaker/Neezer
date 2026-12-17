@@ -64,11 +64,61 @@ struct Plan {
     quality: Option<nz_api::Quality>,
 }
 
+impl Plan {
+    /// Whether `fresh` asks for the same work, give or take a step DOWN of the
+    /// rung. Auto stepping down (the link got worse) must not throw away the
+    /// title being fetched — on that very link a second start from zero is the
+    /// worst answer — so the running batch keeps going and reads the new rung
+    /// for the rows after it. A step UP (the person raised the quality)
+    /// restarts: what is kept would no longer satisfy the ask.
+    fn same_work_as(&self, fresh: &Plan) -> bool {
+        self.rows == fresh.rows
+            && match (self.quality, fresh.quality) {
+                (Some(old), Some(new)) => new <= old,
+                (old, new) => old == new,
+            }
+    }
+}
+
+/// What the single worker reads and the player writes, under one lock.
+#[derive(Default)]
+struct State {
+    plan: Plan,
+    /// « Précharger » is on: the network may be used.
+    fetch: bool,
+    /// How many of the plan's rows are wanted (`cache.prefetchCount`).
+    count: usize,
+    /// A worker task is alive (it clears this, under the lock, when it ends).
+    running: bool,
+    /// The row being fetched RIGHT NOW. A plan that still holds it lets the
+    /// fetch finish: a queue that merely slid by one (the next title started)
+    /// must not throw away the half of the title already received.
+    inflight: Option<String>,
+    /// Rows already handled since the plan was last reset (kept, failed or
+    /// found on the device): never asked twice.
+    tried: std::collections::HashSet<String>,
+    /// Bytes this worker published for the rows still in the plan: what the
+    /// batch's budget counts.
+    kept: std::collections::HashMap<String, u64>,
+}
+
+impl State {
+    fn wanted(&self) -> impl Iterator<Item = (usize, &Wanted)> {
+        self.plan.rows.iter().take(self.count).enumerate()
+    }
+
+    fn holds(&self, id: &str) -> bool {
+        self.wanted().any(|(_, row)| row.id == id)
+    }
+}
+
 pub(crate) struct Warmer {
     core: Arc<Core>,
     runtime: tokio::runtime::Handle,
+    /// Bumped by `cancel` and by a step UP of the rung: the fetch running
+    /// then ends at its next chunk.
     generation: Arc<AtomicU64>,
-    plan: Mutex<Plan>,
+    state: Arc<Mutex<State>>,
     /// Told the id of each row published, so the player can rebuild a
     /// network-backed preloaded voice from the finished file.
     on_published: Arc<dyn Fn(String) + Send + Sync>,
@@ -88,18 +138,24 @@ impl Warmer {
             core,
             runtime,
             generation: Arc::new(AtomicU64::new(0)),
-            plan: Mutex::new(Plan::default()),
+            state: Arc::new(Mutex::new(State::default())),
             on_published,
             delay: START_DELAY,
             ram,
         }
     }
 
-    /// Abandons whatever is running (a skip, a new queue, the app closing),
-    /// and lets go of the RAM slot.
+    /// Abandons whatever is running (a new queue, the app closing), and lets
+    /// go of the RAM slot.
     pub(crate) fn cancel(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        *self.plan.lock().unwrap_or_else(|err| err.into_inner()) = Plan::default();
+        {
+            let mut state = lock(&self.state);
+            state.plan = Plan::default();
+            state.inflight = None;
+            state.tried.clear();
+            state.kept.clear();
+        }
         self.ram.clear();
     }
 
@@ -130,151 +186,230 @@ impl Warmer {
             rows,
             quality: Some(quality),
         };
-        {
-            let mut plan = self.plan.lock().unwrap_or_else(|err| err.into_inner());
-            if *plan == fresh {
+        let spawn = {
+            let mut state = lock(&self.state);
+            if state.plan.same_work_as(&fresh) {
+                // A lower rung is taken by the worker already running.
+                state.plan.quality = fresh.quality;
                 return;
             }
             if !playable {
                 // The queue moved under a row still opening: whatever ran is for
                 // rows that are no longer next. Start again once it plays.
-                if !plan.rows.is_empty() {
-                    *plan = Plan::default();
+                if !state.plan.rows.is_empty() {
+                    state.plan = Plan::default();
+                    state.inflight = None;
+                    state.tried.clear();
+                    state.kept.clear();
                     self.generation.fetch_add(1, Ordering::SeqCst);
                 }
                 return;
             }
-            *plan = fresh.clone();
-        }
-        let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        // The person's own settings, read once per NEW plan (not per job).
-        let kv = self.core.cache().kv();
-        // « Précharger » off: no fetch at all, but the next row already on the
-        // device still goes to RAM (one file read, no byte of the link).
-        let fetch = kv.get::<bool>("cache.prefetch").unwrap_or(true);
-        let count = if fetch {
-            kv.get::<u32>("cache.prefetchCount")
-                .unwrap_or(1)
-                .clamp(1, crate::settings::PREFETCH_MAX) as usize
-        } else {
-            1
+            let raised = match (state.plan.quality, fresh.quality) {
+                (Some(old), Some(new)) => new > old,
+                _ => false,
+            };
+            // The person's own settings, read once per NEW plan (not per job).
+            let kv = self.core.cache().kv();
+            state.fetch = kv.get::<bool>("cache.prefetch").unwrap_or(true);
+            state.count = if state.fetch {
+                kv.get::<u32>("cache.prefetchCount")
+                    .unwrap_or(1)
+                    .clamp(1, crate::settings::PREFETCH_MAX) as usize
+            } else {
+                1
+            };
+            state.plan = fresh;
+            if raised {
+                // What was kept at the old rung no longer satisfies the ask.
+                state.tried.clear();
+                state.kept.clear();
+                state.inflight = None;
+                self.generation.fetch_add(1, Ordering::SeqCst);
+            } else {
+                // Rows that left the plan are forgotten; a row that stayed
+                // (the queue slid) keeps its place in the work already done.
+                let ids: std::collections::HashSet<String> =
+                    state.wanted().map(|(_, row)| row.id.clone()).collect();
+                state.tried.retain(|id| ids.contains(id));
+                state.kept.retain(|id, _| ids.contains(id));
+            }
+            if state.plan.rows.is_empty() || state.running {
+                false
+            } else {
+                state.running = true;
+                true
+            }
         };
-        let rows: Vec<Wanted> = fresh.rows.into_iter().take(count).collect();
-        if rows.is_empty() {
+        if !spawn {
             return;
         }
-        let core = Arc::clone(&self.core);
-        let generation = Arc::clone(&self.generation);
+        let worker = Worker {
+            core: Arc::clone(&self.core),
+            generation: Arc::clone(&self.generation),
+            state: Arc::clone(&self.state),
+            ram: Arc::clone(&self.ram),
+            published: Arc::clone(&self.on_published),
+        };
         let delay = self.delay;
-        let published = Arc::clone(&self.on_published);
-        let ram = Arc::clone(&self.ram);
         self.runtime.spawn(async move {
             tokio::time::sleep(delay).await;
-            let batch = Batch {
-                core,
-                generation,
-                mine,
-                quality,
-                fetch,
-                ram,
-            };
-            run(batch, rows, move |id| published(id)).await;
+            worker.run().await;
         });
     }
 }
 
-/// What one batch runs with.
-struct Batch {
-    core: Arc<Core>,
-    generation: Arc<AtomicU64>,
-    mine: u64,
-    quality: nz_api::Quality,
-    /// « Précharger » is on: the network may be used.
-    fetch: bool,
-    ram: Arc<super::ram::NextInRam>,
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// The batch: one row at a time, nearest first, until the plan changes.
-async fn run(batch: Batch, rows: Vec<Wanted>, published: impl Fn(String)) {
-    let Batch {
-        core,
-        generation,
-        mine,
-        quality,
-        fetch: may_fetch,
-        ram,
-    } = batch;
-    let current = || generation.load(Ordering::SeqCst) == mine;
-    let cache = core.cache();
-    let cap = cache
-        .kv()
-        .get::<i64>(nz_offline::PLAY_CACHE_CAP_KEY)
-        .filter(|cap| *cap > 0)
-        .unwrap_or(nz_offline::DEFAULT_PLAY_CACHE_CAP);
-    let budget = (cap as f64 * BUDGET_SHARE) as u64;
-    let mut spent = 0u64;
-    for (place, row) in rows.iter().enumerate() {
-        if !current() {
-            return;
-        }
-        let Ok(api) = core.api() else {
-            // Offline: nothing to fetch, and nothing to wait for.
-            return;
-        };
-        let track = nz_model::TrackId::new(row.id.clone());
-        if let Some((path, download)) = on_device(&core, &track, quality) {
-            if place == 0 && !ram.holds(&row.id) {
-                keep_file_in_ram(&ram, &row.id, quality, download, path, &current).await;
-            }
-            continue;
-        }
-        if !may_fetch {
-            return;
-        }
-        let lane = if place == 0 {
-            nz_api::Lane::Prefetch
+/// The one task that fetches, title by title, nearest first, until the plan
+/// has nothing left that is wanted.
+struct Worker {
+    core: Arc<Core>,
+    generation: Arc<AtomicU64>,
+    state: Arc<Mutex<State>>,
+    ram: Arc<super::ram::NextInRam>,
+    published: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+/// What the worker takes from the plan for one row.
+struct Job {
+    id: String,
+    place: usize,
+    quality: nz_api::Quality,
+    fetch: bool,
+    mine: u64,
+}
+
+impl Worker {
+    /// The next wanted row nobody handled yet, or `None` (and the worker ends,
+    /// under the same lock an `offer` takes, so none is left unserved).
+    fn next(&self, budget: u64) -> Option<Job> {
+        let mut state = lock(&self.state);
+        let spent: u64 = state.kept.values().sum();
+        let pick = if spent >= budget {
+            None
         } else {
-            nz_api::Lane::Bulk
+            state
+                .wanted()
+                .find(|(_, row)| !state.tried.contains(&row.id))
+                .map(|(place, row)| (place, row.id.clone()))
         };
-        let scratch = scratch_path(&cache.audio_dir(), &row.id, quality, mine);
-        let mut attempt = 0;
-        // The NEXT row's body is also kept in memory while it is written.
-        let mut kept: Option<Vec<u8>>;
-        let fetched = loop {
-            attempt += 1;
-            kept = (place == 0).then(Vec::new);
-            match fetch(&api, &track, quality, lane, &scratch, &current, &mut kept).await {
-                Ok(bytes) => break Some(bytes),
-                Err(Failure::Wait(seconds)) if attempt < ATTEMPTS && current() => {
-                    tokio::time::sleep(Duration::from_secs(u64::from(seconds.clamp(2, 30)))).await;
-                }
-                Err(Failure::Stop) => {
-                    let _ = std::fs::remove_file(&scratch);
-                    return;
-                }
-                Err(_) => break None,
+        let Some((place, id)) = pick else {
+            state.running = false;
+            state.inflight = None;
+            return None;
+        };
+        state.tried.insert(id.clone());
+        state.inflight = Some(id.clone());
+        Some(Job {
+            id,
+            place,
+            quality: state.plan.quality.unwrap_or_default(),
+            fetch: state.fetch,
+            mine: self.generation.load(Ordering::SeqCst),
+        })
+    }
+
+    /// The fetch of `id` goes on while the plan still wants it and nothing
+    /// cancelled the batch.
+    fn still_wanted(&self, job: &Job) -> bool {
+        self.generation.load(Ordering::SeqCst) == job.mine && lock(&self.state).holds(&job.id)
+    }
+
+    fn end(&self) {
+        let mut state = lock(&self.state);
+        state.running = false;
+        state.inflight = None;
+    }
+
+    async fn run(self) {
+        let core = Arc::clone(&self.core);
+        let cache = core.cache();
+        let cap = cache
+            .kv()
+            .get::<i64>(nz_offline::PLAY_CACHE_CAP_KEY)
+            .filter(|cap| *cap > 0)
+            .unwrap_or(nz_offline::DEFAULT_PLAY_CACHE_CAP);
+        let budget = (cap as f64 * BUDGET_SHARE) as u64;
+        while let Some(job) = self.next(budget) {
+            let current = || self.still_wanted(&job);
+            if !current() {
+                continue;
             }
-        };
-        let Some(bytes) = fetched else {
-            let _ = std::fs::remove_file(&scratch);
-            continue;
-        };
-        if !current() {
-            let _ = std::fs::remove_file(&scratch);
-            return;
-        }
-        if super::publish_spool(cache, &row.id, quality, &scratch, bytes) {
-            tracing::debug!(id = %row.id, bytes, place, "upcoming title kept on the device");
-            if let Some(body) = kept.take().filter(|body| body.len() as u64 == bytes)
-                && current()
-                && ram.put(&row.id, Some(quality), body)
-            {
-                tracing::debug!(id = %row.id, bytes, "next title kept in RAM");
-            }
-            published(row.id.clone());
-            spent += bytes;
-            if spent >= budget {
+            let Ok(api) = core.api() else {
+                // Offline: nothing to fetch, and nothing to wait for. The row
+                // is not marked: the next offer tries it again.
+                lock(&self.state).tried.remove(&job.id);
+                self.end();
                 return;
+            };
+            let track = nz_model::TrackId::new(job.id.clone());
+            let quality = job.quality;
+            if let Some((path, download)) = on_device(&core, &track, quality) {
+                if job.place == 0 && !self.ram.holds(&job.id) {
+                    keep_file_in_ram(&self.ram, &job.id, quality, download, path, &current).await;
+                }
+                continue;
+            }
+            if !job.fetch {
+                self.end();
+                return;
+            }
+            let lane = if job.place == 0 {
+                nz_api::Lane::Prefetch
+            } else {
+                nz_api::Lane::Bulk
+            };
+            let scratch = scratch_path(&cache.audio_dir(), &job.id, quality, job.mine);
+            let mut attempt = 0;
+            // The NEXT row's body is also kept in memory while it is written.
+            let mut kept: Option<Vec<u8>>;
+            let fetched = loop {
+                attempt += 1;
+                kept = (job.place == 0).then(Vec::new);
+                match fetch(&api, &track, quality, lane, &scratch, &current, &mut kept).await {
+                    Ok(bytes) => break Some(bytes),
+                    Err(Failure::Wait(seconds)) if attempt < ATTEMPTS && current() => {
+                        tokio::time::sleep(Duration::from_secs(u64::from(seconds.clamp(2, 30))))
+                            .await;
+                    }
+                    Err(Failure::Stop) => {
+                        let _ = std::fs::remove_file(&scratch);
+                        if current() {
+                            // The link is gone, not the plan: stop, and let
+                            // the next offer try this row again.
+                            lock(&self.state).tried.remove(&job.id);
+                            self.end();
+                            return;
+                        }
+                        break None;
+                    }
+                    Err(_) => break None,
+                }
+            };
+            let Some(bytes) = fetched else {
+                let _ = std::fs::remove_file(&scratch);
+                continue;
+            };
+            if !current() {
+                let _ = std::fs::remove_file(&scratch);
+                continue;
+            }
+            if super::publish_spool(cache, &job.id, quality, &scratch, bytes) {
+                tracing::debug!(id = %job.id, bytes, place = job.place, "upcoming title kept on the device");
+                if let Some(body) = kept.take().filter(|body| body.len() as u64 == bytes)
+                    && current()
+                    && self.ram.put(&job.id, Some(quality), body)
+                {
+                    tracing::debug!(id = %job.id, bytes, "next title kept in RAM");
+                }
+                (self.published)(job.id.clone());
+                let mut state = lock(&self.state);
+                if state.holds(&job.id) {
+                    state.kept.insert(job.id.clone(), bytes);
+                }
             }
         }
     }
@@ -294,10 +429,10 @@ fn on_device(
     }
     core.cache()
         .play_cache()
-        .lookup(track, quality)
+        .lookup_at_least(track, quality, false)
         .ok()
         .flatten()
-        .map(|path| (path, false))
+        .map(|(path, _)| (path, false))
 }
 
 /// One read of a file already on the device into the RAM slot, off the
@@ -415,4 +550,46 @@ async fn fetch(
 /// Ogg (Opus) or FLAC: the two containers the server sends.
 fn is_audio(head: &[u8]) -> bool {
     head.starts_with(b"OggS") || head.starts_with(b"fLaC")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(ids: &[&str], quality: nz_api::Quality) -> Plan {
+        Plan {
+            rows: ids.iter().map(|id| Wanted { id: (*id).into() }).collect(),
+            quality: Some(quality),
+        }
+    }
+
+    /// Auto stepping DOWN must not abandon the title being fetched; the person
+    /// raising the quality, or the queue changing, must.
+    #[test]
+    fn a_step_down_of_the_rung_is_the_same_work_and_a_step_up_is_not() {
+        use nz_api::Quality::{Flac, Opus64, Opus320};
+        let running = plan(&["b", "c"], Opus320);
+        assert!(running.same_work_as(&plan(&["b", "c"], Opus320)));
+        assert!(running.same_work_as(&plan(&["b", "c"], Opus64)));
+        assert!(!running.same_work_as(&plan(&["b", "c"], Flac)));
+        assert!(!running.same_work_as(&plan(&["c", "d"], Opus320)));
+        assert!(!Plan::default().same_work_as(&plan(&["b"], Opus320)));
+    }
+
+    /// The state hands rows out title by title, nearest first, none twice.
+    #[test]
+    fn rows_are_wanted_nearest_first_and_only_within_the_count() {
+        let mut state = State {
+            plan: plan(&["b", "c", "d"], nz_api::Quality::Opus128),
+            count: 2,
+            ..State::default()
+        };
+        let order: Vec<&str> = state.wanted().map(|(_, row)| row.id.as_str()).collect();
+        assert_eq!(order, ["b", "c"]);
+        assert!(state.holds("c") && !state.holds("d"));
+        // The queue slid by one: « c » is now first and still wanted.
+        state.plan = plan(&["c", "d", "e"], nz_api::Quality::Opus128);
+        assert_eq!(state.wanted().next().map(|(place, _)| place), Some(0));
+        assert!(state.holds("c") && state.holds("d") && !state.holds("b"));
+    }
 }

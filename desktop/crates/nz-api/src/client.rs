@@ -324,8 +324,13 @@ impl StreamResponse {
     /// at most 64 kB per chunk, on the network thread, never in the audio
     /// callback.
     pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, ApiError> {
-        match self.response.chunk().await {
-            Ok(Some(bytes)) => {
+        // A link that went quiet without closing (a tunnel, a dead radio) left
+        // the player's read waiting for ever: no error, no retry, a silent
+        // freeze. A body that sends nothing for `STALL_TIMEOUT` is cut like any
+        // other dead link, and the player reconnects.
+        let next = tokio::time::timeout(STALL_TIMEOUT, self.response.chunk()).await;
+        match next {
+            Ok(Ok(Some(bytes))) => {
                 let len = bytes.len() as u64;
                 self.stats.bytes_in(&self.tag, len);
                 if self.lane == Lane::Bulk {
@@ -333,10 +338,10 @@ impl StreamResponse {
                 }
                 Ok(Some(bytes.to_vec()))
             }
-            Ok(None) => Ok(None),
+            Ok(Ok(None)) => Ok(None),
             // A body that stops mid-way is a dead link, not a verdict about the
             // track: the player reconnects (byte range, or `?start=`).
-            Err(_) => Err(ApiError::Offline),
+            Ok(Err(_)) | Err(_) => Err(ApiError::Offline),
         }
     }
 }
