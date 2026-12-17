@@ -89,6 +89,13 @@ class TouchTargetTest {
     }
 
     @Test
+    fun aSliderTakesAThumb() {
+        rule.setContent { NzTheme { NzSlider(value = 0.5f, onValueChange = {}, label = "Préchargement") } }
+        rule.onNodeWithContentDescription("Préchargement").assertHeightIsAtLeast(target)
+        rule.onNodeWithContentDescription("Préchargement").assertWidthIsAtLeast(target)
+    }
+
+    @Test
     fun aTrackRowAndItsMoreButtonAreBigEnough() {
         rule.setContent {
             NzTheme {

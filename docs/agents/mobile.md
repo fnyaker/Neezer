@@ -218,7 +218,7 @@ never committed; Rust 1.99.1):
   stays "absent" — measured on T1's first emulator run, `release_journey=0 doors=0/8`, « Accepter ce
   certificat » not in the tree after eight swipes. It now goes 70 %→30 % (1680→720 px); the left
   margin (`width / 30` = 36 px, left of `pageX`'s 20 dp ≈ 53 px) is what keeps the equaliser's ten
-  faders out of the gesture. The same run proved the other half: only a crash entry that names
+  band rails out of the gesture. The same run proved the other half: only a crash entry that names
   `fr.neezer.mobile` is ours (the emulator's buffer also collects SystemUI's and SwiftShader's),
   and an ANR is in the MAIN buffer — ActivityManager never writes it to the crash one.
 - **A connection is never opened on the thread that polls an FFI future.** UniFFI's
@@ -595,6 +595,25 @@ The rules that make a download's error unable to crash anything:
   without the ⋮ at 8 dp, 128 dp. A numbered list (favourites, playlist, album, artist) draws
   `NzTrackListHeads` (« # » / « TITRE », `labelMono`, hairline) above its rows. A golden of a list
   renders the APP's wiring (`add = {}`, `like = {}`), or it pictures a row nobody sees (lot D2).
+- **A message that comes and goes never moves a control** (reported 2026-12-17: the saturation
+  warning was inserted above the equaliser's bands, so the band under the finger jumped by the
+  banner's height each time the limiter crossed its threshold — many times a second while a band is
+  dragged). A status that appears on its own (a warning, a meter's note, « Inactif ») sits in a slot
+  that is ALWAYS laid out at the height of its longest text — an invisible, semantics-cleared copy of
+  the worst case under the live one — and the live one fades over it (`motion.fast()`, 0 at eco).
+  `AudioFxStabilityTest` reads the tops of the first and last band, of the next card's slider and of
+  its title with no warning, the clip warning, the longest warning and none, at 1× and 2× font: the
+  same pixel in all four.
+- **A quantity is a slider, never a row of numbered buttons; a setting writes once per gesture.**
+  `NzSlider` (`designsystem/Controls.kt`) is the app's one horizontal rail (6 dp hairline groove,
+  20 dp thumb, 48 dp finger box, `positions` for discrete stops, `origin` for a centred zero,
+  `level` for a meter inside the groove, `setProgress` for TalkBack). A caller that WRITES a
+  setting previews in `onValueChange` and writes in `onValueChangeFinished`, only if the value
+  changed: « Titres préchargés d'avance » (1…`PREFETCH_MAX`) is one `setPrefetch` for a drag across
+  the whole rail (`AheadSliderTest`), where the ten buttons it replaced were up to ten. The
+  equaliser's bands are horizontal rows (frequency, rail with 0 dB at the centre, gain in tabular
+  figures — side columns sized in `sp` so the rail's length never changes) and write whole decibels
+  (33 stops, the SPA's `step="1"`).
 - **The mini card is the web's phone card** (`PlayerBar.svelte`): 12 dp from each edge, 16 dp corners,
   `glassBg2` + 1 dp `glassBorder`, title 14 sp/600, a 44 dp play disc on `btn`, then « Suivant »; the
   2 dp line is inset 10 dp on a `ln` track; nothing playing = no transport at all.
@@ -633,7 +652,7 @@ the end — anything else missing is a bug.
 | Track actions: the ONE context-menu spec (every list), like/dislike, play next/add to queue, swipe right = play next, radio (track/artist/genre), add to playlist (picker), credits, replace (sheet, candidates), delete upload, go to album/artist, share | `ContextMenu`, `lib/trackmenu.js`, `PlaylistPicker`, `ReplaceSheet`, `lib/actions.js`, `lib/replace.js`, `lib/trackverdict.js` | MB10 |
 | Player engine: queue (4 000), shuffle, repeat, gapless, crossfade, silence trim, normalisation (ReplayGain), quality (Auto/320/128/64/FLAC), first-track normalisation, seek plan (`/ready`, `?start=`), listen accounting, podcast progress, play cache | `Player.svelte`, `lib/playback.js`, `lib/audio/seekplan.js`, `lib/gaincache.js`, `lib/edges.js`, `lib/playcache.js`, `lib/podcastProgress.js` | MB3b |
 | Mini player, full-screen player (phone thumb column, tablet reading columns), queue editor (one component, drag, remove, clear upcoming), sleep timer (incl. end of track), quality menu + badge, podcast speed, more menu, lyrics (synced, the phone's lyrics VIEW), lyric card (share image), full credits | `PlayerBar`, `MobileNowPlaying`, `DesktopNowPlaying`, `NowPlaying`, `ImmersivePlayer`, `QueueList`, `SleepButton`, `lib/sleep.js`, `QualityMenu`, `SpeedButton`, `NowPlayingMore`, `Lyrics`, `LyricCard`, `lib/lyriccard.js` | MB11 |
-| Audio effects: EQ (picker, meter, ten vertical faders, presets), bass lift, mono/balance, output naming + direct/processed verdict, volume warning (peak-hold, baseline) | `AudioEffects`, `TrimControl`, `lib/eqpresets.js`, `lib/audio/output.js`, `pan.js`, `saturation.js`, android `AudioRoute.kt` | MB12 |
+| Audio effects: EQ (picker, meter, ten horizontal band rails, presets), bass lift, mono/balance, output naming + direct/processed verdict, volume warning (peak-hold, baseline) | `AudioEffects`, `TrimControl`, `lib/eqpresets.js`, `lib/audio/output.js`, `pan.js`, `saturation.js`, android `AudioRoute.kt` | MB12 |
 | Podcasts: subscriptions, search/subscribe by URL, show (by UUID or Deezer id), episodes (cursor), progress, auto-archive, markers, chapters (list, sheet, ticks), transcript panel + search, start/stop server transcription, episode panel | `routes/Podcasts`, `Show`, `PodcastCard`, `PodcastEpisodePanel`, `ChapterList`, `ChapterSheet`, `ChapterTicks`, `TranscriptPanel`, `lib/markers.js`, `lib/chapters.js`, `lib/transcript*.js` | MB13 |
 | Discovery: Nouveautés (two shelves, per-release list, settings, seen), release shelves (`/releases/artists`, `/releases/discovery`), Récap (years, stories, share), moods, Explorer (ten parent styles, style tile → genre station), discovery slider, mute artist, playlist recommendations, `/recommend` | `routes/Releases`, `ReleaseShelf`, `ReleaseCard`, `routes/Recap`, `RecapStory`, `RecapSlide`, `RecapShare`, `ExplorerStyles`, `StylePicker`, `GenreTiles`, `DiscoverySlider`, `lib/discovery.js`, `lib/genrestation.js`, `lib/recap*.js` | MB14 |
 | Genre studio, genre tree, tag/bulk sheets, extractor, trainer, client-side analysis (`webapp/trainer`, `lib/genre/*`, `lib/analysis/*`) | `routes/Genres`, `GenreLibrary`, `GenreTree`, `GenreTagSheet`, `GenreBulkSheet`, `GenreExtractor` | MB18 |
@@ -5159,7 +5178,7 @@ seam the later visualiser builds on.
   merges into the one Kotlin class the screen already holds. **No method of this file touches the
   network.**
 - **`feature/audiofx/`**: `AudioFxSections()` (Sortie audio, Mono et balance, Audio, Égaliseur with
-  its presets/meter/ten vertical faders, Transitions), `AudioFxModel` over an `AudioFxBackend` port
+  its presets/meter/ten band rails — vertical faders until 2026-12-17, horizontal since —, Transitions), `AudioFxModel` over an `AudioFxBackend` port
   (the JVM tests drive every control), `AudioRouteWatcher` (`AudioRoute.kt`'s ranking, ported), and
   the French copy in one file.
 

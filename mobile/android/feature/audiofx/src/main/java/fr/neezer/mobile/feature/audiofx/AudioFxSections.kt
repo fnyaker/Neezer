@@ -1,8 +1,8 @@
 package fr.neezer.mobile.feature.audiofx
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -19,21 +21,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -43,20 +39,26 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
-import fr.neezer.mobile.designsystem.NzFader
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
+import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzSlider
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.NzSwitch
 import fr.neezer.mobile.designsystem.Sillon
+import fr.neezer.mobile.designsystem.nzSliderSnap
 import uniffi.nz_ffi.FxState
+import uniffi.nz_ffi.FxWarning
 
 /** The ten sliders' centres, low to high (`nscore::dsp::EQ_FREQS`). */
 private val BAND_HZ = listOf(31, 62, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000)
@@ -315,6 +317,17 @@ private fun EqualizerCard(model: AudioFxModel, state: FxState) {
         MeterBlock(model, state)
         Spacer(Modifier.height(NzSpacing.m))
         FadersBlock(model, state)
+        // The saturation warning lives in its own RESERVED slot under the
+        // bands: it used to be inserted above them, and every time it came or
+        // went the ten bands (and the Transitions card) jumped under the finger
+        // that was moving them (reported 2026-12-17). Nothing above or below it
+        // moves any more — `AudioFxStabilityTest` measures the tops.
+        Spacer(Modifier.height(NzSpacing.s))
+        FxWarningSlot(
+            warning = model.meter?.warning,
+            canReduce = !model.busy,
+            onReduce = { cut -> model.reduceVolume(cut) },
+        )
     }
 }
 
@@ -433,89 +446,110 @@ private fun MeterBlock(model: AudioFxModel, state: FxState) {
         reason = frame?.reason.orEmpty(),
         eqEnabled = state.eqEnabled,
     )
-    when {
-        note != null || frame == null -> Text(
-            text = note.orEmpty(),
+    // The line keeps the height of its longest sentence whatever it says: the
+    // readings replacing « Mesure en cours… » when the sound starts must not
+    // push the bands below it down by a line.
+    Box(Modifier.fillMaxWidth()) {
+        Text(
+            text = FxCopy.METER_LONGEST,
             style = Sillon.type.bodySmall,
-            color = Sillon.colors.dim,
+            modifier = Modifier.alpha(0f).clearAndSetSemantics {},
         )
+        when {
+            note != null || frame == null -> Text(
+                text = note.orEmpty(),
+                style = Sillon.type.bodySmall,
+                color = Sillon.colors.dim,
+            )
 
-        else -> androidx.compose.foundation.layout.FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-        ) {
-            FxReading(FxCopy.METER_PEAK, FxFormat.db(frame.peakDb))
-            FxReading(FxCopy.METER_HEADROOM, FxFormat.db(frame.headroomDb))
-            FxReading(FxCopy.METER_LIMITER, FxFormat.db(frame.reductionDb))
+            else -> androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
+            ) {
+                FxReading(FxCopy.METER_PEAK, FxFormat.db(frame.peakDb))
+                FxReading(FxCopy.METER_HEADROOM, FxFormat.db(frame.headroomDb))
+                FxReading(FxCopy.METER_LIMITER, FxFormat.db(frame.reductionDb))
+            }
         }
-    }
-    val warning = frame?.warning
-    if (warning != null) {
-        Spacer(Modifier.height(NzSpacing.s))
-        FxWarningBanner(
-            tone = warning.tone,
-            reduction = FxFormat.db(warning.reductionDb),
-            fromChange = warning.fromChange,
-            cut = FxFormat.db(warning.cutDb),
-            canReduce = !model.busy,
-            onReduce = { model.reduceVolume(warning.cutDb) },
-        )
     }
 }
 
+/**
+ * The ten bands, one HORIZONTAL row each, low to high: the frequency on the left,
+ * a full-width rail with 0 dB marked at its centre and the band's measured level
+ * inside it, the gain on the right in tabular figures (reported 2026-12-17: the
+ * vertical faders, two rows of five on a phone, were too short to set a decibel
+ * and sat next to the page's back gesture). A row is the 48 dp finger target;
+ * the two side columns scale with the font so the rail never changes length
+ * while a value changes.
+ */
 @Composable
 private fun FadersBlock(model: AudioFxModel, state: FxState) {
     val levels = model.meter?.bands.orEmpty()
-    // Ten 56 dp columns do not fit across 390 dp: the phone gets two rows of
-    // five, the tablet's reading column one row of ten (the SPA's own ≤ 640 px
-    // rule, and MB1's 48 dp touch target).
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val perRow = if (maxWidth >= 560.dp) 10 else 5
-        Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-    BAND_HZ.chunked(perRow).forEachIndexed { rowIndex, row ->
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            row.forEachIndexed { column, hz ->
-                val index = rowIndex * perRow + column
-                val db = state.bands.getOrElse(index) { 0f }
-                val level = levels.getOrElse(index) { 0f }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(56.dp),
-                ) {
-                    Text(FxFormat.gain(db), style = Sillon.type.bodySmall, color = Sillon.colors.tx)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // The measured level of the band, beside the gain: the
-                        // SPA's tint behind the fader, drawn where a phone can
-                        // read it.
-                        FxLevelBar(level, Modifier.height(120.dp))
-                        NzFader(
-                            value = (db + 16f) / 32f,
-                            onValueChange = { fraction ->
-                                model.setBand(index, (fraction * 32f - 16f).coerceIn(-16f, 16f))
-                            },
-                            height = 120.dp,
-                            label = "${FxFormat.frequency(hz)} Hz",
-                            enabled = state.eqEnabled,
-                        )
-                    }
-                    Text(FxFormat.frequency(hz), style = Sillon.type.bodySmall, color = Sillon.colors.dim)
-                }
-            }
-        }
-    }
-            if (!state.eqEnabled) {
+    val em = with(LocalDensity.current) { 14.sp.toDp() }
+    val side = em * 2.6f
+    val figures = Sillon.type.label.copy(fontFeatureSettings = "tnum")
+    Column(Modifier.fillMaxWidth()) {
+        BAND_HZ.forEachIndexed { index, hz ->
+            val db = state.bands.getOrElse(index) { 0f }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = NzMinTouchTarget),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
                 Text(
-                    text = "Inactif",
-                    style = Sillon.type.bodySmall,
+                    text = FxFormat.frequency(hz),
+                    style = figures,
                     color = Sillon.colors.dim,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.width(side).clearAndSetSemantics {},
+                )
+                NzSlider(
+                    value = (db - BAND_DB_MIN) / BAND_DB_SPAN,
+                    onValueChange = { fraction ->
+                        val next = bandDb(fraction)
+                        if (next != db) model.setBand(index, next)
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = "${FxFormat.frequency(hz)} Hz",
+                    enabled = state.eqEnabled,
+                    positions = BAND_POSITIONS,
+                    origin = 0.5f,
+                    level = levels.getOrElse(index) { 0f },
+                    stateText = "${FxFormat.gain(db)} dB",
+                )
+                Text(
+                    text = FxFormat.gain(db),
+                    style = figures,
+                    color = if (state.eqEnabled) Sillon.colors.tx else Sillon.colors.dim,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.width(side).clearAndSetSemantics {},
                 )
             }
         }
+        // Always laid out, shown only while the equalizer is off: a line that
+        // came and went with the switch moved everything under it.
+        Text(
+            text = FxCopy.EQ_OFF,
+            style = Sillon.type.bodySmall,
+            color = Sillon.colors.dim,
+            modifier = if (state.eqEnabled) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+        )
     }
 }
+
+/** A band's gain, −16…+16 dB in whole decibels (the SPA's `step="1"`). */
+internal const val BAND_DB_MIN = -16f
+internal const val BAND_DB_SPAN = 32f
+internal const val BAND_POSITIONS = 33
+
+internal fun bandDb(fraction: Float): Float =
+    (nzSliderSnap(fraction, BAND_POSITIONS) * BAND_DB_SPAN + BAND_DB_MIN).coerceIn(BAND_DB_MIN, -BAND_DB_MIN)
 
 @Composable
 private fun TransitionsCard(model: AudioFxModel, state: FxState) {
@@ -656,9 +690,8 @@ private fun FxChoiceRow(
 }
 
 /**
- * A horizontal slider drawn by hand: a 6 dp groove, a 20 dp thumb, the fill
- * inside the groove — the same drawing the SPA's `input[type=range]` gets
- * (`AudioEffects.svelte`), never a Material default.
+ * A labelled horizontal slider: the design system's [NzSlider] (the SPA's
+ * `input[type=range]` drawing, never a Material default) and its readout.
  */
 @Composable
 private fun FxSlider(
@@ -676,16 +709,6 @@ private fun FxSlider(
     valueWidth: Dp = 52.dp,
 ) {
     val colors = Sillon.colors
-    val current = rememberUpdatedState(value)
-    val emit = rememberUpdatedState(onChange)
-    val track = 6.dp
-    val thumb = 20.dp
-    // `at` is defined inside each gesture scope: a PointerInputScope IS a
-    // Density, so the thumb's pixels come from the device's, not a guess.
-    fun at(x: Float, width: Float, thumbPx: Float): Float {
-        val span = (width - thumbPx).coerceAtLeast(1f)
-        return ((x - thumbPx / 2f) / span).coerceIn(0f, 1f)
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -693,66 +716,13 @@ private fun FxSlider(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .semantics {
-                    contentDescription = label
-                    progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
-                    if (!enabled) disabled()
-                }
-                .pointerInput(enabled) {
-                    if (!enabled) return@pointerInput
-                    val thumbPx = thumb.toPx()
-                    detectTapGestures { offset ->
-                        emit.value(at(offset.x, size.width.toFloat(), thumbPx))
-                    }
-                }
-                .pointerInput(enabled) {
-                    if (!enabled) return@pointerInput
-                    val thumbPx = thumb.toPx()
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            emit.value(at(offset.x, size.width.toFloat(), thumbPx))
-                        },
-                    ) { change, _ ->
-                        emit.value(at(change.position.x, size.width.toFloat(), thumbPx))
-                        change.consume()
-                    }
-                },
-        ) {
-            Canvas(Modifier.fillMaxWidth().height(48.dp)) {
-                val cy = size.height / 2f
-                val trackPx = track.toPx()
-                val thumbPx = thumb.toPx()
-                val span = (size.width - thumbPx).coerceAtLeast(1f)
-                val v = current.value.coerceIn(0f, 1f)
-                val x = thumbPx / 2f + span * v
-                val alpha = if (enabled) 1f else 0.4f
-                // The rail is the HAIRLINE, not a well: `s2` on a glass card is
-                // invisible, and a slider at 0 then reads as a lone white knob
-                // floating on the card (the emulator capture showed exactly
-                // that). The fill stays `--ac-mark`, the value's own colour.
-                drawRoundRect(
-                    color = colors.dim.copy(alpha = 0.30f * alpha),
-                    topLeft = Offset(thumbPx / 2f, cy - trackPx / 2f),
-                    size = Size(span, trackPx),
-                    cornerRadius = CornerRadius(trackPx / 2f),
-                )
-                drawRoundRect(
-                    color = colors.acMark.copy(alpha = alpha),
-                    topLeft = Offset(thumbPx / 2f, cy - trackPx / 2f),
-                    size = Size(span * v, trackPx),
-                    cornerRadius = CornerRadius(trackPx / 2f),
-                )
-                drawCircle(
-                    color = colors.tx.copy(alpha = alpha),
-                    radius = thumbPx / 2f,
-                    center = Offset(x, cy),
-                )
-            }
-        }
+        NzSlider(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.weight(1f),
+            label = label,
+            enabled = enabled,
+        )
         if (valueWidth > 0.dp) {
             Text(
                 text = valueText,
@@ -768,32 +738,6 @@ private fun FxSlider(
     }
 }
 
-/**
- * One band's measured level, beside its fader: a 6 dp groove over −60..0 dBFS.
- *
- * The groove is the HAIRLINE, not the card's own well: on Encre, `s2` on a glass
- * card is invisible, and a fader resting at 0 shown as a lone white knob read as
- * a stray dot in the emulator capture (MB1's `NzFader` draws its own track in
- * `s2`). This bar gives the column a visible rail at every value, and the level
- * fills it from the bottom.
- */
-@Composable
-private fun FxLevelBar(level: Float, modifier: Modifier = Modifier) {
-    val colors = Sillon.colors
-    Canvas(modifier.width(6.dp)) {
-        val radius = CornerRadius(size.width / 2f)
-        drawRoundRect(color = colors.ln, size = size, cornerRadius = radius)
-        val v = level.coerceIn(0f, 1f)
-        val height = size.height * v
-        drawRoundRect(
-            color = colors.acMark,
-            topLeft = Offset(0f, size.height - height),
-            size = Size(size.width, height),
-            cornerRadius = radius,
-        )
-    }
-}
-
 /** One number with its name, in the meter's header. */
 @Composable
 private fun FxReading(name: String, value: String) {
@@ -801,6 +745,61 @@ private fun FxReading(name: String, value: String) {
         Text(name, style = Sillon.type.bodySmall, color = Sillon.colors.dim)
         Text(value, style = Sillon.type.bodySmall, color = Sillon.colors.tx)
     }
+}
+
+/**
+ * The saturation warning's slot: always laid out, as tall as the LONGEST warning
+ * the card can show (« Risque de saturation », « … de plus depuis votre
+ * réglage », a two-digit cut), so its coming, its going and a change of tone or
+ * of numbers never move a control above or below it — the bands under the
+ * finger least of all. The warning itself fades in and out over it (`fast`,
+ * nothing at eco, capped under reduced motion: M13/M14). Empty, the slot is
+ * blank space at the foot of the card, never a box.
+ */
+@Composable
+private fun FxWarningSlot(
+    warning: FxWarning?,
+    canReduce: Boolean,
+    onReduce: (Double) -> Unit,
+) {
+    val motion = Sillon.motion
+    // The last warning shown, so the fade-out still draws its words.
+    val held = remember { arrayOfNulls<FxWarning>(1) }
+    if (warning != null) held[0] = warning
+    Box(Modifier.fillMaxWidth()) {
+        FxWarningBanner(
+            tone = FxWarningLongest.TONE,
+            reduction = FxWarningLongest.DB,
+            fromChange = true,
+            cut = FxWarningLongest.DB,
+            canReduce = false,
+            onReduce = {},
+            modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+        )
+        AnimatedVisibility(
+            visible = warning != null,
+            enter = fadeIn(motion.fast()),
+            exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)),
+        ) {
+            val shown = warning ?: held[0]
+            if (shown != null) {
+                FxWarningBanner(
+                    tone = shown.tone,
+                    reduction = FxFormat.db(shown.reductionDb),
+                    fromChange = shown.fromChange,
+                    cut = FxFormat.db(shown.cutDb),
+                    canReduce = canReduce && warning != null,
+                    onReduce = { onReduce(shown.cutDb) },
+                )
+            }
+        }
+    }
+}
+
+/** The widest warning the slot is sized for (a cut of two digits, the longer tone). */
+internal object FxWarningLongest {
+    const val TONE = "warn"
+    const val DB = "\u221288,8 dB"
 }
 
 /**
@@ -816,12 +815,13 @@ private fun FxWarningBanner(
     cut: String,
     canReduce: Boolean,
     onReduce: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
     val clip = tone == "clip"
     // A bare block, not a card inside the card: the equalizer card already is one.
-    androidx.compose.foundation.layout.Column(
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .fillMaxWidth()
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(NzRadius.field))
             .background(colors.s2)
@@ -835,17 +835,21 @@ private fun FxWarningBanner(
         ) {
             Icon(NzGlyph.Alert, size = 18.dp, tint = if (clip) colors.ac else colors.acMark)
             Column(Modifier.weight(1f)) {
+                // The tone is what TalkBack announces (the SPA's `warnAnnounce`
+                // changes on the tone only): a live region on the numbers would
+                // speak 25 times a second.
                 Text(
                     text = if (clip) FxCopy.clip() else FxCopy.warn(),
                     style = Sillon.type.label,
                     color = colors.tx,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 Text(
                     text = FxCopy.limiterPulls(
                         reduction,
                         if (fromChange) FxCopy.moreSinceChange() else "",
                     ),
-                    style = Sillon.type.bodySmall,
+                    style = Sillon.type.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.dim,
                 )
             }
