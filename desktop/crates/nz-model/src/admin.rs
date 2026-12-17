@@ -5,10 +5,91 @@
 //! replacement sheet, so the desktop shows these screens to an admin only —
 //! and the server refuses anyway.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 use crate::ids::{ArtistId, UserId};
+
+/// A moment a job reports (`started`, `finished`, `at`), as Unix seconds.
+///
+/// The server stamps most of its jobs with `now().isoformat()` — NAIVE local
+/// time, `"2026-11-01T17:14:55"` — and a few with a number, and a job that never
+/// ran says `null`. The first version of these models read an integer only, so
+/// every screen whose job had run once answered « Erreur interne : invalid type:
+/// string "2026-11-01T17:14:55", expected i64 » (Voisins sonores, on the
+/// phone, 2026-12-17) while the fixtures, taken from a server that had never run
+/// anything, were all `null`. Anything unreadable is `None`: a stamp is a label,
+/// never a reason to lose the whole payload. A text with no zone is read as UTC:
+/// it is the server's own clock, good to order and to age, not an absolute time.
+fn stamp<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().filter(|f| f.is_finite()).map(|f| f as i64)),
+        serde_json::Value::String(text) => parse_stamp(&text),
+        _ => None,
+    })
+}
+
+/// `"1700000000"`, `"2026-11-01T17:14:55"`, `"2026-11-01 17:14:55.123456"`,
+/// `"2026-11-01T17:14:55Z"`, `"2026-11-01T19:14:55+02:00"` → Unix seconds.
+fn parse_stamp(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if let Ok(seconds) = text.parse::<i64>() {
+        return Some(seconds);
+    }
+    let (date, rest) = text.split_once(['T', ' '])?;
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // The clock, then an optional zone: `Z`, `+hh:mm`, `-hh:mm`.
+    let (clock, offset) = match rest.find(['Z', 'z', '+', '-']) {
+        Some(at) => {
+            let (clock, zone) = rest.split_at(at);
+            let sign = match zone.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => 0,
+            };
+            let digits = zone.get(1..).unwrap_or("").replace(':', "");
+            let shifted = if sign == 0 || digits.len() < 4 {
+                0
+            } else {
+                let hours: i64 = digits.get(0..2)?.parse().ok()?;
+                let minutes: i64 = digits.get(2..4)?.parse().ok()?;
+                sign * (hours * 3600 + minutes * 60)
+            };
+            (clock, shifted)
+        }
+        None => (rest, 0),
+    };
+    let mut clock = clock.split(':');
+    let hour: i64 = clock.next()?.parse().ok()?;
+    let minute: i64 = clock.next()?.parse().ok()?;
+    let second: i64 = clock
+        .next()
+        .map(|part| part.split('.').next().unwrap_or("0"))
+        .map_or(Some(0), |part| part.parse().ok())?;
+    if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..61).contains(&second) {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
 
 /// One account in `/api/admin/users`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -96,9 +177,9 @@ pub struct JobStatus {
     #[serde(default)]
     pub total: u32,
     /// Unix seconds, `null` before the run started.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub started: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub finished: Option<i64>,
     #[serde(default)]
     pub error: Option<String>,
@@ -271,7 +352,7 @@ pub struct EnrichStatus {
     pub running: bool,
     #[serde(default)]
     pub acoustid: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub started: Option<i64>,
     #[serde(default)]
     pub coverage: EnrichCoverage,
@@ -297,10 +378,10 @@ pub struct SimilarStatus {
     pub running: bool,
     #[serde(default)]
     pub tracks: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub started: Option<i64>,
     /// When the index was last rebuilt (Unix seconds).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub at: Option<i64>,
 }
 
@@ -529,9 +610,9 @@ pub struct GenreRelabel {
     pub heuristic: u32,
     #[serde(default)]
     pub family: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub started: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub finished: Option<i64>,
     #[serde(default)]
     pub error: Option<String>,
@@ -601,7 +682,7 @@ pub struct ExtractorTest {
     pub ok: Option<bool>,
     #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub started: Option<i64>,
     /// The per-track lines the check printed.
     #[serde(default)]
@@ -631,7 +712,7 @@ pub struct GenreShareStatus {
     pub not_found: u32,
     #[serde(default)]
     pub stopped: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stamp")]
     pub finished: Option<i64>,
 }
 
@@ -797,4 +878,63 @@ pub struct TrackAnalysis {
     pub verdict: TrackVerdict,
     #[serde(default)]
     pub pending: Vec<String>,
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    #[test]
+    fn an_iso_text_a_number_and_a_null_all_read() {
+        assert_eq!(parse_stamp("1970-01-01T00:00:00"), Some(0));
+        assert_eq!(parse_stamp("2026-11-01T17:14:55"), Some(1_793_553_295));
+        assert_eq!(
+            parse_stamp("2026-11-01 17:14:55.123456"),
+            Some(1_793_553_295)
+        );
+        assert_eq!(parse_stamp("2026-11-01T17:14:55Z"), Some(1_793_553_295));
+        assert_eq!(
+            parse_stamp("2026-11-01T19:14:55+02:00"),
+            Some(1_793_553_295)
+        );
+        assert_eq!(parse_stamp("2026-11-01T12:14:55-0500"), Some(1_793_553_295));
+        assert_eq!(parse_stamp("1793553295"), Some(1_793_553_295));
+        // Leap day, and a day far from the epoch.
+        assert_eq!(parse_stamp("2024-02-29T00:00:00"), Some(1_709_164_800));
+    }
+
+    #[test]
+    fn nothing_unreadable_loses_the_payload() {
+        for bad in [
+            "",
+            "hier",
+            "2026-13-01T00:00:00",
+            "2026-11-01T25:00:00",
+            "2026-11",
+        ] {
+            assert_eq!(parse_stamp(bad), None, "{bad:?}");
+        }
+        let status: SimilarStatus =
+            serde_json::from_str(r#"{"running":false,"tracks":3,"started":true,"at":"bientôt"}"#)
+                .expect("a stamp that cannot be read is an absent one");
+        assert_eq!((status.started, status.at, status.tracks), (None, None, 3));
+    }
+
+    /// The bug itself: the body the server sends once a rebuild has run.
+    #[test]
+    fn a_job_that_has_run_decodes_whatever_its_stamps_look_like() {
+        let similar: SimilarStatus = serde_json::from_str(
+            r#"{"running":false,"tracks":1204,"started":"2026-11-01T17:10:02","at":"2026-11-01T17:14:55"}"#,
+        )
+        .expect("ISO text stamps");
+        assert_eq!(similar.at, Some(1_793_553_295));
+        assert_eq!(similar.started, Some(1_793_553_002));
+        let numbers: SimilarStatus =
+            serde_json::from_str(r#"{"tracks":2,"started":1793553002,"at":1793553295.5}"#)
+                .expect("numeric stamps still read");
+        assert_eq!(
+            (numbers.started, numbers.at),
+            (Some(1_793_553_002), Some(1_793_553_295))
+        );
+    }
 }
