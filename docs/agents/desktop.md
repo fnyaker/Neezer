@@ -97,6 +97,20 @@ Every choice below was checked against several sources and then **built together
   Measured again in T1: an *aborted first* build counts as interrupted — with no `VULKAN_SDK` CMake
   stops at `Could NOT find Vulkan (missing: Vulkan_INCLUDE_DIR)`, and the next attempt then fails at
   link, so set `VULKAN_SDK` (headers + `lib/libvulkan.so`) before the first build, not after.
+- **whisper.cpp's shaders and a newer glslang: a refused shader is DROPPED, not an error.**
+  `vulkan-shaders-gen` prints "cannot compile" when glslc writes anything to stderr and goes on
+  without that shader; the build then dies at the link on undefined `<shader>_data` / `_len`
+  symbols, and cargo hides the reason (it is in whisper-rs-sys's build-script `output`). The
+  first case: glslang 16.7.0 (shaderc 2026.5, Arch `glslang 1:1.4.370.0`) keeps a repeated
+  `spirv_execution_mode` where 16.6.0 overwrote it, ggml's unguarded `rte.glsl` is included
+  twice by `copy_to_quant.comp`'s SET_ROWS path, and the validator `-O` runs rejects the two
+  `RoundingModeRTE 16` — every `set_rows_*_rte` shader gone, Arch package of v1.6.28 to v1.6.30
+  red (the Ubuntu builds, on shaderc 2023.8, were not). Fix: `tools/glslc/glslc`, wired by
+  `CMAKE_PROGRAM_PATH` in `.cargo/config.toml`, compiles from a copy whose `rte.glsl` is
+  guarded; `tools/glslc/check.sh` tests it (fake compiler in `desktop.yaml`'s `fmt`, the image's
+  real glslc on ggml's shader before release.yaml's Arch build). A weekly `schedule` of
+  release.yaml now builds the packages on the moving `archlinux:latest` / `fedora:latest`
+  between tags. When whisper-rs moves to a ggml without `rte.glsl`, the wrapper passes through.
 - **A test's deadline is a hang guard, never a machine-speed assertion.** Every "pump until" loop in
   the app's suite waits for an EVENT (three downloads counted, a screen's first paint, a session
   arriving) and is bounded by a deadline; a deadline that expires first is supposed to mean "the

@@ -59,3 +59,17 @@ GGML_BMI2 = { value = "OFF", force = true }
 GGML_AMX_TILE = { value = "OFF", force = true }
 GGML_AMX_INT8 = { value = "OFF", force = true }
 GGML_AMX_BF16 = { value = "OFF", force = true }
+
+# whisper.cpp's shaders are compiled by `tools/glslc/glslc`, the system's glslc
+# run on a copy of ggml's shader directory whose `rte.glsl` can be included only
+# once. glslang 16.7.0 (shaderc 2026.5, Arch since December 2026) keeps a
+# repeated `spirv_execution_mode`, the validator rejects the module, and ggml's
+# shader generator DROPS the shader without failing: the build dies at the link
+# on `set_rows_*_rte_data` (release v1.6.28 to v1.6.30). The wrapper's header has
+# the whole chain; `tools/glslc/check.sh` is its test. `find_program` reads
+# `CMAKE_PROGRAM_PATH` before FindVulkan's hints and the PATH, and whisper-rs-sys
+# forwards every `CMAKE_*` variable to CMake (above). `force = true` for the same
+# reason as the floor: a shell's own value must not build a binary missing shaders.
+# A `target/` whose whisper-rs-sys was configured before this line keeps the
+# glslc it found then: `cargo clean -p whisper-rs-sys` once if that build fails.
+CMAKE_PROGRAM_PATH = { value = "tools/glslc", relative = true, force = true }

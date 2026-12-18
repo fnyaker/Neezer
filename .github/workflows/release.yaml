@@ -31,11 +31,26 @@ on:
     # packaging rebuilds the package.
     paths:
       - desktop/packaging/**
+      - desktop/.cargo/**
+      - desktop/tools/glslc/**
       - .github/workflows/release.yaml
   pull_request:
+    # `desktop/.cargo/**` and `desktop/tools/glslc/**` are what makepkg's build
+    # reads beyond the PKGBUILD (the ggml floor, the glslc wrapper): a change to
+    # them is a change to the package.
     paths:
       - desktop/packaging/**
+      - desktop/.cargo/**
+      - desktop/tools/glslc/**
       - .github/workflows/release.yaml
+  # The Arch and Fedora jobs build on `archlinux:latest` / `fedora:latest`, which
+  # move under the workflow: glslang 16.7.0 reached Arch between v1.6.27 and
+  # v1.6.28 and broke three tags in a row (v1.6.28, v1.6.29, v1.6.30) before
+  # anyone saw it, because only a tag ran this. Once a week the package jobs run
+  # against the distributions as they are, so the next drift is red on master
+  # before it is red on a release. `files` and `publish` stay tag-only.
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
       tag:
@@ -185,6 +200,18 @@ jobs:
           workspaces: |
             desktop -> packaging/arch/src/target
           prefix-key: ${{ steps.cachekey.outputs.prefix }}
+      # The shader that broke v1.6.28 to v1.6.30 (`set_rows_f32_i32_rte`),
+      # compiled by THIS image's glslc, straight and through the wrapper the build
+      # uses (`desktop/tools/glslc/glslc`). Seconds, before the 30-minute build:
+      # a glslang that drops a ggml shader fails here with glslc's own words
+      # instead of as undefined `*_data` symbols at the very end.
+      - name: The image's glslc compiles whisper.cpp's shaders through the wrapper
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/desktop"
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+          shaders="$(ls -d "$CARGO_HOME"/registry/src/*/whisper-rs-sys-*/whisper.cpp/ggml/src/ggml-vulkan/vulkan-shaders | head -n 1)"
+          tools/glslc/check.sh "$shaders"
       - name: Build the package
         run: |
           set -euo pipefail
@@ -211,6 +238,18 @@ jobs:
           chown -R builder:builder "$GITHUB_WORKSPACE" /tmp/cargo
           su - builder -c "cd '$GITHUB_WORKSPACE/desktop/packaging/arch' &&
             CARGO_HOME=/tmp/cargo $override makepkg --force --noconfirm"
+      # vulkan-shaders-gen drops a shader glslc refuses and the build goes on to
+      # an undefined-symbol link error; the reason is only in whisper-rs-sys's
+      # build-script output, which cargo does not print for a build script that
+      # succeeded. Printed here when the package build failed.
+      - name: Why whisper.cpp's shaders did not compile (on failure)
+        if: failure()
+        run: |
+          find "$GITHUB_WORKSPACE/desktop/packaging/arch/src/target" -type f -name output \
+            -path '*whisper-rs-sys*' 2>/dev/null | while read -r out; do
+            echo "== $out"
+            grep -A 12 'cannot compile' "$out" | head -n 80 || echo "(no glslc failure recorded)"
+          done || true
       - name: namcap and the desktop entry
         run: |
           set -euo pipefail

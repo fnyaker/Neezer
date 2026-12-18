@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# `glslc` as whisper.cpp's Vulkan backend must see it: the real compiler, run on
+# a copy of ggml's shader directory in which `rte.glsl` can only be included once.
+#
+# WHY (docs/agents/desktop.md, *whisper.cpp's shaders and a newer glslang*):
+# ggml 's `rte.glsl` (whisper-rs-sys 0.15) has no include guard and declares
+#     spirv_execution_mode(capabilities = [4467], 4462, 16); // RoundingModeRTE 16
+# `copy_to_quant.comp` includes it, and in its SET_ROWS path includes it AGAIN
+# through `generic_binary_head.glsl`. glslang up to 16.6.0 stored the modes in a
+# map (`modes[mode] = operands`), so the second declaration overwrote the first.
+# glslang 16.7.0 (shaderc 2026.5, Arch `glslang 1:1.4.370.0`, December 2026)
+# keeps them all (`modes[mode].push_back(...)`), the module then carries two
+# identical `OpExecutionMode %main RoundingModeRTE 16`, and the SPIR-V validator
+# that `-O` runs rejects it ("RoundingModeRTE execution mode must not be
+# specified multiple times for the same entry point and operands").
+# `vulkan-shaders-gen` prints "cannot compile" and DROPS the shader without
+# failing, so the build goes on and dies at the link on undefined
+# `set_rows_*_rte_data` / `_len` symbols — release runs 50021326070,
+# 50152498659 and 50319585617 (v1.6.28 to v1.6.30, Arch package).
+#
+# The guard is the source fix (one translation unit needs the mode once), made
+# here because the crate's sources are not ours to edit: the copy lives beside
+# the shader's own output in the build tree, and the real `glslc` compiles it
+# with every argument it was given, the input path aside. A source directory
+# without `rte.glsl` (CMake's feature tests) is compiled as it is.
+#
+# How it is reached: `desktop/.cargo/config.toml` sets `CMAKE_PROGRAM_PATH` to
+# this directory; whisper-rs-sys forwards every `CMAKE_*` variable to CMake, and
+# `find_program` searches `CMAKE_PROGRAM_PATH` before FindVulkan's hints and the
+# PATH. `desktop/tools/glslc/check.sh` is the test.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+
+# The real compiler: `NZ_GLSLC_REAL`, then the Vulkan SDK's (FindVulkan's own
+# first hint), then the PATH — never this file.
+real="${NZ_GLSLC_REAL:-}"
+if [ -z "$real" ]; then
+    candidates=()
+    [ -n "${VULKAN_SDK:-}" ] && candidates+=("$VULKAN_SDK/bin/glslc")
+    IFS=: read -r -a path_dirs <<<"${PATH:-}"
+    for dir in "${path_dirs[@]}"; do
+        [ -n "$dir" ] && candidates+=("$dir/glslc")
+    done
+    for candidate in "${candidates[@]}"; do
+        [ -x "$candidate" ] || continue
+        [ "$(cd "$(dirname "$candidate")" && pwd -P)" = "$here" ] && continue
+        real="$candidate"
+        break
+    done
+fi
+if [ -z "$real" ]; then
+    echo "glslc (neezer) : aucun glslc réel trouvé (VULKAN_SDK, PATH ou NZ_GLSLC_REAL)" >&2
+    exit 127
+fi
+
+# The input is the one operand that is neither an option nor an option's value.
+args=("$@")
+input_index=-1
+output=""
+skip_next=0
+for i in "${!args[@]}"; do
+    arg="${args[$i]}"
+    if [ "$skip_next" = 1 ]; then
+        skip_next=0
+        continue
+    fi
+    case "$arg" in
+        -o) skip_next=1; output="${args[$((i + 1))]:-}" ;;
+        -MF|-MT|-I|-D|-U|-x|--target-env|--target-spv|-fshader-stage|-fentry-point|-std)
+            skip_next=1 ;;
+        -*) ;;
+        *) [ "$input_index" -lt 0 ] && input_index=$i ;;
+    esac
+done
+
+if [ "$input_index" -lt 0 ] || [ -z "$output" ] || [ "$output" = "-" ]; then
+    exec "$real" "$@"
+fi
+input="${args[$input_index]}"
+source_dir="$(cd "$(dirname "$input")" && pwd -P)"
+if [ ! -f "$source_dir/rte.glsl" ] || grep -q 'NZ_RTE_GLSL_ONCE' "$source_dir/rte.glsl"; then
+    exec "$real" "$@"
+fi
+
+# One copy per source directory (the path is the crate's version), made once:
+# vulkan-shaders-gen runs its compiles in parallel, so the copy is built aside
+# and renamed into place; whoever loses the rename uses the winner's.
+key="$(printf '%s' "$source_dir" | sha256sum | cut -c1-16)"
+output_dir="$(cd "$(dirname "$output")" && pwd -P)"
+mirror="$output_dir/nz-shaders-$key"
+if [ ! -f "$mirror/.complete" ]; then
+    staging="$(mktemp -d "$output_dir/nz-shaders-$key.XXXXXX")"
+    cp -R "$source_dir/." "$staging/"
+    {
+        printf '#ifndef NZ_RTE_GLSL_ONCE\n#define NZ_RTE_GLSL_ONCE\n'
+        cat "$source_dir/rte.glsl"
+        printf '\n#endif // NZ_RTE_GLSL_ONCE\n'
+    } >"$staging/rte.glsl"
+    touch "$staging/.complete"
+    if ! mv -T "$staging" "$mirror" 2>/dev/null; then
+        rm -rf "$staging"
+    fi
+    [ -f "$mirror/.complete" ] || {
+        echo "glslc (neezer) : copie des shaders absente : $mirror" >&2
+        exit 1
+    }
+fi
+
+args[$input_index]="$mirror/$(basename "$input")"
+exec "$real" "${args[@]}"
