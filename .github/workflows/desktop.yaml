@@ -121,6 +121,12 @@ jobs:
         # read as a picture; its committed `.wasm` carries a hash of the exact
         # source bytes). `cargo fmt --check` still checks every member.
         run: cargo fmt --check
+      # The glslc wrapper every whisper.cpp build goes through
+      # (`.cargo/config.toml`, `tools/glslc/glslc`): its logic, in seconds, with a
+      # fake compiler. The real-compiler half runs in release.yaml's Arch job,
+      # where the newest glslang is.
+      - name: The glslc wrapper (whisper.cpp shaders)
+        run: tools/glslc/check.sh
 
   clippy:
     name: cargo clippy
