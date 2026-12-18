@@ -1259,7 +1259,7 @@ drops the focus and the keyboard when the page stops being visible (the page sta
 `DisposableEffect` in the field is never run — the first fix, run 50184486605, did nothing), and `Journey.playAlbumToBar` asserts the keyboard is gone
 instead of pressing Back (which would hide the bug). The first guess, « the two titles ended before
 the bench looked at Pause », was wrong: the library is 8 titles / 39 min; read the screenshot before
-theorising. (3) `Journey.screenTree` printed nothing: `uiautomator dump` through the shell is refused while the
+theorising. The next failure, once the keyboard was gone, was the app's own battery offer (« Let app always run in background? ») over the home after the bench's `force-stop` of a playing app: `Journey.restart` whitelists the package (`cmd deviceidle whitelist +…`) first. (3) `Journey.screenTree` printed nothing: `uiautomator dump` through the shell is refused while the
 instrumentation holds the UiAutomation connection (`registerUiTestAutomationService` in logcat); it
 uses `UiDevice.dumpWindowHierarchy` now, and a failed `awaitDesc` also saves a PNG kept in `perf-reports`.
 

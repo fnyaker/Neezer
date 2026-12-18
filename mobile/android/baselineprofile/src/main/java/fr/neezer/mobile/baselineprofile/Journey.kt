@@ -381,6 +381,13 @@ object Journey {
      * search screen and waited for « Accueil » forever).
      */
     fun restart(scope: MacrobenchmarkScope) {
+        // The bench KILLS the app while it plays (`force-stop` below), which is the
+        // evidence the app's battery offer waits for: the next launch then showed
+        // « Let app always run in background? » over the home, and the journey
+        // waited 20 s for « Accueil Neezer » under it (failure screenshot of run
+        // 50190068642). A person answers that dialog once; the bench is exempt
+        // beforehand, so the app's `isIgnoringBatteryOptimizations` is already true.
+        scope.device.executeShellCommand("cmd deviceidle whitelist +${BenchTarget.PACKAGE_NAME}")
         scope.device.executeShellCommand("am force-stop ${BenchTarget.PACKAGE_NAME}")
         launchToHome(scope)
         requireBenchAccount(scope.device)
