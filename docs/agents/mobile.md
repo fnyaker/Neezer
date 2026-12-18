@@ -1263,6 +1263,18 @@ theorising. The next failure, once the keyboard was gone, was the app's own batt
 instrumentation holds the UiAutomation connection (`registerUiTestAutomationService` in logcat); it
 uses `UiDevice.dumpWindowHierarchy` now, and a failed `awaitDesc` also saves a PNG kept in `perf-reports`.
 
+**The gate reads the HOST first.** The same code measured 1 940, 2 163, 2 277 and 2 901 ms (cold start
+p50) on four runs, and `queueScroll4000` p95 went 110 → 140 ms: a shared runner's speed moves by ~50 %,
+so a fixed 10 % bound on absolute numbers failed about every other night for the machine, not the app
+(the nightly was also red from 2026-12-10 to 12-17 on `playerOpen`, so nobody saw it). `perf-control.sh`
+times the system Settings app's cold start (11 × `am start -W`, median) in the SAME job, before and after
+the benches; the baseline stores it, `perf-gate.py` divides a run's numbers by `control_now /
+control_baseline` and prints « host speed x1.23 ». Sources: mew's *Trusting your numbers*, `cbdr`
+(re-measure the reference in the same job), Android Developers' *Fighting regressions with Benchmarks in
+CI* (a bare percentage threshold falls over on variance). p50 alone would not have helped: it moved
+with the host too. The threshold stays 10 %; the self-test (14 checks, run on every PR) proves a slow
+host passes and an 11 % app regression on it fails.
+
 **The nightly gate.** The four *Smoothness* and *Cold start* numbers above are also a regression
 gate: `mobile.yaml`'s `perf` job runs `StartupBenchmark#startupColdWithoutProfile` and
 `JourneyListsBenchmark`'s `favoritesScroll8000`, `playlistScroll4000` and `playerOpen` once a night

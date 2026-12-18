@@ -101,6 +101,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # The perf gate's own arithmetic (it runs nightly, so a mistake in it would
+      # only show at night): 14 checks on fabricated reports, a second of CPU.
+      - name: The perf gate's self-test
+        run: python3 mobile/tools/perf-gate.py --self-test
+
       - name: Set up Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -1299,6 +1304,11 @@ jobs:
           await_text "Accueil Neezer" 60 || { fail_screen "the home never painted after signing in"; exit 1; }
           printf 'perf_account=1 server=%s\n' "$port"
 
+          # The host's speed, before AND after the benches (the fleet's speed
+          # drifts within a job too): the gate divides the app's numbers by it.
+          lscpu | sed -n 's/^Model name: */host_cpu=/p' | head -1
+          mobile/tools/perf-control.sh "$serial" "$work/control-before.json"
+
           # ONLY the four benches: the module also carries the 30-minute
           # screen-off soak (`JourneyLongTest`), the profile generators and the
           # whole-journey capture, none of which is a nightly gate.
@@ -1307,6 +1317,7 @@ jobs:
             :baselineprofile:connectedBenchmarkReleaseAndroidTest \
             -PskipRust --no-daemon \
             "-Pandroid.testInstrumentationRunnerArguments.class=$benches"
+          mobile/tools/perf-control.sh "$serial" "$work/control-after.json"
 
       # THE GATE. Every run records a candidate first (it fails here when a bench
       # measured nothing — a sign-in that broke, an emulator that painted no
@@ -1318,11 +1329,12 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          controls=(--control "$RUNNER_TEMP/perf/control-before.json" --control "$RUNNER_TEMP/perf/control-after.json")
           python mobile/tools/perf-gate.py --record --commit "$GITHUB_SHA" \
-            --device "emulator-5580 (GitHub runner)" \
+            --device "emulator-5580 (GitHub runner)" "${controls[@]}" \
             --baseline "$RUNNER_TEMP/perf-baseline-candidate.json"
           if [[ -f mobile/tools/baselines/perf.json ]]; then
-            python mobile/tools/perf-gate.py --commit "$GITHUB_SHA"
+            python mobile/tools/perf-gate.py --commit "$GITHUB_SHA" "${controls[@]}"
           else
             echo "::warning title=Perf gate::no committed mobile/tools/baselines/perf.json: this run was recorded, not compared"
           fi
@@ -1342,6 +1354,7 @@ jobs:
             mobile/android/baselineprofile/build/outputs/androidTest-results/**
             mobile/android/baselineprofile/build/reports/androidTests/**
             ${{ runner.temp }}/perf-baseline-candidate.json
+            ${{ runner.temp }}/perf/control-*.json
           if-no-files-found: warn
           retention-days: 14
 
