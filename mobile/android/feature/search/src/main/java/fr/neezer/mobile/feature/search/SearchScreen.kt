@@ -672,13 +672,6 @@ private fun SearchField(
         onSubmit()
         keyboard?.hide()
     }
-    // Leaving the screen drops the keyboard too: a person who taps a result card
-    // while the keyboard is up (the results are live, Enter is not required) landed
-    // on the album with the keyboard still covering the mini-player and the album's
-    // rows — captured by the perf gate's failure screenshot (run 50178242465).
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { keyboard?.hide() }
-    }
     BasicTextField(
         value = value,
         onValueChange = onValue,

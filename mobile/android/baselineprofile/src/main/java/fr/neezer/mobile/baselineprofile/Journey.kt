@@ -430,7 +430,7 @@ object Journey {
      * on screen and `playerOpen` waited 30 s for it (the perf gate's failure
      * screenshot, run 50178242465; the accessibility tree was empty because the
      * keyboard's window was the active one). The app now hides it when the search
-     * screen leaves; the bench ASSERTS it instead of pressing Back, which would
+     * page stops being visible (it stays composed: SB2); the bench ASSERTS it instead of pressing Back, which would
      * hide the very bug.
      */
     fun playAlbumToBar(scope: MacrobenchmarkScope) {

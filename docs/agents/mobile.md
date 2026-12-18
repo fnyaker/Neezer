@@ -1254,8 +1254,9 @@ is published (v1.6.28: published 09:31, APKs 09:47) → « no assets match »; i
 release that carries `neezer-native.apk`. (2) `playerOpen` never found the mini-player after `Lire`: the failure screenshot (run 50178242465)
 shows the album with **the search field's keyboard still up**, covering the bar (and making the
 accessibility tree empty, the keyboard's window being the active one). A REAL app bug — a person who
-taps a result card without pressing Enter lands on the album under the keyboard: `SearchField` now
-hides the keyboard when the screen leaves, and `Journey.playAlbumToBar` asserts the keyboard is gone
+taps a result card without pressing Enter lands on the album under the keyboard: `SearchEntry` now
+drops the focus and the keyboard when the page stops being visible (the page stays composed, so a
+`DisposableEffect` in the field is never run — the first fix, run 50184486605, did nothing), and `Journey.playAlbumToBar` asserts the keyboard is gone
 instead of pressing Back (which would hide the bug). The first guess, « the two titles ended before
 the bench looked at Pause », was wrong: the library is 8 titles / 39 min; read the screenshot before
 theorising. (3) `Journey.screenTree` printed nothing: `uiautomator dump` through the shell is refused while the
