@@ -1251,12 +1251,17 @@ autre ligne reçoit une boîte fixe.
 Three causes were found there (runs 49362113514, 49665757460, 49813677192, 50019018866) and fixed:
 (1) *Release upgrade* took the newest release, but a tag's native APKs are attached ~15 min after it
 is published (v1.6.28: published 09:31, APKs 09:47) → « no assets match »; it now takes the newest
-release that carries `neezer-native.apk`. (2) `playerOpen` waited for « Pause » after `Lire`, but
-the fixture album is two 4.8 s titles and on a loaded emulator they have ended by then (session
-PLAYING 10:07:40, PAUSED 10:08:04) → `Journey.playAlbumToBar` waits for the bar the bench taps next.
-(3) `Journey.screenTree` printed nothing: `uiautomator dump` through the shell is refused while the
+release that carries `neezer-native.apk`. (2) `playerOpen` never found the mini-player after `Lire`: the failure screenshot (run 50178242465)
+shows the album with **the search field's keyboard still up**, covering the bar (and making the
+accessibility tree empty, the keyboard's window being the active one). A REAL app bug — a person who
+taps a result card without pressing Enter lands on the album under the keyboard: `SearchEntry` now
+drops the focus and the keyboard when the page stops being visible (the page stays composed, so a
+`DisposableEffect` in the field is never run — the first fix, run 50184486605, did nothing), and `Journey.playAlbumToBar` asserts the keyboard is gone
+instead of pressing Back (which would hide the bug). The first guess, « the two titles ended before
+the bench looked at Pause », was wrong: the library is 8 titles / 39 min; read the screenshot before
+theorising. The next failure, once the keyboard was gone, was the app's own battery offer (« Let app always run in background? ») over the home after the bench's `force-stop` of a playing app: `Journey.restart` whitelists the package (`cmd deviceidle whitelist +…`) first. (3) `Journey.screenTree` printed nothing: `uiautomator dump` through the shell is refused while the
 instrumentation holds the UiAutomation connection (`registerUiTestAutomationService` in logcat); it
-uses `UiDevice.dumpWindowHierarchy` now, so the next failure names its screen.
+uses `UiDevice.dumpWindowHierarchy` now, and a failed `awaitDesc` also saves a PNG kept in `perf-reports`.
 
 **The nightly gate.** The four *Smoothness* and *Cold start* numbers above are also a regression
 gate: `mobile.yaml`'s `perf` job runs `StartupBenchmark#startupColdWithoutProfile` and

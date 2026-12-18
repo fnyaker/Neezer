@@ -1338,6 +1338,7 @@ jobs:
           name: perf-reports
           path: |
             mobile/android/baselineprofile/build/outputs/**/*-benchmarkData.json
+            mobile/android/baselineprofile/build/outputs/**/*.png
             mobile/android/baselineprofile/build/outputs/androidTest-results/**
             mobile/android/baselineprofile/build/reports/androidTests/**
             ${{ runner.temp }}/perf-baseline-candidate.json

@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import fr.neezer.mobile.bridge.EpisodePanelRequests
 import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
@@ -68,7 +70,19 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
     // page n'est plus DISPOSÉE (SB2) : « quitter la recherche » est « la page
     // cesse d'être visible ». `leave()` ne fait rien si aucun terme n'a été
     // cherché, donc la composition initiale (`visible = false`) est sans effet.
-    LaunchedEffect(visible) { if (!visible) model.leave() }
+    //
+    // La page reste composée : ses champs gardent donc le focus, et le clavier,
+    // quand un résultat ouvre l'album. Le clavier restait sur l'album, par-dessus
+    // le mini-lecteur (capture du banc, run 50178242465) : quitter le rend aussi.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    LaunchedEffect(visible) {
+        if (!visible) {
+            model.leave()
+            focus.clearFocus()
+            keyboard?.hide()
+        }
+    }
 
     val state by model.state.collectAsState()
     LaunchedEffect(state.openShow) {
@@ -96,7 +110,13 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             playTrack = { row -> TrackActions.tap(row, nav) { player.play(listOf(row), "radio", "track:${row.id}") } },
             more = { row -> TrackActions.open(row, nav) },
             addTo = { row -> TrackActions.openPicker(row, nav) },
-            openEntity = { kind, id -> nav.go(linkOf(kind, id)) },
+            // The keyboard goes with the tap itself, whether or not the page's
+            // visibility has flipped by the time the album paints.
+            openEntity = { kind, id ->
+                focus.clearFocus()
+                keyboard?.hide()
+                nav.go(linkOf(kind, id))
+            },
             openShow = model::openShow,
             entityMenu = { row ->
                 EntityActions.open(

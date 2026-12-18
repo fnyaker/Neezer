@@ -106,10 +106,26 @@ object Journey {
     fun awaitDesc(device: UiDevice, desc: String, timeoutMs: Long = SCREEN_TIMEOUT_MS): UiObject2 {
         val found = device.wait(Until.findObject(By.desc(desc)), timeoutMs)
         check(found != null) {
-            "no node with the description « $desc » within ${timeoutMs}ms; screen: ${screenTree(device)}"
+            "no node with the description « $desc » within ${timeoutMs}ms; " +
+                "screenshot: ${screenshotOnFailure(device)}; screen: ${screenTree(device)}"
         }
         return found
     }
+
+    /**
+     * A PNG of what the emulator shows when a wait gives up, in the directory the
+     * benchmark runner pulls back (`perf-reports` artifact). The accessibility
+     * tree of the `playerOpen` failures is EMPTY (every node « invisible »), so
+     * it cannot say whether the screen is the app, a dialog, or black.
+     */
+    private fun screenshotOnFailure(device: UiDevice): String = runCatching {
+        // The runner's own output directory (`benchmarkData.json` lands there and
+        // the Gradle plugin pulls it back); the test APK's package is the folder.
+        val dir = "/sdcard/Android/media/fr.neezer.mobile.baselineprofile/additional_test_output"
+        val file = java.io.File(dir, "failure-${System.currentTimeMillis()}.png")
+        file.parentFile?.mkdirs()
+        if (device.takeScreenshot(file)) file.absolutePath else "(takeScreenshot refused)"
+    }.getOrElse { "(screenshot failed: ${it.javaClass.simpleName})" }
 
     /**
      * Taps the node whose text is exactly [text], by the node's own bounds.
@@ -365,6 +381,13 @@ object Journey {
      * search screen and waited for « Accueil » forever).
      */
     fun restart(scope: MacrobenchmarkScope) {
+        // The bench KILLS the app while it plays (`force-stop` below), which is the
+        // evidence the app's battery offer waits for: the next launch then showed
+        // « Let app always run in background? » over the home, and the journey
+        // waited 20 s for « Accueil Neezer » under it (failure screenshot of run
+        // 50190068642). A person answers that dialog once; the bench is exempt
+        // beforehand, so the app's `isIgnoringBatteryOptimizations` is already true.
+        scope.device.executeShellCommand("cmd deviceidle whitelist +${BenchTarget.PACKAGE_NAME}")
         scope.device.executeShellCommand("am force-stop ${BenchTarget.PACKAGE_NAME}")
         launchToHome(scope)
         requireBenchAccount(scope.device)
@@ -407,6 +430,35 @@ object Journey {
     }
 
     /**
+     * The album's « Lire », then the BAR the person taps next — not « Pause ».
+     *
+     * The keyboard must be gone first: the search field's keyboard stayed up over
+     * the album and covered the bar, so « Ouvrir le lecteur plein écran » was never
+     * on screen and `playerOpen` waited 30 s for it (the perf gate's failure
+     * screenshot, run 50178242465; the accessibility tree was empty because the
+     * keyboard's window was the active one). The app now hides it when the search
+     * page stops being visible (it stays composed: SB2); the bench ASSERTS it instead of pressing Back, which would
+     * hide the very bug.
+     */
+    fun playAlbumToBar(scope: MacrobenchmarkScope) {
+        val device = scope.device
+        check(waitKeyboardGone(device)) { "the keyboard is still up over the album: it covers the mini-player" }
+        tapText(device, "Lire")
+        awaitDesc(device, "Ouvrir le lecteur plein écran", 30_000)
+    }
+
+    /** True once the soft keyboard is hidden (bounded: the hide is an animation). */
+    private fun waitKeyboardGone(device: UiDevice, timeoutMs: Long = 5_000): Boolean {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            val shown = device.executeShellCommand("dumpsys input_method").contains("mInputShown=true")
+            if (!shown) return true
+            Thread.sleep(200)
+        }
+        return false
+    }
+
+    /**
      * The album's « Lire », and the UI's own answer to the tap: the mini-player's
      * button says « Pause » once the app is playing.
      *
@@ -417,22 +469,6 @@ object Journey {
      * by MB7/MB11's device tests); this one is reported beside it as the number a
      * person's eye can check.
      */
-    /**
-     * The album's « Lire », then the BAR the person taps next — not « Pause ».
-     *
-     * The fixture album is two 4.8 s titles: on a loaded emulator the tap's own
-     * `waitForIdle` returns after the second title has ended, « Pause » is
-     * already « Lecture » and [playAlbum] waits 30 s for a node that is gone
-     * (`playerOpen`, 4 of the last 14 master runs; the logcat shows the session
-     * PLAYING at 10:07:40, PAUSED at 10:08:04). A bench that only needs the
-     * player open asks for the bar, which stays for the whole queue.
-     */
-    fun playAlbumToBar(scope: MacrobenchmarkScope) {
-        val device = scope.device
-        tapText(device, "Lire")
-        awaitDesc(device, "Ouvrir le lecteur plein écran", 30_000)
-    }
-
     fun playAlbum(scope: MacrobenchmarkScope): Long {
         val device = scope.device
         val tapAt = SystemClock.uptimeMillis()
