@@ -84,6 +84,12 @@ class Gate:
     benchmark: str  # the test's simple name in benchmarkData.json
     metric: str
     why: str
+    # A cold start's p95 is the slowest of ~20 starts on a shared host, and the
+    # fleet mixes CPU models (nine runs on five of them: the same code read
+    # +14 % at p95 while its p50 read +12 %, and -14 % / -19 % on others): a
+    # regression of the APP moves the whole distribution, a noisy neighbour only
+    # its tail. The gate fails on p95 only when p50 is over the bound too.
+    confirm_p50: bool = False
 
 
 GATES: tuple[Gate, ...] = (
@@ -92,6 +98,7 @@ GATES: tuple[Gate, ...] = (
         "startupColdWithoutProfile",
         "timeToInitialDisplayMs",
         "cold start, the first frame a person waits for",
+        confirm_p50=True,
     ),
     Gate(
         "libraryScroll8000",
@@ -342,8 +349,12 @@ def compare(
         got = {**got, **{k: got[k] / scale for k in ("p50", "p95", "p99") if got.get(k) is not None}}
         base_p95 = float(base["p95"])
         delta_pct = (got["p95"] - base_p95) / base_p95 * 100.0 if base_p95 else 0.0
+        base_p50 = float(base.get("p50") or 0)
+        p50_pct = (got["p50"] - base_p50) / base_p50 * 100.0 if base_p50 and got.get("p50") else 0.0
         verdict = "ok"
-        if delta_pct > threshold:
+        if delta_pct > threshold and gate.confirm_p50 and p50_pct <= threshold:
+            verdict = f"ok (p95 {delta_pct:+.1f} % but p50 {p50_pct:+.1f} %: the tail, not the start)"
+        elif delta_pct > threshold:
             verdict = f"REGRESSION (+{delta_pct:.1f} % > {threshold:g} %)"
             failures.append(
                 f"{gate.name} p95 {got['p95']:.1f} {got['unit']} vs baseline {base_p95:.1f} {got['unit']} "
@@ -527,6 +538,28 @@ def self_test() -> int:
     checks.append(("a baseline with no control: raw comparison, warned", code == 1 and "raw comparison" in text and "WITHOUT a host control" in text, text.strip().splitlines()[-1]))
     base_rec = record(load([synthetic_report({})]), commit="self-test", threshold=THRESHOLD_PCT, control_ms=1000.0)
     checks.append(("a recorded baseline carries its control", (base_rec.get("control") or {}).get("median_ms") == 1000.0, str(base_rec.get("control"))))
+
+    # A cold start's tail alone (the two slowest starts of 20 +30 %, the p50
+    # unchanged) is a noisy neighbour; the whole distribution moving is the app.
+    tail = synthetic_report({})
+    data = json.loads(tail.read_text())
+    for bench in data["benchmarks"]:
+        if bench["name"] == "startupColdWithoutProfile":
+            runs = sorted(bench["metrics"]["timeToInitialDisplayMs"]["runs"])
+            runs[-2:] = [round(v * 1.3, 4) for v in runs[-2:]]
+            bench["metrics"]["timeToInitialDisplayMs"]["runs"] = runs
+    tail.write_text(json.dumps(data))
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = compare(load([tail]), baseline, THRESHOLD_PCT)
+    finally:
+        tail.unlink(missing_ok=True)
+    checks.append(("a cold start's tail alone (p50 unchanged) passes", code == 0 and "the tail, not the start" in buf.getvalue(), buf.getvalue().strip().splitlines()[-1]))
+    code, text = run({"startup": 1.11}, baseline)
+    checks.append(("a cold start whose whole distribution is +11 % fails", code == 1 and "startup p95" in text, text.strip().splitlines()[-1]))
+    code, text = run({"libraryScroll8000": 1.11}, baseline)
+    checks.append(("a frame metric is still held on its p95 alone", code == 1 and "libraryScroll8000 p95" in text, text.strip().splitlines()[-1]))
 
     # A device that is not the baseline's: reported, never failed.
     code, text = run({g.name: 1.5 for g in GATES}, baseline, fingerprint="other/emulator/36")

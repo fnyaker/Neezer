@@ -1,8 +1,8 @@
 {
   "tool": "perf-gate.py",
-  "recorded_utc": "2026-12-18T11:03:11Z",
-  "commit": "59910d026e088de2704514cd9fb6b633151f61a4",
-  "note": "Re-recorded 2026-12-18 with a host control (settings cold start, see perf-control.sh): the median of THREE runs on GitHub-hosted runners whose control read 1510, 1224 and 1039 ms (raw startup p50 3498, 2970, 2042 ms), each gate value taken as median(value/control) x the middle run's control. The gate scales a run by control_now/control here before comparing. Emulator numbers: they compare run to run, never against a phone budget. Re-record with `python mobile/tools/perf-gate.py --record --control ...` on the run whose numbers are wanted.",
+  "recorded_utc": "2026-12-18T13:30:00Z",
+  "commit": "f3457fb54b5699ddf47fcc82858a615ce8908964",
+  "note": "Re-recorded 2026-12-18 with a host control (settings cold start, see perf-control.sh): each value is the MEDIAN over nine dispatch runs of value/control, times the control 1223.5 ms; the nine hosts read a control of 1008, 1039, 1076, 1114, 1223, 1227, 1296, 1336, 1510 ms on five CPU models (AMD EPYC 7763, 9V45, 9V74, Intel Xeon Platinum 8573C, Xeon 6973P-C). The gate scales a run by control_now/control here before comparing. Emulator numbers: they compare run to run, never against a phone budget. Re-record from a run's perf-baseline-candidate.json artifact (or `python mobile/tools/perf-gate.py --record --control ...`).",
   "control": {
     "name": "settings-cold-start",
     "unit": "ms",
@@ -23,41 +23,41 @@
       "benchmark": "startupColdWithoutProfile",
       "metric": "timeToInitialDisplayMs",
       "unit": "ms",
-      "samples": 10,
-      "iterations": 10,
+      "samples": 20,
+      "iterations": 20,
       "p50": 2833.0838,
       "p95": 2937.9713,
-      "p99": 2937.9713
+      "p99": 3111.5378
     },
     "libraryScroll8000": {
       "benchmark": "favoritesScroll8000",
       "metric": "frameDurationCpuMs",
       "unit": "ms",
-      "samples": 922,
-      "iterations": 3,
-      "p50": 104.4475,
-      "p95": 132.7205,
-      "p99": 147.855
+      "samples": 1563,
+      "iterations": 5,
+      "p50": 105.744,
+      "p95": 134.1323,
+      "p99": 148.6406
     },
     "queueScroll4000": {
       "benchmark": "playlistScroll4000",
       "metric": "frameDurationCpuMs",
       "unit": "ms",
-      "samples": 922,
-      "iterations": 3,
-      "p50": 104.8151,
-      "p95": 133.298,
-      "p99": 159.7293
+      "samples": 1523,
+      "iterations": 5,
+      "p50": 106.3853,
+      "p95": 140.2275,
+      "p99": 162.2038
     },
     "playerOpen": {
       "benchmark": "playerOpen",
       "metric": "frameDurationCpuMs",
       "unit": "ms",
-      "samples": 203,
-      "iterations": 3,
-      "p50": 270.9149,
-      "p95": 353.8876,
-      "p99": 456.1708
+      "samples": 508,
+      "iterations": 8,
+      "p50": 273.6945,
+      "p95": 369.4866,
+      "p99": 507.993
     }
   }
 }

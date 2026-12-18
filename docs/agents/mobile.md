@@ -1272,8 +1272,30 @@ the benches; the baseline stores it, `perf-gate.py` divides a run's numbers by `
 control_baseline` and prints « host speed x1.23 ». Sources: mew's *Trusting your numbers*, `cbdr`
 (re-measure the reference in the same job), Android Developers' *Fighting regressions with Benchmarks in
 CI* (a bare percentage threshold falls over on variance). p50 alone would not have helped: it moved
-with the host too. The threshold stays 10 %; the self-test (14 checks, run on every PR) proves a slow
+with the host too. The threshold stays 10 %; the self-test (17 checks, run on every PR) proves a slow
 host passes and an 11 % app regression on it fails.
+
+*Measured on nine dispatch runs* (control 1 008 .. 1 510 ms on FIVE CPU models: EPYC 7763 / 9V45 /
+9V74, Xeon Platinum 8573C, Xeon 6973P-C; raw cold-start p95 2 221 .. 3 627 ms, a 63 % spread): dividing
+by the control brings the frame gates to **±6–8 %** (log-log slope 0.93–1.04, i.e. linear: 0 false
+alarms in 9) and `playerOpen` to ±9 % once it runs on 8 iterations (3 gave 15 %: ~200 frames made a p95 of
+the worst ten). The cold start stays noisier, **−14 % .. +14 %**: its slope is 1.24 and the EPYC 7763
+hosts read ~10 % above the others for the same control. So (1) the baseline is the MEDIAN of
+value/control over the nine runs, not one run (a baseline from one run was off by ±12 % itself);
+(2) the cold start fails only when p95 AND p50 are over the bound (`Gate.confirm_p50`: an app regression
+moves the whole distribution, a noisy neighbour its tail), and runs 20 iterations, not 10 (the p95 of ten
+is the slowest start); (3) the list benches run 5 iterations. Replayed against that baseline, 8 of the 9
+runs pass; the ninth (an EPYC 7763: p95 +14.1 %, p50 +12.0 %) fails on the cold start alone, so
+**expect roughly one night in ten red on `startup` for the host's sake**; the fix when it matters is a
+baseline per `cpuName` (the report carries it), which needs two or three runs per model.
+Affine fits (value = a + b·control) did NOT beat the proportional one.
+
+*A bench that fails by the library's own race is re-run once.* `Macrobenchmark` drops the shader cache
+with a broadcast to the app's `ProfileInstallReceiver`, which STARTS the app's process; on a slow host
+the previous process' force-stop (500 ms) ends after it and the library throws « Package … must not be
+running prior to cold start! » on the first iteration (run 50287818427). `mobile/tools/perf-benches.sh`
+re-runs that one test, once, only when it is the sole failure and carries that message; any other
+failure stays red, and the first run's reports are kept beside the second's.
 
 **The nightly gate.** The four *Smoothness* and *Cold start* numbers above are also a regression
 gate: `mobile.yaml`'s `perf` job runs `StartupBenchmark#startupColdWithoutProfile` and
