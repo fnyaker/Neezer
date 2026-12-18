@@ -1313,10 +1313,10 @@ jobs:
           # screen-off soak (`JourneyLongTest`), the profile generators and the
           # whole-journey capture, none of which is a nightly gate.
           benches=fr.neezer.mobile.baselineprofile.StartupBenchmark,fr.neezer.mobile.baselineprofile.JourneyListsBenchmark
-          ANDROID_SERIAL="$serial" nz_gradle_android \
-            :baselineprofile:connectedBenchmarkReleaseAndroidTest \
-            -PskipRust --no-daemon \
-            "-Pandroid.testInstrumentationRunnerArguments.class=$benches"
+          # `perf-benches.sh` re-runs ONE test, once, when the Macrobenchmark
+          # library's own cold-start race is the only failure (its header says
+          # which); any other failure stays red.
+          mobile/tools/perf-benches.sh "$serial" "$benches" "$work"
           mobile/tools/perf-control.sh "$serial" "$work/control-after.json"
 
       # THE GATE. Every run records a candidate first (it fails here when a bench
