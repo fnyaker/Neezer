@@ -35,6 +35,14 @@ a report from another device is reported `incomparable` — NOT failed, because 
 different runner is not a regression. The CPU model is printed when it differs
 (the runner fleet is not homogeneous): the delta is then a hint, not a verdict.
 
+Why a control. The same code measured 1 940, 2 163, 2 277 and 2 901 ms (p50 of the
+cold start) in four runs: the runner fleet's speed moves by 50 %, far more than the
+10 % bound. `perf-control.sh` times the system Settings app's cold start in the SAME
+job (before and after the benches); the baseline stores it, and a run's numbers are
+divided by `control_now / control_baseline` before the comparison, so a host 30 %
+slower is not a regression of the app. A baseline with no control is compared raw,
+as before, with a warning annotation.
+
 Usage:
   perf-gate.py                        # compare every report under the module with the baseline
   perf-gate.py --record              # write the baseline from these reports
@@ -76,6 +84,12 @@ class Gate:
     benchmark: str  # the test's simple name in benchmarkData.json
     metric: str
     why: str
+    # A cold start's p95 is the slowest of ~20 starts on a shared host, and the
+    # fleet mixes CPU models (nine runs on five of them: the same code read
+    # +14 % at p95 while its p50 read +12 %, and -14 % / -19 % on others): a
+    # regression of the APP moves the whole distribution, a noisy neighbour only
+    # its tail. The gate fails on p95 only when p50 is over the bound too.
+    confirm_p50: bool = False
 
 
 GATES: tuple[Gate, ...] = (
@@ -84,6 +98,7 @@ GATES: tuple[Gate, ...] = (
         "startupColdWithoutProfile",
         "timeToInitialDisplayMs",
         "cold start, the first frame a person waits for",
+        confirm_p50=True,
     ),
     Gate(
         "libraryScroll8000",
@@ -244,10 +259,32 @@ def fmt(value: float | None) -> str:
     return "—" if value is None else f"{value:.1f}"
 
 
+def control_of(files: list[Path]) -> float | None:
+    """The host's speed now: the mean of the `perf-control.sh` medians, or None."""
+    medians: list[float] = []
+    for path in files:
+        try:
+            body = json.loads(path.read_text())
+            medians.append(float(body["median_ms"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            print(f"{TOOL}: ignoring unreadable control file {path}", file=sys.stderr)
+    return sum(medians) / len(medians) if medians else None
+
+
+def host_scale(control_ms: float | None, baseline: dict) -> tuple[float, str]:
+    """How much slower this host is than the baseline's (1.0 = same), and a note."""
+    base = (baseline.get("control") or {}).get("median_ms")
+    if control_ms is None or not base:
+        return 1.0, "no control on one side: raw comparison"
+    scale = control_ms / float(base)
+    return scale, f"host speed x{scale:.2f} (control {control_ms:.0f} ms vs baseline {float(base):.0f} ms)"
+
+
 def compare(
     reports: tuple[dict, list[dict]],
     baseline: dict,
     threshold: float = THRESHOLD_PCT,
+    control_ms: float | None = None,
 ) -> int:
     """Print the run beside the baseline; 1 on a regression, 0 otherwise."""
     context, benchmarks = reports
@@ -286,6 +323,13 @@ def compare(
                 file=sys.stderr,
             )
 
+    scale, scale_note = host_scale(control_ms, baseline)
+    print(f"{TOOL}: {scale_note}")
+    if control_ms is None or not (baseline.get("control") or {}).get("median_ms"):
+        print(
+            "::warning title=Perf gate::compared WITHOUT a host control "
+            "(the baseline or this run has none): the host's speed is part of every delta"
+        )
     failures: list[str] = []
     print(f"{'gate':<18} {'metric':<24} {'p50':>8} {'p95':>8} {'p99':>8}  baseline p50/p95   delta p95")
     for gate in GATES:
@@ -300,10 +344,17 @@ def compare(
             print(f"{gate.name:<18} NOT MEASURED")
             continue
 
+        # The run's numbers on the baseline's host: divided by how much slower
+        # (or faster) this host measured on the control.
+        got = {**got, **{k: got[k] / scale for k in ("p50", "p95", "p99") if got.get(k) is not None}}
         base_p95 = float(base["p95"])
         delta_pct = (got["p95"] - base_p95) / base_p95 * 100.0 if base_p95 else 0.0
+        base_p50 = float(base.get("p50") or 0)
+        p50_pct = (got["p50"] - base_p50) / base_p50 * 100.0 if base_p50 and got.get("p50") else 0.0
         verdict = "ok"
-        if delta_pct > threshold:
+        if delta_pct > threshold and gate.confirm_p50 and p50_pct <= threshold:
+            verdict = f"ok (p95 {delta_pct:+.1f} % but p50 {p50_pct:+.1f} %: the tail, not the start)"
+        elif delta_pct > threshold:
             verdict = f"REGRESSION (+{delta_pct:.1f} % > {threshold:g} %)"
             failures.append(
                 f"{gate.name} p95 {got['p95']:.1f} {got['unit']} vs baseline {base_p95:.1f} {got['unit']} "
@@ -325,7 +376,13 @@ def compare(
     return 0
 
 
-def record(reports: tuple[dict, list[dict]], commit: str, threshold: float, label: str = "") -> dict:
+def record(
+    reports: tuple[dict, list[dict]],
+    commit: str,
+    threshold: float,
+    label: str = "",
+    control_ms: float | None = None,
+) -> dict:
     """The baseline this run becomes: its header, its device, its four gates."""
     context, benchmarks = reports
     device = summarise_device(context)
@@ -349,8 +406,10 @@ def record(reports: tuple[dict, list[dict]], commit: str, threshold: float, labe
             "p95": got["p95"],
             "p99": got["p99"],
         }
+    control = {"name": "settings-cold-start", "unit": "ms", "median_ms": control_ms} if control_ms else None
     return {
         "tool": TOOL,
+        **({"control": control} if control else {}),
         "recorded_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "commit": commit,
         "thresholds": {"p95_regression_pct": threshold},
@@ -419,12 +478,17 @@ def self_test() -> int:
 
     checks: list[tuple[str, bool, str]] = []
 
-    def run(scale: dict[str, float], baseline: dict, fingerprint: str = "test/emulator/35") -> tuple[int, str]:
+    def run(
+        scale: dict[str, float],
+        baseline: dict,
+        fingerprint: str = "test/emulator/35",
+        control_ms: float | None = None,
+    ) -> tuple[int, str]:
         path = synthetic_report(scale, fingerprint)
         try:
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = compare(load([path]), baseline, THRESHOLD_PCT)
+                code = compare(load([path]), baseline, THRESHOLD_PCT, control_ms)
             return code, out.getvalue() + err.getvalue()
         finally:
             path.unlink(missing_ok=True)
@@ -461,6 +525,41 @@ def self_test() -> int:
     checks.append(
         ("one gate's regression fails the run and is named", code == 1 and "playerOpen p95" in text, text.strip().splitlines()[-1])
     )
+
+    # The host control: a slower HOST is not a regression of the app.
+    with_control = {**baseline, "control": {"name": "settings-cold-start", "unit": "ms", "median_ms": 1000.0}}
+    code, text = run({g.name: 1.3 for g in GATES}, with_control, control_ms=1300.0)
+    checks.append(("a host 30 % slower (control x1.3), same app: passes", code == 0 and "perf_gate=ok" in text and "x1.30" in text, text.strip().splitlines()[-1]))
+    code, text = run({g.name: 1.3 * 1.11 for g in GATES}, with_control, control_ms=1300.0)
+    checks.append(("the same slow host, an 11 % app regression: fails", code == 1 and "+11.0 % > 10 %" in text, text.strip().splitlines()[-1]))
+    code, text = run({g.name: 1.3 for g in GATES}, with_control, control_ms=1000.0)
+    checks.append(("an equally fast host, 30 % slower numbers: fails", code == 1 and "+30.0 % > 10 %" in text, text.strip().splitlines()[-1]))
+    code, text = run({g.name: 1.3 for g in GATES}, baseline, control_ms=1300.0)
+    checks.append(("a baseline with no control: raw comparison, warned", code == 1 and "raw comparison" in text and "WITHOUT a host control" in text, text.strip().splitlines()[-1]))
+    base_rec = record(load([synthetic_report({})]), commit="self-test", threshold=THRESHOLD_PCT, control_ms=1000.0)
+    checks.append(("a recorded baseline carries its control", (base_rec.get("control") or {}).get("median_ms") == 1000.0, str(base_rec.get("control"))))
+
+    # A cold start's tail alone (the two slowest starts of 20 +30 %, the p50
+    # unchanged) is a noisy neighbour; the whole distribution moving is the app.
+    tail = synthetic_report({})
+    data = json.loads(tail.read_text())
+    for bench in data["benchmarks"]:
+        if bench["name"] == "startupColdWithoutProfile":
+            runs = sorted(bench["metrics"]["timeToInitialDisplayMs"]["runs"])
+            runs[-2:] = [round(v * 1.3, 4) for v in runs[-2:]]
+            bench["metrics"]["timeToInitialDisplayMs"]["runs"] = runs
+    tail.write_text(json.dumps(data))
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = compare(load([tail]), baseline, THRESHOLD_PCT)
+    finally:
+        tail.unlink(missing_ok=True)
+    checks.append(("a cold start's tail alone (p50 unchanged) passes", code == 0 and "the tail, not the start" in buf.getvalue(), buf.getvalue().strip().splitlines()[-1]))
+    code, text = run({"startup": 1.11}, baseline)
+    checks.append(("a cold start whose whole distribution is +11 % fails", code == 1 and "startup p95" in text, text.strip().splitlines()[-1]))
+    code, text = run({"libraryScroll8000": 1.11}, baseline)
+    checks.append(("a frame metric is still held on its p95 alone", code == 1 and "libraryScroll8000 p95" in text, text.strip().splitlines()[-1]))
 
     # A device that is not the baseline's: reported, never failed.
     code, text = run({g.name: 1.5 for g in GATES}, baseline, fingerprint="other/emulator/36")
@@ -524,6 +623,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--commit", default=None, help="the commit the baseline is recorded at (default: git HEAD)")
     parser.add_argument("--device", default="", help="a label for the device in the baseline (e.g. 'emulator-5580')")
     parser.add_argument("--threshold", type=float, default=THRESHOLD_PCT, help=f"the p95 regression that fails, in %% (default {THRESHOLD_PCT:g})")
+    parser.add_argument(
+        "--control",
+        action="append",
+        default=[],
+        type=Path,
+        help="a perf-control.sh output (repeatable: before and after the benches); the host's speed",
+    )
     parser.add_argument("--self-test", action="store_true", help="prove the gate's decision on fabricated reports")
     args = parser.parse_args(argv)
 
@@ -536,7 +642,13 @@ def main(argv: list[str] | None = None) -> int:
     loaded = load(reports)
 
     if args.record:
-        baseline = record(loaded, commit=args.commit or git_commit(), threshold=args.threshold, label=args.device)
+        baseline = record(
+            loaded,
+            commit=args.commit or git_commit(),
+            threshold=args.threshold,
+            label=args.device,
+            control_ms=control_of(args.control),
+        )
         args.baseline.parent.mkdir(parents=True, exist_ok=True)
         args.baseline.write_text(json.dumps(baseline, indent=2, sort_keys=False) + "\n")
         print(f"{TOOL}: baseline written to {args.baseline} (commit {baseline['commit']}, device {baseline['device']['fingerprint']})")
@@ -554,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     baseline = json.loads(args.baseline.read_text())
-    return compare(loaded, baseline, args.threshold)
+    return compare(loaded, baseline, args.threshold, control_of(args.control))
 
 
 if __name__ == "__main__":

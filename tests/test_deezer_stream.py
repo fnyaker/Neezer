@@ -963,12 +963,21 @@ class LiveStreamTestCase(_CdnMixin, TestBase):
         self.assertNotIn("/live-meanwhile", self.cdn.hits)
 
     def test_when_another_download_publishes_first_the_stream_steps_aside(self):
-        self._resolve_to(self.cdn.serve("live-race", encrypt_like_deezer(FLAC, self.SID), "chunked"))
+        # Gated: the CDN holds the rest of the file until the other archiver has
+        # published. Ungated, the download thread ends the whole 2.2 MB in a few
+        # hundred ms by itself, and a test thread starved for that long on a busy
+        # runner (CI, Python 3.13 image, run 50295311965) lost the race: the
+        # stream published FIRST and was finalized once more than the test expects.
+        self.cdn.gate.clear()
+        self.cdn.rest_sent.clear()
+        self._resolve_to(self.cdn.serve("live-race", encrypt_like_deezer(FLAC, self.SID), "gated"))
         _mimetype, stream = self._open()
         heard = next(stream)
         # The background archiver publishes (and finalizes) while we play.
         other = b"fLaC" + b"the background archiver's copy"
         Path(self.track.path).write_bytes(other)
+        self.assertFalse(self.cdn.rest_sent.is_set(), "the stream's download ended before the other archiver published")
+        self.cdn.gate.set()
         heard += b"".join(stream)
         self.assertEqual(heard, FLAC)  # the listener still heard the whole track...
         self.assertEqual(Path(self.track.path).read_bytes(), other)  # ...the first archive stands...

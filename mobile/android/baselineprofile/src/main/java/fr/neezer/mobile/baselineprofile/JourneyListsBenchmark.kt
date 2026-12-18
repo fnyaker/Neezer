@@ -38,7 +38,7 @@ class JourneyListsBenchmark {
         metrics = listOf(FrameTimingMetric()),
         compilationMode = CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.UseIfAvailable),
         startupMode = StartupMode.WARM,
-        iterations = 3,
+        iterations = 5,
         setupBlock = {
             Journey.restart(this)
             open(this)
@@ -76,7 +76,10 @@ class JourneyListsBenchmark {
         metrics = listOf(FrameTimingMetric()),
         compilationMode = CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.UseIfAvailable),
         startupMode = StartupMode.WARM,
-        iterations = 3,
+        // 8, not 3: one open is ~70 frames, so a p95 over three is the worst
+        // five frames of a shared host (+13 % between two runs of the same code
+        // once the host speed was divided out); eight pools ~550 frames.
+        iterations = 8,
         setupBlock = {
             Journey.restart(this)
             Journey.searchToAlbum(this)
