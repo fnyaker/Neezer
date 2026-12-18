@@ -38,7 +38,7 @@ class JourneyListsBenchmark {
         metrics = listOf(FrameTimingMetric()),
         compilationMode = CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.UseIfAvailable),
         startupMode = StartupMode.WARM,
-        iterations = 3,
+        iterations = 5,
         setupBlock = {
             Journey.restart(this)
             open(this)

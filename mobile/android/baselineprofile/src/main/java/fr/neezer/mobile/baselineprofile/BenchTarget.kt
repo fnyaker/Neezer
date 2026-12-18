@@ -35,8 +35,13 @@ object BenchTarget {
     /** The worst realistic playlist: the SPA's own 4 000-track bench. */
     const val QUEUE_ROWS = 4_000
 
-    /** Startup iterations: 10 is the plan's number for a cold start (TTID). */
-    const val STARTUP_ITERATIONS = 10
+    /**
+     * Startup iterations. The plan's 10 gave a p95 that is the 10th-largest of
+     * ten, i.e. the worst start of a shared host (+10.6 % and +12.0 % over the
+     * baseline on two runs of the same code, host speed already divided out);
+     * 20 puts it on the 19th of 20 and costs ~2 min.
+     */
+    const val STARTUP_ITERATIONS = 20
 
     /** Scroll iterations: 5 keeps a full run under a minute on the emulator. */
     const val SCROLL_ITERATIONS = 5
