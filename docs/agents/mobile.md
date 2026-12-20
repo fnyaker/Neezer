@@ -1343,6 +1343,13 @@ running prior to cold start! » on the first iteration (run 50287818427). `mobil
 re-runs that one test, once, only when it is the sole failure and carries that message; any other
 failure stays red, and the first run's reports are kept beside the second's.
 
+*A runner that dies must leave its cause in the log.* The 12-19 and 12-20 nightlies ended on « The
+runner has received a shutdown signal » 27 and 43 min in, the fifth bench running, the job's 45 min
+not reached and no line saying why (the 12-18 runs that passed took 4.5 and 11 min for that same
+bench). A host killed by memory or disk takes its diagnostics with it, so the bench step prints
+`host: mem_used_mb=… mem_avail_mb=… swap_used_mb=… disk_free_mb=…` and the three biggest processes
+every minute into the step log, which survives the kill. Read those lines before changing anything.
+
 **The nightly gate.** The four *Smoothness* and *Cold start* numbers above are also a regression
 gate: `mobile.yaml`'s `perf` job runs `StartupBenchmark#startupColdWithoutProfile` and
 `JourneyListsBenchmark`'s `favoritesScroll8000`, `playlistScroll4000` and `playerOpen` once a night
