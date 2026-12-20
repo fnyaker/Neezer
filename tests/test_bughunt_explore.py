@@ -173,3 +173,24 @@ class RoutesGuardTestCase(unittest.TestCase):
 
     def test_the_self_test_passes(self):
         self.assertEqual(load().self_test(), 0)
+
+
+class SeverityTestCase(unittest.TestCase):
+    """Run 50680349210's false `bloquant`s: the page title « Lecture & son »
+    (a text, no click of its own) read as the play button's verb."""
+
+    def severity(self, name, label):
+        explore = load()
+        walker = explore.Walker.__new__(explore.Walker)
+        walker.rows = []
+        walker.screens = []
+        screen = mock.Mock(hash="h", elements=0)
+        screen.name = "Lecture & son"
+        row = walker.row(screen, "sig", name, "nothing", "d", 10, None, None, label)
+        return row["severity"]
+
+    def test_a_title_that_starts_like_a_verb_is_minor(self):
+        self.assertEqual(self.severity("Lecture & son", "node « Lecture & son »"), "mineur")
+
+    def test_a_verb_named_control_that_does_nothing_still_blocks(self):
+        self.assertEqual(self.severity("Lecture", "button « Lecture »"), "bloquant")

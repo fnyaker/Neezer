@@ -307,3 +307,11 @@ now declines a dialog of `SYSTEM_DIALOGS` (settings, permission controller) with
 most, and the report lists it (`dialogues système déclinés`); another app's window is never backed
 out of. `expected-routes.txt` is checked by `tests/test_bughunt_explore.py` (it had kept
 `Podcasts` declared after #489 made it a tab, and `--self-test` exited 2 unnoticed).
+
+The same run's other native `bloquant`s were the walker's: the page title « Lecture & son » (a
+`node`, tapped because it sits in a scroll) matched the verb « Lecture », and the settings search
+field tapped again with the keyboard already up honestly changed nothing. A verb now only makes a
+CONTROL `bloquant` (`node` stays `mineur`), and a second tap on a field that has the keyboard has
+no severity. Its two `freeze`s (opening the full-screen player and the « Ajouter à une playlist »
+sheet, dumps of 5.6 s and 8.8 s against 2–3 s) are kept: the walker cannot tell an animation from a
+stall, so they are read against the perf gate's own numbers, not dismissed.

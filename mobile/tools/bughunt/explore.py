@@ -1099,6 +1099,7 @@ class Walker:
             if lines:
                 after["anr"] = lines[0].strip()
         confirm = None
+        focused = False
         if regime is not None and regime[0] in ("passe", "jamais"):
             hit = confirm_present(after_dump)
             outcome = "blocked-destructive"
@@ -1123,7 +1124,14 @@ class Walker:
                                               baseline_ms=before_dump.ms)
                 ms = int((time.monotonic() - started) * 1000)
                 after = confirmed
-                if outcome == "nothing":
+                if outcome == "nothing" and wrap.role == "textbox" and before["ime"] \
+                        and confirmed["ime"]:
+                    # The field already had the keyboard: a second tap changes
+                    # nothing, by design. Run 50680349210 listed the settings'
+                    # search field as `bloquant` on the screen its own first
+                    # tap had opened (the keyboard up in both dumps).
+                    detail, focused = "le champ avait déjà le clavier : rien à changer", True
+                elif outcome == "nothing":
                     # The window count is the other half of the verdict: a
                     # `nothing` where no window appeared either is a door that
                     # really did nothing, not a layer the tree cannot see.
@@ -1148,6 +1156,8 @@ class Walker:
                 self.capped += 1
         row = self.row(screen, signature, wrap.word, outcome, detail, ms, evidence,
                        confirm, wrap.label)
+        if focused:
+            row["severity"] = None
         row["reversible"] = bool(regime and regime[1])
         if outcome not in ("exception", "blank", "freeze"):
             self.restore(screen, before, after, outcome)
@@ -1235,7 +1245,12 @@ class Walker:
         elif outcome in ("exception", "blank", "freeze"):
             severity = "bloquant"
         elif outcome == "nothing":
-            severity = "bloquant" if starts_with_verb(name) else "mineur"
+            # A verb names a CONTROL. A plain text the walker taps because it
+            # sits in a list (`node`, no click of its own) is no door that does
+            # nothing: run 50680349210 made the page title « Lecture & son » a
+            # `bloquant` because « Lecture » is the play button's verb.
+            control = not label.startswith("node ")
+            severity = "bloquant" if control and starts_with_verb(name) else "mineur"
         elif outcome == "console-error":
             severity = "sérieux"
         elif outcome == "unreachable":
