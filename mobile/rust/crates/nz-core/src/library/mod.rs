@@ -1187,7 +1187,7 @@ impl Core {
                 .map(|folder| nz_model::PlaylistFolder {
                     id: folder.id.clone(),
                     title: folder.title.clone(),
-                    position: Some(folder.position.clamp(0, u32::MAX as i64) as u32),
+                    position: Some(folder.position),
                     nb_playlists: Some(folder.count),
                 })
                 .collect(),
@@ -1205,9 +1205,7 @@ impl Core {
                     can_manage: playlist.can_manage,
                     nb_tracks: playlist.tracks,
                     folder_id: playlist.folder_id.clone(),
-                    position: playlist
-                        .position
-                        .map(|position| position.clamp(0, u32::MAX as i64) as u32),
+                    position: playlist.position,
                     ..nz_model::Playlist::default()
                 })
                 .collect(),

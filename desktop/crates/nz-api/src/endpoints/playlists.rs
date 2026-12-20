@@ -14,7 +14,7 @@ use crate::client::{Api, encode};
 use crate::endpoints::{query, with};
 use crate::error::ApiError;
 use nz_model::{
-    Playlist, PlaylistMembers, PlaylistPage, PlaylistRecommendations, PlaylistShare,
+    PlaylistCreated, PlaylistMembers, PlaylistPage, PlaylistRecommendations, PlaylistShare,
     PlaylistVersion, SharedPlaylist,
 };
 
@@ -38,7 +38,7 @@ impl Api {
         title: &str,
         tracks: &[String],
         folder: Option<&str>,
-    ) -> Result<Playlist, ApiError> {
+    ) -> Result<PlaylistCreated, ApiError> {
         let body = serde_json::json!({ "title": title, "tracks": tracks, "folder": folder });
         self.send_json(Method::POST, "/playlists", &body).await
     }

@@ -112,11 +112,11 @@ pub(super) fn items(body: &str, request: Request) -> Result<Vec<Item>, CoreError
 
 /// `(someone else's first?, its place, its name)`: the order a car's list reads
 /// in, and a total order, so two browses never swap two rows.
-fn order_key(playlist: &Playlist) -> (u8, u32, String) {
+fn order_key(playlist: &Playlist) -> (u8, i64, String) {
     let shared = !matches!(playlist.role.as_deref(), None | Some("") | Some("owner"));
     (
         u8::from(shared),
-        playlist.position.unwrap_or(u32::MAX),
+        playlist.position.unwrap_or(i64::MAX),
         playlist.title.clone(),
     )
 }

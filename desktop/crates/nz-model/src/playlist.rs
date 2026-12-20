@@ -60,9 +60,57 @@ pub struct Playlist {
     /// `/api/me/playlists` only: the folder it sits in, `null` at the root.
     #[serde(default)]
     pub folder_id: Option<String>,
-    /// `/api/me/playlists` only: its place inside its folder.
+    /// `/api/me/playlists` only: its place inside its folder. SIGNED: a new
+    /// playlist is placed at the top with `MIN(position) - 1`
+    /// (`playlist_folders.place_new_playlist`), so every playlist created after
+    /// the first one carries -1, -2, -3… An unsigned type made the whole
+    /// library fail to decode (`invalid value: integer -3, expected u32`).
     #[serde(default)]
-    pub position: Option<u32>,
+    pub position: Option<i64>,
+}
+
+/// `POST /api/playlists` — what the server answers when a playlist is created
+/// (`neezer/webui/__init__.py#create_playlist`): its id and versions, never its
+/// title nor its tracks (the caller sent those). Decoding this answer as a full
+/// [`Playlist`] — whose `title` is required — failed on EVERY native creation
+/// while the server had already created the list: the fake answer the tests
+/// used invented a `title` the real server never sends.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistCreated {
+    #[serde(default)]
+    pub id: PlaylistId,
+    #[serde(default)]
+    pub deezer_id: Option<String>,
+    /// The folder it was placed in, `null` at the root.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub members_version: u32,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+impl PlaylistCreated {
+    /// The playlist as a list shows it right after the creation: the answer's
+    /// ids and versions plus what the caller sent (its title, how many tracks
+    /// it asked for), owned and editable by the caller.
+    pub fn into_playlist(self, title: &str, nb_tracks: u32) -> Playlist {
+        Playlist {
+            id: self.id,
+            deezer_id: self.deezer_id,
+            title: title.to_owned(),
+            role: Some(self.role.unwrap_or_else(|| "owner".to_owned())),
+            editable: true,
+            can_manage: true,
+            nb_tracks,
+            version: self.version,
+            members_version: self.members_version,
+            folder_id: self.folder_id,
+            ..Playlist::default()
+        }
+    }
 }
 
 /// One member of a playlist.
@@ -92,8 +140,9 @@ pub struct PlaylistFolder {
     pub id: String,
     #[serde(default)]
     pub title: String,
+    /// Signed, like a playlist's: the server's placement writes may go below 0.
     #[serde(default)]
-    pub position: Option<u32>,
+    pub position: Option<i64>,
     /// How many playlists the person has in it (added by `/api/me/playlists`).
     #[serde(default)]
     pub nb_playlists: Option<u32>,

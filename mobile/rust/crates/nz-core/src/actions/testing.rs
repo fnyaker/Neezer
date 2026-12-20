@@ -302,8 +302,13 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("GET", "/api/me/playlists") => ok(PLAYLISTS),
         ("POST", "/api/favorite") => ok(r#"{"ok":true,"favorite":true}"#),
         ("POST", "/api/dislike") => ok(r#"{"ok":true,"disliked":true}"#),
-        ("POST", "/api/playlists") => ok(r#"{"id":"55555555-5555-4555-8555-555555555555",
-            "title":"Ma playlist 4","editable":true,"role":"owner","nb_tracks":1,"version":1}"#),
+        // The REAL server's answer (`webui#create_playlist`, the
+        // `playlist-created` fixture): no title, no track count. The old fake
+        // invented both, and every native creation failed on a phone.
+        ("POST", "/api/playlists") => {
+            ok(r#"{"ok":true,"id":"55555555-5555-4555-8555-555555555555",
+            "deezer_id":null,"folder_id":null,"version":1,"members_version":1,"role":"owner"}"#)
+        }
         ("POST", route) if route.starts_with("/api/playlist/") && route.ends_with("/tracks") => {
             ok(r#"{"ok":true,"added":1,"version":3,"nb_tracks":5}"#)
         }
