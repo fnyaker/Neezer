@@ -95,7 +95,9 @@ runs:
         # The indexes are re-read every run either way: they are what tells apt
         # which version it wants, and a stale index would install a version the
         # archive no longer serves (apt then fails, where a fresh one downloads).
-        sudo apt-get update
+        # The runner's third-party sources are not ours to fail on (the script
+        # says why).
+        "$GITHUB_ACTION_PATH/apt-update.sh"
         # A cold cache still meets the archive once, so the two ways a *single
         # connection* fails are handled rather than paid:
         #   - `Acquire::ForceIPv4` removes a broken IPv6 route, the usual reason
