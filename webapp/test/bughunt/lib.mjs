@@ -868,8 +868,22 @@ export async function diagnoseStall(page, base) {
     if (process.env.BUGHUNT_TRACE) {
       if (page.__bhNetwork) console.log(`  trace network ${page.__bhNetwork()}`);
       console.log(`  trace worker ${await workerState(page)}`);
+      if (page.__bhDebugger) {
+        const r = await bounded(
+          page.__bhDebugger.send("Runtime.evaluate", { expression: "document.readyState + ' ' + location.href + ' ' + document.documentElement.outerHTML.length", returnByValue: true }),
+          3000,
+          "cdp"
+        ).then((x) => JSON.stringify(x.result?.value ?? x.exceptionDetails?.text), (e) => String(e.message));
+        console.log(`  trace cdp evaluate ${r}`);
+      }
       console.log(`  trace fresh tab ${await freshTab(page, base, false)}`);
       console.log(`  trace fresh tab, worker bypassed ${await freshTab(page, base, true)}`);
+      const t = Date.now();
+      const again = await bounded(page.goto(base + "/app/#/", { waitUntil: "commit" }), 10000, "même onglet").then(
+        () => `rechargé en ${Date.now() - t} ms`,
+        (e) => String(e.message).split("\n")[0].slice(0, 80)
+      );
+      console.log(`  trace same tab, new navigation ${again}`);
       console.log(`  trace storage ${await storageOf(page, base)}`);
     }
   }
@@ -897,7 +911,7 @@ async function freshTab(page, base, bypass) {
       await cdp.send("Network.enable");
       await cdp.send("Network.setBypassServiceWorker", { bypass: true });
     }
-    await bounded(tab.goto(base + "/app/#/", { waitUntil: "commit" }), 10000, "onglet");
+    await bounded(tab.goto(base + "/app/#/", { waitUntil: "domcontentloaded" }), 10000, "onglet");
     return `chargé en ${Date.now() - t} ms`;
   } catch (e) {
     return String(e.message || e).split("\n")[0].slice(0, 80);

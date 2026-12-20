@@ -327,3 +327,14 @@ start of the pass (`Debugger.enable` needs the page's main thread and never answ
 measured: no reply in 6 s), and on a stall `Debugger.pause` lands as a V8 interrupt and gives the
 top frames; the origin's localStorage is read from a second tab on `/api/me`, which does not boot
 the app.
+
+**The 300 s freeze on `#/settings/playback` was Chromium 140's, not the app's (2026-12-20).** The
+reload the walker does when « Enregistrer comme… » has vanished hung the RENDERER: the document
+request stayed in flight (served at once to any other tab), `Runtime.evaluate` over CDP and a new
+navigation in the same tab got no answer, and a debugger pause never landed (native code, not a JS
+loop). Bisected with `--only a,b,c` to `#/import`, `#/settings`, `#/settings/playback` (the player
+left PAUSED by the last click of Réglages): 4/4 hung on Playwright 1.55's headless shell 140
+(build 1187), 0/2 on 1.63's headless shell 153 (build 1243), reload in 100–250 ms; the same steps
+in a plain script never hung either. The workflow's pin moved to 1.63.0. The diagnosis stays
+behind `BUGHUNT_TRACE` (network in flight, load stages, service worker, fresh tabs, CDP evaluate,
+same-tab navigation): it is what told a hung renderer from a stuck server or service worker.
