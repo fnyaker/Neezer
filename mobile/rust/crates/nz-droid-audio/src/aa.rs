@@ -70,6 +70,21 @@ struct Settle {
     deadline: std::time::Instant,
 }
 
+/// The window of a stream that (re)starts from an empty buffer: one whole
+/// buffer read, or twice its duration, from now; `xruns` already accounted for.
+fn settle_window(stream: &AudioStream, shared: &Shared, xruns: u64) -> Settle {
+    let published = output::published(shared);
+    let buffer = i64::from(published.buffer_frames.max(1));
+    let rate = u64::from(published.info.sample_rate.max(1));
+    drop(published);
+    let buffer_ms = (buffer as u64 * 1_000 / rate).max(250);
+    Settle {
+        xruns,
+        until_read: stream.frames_read() + buffer,
+        deadline: std::time::Instant::now() + Duration::from_millis(buffer_ms * 2),
+    }
+}
+
 /// The output state and the thread that owns the AAudio stream.
 pub(crate) struct Runner {
     ctl: Arc<Ctl>,
@@ -344,7 +359,16 @@ fn run(
                 let mut stop = false;
                 // This stream's restart xruns left out (see [`Settle`]).
                 let mut forgiven = 0u64;
-                let mut settle: Option<Settle> = None;
+                // A freshly started stream begins from an empty buffer too, the
+                // same race as after a flush: measured on run 50689256166,
+                // `EntityDeviceTest` read `underruns=1` with the album's first
+                // tap heard, the xrun counted between the stream's start
+                // (22:42:29.95) and the tap's flush (30.79), before any sound.
+                let mut settle: Option<Settle> = Some(settle_window(
+                    &stream,
+                    &shared,
+                    stream.x_run_count().max(0) as u64,
+                ));
                 loop {
                     let tick = if settle.is_some() { SETTLE_TICK } else { TICK };
                     let (wake, generation) = ctl.wait(seen, Some(tick));
@@ -354,17 +378,8 @@ fn run(
                         let restarted = flush_stream(&stream);
                         acks.ack(ticket);
                         if restarted {
-                            let published = output::published(&shared);
-                            let buffer = i64::from(published.buffer_frames.max(1));
-                            let rate = u64::from(published.info.sample_rate.max(1));
-                            drop(published);
-                            let buffer_ms = (buffer as u64 * 1_000 / rate).max(250);
-                            settle = Some(Settle {
-                                xruns: settle.map_or(before, |s| s.xruns.min(before)),
-                                until_read: stream.frames_read() + buffer,
-                                deadline: std::time::Instant::now()
-                                    + Duration::from_millis(buffer_ms * 2),
-                            });
+                            let xruns = settle.map_or(before, |s| s.xruns.min(before));
+                            settle = Some(settle_window(&stream, &shared, xruns));
                         }
                         continue;
                     }

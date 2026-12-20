@@ -852,6 +852,12 @@ callback: one xrun, before the chosen row's first sample, nothing heard. `aa.rs`
 the xruns of that restart out of `underruns()` (logged instead) until the stream has read one whole
 buffer or twice its duration has passed; every later xrun counts as before.
 
+**A stream's FIRST start is a restart from empty too (2026-12-20).** `EntityDeviceTest` went red
+with `underruns=1` and the album's first tap heard (run 50689256166): no « xrun au redémarrage »
+was logged after the tap's flush, so the xrun was counted between the stream's start (29.95) and
+that flush (30.79), while nothing played. `aa.rs` now opens every stream inside the same `Settle`
+window (`settle_window`) as a flushed one.
+
 **A voice waits for its pre-roll before its first sample (2026-12-16).** The same test went red
 once more with `+518 ms sur tone3-1 à 0.00 s : total 1, dont appareil 0` (run 49745596126): a
 MIXER starvation, not a device xrun. The mixer played a voice from its first decoded packet, so a
