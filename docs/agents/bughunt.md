@@ -315,3 +315,9 @@ CONTROL `bloquant` (`node` stays `mineur`), and a second tap on a field that has
 no severity. Its two `freeze`s (opening the full-screen player and the « Ajouter à une playlist »
 sheet, dumps of 5.6 s and 8.8 s against 2–3 s) are kept: the walker cannot tell an animation from a
 stall, so they are read against the perf gate's own numbers, not dismissed.
+
+A reload that does not finish is named, not waited on: the reload has 45 s and the element's
+lookup 15 s (`bounded`), and `diagnoseStall` says whether the server still answers `/app/` and
+whether the page still runs a script. A page that no longer runs is a `freeze` that stops the pass
+at once; a page that runs marks the element `unreachable` with that cause. Run 50680349210 had lost
+270 s there: `page.reload()` hit its 30 s, then a bare `count()` never came back.

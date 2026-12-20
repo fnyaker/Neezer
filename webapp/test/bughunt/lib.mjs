@@ -805,6 +805,35 @@ const TRACE = process.env.BUGHUNT_TRACE ? new RegExp(process.env.BUGHUNT_TRACE) 
 function trace(el, what) {
   if (TRACE && el && TRACE.test(el.name || "")) console.log(`  trace ${new Date().toISOString()} « ${el.name} » ${what}`);
 }
+/** `promise`, or a rejection naming `what` once `ms` passed: a step that could wait forever. */
+function bounded(promise, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} bloqué ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+/**
+ * Why a reload did not finish: does the server still answer the document, does
+ * the page still run a script? Run 50680349210 lost 270 s on « Enregistrer
+ * comme… »: `page.reload()` hit its 30 s, then a bare `count()` never came back,
+ * and the report could only say « freeze » without saying whose.
+ */
+export async function diagnoseStall(page, base) {
+  const t = Date.now();
+  let server;
+  try {
+    const r = await fetch(base + "/app/", { signal: AbortSignal.timeout(5000) });
+    server = `serveur HTTP ${r.status} en ${Date.now() - t} ms`;
+  } catch {
+    server = "serveur muet 5 s";
+  }
+  const alive = await bounded(page.evaluate(() => location.href), 3000, "page").then(
+    () => true,
+    () => false
+  );
+  return { alive, text: `${server}, page ${alive ? "répond" : "figée"}` };
+}
 function logElement(mark, row, el, ms) {
   if (!process.env.BUGHUNT_DEBUG && ms < SLOW_ELEMENT_MS) return;
   const slow = ms >= SLOW_ELEMENT_MS ? " (lent)" : "";
@@ -1116,7 +1145,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
   for (let attempt = 0; attempt < 2 && !clicked; attempt++) {
     try {
       trace(el, `attempt ${attempt}: resolve`);
-      const r = await resolve(page, el, scope);
+      const r = await bounded(resolve(page, el, scope), 15000, "recherche de l'élément");
       trace(el, r ? "resolved" : "not in the tree");
       if (!r) {
         if (attempt === 0) {
@@ -1140,8 +1169,30 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           if (!(await resolve(page, el, scope))) {
             ctx.reloads += 1;
             trace(el, "reload");
-            await page.reload();
-            await page.goto(ctx.base + "/app/" + screen.concreteHash);
+            try {
+              await bounded(
+                (async () => {
+                  await page.reload();
+                  await page.goto(ctx.base + "/app/" + screen.concreteHash);
+                })(),
+                45000,
+                "rechargement"
+              );
+            } catch (e) {
+              const why = await diagnoseStall(page, ctx.base);
+              const what = String(e.message || e).split("\n")[0].slice(0, 80);
+              trace(el, `reload stalled: ${what} — ${why.text}`);
+              if (!why.alive) {
+                // A page that no longer runs a script is a freeze of the app,
+                // named now, not 300 s later by the screen's watchdog.
+                ctx.stopped = `freeze sur ${screen.hash}`;
+                return makeRow(screen, el, "click", "freeze",
+                  `rechargement de l'écran bloqué (${what}) — ${why.text}`, Date.now() - t0);
+              }
+              failure = `rechargement de l'écran bloqué (${what}) — ${why.text}`;
+              vanished = true;
+              break;
+            }
             trace(el, "reloaded");
             await page.waitForSelector(screen.ready, { timeout: 8000 }).catch(() => {});
             await quiet(page, 200, 1500);
@@ -1358,6 +1409,11 @@ export async function walkLayer(page, screen, ctx, index) {
     ctx.current = { screen: screen.name, role: el.role, name: el.name, since: started, layer: true };
     const row = await clickAndObserve(page, el, screen, ctx, { scope: layer, index });
     row.inLayer = true;
+    if (String(ctx.stopped || "").startsWith("freeze")) {
+      rows.push(row);
+      ctx.clicks += 1;
+      return rows;
+    }
     logElement("L", row, el, Date.now() - started);
     if (row.outcome === "navigated") {
       rows.push(row);
@@ -1440,6 +1496,11 @@ export async function walkScreen(page, screen, ctx, index) {
     ctx.current = { screen: screen.name, role: el.role, name: el.name, since: started, layer: false };
     const row = await clickAndObserve(page, el, screen, ctx, { index });
     logElement(".", row, el, Date.now() - started);
+    if (String(ctx.stopped || "").startsWith("freeze")) {
+      rows.push(row);
+      ctx.clicks += 1;
+      break;
+    }
     if (row._layerOpened) {
       const layerRows = await walkLayer(page, screen, ctx, index);
       rows.push(...layerRows);
