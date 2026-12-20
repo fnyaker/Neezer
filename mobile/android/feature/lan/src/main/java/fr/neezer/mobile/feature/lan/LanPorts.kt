@@ -71,7 +71,8 @@ interface LanPort {
 
     suspend fun addFriend(name: String)
 
-    suspend fun setFriendScope(userId: String, all: Boolean, playlists: List<String>)
+    /** Only the field that changed: `all` for the switch, `playlists` for a tick (the web's PATCH). */
+    suspend fun setFriendScope(userId: String, all: Boolean?, playlists: List<String>?)
 
     suspend fun removeFriend(userId: String)
 
@@ -140,7 +141,7 @@ internal class FfiLanPort : LanPort {
 
     override suspend fun addFriend(name: String) = api().addFriend(name)
 
-    override suspend fun setFriendScope(userId: String, all: Boolean, playlists: List<String>) =
+    override suspend fun setFriendScope(userId: String, all: Boolean?, playlists: List<String>?) =
         api().setFriendScope(userId, all, playlists)
 
     override suspend fun removeFriend(userId: String) = api().removeFriend(userId)

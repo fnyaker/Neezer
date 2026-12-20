@@ -182,14 +182,37 @@ pub struct LanPlaylistRef {
     pub title: String,
 }
 
-/// The scope a `PATCH /api/lan/friends/<id>` sets.
+/// The scope a `PATCH /api/lan/friends/<id>` sets: only the field that
+/// changed, as the web sends it (`lib/lan.js#setFriendScope`). « Tout
+/// partager » is `{"all": true}` and the server drops the playlists itself; a
+/// ticked playlist is `{"playlists": [...]}`. A field left out is one the
+/// server keeps, so a switch flick never rewrites a list another device just
+/// changed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LanScope {
-    #[serde(default)]
-    pub all: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
     /// Playlist ids, owned by the caller.
-    #[serde(default)]
-    pub playlists: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlists: Option<Vec<String>>,
+}
+
+impl LanScope {
+    /// « Tout partager », on or off.
+    pub fn all(on: bool) -> Self {
+        Self {
+            all: Some(on),
+            playlists: None,
+        }
+    }
+
+    /// The listed playlists, and only them.
+    pub fn playlists(ids: Vec<String>) -> Self {
+        Self {
+            all: None,
+            playlists: Some(ids),
+        }
+    }
 }
 
 /// `GET`/`PUT /api/lan/settings` — the server's two LAN settings (rule 6).

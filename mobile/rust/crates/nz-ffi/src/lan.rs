@@ -421,15 +421,17 @@ impl LanApi {
         node.add_friend(&name).await.map_err(NzError::from)
     }
 
-    /// What one friend may fetch: everything, or the listed playlists.
+    /// What one friend may fetch: everything, or the listed playlists. Only
+    /// the field that changed is given (the web's request): `all` for the
+    /// switch, `playlists` for a tick, the other `None`.
     pub async fn set_friend_scope(
         &self,
         user_id: String,
-        all: bool,
-        playlists: Vec<String>,
+        all: Option<bool>,
+        playlists: Option<Vec<String>>,
     ) -> Result<(), NzError> {
         let node = self.node().await?;
-        node.set_friend_scope(&user_id, all, &playlists)
+        node.set_friend_scope(&user_id, all, playlists)
             .await
             .map_err(NzError::from)
     }

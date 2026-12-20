@@ -984,18 +984,17 @@ impl LanCore {
             .map_err(CoreError::from)
     }
 
-    /// What one friend may fetch: everything, or the listed playlists.
+    /// What one friend may fetch: everything, or the listed playlists. Only
+    /// the field that changed is sent (`lib/lan.js#setFriendScope`): `all`
+    /// for the switch, `playlists` for a tick; `None` is left as it is.
     pub async fn set_friend_scope(
         &self,
         user_id: &str,
-        all: bool,
-        playlists: &[String],
+        all: Option<bool>,
+        playlists: Option<Vec<String>>,
     ) -> Result<(), CoreError> {
         let api = self.core.api()?;
-        let scope = nz_model::lan::LanScope {
-            all,
-            playlists: playlists.to_vec(),
-        };
+        let scope = nz_model::lan::LanScope { all, playlists };
         let id = nz_model::UserId::new(user_id);
         api.lan_set_friend(&id, &scope)
             .await

@@ -377,7 +377,7 @@ class LanModel(
 
     /** « Tout partager » for one friend; off keeps only the picked playlists. */
     fun setFriendAll(userId: String, all: Boolean) {
-        val friend = friendOf(userId) ?: return
+        friendOf(userId) ?: return
         val rows = friendsRows()
         optimisticFriends(
             rows.map {
@@ -388,7 +388,9 @@ class LanModel(
             "friend:$userId",
             onFailure = { optimisticFriends(rows) },
         ) {
-            port.setFriendScope(userId, all, if (all) emptyList() else friend.playlists.map(LanPlaylistFfi::id))
+            // `{"all": …}` alone, as the web sends it: the server drops the
+            // playlists itself when « Tout partager » is on.
+            port.setFriendScope(userId, all, null)
         }
     }
 
@@ -408,7 +410,7 @@ class LanModel(
             "friend:$userId",
             onFailure = { optimisticFriends(rows) },
         ) {
-            port.setFriendScope(userId, false, next.map(LanPlaylistFfi::id))
+            port.setFriendScope(userId, null, next.map(LanPlaylistFfi::id))
         }
     }
 

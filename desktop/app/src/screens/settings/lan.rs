@@ -418,18 +418,11 @@ impl Screen {
 
     /// What a friend may take: everything, or the playlists the person ticked.
     /// The server re-checks that the caller may read each one (`playlist_access`).
-    fn set_scope(
-        &mut self,
-        friend: &LanFriend,
-        all: bool,
-        playlists: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_scope(&mut self, friend: &LanFriend, scope: LanScope, cx: &mut Context<Self>) {
         let Some(api) = self.api(cx) else {
             return;
         };
         let owner = friend.user_id.clone();
-        let scope = LanScope { all, playlists };
         self.mutate(cx, async move {
             api.lan_set_friend(&owner, &scope)
                 .await
@@ -1106,17 +1099,7 @@ impl Screen {
                 .on_click(cx.listener({
                     let friend = friend.clone();
                     move |this, _, _, cx| {
-                        let all = !friend.all;
-                        let playlists = if all {
-                            Vec::new()
-                        } else {
-                            friend
-                                .playlists
-                                .iter()
-                                .map(|playlist| playlist.id.clone())
-                                .collect()
-                        };
-                        this.set_scope(&friend, all, playlists, cx);
+                        this.set_scope(&friend, LanScope::all(!friend.all), cx);
                     }
                 })),
             );
@@ -1153,7 +1136,7 @@ impl Screen {
                                 } else {
                                     next.push(id.clone());
                                 }
-                                this.set_scope(&friend, false, next, cx);
+                                this.set_scope(&friend, LanScope::playlists(next), cx);
                             }
                         })),
                     );

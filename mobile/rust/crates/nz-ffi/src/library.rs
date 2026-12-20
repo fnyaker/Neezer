@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(handle.window(7_990, 64).len(), 10);
         // The rows are registered, so a like/dislike redraws this list in place.
         let before = handle.version();
-        core.lists().update_rows("test:7", |row| row.liked = false);
+        core.lists().update_rows("deezer:7", |row| row.liked = false);
         assert!(handle.version() > before);
         let _ = std::fs::remove_dir_all(path);
     }

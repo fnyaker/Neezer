@@ -128,8 +128,8 @@ class FakeLanPort(
         failAddFriend?.let { throw it }
     }
 
-    override suspend fun setFriendScope(userId: String, all: Boolean, playlists: List<String>) {
-        calls += "setFriendScope:$userId:$all:${playlists.joinToString(",")}"
+    override suspend fun setFriendScope(userId: String, all: Boolean?, playlists: List<String>?) {
+        calls += "setFriendScope:$userId:$all:${playlists?.joinToString(",")}"
         failSetScope?.let { throw it }
     }
 

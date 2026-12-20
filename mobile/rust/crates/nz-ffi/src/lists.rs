@@ -317,7 +317,7 @@ mod tests {
         // The registry knows the list, so MB10's patch will reach it.
         assert_eq!(core.lists().live(), 1);
         let before = handle.version();
-        core.lists().update_rows("test:3", |row| row.liked = true);
+        core.lists().update_rows("deezer:3", |row| row.liked = true);
         assert!(handle.version() > before, "a patch bumps the version");
         let _ = std::fs::remove_dir_all(path);
     }
@@ -335,8 +335,8 @@ mod tests {
         assert_eq!(handle.window(0, handle.len()).len(), 128, "the page");
         let keys = handle.keys();
         assert_eq!(keys.len(), 8_000);
-        assert_eq!(keys[0], "test:0");
-        assert_eq!(keys[7_999], "test:7999");
+        assert_eq!(keys[0], "deezer:0");
+        assert_eq!(keys[7_999], "deezer:7999");
         assert_eq!(handle.ids().len(), 8_000);
         let shown = handle.filter("titre 7".into());
         assert_eq!(handle.keys().len(), shown as usize, "the filter applies");
@@ -360,9 +360,9 @@ mod tests {
             .map(|(number, title)| TrackRow::test_row(number, title))
             .collect();
         let handle = open_rows(&core, rows.into_iter().map(Row::from).collect());
-        assert_eq!(handle.index_of("test:0".into()), Some(0));
+        assert_eq!(handle.index_of("deezer:0".into()), Some(0));
         handle.sort(SortKey::Title, false);
-        assert_eq!(handle.index_of("test:0".into()), Some(2), "z is last now");
+        assert_eq!(handle.index_of("deezer:0".into()), Some(2), "z is last now");
         assert_eq!(handle.index_of("inconnu".into()), None);
         let _ = std::fs::remove_dir_all(path);
     }

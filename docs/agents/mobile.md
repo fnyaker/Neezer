@@ -737,6 +737,11 @@ key goes through `actions::reference_of`, which strips only the four row sources
   (rule 7). The migration is in `DATA_MIGRATIONS`: the boot repair must never replay a division. A query parameter is too:
   the transcript export asked `fmt=` where the route reads `format=` (400).
 
+- The SAME request, not only the same effect. A « Charger plus » of the history sends `summary=0` (the
+  web's `api.js#history`: the 30-day summary does not depend on the cursor), and a friend's LAN scope
+  is a PATCH of the ONE field that changed (`{"all": …}` or `{"playlists": […]}`, `LanScope`'s two
+  `Option`s): sending both rewrote a list another device had just changed.
+
 - A route the phone decodes is proven by a test that starts `tools/perf_api.py` and drives `Core`
   itself (`nz-core/tests/common/mod.rs` → `Bench::start`, `bench.device(user, tag)`), not by a fake.
   `tests/real_playlists.rs` walks every own-playlist action the web offers (create ×3, picker, create
