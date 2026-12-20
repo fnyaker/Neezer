@@ -279,3 +279,16 @@ Eight rules came out of the first passes, each from a measured failure:
    « Importer » (empty import form) as a `bloquant` `nothing`: its clickable node carried
    `enabled="false"`, the walker tapped it anyway. `explore.py#handle` now writes it `unreachable`
    with severity null, as the contract says and the web walker already did.
+
+## A hung screen is a FREEZE in the report, never a cancelled job (2026-12-20)
+
+Every web nightly from 12-13 to 12-20 sat 20 min after screen 21 (Réglages), until the job's
+timeout cancelled it: no report, no element named, one log line per SCREEN. Playwright's library
+default is 30 s for every locator call without its own `timeout`, and a screen runs a dozen per
+element, so an element whose node vanished after a click costs minutes in silence. Now:
+`context.setDefaultTimeout(10000)` (navigations 30 s); any element over 10 s prints its own line
+(`(lent)`); and `run.mjs` races each screen against `--screen-max-seconds` (300 s: twice the 4 000-row
+playlist's 150 s). Past it the pass writes its report with a `bloquant` freeze naming the element it
+was on and a screenshot, skips the scenarios (a frozen page cannot run them), and exits 1. Proved
+with `--only '#/settings/playback' --screen-max-seconds 1`: report in 33 s, « Basses+ » named.
+

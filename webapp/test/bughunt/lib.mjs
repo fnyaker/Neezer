@@ -786,6 +786,18 @@ export async function revealAll(page) {
   await quiet(page, 120, 800);
 }
 
+/**
+ * One element's line. Always for a slow one: the job log only had one line per
+ * SCREEN, so the nightly that sat 20 min on `#/settings/playback` (runs
+ * 50471755081, 50609182450) said nothing about which element it was on.
+ */
+export const SLOW_ELEMENT_MS = 10000;
+function logElement(mark, row, el, ms) {
+  if (!process.env.BUGHUNT_DEBUG && ms < SLOW_ELEMENT_MS) return;
+  const slow = ms >= SLOW_ELEMENT_MS ? " (lent)" : "";
+  console.log(`  ${mark} ${row.outcome.padEnd(18)} ${String(ms).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}${slow}`);
+}
+
 /** Open a screen by hash, wait for its marker; reload once if it never paints. */
 export async function openScreen(page, base, screen, ids, timeout = 8000) {
   const hash = screen.concreteHash || idsInto(screen, ids);
@@ -1321,9 +1333,10 @@ export async function walkLayer(page, screen, ctx, index) {
       continue;
     }
     const started = Date.now();
+    ctx.current = { screen: screen.name, role: el.role, name: el.name, since: started, layer: true };
     const row = await clickAndObserve(page, el, screen, ctx, { scope: layer, index });
     row.inLayer = true;
-    if (process.env.BUGHUNT_DEBUG) console.log(`  L ${row.outcome.padEnd(18)} ${String(Date.now() - started).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}`);
+    logElement("L", row, el, Date.now() - started);
     if (row.outcome === "navigated") {
       rows.push(row);
       ctx.clicks += 1;
@@ -1402,8 +1415,9 @@ export async function walkScreen(page, screen, ctx, index) {
     if (shell) ctx.shellSeen.add(el.signature);
     clickable += 1;
     const started = Date.now();
+    ctx.current = { screen: screen.name, role: el.role, name: el.name, since: started, layer: false };
     const row = await clickAndObserve(page, el, screen, ctx, { index });
-    if (process.env.BUGHUNT_DEBUG) console.log(`  . ${row.outcome.padEnd(18)} ${String(Date.now() - started).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}`);
+    logElement(".", row, el, Date.now() - started);
     if (row._layerOpened) {
       const layerRows = await walkLayer(page, screen, ctx, index);
       rows.push(...layerRows);
