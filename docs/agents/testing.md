@@ -269,6 +269,16 @@ are the supply side of the rule, not a place to look for a released file.
   seconds when repeat-all fades a title into itself (36/37 → 37/37, the product was right).
 
 
+## The runner image is not ours to fail on (2026-12-20)
+
+Every `apt-get update` on a GitHub runner goes through `.github/actions/cached-apt/apt-update.sh`
+(the action itself, and the three release jobs that install their own list). On 2026-12-20
+`packages.microsoft.com`, a source the image ships, answered 403 and the desktop clippy job died
+before any of our packages was asked for. Our packages all come from the Ubuntu archive, so a
+third-party source that fails to fetch is set aside by name (a warning annotation says which) and
+the update runs once more; an Ubuntu archive that fails stays a failure. A new workflow step that
+needs `apt-get` calls the script, never a bare `sudo apt-get update`.
+
 ## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
 
 - **« publish » est le seul job qui écrit une release** (mobile, android, release), après emulator/instrumented ; l'image est poussée sous `ci-<sha>`, smokée amd64 + arm64, puis copiée par manifeste. Tout `path =` de `mobile/rust` doit figurer dans la clé du cache natif (`test_workflows`).
