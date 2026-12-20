@@ -321,3 +321,9 @@ lookup 15 s (`bounded`), and `diagnoseStall` says whether the server still answe
 whether the page still runs a script. A page that no longer runs is a `freeze` that stops the pass
 at once; a page that runs marks the element `unreachable` with that cause. Run 50680349210 had lost
 270 s there: `page.reload()` hit its 30 s, then a bare `count()` never came back.
+
+Under `BUGHUNT_TRACE` a frozen page also names WHERE it spins: the debugger is attached at the
+start of the pass (`Debugger.enable` needs the page's main thread and never answers once it spins,
+measured: no reply in 6 s), and on a stall `Debugger.pause` lands as a V8 interrupt and gives the
+top frames; the origin's localStorage is read from a second tab on `/api/me`, which does not boot
+the app.

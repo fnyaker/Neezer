@@ -705,6 +705,11 @@ export async function installObservation(page) {
     if (r.method() === "GET") return;
     events.writes.push({ at: Date.now(), method: r.method(), url: r.url() });
   });
+  if (process.env.BUGHUNT_TRACE) {
+    // Opened now, while the page still answers: see `frozenStack`.
+    const cdp = await page.context().newCDPSession(page).catch(() => null);
+    if (cdp && (await cdp.send("Debugger.enable").then(() => true, () => false))) page.__bhDebugger = cdp;
+  }
   page.on("dialog", async (d) => {
     events.dialogs.push({ at: Date.now(), type: d.type(), msg: d.message() });
     await d.dismiss().catch(() => {});
@@ -832,7 +837,51 @@ export async function diagnoseStall(page, base) {
     () => true,
     () => false
   );
-  return { alive, text: `${server}, page ${alive ? "répond" : "figée"}` };
+  let stack = "";
+  if (!alive) {
+    stack = await frozenStack(page);
+    if (process.env.BUGHUNT_TRACE) console.log(`  trace storage ${await storageOf(page, base)}`);
+  }
+  return { alive, stack, text: `${server}, page ${alive ? "répond" : "figée"}${stack ? ` dans ${stack}` : ""}` };
+}
+
+/** The origin's localStorage, read from a second tab that does not boot the app. */
+async function storageOf(page, base) {
+  const tab = await page.context().newPage();
+  try {
+    await bounded(tab.goto(base + "/api/me"), 5000, "onglet");
+    return await bounded(tab.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(localStorage)))), 3000, "stockage");
+  } catch (e) {
+    return String(e.message || e).slice(0, 80);
+  } finally {
+    await tab.close().catch(() => {});
+  }
+}
+
+/**
+ * Where a frozen page is spinning: the debugger pauses it and names the top
+ * frames (Chromium only; empty elsewhere or when the pause does not land).
+ */
+async function frozenStack(page) {
+  // `Debugger.enable` needs the page's main thread, so it never answers once the
+  // page spins (measured: no reply in 6 s): the session is opened at the start
+  // of the pass (`installObservation`, under BUGHUNT_TRACE), and only the pause,
+  // which V8 takes as an interrupt, is sent now.
+  const cdp = page.__bhDebugger;
+  if (!cdp) return "";
+  try {
+    const paused = new Promise((res) => cdp.once("Debugger.paused", res));
+    await bounded(cdp.send("Debugger.pause"), 3000, "pause");
+    const ev = await bounded(paused, 5000, "pause");
+    const frames = (ev.callFrames || []).slice(0, 6).map((f) => {
+      const file = (f.url || "").split("/").pop();
+      return `${f.functionName || "(anonyme)"}@${file}:${f.location.lineNumber + 1}:${f.location.columnNumber + 1}`;
+    });
+    await cdp.send("Debugger.resume").catch(() => {});
+    return frames.join(" < ");
+  } catch {
+    return "";
+  }
 }
 function logElement(mark, row, el, ms) {
   if (!process.env.BUGHUNT_DEBUG && ms < SLOW_ELEMENT_MS) return;
