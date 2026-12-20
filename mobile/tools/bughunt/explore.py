@@ -62,6 +62,14 @@ from pathlib import Path
 APP = "native"
 PKG = "fr.neezer.mobile"
 SYSTEM_UI = "com.android.systemui"
+# The system's own dialogs an app opens over itself: the battery exemption
+# (`com.android.settings/.fuelgauge.RequestIgnoreBatteryOptimizations`) and the
+# runtime permissions. Never a screen of ours, never a place to explore.
+SYSTEM_DIALOGS = frozenset({
+    "com.android.settings",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+})
 TOOL = "mobile/tools/bughunt/explore.py"
 
 # §4.1, in priority order: the first one that applies wins.
@@ -883,6 +891,7 @@ class Walker:
         self.stopped: str | None = None
         self.current: Screen | None = None
         self.label_collision = 0
+        self.dialogs: list[str] = []
         self.shots = 0
         self.anomalies = 0
         self.capped = 0
@@ -936,10 +945,22 @@ class Walker:
         self.forget()
         self.adb.shell("am", "force-stop", PKG, timeout=15)
         self.adb.shell("am", "start", "-W", "-n", component, timeout=45)
+        answered = 0
         for _ in range(20):
             dump = self.dump()
             if dump.ok and dump.textual >= 3:
                 return True
+            # A system dialog the app itself opened over its own start (the
+            # battery exemption, offered once after a playback the walker's
+            # force-stop killed; a permission) is answered as a person would:
+            # declined with BACK. Measured on run 50680349210: the exemption
+            # screen covered the app for the whole `settings` scenario, every
+            # dump read 0 names of the app, and it FAILed « Réglages »
+            # introuvable (hors de l'application).
+            if dump.ok and answered < 2 and set(dump.foreign) & SYSTEM_DIALOGS:
+                self.adb.key("BACK")
+                self.dialogs.append(",".join(sorted(set(dump.foreign) & SYSTEM_DIALOGS)))
+                answered += 1
         return False
 
     def same_screen(self, dump: Dump, screen: Screen) -> bool:
@@ -1933,6 +1954,10 @@ def render_md(run: dict) -> str:
     if run.get("label_collision"):
         lines.append(f"- `libellés partagés={run['label_collision']}` : deux écrans portent le même "
                      "titre, séparés par le hash de leurs textes (§9.5)")
+    if run.get("system_dialogs"):
+        lines.append("- `dialogues système déclinés` : " + ", ".join(
+            f"`{name}`" for name in run["system_dialogs"]) + " (ouverts par l'application "
+            "par-dessus son démarrage, refermés d'un BACK)")
     lines.append("")
     return "\n".join(lines)
 
@@ -2212,6 +2237,7 @@ def main(argv: list[str]) -> int:
             run["scenarios"]["session"] = verdict
         run["seconds"] = run.get("seconds", 0) + int(time.monotonic() - started)
         run["hors_passe"] = read_routes()[1]
+        run["system_dialogs"] = run.get("system_dialogs", []) + list(walker.dialogs)
         save_run(run, out)
         print(f"scenario={args.scenario} verdict={verdict['verdict']} {verdict['numbers']}",
               flush=True)
@@ -2249,6 +2275,7 @@ def main(argv: list[str]) -> int:
     run["stopped"] = walker.stopped
     run["capped"] = walker.capped
     run["label_collision"] = walker.label_collision
+    run["system_dialogs"] = run.get("system_dialogs", []) + list(walker.dialogs)
     run["hors_passe"] = read_routes()[1]
     save_run(run, out)
 

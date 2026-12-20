@@ -20,7 +20,6 @@ SharedPlaylist   hors-passe: demande un lien partagé d'un autre compte
 Import
 Library
 History
-Podcasts
 Show
 Releases
 ReleaseShelf

@@ -296,3 +296,14 @@ ceiling the 4 000-row playlist's snapshot timed out and killed the pass (exit 2)
 element's minutes go, `BUGHUNT_TRACE=<regex>` timestamps every step of its click (fingerprint,
 resolve, restore, reload, reach, click).
 
+
+## A system dialog over the app's start is answered, not explored (2026-12-20)
+
+The native walker's force-stop kills a playback, and the app then offers the battery exemption
+ONCE (`BatteryExemption`), as the system's own `com.android.settings` screen over its next start.
+Run 50680349210: that screen covered the app for the whole `settings` scenario, every dump read 0
+names of the app, and it FAILed « Réglages » introuvable (hors de l'application). `start_app`
+now declines a dialog of `SYSTEM_DIALOGS` (settings, permission controller) with BACK, twice at
+most, and the report lists it (`dialogues système déclinés`); another app's window is never backed
+out of. `expected-routes.txt` is checked by `tests/test_bughunt_explore.py` (it had kept
+`Podcasts` declared after #489 made it a tab, and `--self-test` exited 2 unnoticed).

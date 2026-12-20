@@ -116,3 +116,60 @@ class OpenSettingsTestCase(unittest.TestCase):
         opened, walker = self.run_open([player, shell, page])
         self.assertTrue(opened)
         walker.adb.key.assert_called_once_with("BACK")
+
+
+class StartAppTestCase(unittest.TestCase):
+    """Run 50680349210: after the walker's force-stop killed a playback, the app
+    opened the system's battery-exemption screen over its own start; every dump
+    read no name of the app and the `settings` scenario FAILed « Réglages »
+    introuvable (hors de l'application). A person declines it and goes on."""
+
+    def walker_with(self, dumps):
+        explore = load()
+        adb = mock.Mock()
+        adb.launcher.return_value = "fr.neezer.mobile/.app.MainActivity"
+        walker = explore.Walker.__new__(explore.Walker)
+        walker.adb = adb
+        walker.tree = walker.tree_screen = None
+        walker.dialogs = []
+        walker.dump = mock.Mock(side_effect=list(dumps) + [dumps[-1]] * 40)
+        return walker
+
+    @staticmethod
+    def screen(textual, foreign=()):
+        return mock.Mock(ok=True, textual=textual, foreign=tuple(foreign))
+
+    def test_the_battery_exemption_over_the_start_is_declined(self):
+        dialog = self.screen(0, ["com.android.settings"])
+        home = self.screen(9)
+        walker = self.walker_with([dialog, dialog, home])
+        self.assertTrue(walker.start_app())
+        walker.adb.key.assert_called_with("BACK")
+        self.assertEqual(walker.dialogs[0], "com.android.settings")
+
+    def test_another_app_is_not_backed_out_of(self):
+        other = self.screen(0, ["com.example.maps"])
+        walker = self.walker_with([other])
+        self.assertFalse(walker.start_app())
+        walker.adb.key.assert_not_called()
+
+    def test_a_dialog_that_stays_is_answered_twice_at_most(self):
+        dialog = self.screen(0, ["com.android.settings"])
+        walker = self.walker_with([dialog])
+        self.assertFalse(walker.start_app())
+        self.assertEqual(walker.adb.key.call_count, 2)
+
+
+class RoutesGuardTestCase(unittest.TestCase):
+    """`expected-routes.txt` against `NavGraph.kt` (plan §9.9), in the suite CI
+    runs: the guard existed only as a command nobody ran, and `Podcasts` stayed
+    declared for weeks after #489 turned it into a tab without a route — the
+    walker's own `--self-test` exited 2 the whole time."""
+
+    def test_every_route_is_declared_and_every_declared_route_exists(self):
+        explore = load()
+        found, declared = explore.check_routes(quiet=True)
+        self.assertEqual(found, declared)
+
+    def test_the_self_test_passes(self):
+        self.assertEqual(load().self_test(), 0)
