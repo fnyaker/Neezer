@@ -185,9 +185,11 @@ try {
   const all = SCREENS.map((s) => ({ ...s, concreteHash: idsInto(s, benchIds) }));
   // --only takes the table's own hash (`#/settings/apparence`) OR its concrete
   // form with the bench ids (`#/album/2000000`), which is what a person copies
-  // out of the report.
-  const screens = ONLY ? all.filter((s) => s.hash === ONLY || s.concreteHash === ONLY) : all;
-  if (ONLY && !screens.length) {
+  // out of the report; several, comma-separated, walk in the table's order (a
+  // bug that needs an earlier screen's state is bisected this way).
+  const wanted = ONLY ? ONLY.split(",").map((h) => h.trim()).filter(Boolean) : [];
+  const screens = ONLY ? all.filter((s) => wanted.includes(s.hash) || wanted.includes(s.concreteHash)) : all;
+  if (ONLY && screens.length < wanted.length) {
     console.error(`bughunt: unknown screen ${ONLY}`);
     process.exit(2);
   }
