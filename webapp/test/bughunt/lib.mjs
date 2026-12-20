@@ -867,6 +867,9 @@ export async function diagnoseStall(page, base) {
     stack = await frozenStack(page);
     if (process.env.BUGHUNT_TRACE) {
       if (page.__bhNetwork) console.log(`  trace network ${page.__bhNetwork()}`);
+      console.log(`  trace worker ${await workerState(page)}`);
+      console.log(`  trace fresh tab ${await freshTab(page, base, false)}`);
+      console.log(`  trace fresh tab, worker bypassed ${await freshTab(page, base, true)}`);
       console.log(`  trace storage ${await storageOf(page, base)}`);
     }
   }
@@ -874,6 +877,35 @@ export async function diagnoseStall(page, base) {
 }
 
 /** The origin's localStorage, read from a second tab that does not boot the app. */
+/** The origin's service workers, and whether each still runs a script. */
+async function workerState(page) {
+  const workers = page.context().serviceWorkers();
+  const states = await Promise.all(
+    workers.map((w) => bounded(w.evaluate(() => 1), 3000, "worker").then(() => "répond", () => "figé"))
+  );
+  return `${workers.length} service worker(s) [${states.join(", ")}]`;
+}
+
+/** Does a NEW tab load the shell, with or without the service worker? */
+async function freshTab(page, base, bypass) {
+  keepNextTab = true;
+  const tab = await page.context().newPage();
+  const t = Date.now();
+  try {
+    if (bypass) {
+      const cdp = await page.context().newCDPSession(tab);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.setBypassServiceWorker", { bypass: true });
+    }
+    await bounded(tab.goto(base + "/app/#/", { waitUntil: "commit" }), 10000, "onglet");
+    return `chargé en ${Date.now() - t} ms`;
+  } catch (e) {
+    return String(e.message || e).split("\n")[0].slice(0, 80);
+  } finally {
+    await bounded(tab.close(), 3000, "fermeture").catch(() => {});
+  }
+}
+
 let keepNextTab = false;
 async function storageOf(page, base) {
   keepNextTab = true; // not a tab a click opened: `installObservation` leaves it
