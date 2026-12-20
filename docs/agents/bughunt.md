@@ -291,4 +291,8 @@ element, so an element whose node vanished after a click costs minutes in silenc
 playlist's 150 s). Past it the pass writes its report with a `bloquant` freeze naming the element it
 was on and a screenshot, skips the scenarios (a frozen page cannot run them), and exits 1. Proved
 with `--only '#/settings/playback' --screen-max-seconds 1`: report in 33 s, « Basses+ » named.
+The two whole-page `ariaSnapshot()` calls keep an explicit 30 s (`SNAPSHOT_MS`): under the 10 s action
+ceiling the 4 000-row playlist's snapshot timed out and killed the pass (exit 2). To see where ONE
+element's minutes go, `BUGHUNT_TRACE=<regex>` timestamps every step of its click (fingerprint,
+resolve, restore, reload, reach, click).
 

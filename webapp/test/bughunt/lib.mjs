@@ -645,7 +645,10 @@ export async function fingerprint(page) {
       layers: layers.size,
     };
   });
-  const aria = normalizeAria(await page.locator("body").ariaSnapshot());
+  // A whole-page snapshot is not an action: on the 4 000-row playlist it took
+  // more than the 10 s action ceiling (a tool error, the pass dead), so it
+  // keeps the 30 s it always had.
+  const aria = normalizeAria(await page.locator("body").ariaSnapshot({ timeout: SNAPSHOT_MS }));
   return { ...state, hash: normalizeHash(state.hash), rawHash: state.hash, aria, hashOfAria: ariaHash(aria) };
 }
 
@@ -792,6 +795,16 @@ export async function revealAll(page) {
  * 50471755081, 50609182450) said nothing about which element it was on.
  */
 export const SLOW_ELEMENT_MS = 10000;
+/** A whole-page aria snapshot: Playwright's own 30 s, kept on purpose. */
+const SNAPSHOT_MS = 30000;
+/**
+ * `BUGHUNT_TRACE=<regex>`: every step of the click on an element whose name
+ * matches, timestamped — how a minute lost on ONE element is found.
+ */
+const TRACE = process.env.BUGHUNT_TRACE ? new RegExp(process.env.BUGHUNT_TRACE) : null;
+function trace(el, what) {
+  if (TRACE && el && TRACE.test(el.name || "")) console.log(`  trace ${new Date().toISOString()} « ${el.name} » ${what}`);
+}
 function logElement(mark, row, el, ms) {
   if (!process.env.BUGHUNT_DEBUG && ms < SLOW_ELEMENT_MS) return;
   const slow = ms >= SLOW_ELEMENT_MS ? " (lent)" : "";
@@ -833,7 +846,7 @@ function withOccurrences(nodes) {
  * its resolver inputs, its signature and (if suppressed) its duplicate_of.
  */
 export async function enumerate(page, screen) {
-  const snapshot = await page.locator("body").ariaSnapshot();
+  const snapshot = await page.locator("body").ariaSnapshot({ timeout: SNAPSHOT_MS });
   const nodes = parseSnapshot(snapshot).filter((n) => INTERACTIVE_ROLES.has(n.role));
   const withOcc = withOccurrences(nodes);
   const out = [];
@@ -1073,7 +1086,9 @@ const ANOMALIES = new Set(["blank", "exception", "freeze", "console-error", "ope
  */
 export async function clickAndObserve(page, el, screen, ctx, { scope = null, index = 0 } = {}) {
   const t0 = Date.now();
+  trace(el, "fingerprint before");
   const before = await fingerprint(page);
+  trace(el, "fingerprinted");
   const mark = {
     pageerrors: ctx.events.pageerrors.length,
     consoleErrors: ctx.events.consoleErrors.length,
@@ -1100,7 +1115,9 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
   let vanished = false;
   for (let attempt = 0; attempt < 2 && !clicked; attempt++) {
     try {
+      trace(el, `attempt ${attempt}: resolve`);
       const r = await resolve(page, el, scope);
+      trace(el, r ? "resolved" : "not in the tree");
       if (!r) {
         if (attempt === 0) {
           // The screen may have changed under us (a notice dismissed, a list
@@ -1108,6 +1125,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           // more before calling it lost. A panel that survives the hash needs a
           // document reload — the plan's "state not recoverable" case, counted.
           await restore(page, screen, ctx);
+          trace(el, "screen restored");
           if (!(await resolve(page, el, scope))) {
             // The window of a virtual list may have moved: back to the top,
             // where the enumeration was taken, before giving up on the node.
@@ -1121,8 +1139,10 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           }
           if (!(await resolve(page, el, scope))) {
             ctx.reloads += 1;
+            trace(el, "reload");
             await page.reload();
             await page.goto(ctx.base + "/app/" + screen.concreteHash);
+            trace(el, "reloaded");
             await page.waitForSelector(screen.ready, { timeout: 8000 }).catch(() => {});
             await quiet(page, 200, 1500);
           }
@@ -1147,6 +1167,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           await page.waitForTimeout(120);
         }
         reach = await reachable(r.loc);
+        trace(el, `reachable try ${tries}: ${reach}`);
       }
       // A hidden quick action (a desktop hover affordance) is unreachable by
       // design: decided in milliseconds, not by a 4 s click timeout.
@@ -1187,6 +1208,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
   }
 
   const clickAt = Date.now();
+  trace(el, "clicked");
   if (d) {
     // Reached the confirmation? Wait up to 5 s for a dialog or a layer.
     const confirmDeadline = Date.now() + 5000;
@@ -1390,7 +1412,7 @@ export async function walkScreen(page, screen, ctx, index) {
   if (ctx.shots) {
     const dir = join(ctx.dir, "screens");
     mkdirSync(dir, { recursive: true });
-    const aria = await page.locator("body").ariaSnapshot().catch(() => "");
+    const aria = await page.locator("body").ariaSnapshot({ timeout: SNAPSHOT_MS }).catch(() => "");
     if (aria) writeFileSync(join(dir, `${String(index).padStart(2, "0")}-${slug(screen.name, 30)}.aria.yml`), aria);
   }
   const els = await enumerate(page, screen);
