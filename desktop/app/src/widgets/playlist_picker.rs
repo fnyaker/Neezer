@@ -253,6 +253,9 @@ impl PlaylistPicker {
         };
         let refs = self.refs.clone();
         let count = refs.len();
+        // The server's answer carries the id, never the title: the toast names
+        // the list with the title that was sent.
+        let shown = title.clone();
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -270,7 +273,7 @@ impl PlaylistPicker {
                             ToastKind::Info,
                             format!(
                                 "Playlist « {} » créée avec {count} {}",
-                                playlist.title,
+                                shown,
                                 if count > 1 { "titres" } else { "titre" }
                             ),
                         );

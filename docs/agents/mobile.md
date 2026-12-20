@@ -709,6 +709,33 @@ guard in the same PR. A check that only proves the DEBUG build has shipped this 
 (v1.6.5's TLS verifier, v1.6.6's first cover), both times on a green run. The per-workflow inventory
 is [testing.md](testing.md#ci-tests-what-ships).
 
+### A contract is proven against the REAL server, never a fake (2026-12-20)
+
+The phone could neither load nor create the person's own playlists while the web app could, and every
+native test was green. Two fields the real server never sends had been invented by hand-written fakes:
+`position` typed `u32` (the server files a new playlist FIRST, `MIN(position) - 1`, so a person with two
+playlists of their own has `-1`, `-2`: « invalid value: integer `-3`, expected u32 » emptied the whole
+shelf), and `POST /api/playlists` decoded as a full `Playlist` (its answer is `{ok, id, version,
+members_version, role, folder_id, deezer_id}`, no title: every creation failed). The fixtures were real
+but covered the seed only (`position: null`) and reads only. The real-server journey then found a third:
+the track menu's add, create-with-titles and the bulk delete sent the row's `<source>:<id>` KEY, which
+the server reads as a provider reference (`deezer:<row uuid>` names nothing), so titles were silently
+dropped; a request names a title by its bare id (`trackRef`: `t.id || t.deezer_id`,
+`actions/wire.rs#references`). The fake accepted any string and its test asserted the wrong body.
+
+- A route the phone decodes is proven by a test that starts `tools/perf_api.py` and drives `Core`
+  itself (`nz-core/tests/common/mod.rs` → `Bench::start`, `bench.device(user, tag)`), not by a fake.
+  `tests/real_playlists.rs` walks every own-playlist action the web offers (create ×3, picker, create
+  with titles, add, append, reorder, cut, rename, folders create/move/reorder/rename/delete, members
+  invite/role/remove seen from the invited account's own device, public link, delete, a second device)
+  and asserts the web's request count for each (one request per click). The `rust` job installs the
+  server; there is no `#[ignore]`.
+- A fake server's body is copied from a REAL answer (dump it), never typed from memory; the fake in
+  `actions/testing.rs` now carries the real create answer.
+- `dump_fixtures.py` seeds what a PERSON does before it reads (`seed_playlists`: three creations, a
+  folder, a move), and keeps the write answers the apps decode (`playlist-created`). A fixture of the
+  seed alone proves the seed, not the person's library.
+
 ### Where things run
 
 - **Rust, host**: `cargo test --workspace --locked` in `mobile/rust` (the core's logic, the FFI

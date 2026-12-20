@@ -79,13 +79,26 @@ pub(super) async fn add_to_playlist(
     keys: &[String],
 ) -> Result<u32, CoreError> {
     let answer = api
-        .add_to_playlist(playlist_id, keys, None)
+        .add_to_playlist(playlist_id, &references(keys), None)
         .await
         .map_err(CoreError::from)?;
     Ok(answer
         .get("added")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(keys.len() as u64) as u32)
+}
+
+/// What the server names each title by: the bare id, as the SPA sends it
+/// (`trackkey.js#trackRef`: `t.id || t.deezer_id`), never the row's
+/// `<source>:<id>` KEY. The server reads `<provider>:<ref>` as a provider
+/// reference, so `deezer:<row uuid>` or `local:<row uuid>` named no track and
+/// was silently left out: « Ajouter à une playlist » added nothing and a
+/// playlist created with titles came back empty (2026-12-20, found by
+/// `tests/real_playlists.rs` against the real server — the fake took any key).
+pub(super) fn references(keys: &[String]) -> Vec<String> {
+    keys.iter()
+        .map(|key| super::reference_of(key).to_owned())
+        .collect()
 }
 
 /// `POST /api/playlists` — create one, with `keys` already in it (the picker's
@@ -95,8 +108,9 @@ pub(super) async fn create_playlist(
     title: &str,
     keys: &[String],
 ) -> Result<Playlist, CoreError> {
-    api.create_playlist(title, keys, None)
+    api.create_playlist(title, &references(keys), None)
         .await
+        .map(|created| created.into_playlist(title, keys.len() as u32))
         .map_err(CoreError::from)
 }
 
@@ -130,7 +144,7 @@ pub(super) async fn delete_tracks(
     api: &Api,
     keys: &[String],
 ) -> Result<serde_json::Value, CoreError> {
-    api.delete_tracks(keys.iter().cloned())
+    api.delete_tracks(references(keys))
         .await
         .map_err(CoreError::from)
 }

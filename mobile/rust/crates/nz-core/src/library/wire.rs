@@ -250,7 +250,7 @@ impl From<&Playlist> for PlaylistCard {
             editable: playlist.editable,
             can_manage: playlist.can_manage,
             folder_id: playlist.folder_id.clone().filter(|id| !id.is_empty()),
-            position: playlist.position.map(i64::from),
+            position: playlist.position,
         }
     }
 }
@@ -260,7 +260,7 @@ impl From<&PlaylistFolder> for FolderCard {
         FolderCard {
             id: folder.id.clone(),
             title: folder.title.clone(),
-            position: i64::from(folder.position.unwrap_or(0)),
+            position: folder.position.unwrap_or(0),
             count: folder.nb_playlists.unwrap_or(0),
         }
     }

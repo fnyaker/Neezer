@@ -136,6 +136,20 @@ jobs:
         working-directory: mobile/rust
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # The REAL server, before the tests: `nz-core/tests/real_*.rs` drive the
+      # phone's own core against `tools/perf_api.py` (the same bench the SPA's
+      # browser benches and `nz-api`'s session test start). Hand-written fakes
+      # had invented two fields the server never sends, and the person's own
+      # playlists could neither load nor be created on the phone while every
+      # test here was green (2026-12-20). Without the server those tests fail,
+      # never skip.
+      - name: Set up Python for the real-server tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the server the tests start
+        run: pip install --disable-pip-version-check -e .
+
       - name: Tests
         working-directory: mobile/rust
         run: cargo test --workspace --locked

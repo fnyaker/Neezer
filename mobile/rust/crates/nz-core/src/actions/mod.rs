@@ -1275,7 +1275,10 @@ mod tests {
         let body = server
             .last_body("/api/playlist/11111111-1111-4111-8111-111111111111/tracks")
             .expect("a body");
-        assert!(body.contains(r#""tracks":["deezer:9001"]"#), "{body}");
+        // The bare id, as the SPA sends it (`trackRef`), never the row's key:
+        // the server reads `deezer:<x>` as a Deezer id, so `deezer:<row uuid>`
+        // named nothing and the title was silently left out.
+        assert!(body.contains(r#""tracks":["9001"]"#), "{body}");
         assert!(
             !body.contains("version"),
             "an append carries no counter: {body}"

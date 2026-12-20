@@ -53,6 +53,7 @@ fixtures! {
     "onboarding-account-options" => OnboardingAccountOptions,
     // library
     "my-playlists" => PlaylistList,
+    "playlist-created" => PlaylistCreated,
     "my-favorites" => MyFavorites,
     "my-artists" => MyArtists,
     "my-albums" => MyAlbums,
@@ -508,4 +509,52 @@ fn every_fixture_reads_a_null_member_as_an_absent_one() {
         started.elapsed().as_secs_f64() * 1000.0
     );
     assert!(tried > 500, "only {tried} members were tried");
+}
+
+/// The shelf a person really has once they created playlists: the server files
+/// each new one FIRST (`MIN(position) - 1`), so positions go negative, and a
+/// folder holds one. The seed alone carried `position: null` only — which is
+/// how a `u32` position passed here while every phone with two playlists of
+/// its own failed to load them (« invalid value: integer `-3`, expected u32 »,
+/// 2026-12-20). `dump_fixtures.py#seed_playlists` makes them.
+#[test]
+fn my_playlists_carries_the_shape_a_person_creates() {
+    let text = read("my-playlists");
+    let raw: Value = serde_json::from_str(&text).expect("JSON");
+    let negative = raw["playlists"]
+        .as_array()
+        .expect("a playlists array")
+        .iter()
+        .filter(|row| row["position"].as_i64().is_some_and(|p| p < 0))
+        .count();
+    assert!(
+        negative >= 2,
+        "the fixture holds playlists created through POST /api/playlists (negative positions)"
+    );
+    assert!(
+        raw["folders"]
+            .as_array()
+            .is_some_and(|folders| !folders.is_empty()),
+        "the fixture holds a folder"
+    );
+    let list: PlaylistList = nz_model::decode::from_str(&text).expect("the shelf decodes");
+    assert!(
+        list.playlists
+            .iter()
+            .any(|p| p.position.is_some_and(|p| p < 0))
+    );
+    assert!(list.playlists.iter().any(|p| p.folder_id.is_some()));
+
+    let created: PlaylistCreated =
+        nz_model::decode::from_str(&read("playlist-created")).expect("the create answer decodes");
+    assert!(
+        !created.id.as_str().is_empty(),
+        "the create answer names the new id"
+    );
+    let card = created.into_playlist("Trajet", 0);
+    assert_eq!(
+        card.title, "Trajet",
+        "the title is the one typed, never the answer's"
+    );
+    assert!(card.editable && card.can_manage);
 }

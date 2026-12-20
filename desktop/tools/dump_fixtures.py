@@ -21,9 +21,19 @@ What it does:
 2. waits for its `READY <port> <ids-json>` line and logs in as `bench`;
 3. GETs one route per read method of `webapp/src/lib/api.js`, with the ids the
    seed printed, and writes each body verbatim;
-4. for the three read routes whose payload is EMPTY until something has been
-   done (a listening position, a marker, a share link), first does that one
-   write on the throwaway bench, then reads what it made.
+4. for the read routes whose payload is EMPTY or unrepresentative until
+   something has been done (a listening position, a marker, a share link, the
+   person's own playlists and folders), first does those writes on the
+   throwaway bench, then reads what they made;
+5. keeps the answers of the writes whose body the apps DECODE into a type
+   (`playlist-created`), because a write's answer is a contract too.
+
+The person's own playlists are created through `POST /api/playlists`, as the
+apps do, because that is what gives them their real shape: the server files a
+new playlist FIRST (`position = MIN(position) - 1`), so positions go negative,
+and the seed's own playlists have no position at all. A fixture of the seed
+alone carried `position: null` only, and `u32` passed it — while every phone
+that had created two playlists failed to load the shelf (2026-12-20).
 
 Every fixture is a real server answer, so nothing here may compare VALUES: the
 bench's library is random on purpose (compare types, and note the nullability —
@@ -175,9 +185,10 @@ def quote(value):
 def routes(ids):
     """`(name, path, method, body, optional)` for every read route of api.js.
 
-    One entry per `api.*` READ method (`webapp/src/lib/api.js`). Mutations are
-    absent on purpose: the model types what the app reads, and a mutation's
-    answer is nothing (`204`) or the next read.
+    One entry per `api.*` READ method (`webapp/src/lib/api.js`). The answers of
+    the mutations the apps decode are captured by `seed_playlists` instead:
+    "a mutation's answer is nothing or the next read" was the assumption that
+    let `POST /api/playlists` be decoded as a full `Playlist` it never was.
     """
     tracks = ids["ids"]
     podcast = ids["podcast"]
@@ -474,6 +485,39 @@ def seed_reads(bench):
     )
 
 
+def seed_playlists(bench):
+    """Create playlists and a folder as a person does; answer what was captured.
+
+    Three `POST /api/playlists` (the server places each one first, so the shelf
+    then holds -1, -2, -3), one `POST /api/playlist-folders` and the move of one
+    created playlist into it (`PUT /playlist-folders/<id>/order`, the apps' own
+    move). Returns `{fixture name: raw body}` for the write answers the apps
+    decode, and the failures.
+    """
+    captured, failures = {}, []
+    created = []
+    for title in ("Fixture trajet", "Fixture footing", "Fixture cuisine"):
+        status, raw = bench.call(
+            "/playlists", "POST", {"title": title, "tracks": [], "folder": None}
+        )
+        if status != 200:
+            failures.append(f"playlist-created: POST /playlists answered {status}: {raw[:160]!r}")
+            return captured, failures
+        created.append(json.loads(raw)["id"])
+        captured["playlist-created"] = raw
+    folder = "f0000000-0000-4000-8000-000000000001"
+    status, raw = bench.call("/playlist-folders", "POST", {"id": folder, "title": "Fixture dossier"})
+    if status not in (200, 201):
+        failures.append(f"playlist folder: POST answered {status}: {raw[:160]!r}")
+        return captured, failures
+    status, raw = bench.call(
+        f"/playlist-folders/{folder}/order", "PUT", {"playlists": created[:1]}
+    )
+    if status not in (200, 204):
+        failures.append(f"playlist folder move: PUT answered {status}: {raw[:160]!r}")
+    return captured, failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -500,6 +544,13 @@ def main():
         print(f"bench ready on 127.0.0.1:{bench.port}", file=sys.stderr)
         bench.login()
         seed_reads(bench)
+        writes, write_failures = seed_playlists(bench)
+        failures += write_failures
+        for name, raw in writes.items():
+            with open(os.path.join(out, name + ".json"), "wb") as handle:
+                handle.write(raw)
+            written += 1
+            print(f"  {name:28s} {len(raw):8d} B", file=sys.stderr)
 
         todo = routes(bench.ids)
         for name, path, method, body, optional in todo:
@@ -535,7 +586,9 @@ def main():
 
         # Nothing stale: a fixture the server no longer answers would otherwise
         # keep passing the Rust test against a payload nobody sends any more.
-        expected = {name for name, *_ in todo} | {"shared-playlist", "party-state"}
+        expected = {name for name, *_ in todo} | {"shared-playlist", "party-state"} | {
+            "playlist-created"
+        }
         # Only inside a directory named `fixtures`: `--out .` or `--out webapp`
         # must never delete a package.json.
         is_fixture_dir = os.path.basename(os.path.abspath(out)) == "fixtures"
