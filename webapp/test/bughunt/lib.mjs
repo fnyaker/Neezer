@@ -667,6 +667,10 @@ export async function installObservation(page) {
   };
   page.context().on("page", async (p) => {
     if (p === page) return;
+    if (keepNextTab) {
+      keepNextTab = false;
+      return;
+    }
     events.newPages.push({ at: Date.now() });
     await p.close().catch(() => {});
   });
@@ -709,6 +713,27 @@ export async function installObservation(page) {
     // Opened now, while the page still answers: see `frozenStack`.
     const cdp = await page.context().newCDPSession(page).catch(() => null);
     if (cdp && (await cdp.send("Debugger.enable").then(() => true, () => false))) page.__bhDebugger = cdp;
+    // The requests in flight and the document's load stages, so a reload that
+    // never commits says what it waits on.
+    if (cdp) {
+      const inflight = new Map();
+      const stages = [];
+      cdp.on("Network.requestWillBeSent", (e) => inflight.set(e.requestId, { url: e.request.url, type: e.type, at: Date.now() }));
+      cdp.on("Network.loadingFinished", (e) => inflight.delete(e.requestId));
+      cdp.on("Network.loadingFailed", (e) => inflight.delete(e.requestId));
+      cdp.on("Page.lifecycleEvent", (e) => {
+        stages.push(`${e.name}@${Date.now() % 100000}`);
+        if (stages.length > 12) stages.shift();
+      });
+      await cdp.send("Network.enable").catch(() => {});
+      await cdp.send("Page.enable").catch(() => {});
+      await cdp.send("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => {});
+      page.__bhNetwork = () => {
+        const now = Date.now();
+        const open = [...inflight.values()].map((r) => `${r.type || "?"} ${r.url.replace(/^https?:\/\/[^/]+/, "").slice(0, 70)} (${Math.round((now - r.at) / 1000)} s)`);
+        return `en vol ${open.length} [${open.slice(0, 10).join(" ; ")}] étapes [${stages.join(" ")}]`;
+      };
+    }
   }
   page.on("dialog", async (d) => {
     events.dialogs.push({ at: Date.now(), type: d.type(), msg: d.message() });
@@ -840,13 +865,18 @@ export async function diagnoseStall(page, base) {
   let stack = "";
   if (!alive) {
     stack = await frozenStack(page);
-    if (process.env.BUGHUNT_TRACE) console.log(`  trace storage ${await storageOf(page, base)}`);
+    if (process.env.BUGHUNT_TRACE) {
+      if (page.__bhNetwork) console.log(`  trace network ${page.__bhNetwork()}`);
+      console.log(`  trace storage ${await storageOf(page, base)}`);
+    }
   }
   return { alive, stack, text: `${server}, page ${alive ? "répond" : "figée"}${stack ? ` dans ${stack}` : ""}` };
 }
 
 /** The origin's localStorage, read from a second tab that does not boot the app. */
+let keepNextTab = false;
 async function storageOf(page, base) {
+  keepNextTab = true; // not a tab a click opened: `installObservation` leaves it
   const tab = await page.context().newPage();
   try {
     await bounded(tab.goto(base + "/api/me"), 5000, "onglet");

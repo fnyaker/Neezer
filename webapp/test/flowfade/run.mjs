@@ -353,7 +353,12 @@ async function scenario(name, opts) {
     await page.locator('.player-host button[aria-label="Suivant"]').first().click();
     await page.waitForTimeout(7000);
   }
-  const sl = await read();
+  // The last sample before the taps goes first: `read()` empties the log, and
+  // the first tap follows it by a few ms when the head is already on the device,
+  // so the title can change before the page's next 50 ms sample. That change
+  // then belonged to neither log — run 50687389958: « 2 moves for 3 taps
+  // (T7→T9) », the T3→T5 of the first tap lost at the boundary.
+  const sl = [...nl.slice(-1), ...(await read())];
   const tap = judge(sl);
   // …and the natural end after them: a skip onto a head must not leave the
   // player unable to crossfade (it did: the head's hand-over put the same
