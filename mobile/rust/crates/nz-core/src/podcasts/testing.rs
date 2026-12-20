@@ -487,7 +487,7 @@ fn progress_body() -> String {
 
 fn markers_body(episode: &str) -> String {
     format!(
-        r#"{{"markers":[{{"id":"m-1","episode_id":"{episode}","position":600000,
+        r#"{{"markers":[{{"id":"m-1","episode_id":"{episode}","position":600,
             "label":"La maison","created":"2026-11-16T14:17:29"}}]}}"#
     )
 }
@@ -495,7 +495,7 @@ fn markers_body(episode: &str) -> String {
 fn show_markers_body() -> String {
     format!(
         r#"{{"markers":{{"{EPISODE}":[{{"id":"m-1","episode_id":"{EPISODE}",
-            "position":600000,"label":"La maison","created":"2026-11-16T14:17:29"}}]}}}}"#
+            "position":600,"label":"La maison","created":"2026-11-16T14:17:29"}}]}}}}"#
     )
 }
 

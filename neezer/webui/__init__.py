@@ -3985,6 +3985,17 @@ def episode_markers(eid):
     return jsonify({"markers": [m.responsize() for m in rows]})
 
 
+def _marker_seconds(position, duration):
+    """A marker's position is SECONDS. The native apps up to v1.6.30 sent
+    MILLISECONDS (600000 for 10:00), and a phone is not updated the day the
+    server is: a value past the end of an episode of known length that lands
+    inside it once divided by 1000 is such a value, brought back to seconds —
+    the rule the 20261220 migration applies to the rows already stored."""
+    if 0 < duration < position and position // 1000 <= duration:
+        return position // 1000
+    return position
+
+
 @webapi.route("/podcast/episode/<eid>/markers", methods=["POST"])
 @login_required
 def add_episode_marker(eid):
@@ -3998,6 +4009,7 @@ def add_episode_marker(eid):
         return jsonify({"error": "invalid position"}), 400
     if not (0 <= position <= _MAX_POSITION):
         return jsonify({"error": "invalid position"}), 400
+    position = _marker_seconds(position, episode.duration or 0)
     label = data.get("label")
     label = str(label).strip()[:120] if label else None
     count = (

@@ -722,6 +722,20 @@ the track menu's add, create-with-titles and the bulk delete sent the row's `<so
 the server reads as a provider reference (`deezer:<row uuid>` names nothing), so titles were silently
 dropped; a request names a title by its bare id (`trackRef`: `t.id || t.deezer_id`,
 `actions/wire.rs#references`). The fake accepted any string and its test asserted the wrong body.
+A row's key depends on its LIST (measured: a favourite is keyed by its bare UUID, a playlist row by
+`<source>:<id>`), so the now-playing sheet's lyrics, genre and similar titles worked from the favourites
+and answered `{"lyrics": null}` from a playlist (`tests/real_nowplaying.rs`). Every request built from a
+key goes through `actions::reference_of`, which strips only the four row sources (`deezer`, `youtube`,
+`upload`, `local`): an episode's queue key `<episode>:<index>` is not a title.
+- A UNIT is part of a contract. Podcast markers are SECONDS on the wire and in the database (the SPA's
+  `markers.js`); both native apps sent and read milliseconds raw, so markers did not travel between the web
+  and a phone (`tests/real_podcasts.rs`, which writes on one side and reads on the other). `nz-model`'s
+  `Marker.position` is milliseconds in memory and converts at serde (`seconds_as_ms`), nowhere else; the
+  rows already written in milliseconds are repaired by the `20261220` migration, and the POST applies the
+  same rule (`_marker_seconds`: past the end of an episode of known length, inside it once divided by
+  1000), because a phone on v1.6.30 or older keeps sending milliseconds after the server is upgraded
+  (rule 7). The migration is in `DATA_MIGRATIONS`: the boot repair must never replay a division. A query parameter is too:
+  the transcript export asked `fmt=` where the route reads `format=` (400).
 
 - A route the phone decodes is proven by a test that starts `tools/perf_api.py` and drives `Core`
   itself (`nz-core/tests/common/mod.rs` → `Bench::start`, `bench.device(user, tag)`), not by a fake.
@@ -848,7 +862,12 @@ measured on a local FLAC (`click_to_first_sample_from_a_local_file_is_under_50_m
 known doors deterministically; the crashes nobody scripted need a crawler, so `mobile/tools/monkey.sh`
 boots through `emu.sh`, installs the universal RELEASE APK, signs it in through `release-signin.sh`,
 and lets **Android Monkey** inject **3 000 seeded events** (`-s 20261125`, `--throttle 250`,
-`--pct-syskeys 0 --pct-appswitch 0 --monitor-native-crashes`) inside `fr.neezer.mobile`. A run is
+`--pct-syskeys 0 --pct-appswitch 0 --pct-anyevent 0 --pct-flip 0 --monitor-native-crashes`) inside
+`fr.neezer.mobile`. `--pct-syskeys 0` alone does NOT keep the crawl in: AOSP's `MonkeySourceRandom`
+draws `--pct-anyevent` keys (13 % of the default mix) from every keycode but POWER/ENDCALL/SLEEP, BACK
+and HOME included, and one BACK on the start screen sends the task home — the 2026-12-20 nightly left
+the app **7 s** into a 3-minute crawl and spent the rest on the launcher (the 12-18 one aborted there
+at event 2985), red with « cause: unknown ». A crawl that leaves now says when. A run is
 red on ANY record the crash buffer attributes to our process (`FATAL EXCEPTION`, `Fatal signal`,
 `UnsatisfiedLinkError`, `dlopen failed`), any `ANR in fr.neezer.mobile`, Monkey's own `// CRASH:` /
 `// NOT RESPONDING:`, a `pidof` that came back empty, or a resumed activity that is not the app — and

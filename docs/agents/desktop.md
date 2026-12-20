@@ -871,9 +871,13 @@ Waves that can run in parallel (disjoint files):
 - **Why the real bench, not samples**: a hand-written sample only proves what its author believed.
   In one run the fixtures caught four things no plan had: an album's `year` is a four-character
   STRING from a browse card and an INTEGER from the database (same field, two types — hence
-  `loose::opt_string`); `moods[].tracks` is a COUNT while `mood.tracks` is a LIST; a marker's
-  `position` is MILLISECONDS while a chapter's `start` is seconds; and
+  `loose::opt_string`); `moods[].tracks` is a COUNT while `mood.tracks` is a LIST; and
   `genre/status.extractor.onnxruntime` is a BOOLEAN (the runtime is installed), not a version.
+- **A fixture the script WROTE proves nothing about the unit.** This note once said "a marker's
+  `position` is MILLISECONDS": the dump had posted `600_000` itself and read it back. The column, the
+  route and the SPA are SECONDS, so both native apps' markers were 1000x off on the web (fixed
+  2026-12-20: `nz-model` converts at serde, `mobile/rust/crates/nz-core/tests/real_podcasts.rs` writes on
+  one client and reads on the other). A write the dump seeds uses the value the SPA would send.
 - **The rule, ids**: an id is a newtype over `String`, never an integer — the same `deezer_id` field
   carries `"3000000"` for a catalogue row and a UUID for an upload/YouTube/episode row, and
   `/api/stream/<id>` takes both. A field the server always sends stays REQUIRED (a rename must fail

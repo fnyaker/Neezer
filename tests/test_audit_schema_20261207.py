@@ -94,7 +94,7 @@ class SqliteUpgradeTestCase(unittest.TestCase):
         owner, other, mine, theirs, shared, stray = self.seeded
         init_database(self.uri)
 
-        self.assertEqual(Meta["schema_version"].value, "20261207")
+        self.assertEqual(Meta["schema_version"].value, dbmod.SCHEMA_VERSION)
         self.assertEqual(self._owner(mine), owner.id)
         # Nothing else moves: an owner already set, a shared title, an upload
         # directory nobody's id matches.
@@ -177,7 +177,7 @@ class PostgresUpgradeTestCase(unittest.TestCase):
         owner, other, mine, theirs, shared, stray = self.seeded
         init_database(URI)
 
-        self.assertEqual(Meta["schema_version"].value, "20261207")
+        self.assertEqual(Meta["schema_version"].value, dbmod.SCHEMA_VERSION)
         self.assertEqual(self._style_length(), 64)
         self.assertEqual(TrackAnalysis[shared.id].style, "rock")
         self.assertEqual(TrackAnalysis[shared.id].bpm, 120.0)

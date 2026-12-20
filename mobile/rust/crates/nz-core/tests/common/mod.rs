@@ -198,3 +198,14 @@ fn stop(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// A plain `nz-api` client signed in as `user`: what a SECOND client (the web
+/// app, another device) reads and writes, raw, beside the phone's core.
+pub async fn raw_client(bench: &Bench, user: &str) -> nz_api::Api {
+    let api = nz_api::Api::builder(bench.base())
+        .session(std::sync::Arc::new(nz_api::SessionJar::in_memory()))
+        .build()
+        .expect("a client");
+    api.login(user, PASSWORD).await.expect("a raw login");
+    api
+}

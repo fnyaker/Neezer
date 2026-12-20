@@ -3924,6 +3924,35 @@ class WebUITestCase(unittest.TestCase):
             self.client.delete("/api/podcast/marker/" + mid).status_code, 404
         )
 
+    def test_podcast_marker_from_an_older_native_app_is_stored_in_seconds(self):
+        # The native apps up to v1.6.30 sent milliseconds: 10:00 as 600000.
+        self._login()
+        _, ep = self._make_episode(duration=1800)
+        url = "/api/podcast/episode/" + str(ep.id) + "/markers"
+        old_app = self.client.post(url, json={"position": 600000}).get_json()
+        self.assertEqual(old_app["marker"]["position"], 600)
+        # A seconds value is kept, even the last second of the episode…
+        self.assertEqual(
+            self.client.post(url, json={"position": 1800}).get_json()["marker"][
+                "position"
+            ],
+            1800,
+        )
+        # …and a value that still would not fit once divided is not guessed at.
+        self.assertEqual(
+            self.client.post(url, json={"position": 5000000}).get_json()["marker"][
+                "position"
+            ],
+            5000000,
+        )
+        # An episode of unknown length gives nothing to compare against.
+        _, unknown = self._make_episode(duration=0, deezer_id="556")
+        rv = self.client.post(
+            "/api/podcast/episode/" + str(unknown.id) + "/markers",
+            json={"position": 600000},
+        )
+        self.assertEqual(rv.get_json()["marker"]["position"], 600000)
+
     def test_podcast_marker_invalid(self):
         self._login()
         _, ep = self._make_episode()

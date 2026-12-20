@@ -1573,7 +1573,6 @@ version = "0.1.0"
 dependencies = [
  "measure",
  "nz-api",
- "nz-audio",
  "nz-model",
  "rhythm",
  "rubato",

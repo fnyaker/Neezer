@@ -1386,18 +1386,48 @@ def open_settings(walker: Walker) -> bool:
     the post-tap dump was readable, so the `settings` and `session` scenarios
     walked the screen they were already on (`controls=0`, « Déconnexion »
     introuvable) instead of failing on the door they never reached.
+
+    Measured on runs 50609182450 and before (2026-12-20): the `settings`
+    scenario failed « Réglages » introuvable every night while the crawler, in
+    the same run, tapped that very tab and reached the page in 2-3 s. It runs on
+    a freshly restarted app right after the burst: the first dumps were of a
+    shell still painting, so the old loop pressed BACK on the HOME (which leaves
+    the app) and spent its three tries on the launcher, and a tap that did land
+    was judged by the very next dump, before the page painted. Now each dump is
+    settled first, a tap is given the measured navigation time, BACK is pressed
+    only inside the app, and an app that was left is started again.
     """
-    for _ in range(3):
-        dump = walker.dump()
+    for _ in range(6):
+        dump = walker.settle(walker.dump())
         if is_settings(dump):
             return True
+        if not dump.ok or not dump.app_wraps:
+            # Not in the app (a BACK on the home, a system dialog): back in.
+            walker.start_app()
+            continue
         door = next((w for w in dump.app_wraps
                      if w.word == "Réglages" and w.n.visible and w.n.clickable), None)
-        if door is not None:
-            walker.adb.tap(*walker.tap_point(door))
+        if door is None:
+            # An inner screen with no tab bar (the full-screen player the burst
+            # leaves open): one step back towards the shell.
+            walker.adb.key("BACK")
             continue
-        walker.adb.key("BACK")
+        walker.adb.tap(*walker.tap_point(door))
+        for _ in range(6):
+            time.sleep(0.8)
+            if is_settings(walker.dump()):
+                return True
     return is_settings(walker.dump())
+
+
+def where_now(walker: Walker) -> str:
+    """The screen a failed door left us on, so a FAIL names it."""
+    dump = walker.dump()
+    if not dump.ok:
+        return "aucun écran lisible"
+    if not dump.app_wraps:
+        return "hors de l'application"
+    return f"sur « {dump.name} »"
 
 
 def is_settings(dump: Dump) -> bool:
@@ -1609,7 +1639,7 @@ def scenario_settings(walker: Walker) -> dict:
     started = time.monotonic()
     mark = crash_mark(adb)
     if not walker.start_app() or not open_settings(walker):
-        result["numbers"] = "« Réglages » introuvable"
+        result["numbers"] = f"« Réglages » introuvable ({where_now(walker)})"
         return result
     root = walker.dump()
     sections = [word.word for word in settings_sections(root)][:4]
@@ -1696,7 +1726,7 @@ def scenario_session(walker: Walker) -> dict:
     started = time.monotonic()
     mark = crash_mark(adb)
     if not walker.start_app() or not open_settings(walker):
-        result["numbers"] = "« Réglages » introuvable"
+        result["numbers"] = f"« Réglages » introuvable ({where_now(walker)})"
         return result
     # « Déconnexion » lives in the « Compte » card (`SourcesSections.kt`,
     # `AccountSection`), behind the « Compte » row of Réglages.

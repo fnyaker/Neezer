@@ -27,8 +27,16 @@
 #    next to the reason, never a count alone;
 #  - the seed is honoured (`-s`), so a red nightly is reproducible instead of a
 #    lottery, and two runs of the same seed inject the same number of events;
-#  - the crawl stays inside the app: `--pct-syskeys 0 --pct-appswitch 0`, and
-#    the resumed activity is read back afterwards (`dumpsys activity`).
+#  - the crawl stays inside the app: `--pct-syskeys 0 --pct-appswitch 0
+#    --pct-anyevent 0 --pct-flip 0`, and the resumed activity is read back
+#    afterwards (`dumpsys activity`). `--pct-anyevent` is NOT covered by
+#    `--pct-syskeys`: AOSP's MonkeySourceRandom draws "any event" keys from
+#    every keycode but POWER/ENDCALL/SLEEP/SOFT_SLEEP, so BACK, HOME,
+#    APP_SWITCH and ALL_APPS stay in (13 % of the default mix). One BACK on the
+#    start screen is Android sending the task home: the 2026-12-20 nightly left
+#    the app 7 s into a 3-minute crawl and spent the rest on the launcher, and
+#    the 2026-12-18 one aborted there at event 2985. `--pct-flip` (a hardware
+#    keyboard lid) only ever fails on an emulator (`/dev/input/event0: EACCES`).
 #
 # Prints, on success:
 #   monkey=ok events=3000 crashes=0 anrs=0 app_alive=1 seconds=<n>
@@ -232,6 +240,9 @@ first_cause() {
     if [[ -z "$line" ]]; then
         line="$(app_crash_cause 2>/dev/null | head -1 || true)"
     fi
+    if [[ -z "$line" ]]; then
+        line="${outside_cause:-}"
+    fi
     printf '%s\n' "$line"
 }
 
@@ -272,6 +283,8 @@ adb_dev shell monkey \
     --throttle 250 \
     --pct-syskeys 0 \
     --pct-appswitch 0 \
+    --pct-anyevent 0 \
+    --pct-flip 0 \
     --monitor-native-crashes \
     -s "$seed" "$events" >"$evidence/monkey.log" 2>&1 || monkey_status=$?
 grep -m1 -E 'Events injected|Monkey aborted' "$evidence/monkey.log" | sed 's/^/  /' || true
@@ -289,13 +302,21 @@ if [[ -z "$(app_pid)" ]]; then
     note "the process is gone after the crawl"
     fail=1
 fi
-# `--pct-syskeys 0 --pct-appswitch 0` is the promise that the crawl never left
-# the app; the resumed activity is how that promise is checked, not assumed.
+# The four `--pct-* 0` above are the promise that the crawl never left the app;
+# the resumed activity is how that promise is checked, not assumed. When it did
+# leave, the cause line says WHEN (the launcher's first resume in the crawl's
+# logcat), so a red nightly says how much of the crawl was really in the app.
 resumed="$(grep -m1 -E 'topResumedActivity|mResumedActivity' "$evidence/activity.txt" 2>/dev/null || true)"
 if [[ -z "$resumed" ]]; then
     note "could not read the resumed activity from dumpsys"
 elif [[ "$resumed" != *"$ui_package/"* ]]; then
     note "the crawl ended outside the app: $resumed"
+    # The first launcher resume AFTER our activity was displayed: the one
+    # before it is the crawl's own start, when monkey brings the app up.
+    left_at="$(awk '/Displayed fr\.neezer\.mobile/ { shown = 1; next }
+        shown && /TopTaskTracker: onTaskMovedToFront.*category\.HOME|LAUNCHER_ONRESUME/ { print $1 " " $2; exit }' \
+        "$evidence/logcat.log" 2>/dev/null || true)"
+    outside_cause="the crawl left the app for the launcher${left_at:+ at $left_at} and never came back"
     fail=1
 fi
 

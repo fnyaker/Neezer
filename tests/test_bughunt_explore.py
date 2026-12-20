@@ -70,3 +70,49 @@ class NewRunTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenSettingsTestCase(unittest.TestCase):
+    """The nightly `settings` scenario failed « Réglages » introuvable on every
+    run while the crawler reached that page: on a freshly restarted app the old
+    loop pressed BACK on a home still painting (leaving the app) and judged a
+    tap by the very next dump. These are the dumps it saw, in order."""
+
+    @staticmethod
+    def word(text, clickable=True):
+        node = mock.Mock(visible=True, clickable=clickable)
+        return mock.Mock(word=text, n=node)
+
+    def dump(self, *words, ok=True, settings=False):
+        wraps = [self.word(w) for w in words]
+        if settings:
+            wraps.append(self.word("Chercher un réglage…", clickable=True))
+        return mock.Mock(ok=ok, app_wraps=wraps, name="x", texts=[], textual=9)
+
+    def run_open(self, dumps):
+        explore = load()
+        walker = mock.Mock()
+        walker.dump.side_effect = list(dumps) + [dumps[-1]] * 40
+        walker.settle.side_effect = lambda dump: dump
+        walker.tap_point.return_value = (1, 1)
+        with mock.patch.object(explore.time, "sleep"):
+            return explore.open_settings(walker), walker
+
+    def test_a_shell_still_painting_is_waited_for_not_backed_out_of(self):
+        launcher = self.dump(ok=True)  # no node of the app
+        painting = self.dump("Accueil")  # the tab bar is not drawn yet
+        shell = self.dump("Accueil", "Réglages")
+        late = self.dump("Accueil", "Réglages")  # the tap has not landed yet
+        page = self.dump(settings=True)
+        opened, walker = self.run_open([launcher, painting, shell, late, late, page])
+        self.assertTrue(opened)
+        walker.start_app.assert_called_once()  # the launcher: back into the app
+        walker.adb.tap.assert_called_once()  # one tap, given the time to land
+
+    def test_the_full_screen_player_is_left_with_back(self):
+        player = self.dump("Ouvrir la file", "Pause")
+        shell = self.dump("Accueil", "Réglages")
+        page = self.dump(settings=True)
+        opened, walker = self.run_open([player, shell, page])
+        self.assertTrue(opened)
+        walker.adb.key.assert_called_once_with("BACK")

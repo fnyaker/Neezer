@@ -145,15 +145,37 @@ impl Api {
 
     /// `POST /api/podcast/episode/<id>/markers` — a marker at `position`
     /// MILLISECONDS (a marker's unit; a chapter's `start` is seconds).
+    ///
+    /// `position_ms` is the screen's milliseconds; the body carries the whole
+    /// SECONDS the server stores (`nz_model::marker_seconds`, the SPA's
+    /// `Math.floor`). The answer is `{"ok": true, "marker": {…}}`, and the marker
+    /// is read out of it: decoding the whole body as a `Marker` (what this did)
+    /// gave every field its default, so the id was empty and the new marker
+    /// could not be deleted.
     pub async fn add_marker(
         &self,
         episode_id: &str,
-        position: u32,
+        position_ms: u32,
         label: Option<&str>,
     ) -> Result<Marker, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Added {
+            #[serde(default)]
+            marker: Option<Marker>,
+        }
         let path = format!("/podcast/episode/{}/markers", encode(episode_id));
-        let body = serde_json::json!({ "position": position, "label": label });
-        self.send_json(Method::POST, &path, &body).await
+        let body = serde_json::json!({
+            "position": nz_model::marker_seconds(position_ms),
+            "label": label,
+        });
+        let added: Added = self.send_json(Method::POST, &path, &body).await?;
+        let mut marker = added
+            .marker
+            .ok_or_else(|| ApiError::Decode(format!("{path}: le marqueur créé manque")))?;
+        if marker.episode_id.as_str().is_empty() {
+            marker.episode_id = episode_id.into();
+        }
+        Ok(marker)
     }
 
     /// `DELETE /api/podcast/marker/<id>`.

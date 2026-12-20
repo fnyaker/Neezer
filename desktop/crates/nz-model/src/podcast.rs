@@ -191,14 +191,54 @@ pub struct Marker {
     pub id: String,
     #[serde(default)]
     pub episode_id: EpisodeId,
-    /// A moment inside the episode, in MILLISECONDS (the row's own unit — the
-    /// chapters, above, are in seconds).
-    #[serde(default)]
+    /// A moment inside the episode, in MILLISECONDS in memory — what both apps'
+    /// screens draw and seek by. The WIRE says SECONDS, like the database
+    /// column (`PodcastMarker.position  # seconds`) and the SPA
+    /// (`markers.js#addMarkerAt`, `fmtDuration(m.position)`): the conversion is
+    /// here and nowhere else. Both native apps used to send and read the
+    /// milliseconds raw, so a marker placed on the web at 10:00 opened at
+    /// 0:00.6 on a phone and one placed on a phone opened 166 hours in on the
+    /// web (2026-12-20).
+    #[serde(
+        default,
+        deserialize_with = "seconds_as_ms",
+        serialize_with = "ms_as_seconds"
+    )]
     pub position: u32,
     #[serde(default)]
     pub label: String,
     #[serde(default)]
     pub created: Option<String>,
+}
+
+/// The wire's seconds (an integer, or a float from an older writer; `null` is
+/// absent) as milliseconds.
+fn seconds_as_ms<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = Option::<f64>::deserialize(deserializer)?.unwrap_or(0.0);
+    Ok(marker_ms(seconds))
+}
+
+/// Seconds (what the server stores) as milliseconds, clamped to `u32`.
+pub fn marker_ms(seconds: f64) -> u32 {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return 0;
+    }
+    (seconds * 1_000.0).round().min(u32::MAX as f64) as u32
+}
+
+/// Milliseconds as the whole seconds the server stores (the SPA floors too).
+pub fn marker_seconds(position_ms: u32) -> u32 {
+    position_ms / 1_000
+}
+
+fn ms_as_seconds<S>(position_ms: &u32, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_u32(marker_seconds(*position_ms))
 }
 
 /// `/api/podcast/episode/<id>/markers`.
@@ -292,14 +332,24 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_position_is_in_milliseconds() {
-        // The row unit, which is NOT the chapters' seconds: getting this wrong
-        // puts a marker of 10:00 at 10 seconds.
+    fn a_marker_is_seconds_on_the_wire_and_milliseconds_in_memory() {
+        // The server stores SECONDS (`PodcastMarker.position  # seconds`) and
+        // the SPA sends and draws seconds; the screens seek in milliseconds.
+        // This test used to assert the opposite (600 000 read raw), which is how
+        // a 10:00 marker placed on a phone opened 166 hours in on the web.
         let markers: EpisodeMarkers = serde_json::from_str(
-            r#"{"markers":[{"id":"9f6","episode_id":"31254005","position":600000,
+            r#"{"markers":[{"id":"9f6","episode_id":"31254005","position":600,
                 "label":"La maison","created":"2026-11-16T14:17:29"}]}"#,
         )
         .expect("markers");
-        assert_eq!(markers.markers[0].position, 600_000);
+        assert_eq!(markers.markers[0].position, 600_000, "10:00 in memory");
+        let back = serde_json::to_value(&markers.markers[0]).expect("JSON");
+        assert_eq!(back["position"], 600, "10:00 on the wire");
+        // A float from an older writer, and a null, are read too.
+        let float: Marker = serde_json::from_str(r#"{"position":754.4}"#).expect("float");
+        assert_eq!(float.position, 754_400);
+        let null: Marker = serde_json::from_str(r#"{"position":null}"#).expect("null");
+        assert_eq!(null.position, 0);
+        assert_eq!(marker_seconds(1_799_999), 1_799, "floored, like the SPA");
     }
 }

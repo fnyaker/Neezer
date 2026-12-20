@@ -24,10 +24,6 @@ measure = { path = "../../../webapp/measure" }
 trainer = { path = "../../../webapp/trainer" }
 nz-api = { path = "../nz-api" }
 nz-model = { path = "../nz-model" }
-# SC2 turns `cpal` into a DEFAULT feature of `nz-audio`. Asking for no default
-# features here is what keeps PipeWire/ALSA out of the Android build: feature
-# unification would otherwise re-enable them for every crate in the graph.
-nz-audio = { path = "../nz-audio", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 symphonia = { workspace = true }
@@ -41,3 +37,10 @@ symphonia-adapter-libopus = { workspace = true }
 rubato = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+# Only the acceptance bench (`analysis.rs`, its test module) plays through the
+# engine while it analyses; the library itself never touches `nz-audio`, so it
+# is no part of what the app or the Android core links. No default features:
+# SC2 made `cpal` a default of `nz-audio`, and the bench needs no device.
+nz-audio = { path = "../nz-audio", default-features = false }

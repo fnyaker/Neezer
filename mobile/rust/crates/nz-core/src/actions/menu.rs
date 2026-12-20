@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(
             action_of(&entries, "Retirer de la file"),
             Some(&MenuAction::RemoveFromQueue {
-                key: "test:3".to_owned()
+                key: "deezer:3".to_owned()
             }),
         );
     }

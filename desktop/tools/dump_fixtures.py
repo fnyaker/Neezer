@@ -481,7 +481,8 @@ def seed_reads(bench):
     bench.call(
         f"/podcast/episode/{ready}/markers",
         "POST",
-        {"position": 600_000, "label": "La maison"},
+        # Seconds, the unit the server stores and the SPA sends (`markers.js`).
+        {"position": 600, "label": "La maison"},
     )
 
 

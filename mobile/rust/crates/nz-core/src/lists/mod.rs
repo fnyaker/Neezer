@@ -126,11 +126,13 @@ impl Row {
         folded
     }
 
-    /// A row a test or a bench builds without the server: the shape only.
+    /// A row a test or a bench builds without the server: the shape only, with
+    /// a key of the shape real lists give (`deezer:<id>`, a playlist row), so a
+    /// request built from it is the one a phone sends.
     pub fn test_row(number: usize, title: &str) -> Row {
         Row {
             artist_refs: Vec::new(),
-            key: format!("test:{number}"),
+            key: format!("deezer:{number}"),
             id: number.to_string(),
             title: title.to_owned(),
             artists: format!("Artiste {number}"),
@@ -724,9 +726,9 @@ mod tests {
         });
         let list = List::new(rows);
         assert_eq!(list.filter("beyonce"), 1);
-        assert_eq!(list.index_of("test:0"), Some(0));
+        assert_eq!(list.index_of("deezer:0"), Some(0));
         assert_eq!(list.filter("OEIL"), 1, "the ligature is spelled out");
-        assert_eq!(list.index_of("test:1"), Some(0), "the filter's own order");
+        assert_eq!(list.index_of("deezer:1"), Some(0), "the filter's own order");
         assert_eq!(list.filter("jay-z"), 1, "a featured name is findable");
         assert_eq!(list.filter("calbum"), 0, "fields never run together");
     }
@@ -793,20 +795,20 @@ mod tests {
         assert_eq!(registry.live(), 2);
 
         let before = favourites.version();
-        let changed = registry.update_rows("test:1", |row| row.liked = true);
+        let changed = registry.update_rows("deezer:1", |row| row.liked = true);
         assert_eq!(changed, 2, "one row in each list");
         assert!(favourites.version() > before, "the UI re-windows");
         assert!(favourites.window(0, 3)[1].liked);
         assert!(queue.window(0, 3)[1].liked);
 
         // A key nobody shows changes nothing.
-        let quiet = registry.update_rows("test:99", |row| row.liked = false);
+        let quiet = registry.update_rows("deezer:99", |row| row.liked = false);
         assert_eq!(quiet, 0);
 
         // A dropped list is forgotten, and the registry does not keep it alive.
         drop(queue);
         assert_eq!(registry.live(), 1);
-        let changed = registry.update_rows("test:1", |row| row.downloaded = true);
+        let changed = registry.update_rows("deezer:1", |row| row.downloaded = true);
         assert_eq!(changed, 1, "only the screen that still shows it");
     }
 
@@ -827,7 +829,7 @@ mod tests {
         assert_eq!(open.version(), before);
 
         // A download lands: rows 1 (by key) and 2 (by id) are kept.
-        let kept: HashSet<String> = ["test:1".to_owned(), "2".to_owned()].into();
+        let kept: HashSet<String> = ["deezer:1".to_owned(), "2".to_owned()].into();
         assert_eq!(
             registry.set_downloaded(kept.clone()),
             2,
@@ -870,7 +872,7 @@ mod tests {
         let mut own = rows(2);
         own[0].downloaded = true;
         let list = registry.open(own);
-        registry.set_downloaded(["test:1".to_owned()].into());
+        registry.set_downloaded(["deezer:1".to_owned()].into());
         registry.set_downloaded(HashSet::new());
         assert!(list.window(0, 1)[0].downloaded, "row 0 was never named");
         assert!(!list.window(1, 1)[0].downloaded, "row 1 came and went");
@@ -931,12 +933,14 @@ mod tests {
         assert_eq!(list.filter("titre 4242"), 1);
         assert_eq!(list.filter(""), 8_000);
         let started = std::time::Instant::now();
-        let changed = list.patch("test:4242", &mut |row| row.title = "Été indien".to_owned());
+        let changed = list.patch("deezer:4242", &mut |row| {
+            row.title = "Été indien".to_owned()
+        });
         let spent = started.elapsed();
         println!("MEASURE patch of 1 row in 8 000: {spent:?}");
         assert_eq!(changed, 1);
         assert_eq!(list.filter("ete indien"), 1, "the new title is folded");
-        assert_eq!(list.index_of("test:4242"), Some(0));
+        assert_eq!(list.index_of("deezer:4242"), Some(0));
         assert_eq!(list.filter("titre 4242"), 0, "the old title is gone");
         assert_eq!(list.filter("titre 4241"), 1, "a neighbour is untouched");
         assert_eq!(
@@ -954,7 +958,7 @@ mod tests {
         let registry = Registry::new();
         let list: Arc<List> = registry.open(rows(2));
         let page = list.window(0, 2);
-        registry.update_rows("test:0", |row| row.title = "Changé".to_owned());
+        registry.update_rows("deezer:0", |row| row.title = "Changé".to_owned());
         assert_eq!(page[0].title, "Titre 0");
         assert_eq!(list.window(0, 1)[0].title, "Changé");
     }

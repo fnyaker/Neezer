@@ -397,9 +397,12 @@ async fn a_marker_is_optimistic_and_rolls_back() {
         server
             .last_body("/api/podcast/episode/31254005-fa75-4784-805b-e3ade4d7a65a/markers")
             .as_deref()
-            .map(|body| body.contains("\"position\":1800000")),
+            // SECONDS on the wire, as the server stores and the SPA sends.
+            .map(|body| {
+                serde_json::from_str::<serde_json::Value>(body).expect("JSON")["position"] == 1800
+            }),
         Some(true),
-        "the position is MILLISECONDS on the wire"
+        "the position is SECONDS on the wire"
     );
 
     core.remove_marker("m-1").await.expect("removed");
@@ -692,7 +695,8 @@ async fn a_show_s_transcripts_export_reads_the_seasons_once_then_one_zip() {
         format!("/api/podcast/{BIG_SHOW}/transcripts/export")
     );
     assert_eq!(hit.query("season").as_deref(), Some("s1"));
-    assert_eq!(hit.query("fmt").as_deref(), Some("srt"));
+    // `format=`, the parameter the route reads (`transcribe.py#_export_format`).
+    assert_eq!(hit.query("format").as_deref(), Some("srt"));
     assert_eq!(bytes, super::testing::TRANSCRIPTS_ZIP.len() as u64);
     assert_eq!(
         std::fs::read(&destination).expect("the file"),
