@@ -105,7 +105,7 @@ class NowPlayingDeviceTest {
         bench.forget()
 
         val lyrics = runBlocking { screens.lyrics(KEY) }
-        assertEquals("one request for the words", 1, bench.routes.size)
+        assertEquals("one request for the words (${bench.routes})", 1, bench.routes.size)
         assertTrue("the words arrived: ${bench.routes}", !lyrics.empty)
         assertEquals(3, lyrics.synced.size)
         val stats = core.stats()
@@ -915,10 +915,9 @@ class NowPlayingDeviceTest {
                 val parts = request.split(' ')
                 val method = parts.getOrNull(0).orEmpty()
                 val path = parts.getOrNull(1).orEmpty().substringBefore('?')
-                // The session's own read of the hearts (`NzLikes.refresh`, once at
-                // sign-in, on its own thread) is not a screen's request: it landed
-                // inside the lyrics' count on CI (2 instead of 1).
-                if (path != "/api/me/favorite-ids") routes += "$method $path"
+                // The session's own reads are not a screen's request: each landed
+                // inside the lyrics' count on CI in its turn (2 instead of 1).
+                if (path !in SIGN_IN_READS) routes += "$method $path"
                 val (answered, body) = answer(path)
                 // The tone is served here and not by `answer()`: its body is
                 // BYTES, not a JSON string.
@@ -965,6 +964,12 @@ class NowPlayingDeviceTest {
 
         companion object {
             fun start(): Bench = Bench(ServerSocket(0))
+
+            /**
+             * What the SESSION reads once at sign-in, on its own thread, whatever
+             * the screen: the hearts and the podcast positions, as the web does.
+             */
+            private val SIGN_IN_READS = setOf("/api/me/favorite-ids", "/api/podcast/progress")
 
             private const val ME =
                 """{"user":{"id":"u-mb11","name":"Nadia","admin":false,"onboarding":"done","access":{},"sources":[]}}"""
