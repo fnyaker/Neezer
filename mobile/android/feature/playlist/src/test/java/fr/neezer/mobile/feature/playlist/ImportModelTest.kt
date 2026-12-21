@@ -91,7 +91,7 @@ class ImportModelTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val service = FakePlaylistService()
         service.importStatus = running()
-        repeat(6) { service.importStatusFailures.add(NzException.Offline()) }
+        repeat(6) { service.importStatusFailures.add(RuntimeException("hors ligne")) }
         val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()
@@ -157,7 +157,7 @@ class ImportModelTest {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val service = FakePlaylistService()
         service.importStatus = running()
-        repeat(3) { service.importStatusFailures.add(NzException.Offline()) }
+        repeat(3) { service.importStatusFailures.add(RuntimeException("hors ligne")) }
         val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
         model.onLink("https://open.spotify.com/playlist/abc")
         model.submit()

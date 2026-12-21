@@ -630,7 +630,7 @@ class PlaylistModelTest {
         model.onAddTerm("titre 9500")
         advanceTimeBy(PlaylistModel.ADD_DEBOUNCE_MS + 1)
         advanceUntilIdle()
-        harness.service.writeFailure = uniffi.nz_ffi.NzException.Offline()
+        harness.service.writeFailure = RuntimeException("hors ligne")
         model.addFromSheet(model.state.value.add!!.rows.first())
         advanceUntilIdle()
         assertTrue(model.state.value.add!!.added.isEmpty())
