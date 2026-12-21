@@ -47,6 +47,7 @@
   import TrackBrowser from "../components/TrackBrowser.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import Icon from "../components/Icon.svelte";
+  import PlayAllButton from "../components/PlayAllButton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import UnavailableList from "../components/UnavailableList.svelte";
   import ArtistTile from "../components/ArtistTile.svelte";
@@ -728,7 +729,7 @@
   {:else}
     <div class="bar">
       <div class="bar-actions">
-        <button class="btn btn-primary" on:click={playFavorites}><Icon name="play" size={15} /> Tout lire</button>
+        <PlayAllButton context={{ kind: "favorites" }} onPlay={playFavorites} label="Tout lire" />
         <button class="btn btn-ghost" on:click={shuffleFavorites}><Icon name="shuffle" size={16} /> Mélanger</button>
         <button
           class="btn btn-ghost"
@@ -1005,7 +1006,7 @@
     </div>
   {:else}
     <div class="bar">
-      <button class="btn btn-primary" on:click={playOffline}><Icon name="play" size={15} /> Tout lire</button>
+      <PlayAllButton context={{ kind: "downloads" }} onPlay={playOffline} label="Tout lire" />
       <span class="count-line label-mono">{offline.length} titres · hors-ligne</span>
     </div>
     <TrackBrowser tracks={offline} context={{ kind: "downloads" }} downloadable={false} />
@@ -1046,7 +1047,7 @@
     </div>
   {:else}
     <div class="bar">
-      <button class="btn btn-primary" on:click={playLocal}><Icon name="play" size={15} /> Tout lire</button>
+      <PlayAllButton context={{ kind: "local" }} onPlay={playLocal} label="Tout lire" />
       <span class="count-line label-mono">{local.length} fichiers</span>
     </div>
     <TrackBrowser tracks={local} context={{ kind: "local" }} downloadable={false} />

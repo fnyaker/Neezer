@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.DislikeArtistHint
 import uniffi.nz_ffi.MenuAction
 import uniffi.nz_ffi.MenuActor
 import uniffi.nz_ffi.MenuContext
@@ -123,6 +124,11 @@ class TrackActionsModelTest {
         var lastPlaylist: uniffi.nz_ffi.LastPlaylist? = null
         val likes = mutableListOf<Pair<String, Boolean>>()
         val dislikes = mutableListOf<Pair<String, Boolean>>()
+
+        /** What `/api/dislike` answers: the artist of a third dislike, or none. */
+        var hint: DislikeArtistHint? = null
+        var failMute: Exception? = null
+        val mutes = mutableListOf<Pair<String, String>>()
         val adds = mutableListOf<Triple<String, String, List<String>>>()
         val creates = mutableListOf<Pair<String, List<String>>>()
         val candidateQueries = mutableListOf<Triple<String, String, Boolean>>()
@@ -202,9 +208,15 @@ class TrackActionsModelTest {
             likes += key to false
         }
 
-        override suspend fun dislike(key: String) {
+        override suspend fun dislike(key: String): DislikeArtistHint? {
             failDislike?.let { throw it }
             dislikes += key to true
+            return hint
+        }
+
+        override suspend fun muteArtist(provider: String, id: String) {
+            failMute?.let { throw it }
+            mutes += provider to id
         }
 
         override suspend fun undislike(key: String) {
@@ -293,6 +305,27 @@ class TrackActionsModelTest {
                 missing = emptyList(),
                 done = 0u,
                 total = 1u,
+                error = null,
+            )
+        }
+
+        /** Every `DELETE /api/track/<id>` the sheet sent, by key. */
+        val singleDeletes = mutableListOf<String>()
+
+        override suspend fun deleteTrack(key: String): MutationReport {
+            failDelete?.let { throw it }
+            singleDeletes += key
+            return MutationReport(
+                job = "job-delete-one",
+                running = true,
+                ok = false,
+                playlists = 0u,
+                favorites = 0u,
+                deleted = emptyList(),
+                kept = emptyList(),
+                missing = emptyList(),
+                done = 0u,
+                total = 0u,
                 error = null,
             )
         }
@@ -520,6 +553,31 @@ class TrackActionsModelTest {
             harness.service.dislikes.map { it.second },
         )
         assertFalse(harness.model.state.value.disliked)
+    }
+
+    /// `lib/actions.js#toggleDislike`: the third title of one artist names the
+    /// artist, and the toast offers « Ne plus le recommander », which posts the
+    /// hint's provider and id to `/api/discover/mute` (the SPA's two requests). A
+    /// refused mute says why and offers to try again.
+    @Test
+    fun a_third_dislike_offers_to_mute_its_artist() {
+        val harness = Harness()
+        harness.service.hint = DislikeArtistHint(provider = "deezer", id = "42", name = "Ascenseur", count = 3u)
+        harness.service.failMute = NzException.Offline()
+        harness.model.setDislike(true)
+        val offer = harness.toasts.last()
+        assertEquals("3 titres de Ascenseur que vous n'aimez pas", offer.text)
+        assertEquals("Ne plus le recommander", offer.action)
+        offer.run?.invoke()
+        assertTrue("a refused mute sends nothing more", harness.service.mutes.isEmpty())
+        val failed = harness.toasts.last()
+        assertTrue(failed.text, failed.text.startsWith("Ascenseur n'a pas pu être écarté des recommandations : "))
+        assertEquals("Réessayer", failed.action)
+        harness.service.failMute = null
+        failed.run?.invoke()
+        assertEquals(listOf("deezer" to "42"), harness.service.mutes)
+        assertEquals("Ascenseur ne sera plus recommandé", harness.toasts.last().text)
+        assertEquals("one dislike, never a second", 1, harness.service.dislikes.size)
     }
 
     /// The transport verbs are PLAYER commands: no request of this lot at all.
@@ -884,54 +942,61 @@ class TrackActionsModelTest {
         assertEquals("Remplacement en cours…", harness.toasts.texts().first())
     }
 
-    /// "Supprimer ce titre" asks twice, and a `409` is the sentence that says the
-    /// title turned out playable.
+    /// "Supprimer ce titre" asks twice, then sends what the web sends: ONE
+    /// `DELETE /api/track/<id>` (`ReplaceSheet.svelte#removeTrack`), never the
+    /// bulk route. Its success IS the removal: said at once, then the job's
+    /// changes.
     @Test
-    fun deleting_asks_twice_and_names_a_playable_title() {
+    fun deleting_asks_twice_then_sends_one_delete_of_the_title() {
         val service = FakeService()
         val harness = Harness(service = service)
         harness.model.openReplace()
         harness.model.deleteTarget()
         assertTrue(harness.model.state.value.replace!!.confirming)
-        assertEquals(0, service.deletes.size)
+        assertTrue(service.singleDeletes.isEmpty())
         harness.model.deleteTarget()
-        assertEquals(listOf(listOf(TrackActionsFixtures.KEY)), service.deletes)
+        assertEquals(listOf(TrackActionsFixtures.KEY), service.singleDeletes)
+        assertTrue("never the bulk route", service.deletes.isEmpty())
+        assertEquals(1, harness.closed)
+        assertEquals(
+            listOf("« Ouverture » retiré de la bibliothèque", "Mis à jour dans 2 playlists et favoris"),
+            harness.toasts.texts(),
+        )
+        // The job is read on the status route the web reads (`replaceStatus`).
+        assertEquals(listOf("job-delete-one"), service.deleteStatuses)
+        // A third tap while nothing is open sends nothing more.
+        harness.model.deleteTarget()
+        assertEquals(1, service.singleDeletes.size)
+    }
 
+    /// A `409` is the server finding the title playable: the web's sentence, and
+    /// the sheet stays, unarmed.
+    @Test
+    fun a_refused_deletion_names_a_playable_title() {
         val refused = FakeService()
         refused.failDelete = NzException.Conflict("track is available")
-        val refusedHarness = Harness(service = refused)
-        refusedHarness.model.openReplace()
-        refusedHarness.model.deleteTarget()
-        refusedHarness.model.deleteTarget()
-        // The only 409 of /tracks/delete: a deletion is ALREADY running (audit MOBILEKT09-01).
-        assertEquals("Une suppression est déjà en cours", refusedHarness.toasts.last().text)
+        val harness = Harness(service = refused)
+        harness.model.openReplace()
+        harness.model.deleteTarget()
+        harness.model.deleteTarget()
+        assertEquals("Ce titre est en fait disponible — rien n'a été supprimé", harness.toasts.last().text)
+        assertEquals(0, harness.closed)
+        val replace = harness.model.state.value.replace!!
+        assertFalse(replace.busy)
+        assertFalse(replace.confirming)
+        assertTrue(refused.deleteStatuses.isEmpty())
     }
 
-    /// MOBILEKT09-01: the title the job KEPT (playable again) is never reported removed.
+    /// Any other refusal says its cause (`Suppression impossible : …`).
     @Test
-    fun a_kept_title_is_not_reported_removed() {
+    fun a_failed_deletion_says_its_cause() {
         val service = FakeService()
-        service.keptTitles = listOf(uniffi.nz_ffi.KeptTitle(TrackActionsFixtures.KEY, "playable"))
+        service.failDelete = java.io.IOException("réseau coupé")
         val harness = Harness(service = service)
         harness.model.openReplace()
         harness.model.deleteTarget()
         harness.model.deleteTarget()
-        assertTrue(harness.toasts.texts().none { it.contains("retiré de la bibliothèque") })
-        assertTrue(harness.toasts.last().text, harness.toasts.last().text.contains("est en fait disponible"))
-    }
-
-    /// And a title it removed is said removed, only at the job's end.
-    @Test
-    fun a_removed_title_is_said_at_the_end_of_the_job() {
-        val service = FakeService()
-        service.deletedKeys = listOf(TrackActionsFixtures.KEY)
-        val harness = Harness(service = service)
-        harness.model.openReplace()
-        harness.model.deleteTarget()
-        harness.model.deleteTarget()
-        assertEquals(2, harness.toasts.entries.size)
-        assertTrue(harness.toasts.texts().first().contains("en cours"))
-        assertTrue(harness.toasts.last().text.startsWith("« Ouverture » retiré de la bibliothèque"))
+        assertEquals("Suppression impossible : réseau coupé", harness.toasts.last().text)
     }
 
     /// MOBILEKT09-03: one dropped poll does not end the watch; three do, and it says so.
@@ -968,23 +1033,6 @@ class TrackActionsModelTest {
         gate.complete(Unit)
         assertEquals(1, service.adds.size)
         assertEquals(listOf("Ajouté à « Route du soir »"), harness.toasts.texts())
-    }
-
-    /// The pure sentences of a finished deletion.
-    @Test
-    fun the_deletion_verdict_names_each_outcome() {
-        fun report(kept: List<uniffi.nz_ffi.KeptTitle>, deleted: List<String>) = MutationReport(
-            job = "j", running = false, ok = true, playlists = 0u, favorites = 0u,
-            deleted = deleted, kept = kept, missing = emptyList(), done = 1u, total = 1u, error = null,
-        )
-        val key = TrackActionsFixtures.KEY
-        assertEquals("« T » retiré de la bibliothèque", deleteVerdict("T", key, report(emptyList(), listOf(key))))
-        assertEquals(
-            "« T » est en fait disponible — rien n'a été supprimé",
-            deleteVerdict("T", key, report(listOf(uniffi.nz_ffi.KeptTitle(key, "playable")), emptyList())),
-        )
-        assertTrue(deleteVerdict("T", key, report(listOf(uniffi.nz_ffi.KeptTitle(key, "archived")), emptyList())).contains("archivé"))
-        assertTrue(deleteVerdict("T", key, report(listOf(uniffi.nz_ffi.KeptTitle(key, "error")), emptyList())).contains("vérifié"))
     }
 
     // -- sharing ---------------------------------------------------------------
@@ -1158,10 +1206,9 @@ class TrackActionsModelTest {
         assertEquals(listOf("job-replace"), service.statuses)
     }
 
-    /// A deletion's job is read with the DELETION's status call, after the sheet
-    /// closed, and its end is said.
+    /// A deletion's job is read after the sheet closed, and its end is said.
     @Test
-    fun a_deletion_job_is_read_with_its_own_status_call() {
+    fun a_deletion_job_is_read_after_the_sheet_closed() {
         val service = FakeService()
         val gate = CompletableDeferred<Unit>()
         service.statusGate = gate
@@ -1171,16 +1218,11 @@ class TrackActionsModelTest {
         harness.model.deleteTarget()
         assertFalse(harness.host.isActive)
         gate.complete(Unit)
-        // Old: replaceStatus polled → statuses [job-delete], deleteStatuses [].
-        // New: deleteStatuses [job-delete], statuses [].
-        assertEquals(listOf("job-delete"), service.deleteStatuses)
+        assertEquals(listOf("job-delete-one"), service.deleteStatuses)
         assertTrue(service.statuses.isEmpty())
-        // « en cours… » first (nothing is deleted yet), then the job's verdict.
-        assertEquals(2, harness.toasts.entries.size)
-        assertTrue(harness.toasts.texts().first().contains("en cours"))
         assertEquals(
-            "La suppression de « Ouverture » est terminée · Mis à jour dans 2 playlists et favoris",
-            harness.toasts.last().text,
+            listOf("« Ouverture » retiré de la bibliothèque", "Mis à jour dans 2 playlists et favoris"),
+            harness.toasts.texts(),
         )
     }
 

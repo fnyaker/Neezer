@@ -106,6 +106,16 @@ struct State {
     model: Option<String>,
     /// The library has no hand labels yet (a fresh server).
     no_labels: bool,
+    /// `POST /genre/share/import` starts the labels' job; each poll advances it
+    /// by one step until `share_steps` were taken — a job that is seen running
+    /// before it is seen done, like the real one.
+    share_running: bool,
+    share_polls: u32,
+    share_steps: u32,
+    /// The operator's uploaded extractor (`None` once removed).
+    extractor: Option<String>,
+    /// The background explorer's switches, as `PUT /explorer` left them.
+    explorer: (bool, bool, u32),
 }
 
 impl Default for State {
@@ -125,6 +135,11 @@ impl Default for State {
             labels_applied: Vec::new(),
             model: None,
             no_labels: false,
+            share_running: false,
+            share_polls: 0,
+            share_steps: 2,
+            extractor: Some("discogs-effnet-bsdynamic-1.onnx".to_owned()),
+            explorer: (true, false, 40),
         }
     }
 }
@@ -444,12 +459,70 @@ fn status(state: &State) -> String {
            "Hardhouse":9,"Zebda":2}},
  "labelled":74,
  "model":{model},
- "extractor":{{"available":true,"dim":1280,"model":"discogs-effnet.onnx",
-               "onnxruntime":true,"reason":null,"version":3,
-               "session_state":"ok","session_error":null,"uploadable":true,
-               "model_url":null}}}}"#
+ "extractor":{extractor}}}"#,
+        extractor = extractor(state),
     )
 }
+
+/// `_extractor_status`, with the server's OBJECT `model` (`embedding.model_info`).
+fn extractor(state: &State) -> String {
+    let model = match &state.extractor {
+        Some(name) => format!(r#"{{"filename":"{name}","size":18366619,"source":"models"}}"#),
+        None => "null".to_owned(),
+    };
+    format!(
+        r#"{{"available":{available},"dim":1280,"model":{model},
+ "onnxruntime":true,"reason":null,"version":3,
+ "session_state":"ok","session_error":null,"uploadable":true,
+ "model_url":"https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx"}}"#,
+        available = state.extractor.is_some(),
+    )
+}
+
+/// `genreshare.py#_job_json`, at the step the fake's job has reached.
+fn share_job(state: &State) -> String {
+    let total = 3;
+    let done = if state.share_running {
+        (state.share_polls * total / state.share_steps.max(1)).min(total)
+    } else if state.share_polls > 0 {
+        total
+    } else {
+        0
+    };
+    format!(
+        r#"{{"running":{running},"finished":{finished},"stopped":false,"total":{total},
+ "done":{done},"tagged":{tagged},"already":1,"kept":0,"not_found":0,"failed":{failed}}}"#,
+        running = state.share_running,
+        finished = if state.share_running || state.share_polls == 0 {
+            "null".to_owned()
+        } else {
+            "\"2026-12-21T10:00:00\"".to_owned()
+        },
+        tagged = done.saturating_sub(1).min(1),
+        failed = u32::from(done == total),
+    )
+}
+
+/// `explorer.status()`, paused because somebody listens.
+fn explorer(state: &State) -> String {
+    let (enabled, archive, pool) = state.explorer;
+    format!(
+        r#"{{"enabled":{enabled},"archive":{archive},"pool":{pool},"running":false,
+ "last":null,"last_error":null,"paused":"listening","pool_now":12,"rejected_total":3}}"#
+    )
+}
+
+/// What `POST /genre/share/preview` answers for the bench file.
+const SHARE_PREVIEW: &str = r#"{"tags":{"total":3,"local":2,"deezer":1,"unknown":0,"kept":0,"already":1},
+ "genres":2,"new_genres":["Zaag"],
+ "head":{"labels":["Hardtek","Frenchcore"],"kind":"linear","dim":2560,"examples":120,
+         "balanced":0.82,"compatible":true,"reason":null}}"#;
+
+/// A model file as `/genre/share/export` writes it (`genreshare.py#build_export`).
+pub const SHARE_FILE: &str = r##"{"format":"neezer-genre-model","version":2,
+ "genres":[{"name":"Hardtek","color":null,"archetype":"groove"},{"name":"Zaag","color":"#6366f1","archetype":"hard"}],
+ "tags":[{"genre":"Hardtek","deezer_id":"1001","title":"Premier titre","artist":"Artiste"}],
+ "head":null,"embedding":{"extractor":"discogs-effnet-bsdynamic-1","dim":1280}}"##;
 
 /// One candidate row, with its ranking — the server's own `_track_json` shape.
 fn candidate(reference: &str, title: &str, (first, second): (&str, &str)) -> String {
@@ -899,6 +972,99 @@ fn answer_for(
             r#"{"running":false,"ok":true,"error":null,"progress":[],"result":null}"#.to_owned(),
         ),
         ("POST", "/api/genre/extractor/test") => ok(r#"{"ok":true,"running":true}"#.to_owned()),
+        ("GET", "/api/genre/share/export") => ok(SHARE_FILE.to_owned()),
+        ("POST", "/api/genre/share/preview") => {
+            let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            if value.get("format").is_none() {
+                return (
+                    400,
+                    r#"{"error":"ce fichier n'est pas un modèle de genres Neezer"}"#
+                        .as_bytes()
+                        .to_vec(),
+                );
+            }
+            ok(SHARE_PREVIEW.to_owned())
+        }
+        ("POST", "/api/genre/share/import") => {
+            let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
+            let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            if value
+                .get("file")
+                .and_then(|file| file.get("format"))
+                .is_none()
+            {
+                return (
+                    400,
+                    r#"{"error":"ce fichier n'est pas un modèle de genres Neezer"}"#
+                        .as_bytes()
+                        .to_vec(),
+                );
+            }
+            let head = value.get("head").and_then(|v| v.as_bool()) == Some(true);
+            let tags = value.get("tags").and_then(|v| v.as_bool()) == Some(true);
+            if tags {
+                state.share_running = true;
+                state.share_polls = 0;
+            }
+            let head = if head { r#""head":{"ok":true},"# } else { "" };
+            ok(format!(r#"{{{head}"job":{}}}"#, share_job(&state)))
+        }
+        ("GET", "/api/genre/share/import") => {
+            let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
+            if state.share_running {
+                state.share_polls += 1;
+                if state.share_polls >= state.share_steps {
+                    state.share_running = false;
+                }
+            }
+            ok(share_job(&state))
+        }
+        ("POST", "/api/genre/extractor") => {
+            let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
+            // `request.files.getlist("files")`: the part's NAME is what the
+            // route reads, so the fake refuses any other, as the server does.
+            if !body.contains("Content-Disposition: form-data; name=\"files\"; filename=\"") {
+                return (400, r#"{"error":"no file"}"#.as_bytes().to_vec());
+            }
+            state.extractor = Some("discogs-effnet-bsdynamic-1.onnx".to_owned());
+            ok(format!(
+                r#"{{"ok":true,"extractor":{}}}"#,
+                extractor(&state)
+            ))
+        }
+        ("DELETE", "/api/genre/extractor") => {
+            let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
+            if state.extractor.take().is_none() {
+                return (
+                    404,
+                    r#"{"error":"no uploaded extractor to remove"}"#.as_bytes().to_vec(),
+                );
+            }
+            ok(format!(
+                r#"{{"ok":true,"extractor":{}}}"#,
+                extractor(&state)
+            ))
+        }
+        ("GET", "/api/explorer") => {
+            let state = state.lock().unwrap_or_else(|err| err.into_inner());
+            ok(explorer(&state))
+        }
+        ("PUT", "/api/explorer") => {
+            let mut state = state.lock().unwrap_or_else(|err| err.into_inner());
+            let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            state.explorer = (
+                value
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true),
+                value
+                    .get("archive")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                value.get("pool").and_then(|v| v.as_u64()).unwrap_or(40) as u32,
+            );
+            ok(explorer(&state))
+        }
         ("GET", _) if route.starts_with("/api/genre/track/") => {
             ok(r#"{"track":"","tag":null,"scores":[]}"#.to_owned())
         }

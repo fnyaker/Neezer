@@ -814,6 +814,26 @@ impl Api {
         path: &Path,
         file_name: &str,
     ) -> Result<serde_json::Value, ApiError> {
+        self.upload_form("/upload", "files", path, file_name).await
+    }
+
+    /// ONE file streamed from disk as a one-part `multipart/form-data` body,
+    /// `fd.append(field, file)` POSTed to `route` — what [`Api::upload_file`]
+    /// does for `/upload`, for every route that takes a browser's `FormData`
+    /// (`POST /api/genre/extractor`, `api.genreExtractorUpload`).
+    ///
+    /// The rules are [`Api::upload_file`]'s, all of them: the form is written
+    /// beside the file and removed whatever the outcome, never retried, the
+    /// `Bulk` lane with `X-NS-Background` (a send of minutes yields to what the
+    /// person plays, rule 1), a deadline that grows with the size, no redirect
+    /// followed, and the answer decoded through `nz_model::decode`.
+    pub(crate) async fn upload_form(
+        &self,
+        route: &str,
+        field: &str,
+        path: &Path,
+        file_name: &str,
+    ) -> Result<serde_json::Value, ApiError> {
         let boundary = format!(
             "neezer-{:016x}{:016x}",
             self.jitter(),
@@ -822,9 +842,13 @@ impl Api {
                 .map_or(0, |d| d.as_nanos() as u64)
         );
         let wrapper = upload_wrapper_path(path);
-        let result = self
-            .upload_through(path, &wrapper, file_name, &boundary)
-            .await;
+        let form = Form {
+            route,
+            field,
+            file_name,
+            boundary: &boundary,
+        };
+        let result = self.upload_through(path, &wrapper, &form).await;
         let _ = tokio::fs::remove_file(&wrapper).await;
         result
     }
@@ -833,13 +857,18 @@ impl Api {
         &self,
         path: &Path,
         wrapper: &Path,
-        file_name: &str,
-        boundary: &str,
+        form: &Form<'_>,
     ) -> Result<serde_json::Value, ApiError> {
+        let Form {
+            route,
+            field,
+            file_name,
+            boundary,
+        } = *form;
         let local = |error: std::io::Error| {
             ApiError::Invalid(format!("fichier illisible ({file_name}) : {error}"))
         };
-        let (head, tail) = multipart_frame(boundary, file_name);
+        let (head, tail) = multipart_frame(boundary, field, file_name);
         {
             use tokio::io::AsyncWriteExt as _;
             let mut out = tokio::fs::File::create(wrapper).await.map_err(local)?;
@@ -856,7 +885,7 @@ impl Api {
         let deadline = Duration::from_secs((length / 16_384).clamp(60, 7_200));
 
         let guard = self.gates.acquire(Lane::Bulk).await;
-        let url = self.hop(self.endpoint("/upload"))?;
+        let url = self.hop(self.endpoint(route))?;
         let request = self
             .http
             .request(Method::POST, url)
@@ -898,7 +927,7 @@ impl Api {
         if !(200..300).contains(&status) {
             return Err(self.classify(status, &headers, &body, Lane::Bulk));
         }
-        nz_model::decode::from_str(&body).map_err(|err| ApiError::Decode(format!("/upload: {err}")))
+        nz_model::decode::from_str(&body).map_err(|err| ApiError::Decode(format!("{route}: {err}")))
     }
 
     /// A GET whose answer is BYTES: an archived sleeve (`/api/cover/<id>`).
@@ -2088,17 +2117,27 @@ fn upload_wrapper_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// One multipart upload: where it goes, under which field, and its frame.
+#[derive(Clone, Copy)]
+struct Form<'a> {
+    route: &'a str,
+    field: &'a str,
+    file_name: &'a str,
+    boundary: &'a str,
+}
+
 /// The bytes around the file of a one-part `multipart/form-data` body, as a
-/// browser's `FormData` writes `fd.append("files", file)`: the name's quotes
+/// browser's `FormData` writes `fd.append(field, file)`: the name's quotes
 /// become `%22` and its line breaks `%0A`/`%0D` (the HTML standard's escape),
-/// so a hostile file name cannot close the header or add one.
-fn multipart_frame(boundary: &str, file_name: &str) -> (Vec<u8>, Vec<u8>) {
+/// so a hostile file name cannot close the header or add one. `field` is the
+/// caller's own constant (`"files"`), never a person's text.
+fn multipart_frame(boundary: &str, field: &str, file_name: &str) -> (Vec<u8>, Vec<u8>) {
     let escaped = file_name
         .replace('"', "%22")
         .replace('\r', "%0D")
         .replace('\n', "%0A");
     let head = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{escaped}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{escaped}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
     );
     let tail = format!("\r\n--{boundary}--\r\n");
     (head.into_bytes(), tail.into_bytes())

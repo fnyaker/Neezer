@@ -99,6 +99,20 @@ impl Api {
         self.get_value("/track-shares").await
     }
 
+    /// `DELETE /api/track/<id>/share` — the share sheet's « Révoquer »: every
+    /// live link this account holds for the title (`ShareSheet.svelte#revokeLink`).
+    /// No body, as the SPA sends it.
+    pub async fn revoke_track_shares_of(&self, id: &str) -> Result<(), ApiError> {
+        self.send::<serde_json::Value, serde_json::Value>(
+            Lane::User,
+            Method::DELETE,
+            &format!("/track/{}/share", encode(id)),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// `DELETE /api/track-shares/<id>` — cut one of this account's links;
     /// somebody else's reads as not found.
     pub async fn revoke_track_share(&self, id: &str) -> Result<(), ApiError> {

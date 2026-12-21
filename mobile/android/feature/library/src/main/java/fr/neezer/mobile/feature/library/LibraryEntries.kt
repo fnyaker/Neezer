@@ -256,6 +256,9 @@ fun LibraryEntry(
                 cancel = model::cancelDeadDelete,
                 replace = { row -> TrackActions.openReplace(row, nav) },
                 more = { row -> TrackActions.open(row, nav) },
+                showSuggestions = model::showSuggestions,
+                retrySuggestions = model::wantSuggestions,
+                pick = model::pickSuggestion,
             ),
             historyItems = {
                 rememberHistoryItems(

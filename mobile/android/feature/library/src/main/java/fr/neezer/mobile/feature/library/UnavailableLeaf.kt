@@ -14,15 +14,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -43,10 +48,12 @@ import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzPaneEnter
 import fr.neezer.mobile.designsystem.NzRowTitle
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDangerInk
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.designsystem.nzPaneEnter
+import uniffi.nz_ffi.ReplaceCandidate
 import uniffi.nz_ffi.TrackRow
 
 /** What « Indisponibles » does with its rows (`UnavailableList.svelte`). */
@@ -57,7 +64,36 @@ class DeadActions(
     val cancel: () -> Unit = {},
     val replace: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
+    /** A row reached the screen on a wide window: ask its stand-ins once. */
+    val showSuggestions: (String) -> Unit = {},
+    /** « Réessayer » of a row whose stand-ins could not be asked. */
+    val retrySuggestions: (String) -> Unit = {},
+    /** An inline stand-in's « Remplacer ». */
+    val pick: (TrackRow, ReplaceCandidate) -> Unit = { _, _ -> },
 )
+
+/**
+ * `UnavailableList.svelte`'s `DESKTOP` query, `(min-width: 1000px) and
+ * (hover: hover) and (pointer: fine)`: the inline stand-ins are a desktop's —
+ * a 1 000 dp window with a mouse (a tablet on a keyboard dock, ChromeOS, a
+ * desktop mode). A phone shows none and asks none, exactly like the web's.
+ */
+internal const val DEAD_WIDE_DP = 1000
+
+@Composable
+private fun rememberDeadWide(): Boolean {
+    val width = LocalConfiguration.current.screenWidthDp
+    return remember(width) { width >= DEAD_WIDE_DP && hasFinePointer() }
+}
+
+/** A real (not virtual) mouse or touchpad is attached: `pointer: fine`. */
+private fun hasFinePointer(): Boolean = runCatching {
+    android.view.InputDevice.getDeviceIds().any { id ->
+        android.view.InputDevice.getDevice(id)?.let { device ->
+            !device.isVirtual && device.supportsSource(android.view.InputDevice.SOURCE_MOUSE)
+        } == true
+    }
+}.getOrDefault(false)
 
 /**
  * « Indisponibles » as the web's phone draws it (`UnavailableList.svelte`): a
@@ -92,13 +128,21 @@ internal fun LazyListScope.deadRows(
         val row = window.rowAt(index)
         if (row == null) {
             SkeletonRow(modifier = enter)
-        } else {
+        } else if (row.key !in state.deadDropped) {
+            // A dropped row (replaced inline, `drop`) draws nothing until the
+            // list is read again at the end of its job.
             DeadRow(
                 row = row,
                 place = state.unavailablePlaces.getOrNull(row.position.toInt())
                     ?: state.unavailablePlaces.getOrNull(index).orEmpty(),
                 checked = row.key in state.deadSelected,
-                busy = state.deadProgress != null,
+                busy = state.deadProgress != null || row.key in state.deadReplacing,
+                suggestions = state.deadSuggestions[row.key],
+                pending = when {
+                    row.key in state.deadReplacing -> "Remplacement…"
+                    state.deadProgress != null && row.key in state.deadSelected -> "Suppression…"
+                    else -> null
+                },
                 actions = actions,
                 modifier = enter.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),
             )
@@ -283,10 +327,14 @@ private fun DeadRow(
     place: String,
     checked: Boolean,
     busy: Boolean,
+    suggestions: DeadSuggestions?,
+    pending: String?,
     actions: DeadActions,
     modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
+    val wide = rememberDeadWide()
+    val offered = wide && !suggestions?.candidates.isNullOrEmpty()
     Row(
         modifier
             .fillMaxWidth()
@@ -330,7 +378,112 @@ private fun DeadRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        ReplacePill(enabled = !busy, onClick = { actions.replace(row) })
+        if (wide) {
+            LaunchedEffect(row.key) { actions.showSuggestions(row.key) }
+            DeadSuggestionsStrip(row, suggestions, pending, actions)
+        }
+        ReplacePill(enabled = !busy, offered = offered, onClick = { actions.replace(row) })
+    }
+}
+
+/**
+ * `.sugs`: the row's safest stand-ins, inline (`UnavailableList.svelte`, the
+ * desktop's « one click » swap). The phase is swapped in place (`NzSwap`: the
+ * new one fades in, nothing moves): a still block while asked, the chips, or
+ * the cause with « Réessayer ».
+ */
+@Composable
+private fun DeadSuggestionsStrip(
+    row: TrackRow,
+    suggestions: DeadSuggestions?,
+    pending: String?,
+    actions: DeadActions,
+) {
+    val colors = Sillon.colors
+    val candidates = suggestions?.candidates
+    val phase = when {
+        pending != null -> pending
+        suggestions == null || (candidates == null && !suggestions.failed) -> "loading"
+        suggestions.failed -> "failed"
+        candidates.isNullOrEmpty() -> "none"
+        else -> "ready"
+    }
+    NzSwap(targetState = phase, label = "dead-suggestions", modifier = Modifier.widthIn(max = 540.dp)) { shown ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        ) {
+            when (shown) {
+                "loading" -> Box(
+                    Modifier
+                        .width(220.dp)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.s2.copy(alpha = 0.6f)),
+                )
+                "ready" -> candidates.orEmpty().forEach { candidate ->
+                    SuggestionChip(candidate = candidate, onClick = { actions.pick(row, candidate) })
+                }
+                "failed" -> {
+                    Text("Suggestions indisponibles", style = Sillon.type.rowSub, color = colors.dim, maxLines = 1)
+                    NzButton(
+                        text = "Réessayer",
+                        kind = NzButtonKind.Ghost,
+                        onClick = { actions.retrySuggestions(row.key) },
+                    )
+                }
+                "none" -> Text("Pas de correspondance sûre", style = Sillon.type.rowSub, color = colors.dim, maxLines = 1)
+                else -> Text(shown.toString(), style = Sillon.type.rowSub, color = colors.dim, maxLines = 1)
+            }
+        }
+    }
+}
+
+/**
+ * `.sug`: one stand-in — its album (or title), « artiste · durée », and the
+ * accent « Remplacer ». The web's audition button is not here: an audio path
+ * is the player's (the sheet's own rule, `ReplaceSheet.kt`).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SuggestionChip(candidate: ReplaceCandidate, onClick: () -> Unit) {
+    val colors = Sillon.colors
+    Row(
+        Modifier
+            .widthIn(min = 200.dp, max = 260.dp)
+            .heightIn(min = NzMinTouchTarget)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.s2)
+            .combinedClickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Remplacer par « ${candidate.title} »" }
+            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                when {
+                    candidate.source != "deezer" && candidate.source != "local" ->
+                        Icon(NzGlyph.Youtube, size = 11.dp, tint = colors.dim, contentDescription = candidate.source)
+                    candidate.local ->
+                        Icon(NzGlyph.CloudOff, size = 11.dp, tint = colors.dim, contentDescription = "Fichier local")
+                }
+                Text(
+                    candidate.album.ifBlank { candidate.title },
+                    style = Sillon.type.label,
+                    color = colors.tx,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val sub = buildList {
+                if (candidate.artists.isNotBlank()) add(candidate.artists)
+                if (candidate.durationS > 0u) add(nzDuration(candidate.durationS.toInt()))
+            }.joinToString(" · ")
+            Text(sub, style = Sillon.type.rowSub, color = colors.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(NzGlyph.Check, size = 14.dp, tint = colors.acText)
+        Text("Remplacer", style = Sillon.type.label, color = colors.acText, maxLines = 1, softWrap = false)
     }
 }
 
@@ -340,7 +493,7 @@ private fun DeadRow(
  * The pill is 36 dp tall, its target 48.
  */
 @Composable
-private fun ReplacePill(enabled: Boolean, onClick: () -> Unit) {
+private fun ReplacePill(enabled: Boolean, offered: Boolean = false, onClick: () -> Unit) {
     val colors = Sillon.colors
     Box(
         Modifier
@@ -358,8 +511,13 @@ private fun ReplacePill(enabled: Boolean, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(NzGlyph.Refresh, size = 16.dp, tint = colors.tx)
-            Text("Remplacer", style = Sillon.type.label, color = colors.tx, maxLines = 1, softWrap = false)
+            // `.more`: « Autres choix » once the safest stand-ins are inline.
+            if (offered) {
+                Text("Autres choix", style = Sillon.type.label, color = colors.tx, maxLines = 1, softWrap = false)
+            } else {
+                Icon(NzGlyph.Refresh, size = 16.dp, tint = colors.tx)
+                Text("Remplacer", style = Sillon.type.label, color = colors.tx, maxLines = 1, softWrap = false)
+            }
         }
     }
 }

@@ -27,8 +27,12 @@ interface SharePort {
     /** `POST /api/track/<id>/share`: mints the link (or hands back the live one). */
     suspend fun createLink(key: String): TrackShareData
 
-    /** `DELETE /api/track-shares/<id>`: the public page stops answering. */
-    suspend fun revoke(linkId: String)
+    /**
+     * `DELETE /api/track/<id>/share`: every live link of the title stops
+     * answering — the SPA's route (`ShareSheet.svelte#revokeLink`), named by
+     * the title, not by the link.
+     */
+    suspend fun revoke(key: String)
 
     /** `GET /api/share/file/<id>?fmt=` into [path], on the `Bulk` lane. */
     suspend fun downloadFile(key: String, fmt: String?, path: String): Long
@@ -38,12 +42,18 @@ interface SharePort {
 
     /** `GET /api/share/clip/<id>?start=&end=&fmt=` into [path] (`User` lane for a preview). */
     suspend fun downloadClip(key: String, start: Double, end: Double, fmt: String, path: String, preview: Boolean): Long
+
+    /**
+     * `GET /api/podcast/episode/<id>/markers`: the episode's markers, in seconds,
+     * ticked along the top of « Extrait » (`ShareSheet.svelte#loadEpisodeMarkers`).
+     */
+    suspend fun episodeMarkers(episodeId: String): List<Double>
 }
 
 class NzSharePort(private val screens: Screens) : SharePort {
     override suspend fun link(key: String): TrackShareData? = screens.trackShare(key)
     override suspend fun createLink(key: String): TrackShareData = screens.createTrackShare(key)
-    override suspend fun revoke(linkId: String) = screens.revokeSharedLink(linkId)
+    override suspend fun revoke(key: String) = screens.revokeTrackShare(key)
     override suspend fun downloadFile(key: String, fmt: String?, path: String): Long =
         screens.downloadShareFile(key, fmt, path).toLong()
     override suspend fun waveform(key: String): ShareWaveformData = screens.shareWaveform(key)
@@ -55,6 +65,8 @@ class NzSharePort(private val screens: Screens) : SharePort {
         path: String,
         preview: Boolean,
     ): Long = screens.downloadShareClip(key, start, end, fmt, path, preview).toLong()
+    override suspend fun episodeMarkers(episodeId: String): List<Double> =
+        screens.podcastLoadEpisodeMarkers(episodeId).map { it.positionMs.toDouble() / 1000.0 }
 }
 
 /**
@@ -109,6 +121,8 @@ class ShareSheetModel(
         /** The clip is being cut for the preview. */
         val previewLoading: Boolean = false,
         val format: Format,
+        /** A podcast episode's markers (seconds): ticks along the top of the timeline. */
+        val markers: List<Double> = emptyList(),
     )
 
     /** One « Format » choice: what the server is asked for (`null`: the archive). */
@@ -172,7 +186,29 @@ class ShareSheetModel(
     private var previewed: Pair<Double, Double>? = null
 
     init {
-        if (podcast) loadWave() else loadLink()
+        if (podcast) {
+            loadWave()
+            loadMarkers()
+        } else {
+            loadLink()
+        }
+    }
+
+    /**
+     * One read when an episode's sheet opens, the web's. Markers are a nicety: a
+     * failure leaves the timeline as it is, without a word (`markers.js`).
+     */
+    private fun loadMarkers() {
+        scope.launch {
+            val marks = try {
+                withContext(io) { port.episodeMarkers(row.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            _state.update { it.copy(clip = it.clip.copy(markers = marks.filter { m -> m.isFinite() && m >= 0 })) }
+        }
     }
 
     fun setMode(mode: Mode) {
@@ -413,12 +449,11 @@ class ShareSheetModel(
     /** « Révoquer », confirmed: one `DELETE`, and the page is dead on its next request. */
     fun revoke() {
         val now = _state.value
-        val link = now.link ?: return
-        if (now.linkBusy) return
+        if (now.link == null || now.linkBusy) return
         _state.update { it.copy(linkBusy = true) }
         scope.launch {
             try {
-                withContext(io) { port.revoke(link.id) }
+                withContext(io) { port.revoke(row.id) }
                 _state.update { it.copy(link = null, linkBusy = false, confirmRevoke = false) }
                 toast("Lien révoqué")
             } catch (e: CancellationException) {

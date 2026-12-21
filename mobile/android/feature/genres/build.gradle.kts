@@ -66,6 +66,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.kotlinx.coroutines.android)
+    // `rememberLauncherForActivityResult` (the model file's export/import and
+    // the extractor's upload pick their files through the system picker).
+    implementation(libs.androidx.activity.compose)
 
     // --- JVM tests -----------------------------------------------------------
     testImplementation(libs.junit)

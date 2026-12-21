@@ -237,7 +237,7 @@ pub fn view<V: Render>(
                     .gap(rems(0.5))
                     .text_size(rems(0.6875))
                     .text_color(theme::secondary(cx))
-                    .child(SharedString::from(model.clone()))
+                    .child(SharedString::from(model.filename.clone()))
                     .child(div().flex_1())
                     .child(
                         button(

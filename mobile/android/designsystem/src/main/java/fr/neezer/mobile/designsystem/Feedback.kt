@@ -381,6 +381,8 @@ fun EmptyState(
     framed: Boolean = false,
     /** The action's glyph (`<Icon name="search">` before « Explorer »). */
     actionGlyph: NzGlyph? = null,
+    /** Off while the action runs (`disabled={tagging}`): a second tap starts nothing. */
+    actionEnabled: Boolean = true,
 ) {
     val colors = Sillon.colors
     Column(
@@ -462,7 +464,7 @@ fun EmptyState(
         }
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(NzSpacing.xs))
-            NzButton(text = actionLabel, onClick = onAction, glyph = actionGlyph)
+            NzButton(text = actionLabel, onClick = onAction, glyph = actionGlyph, enabled = actionEnabled)
         }
     }
 }

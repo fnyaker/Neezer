@@ -18,7 +18,9 @@
 //! | [`Studio::bulk_preview`], [`Studio::bulk_apply`] | `GenreBulkSheet.svelte` |
 //! | [`Studio::model_tab`], [`Studio::start_training`], [`Studio::training`], [`Studio::send_head`], [`Studio::disable_head`], [`Studio::relabel_start`] | the *Modèle* tab, `lib/genre/health.js`, `lib/genre/trainer.js` |
 //! | [`Studio::start_measure`], [`Studio::measure`], [`Studio::stop_measure`] | `lib/genre/measure.js` through `lib/analysis/runner.js` |
-//! | [`Studio::extractor_test`], [`Studio::extractor_test_start`] | `GenreExtractor.svelte` |
+//! | [`Studio::extractor_test`], [`Studio::extractor_test_start`], [`Studio::extractor_upload`], [`Studio::extractor_delete`] | `GenreExtractor.svelte` |
+//! | [`Studio::share_export`], [`Studio::share_preview`], [`Studio::share_import`], [`Studio::share_status`] | `Genres.svelte`'s « Partager le modèle » |
+//! | [`Studio::explorer`], [`Studio::explorer_save`] | `GenreLibrary.svelte`'s « Exploration automatique » |
 //!
 //! # One object per process, because its state IS the studio
 //!
@@ -72,9 +74,10 @@ pub use train::{
 };
 pub use view::{
     BulkAppliedView, BulkCountsView, BulkPreviewView, BulkRowView, CandidateView, CandidatesView,
-    CauseView, ClassView, ConfusionView, ConstructionView, EmbedJobView, ExtractorTestView,
-    ExtractorView, FailureRowView, HeadView, HealthView, ModelTabView, ModelView, RankedTagView,
-    RelabelView, StudioView, TagView, TrackTagView, TreeRowView, TreeView,
+    CauseView, ClassView, ConfusionView, ConstructionView, EmbedJobView, ExplorerView,
+    ExtractorTestView, ExtractorView, FailureRowView, HeadView, HealthView, ModelTabView,
+    ModelView, RankedTagView, RelabelView, ShareHeadView, ShareImportView, ShareJobView,
+    SharePreviewView, StudioView, TagView, TrackTagView, TreeRowView, TreeView,
 };
 
 use crate::core::{Core, CoreError};
@@ -89,6 +92,46 @@ pub const CANDIDATES_PAGE: u32 = 40;
 /// How many references' scores are kept for the ranker (a page of candidates and
 /// a handful of tag sheets; the oldest goes when a new one arrives).
 pub const SCORE_CACHE_MAX: usize = 96;
+
+/// The largest model file the page reads (`Genres.svelte#SHARE_MAX_BYTES`).
+pub const SHARE_MAX_BYTES: u64 = 48 * 1024 * 1024;
+/// `pickShare`'s two local refusals, word for word.
+pub const SHARE_TOO_LARGE: &str = "Fichier trop volumineux";
+pub const SHARE_NOT_A_MODEL: &str = "Ce fichier n'est pas un modèle de genres";
+/// `GenreExtractor.svelte#pick` and `api.genreExtractorUpload`'s words.
+pub const EXTRACTOR_NOT_ONNX: &str = "Il faut un fichier .onnx";
+pub const EXTRACTOR_TOO_LARGE: &str = "Fichier trop volumineux (limite du serveur)";
+
+/// The model file on this device, parsed — the page's `JSON.parse(await
+/// f.text())` behind its size check. Read and parsed off the async workers: a
+/// 48 MB document is a quarter of a second of CPU.
+async fn read_share_file(path: &str) -> Result<serde_json::Value, CoreError> {
+    let path = std::path::PathBuf::from(path);
+    let unreadable = |error: std::io::Error| CoreError::Invalid {
+        detail: format!("fichier illisible : {error}"),
+    };
+    let size = tokio::fs::metadata(&path).await.map_err(unreadable)?.len();
+    if size > SHARE_MAX_BYTES {
+        return Err(CoreError::Invalid {
+            detail: SHARE_TOO_LARGE.to_owned(),
+        });
+    }
+    let parsed = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&path)?;
+        Ok::<_, std::io::Error>(serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    })
+    .await
+    .map_err(|error| CoreError::Internal {
+        detail: format!("lecture du fichier interrompue : {error}"),
+    })?
+    .map_err(unreadable)?;
+    match parsed {
+        Some(file @ serde_json::Value::Object(_)) => Ok(file),
+        _ => Err(CoreError::Invalid {
+            detail: SHARE_NOT_A_MODEL.to_owned(),
+        }),
+    }
+}
 
 /// The two orders the server offers (`/genre/candidates?sort=`).
 pub const SORT_PLAYS: &str = "plays";
@@ -880,6 +923,158 @@ impl Studio {
         self.inner.core.note_genre_traffic(&api, before);
         answer?;
         self.extractor_test().await
+    }
+
+    // --- the extractor file (`GenreExtractor.svelte`) -------------------------
+
+    /// `POST /api/genre/extractor` — install the operator's own ONNX extractor
+    /// from a file on this device (`GenreExtractor.svelte#pick`): ONE request,
+    /// one multipart part named `files`.
+    ///
+    /// A name that is not `.onnx` is refused HERE, with the page's words and
+    /// zero requests. The send is `nz-api`'s `upload_form`: the `Bulk` lane, on
+    /// purpose — an ~18 MB send that takes a minute on a mobile link is exactly
+    /// the work rule 1 makes yield to the track playing, as `upload_file` does
+    /// for an audio file; the person sees « Envoi… » meanwhile. A `413` (a proxy
+    /// or the server's own cap) is the page's « Fichier trop volumineux (limite
+    /// du serveur) ». The answer's `extractor` replaces the device's copy of it.
+    pub async fn extractor_upload(
+        &self,
+        path: &str,
+        name: &str,
+    ) -> Result<ExtractorView, CoreError> {
+        if !name.to_ascii_lowercase().ends_with(".onnx") {
+            return Err(CoreError::Invalid {
+                detail: EXTRACTOR_NOT_ONNX.to_owned(),
+            });
+        }
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::extractor_upload(&api, std::path::Path::new(path), name).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        let info = answer.map_err(|cause| match cause {
+            CoreError::Server { status: 413, .. } => CoreError::Invalid {
+                detail: EXTRACTOR_TOO_LARGE.to_owned(),
+            },
+            other => other,
+        })?;
+        wire::Snapshot::write(&self.inner.core, |snapshot| {
+            if let Some(status) = snapshot.status.as_mut() {
+                status.extractor = info.clone();
+            }
+        });
+        Ok(ExtractorView::of(&info))
+    }
+
+    /// `DELETE /api/genre/extractor` — remove the uploaded extractor (the page
+    /// asks first). ONE request, no body.
+    pub async fn extractor_delete(&self) -> Result<(), CoreError> {
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::extractor_delete(&api).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        answer
+    }
+
+    // --- the model as a file (`Genres.svelte`, « Partager le modèle ») -------
+
+    /// `GET /api/genre/share/export` — the genres, the labels and the active
+    /// head as ONE file, written at `destination` (the screen then copies it
+    /// where the person chose). ONE request, the `User` lane (the person tapped
+    /// « Exporter » and waits); its byte count.
+    pub async fn share_export(&self, destination: &str) -> Result<u64, CoreError> {
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::share_export(&api, std::path::Path::new(destination)).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        answer
+    }
+
+    /// `POST /api/genre/share/preview` — what the picked file would do here.
+    ///
+    /// The page's two local refusals come first, with its words and ZERO
+    /// requests: a file over [`SHARE_MAX_BYTES`] (« Fichier trop volumineux »)
+    /// and one that is not JSON (« Ce fichier n'est pas un modèle de genres »).
+    /// Then ONE request with the parsed file as its body, as `pickShare` sends.
+    /// The file is read again by [`Studio::share_import`]: a 48 MB document
+    /// parsed into memory is not kept between two taps.
+    pub async fn share_preview(
+        &self,
+        path: &str,
+        name: &str,
+    ) -> Result<SharePreviewView, CoreError> {
+        let file = read_share_file(path).await?;
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::share_preview(&api, &file).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        let preview = answer?;
+        Ok(view::share_preview_of(name, &preview))
+    }
+
+    /// `POST /api/genre/share/import` with `{file, head, tags}` — ONE request
+    /// (`Genres.svelte#importShare`). Nothing chosen is refused here, as the
+    /// page's disabled button refuses it. The labels are a SERVER job: the
+    /// answer carries its first state, [`Studio::share_status`] follows it.
+    pub async fn share_import(
+        &self,
+        path: &str,
+        head: bool,
+        tags: bool,
+    ) -> Result<ShareImportView, CoreError> {
+        if !(head || tags) {
+            return Err(CoreError::Invalid {
+                detail: "rien à importer".to_owned(),
+            });
+        }
+        let file = read_share_file(path).await?;
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::share_import(&api, &file, head, tags).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        let imported = answer?;
+        Ok(ShareImportView {
+            head: imported.head.is_some(),
+            job: imported.job.as_ref().map(ShareJobView::of),
+        })
+    }
+
+    /// `GET /api/genre/share/import` — the labels' import job (a poll while it
+    /// runs, and the page's one read on open to pick up a running import).
+    pub async fn share_status(&self) -> Result<ShareJobView, CoreError> {
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::share_status(&api).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        Ok(ShareJobView::of(&answer?))
+    }
+
+    // --- the background explorer (`GenreLibrary.svelte`) ---------------------
+
+    /// `GET /api/explorer` — « Exploration automatique »'s switches and state.
+    pub async fn explorer(&self) -> Result<ExplorerView, CoreError> {
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::explorer(&api, None).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        Ok(ExplorerView::of(&answer?))
+    }
+
+    /// `PUT /api/explorer` with `{enabled, archive, pool}` — the card's
+    /// `saveExplorer` (the screen debounces it, as the page does). The answer
+    /// is the whole state again, which replaces the card's.
+    pub async fn explorer_save(
+        &self,
+        enabled: bool,
+        archive: bool,
+        pool: u32,
+    ) -> Result<ExplorerView, CoreError> {
+        let settings = serde_json::json!({ "enabled": enabled, "archive": archive, "pool": pool });
+        let api = self.inner.core.genres_api()?;
+        let before = wire::totals(&api);
+        let answer = wire::explorer(&api, Some(&settings)).await;
+        self.inner.core.note_genre_traffic(&api, before);
+        Ok(ExplorerView::of(&answer?))
     }
 
     // --- the trainer --------------------------------------------------------

@@ -8,7 +8,9 @@ use serde_json::Value;
 use crate::client::Api;
 use crate::error::ApiError;
 use crate::lanes::Lane;
-use nz_model::{FavoriteIds, MyAlbums, MyArtists, MyDislikes, MyFavorites, MyLocal, PlaylistList};
+use nz_model::{
+    DislikeAnswer, FavoriteIds, MyAlbums, MyArtists, MyDislikes, MyFavorites, MyLocal, PlaylistList,
+};
 
 /// `POST /api/download`'s answer: how much of the batch the archive queue took.
 /// `dropped` is not an error — the queue is bounded on purpose, and reporting it
@@ -99,9 +101,12 @@ impl Api {
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the
     /// mixes, with what sounds almost the same. `on: false` brings it back.
-    pub async fn dislike(&self, reference: &str, on: bool) -> Result<(), ApiError> {
+    ///
+    /// The answer may name the artist behind three dislikes
+    /// ([`DislikeAnswer::artist_hint`]), for « Ne plus le recommander ».
+    pub async fn dislike(&self, reference: &str, on: bool) -> Result<DislikeAnswer, ApiError> {
         let body = serde_json::json!({ "id": reference, "on": on });
-        self.send_none(Method::POST, "/dislike", &body).await
+        self.send_json(Method::POST, "/dislike", &body).await
     }
 
     /// `POST /api/download` — pre-archive a set of tracks now.

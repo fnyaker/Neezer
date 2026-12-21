@@ -54,6 +54,8 @@ import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
+import fr.neezer.mobile.feature.trackactions.ListContext
+import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
 import uniffi.nz_ffi.TrackRow
 
 /** What a shelf page's controls do. */
@@ -85,6 +87,8 @@ fun ReleaseShelfScreen(
     state: ReleaseShelfModel.State,
     actions: ShelfActions,
     modifier: Modifier = Modifier,
+    /** The context « Lire » plays the shelf under: `releases` and the shelf's kind. */
+    playContext: ListContext? = null,
 ) {
     val colors = Sillon.colors
     val type = Sillon.type
@@ -144,7 +148,12 @@ fun ReleaseShelfScreen(
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        NzButton(text = "Lire", glyph = NzGlyph.Play, onClick = actions.playAll, enabled = state.rowCount > 0)
+                        // « Pause » while THIS shelf plays (`releases`/<shelf kind>).
+                        NzPlayAllButton(
+                            context = playContext,
+                            onPlay = actions.playAll,
+                            enabled = state.rowCount > 0,
+                        )
                         NzButton(
                             text = "Mélanger",
                             glyph = NzGlyph.Shuffle,

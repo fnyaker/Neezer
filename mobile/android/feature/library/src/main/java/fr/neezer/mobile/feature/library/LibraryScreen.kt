@@ -73,6 +73,8 @@ import fr.neezer.mobile.feature.playlist.ExportActions
 import fr.neezer.mobile.feature.playlist.ExportSheet
 import fr.neezer.mobile.feature.playlist.ArchiveJob
 import fr.neezer.mobile.feature.playlist.ExportUi
+import fr.neezer.mobile.feature.trackactions.ListContext
+import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.TrackRow
@@ -575,10 +577,12 @@ private fun LeafTools(
                     verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    NzButton(
-                        text = "Tout lire",
-                        onClick = { actions.playLeaf(LibraryLeaf.Favorites) },
-                        glyph = NzGlyph.Play,
+                    // « Pause » while the favourites play (`LibraryModel.playAll`
+                    // queues them under `favorites`/`favorites`).
+                    NzPlayAllButton(
+                        context = ListContext(LibraryModel.CONTEXT_FAVORITES, LibraryModel.CONTEXT_FAVORITES),
+                        onPlay = { actions.playLeaf(LibraryLeaf.Favorites) },
+                        label = "Tout lire",
                     )
                     NzButton(
                         text = "Mélanger",
@@ -650,10 +654,10 @@ private fun LeafTools(
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        NzButton(
-                            text = "Tout lire",
-                            onClick = { actions.playLeaf(LibraryLeaf.Local) },
-                            glyph = NzGlyph.Play,
+                        NzPlayAllButton(
+                            context = ListContext(LibraryModel.CONTEXT_LOCAL, LibraryModel.CONTEXT_LOCAL),
+                            onPlay = { actions.playLeaf(LibraryLeaf.Local) },
+                            label = "Tout lire",
                         )
                         MonoLine(plural(count, "fichier", "fichiers"))
                     }
@@ -667,10 +671,10 @@ private fun LeafTools(
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        NzButton(
-                            text = "Tout lire",
-                            onClick = { actions.playLeaf(LibraryLeaf.Downloaded) },
-                            glyph = NzGlyph.Play,
+                        NzPlayAllButton(
+                            context = ListContext(LibraryModel.CONTEXT_DOWNLOADS, LibraryModel.CONTEXT_DOWNLOADS),
+                            onPlay = { actions.playLeaf(LibraryLeaf.Downloaded) },
+                            label = "Tout lire",
                         )
                         MonoLine("${plural(count, "titre", "titres")} · hors-ligne")
                     }

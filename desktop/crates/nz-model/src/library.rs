@@ -30,6 +30,34 @@ pub type MyAlbums = AlbumList;
 /// carries the `plays`, `tracks` and `starred` this list adds.
 pub type MyArtists = ArtistList;
 
+/// `POST /api/dislike` — what the server says back (`neezer/dislikes.py`).
+///
+/// `artist_hint` comes with the THIRD title of one artist the person turned
+/// down, while that artist is not muted yet: the SPA then offers « Ne plus le
+/// recommander » (`lib/actions.js#toggleDislike`), which posts the hint's
+/// `provider` and `id` to `/api/discover/mute`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DislikeAnswer {
+    #[serde(default)]
+    pub disliked: bool,
+    #[serde(default)]
+    pub artist_hint: Option<ArtistHint>,
+}
+
+/// The artist behind several dislikes: what `/api/discover/mute` names, and the
+/// words of the toast.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArtistHint {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub count: u32,
+}
+
 /// `/api/me/favorite-ids` — the ids of everything starred, for heart state.
 ///
 /// Every array holds the same key the routes use: a Deezer number as a string

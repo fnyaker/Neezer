@@ -22,6 +22,10 @@ internal object GenresCopy {
     const val TITLE = "Studio de genres"
     const val LOADING = "Chargement du studio…"
     const val NO_CANDIDATES = "Plus rien à étiqueter pour l'instant."
+    const val RELOAD = "Recharger"
+
+    /** A manual « Recharger » that finds the same empty queue (`Genres.svelte`). */
+    const val STILL_NOTHING = "Toujours rien à étiqueter"
     const val SORT_PLAYS = "Les plus écoutés"
     const val SORT_ACTIVE = "Là où le modèle hésite"
     const val SEARCH_HINT = "Chercher un genre"

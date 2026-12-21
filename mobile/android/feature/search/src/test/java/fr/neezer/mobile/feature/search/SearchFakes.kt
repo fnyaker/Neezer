@@ -142,6 +142,23 @@ class FakeSearchService(
 
     override fun isAdmin(): Boolean = admin
 
+    /**
+     * `/api/transcribe/status`'s ready count. Three by default, so a member is
+     * offered « Podcasts » as on a server that has transcripts.
+     */
+    var readyCount = 3
+    var statusFailure: Exception? = null
+    var statusReads = 0
+    var cachedPages = 0
+
+    override suspend fun transcriptsReady(): Int {
+        statusReads++
+        statusFailure?.let { throw it }
+        return readyCount
+    }
+
+    override fun cachedTranscriptPages(): Int = cachedPages
+
     /** The provider ids subscribed, in order; a non-null failure is thrown instead. */
     val subscribed = mutableListOf<String>()
     var subscribeFailure: Exception? = null

@@ -49,6 +49,45 @@ pub const RETRY_DELAYS_S: [u64; 3] = [2, 5, 10];
 /// (`MixerNote::Cut`), and for a body short of its length.
 pub const CUT_SENTENCE: &str = "flux coupé avant la fin du titre";
 
+/// The web's sentence for a title the probe found dead (`Player.svelte#probeCurrent`:
+/// `failCurrentTrack("Titre indisponible — vous pouvez le remplacer")`).
+pub const UNAVAILABLE_SENTENCE: &str = "Titre indisponible — vous pouvez le remplacer";
+
+/// What a `GET /api/track/<id>/probe` answer changes, as `Player.svelte#probeCurrent`
+/// reads it — in its order:
+///
+/// 1. a provider's refusal (`cause`: `deezer-*`, the whole queue would meet it)
+///    and 2. a YouTube refusal (`youtube-*`, this title alone) — both only when
+///    the answer is not itself a verdict (`available !== false`, `refusal.js`):
+///    the cause the stream would have carried in `X-NS-Error`, handed to the
+///    same policy as if it had;
+/// 3. `available: false`: the title is dead — it ends there, no more retries,
+///    with [`UNAVAILABLE_SENTENCE`];
+/// 4. anything else (available, an unknown cause): `None`, the normal recovery
+///    carries on — « a bad minute must never condemn a good track ».
+pub fn probe_cause(probe: &nz_model::TrackProbe) -> Option<SourceError> {
+    if !probe.available {
+        return Some(SourceError::Message(UNAVAILABLE_SENTENCE.to_owned()));
+    }
+    let code = probe.cause.as_deref()?;
+    provider_refusal(code)?;
+    Some(SourceError::Provider {
+        status: 503,
+        message: format!("{code}: probe"),
+    })
+}
+
+/// Whether the failure already carries the server's own refusal code
+/// (`X-NS-Error`): the stream said what a probe would (its `cause` IS that
+/// header), so nothing is asked again — the web asks only because an `<audio>`
+/// element cannot read the header.
+pub fn refused(cause: Option<&SourceError>) -> bool {
+    matches!(
+        cause,
+        Some(SourceError::Provider { message, .. }) if provider_refusal(message).is_some()
+    )
+}
+
 /// The engine's sentences for a body that stopped (`nz-audio`'s `source.rs`
 /// and `decode.rs#classify`): a link that broke, never the title's fault.
 fn is_cut(message: &str) -> bool {
@@ -350,6 +389,47 @@ mod tests {
             "the person's retry is retried, not stalled at once"
         );
         assert_eq!(faults.skips(), 1, "the streak survives a command");
+    }
+
+    /// The probe's answer, read in `Player.svelte#probeCurrent`'s order: a
+    /// refusal code first (only when the answer is not a verdict), then the
+    /// verdict, else nothing — the recovery goes on.
+    #[test]
+    fn a_probe_answer_is_read_in_the_webs_order() {
+        let probe = |available: bool, cause: Option<&str>| nz_model::TrackProbe {
+            available,
+            reason: None,
+            cause: cause.map(str::to_owned),
+        };
+        assert_eq!(
+            probe_cause(&probe(false, None)),
+            Some(SourceError::Message(UNAVAILABLE_SENTENCE.to_owned()))
+        );
+        // `refusal.js`: a verdict wins over a cause.
+        assert_eq!(
+            probe_cause(&probe(false, Some("deezer-unreachable"))),
+            Some(SourceError::Message(UNAVAILABLE_SENTENCE.to_owned()))
+        );
+        let deezer = probe_cause(&probe(true, Some("deezer-disabled"))).expect("a refusal");
+        assert!(Faults::provider_wide(Some(&deezer)));
+        assert_eq!(
+            Faults::cause_text(Some(&deezer)),
+            "Deezer est désactivé sur le serveur"
+        );
+        let youtube = probe_cause(&probe(true, Some("youtube-denied"))).expect("a refusal");
+        assert!(!Faults::provider_wide(Some(&youtube)));
+        assert_eq!(
+            Faults::skip_text(Some(&youtube)),
+            "YouTube n'est pas autorisé pour ce compte : titre passé"
+        );
+        assert_eq!(probe_cause(&probe(true, None)), None);
+        assert_eq!(probe_cause(&probe(true, Some("something-new"))), None);
+        // A verdict is final: never retried.
+        assert!(!Faults::retryable(
+            probe_cause(&probe(false, None)).as_ref()
+        ));
+        assert!(refused(Some(&deezer)));
+        assert!(!refused(Some(&SourceError::Offline)));
     }
 
     /// The 5xx/4xx distinction is the whole point of keeping the typed cause.

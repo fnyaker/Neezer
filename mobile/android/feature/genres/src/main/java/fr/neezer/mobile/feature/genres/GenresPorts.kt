@@ -5,6 +5,8 @@ import uniffi.nz_ffi.GenreBulkApplied
 import uniffi.nz_ffi.GenreBulkPreview
 import uniffi.nz_ffi.GenreCandidates
 import uniffi.nz_ffi.GenreEmbedJob
+import uniffi.nz_ffi.GenreExplorer
+import uniffi.nz_ffi.GenreExtractor
 import uniffi.nz_ffi.GenreExtractorTest
 import uniffi.nz_ffi.GenreListener
 import uniffi.nz_ffi.GenreMeasure
@@ -13,6 +15,9 @@ import uniffi.nz_ffi.GenreModelTab
 import uniffi.nz_ffi.GenreRankedTag
 import uniffi.nz_ffi.GenreRelabelJob
 import uniffi.nz_ffi.GenreSent
+import uniffi.nz_ffi.GenreShareImported
+import uniffi.nz_ffi.GenreShareJob
+import uniffi.nz_ffi.GenreSharePreview
 import uniffi.nz_ffi.GenreStudio
 import uniffi.nz_ffi.GenreTrackSheet
 import uniffi.nz_ffi.GenreTraining
@@ -119,6 +124,21 @@ interface GenresService {
     suspend fun extractorTest(): GenreExtractorTest
     suspend fun extractorTestStart(): GenreExtractorTest
 
+    /** `POST /genre/extractor` : le fichier préparé à [path], sous le nom choisi. */
+    suspend fun extractorUpload(path: String, name: String): GenreExtractor
+    suspend fun extractorDelete()
+
+    // -- le modèle comme fichier (« Partager le modèle ») ---------------------
+    /** `GET /genre/share/export`, écrit à [path] ; sa taille. */
+    suspend fun shareExport(path: String): ULong
+    suspend fun sharePreview(path: String, name: String): GenreSharePreview
+    suspend fun shareImport(path: String, head: Boolean, tags: Boolean): GenreShareImported
+    suspend fun shareStatus(): GenreShareJob
+
+    // -- l'exploration automatique -------------------------------------------
+    suspend fun explorer(): GenreExplorer
+    suspend fun explorerSave(enabled: Boolean, archive: Boolean, pool: UInt): GenreExplorer
+
     // -- l'entraînement (thread bulk, progression + causes) ------------------
     fun training(): GenreTraining
     suspend fun trainStart(mode: String, selfTrain: Boolean)
@@ -223,6 +243,26 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
 
     override suspend fun extractorTestStart(): GenreExtractorTest =
         screens.genreExtractorTestStart()
+
+    override suspend fun extractorUpload(path: String, name: String): GenreExtractor =
+        screens.genreExtractorUpload(path, name)
+
+    override suspend fun extractorDelete() = screens.genreExtractorDelete()
+
+    override suspend fun shareExport(path: String): ULong = screens.genreShareExport(path)
+
+    override suspend fun sharePreview(path: String, name: String): GenreSharePreview =
+        screens.genreSharePreview(path, name)
+
+    override suspend fun shareImport(path: String, head: Boolean, tags: Boolean): GenreShareImported =
+        screens.genreShareImport(path, head, tags)
+
+    override suspend fun shareStatus(): GenreShareJob = screens.genreShareStatus()
+
+    override suspend fun explorer(): GenreExplorer = screens.genreExplorer()
+
+    override suspend fun explorerSave(enabled: Boolean, archive: Boolean, pool: UInt): GenreExplorer =
+        screens.genreExplorerSave(enabled, archive, pool)
 
     override fun training(): GenreTraining = screens.genreTraining()
 

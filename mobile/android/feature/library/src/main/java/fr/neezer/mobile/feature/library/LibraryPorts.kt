@@ -135,6 +135,21 @@ interface LibraryService {
     suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport =
         throw UnsupportedOperationException("Suppression indisponible")
 
+    /**
+     * `GET /api/replace/candidates/<id>?best=<n>` — ONE request: a dead row's
+     * safest stand-ins (`UnavailableList.svelte#pump` → `api.bestReplacements`).
+     */
+    suspend fun bestReplacements(key: String, n: Int): List<uniffi.nz_ffi.ReplaceCandidate> =
+        throw UnsupportedOperationException("Suggestions indisponibles")
+
+    /** `POST /api/replace` — one inline « Remplacer » (`lib/replace.js#applyReplacement`). */
+    suspend fun replace(key: String, candidate: String): uniffi.nz_ffi.MutationReport =
+        throw UnsupportedOperationException("Remplacement indisponible")
+
+    /** `GET /api/replace/status/<job>` — how that replacement is going. */
+    suspend fun replaceStatus(job: String): uniffi.nz_ffi.MutationReport =
+        throw UnsupportedOperationException("Remplacement indisponible")
+
     /** The ids only: every heart, and the car's counter. */
     suspend fun favoriteIds(): FavoriteIdsData
 
@@ -235,6 +250,20 @@ class NzLibraryService(
         screens.deleteTracks(keys)
 
     override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport = screens.deleteStatus(job)
+
+    override suspend fun bestReplacements(key: String, n: Int): List<uniffi.nz_ffi.ReplaceCandidate> =
+        screens.bestReplacements(key, n.toUInt())
+
+    // A replacement rewrites the favourites, the playlists and the albums that
+    // held the title (`TrackActionsPorts.kt`'s REWRITTEN): those shelves move.
+    override suspend fun replace(key: String, candidate: String): uniffi.nz_ffi.MutationReport =
+        fr.neezer.mobile.bridge.NzLibrary.after(
+            fr.neezer.mobile.bridge.NzShelf.Favorites,
+            fr.neezer.mobile.bridge.NzShelf.Playlists,
+            fr.neezer.mobile.bridge.NzShelf.Albums,
+        ) { screens.replace(key, candidate) }
+
+    override suspend fun replaceStatus(job: String): uniffi.nz_ffi.MutationReport = screens.replaceStatus(job)
 
     override suspend fun favoriteIds(): FavoriteIdsData = screens.favoriteIds()
 }

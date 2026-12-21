@@ -290,7 +290,6 @@ const CANDIDATES: &str = r#"{"query":"Ascenseur Ouverture",
 fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String, Vec<u8>) {
     let json = "Content-Type: application/json";
     let ok = |body: &str| (200, json.to_owned(), body.as_bytes().to_vec());
-    let _ = body;
     match (method, route) {
         ("GET", "/api/version") => ok(r#"{"version":"9.9.9","build":"fake"}"#),
         ("POST", "/api/login") => (
@@ -301,6 +300,15 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("GET", "/api/me") => ok(ME),
         ("GET", "/api/me/playlists") => ok(PLAYLISTS),
         ("POST", "/api/favorite") => ok(r#"{"ok":true,"favorite":true}"#),
+        // `neezer/dislikes.py`: the third title of one artist names the artist,
+        // here the title `deezer:3`; `count` is the server's own.
+        ("POST", "/api/dislike")
+            if body.contains(r#""id":"3""#) && body.contains(r#""on":true"#) =>
+        {
+            ok(
+                r#"{"disliked":true,"artist_hint":{"provider":"deezer","id":"42","name":"Ascenseur","count":3}}"#,
+            )
+        }
         ("POST", "/api/dislike") => ok(r#"{"ok":true,"disliked":true}"#),
         // The REAL server's answer (`webui#create_playlist`, the
         // `playlist-created` fixture): no title, no track count. The old fake
@@ -313,7 +321,15 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
             ok(r#"{"ok":true,"added":1,"version":3,"nb_tracks":5}"#)
         }
         ("GET", route) if route.starts_with("/api/replace/candidates/") => {
-            if path.contains("q=") {
+            if path.contains("best=") {
+                // `?best=n`: the server's other shape (`fallback`/`youtube`).
+                ok(r#"{"query":"Ascenseur Ouverture","candidates":[
+                  {"id":"44444444-4444-4444-8444-444444444444","deezer_id":"44444444-4444-4444-8444-444444444444",
+                   "title":"Ouverture","duration":181,"local":true,
+                   "artist":{"deezer_id":"42","name":"Ascenseur"},
+                   "album":{"deezer_id":"bbbbbbbb-1111-4111-8111-111111111111","title":"Le matin","cover":null}}],
+                  "fallback":null,"youtube":false}"#)
+            } else if path.contains("q=") {
                 ok(r#"{"query":"June","candidates":[],"fallback_auto":"youtube"}"#)
             } else {
                 ok(CANDIDATES)
@@ -329,6 +345,16 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 "kept":[{"id":"deezer:9002","reason":"playable"}],"missing":[],"done":2,"total":2}"#,
         ),
         ("DELETE", route) if route.starts_with("/api/local/") => ok(r#"{"ok":true}"#),
+        // `availability.py#delete_track`: `409` when a source still has it,
+        // else the job that takes it out of the lists.
+        ("DELETE", "/api/track/9009") => (
+            409,
+            json.to_owned(),
+            br#"{"error":"track is available","reason":"playable"}"#.to_vec(),
+        ),
+        ("DELETE", route) if route.starts_with("/api/track/") => {
+            ok(r#"{"ok":true,"job":"job-delete-one","reason":"unavailable"}"#)
+        }
         ("GET", route) if route.starts_with("/api/track/") && route.ends_with("/share") => {
             ok(r#"{"link":null}"#)
         }
@@ -345,6 +371,10 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 "expires":null,"last_used":null,
                 "track":{"id":"3000169","title":"Hiver","artist":null,"album":null,"cover":null}}]}"#),
         ("DELETE", route) if route.starts_with("/api/track-shares/") => ok(r#"{"revoked":1}"#),
+        // `trackshare.py#track_share_revoke`: how many live links were cut.
+        ("DELETE", route) if route.starts_with("/api/track/") && route.ends_with("/share") => {
+            ok(r#"{"revoked":1}"#)
+        }
         ("GET", route) if route.starts_with("/api/share/waveform/") => {
             ok(r#"{"peaks":[0,0.5,1,7],"duration":181.5}"#)
         }

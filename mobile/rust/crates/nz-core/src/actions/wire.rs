@@ -11,6 +11,8 @@
 //! | [`add_to_playlist`] | `lib/actions.js#addTrackToPlaylist` |
 //! | [`create_playlist`] | `PlaylistPicker.svelte#submit` → `createPlaylistFrom` |
 //! | [`replace_candidates`] | `ReplaceSheet.svelte#load` |
+//! | [`best_replacements`] | `UnavailableList.svelte#pump` (`?best=2`) |
+//! | [`delete_track`] | `ReplaceSheet.svelte#removeTrack` (`DELETE /track/<id>`) |
 //! | [`replace`] | `lib/replace.js#applyReplacement` |
 //! | [`replace_status`] | `lib/replace.js#pollJob` |
 //! | [`delete_tracks`] | `UnavailableList.svelte#deleteSelected` (`/tracks/delete`) |
@@ -27,7 +29,7 @@
 //! other lot of the phone already parses, so a row has one reader.
 
 use nz_api::{Api, Lane, Method};
-use nz_model::{Playlist, Track};
+use nz_model::{ArtistHint, Playlist, Track};
 
 use crate::core::CoreError;
 
@@ -64,9 +66,17 @@ pub(super) async fn favorite(api: &Api, reference: &str, on: bool) -> Result<(),
 }
 
 /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
-pub(super) async fn dislike(api: &Api, reference: &str, on: bool) -> Result<(), CoreError> {
-    api.dislike(reference, on).await?;
-    Ok(())
+/// The answer names the artist behind three dislikes, when there is one to
+/// offer muting (`lib/actions.js#toggleDislike`).
+pub(super) async fn dislike(
+    api: &Api,
+    reference: &str,
+    on: bool,
+) -> Result<Option<ArtistHint>, CoreError> {
+    let answer = api.dislike(reference, on).await?;
+    Ok(answer
+        .artist_hint
+        .filter(|hint| on && !hint.provider.is_empty() && !hint.id.is_empty()))
 }
 
 /// `POST /api/playlist/<id>/tracks` — append. **No `version`**: the cross-screen
@@ -124,6 +134,30 @@ pub(super) async fn replace_candidates(
     api.replacement_candidates(reference, fallbacks, query)
         .await
         .map_err(CoreError::from)
+}
+
+/// `GET /api/replace/candidates/<id>?best=<n>` — only the matches safe enough
+/// to apply in one click (`UnavailableList.svelte#pump` → `api.bestReplacements`).
+pub(super) async fn best_replacements(
+    api: &Api,
+    reference: &str,
+    n: u32,
+) -> Result<nz_model::ReplaceCandidates, CoreError> {
+    api.best_replacements(reference, n)
+        .await
+        .map_err(CoreError::from)
+}
+
+/// `DELETE /api/track/<id>` — the replacement sheet's « Supprimer ce titre »
+/// (`ReplaceSheet.svelte#removeTrack` → `api.deleteTrack`). The server checked
+/// BOTH sources before it answered: a `200` means gone (`409` means one of them
+/// still has it), and the job only takes it out of the lists.
+pub(super) async fn delete_track(api: &Api, reference: &str) -> Result<Option<String>, CoreError> {
+    let answer = api.delete_track(reference).await.map_err(CoreError::from)?;
+    Ok(answer
+        .get("job")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned))
 }
 
 /// `POST /api/replace` — swap it everywhere. Answers the job handle: the rewrite

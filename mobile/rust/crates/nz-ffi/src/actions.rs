@@ -41,6 +41,18 @@ pub struct MenuPerson {
     pub name: String,
 }
 
+/// The artist behind a third « Je n'aime pas » (`POST /api/dislike`'s
+/// `artist_hint`): the toast offers « Ne plus le recommander », which hands
+/// `provider` and `id` to `mute_artist` (`POST /api/discover/mute`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DislikeArtistHint {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    /// How many of this artist's titles the person turned down.
+    pub count: u32,
+}
+
 /// The last playlist a title was added to: the menu's one-tap shortcut.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct LastPlaylist {
@@ -558,11 +570,19 @@ impl Screens {
     }
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
-    pub async fn dislike(&self, key: String) -> Result<(), NzError> {
-        self.core()
+    /// `Some` when this is the third title of an artist not muted yet.
+    pub async fn dislike(&self, key: String) -> Result<Option<DislikeArtistHint>, NzError> {
+        let hint = self
+            .core()
             .set_track_dislike(&key, true)
             .await
-            .map_err(NzError::from)
+            .map_err(NzError::from)?;
+        Ok(hint.map(|hint| DislikeArtistHint {
+            provider: hint.provider,
+            id: hint.id,
+            name: hint.name,
+            count: hint.count,
+        }))
     }
 
     /// Take "Je n'aime pas" back.
@@ -570,6 +590,7 @@ impl Screens {
         self.core()
             .set_track_dislike(&key, false)
             .await
+            .map(|_| ())
             .map_err(NzError::from)
     }
 
@@ -587,6 +608,21 @@ impl Screens {
             .replace_candidates(&key, &query, fallbacks)
             .await
             .map(ReplaceAnswer::from)
+            .map_err(NzError::from)
+    }
+
+    /// `GET /api/replace/candidates/<id>?best=<n>` — ONE request: only the
+    /// stand-ins safe enough for a one-click swap, best first (the inline
+    /// suggestions of « Indisponibles » on a wide screen).
+    pub async fn best_replacements(
+        &self,
+        key: String,
+        n: u32,
+    ) -> Result<Vec<ReplaceCandidate>, NzError> {
+        self.core()
+            .best_replacements(&key, n)
+            .await
+            .map(|candidates| candidates.into_iter().map(ReplaceCandidate::from).collect())
             .map_err(NzError::from)
     }
 
@@ -615,6 +651,18 @@ impl Screens {
     pub async fn delete_uploads(&self, keys: Vec<String>) -> Result<MutationReport, NzError> {
         self.core()
             .delete_uploads(&keys)
+            .await
+            .map(MutationReport::from)
+            .map_err(NzError::from)
+    }
+
+    /// `DELETE /api/track/<id>` — « Supprimer ce titre » of the replacement
+    /// sheet, ONE request. A `409` means a source still has it; a success is
+    /// the removal, and its job (read with `replace_status`) takes it out of
+    /// the lists.
+    pub async fn delete_track(&self, key: String) -> Result<MutationReport, NzError> {
+        self.core()
+            .delete_track(&key)
             .await
             .map(MutationReport::from)
             .map_err(NzError::from)
@@ -667,6 +715,15 @@ impl Screens {
     pub async fn revoke_shared_link(&self, id: String) -> Result<(), NzError> {
         self.core()
             .revoke_shared_link(&id)
+            .await
+            .map_err(NzError::from)
+    }
+
+    /// The share sheet's « Révoquer »: `DELETE /api/track/<id>/share`, the
+    /// SPA's route (every live link of the title).
+    pub async fn revoke_track_share(&self, key: String) -> Result<(), NzError> {
+        self.core()
+            .revoke_track_share(&key)
             .await
             .map_err(NzError::from)
     }

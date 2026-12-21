@@ -191,6 +191,12 @@ pub struct PlayerSnapshot {
     /// The queue's context kind (`flow`, `radio`, `album`…), `None` without one.
     #[uniffi(default = None)]
     pub context_kind: Option<String>,
+    /// The queue's context id, `None` without one: with `context_kind` it names
+    /// the list that plays, so its header's « Lire » pauses it instead of
+    /// restarting it (`PlayAllButton.svelte`). Defaulted so the Kotlin
+    /// constructors written before it stay valid.
+    #[uniffi(default = None)]
+    pub context_id: Option<String>,
 }
 
 /// The HOT read: atomics only, called by the progress bar each visible frame.
@@ -429,6 +435,7 @@ impl PlayerApi {
                 fault: None,
                 version: 0,
                 context_kind: None,
+                context_id: None,
             },
         }
     }
@@ -1024,6 +1031,7 @@ fn snapshot_of(snapshot: core::Snapshot) -> PlayerSnapshot {
         error: snapshot.error,
         fault: snapshot.fault,
         context_kind: snapshot.context_kind,
+        context_id: snapshot.context_id,
         version: snapshot.version,
     }
 }

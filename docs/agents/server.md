@@ -188,6 +188,15 @@ reaches as a parameter (`_offset_seconds`, `_seconds`), build generated HTML wit
 `string.Template` instead of an f-string/`%`/`+`, or let the value carry what the rule needs. If the
 line cannot be restructured, leave it intact and document it — never disable a rule.
 
+**Never touch a pre-existing flagged line just to annotate it** (measured 2026-12-21, PR #545). The
+nine Semgrep findings that stand on master are all bound by a protocol (Deezer's Blowfish, Last.fm's
+and Subsonic's MD5, the one-time legacy SHA-1 check…). Adding a `# nosemgrep: <id> -- why` to each
+put those lines in "code changed by this pull request": code scanning reported **9 new Semgrep
+alerts** and **2 new CodeQL high alerts** (`py/weak-sensitive-data-hashing` on the two MD5 lines), and
+both checks went red where #544 had been green. The commit was reverted. The job log's « Findings: 9 »
+on every run is that standing set, not something a PR introduced; compare it with master's count
+before acting.
+
 **Streaming interception** lives in `neezer/api/media.py` (`_ensure_deezer_archived`): first play
 archives the FLAC, then the existing transcode/cache/`send_file` path runs unchanged. The permanent
 FLAC archive is separate from neezer's capped `transcode_cache`.

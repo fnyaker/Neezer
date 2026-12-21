@@ -11,6 +11,7 @@
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
   import Icon from "../components/Icon.svelte";
+  import PlayAllButton from "../components/PlayAllButton.svelte";
   import { fadeIn } from "../lib/motion.js";
 
   export let params = {};
@@ -132,7 +133,7 @@
     </header>
 
     <div class="actions">
-      <button class="btn btn-primary" on:click={() => playAll()}><Icon name="play" size={15} /> Lire</button>
+      <PlayAllButton context={{ kind: "album", id }} onPlay={playAll} />
       <button class="btn btn-ghost" on:click={shufflePlay}><Icon name="shuffle" size={16} /> Mélanger</button>
       {#if !REMOTE}
         <button class="btn btn-ghost" on:click={downloadAll} disabled={dlBusy} aria-label="Télécharger l'album" title="Télécharger sur l'appareil (hors-ligne)"><Icon name="download" size={16} /> Télécharger</button>

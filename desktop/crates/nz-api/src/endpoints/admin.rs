@@ -461,10 +461,17 @@ impl Api {
         self.send_json(Method::PUT, "/genre/model", payload).await
     }
 
-    /// `DELETE /api/genre/model`.
+    /// `DELETE /api/genre/model`, with no body: the web's `genreModelDelete`
+    /// sends none (a `{}` here was a byte the web never sends).
     pub async fn genre_model_delete(&self) -> Result<(), ApiError> {
-        self.send_none(Method::DELETE, "/genre/model", &serde_json::json!({}))
-            .await
+        self.send::<(), Value>(
+            crate::lanes::Lane::User,
+            Method::DELETE,
+            "/genre/model",
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `POST /api/genre/share/preview` — what a shared model file would do.
@@ -473,13 +480,39 @@ impl Api {
             .await
     }
 
+    /// `GET /api/genre/share/export` — the model as a file (the genres, the
+    /// labels and the active head), written to `destination` as it arrives
+    /// (`destination.<ext>.part`, renamed once whole): a library's labels make
+    /// tens of MB, which a `Value` would hold twice in memory. The `User` lane:
+    /// the administrator tapped « Exporter » and waits for this file.
+    pub async fn genre_share_export_to(
+        &self,
+        destination: &std::path::Path,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<crate::client::DownloadReport, ApiError> {
+        self.download_to(
+            crate::lanes::Lane::User,
+            "/genre/share/export",
+            destination,
+            |_, _| {},
+            cancel,
+        )
+        .await
+    }
+
     /// `POST /api/genre/share/import` — import the model and apply it.
+    ///
+    /// The body is the SPA's `{ file, ...opts }` (`api.genreShareImport`):
+    /// the parsed file under `file`, beside `head` and `tags`. Merging the
+    /// file's own keys into the top level instead sent a body the server reads
+    /// `file` from and finds nothing in (`genreshare.py`, « ce fichier n'est pas
+    /// un modèle de genres Neezer »).
     pub async fn genre_share_import(
         &self,
         file: &Value,
         options: &Value,
     ) -> Result<Value, ApiError> {
-        let body = merge(file.clone(), options);
+        let body = merge(serde_json::json!({ "file": file }), options);
         self.send_json(Method::POST, "/genre/share/import", &body)
             .await
     }
@@ -554,10 +587,30 @@ impl Api {
         self.send_json(Method::POST, "/genre/bulk", &body).await
     }
 
-    /// `DELETE /api/genre/extractor` — remove the operator's own ONNX extractor.
-    pub async fn genre_extractor_delete(&self) -> Result<(), ApiError> {
-        self.send_none(Method::DELETE, "/genre/extractor", &serde_json::json!({}))
+    /// `POST /api/genre/extractor` — install the operator's own ONNX extractor
+    /// (`api.genreExtractorUpload`): ONE part named `files`, the file streamed
+    /// from disk ([`Api::upload_form`]'s rules: never retried, the `Bulk` lane).
+    /// The answer is `{ok, extractor}`.
+    pub async fn genre_extractor_upload(
+        &self,
+        path: &std::path::Path,
+        file_name: &str,
+    ) -> Result<Value, ApiError> {
+        self.upload_form("/genre/extractor", "files", path, file_name)
             .await
+    }
+
+    /// `DELETE /api/genre/extractor` — remove the operator's own ONNX extractor.
+    /// No body, as `api.genreExtractorDelete` sends none.
+    pub async fn genre_extractor_delete(&self) -> Result<(), ApiError> {
+        self.send::<(), Value>(
+            crate::lanes::Lane::User,
+            Method::DELETE,
+            "/genre/extractor",
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// `POST /api/genre/extractor/test` — the built-in sanity check on real

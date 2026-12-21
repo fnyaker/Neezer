@@ -609,7 +609,7 @@ private fun Header(state: SearchModel.State, actions: SearchActions) {
                     glyph = NzGlyph.Youtube,
                 )
             }
-            if (state.podcastsAvailable) {
+            if (state.podcastsAvailable && state.podcastMode) {
                 NzChip(
                     text = "Podcasts",
                     onClick = { actions.chooseScope(SearchScope.PODCASTS) },

@@ -34,6 +34,13 @@ pub const EPISODE: &str = "31254005-fa75-4784-805b-e3ade4d7a65a";
 /// The body the fake answers for a show's transcript ZIP.
 pub const TRANSCRIPTS_ZIP: &[u8] = b"PK\x03\x04 transcripts of Les Histoires";
 
+/// An episode whose transcript is not ready: its export is the server's `409`.
+pub const EPISODE_NOT_READY: &str = "0f4a1c2e-0000-4000-8000-000000000409";
+
+/// The body the fake answers for one episode's transcript file
+/// (`transcribe.py#episode_transcript_export`, `format=srt`).
+pub const EPISODE_TRANSCRIPT_SRT: &[u8] = b"1\n00:00:00,000 --> 00:00:04,000\nBonsoir.\n";
+
 /// One request the server was offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -335,6 +342,25 @@ fn episode_answer(method: &str, route: &str, query: &str, body: &str) -> (u16, V
     }
     if route.ends_with("/transcribe/stop") {
         return (204, Vec::new());
+    }
+    // One episode's rendered file: a ready transcript answers its bytes, an
+    // unknown format the server's own 400 (`_export_format`).
+    if route.ends_with("/transcript/export") {
+        if episode == EPISODE_NOT_READY {
+            return (
+                409,
+                r#"{"error":"pas encore de transcription","code":"not_ready"}"#
+                    .as_bytes()
+                    .to_vec(),
+            );
+        }
+        return match query_value(query, "format").as_deref() {
+            Some("txt" | "srt" | "vtt" | "md") => (200, EPISODE_TRANSCRIPT_SRT.to_vec()),
+            _ => (
+                400,
+                br#"{"error":"format inconnu","code":"format"}"#.to_vec(),
+            ),
+        };
     }
     if route.ends_with("/transcript") {
         return match method {

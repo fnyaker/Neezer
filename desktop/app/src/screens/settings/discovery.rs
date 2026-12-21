@@ -568,7 +568,7 @@ impl Screen {
         let runtime = self.runtime(cx);
         let restored = reference.clone();
         runtime.spawn(async move {
-            match api.dislike(&reference, false).await {
+            match api.dislike(&reference, false).await.map(|_| ()) {
                 Ok(()) => reply.send(super::Reply::Saved("Titre réintégré")),
                 Err(error) => {
                     let _ = restored;

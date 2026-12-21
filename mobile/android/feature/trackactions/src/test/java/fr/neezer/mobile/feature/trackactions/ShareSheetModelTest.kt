@@ -41,8 +41,8 @@ class ShareSheetModelTest {
             return (live ?: sample("tok")).also { live = it }
         }
 
-        override suspend fun revoke(linkId: String) {
-            calls += "DELETE $linkId"
+        override suspend fun revoke(key: String) {
+            calls += "DELETE $key"
             failRevoke?.let { throw it }
             live = null
         }
@@ -63,6 +63,16 @@ class ShareSheetModelTest {
             calls += "WAVE $key"
             failWave?.let { throw it }
             return wave
+        }
+
+        /** An episode's markers, in seconds (the FFI's milliseconds, converted). */
+        var marks: List<Double> = listOf(12.0, 95.5)
+        var failMarks: Exception? = null
+
+        override suspend fun episodeMarkers(episodeId: String): List<Double> {
+            calls += "MARKS $episodeId"
+            failMarks?.let { throw it }
+            return marks
         }
 
         override suspend fun downloadClip(
@@ -216,7 +226,7 @@ class ShareSheetModelTest {
         assertFalse(harness.model.state.value.confirmRevoke)
         harness.model.askRevoke()
         harness.model.revoke()
-        assertEquals("DELETE share-abc", port.calls.last())
+        assertEquals("the title is named, the SPA's route", "DELETE ${TrackActionsFixtures.ID}", port.calls.last())
         assertEquals(2, port.calls.size)
         assertNull(harness.model.state.value.link)
         assertFalse(harness.model.state.value.confirmRevoke)
@@ -248,7 +258,12 @@ class ShareSheetModelTest {
     fun anEpisodeOpensOnTheClipWithOneTimelineReadAndOffersNoMp3Transcode() {
         val harness = Harness(source = "podcast")
         assertEquals(ShareSheetModel.Mode.Clip, harness.model.state.value.mode)
-        assertEquals("no link read, one timeline", listOf("WAVE ${TrackActionsFixtures.ID}"), harness.port.calls)
+        assertEquals(
+            "no link read, one timeline, the markers once (`ShareSheet.svelte#loadEpisodeMarkers`)",
+            listOf("WAVE ${TrackActionsFixtures.ID}", "MARKS ${TrackActionsFixtures.ID}"),
+            harness.port.calls,
+        )
+        assertEquals(listOf(12.0, 95.5), harness.model.state.value.clip.markers)
         assertEquals(listOf("MP3 d'origine", "AAC"), harness.model.formats.map { it.label })
         harness.model.setMode(ShareSheetModel.Mode.Link)
         assertEquals(ShareSheetModel.Mode.Clip, harness.model.state.value.mode)
@@ -256,6 +271,17 @@ class ShareSheetModelTest {
         assertEquals("Ascenseur - Sinnerman.mp3", harness.model.fileName())
         harness.model.setMode(ShareSheetModel.Mode.Clip)
         assertEquals("the timeline is read once", 1, harness.port.calls.count { it.startsWith("WAVE") })
+    }
+
+    /** A title is not an episode: no markers read. A failed read leaves the timeline bare, silently. */
+    @Test
+    fun markersAreAnEpisodesOnlyAndANicety() {
+        val title = Harness()
+        title.model.setMode(ShareSheetModel.Mode.Clip)
+        assertTrue(title.port.calls.none { it.startsWith("MARKS") })
+        val failed = Harness(source = "podcast", port = FakePort().apply { failMarks = NzException.Offline() })
+        assertEquals(emptyList<Double>(), failed.model.state.value.clip.markers)
+        assertTrue("no toast for a nicety", failed.toasts.isEmpty())
     }
 
     @Test

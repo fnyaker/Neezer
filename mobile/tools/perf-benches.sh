@@ -44,7 +44,24 @@ single_failure() { # <log>
     [[ -n "$lines" && "$(wc -l <<<"$lines")" -eq 1 ]] && printf '%s\n' "$lines"
 }
 
+# Build first, in a Gradle of its own, then measure. The bench task used to
+# compile the release app (R8 included) in the SAME JVM that then sat at ~5 GB
+# for the 25 minutes of benches, while the emulator's qemu grew ~1.1 GB per
+# bench class (4.3 → 9.9 GB, host-side rendering); the 16 GB runner ran out of
+# memory on the 5th of 5 tests and was shut down (runs 50467706292,
+# 50604890922, 50700675522: « The runner has received a shutdown signal »,
+# MemAvailable 89 MB). This invocation exits, so its heap goes back to the
+# host; the Kotlin compiler runs in-process so no daemon outlives it either.
+# The measuring run below then finds every task up to date.
+prebuild() { # <log>
+    ANDROID_SERIAL="$serial" "${NZ_PERF_GRADLE:-nz_gradle_android}" \
+        :app:packageRelease :baselineprofile:packageBenchmarkRelease \
+        -PskipRust --no-daemon -Pkotlin.compiler.execution.strategy=in-process 2>&1 | tee "$1"
+    return "${PIPESTATUS[0]}"
+}
+
 mkdir -p "$work"
+prebuild "$work/prebuild.log" || { echo "perf-benches: the bench APKs did not build"; exit 1; }
 if run "$benches" "$work/benches-1.log"; then
     exit 0
 fi

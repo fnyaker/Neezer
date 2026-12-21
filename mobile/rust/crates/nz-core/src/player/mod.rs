@@ -113,6 +113,10 @@ const TICK: Duration = Duration::from_millis(1_000);
 const FADE_TICK: Duration = Duration::from_millis(100);
 /// The engine's event thread is woken this often to notice a close.
 const EVENT_TICK: Duration = Duration::from_millis(200);
+/// How long the row after the playing one must stay next before the server is
+/// asked to archive it (`Player.svelte`'s `ARCHIVE_DELAY`): a burst of
+/// « Suivant » asks for nothing.
+const ARCHIVE_DELAY_MS: u64 = 4_000;
 /// The queue is written at most this often while it moves.
 const PERSIST_EVERY_MS: u64 = 5_000;
 /// How long a quit waits for the listens already queued (`ListenOutbox`).
@@ -462,6 +466,10 @@ pub struct Snapshot {
     /// The queue's context kind (`flow`, `radio`, `album`…): the full-screen
     /// player's header says « Flow » for a Flow, like the web's `.ctx-k`.
     pub context_kind: Option<String>,
+    /// The queue's context id (an album's, a playlist's, a shelf's key), `None`
+    /// without one: a list header's « Lire » reads « Pause » while its own list
+    /// plays, like the web's `PlayAllButton.svelte` reads `$player.context`.
+    pub context_id: Option<String>,
 }
 
 /// The HOT read: atomics only.
@@ -917,6 +925,8 @@ enum Job {
     /// The sleep timer changed: « fin du titre » drops the next row's voice
     /// (the mixer would hand over to it), anything else puts it back.
     Sleep,
+    /// `GET /api/track/<id>/probe` answered for this row (`probe_once`).
+    Probed(String, nz_model::TrackProbe),
     Shutdown,
 }
 
@@ -966,6 +976,13 @@ struct Work {
     /// The load generation the row being opened (or primed) was asked under:
     /// a newer one abandons its priming round trip.
     gen_at: u64,
+    /// The last row the server was asked to probe (`Player.svelte`'s
+    /// `probedId`): one probe per row, never one per retry.
+    probed: Option<String>,
+    /// The last NEXT row the server was asked to archive, or is about to be
+    /// (`Player.svelte`'s `prefetchedId`), and when the ask is due.
+    archive_for: Option<String>,
+    archive_at: Option<(u64, String)>,
 }
 
 impl Player {
@@ -1126,6 +1143,9 @@ impl Player {
                 forgot: std::collections::HashSet::new(),
                 manual: false,
                 gen_at: 0,
+                probed: None,
+                archive_for: None,
+                archive_at: None,
             };
             std::thread::Builder::new()
                 .name("nz-player".to_owned())
@@ -1345,6 +1365,10 @@ impl Player {
             fault: machine.fault.clone(),
             version: machine.version,
             context_kind: machine.state.context().map(|context| context.kind.clone()),
+            context_id: machine
+                .state
+                .context()
+                .and_then(|context| context.id.clone()),
         };
         (snapshot, keys)
     }
@@ -1633,6 +1657,9 @@ impl Player {
             forgot: std::collections::HashSet::new(),
             manual: false,
             gen_at: 0,
+            probed: None,
+            archive_for: None,
+            archive_at: None,
         };
         self.report_progress(now, &mut work, true);
         self.perform(effects, now, Some(&mut work));
@@ -1774,6 +1801,11 @@ impl Player {
                 }
             }
             Job::Warmed(id) => self.preload_from_disk(&id, work),
+            Job::Probed(id, probe) => {
+                let now = self.now_ms();
+                self.probed(id, probe, now, work);
+                self.offer_work(work);
+            }
             Job::Trim => {
                 if self.ram.bytes() > 0 {
                     let next = {
@@ -1825,6 +1857,7 @@ impl Player {
         // (worker rule 4: counted bytes, never a process's RSS).
         self.core.set_queue_bytes(self.memory_bytes());
         self.offer_warm();
+        self.arm_archive(work);
         let version = self.queue_version();
         if version != work.last_queue_version {
             work.last_queue_version = version;
@@ -3046,6 +3079,12 @@ impl Player {
             machine.faults.failed(Some(&resolver), has_next, repeat_one)
         };
         let text = Faults::cause_text(Some(&resolver));
+        if action != fault::Action::Skip {
+            // The row stays (a retry, or a pause with its cause): ask the
+            // server what really happened, once — a dead title must not cost
+            // the whole ladder (`Player.svelte#recoverPlayback`).
+            self.probe_once(&id, &resolver, work);
+        }
         match action {
             fault::Action::Retry(delay) => {
                 {
@@ -3126,6 +3165,12 @@ impl Player {
             work.retry_at = None;
             self.retry_current(now, work);
         }
+        if let Some((at, id)) = work.archive_at.clone()
+            && now >= at
+        {
+            work.archive_at = None;
+            self.archive_next(&id);
+        }
         // An episode's position while it plays (a pause and a quit write it
         // through their own paths).
         self.report_progress(now, work, false);
@@ -3140,6 +3185,128 @@ impl Player {
     }
 
     /// Forgets every play-cache copy of a row; `true` when there was one.
+    /// `GET /api/track/<id>/probe`, once per row (`Player.svelte#probeCurrent`):
+    /// the first time a row fails and STAYS (a retry, a pause), the server is
+    /// asked whether the title is dead or the moment was bad. Asked off the
+    /// worker (the ladder keeps its clock); the answer comes back as
+    /// [`Job::Probed`]. Not asked — as on the web — offline, for a podcast,
+    /// for a copy on this device (`curIsBlob`), and not when the stream already
+    /// carried the server's own refusal code: the probe's `cause` IS that
+    /// `X-NS-Error`, which the web asks for only because `<audio>` cannot read
+    /// it.
+    fn probe_once(&self, id: &str, cause: &nz_audio::SourceError, work: &mut Work) {
+        if work.probed.as_deref() == Some(id) || fault::refused(Some(cause)) {
+            return;
+        }
+        let podcast = {
+            let machine = self.lock();
+            machine
+                .state
+                .current()
+                .is_some_and(|entry| entry.is_podcast())
+        };
+        if podcast
+            || !self.core.network().is_online()
+            || source::downloaded(&self.core, id).is_some()
+        {
+            return;
+        }
+        let Ok(api) = self.core.api() else {
+            return;
+        };
+        work.probed = Some(id.to_owned());
+        let jobs = self.jobs.clone();
+        let id = id.to_owned();
+        self.runtime_handle().spawn(async move {
+            // Could not ask (offline, a 5xx): the recovery carries on as
+            // before, and this row is not asked again.
+            if let Ok(probe) = api.probe_track(&id).await {
+                let _ = jobs.send(Job::Probed(id, probe));
+            }
+        });
+    }
+
+    /// The probe answered: a verdict ends the row now (no more retries), a
+    /// refusal code is handed to the policy as the stream would have carried
+    /// it, anything else leaves the recovery running (`fault::probe_cause`).
+    fn probed(&self, id: String, probe: nz_model::TrackProbe, now: u64, work: &mut Work) {
+        let current = {
+            let machine = self.lock();
+            machine
+                .state
+                .current()
+                .and_then(|entry| entry.reference())
+                .is_some_and(|reference| reference == id)
+        };
+        if !current {
+            // We already moved on (`curId !== id`).
+            return;
+        }
+        let Some(cause) = fault::probe_cause(&probe) else {
+            return;
+        };
+        tracing::info!(id = %id, cause = %cause, "probe: the server's answer ends the recovery");
+        work.retry_at = None;
+        work.retrying = None;
+        self.lock().retrying = false;
+        // A verdict, not an unreadable copy: no « forget it and ask again ».
+        work.forgot.insert(id.clone());
+        self.on_error(Some(id), Some(cause), now, work);
+    }
+
+    /// Arms `POST /api/download {ids:[next], why:"prefetch"}` for the row after
+    /// the playing one (`Player.svelte`'s archive timer): once per next row,
+    /// [`ARCHIVE_DELAY_MS`] after it became next, only online and only when the
+    /// title is not already on this device. Cheap: compares one reference
+    /// unless the next row changed.
+    fn arm_archive(&self, work: &mut Work) {
+        let next = {
+            let machine = self.lock();
+            machine
+                .state
+                .next_entry()
+                .filter(|entry| !entry.is_podcast())
+                .and_then(|entry| entry.reference().map(str::to_owned))
+        };
+        let Some(next) = next else {
+            return;
+        };
+        if work.archive_for.as_deref() == Some(next.as_str()) || !self.core.network().is_online() {
+            // Offline: nothing is armed, so the link coming back arms it.
+            return;
+        }
+        work.archive_for = Some(next.clone());
+        // A title on this device plays from it: the server has nothing to do.
+        work.archive_at = source::downloaded(&self.core, &next)
+            .is_none()
+            .then(|| (self.now_ms().saturating_add(ARCHIVE_DELAY_MS), next));
+    }
+
+    /// The archive timer fired: still the next row, still online → ONE request,
+    /// fire and forget (a failure costs nothing: playback archives anyway).
+    fn archive_next(&self, id: &str) {
+        let still_next = {
+            let machine = self.lock();
+            machine
+                .state
+                .next_entry()
+                .and_then(|entry| entry.reference())
+                .is_some_and(|reference| reference == id)
+        };
+        if !still_next || !self.core.network().is_online() {
+            return;
+        }
+        let Ok(api) = self.core.api() else {
+            return;
+        };
+        let id = id.to_owned();
+        self.runtime_handle().spawn(async move {
+            // The track about to be needed: ahead of the bulk archiving, behind
+            // nothing (`why: "prefetch"`, `workload.priority_from_name`).
+            let _ = api.download([id], "prefetch").await;
+        });
+    }
+
     fn forget_cached(&self, id: &str) -> bool {
         let track = nz_model::TrackId::new(id);
         let play_cache = self.core.cache().play_cache();

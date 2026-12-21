@@ -18,6 +18,8 @@
 //! | [`Core::set_dislike`] | `lib/actions.js#toggleDislike` |
 //! | [`Core::menu_playlists`], [`Core::add_to_playlist`], [`Core::create_playlist`] | `PlaylistPicker.svelte` + `lib/actions.js` |
 //! | [`Core::replace_candidates`], [`Core::replace`], [`Core::replace_status`] | `ReplaceSheet.svelte` + `lib/replace.js` |
+//! | [`Core::best_replacements`] | `UnavailableList.svelte`'s inline stand-ins (`?best=2`) |
+//! | [`Core::delete_track`] | `ReplaceSheet.svelte#removeTrack` (`DELETE /api/track/<id>`) |
 //! | [`Core::delete_uploads`], [`Core::delete_tracks`] | `DELETE /api/local/<id>`, `UnavailableList.svelte#deleteSelected` |
 //! | [`Core::share_link`] | the share sheet's link, `playlist_share.py` |
 //!
@@ -54,6 +56,7 @@ mod testing;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nz_api::Api;
+use nz_model::ArtistHint;
 
 use lanes::Flag;
 pub(crate) use lanes::WriteLanes;
@@ -371,7 +374,14 @@ impl Core {
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
     /// Optimistic, with the same rollback.
-    pub async fn set_track_dislike(&self, key: &str, on: bool) -> Result<(), CoreError> {
+    ///
+    /// `Some` names the artist whose third title this is, not muted yet: the
+    /// toast then offers « Ne plus le recommander » (`POST /api/discover/mute`).
+    pub async fn set_track_dislike(
+        &self,
+        key: &str,
+        on: bool,
+    ) -> Result<Option<ArtistHint>, CoreError> {
         self.patch_and_write(
             Flag::Dislike,
             key,
@@ -467,6 +477,48 @@ impl Core {
                     .filter(|auto| *auto)
                     .map(|_| "youtube".to_owned())
             }),
+        })
+    }
+
+    /// `GET /api/replace/candidates/<id>?best=<n>` — ONE request: only the
+    /// stand-ins safe enough for a one-click swap (same song, artist, version,
+    /// about the same length), best first. What « Indisponibles » shows inline
+    /// on a wide screen; the caller bounds how many rows ask at once
+    /// (`UnavailableList.svelte`: the rows on screen, two at a time).
+    pub async fn best_replacements(
+        &self,
+        key: &str,
+        n: u32,
+    ) -> Result<Vec<ReplaceCandidate>, CoreError> {
+        let answer = self
+            .spend(|api| {
+                let reference = reference_of(key).to_owned();
+                async move { wire::best_replacements(&api, &reference, n).await }
+            })
+            .await?;
+        Ok(answer
+            .candidates
+            .iter()
+            .filter_map(wire::candidate)
+            .collect())
+    }
+
+    /// `DELETE /api/track/<id>` — « Supprimer ce titre » of the replacement
+    /// sheet. ONE request. The server verified the title gone from both
+    /// sources before answering (a `409` otherwise), so a success IS the
+    /// removal; its job (followed with [`Core::replace_status`]) only takes it
+    /// out of the playlists and favourites.
+    pub async fn delete_track(&self, key: &str) -> Result<MutationReport, CoreError> {
+        let reference = reference_of(key).to_owned();
+        let job = self
+            .spend(|api| async move { wire::delete_track(&api, &reference).await })
+            .await?;
+        Ok(match job {
+            Some(job) => MutationReport::started(job),
+            None => MutationReport {
+                ok: true,
+                ..MutationReport::default()
+            },
         })
     }
 
@@ -623,6 +675,20 @@ impl Core {
             });
         }
         self.spend(|api| async move { Ok(api.revoke_track_share(&id).await?) })
+            .await
+    }
+
+    /// The share sheet's « Révoquer » (`ShareSheet.svelte#revokeLink`): ONE
+    /// `DELETE /api/track/<id>/share`, the SPA's own route — every live link of
+    /// the title, named by the title and not by a link id.
+    pub async fn revoke_track_share(&self, key: &str) -> Result<(), CoreError> {
+        let reference = reference_of(key).trim().to_owned();
+        if reference.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "titre inconnu".to_owned(),
+            });
+        }
+        self.spend(|api| async move { Ok(api.revoke_track_shares_of(&reference).await?) })
             .await
     }
 
@@ -844,19 +910,22 @@ impl Core {
     /// The optimistic write every mutating entry of this area uses: patch every
     /// open list row NOW, tell the surfaces, send the request, and patch back with
     /// the reason when it is refused.
-    async fn patch_and_write<P, R, F, Fut>(
+    ///
+    /// A tap superseded by a newer one sends nothing and answers `T::default()`.
+    async fn patch_and_write<T, P, R, F, Fut>(
         &self,
         flag: Flag,
         key: &str,
         patch: P,
         rollback: R,
         write: F,
-    ) -> Result<(), CoreError>
+    ) -> Result<T, CoreError>
     where
+        T: Default,
         P: Fn(&mut Row),
         R: Fn(&mut Row),
         F: FnOnce(Api) -> Fut,
-        Fut: std::future::Future<Output = Result<(), CoreError>>,
+        Fut: std::future::Future<Output = Result<T, CoreError>>,
     {
         // The number is taken before anything awaits: the lane's order is the
         // order of the taps (`lanes.rs`).
@@ -870,10 +939,10 @@ impl Core {
         if !ticket.is_latest() {
             // A newer tap on this heart is queued behind: it carries what the
             // person wants, so this one is not sent at all.
-            return Ok(());
+            return Ok(T::default());
         }
         match self.spend(write).await {
-            Ok(()) => Ok(()),
+            Ok(answer) => Ok(answer),
             Err(cause) => {
                 // Only the latest tap owns the row: an older refusal must not
                 // undo what a newer tap drew.
@@ -1169,6 +1238,41 @@ mod tests {
         assert!(!core.is_track_liked(&["deezer:3"]));
     }
 
+    /// `lib/actions.js#toggleDislike`: the server's `artist_hint` reaches the
+    /// surface, which offers « Ne plus le recommander »; an ordinary dislike and
+    /// an undo carry none.
+    #[tokio::test]
+    async fn a_third_dislike_names_its_artist() {
+        let (server, _dir, core) = testing::configured().await;
+        let hint = core
+            .set_track_dislike("deezer:3", true)
+            .await
+            .expect("disliked")
+            .expect("the server named the artist");
+        assert_eq!(
+            (
+                hint.provider.as_str(),
+                hint.id.as_str(),
+                hint.name.as_str(),
+                hint.count
+            ),
+            ("deezer", "42", "Ascenseur", 3)
+        );
+        assert_eq!(
+            core.set_track_dislike("deezer:1", true)
+                .await
+                .expect("disliked"),
+            None
+        );
+        assert_eq!(
+            core.set_track_dislike("deezer:3", false)
+                .await
+                .expect("undone"),
+            None
+        );
+        assert_eq!(server.routes(), ["POST /api/dislike"; 3]);
+    }
+
     /// The heart and the thumb are two flags: disliking a starred title leaves the
     /// star alone (the SPA keeps two stores, and so does this).
     #[tokio::test]
@@ -1443,6 +1547,50 @@ mod tests {
         assert_eq!(report.favorites, 1);
     }
 
+    /// « Supprimer ce titre » is `DELETE /api/track/<id>`, as the web sends it:
+    /// ONE request, no body, and its job is followed with the replacement's
+    /// status route. A `409` (a source still has it) is the error the sheet
+    /// spells « en fait disponible ».
+    #[tokio::test]
+    async fn deleting_one_title_is_one_delete_of_its_row() {
+        let (server, _dir, core) = testing::configured().await;
+        let report = core.delete_track("deezer:9001").await.expect("accepted");
+        assert_eq!(server.routes(), ["DELETE /api/track/9001"]);
+        assert_eq!(server.last_body("/api/track/9001").as_deref(), Some(""));
+        assert_eq!(report.job.as_deref(), Some("job-delete-one"));
+        assert!(report.running);
+
+        server.forget();
+        let refused = core.delete_track("deezer:9009").await;
+        assert!(
+            matches!(refused, Err(CoreError::Conflict { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            server.count(),
+            1,
+            "a refusal is not retried: {:?}",
+            server.routes()
+        );
+    }
+
+    /// The inline stand-ins of « Indisponibles »: ONE `?best=2` per row asked,
+    /// the server's `best` shape read into the sheet's own candidate.
+    #[tokio::test]
+    async fn the_safest_stand_ins_are_one_request_with_best() {
+        let (server, _dir, core) = testing::configured().await;
+        let best = core
+            .best_replacements("deezer:9001", 2)
+            .await
+            .expect("the safest matches");
+        assert_eq!(server.routes(), ["GET /api/replace/candidates/9001"]);
+        assert_eq!(server.hits()[0].path, "/api/replace/candidates/9001?best=2");
+        assert_eq!(best.len(), 1);
+        assert!(best[0].local);
+        assert_eq!(best[0].id, "44444444-4444-4444-8444-444444444444");
+        assert_eq!(best[0].artists, "Ascenseur");
+    }
+
     /// A bulk deletion reports each title it kept WITH its cause, never a count.
     #[tokio::test]
     async fn a_bulk_deletion_names_every_title_it_kept() {
@@ -1552,6 +1700,16 @@ mod tests {
         assert_eq!(link.url, format!("{}/t/track-token", server.base()));
         assert_eq!(link.expiry, "Sans expiration");
         assert_eq!(link.listened, "Pas encore écouté");
+
+        server.forget();
+        core.revoke_track_share("deezer:9001")
+            .await
+            .expect("revoked");
+        assert_eq!(
+            server.routes(),
+            ["DELETE /api/track/9001/share"],
+            "the sheet revokes by the title, the SPA's route"
+        );
 
         server.forget();
         let file = dir.path().join("partage").join("titre.m4a");

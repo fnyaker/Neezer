@@ -1301,6 +1301,16 @@ def main():
         "PROCESS, so a client's Nouveautés page is measured on a few thousand "
         "releases; the shipped server still answers its own 120",
     )
+    ap.add_argument(
+        "--unavailable",
+        type=int,
+        default=0,
+        metavar="N",
+        help="mark the last N of the 12 seeded tracks (ids[\"ids\"]) unavailable, the "
+        "verdict a failed Deezer resolve records (ids[\"unavailable\"]), so a client's "
+        "« Indisponibles » list, its probe (available: false) and its replacement sheet "
+        "answer real rows; the bench has no Deezer, so a deletion answers its 409",
+    )
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
@@ -1391,6 +1401,16 @@ def main():
             # ONE file for every row: the measure is "the download's set completes
             # and its bytes survive the install", not a per-title stream.
             Track.update(path=shared, last_modification=1700000000).execute()
+    if args.unavailable:
+        from neezer.db import Track
+        from neezer.deezer import ids as dzids
+        from neezer.deezer.library import mark_unavailable
+
+        with app.app_context():
+            dead = ids["ids"][-min(args.unavailable, len(ids["ids"])) :]
+            for sng in dead:
+                mark_unavailable(Track[dzids.track_uuid(sng)])
+            ids["unavailable"] = dead
     if args.archived:
         make_archived(app)
     if args.onboarding:

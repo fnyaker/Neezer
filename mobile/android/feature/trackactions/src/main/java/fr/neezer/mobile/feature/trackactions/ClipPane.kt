@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -328,6 +329,27 @@ private fun Timeline(
             }
             drawRoundRect(color, Offset(x, mid - h / 2), Size(bar, h), CornerRadius(1.dp.toPx()))
             x += bar + gap
+        }
+
+        // An episode's markers: small bookmark ticks along the top, the web's
+        // shape (8 × 9 px, notched), in the ink so they read over the bars.
+        if (clip.markers.isNotEmpty()) {
+            val half = 4.dp.toPx()
+            val tall = 9.dp.toPx()
+            val notch = 6.dp.toPx()
+            clip.markers.forEach { at ->
+                val mx = (selection.fraction(at) * w).toFloat()
+                if (mx < 0f || mx > w) return@forEach
+                val tick = Path().apply {
+                    moveTo(mx - half, 0f)
+                    lineTo(mx + half, 0f)
+                    lineTo(mx + half, tall)
+                    lineTo(mx, notch)
+                    lineTo(mx - half, tall)
+                    close()
+                }
+                drawPath(tick, colors.tx)
+            }
         }
 
         val xs = (selection.fraction(selection.start) * w).toFloat()

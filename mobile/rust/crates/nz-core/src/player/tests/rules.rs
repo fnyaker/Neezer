@@ -2308,3 +2308,209 @@ fn a_burst_of_next_on_long_titles_over_a_slow_link_ends_playing() {
     );
     player.shutdown();
 }
+
+/// How many requests of `bench` since `from` are exactly `method target`.
+fn hits_of(bench: &Bench, from: usize, method: &str, target: &str) -> Vec<Recorded> {
+    bench
+        .since(from)
+        .into_iter()
+        .filter(|hit| hit.method == method && hit.target() == target)
+        .collect()
+}
+
+/// **A dead title is asked about ONCE and passed at once, with the web's
+/// sentence** (`Player.svelte#probeCurrent`). The stream's `502` (Deezer's
+/// metadata read failed, no `X-NS-Error`) is a moment by the policy — 2, 5,
+/// 10 s of retries — but the server KNOWS the title is gone: one
+/// `GET /api/track/a/probe`, `available: false`, and the row ends before the
+/// first retry is due, « Titre indisponible — vous pouvez le remplacer ».
+#[test]
+fn a_dead_title_is_probed_once_and_passed_with_the_webs_sentence() {
+    let dir = TempDir::new("probe-dead");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.refuse("a", "502");
+    bench.probe("a", r#"{"available":false,"reason":"unavailable"}"#);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let started = Instant::now();
+    let moved = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.index == Some(1) && snapshot.state == PlayState::Playing
+    });
+    let took = started.elapsed().as_secs_f64();
+    let probes = hits_of(&bench, before, "GET", "/api/track/a/probe").len();
+    let streams = hits_of(&bench, before, "GET", "/api/stream/a").len();
+    println!(
+        "MEASURE probe dead: on « b » after {took:.2} s, {probes} probe(s), {streams} stream(s) of « a », fault {:?}",
+        moved.fault
+    );
+    assert_eq!(probes, 1, "one probe for the row");
+    assert_eq!(
+        streams, 1,
+        "the verdict ended the ladder before its first retry"
+    );
+    assert!(
+        took < 2.0,
+        "the next row waited {took:.1} s (the first retry is at 2 s)"
+    );
+    assert_eq!(
+        moved.fault.as_deref(),
+        Some(crate::player::fault::UNAVAILABLE_SENTENCE),
+        "the web's own sentence"
+    );
+    assert_eq!(
+        hits_of(&bench, before, "GET", "/api/track/b/probe").len(),
+        0,
+        "a title that plays is never probed"
+    );
+    player.shutdown();
+}
+
+/// **A good title is probed once, never once per retry.** The server answers
+/// `available: true` (a bad moment): the ladder goes on as before, and its
+/// second attempt asks nothing more — « once per failure, never in a loop ».
+#[test]
+fn a_title_the_server_still_has_is_probed_once_whatever_the_retries() {
+    let dir = TempDir::new("probe-once");
+    let bench = Bench::start();
+    let path = Fixture::Tone440.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    bench.refuse("a", "502");
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 3), track_ref_of("b", 3)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    // The first attempt, then the 2 s retry: two streams of « a ».
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut buffer = vec![0.0f32; 480 * 2];
+    while hits_of(&bench, before, "GET", "/api/stream/a").len() < 2 && Instant::now() < deadline {
+        sink.render(&mut buffer);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The second failure is handled on the worker: let it land.
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle {
+        sink.render(&mut buffer);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let after = player.snapshot();
+    let probes = hits_of(&bench, before, "GET", "/api/track/a/probe").len();
+    let streams = hits_of(&bench, before, "GET", "/api/stream/a").len();
+    println!(
+        "MEASURE probe once: {streams} stream(s) of « a », {probes} probe(s), index {:?}",
+        after.index
+    );
+    assert!(streams >= 2, "the retry ran: {streams}");
+    assert_eq!(probes, 1, "one probe for the row, whatever its retries");
+    assert_eq!(
+        after.index,
+        Some(0),
+        "a bad moment never condemned the title"
+    );
+    player.shutdown();
+}
+
+/// **The next row is archived ONCE, four seconds after it became next**
+/// (`Player.svelte`'s archive timer, `ARCHIVE_DELAY`): `POST /api/download`
+/// `{"ids":["b"],"why":"prefetch"}`, the very body the web sends, so the server
+/// puts it ahead of the bulk queue. Paused, so the clock and not the audio
+/// decides; the web's timer does not look at the transport either.
+#[test]
+fn the_next_row_is_archived_once_four_seconds_after_it_became_next() {
+    let dir = TempDir::new("archive-next");
+    let bench = Bench::start();
+    let path = Fixture::Silence8.write(dir.path());
+    bench.track("a", &path);
+    bench.track("b", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let before = bench.requests();
+    let asked = Instant::now();
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a", 8), track_ref_of("b", 8)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    pump_until(&mut sink, &player, 5.0, |snapshot| {
+        snapshot.state == PlayState::Playing
+    });
+    player.command(Command::Pause, 2);
+    let deadline = Instant::now() + Duration::from_secs(9);
+    while hits_of(&bench, before, "POST", "/api/download").is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let took = asked.elapsed().as_secs_f64();
+    // Two more ticks: nothing else is asked for the same next row.
+    std::thread::sleep(Duration::from_millis(2_200));
+    let downloads = hits_of(&bench, before, "POST", "/api/download");
+    println!(
+        "MEASURE archive next: {} request(s), the first {took:.2} s after the tap, body {:?}",
+        downloads.len(),
+        downloads.first().map(|hit| hit.body.clone())
+    );
+    assert_eq!(downloads.len(), 1, "one ask per next row");
+    let body: serde_json::Value = serde_json::from_str(&downloads[0].body).expect("a JSON body");
+    assert_eq!(body, serde_json::json!({"ids": ["b"], "why": "prefetch"}));
+    assert!(
+        took >= 3.5,
+        "asked {took:.2} s after the tap: the delay is 4 s"
+    );
+    player.shutdown();
+}
+
+/// **The snapshot names the list that plays** (`PlayAllButton.svelte`): a list
+/// header's « Lire » reads « Pause » while ITS list plays, so the shell must see
+/// the context's id as well as its kind. Without `context_id` an album's header
+/// could not tell its own album from another one: both said `album`.
+#[test]
+fn the_snapshot_names_the_context_kind_and_id() {
+    let dir = TempDir::new("context-id");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    bench.track("a1", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    assert_eq!(player.snapshot().context_id, None, "no queue, no context");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a1", 45)],
+            start: 0,
+            context: Some(nz_player::Context {
+                kind: "album".to_owned(),
+                id: Some("al-7".to_owned()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let snapshot = pump_until(&mut sink, &player, 15.0, |snapshot| snapshot.len == 1);
+    assert_eq!(snapshot.context_kind.as_deref(), Some("album"));
+    assert_eq!(
+        snapshot.context_id.as_deref(),
+        Some("al-7"),
+        "the header compares the id too"
+    );
+    player.shutdown();
+}

@@ -6385,14 +6385,11 @@ native graphics, no emulator):
 
 **Deliberate differences from the SPA, and why** (each is a sentence a reviewer can check):
 
-- **The extractor is not UPLOADED from the phone.** `POST /genre/extractor` is multipart and the
-  model is a 40 MB ONNX the operator obtains themselves (`docs/agents/genre.md`); a phone has no file
-  picker for it and no place to keep it. The card reads `/genre/status`'s extractor, starts and reads
-  its self-test, and says where the file comes from.
-- **A shared model file (`/genre/share/*`) is not ported**: it is a 48 MB JSON written by a desktop,
-  and the SPA's own export path is the Android host's `saveText` bridge — which this app does not
-  have (no WebView). The server-side import stays reachable from the desktop and the SPA.
-- **Explorer is MB14's**, not a fifth tab (the desktop added it because the SPA puts it on Search).
+- ~~The extractor upload and the shared model file are not ported~~ — superseded 2026-12-21: both
+  are ported, with the same requests as the page (see *Studio de genres : fichiers et exploration*
+  at the end of this file).
+- **Explorer is MB14's**, not a fifth tab (the desktop added it because the SPA puts it on Search);
+  its two switches (`GenreLibrary.svelte`'s card) are on *Bibliothèque* since 2026-12-21.
 - **The studio's upkeep card (analysis plan/backfill/schedule) is MB17's**, in Réglages → Serveur;
   the *Modèle* tab's measure card runs the CLIENT pass (`lib/analysis/runner.js`), which is the
   studio's own job.
@@ -10543,3 +10540,215 @@ carte ou pas (le témoin sans carte échouait aussi). Le test tape avec la comma
 cinq appuis (une fenêtre qui prend le toucher le prend à chaque fois ; l'émulateur, lui, perd parfois
 une courte rafale sans aucune carte), ne tape rien au-dessus de 30 %
 de la hauteur (la bande des notifications), et passe un témoin sans carte avant chaque mesure.
+
+## « Je n'aime pas » : l'offre « Ne plus le recommander » arrive aussi sur le natif (2026-12-21)
+
+**L'écart.** `POST /api/dislike` répond `{"disliked": true, "artist_hint": {provider, id, name, count}}`
+au TROISIÈME titre d'un même artiste pas encore écarté (`neezer/dislikes.py`, `ARTIST_HINT = 3`). Le
+web en fait un toast « 3 titres de X que vous n'aimez pas » / « Ne plus le recommander », qui poste
+`provider` et `id` à `/api/discover/mute` (`lib/actions.js#toggleDislike`). `nz-api` lisait la réponse
+avec `send_none` : le natif jetait l'indice, l'offre ne venait jamais, et `mute_artist` (cœur, FFI, port)
+n'avait aucun appelant.
+
+**La chaîne.** `nz_model::DislikeAnswer` → `Api::dislike` (renvoie la réponse) →
+`Core::set_track_dislike` (`Option<ArtistHint>` ; `patch_and_write` est générique, un appui dépassé
+répond `T::default()`) → FFI `dislike(key) -> Option<DislikeArtistHint>` →
+`TrackActionsService.dislike` / `muteArtist` → le toast du web, mot pour mot. Un mute refusé dit la
+cause et offre « Réessayer ». Les écrans du bureau ignorent l'indice (`.map(|_| ())`).
+
+**La preuve sur le vrai serveur** : `nz-core/tests/real_dislikes.rs` (banc à 200 titres, environ
+dix par artiste ; 12 titres pour 20 artistes ne donnaient à personne un troisième titre). Pas d'indice
+aux 1er et 2e titres, `count = 3` au 3e, le mute est accepté avec ce que l'indice nomme, l'artiste
+écarté n'est plus offert au 4e, et une annulation n'offre rien. Une requête par geste, le compte du web.
+
+## Rechercher : « Podcasts » n'est offert que comme sur le web (2026-12-21)
+
+`Search.svelte#canPodcastMode` n'offre la portée « Podcasts » qu'à un admin, à un serveur qui tient au
+moins une transcription prête (`GET /api/transcribe/status` → `queue.ready`, lu UNE fois à l'ouverture,
+pour un membre seulement), ou à un appareil qui garde des pages de transcription (cherchables hors
+ligne). Le natif l'offrait à tout le monde et n'envoyait jamais ce `GET` (port `transcribeStatus` sans
+appelant). `SearchModel.start` lit maintenant le statut hors de la file des termes récents ; une lecture
+en échec compte « rien de prêt » (pas de nouvel essai) ; une portée restée sur « Podcasts » repart sur
+la bibliothèque. La puce n'apparaît qu'avec la réponse (jamais offerte puis retirée).
+`SearchModelTest.podcastsAreOfferedLikeTheWeb` : 1 lecture pour un membre, 0 pour un admin.
+
+## Partager un extrait d'épisode : les marqueurs sur la frise (2026-12-21)
+
+`ShareSheet.svelte` lit les marqueurs de l'épisode à l'ouverture de sa feuille
+(`GET /api/podcast/episode/<id>/markers`, une fois) et les dessine en petits signets en haut de la forme
+d'onde de « Extrait ». Le natif avait le port (`podcastLoadEpisodeMarkers`) sans appelant. La feuille
+native fait maintenant la même lecture, pour un épisode seulement (un titre n'en coûte aucune). Un échec
+laisse la frise nue, sans toast (`markers.js` : « markers are a nicety »). Les signets ont la forme du
+web (8 × 9 px, encoche à 6 px), à l'encre pour se lire sur les barres d'accent. Un épisode coûte 2
+lectures à l'ouverture (frise + marqueurs), comme le web (`ShareSheetModelTest`).
+
+## Partager : « Révoquer » envoie la route du web (2026-12-21)
+
+La feuille de partage du web révoque par le TITRE, `DELETE /api/track/<id>/share` sans corps
+(`ShareSheet.svelte#revokeLink`). Le serveur y coupe tous les liens vivants du titre pour ce compte. La
+feuille native révoquait par l'id du LIEN (`DELETE /api/track-shares/<id>`), la route de la liste
+« Liens partagés » des Réglages. L'effet était le même pour un seul lien, mais pas la requête. Elle passe
+maintenant par `Api::revoke_track_shares_of` → `Core::revoke_track_share` → FFI `revoke_track_share`.
+La liste des Réglages garde la route par id, comme `SharedLinks.svelte`
+(`the_share_sheet_reads_mints_and_downloads_one_request_each`).
+
+## Exporter la transcription d'UN épisode (2026-12-21)
+
+**Le besoin.** Parité 1:1 avec `TranscriptPanel.svelte` : quand la transcription est `ready`, la
+Transcription du panneau d'épisode offre « Exporter » (glyphe téléchargement) et le menu des quatre
+formats du web, dans ses mots (`EXPORT_FORMATS` : « Texte (.txt) », « Sous-titres (.srt) »,
+« WebVTT (.vtt) », « Markdown (.md) » — le test JVM les relit dans le `.svelte`). Le natif n'exportait
+que l'émission entière en ZIP.
+
+**La règle.** Un choix = **1** requête, exactement celle du web :
+`GET /api/podcast/episode/<id>/transcript/export?format=<fmt>` (`Core::export_episode_transcript`,
+FFI `podcast_export_episode_transcript`), écrite dans `<destination>.part` puis renommée entière.
+Voie **`User`**, pas `Bulk` comme le ZIP d'une émission : la personne vient de taper, et c'est
+quelques dizaines de ko de texte ; `Bulk` l'aurait fait attendre derrière un ZIP ou une synchro hors
+ligne, plus `BULK_QUIET` (1 s) après chaque requête d'écran (règle 1a). Pour la même raison l'export
+d'épisode a son propre exporteur (`EpisodeTranscriptExporter`, un à la fois) au lieu de
+`ArchiveExporter` (un seul ZIP `Bulk` à la fois, copie « ZIP ») ; il en reprend les deux ports
+(`FileArchiveScratch` dans `filesDir/transcript-exports`, `ContentArchiveDestination`). Un format
+hors des quatre (ou en majuscules) ne part pas (`CoreError::Invalid`, **0** requête) ; un `409
+not_ready` coûte **1** requête, jamais rejouée, et son message arrive au toast du web
+« Export impossible : pas encore de transcription. », le document vide créé par le sélecteur est
+supprimé. Le sélecteur SAF demande `application/octet-stream` : un type qui ne correspond pas à
+l'extension fait AJOUTER la sienne par le fournisseur (`FileUtils.splitFileName` d'AOSP, lu dans la source, pas mesuré sur un appareil : `text/plain`
+donnait `x.srt.txt`), octet-stream n'en a pas, donc `<titre>.vtt` reste `<titre>.vtt`.
+
+**Mesuré.** Faux serveur (`podcasts::tests::one_episode_s_transcript_export_is_one_request_with_its_format`) :
+1 requête, chemin complet `…/transcript/export?format=srt` sans autre paramètre, aucun `.part`
+restant. Vrai serveur (`tests/real_podcasts.rs`, `perf_api.py --podcasts`) : les quatre formats,
+**1** requête chacun, le fichier est le rendu de `transcribe/export.py` (240 lignes, `1\n00:00:00,000
+--> 00:00:15,000` en SRT, `WEBVTT` en tête du VTT), l'épisode en cours répond `409` en **1** requête.
+
+## Titre mort : quatre requêtes du web, à l'identique (2026-12-21)
+
+**La règle.** Chaque geste autour d'un titre indisponible envoie la requête du web, méthode, chemin,
+requête et corps compris (`webapp/src/lib/api.js`), et le même nombre de fois.
+
+- **« Supprimer ce titre » (feuille de remplacement)** = `DELETE /api/track/<id>`, sans corps
+  (`ReplaceSheet.svelte#removeTrack`). Le natif envoyait `POST /api/tracks/delete` (la route de la
+  sélection) : même effet, autre contrat, et la réponse n'était lue qu'à la fin du travail. Le serveur
+  vérifie les DEUX sources avant de répondre, donc un `200` EST la suppression : « « titre » retiré de la
+  bibliothèque » tout de suite, puis le travail (lu par `/api/replace/status/<job>`) dit « Mis à jour
+  dans … ». Un `409` = un source l'a encore : « Ce titre est en fait disponible — rien n'a été supprimé ».
+  `Core::delete_track`, `nz-api::delete_track` rend maintenant le corps (`{ok, job, reason}`).
+- **Remplaçants en ligne dans « Indisponibles »** = `GET /api/replace/candidates/<id>?best=2`. Le web ne
+  les montre QUE sur un bureau (`(min-width: 1000px) and (hover: hover) and (pointer: fine)`) : un
+  téléphone n'en demande AUCUN, le natif non plus. Fenêtre ≥ 1 000 dp et une vraie souris branchée
+  (`InputDevice.SOURCE_MOUSE`, non virtuelle) : chaque ligne demande les siens la PREMIÈRE fois qu'elle
+  est composée (l'observateur du web se désabonne aussi), **2 en vol au plus**, gardés pour la vie du
+  modèle ; un échec reste « Suggestions indisponibles » + « Réessayer » (jamais relancé par un
+  défilement). « Remplacer » = UN `POST /api/replace`, la phrase du web, la ligne quitte la liste, le
+  travail est suivi (40 lectures) et la liste relue UNE fois à sa fin. L'écoute (`togglePreview`) n'est
+  pas portée : un chemin audio appartient au lecteur (même règle que la feuille).
+- **La sonde du lecteur** = `GET /api/track/<id>/probe`, une fois par ligne (`probedId`), au premier échec
+  qui GARDE la ligne (un nouvel essai, une pause) — `Player.svelte#recoverPlayback`. Sa réponse est lue
+  dans l'ordre de `probeCurrent` (`fault::probe_cause`) : un `cause` Deezer/YouTube (seulement si
+  `available` n'est pas `false`) passe dans la même politique que l'`X-NS-Error` ; `available: false`
+  termine la ligne sans attendre l'essai suivant, « Titre indisponible — vous pouvez le remplacer ».
+  **Écart volontaire** : pas de sonde quand le flux portait déjà `X-NS-Error` (la sonde ne dirait que ce
+  code ; le web la demande parce qu'un `<audio>` ne lit pas l'en-tête), ni pour un SKIP immédiat (404,
+  décodage) : la réponse arriverait après le passage et le web l'ignore alors (`curId !== id`). Ni hors
+  ligne, ni podcast, ni copie sur l'appareil (`curIsBlob`), comme le web.
+- **`POST /api/download {ids:[suivant], why:"prefetch"}`** : le minuteur d'archivage du lecteur
+  (`Player.svelte`, `ARCHIVE_DELAY` = 4 s), pas un geste : une fois par ligne suivante, 4 s après qu'elle
+  l'est devenue, en ligne et pas déjà sur l'appareil. Le natif avait l'état (une ligne suivante) sans la
+  requête. Le bouton « Télécharger la liste » de `TrackBrowser.svelte#downloadAll` (playlist non
+  modifiable, import), lui, n'a pas de geste natif : la playlist non modifiable n'a pas de barre d'outils
+  (`PlaylistScreen.kt`, `if (state.editable) Toolbar(…)`) ; à porter avec cette barre.
+
+**Mesures.** Faux serveurs : titre mort (502 + sonde `available:false`) passé en **0,01 s**, **1 sonde,
+1 flux** (avant : trois essais 2/5/10 s puis une pause) ; titre sain en 502 : **2 flux, 1 sonde** ;
+archivage du suivant : **1 requête, 4,01 s** après le tap, corps exact. Vrai serveur
+(`tests/real_replace.rs`, `perf_api.py --unavailable 2`, nouveau drapeau) : `?best=2` **1 requête**
+(0 remplaçant sur le banc) ; `DELETE` **1 requête**, `409` (pas de Deezer = rien de prouvé) ; sonde du
+mort `{available:false, reason:"unavailable"}`, d'un vivant `{available:true, cause:"deezer-disabled"}` ;
+`/download` **1 requête**, refus `deezer-disabled`. Kotlin (JVM, assertions de `LibraryModelTest`) : 5 lignes = 5
+`?best=2`, **pic de 2 en vol**, 0 de plus au second passage.
+
+## Studio de genres : fichiers et exploration (2026-12-21)
+
+**La règle.** Chaque geste du studio web existe dans l'app et envoie EXACTEMENT la même requête
+(méthode, chemin, requête, corps) — pas d'imitation. Ces gestes passent par `nz_core::genres::Studio`
+(l'écran ne construit aucun corps) :
+
+| Geste | Requêtes (mesurées sur le faux serveur, puis sur le vrai `Bench`) | Voie |
+|---|---|---|
+| « Exporter » | 1 `GET /api/genre/share/export`, écrit sur disque (`download_to`), puis copié dans le document SAF `modele-genres-AAAA-MM-JJ.nsgenre.json` | User |
+| « Importer un fichier » | 1 `POST /api/genre/share/preview`, corps = le fichier tel quel (48 Mo au plus, refusé AVANT envoi au-delà) | User |
+| « Importer » | 1 `POST /api/genre/share/import` `{file, head, tags}`, puis 1 `GET /api/genre/share/import` par seconde tant que `running` | User |
+| « Importer le modèle .onnx » / « Remplacer » | 1 `POST /api/genre/extractor` multipart à UNE partie `files`, lue en flux depuis le disque | **Bulk** |
+| « Supprimer » (après « Supprimer l'extracteur importé ? ») | 1 `DELETE /api/genre/extractor`, SANS corps | User |
+| Exploration (*Bibliothèque*) | 1 `GET /api/explorer` à la première ouverture ; deux gestes en 300 ms = 1 `PUT /api/explorer` `{enabled, archive, pool}` | User |
+
+**Pourquoi l'envoi de l'extracteur est Bulk.** C'est le seul envoi long (≈ 18 Mo, des minutes sur un
+lien mobile) : il porte `X-NS-Background`, cède à la lecture et n'est jamais rejoué, comme `/upload`
+(`upload_form` est la même fonction que `upload_file`, `/upload` reste octet pour octet identique).
+Un 413 du proxy devient « Fichier trop volumineux (limite du serveur) ». Un nom qui n'est pas `.onnx`
+est refusé sans rien copier ni envoyer (0 requête).
+
+**Bugs de forme trouvés en chemin** (corrigés dans `nz-api`/`nz-model`, ils cassaient aussi le
+bureau) : le corps de l'import était le fichier fusionné aux options au lieu de `{file: …}` (le vrai
+serveur répondait 400 « ce fichier n'est pas un modèle de genres Neezer » — le test réel échoue
+sur l'ancien code) ; `ExtractorInfo.model` est un OBJET `{filename, size, source}` (un `String`
+refusait tout `/genre/status` dès qu'un extracteur était installé) ; `Explorer.paused` est une raison
+(`"listening"`, …), pas un booléen (le corps entier était refusé pendant une pause) ; le `DELETE`
+envoyait `{}` là où la page n'envoie rien.
+
+**Ce que ça coûte.** *Modèle* fait 4 lectures à froid au lieu de 3 : la 4e est `GET
+/genre/share/import`, une fois, pour suivre un import lancé ailleurs (règle 2). Mesuré sur
+`--seed-genre-scores` : export 716 o / 3 étiquettes, 1 requête ; import suivi en 1 sondage ;
+`tests/real_genres.rs` compte 1 requête par geste. Les fichiers choisis sont copiés dans le cache
+(`cache/genres/`), jetés après l'envoi ou à « Annuler ».
+
+**Tests.** `nz-core --lib genres` (7 tests : méthode, chemin, corps et nombre par geste),
+`nz-core --test real_genres` (le vrai serveur), `nz-api --test upload` (la partie `files` sur sa
+route), `GenresModelTest` (12 tests JVM : succès, échec avec sa cause, nombre de requêtes).
+
+## La porte de performance nocturne : compiler, PUIS mesurer (2026-12-21)
+
+Trois nuits de suite (runs 50467706292, 50604890922, 50700675522), la porte est morte au 5e test
+sur 5 : « The runner has received a shutdown signal », MemAvailable 89 Mo. Ce n'était pas l'app.
+`connectedBenchmarkReleaseAndroidTest` compilait l'app release (R8 compris) dans le JVM de Gradle,
+qui restait ensuite à ~5 Go pendant les 25 min de mesure. Pendant ce temps, qemu grossissait de
+~1,1 Go par classe de bench (4,3 → 9,9 Go, rendu côté hôte), alors que l'invité est plafonné à
+3 Go. `perf-benches.sh` compile maintenant `:app:packageRelease
+:baselineprofile:packageBenchmarkRelease` dans un Gradle à part, avec le compilateur Kotlin en
+process (aucun démon ne lui survit). Ce Gradle se termine et rend sa mémoire avant la mesure.
+Règle : un job qui garde un émulateur longtemps ne compile pas dans le JVM qui attend les tests.
+
+## Le « Lire » d'une liste met en pause la liste qui joue déjà (2026-12-21, port du web)
+
+Même règle que `PlayAllButton.svelte` (dernière section de [webapp.md](webapp.md)) : quand le
+contexte du lecteur est CETTE liste (même `kind` et même `id`) et qu'elle joue, le bouton principal
+de l'en-tête lit « Pause » avec le glyphe pause et un appui met en pause ; en pause, il garde son
+libellé (« Lire », « Tout lire », « Tout lire · N ») et un appui reprend ; ailleurs, il lance la liste
+depuis le début, comme avant. Avant, un appui relançait le premier titre et seule l'horloge bougeait.
+
+- **Un seul composant** : `NzPlayAllButton` (`:feature:trackactions`, `PlayAllButton.kt`), dans
+  l'album, la playlist, les favoris, les téléchargés, les fichiers locaux, « Nouveautés » et une
+  étagère de sorties, c'est-à-dire exactement les écrans du web. L'artiste, l'accueil et le « Lire »
+  de chaque groupe des Nouveautés ne changent pas. Chaque écran donne le contexte que son modèle
+  passe à `PlayQueue` : `album`/`state.id`, `playlist`/`state.id`, `favorites`/`favorites`,
+  `local`/`local`, `downloads`/`downloads`, `releases`/`""`, `releases`/<clé de l'étagère>.
+- **Le contexte arrive par le snapshot** : `PlayerSnapshot` porte désormais `context_id` (à côté de
+  `context_kind`, avec `#[uniffi(default = None)]`, donc les constructeurs Kotlin écrits avant restent
+  valides). `PlayerFeed`, l'unique abonnement du processus, le republie dans `PlayingList.now`, parce
+  que `:feature:nowplaying` dépend de trackactions et pas l'inverse. Aucun second écouteur Rust n'est
+  ajouté. « Joue » veut dire PLAYING ou BUFFERING (le `wantsPlay` du mini-lecteur). L'appui envoie
+  `Pause`/`Play` comme `NowPlayingModel.toggle`, jamais `PlayQueue`, et le libellé bascule dans la
+  même frame.
+- **La largeur ne bouge pas** : les deux libellés sont dans une même `Box`, l'inactif transparent et
+  sans sémantique, donc la pastille prend la largeur du plus long. Le glyphe passe par `NzGlyphSwap`
+  (140 ms) et les libellés par un fondu `motion.fast()` (0 ms en éco). Sans flux du lecteur (un
+  golden JVM, un processus sans noyau), c'est le `NzButton` d'avant, pixel pour pixel : les goldens
+  de ces en-têtes ne changent pas.
+- **Studio des genres** : sur une file d'étiquetage vide, le bouton « Recharger » (glyphe refresh,
+  auparavant « Réessayer ») garde l'état vide à l'écran, il est éteint pendant la lecture et un
+  second appui ne relance rien. Si le serveur (pas la copie de l'appareil) répond encore vide, un
+  toast dit « Toujours rien à étiqueter ». Un échec n'est pas un verdict : il ne toaste pas.
+- **Tests** : `nz-core --lib player::tests::rules::the_snapshot_names_the_context_kind_and_id`,
+  `PlayAllButtonTest` (décision, appui compté, largeur identique en dp entre « Lire » et « Pause »,
+  suffixe gardé, bouton simple sans lecteur), et 4 tests `GenresModelTest` sur « Recharger ».
