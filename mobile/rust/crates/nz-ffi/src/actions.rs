@@ -692,6 +692,15 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// The share sheet's « Révoquer »: `DELETE /api/track/<id>/share`, the
+    /// SPA's route (every live link of the title).
+    pub async fn revoke_track_share(&self, key: String) -> Result<(), NzError> {
+        self.core()
+            .revoke_track_share(&key)
+            .await
+            .map_err(NzError::from)
+    }
+
     /// The share sheet's « Lien » tab: the title's live link, or `None` (one GET).
     pub async fn track_share(&self, key: String) -> Result<Option<TrackShareData>, NzError> {
         self.core()

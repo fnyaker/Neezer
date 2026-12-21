@@ -27,8 +27,12 @@ interface SharePort {
     /** `POST /api/track/<id>/share`: mints the link (or hands back the live one). */
     suspend fun createLink(key: String): TrackShareData
 
-    /** `DELETE /api/track-shares/<id>`: the public page stops answering. */
-    suspend fun revoke(linkId: String)
+    /**
+     * `DELETE /api/track/<id>/share`: every live link of the title stops
+     * answering — the SPA's route (`ShareSheet.svelte#revokeLink`), named by
+     * the title, not by the link.
+     */
+    suspend fun revoke(key: String)
 
     /** `GET /api/share/file/<id>?fmt=` into [path], on the `Bulk` lane. */
     suspend fun downloadFile(key: String, fmt: String?, path: String): Long
@@ -49,7 +53,7 @@ interface SharePort {
 class NzSharePort(private val screens: Screens) : SharePort {
     override suspend fun link(key: String): TrackShareData? = screens.trackShare(key)
     override suspend fun createLink(key: String): TrackShareData = screens.createTrackShare(key)
-    override suspend fun revoke(linkId: String) = screens.revokeSharedLink(linkId)
+    override suspend fun revoke(key: String) = screens.revokeTrackShare(key)
     override suspend fun downloadFile(key: String, fmt: String?, path: String): Long =
         screens.downloadShareFile(key, fmt, path).toLong()
     override suspend fun waveform(key: String): ShareWaveformData = screens.shareWaveform(key)
@@ -445,12 +449,11 @@ class ShareSheetModel(
     /** « Révoquer », confirmed: one `DELETE`, and the page is dead on its next request. */
     fun revoke() {
         val now = _state.value
-        val link = now.link ?: return
-        if (now.linkBusy) return
+        if (now.link == null || now.linkBusy) return
         _state.update { it.copy(linkBusy = true) }
         scope.launch {
             try {
-                withContext(io) { port.revoke(link.id) }
+                withContext(io) { port.revoke(row.id) }
                 _state.update { it.copy(link = null, linkBusy = false, confirmRevoke = false) }
                 toast("Lien révoqué")
             } catch (e: CancellationException) {

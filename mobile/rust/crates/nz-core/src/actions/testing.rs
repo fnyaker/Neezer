@@ -353,6 +353,10 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 "expires":null,"last_used":null,
                 "track":{"id":"3000169","title":"Hiver","artist":null,"album":null,"cover":null}}]}"#),
         ("DELETE", route) if route.starts_with("/api/track-shares/") => ok(r#"{"revoked":1}"#),
+        // `trackshare.py#track_share_revoke`: how many live links were cut.
+        ("DELETE", route) if route.starts_with("/api/track/") && route.ends_with("/share") => {
+            ok(r#"{"revoked":1}"#)
+        }
         ("GET", route) if route.starts_with("/api/share/waveform/") => {
             ok(r#"{"peaks":[0,0.5,1,7],"duration":181.5}"#)
         }

@@ -634,6 +634,20 @@ impl Core {
             .await
     }
 
+    /// The share sheet's « Révoquer » (`ShareSheet.svelte#revokeLink`): ONE
+    /// `DELETE /api/track/<id>/share`, the SPA's own route — every live link of
+    /// the title, named by the title and not by a link id.
+    pub async fn revoke_track_share(&self, key: &str) -> Result<(), CoreError> {
+        let reference = reference_of(key).trim().to_owned();
+        if reference.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "titre inconnu".to_owned(),
+            });
+        }
+        self.spend(|api| async move { Ok(api.revoke_track_shares_of(&reference).await?) })
+            .await
+    }
+
     /// The share sheet's « Lien » tab (`ShareSheet.svelte#loadLink`): the title's
     /// live public link, or `None` — ONE `GET`, nothing minted.
     pub async fn track_share(&self, key: &str) -> Result<Option<TrackShareView>, CoreError> {
@@ -1598,6 +1612,16 @@ mod tests {
         assert_eq!(link.url, format!("{}/t/track-token", server.base()));
         assert_eq!(link.expiry, "Sans expiration");
         assert_eq!(link.listened, "Pas encore écouté");
+
+        server.forget();
+        core.revoke_track_share("deezer:9001")
+            .await
+            .expect("revoked");
+        assert_eq!(
+            server.routes(),
+            ["DELETE /api/track/9001/share"],
+            "the sheet revokes by the title, the SPA's route"
+        );
 
         server.forget();
         let file = dir.path().join("partage").join("titre.m4a");

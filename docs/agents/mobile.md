@@ -10584,3 +10584,13 @@ native fait maintenant la même lecture, pour un épisode seulement (un titre n'
 laisse la frise nue, sans toast (`markers.js` : « markers are a nicety »). Les signets ont la forme du
 web (8 × 9 px, encoche à 6 px), à l'encre pour se lire sur les barres d'accent. Un épisode coûte 2
 lectures à l'ouverture (frise + marqueurs), comme le web (`ShareSheetModelTest`).
+
+## Partager : « Révoquer » envoie la route du web (2026-12-21)
+
+La feuille de partage du web révoque par le TITRE, `DELETE /api/track/<id>/share` sans corps
+(`ShareSheet.svelte#revokeLink`). Le serveur y coupe tous les liens vivants du titre pour ce compte. La
+feuille native révoquait par l'id du LIEN (`DELETE /api/track-shares/<id>`), la route de la liste
+« Liens partagés » des Réglages. L'effet était le même pour un seul lien, mais pas la requête. Elle passe
+maintenant par `Api::revoke_track_shares_of` → `Core::revoke_track_share` → FFI `revoke_track_share`.
+La liste des Réglages garde la route par id, comme `SharedLinks.svelte`
+(`the_share_sheet_reads_mints_and_downloads_one_request_each`).

@@ -41,8 +41,8 @@ class ShareSheetModelTest {
             return (live ?: sample("tok")).also { live = it }
         }
 
-        override suspend fun revoke(linkId: String) {
-            calls += "DELETE $linkId"
+        override suspend fun revoke(key: String) {
+            calls += "DELETE $key"
             failRevoke?.let { throw it }
             live = null
         }
@@ -226,7 +226,7 @@ class ShareSheetModelTest {
         assertFalse(harness.model.state.value.confirmRevoke)
         harness.model.askRevoke()
         harness.model.revoke()
-        assertEquals("DELETE share-abc", port.calls.last())
+        assertEquals("the title is named, the SPA's route", "DELETE ${TrackActionsFixtures.ID}", port.calls.last())
         assertEquals(2, port.calls.size)
         assertNull(harness.model.state.value.link)
         assertFalse(harness.model.state.value.confirmRevoke)
