@@ -27,7 +27,7 @@
 //! other lot of the phone already parses, so a row has one reader.
 
 use nz_api::{Api, Lane, Method};
-use nz_model::{Playlist, Track};
+use nz_model::{ArtistHint, Playlist, Track};
 
 use crate::core::CoreError;
 
@@ -64,9 +64,17 @@ pub(super) async fn favorite(api: &Api, reference: &str, on: bool) -> Result<(),
 }
 
 /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
-pub(super) async fn dislike(api: &Api, reference: &str, on: bool) -> Result<(), CoreError> {
-    api.dislike(reference, on).await?;
-    Ok(())
+/// The answer names the artist behind three dislikes, when there is one to
+/// offer muting (`lib/actions.js#toggleDislike`).
+pub(super) async fn dislike(
+    api: &Api,
+    reference: &str,
+    on: bool,
+) -> Result<Option<ArtistHint>, CoreError> {
+    let answer = api.dislike(reference, on).await?;
+    Ok(answer
+        .artist_hint
+        .filter(|hint| on && !hint.provider.is_empty() && !hint.id.is_empty()))
 }
 
 /// `POST /api/playlist/<id>/tracks` — append. **No `version`**: the cross-screen

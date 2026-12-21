@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.DislikeArtistHint
 import uniffi.nz_ffi.MenuAction
 import uniffi.nz_ffi.MenuEntry
 import uniffi.nz_ffi.MenuContext
@@ -466,9 +467,9 @@ class TrackActionsModel(
 
     /**
      * `lib/actions.js#toggleDislike`. Optimistic, with "Annuler" in the toast: a
-     * third title of one artist offers to stop recommending the artist — that
-     * hint comes back from the server (`artist_hint`), which this boundary does
-     * not carry yet, so the sentence is the plain one.
+     * third title of one artist offers to stop recommending the artist — the
+     * server's `artist_hint`, posted back to `/api/discover/mute`, the same two
+     * requests as the SPA's.
      */
     fun setDislike(on: Boolean) {
         val row = _state.value.row
@@ -477,8 +478,14 @@ class TrackActionsModel(
         _state.update { it.copy(disliked = on) }
         writes.launch {
             try {
-                withContext(io) { if (on) service.dislike(row.key) else service.undislike(row.key) }
-                if (on) {
+                val hint = withContext(io) {
+                    if (on) service.dislike(row.key) else service.undislike(row.key).let { null }
+                }
+                if (hint != null) {
+                    toast("${hint.count} titres de ${hint.name} que vous n'aimez pas", "Ne plus le recommander") {
+                        muteArtist(hint)
+                    }
+                } else if (on) {
                     toast("Ce titre ne sera plus proposé", "Annuler") { setDislike(false) }
                 } else {
                     toast("Ce titre peut de nouveau être proposé", null, null)
@@ -491,6 +498,23 @@ class TrackActionsModel(
                 toast("Échec : ${causeText(e)}", "Réessayer") { setDislike(on) }
             } finally {
                 inFlight.remove(tag)
+            }
+        }
+    }
+
+    /** « Ne plus le recommander » — the SPA's sentences, success and failure. */
+    private fun muteArtist(hint: DislikeArtistHint) {
+        writes.launch {
+            try {
+                withContext(io) { service.muteArtist(hint.provider, hint.id) }
+                toast("${hint.name} ne sera plus recommandé", null, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(
+                    "${hint.name} n'a pas pu être écarté des recommandations : ${causeText(e)}.",
+                    "Réessayer",
+                ) { muteArtist(hint) }
             }
         }
     }

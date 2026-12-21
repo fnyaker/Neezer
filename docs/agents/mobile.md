@@ -10543,3 +10543,23 @@ carte ou pas (le témoin sans carte échouait aussi). Le test tape avec la comma
 cinq appuis (une fenêtre qui prend le toucher le prend à chaque fois ; l'émulateur, lui, perd parfois
 une courte rafale sans aucune carte), ne tape rien au-dessus de 30 %
 de la hauteur (la bande des notifications), et passe un témoin sans carte avant chaque mesure.
+
+## « Je n'aime pas » : l'offre « Ne plus le recommander » arrive aussi sur le natif (2026-12-21)
+
+**L'écart.** `POST /api/dislike` répond `{"disliked": true, "artist_hint": {provider, id, name, count}}`
+au TROISIÈME titre d'un même artiste pas encore écarté (`neezer/dislikes.py`, `ARTIST_HINT = 3`). Le
+web en fait un toast « 3 titres de X que vous n'aimez pas » / « Ne plus le recommander », qui poste
+`provider` et `id` à `/api/discover/mute` (`lib/actions.js#toggleDislike`). `nz-api` lisait la réponse
+avec `send_none` : le natif jetait l'indice, l'offre ne venait jamais, et `mute_artist` (cœur, FFI, port)
+n'avait aucun appelant.
+
+**La chaîne.** `nz_model::DislikeAnswer` → `Api::dislike` (renvoie la réponse) →
+`Core::set_track_dislike` (`Option<ArtistHint>` ; `patch_and_write` est générique, un appui dépassé
+répond `T::default()`) → FFI `dislike(key) -> Option<DislikeArtistHint>` →
+`TrackActionsService.dislike` / `muteArtist` → le toast du web, mot pour mot. Un mute refusé dit la
+cause et offre « Réessayer ». Les écrans du bureau ignorent l'indice (`.map(|_| ())`).
+
+**La preuve sur le vrai serveur** : `nz-core/tests/real_dislikes.rs` (banc à 200 titres, environ
+dix par artiste ; 12 titres pour 20 artistes ne donnaient à personne un troisième titre). Pas d'indice
+aux 1er et 2e titres, `count = 3` au 3e, le mute est accepté avec ce que l'indice nomme, l'artiste
+écarté n'est plus offert au 4e, et une annulation n'offre rien. Une requête par geste, le compte du web.

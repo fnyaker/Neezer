@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uniffi.nz_ffi.AppLink
+import uniffi.nz_ffi.DislikeArtistHint
 import uniffi.nz_ffi.MenuAction
 import uniffi.nz_ffi.MenuActor
 import uniffi.nz_ffi.MenuContext
@@ -123,6 +124,11 @@ class TrackActionsModelTest {
         var lastPlaylist: uniffi.nz_ffi.LastPlaylist? = null
         val likes = mutableListOf<Pair<String, Boolean>>()
         val dislikes = mutableListOf<Pair<String, Boolean>>()
+
+        /** What `/api/dislike` answers: the artist of a third dislike, or none. */
+        var hint: DislikeArtistHint? = null
+        var failMute: Exception? = null
+        val mutes = mutableListOf<Pair<String, String>>()
         val adds = mutableListOf<Triple<String, String, List<String>>>()
         val creates = mutableListOf<Pair<String, List<String>>>()
         val candidateQueries = mutableListOf<Triple<String, String, Boolean>>()
@@ -202,9 +208,15 @@ class TrackActionsModelTest {
             likes += key to false
         }
 
-        override suspend fun dislike(key: String) {
+        override suspend fun dislike(key: String): DislikeArtistHint? {
             failDislike?.let { throw it }
             dislikes += key to true
+            return hint
+        }
+
+        override suspend fun muteArtist(provider: String, id: String) {
+            failMute?.let { throw it }
+            mutes += provider to id
         }
 
         override suspend fun undislike(key: String) {
@@ -520,6 +532,31 @@ class TrackActionsModelTest {
             harness.service.dislikes.map { it.second },
         )
         assertFalse(harness.model.state.value.disliked)
+    }
+
+    /// `lib/actions.js#toggleDislike`: the third title of one artist names the
+    /// artist, and the toast offers « Ne plus le recommander », which posts the
+    /// hint's provider and id to `/api/discover/mute` (the SPA's two requests). A
+    /// refused mute says why and offers to try again.
+    @Test
+    fun a_third_dislike_offers_to_mute_its_artist() {
+        val harness = Harness()
+        harness.service.hint = DislikeArtistHint(provider = "deezer", id = "42", name = "Ascenseur", count = 3u)
+        harness.service.failMute = NzException.Offline()
+        harness.model.setDislike(true)
+        val offer = harness.toasts.last()
+        assertEquals("3 titres de Ascenseur que vous n'aimez pas", offer.text)
+        assertEquals("Ne plus le recommander", offer.action)
+        offer.run?.invoke()
+        assertTrue("a refused mute sends nothing more", harness.service.mutes.isEmpty())
+        val failed = harness.toasts.last()
+        assertTrue(failed.text, failed.text.startsWith("Ascenseur n'a pas pu être écarté des recommandations : "))
+        assertEquals("Réessayer", failed.action)
+        harness.service.failMute = null
+        failed.run?.invoke()
+        assertEquals(listOf("deezer" to "42"), harness.service.mutes)
+        assertEquals("Ascenseur ne sera plus recommandé", harness.toasts.last().text)
+        assertEquals("one dislike, never a second", 1, harness.service.dislikes.size)
     }
 
     /// The transport verbs are PLAYER commands: no request of this lot at all.

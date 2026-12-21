@@ -4,6 +4,7 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.bridge.NzShelf
 import fr.neezer.mobile.designsystem.NzGlyph
+import uniffi.nz_ffi.DislikeArtistHint
 import uniffi.nz_ffi.MenuActor
 import uniffi.nz_ffi.MenuContext
 import uniffi.nz_ffi.MenuEntry
@@ -52,9 +53,16 @@ interface TrackActionsService {
 
     suspend fun unlike(key: String)
 
-    suspend fun dislike(key: String)
+    /**
+     * `POST /api/dislike`. Not null on the third title of one artist that is not
+     * muted yet: the toast then offers « Ne plus le recommander ».
+     */
+    suspend fun dislike(key: String): DislikeArtistHint?
 
     suspend fun undislike(key: String)
+
+    /** `POST /api/discover/mute` — the artist leaves the recommendations. */
+    suspend fun muteArtist(provider: String, id: String)
 
     /** `GET /api/replace/candidates/<id>` — one request. */
     suspend fun replaceCandidates(key: String, query: String, fallbacks: Boolean): ReplaceAnswer
@@ -111,6 +119,8 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
     override suspend fun dislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.dislike(key) }
 
     override suspend fun undislike(key: String) = fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Dislikes) { screens.undislike(key) }
+
+    override suspend fun muteArtist(provider: String, id: String) = screens.muteArtist(provider, id)
 
     override suspend fun replaceCandidates(
         key: String,

@@ -41,6 +41,18 @@ pub struct MenuPerson {
     pub name: String,
 }
 
+/// The artist behind a third « Je n'aime pas » (`POST /api/dislike`'s
+/// `artist_hint`): the toast offers « Ne plus le recommander », which hands
+/// `provider` and `id` to `mute_artist` (`POST /api/discover/mute`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DislikeArtistHint {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    /// How many of this artist's titles the person turned down.
+    pub count: u32,
+}
+
 /// The last playlist a title was added to: the menu's one-tap shortcut.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct LastPlaylist {
@@ -558,11 +570,19 @@ impl Screens {
     }
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
-    pub async fn dislike(&self, key: String) -> Result<(), NzError> {
-        self.core()
+    /// `Some` when this is the third title of an artist not muted yet.
+    pub async fn dislike(&self, key: String) -> Result<Option<DislikeArtistHint>, NzError> {
+        let hint = self
+            .core()
             .set_track_dislike(&key, true)
             .await
-            .map_err(NzError::from)
+            .map_err(NzError::from)?;
+        Ok(hint.map(|hint| DislikeArtistHint {
+            provider: hint.provider,
+            id: hint.id,
+            name: hint.name,
+            count: hint.count,
+        }))
     }
 
     /// Take "Je n'aime pas" back.
@@ -570,6 +590,7 @@ impl Screens {
         self.core()
             .set_track_dislike(&key, false)
             .await
+            .map(|_| ())
             .map_err(NzError::from)
     }
 

@@ -419,7 +419,7 @@ impl Screen {
         self.state.read(cx).runtime.spawn(async move {
             let answer = match like {
                 true => api.favorite(&reference, true).await,
-                false => api.dislike(&reference, true).await,
+                false => api.dislike(&reference, true).await.map(|_| ()),
             };
             if let Err(error) = answer {
                 tx.send(Msg::RowFailed(error));

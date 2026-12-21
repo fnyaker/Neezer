@@ -54,6 +54,7 @@ mod testing;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nz_api::Api;
+use nz_model::ArtistHint;
 
 use lanes::Flag;
 pub(crate) use lanes::WriteLanes;
@@ -371,7 +372,14 @@ impl Core {
 
     /// `POST /api/dislike` — the title leaves the Flow, the radios and the mixes.
     /// Optimistic, with the same rollback.
-    pub async fn set_track_dislike(&self, key: &str, on: bool) -> Result<(), CoreError> {
+    ///
+    /// `Some` names the artist whose third title this is, not muted yet: the
+    /// toast then offers « Ne plus le recommander » (`POST /api/discover/mute`).
+    pub async fn set_track_dislike(
+        &self,
+        key: &str,
+        on: bool,
+    ) -> Result<Option<ArtistHint>, CoreError> {
         self.patch_and_write(
             Flag::Dislike,
             key,
@@ -844,19 +852,22 @@ impl Core {
     /// The optimistic write every mutating entry of this area uses: patch every
     /// open list row NOW, tell the surfaces, send the request, and patch back with
     /// the reason when it is refused.
-    async fn patch_and_write<P, R, F, Fut>(
+    ///
+    /// A tap superseded by a newer one sends nothing and answers `T::default()`.
+    async fn patch_and_write<T, P, R, F, Fut>(
         &self,
         flag: Flag,
         key: &str,
         patch: P,
         rollback: R,
         write: F,
-    ) -> Result<(), CoreError>
+    ) -> Result<T, CoreError>
     where
+        T: Default,
         P: Fn(&mut Row),
         R: Fn(&mut Row),
         F: FnOnce(Api) -> Fut,
-        Fut: std::future::Future<Output = Result<(), CoreError>>,
+        Fut: std::future::Future<Output = Result<T, CoreError>>,
     {
         // The number is taken before anything awaits: the lane's order is the
         // order of the taps (`lanes.rs`).
@@ -870,10 +881,10 @@ impl Core {
         if !ticket.is_latest() {
             // A newer tap on this heart is queued behind: it carries what the
             // person wants, so this one is not sent at all.
-            return Ok(());
+            return Ok(T::default());
         }
         match self.spend(write).await {
-            Ok(()) => Ok(()),
+            Ok(answer) => Ok(answer),
             Err(cause) => {
                 // Only the latest tap owns the row: an older refusal must not
                 // undo what a newer tap drew.
@@ -1167,6 +1178,41 @@ mod tests {
         assert!(!core.is_track_liked(&["deezer:4"]));
         let _ = core.logout().await;
         assert!(!core.is_track_liked(&["deezer:3"]));
+    }
+
+    /// `lib/actions.js#toggleDislike`: the server's `artist_hint` reaches the
+    /// surface, which offers « Ne plus le recommander »; an ordinary dislike and
+    /// an undo carry none.
+    #[tokio::test]
+    async fn a_third_dislike_names_its_artist() {
+        let (server, _dir, core) = testing::configured().await;
+        let hint = core
+            .set_track_dislike("deezer:3", true)
+            .await
+            .expect("disliked")
+            .expect("the server named the artist");
+        assert_eq!(
+            (
+                hint.provider.as_str(),
+                hint.id.as_str(),
+                hint.name.as_str(),
+                hint.count
+            ),
+            ("deezer", "42", "Ascenseur", 3)
+        );
+        assert_eq!(
+            core.set_track_dislike("deezer:1", true)
+                .await
+                .expect("disliked"),
+            None
+        );
+        assert_eq!(
+            core.set_track_dislike("deezer:3", false)
+                .await
+                .expect("undone"),
+            None
+        );
+        assert_eq!(server.routes(), ["POST /api/dislike"; 3]);
     }
 
     /// The heart and the thumb are two flags: disliking a starred title leaves the

@@ -290,7 +290,6 @@ const CANDIDATES: &str = r#"{"query":"Ascenseur Ouverture",
 fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String, Vec<u8>) {
     let json = "Content-Type: application/json";
     let ok = |body: &str| (200, json.to_owned(), body.as_bytes().to_vec());
-    let _ = body;
     match (method, route) {
         ("GET", "/api/version") => ok(r#"{"version":"9.9.9","build":"fake"}"#),
         ("POST", "/api/login") => (
@@ -301,6 +300,15 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
         ("GET", "/api/me") => ok(ME),
         ("GET", "/api/me/playlists") => ok(PLAYLISTS),
         ("POST", "/api/favorite") => ok(r#"{"ok":true,"favorite":true}"#),
+        // `neezer/dislikes.py`: the third title of one artist names the artist,
+        // here the title `deezer:3`; `count` is the server's own.
+        ("POST", "/api/dislike")
+            if body.contains(r#""id":"3""#) && body.contains(r#""on":true"#) =>
+        {
+            ok(
+                r#"{"disliked":true,"artist_hint":{"provider":"deezer","id":"42","name":"Ascenseur","count":3}}"#,
+            )
+        }
         ("POST", "/api/dislike") => ok(r#"{"ok":true,"disliked":true}"#),
         // The REAL server's answer (`webui#create_playlist`, the
         // `playlist-created` fixture): no title, no track count. The old fake

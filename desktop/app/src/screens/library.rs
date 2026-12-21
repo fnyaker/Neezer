@@ -1320,7 +1320,7 @@ impl Screen {
             cx,
             move |_| {
                 let api = api.clone();
-                async move { api.dislike(&reference, on).await }
+                async move { api.dislike(&reference, on).await.map(|_| ()) }
             },
             move |this, result, cx| {
                 match result {
