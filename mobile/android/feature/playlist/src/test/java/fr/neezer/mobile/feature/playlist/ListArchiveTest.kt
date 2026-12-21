@@ -44,7 +44,7 @@ class ListArchiveTest {
         )
         assertEquals("the next lot would be refused too: one request", 1, sent.size)
         assertEquals(
-            "Archivage : 1200 titres en file, 3300 refusés (file d'archivage pleine)",
+            "Archivage : 1200 titres en file, 3300 titres refusés (file d'archivage pleine)",
             outcome.text,
         )
         assertTrue(outcome.failed)
