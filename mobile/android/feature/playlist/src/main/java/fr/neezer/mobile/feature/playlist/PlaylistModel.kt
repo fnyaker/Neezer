@@ -135,6 +135,8 @@ class PlaylistModel(
          * actualiser ». `""` when the server named nobody.
          */
         val changedBy: String? = null,
+        /** « Télécharger la liste » is sending its lots (`TrackBrowser`'s `dlBusy`). */
+        val archiving: Boolean = false,
     ) {
         val editable: Boolean get() = page?.editable == true
         val canManage: Boolean get() = page?.canManage == true
@@ -504,6 +506,35 @@ class PlaylistModel(
         _state.update { it.copy(descending = !it.descending, editing = false) }
         if (wasEditing) flushOrder()
         applyProjection()
+    }
+
+    /**
+     * « Télécharger la liste » on a list the person reads (`TrackBrowser.svelte
+     * #downloadAll`): the server archives every Deezer title of the WHOLE list,
+     * whatever the search shows, in lots of [ARCHIVE_LOT] — the web's requests,
+     * the web's toasts. A second press while it runs does nothing (the button
+     * is disabled too). On the process's write scope: leaving the page does not
+     * cut the lots in half. The archive itself is the server's background work
+     * (`why: "bulk"`, rule 1), never this device's.
+     */
+    fun archiveAll() {
+        val state = _state.value
+        if (state.archiving || state.page == null) return
+        val id = state.id
+        _state.update { it.copy(archiving = true) }
+        writeScope.launch {
+            try {
+                val ids = withContext(io) { service.archiveRefs(id) }
+                val outcome = archiveInLots(
+                    ids = ids,
+                    send = { lot -> withContext(io) { service.archiveTracks(lot) } },
+                    cause = { NzErrors.text(it) },
+                )
+                toast(outcome.text, if (outcome.failed && ids.isNotEmpty()) ({ archiveAll() }) else null)
+            } finally {
+                _state.update { if (it.id == id) it.copy(archiving = false) else it }
+            }
+        }
     }
 
     /** « Modifier » / « Terminé » — the drag mode, only in the natural order. */

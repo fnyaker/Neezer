@@ -88,6 +88,22 @@ enum class FavoriteSort(val label: String, val key: SortKey) {
     Added("Date d'ajout", SortKey.ADDED),
 }
 
+/**
+ * The search and the order of a list `Library.svelte` draws through
+ * `TrackBrowser` (« Téléchargés », « Mes fichiers »): its own per list, never
+ * kept on the device (the web's component state), and [total] the list's length
+ * before the search, which the count line says (`{offline.length} titres`).
+ */
+data class TrackTools(
+    val filter: String = "",
+    val sort: FavoriteSort = FavoriteSort.Position,
+    val descending: Boolean = false,
+    val total: Int = 0,
+) {
+    /** Nothing to apply: the handle is left as the core built it. */
+    val plain: Boolean get() = filter.isBlank() && sort == FavoriteSort.Position && !descending
+}
+
 /** Which folder sheet is open (`FolderSheet.svelte`). */
 data class FolderSheet(
     /** The folder being renamed, `null` for a creation. */
@@ -196,6 +212,8 @@ class LibraryModel(
         val organizeStatus: String = "",
         val local: ScreenState<LibraryRows> = ScreenState.Loading,
         val downloaded: ScreenState<LibraryRows> = ScreenState.Loading,
+        /** `TrackBrowser`'s search and sort of « Mes fichiers » and « Téléchargés ». */
+        val tools: Map<LibraryLeaf, TrackTools> = emptyMap(),
         /** The upload quota, loaded with « Mes fichiers » (its own request). */
         val usage: UploadUsageData? = null,
         val unavailable: ScreenState<LibraryRows> = ScreenState.Loading,
@@ -244,6 +262,23 @@ class LibraryModel(
         val unavailableRows: LibraryRows? get() = (unavailable as? ScreenState.Ready)?.data
 
         val dislikeRows: LibraryRows? get() = (dislikes as? ScreenState.Ready)?.data
+
+        /** A `TrackBrowser` leaf's search and sort (defaults before its first load). */
+        fun toolsOf(leaf: LibraryLeaf): TrackTools = tools[leaf] ?: TrackTools()
+
+        /**
+         * The leaf's length before its search — what the count line says. A state
+         * built without a load (a render, a test) has no tools yet: the handle's
+         * own length then, which IS the plain list.
+         */
+        fun totalOf(leaf: LibraryLeaf): Int {
+            val rows = when (leaf) {
+                LibraryLeaf.Local -> localRows
+                LibraryLeaf.Downloaded -> downloadedRows
+                else -> null
+            } ?: return 0
+            return tools[leaf]?.total ?: rows.len()
+        }
 
         /** What is drawn came from the device and the refresh failed. */
         val stale: Boolean get() = (current() as? ScreenState.Ready<*>)?.stale == true
@@ -517,6 +552,57 @@ class LibraryModel(
         rows.sort(current.favoriteSort.key, current.favoriteDescending)
     }
 
+    // -- « Téléchargés », « Mes fichiers »: `TrackBrowser`'s search and sort ------
+
+    /** The search box (`TrackBrowser`'s `query`): `appcore`'s fold, one pass. */
+    fun filterLeaf(leaf: LibraryLeaf, query: String) {
+        if (leaf != LibraryLeaf.Local && leaf != LibraryLeaf.Downloaded) return
+        _state.update { it.copy(tools = it.tools + (leaf to it.toolsOf(leaf).copy(filter = query))) }
+        applyLeafTools(leaf, force = true)
+    }
+
+    /** The sort (`TrackBrowser`'s `sort`). */
+    fun sortLeaf(leaf: LibraryLeaf, sort: FavoriteSort) {
+        if (leaf != LibraryLeaf.Local && leaf != LibraryLeaf.Downloaded) return
+        _state.update { it.copy(tools = it.tools + (leaf to it.toolsOf(leaf).copy(sort = sort))) }
+        applyLeafTools(leaf, force = true)
+    }
+
+    /** « Inverser l'ordre » (`TrackBrowser`'s `dir`). */
+    fun reverseLeaf(leaf: LibraryLeaf) {
+        if (leaf != LibraryLeaf.Local && leaf != LibraryLeaf.Downloaded) return
+        _state.update {
+            val tools = it.toolsOf(leaf)
+            it.copy(tools = it.tools + (leaf to tools.copy(descending = !tools.descending)))
+        }
+        applyLeafTools(leaf, force = true)
+    }
+
+    /**
+     * A fresh handle for [leaf] landed: its length before any search is the count
+     * line's, then the search and the order the person chose are applied again
+     * (a download that lands re-reads the list; the search must survive it).
+     */
+    private fun adoptLeafRows(leaf: LibraryLeaf, rows: LibraryRows) {
+        val total = rows.len()
+        _state.update { it.copy(tools = it.tools + (leaf to it.toolsOf(leaf).copy(total = total))) }
+        applyLeafTools(leaf, force = false)
+    }
+
+    private fun applyLeafTools(leaf: LibraryLeaf, force: Boolean) {
+        val current = _state.value
+        val rows = when (leaf) {
+            LibraryLeaf.Local -> current.localRows
+            LibraryLeaf.Downloaded -> current.downloadedRows
+            else -> null
+        } ?: return
+        val tools = current.toolsOf(leaf)
+        // A fresh handle is already the plain list: nothing to redo, no new version.
+        if (!force && tools.plain) return
+        rows.filter(tools.filter)
+        rows.sort(tools.sort.key, tools.descending)
+    }
+
     /** « Tout lire »: every favourite, from the first (`playFavorites`). */
     fun playFavorites() = playAll(LibraryLeaf.Favorites)
 
@@ -524,7 +610,7 @@ class LibraryModel(
     fun shuffleFavorites() {
         val rows = _state.value.favoriteRows ?: return
         scope.launch {
-            val all = withContext(io) { rows.allRows() }
+            val all = withContext(io) { rows.sourceRows() }
             if (all.isNotEmpty()) player.playShuffled(all, CONTEXT_FAVORITES, CONTEXT_FAVORITES)
         }
     }
@@ -543,11 +629,14 @@ class LibraryModel(
         }
     }
 
-    /** « Tout lire » of a leaf: its whole list, from the first. */
+    /**
+     * « Tout lire » of a leaf: its whole list as it was opened, from the first.
+     * A search or a sort never shortens or reorders it, as on the web.
+     */
     fun playAll(leaf: LibraryLeaf = _state.value.leaf) {
         val (rows, context) = rowsOf(leaf) ?: return
         scope.launch {
-            val all = withContext(io) { rows.allRows() }
+            val all = withContext(io) { rows.sourceRows() }
             if (all.isNotEmpty()) player.play(all, 0, context, context)
         }
     }
@@ -953,6 +1042,7 @@ class LibraryModel(
             ).collect { screen ->
                 if (force && screen !is ScreenState.Ready && _state.value.localRows != null) return@collect
                 _state.update { it.copy(local = screen) }
+                if (screen is ScreenState.Ready) adoptLeafRows(LibraryLeaf.Local, screen.data)
             }
             // The quota bar is THIS leaf's own request, never the library's.
             if (!force) {
@@ -983,6 +1073,7 @@ class LibraryModel(
                 ScreenState.Failed(failure.message ?: "Les téléchargements n'ont pas pu se lire") { refreshDownloaded() }
             }
             _state.update { it.copy(downloaded = screen) }
+            if (screen is ScreenState.Ready) adoptLeafRows(LibraryLeaf.Downloaded, screen.data)
         }
     }
 
@@ -1423,7 +1514,26 @@ internal fun moveLocally(
     return tree.copy(playlists = outside + destination)
 }
 
-/** The whole list, for a « Tout lire » that must not cost a request. */
+/**
+ * The whole list in the order it was opened, search and sort ignored: what
+ * « Tout lire » and « Mélanger » play, at 0 requests (the web's `playOffline`,
+ * `playLocal`, `playFavorites`).
+ */
+internal fun LibraryRows.sourceRows(): List<TrackRow> {
+    val total = sourceLen()
+    if (total <= 0) return emptyList()
+    val rows = ArrayList<TrackRow>(total)
+    var start = 0
+    while (start < total) {
+        val page = sourceWindow(start, minOf(128, total - start))
+        if (page.isEmpty()) break
+        rows += page
+        start += page.size
+    }
+    return rows
+}
+
+/** What the screen shows, for a tap on a row: that list, from there. */
 internal fun LibraryRows.allRows(): List<TrackRow> {
     val total = len()
     if (total <= 0) return emptyList()

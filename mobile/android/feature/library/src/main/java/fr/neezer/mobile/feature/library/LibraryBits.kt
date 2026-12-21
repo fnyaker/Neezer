@@ -239,6 +239,8 @@ internal fun SortDoor(
     descending: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** What is sorted, for the door's spoken name (« Trier les favoris — … »). */
+    subject: String = "les favoris",
 ) {
     val colors = Sillon.colors
     Row(
@@ -249,7 +251,7 @@ internal fun SortDoor(
             .background(colors.s1)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = "Trier les favoris — ${sort.label}, " +
+                contentDescription = "Trier $subject — ${sort.label}, " +
                     if (descending) "décroissant" else "croissant"
             }
             .padding(horizontal = NzSpacing.l),
@@ -288,9 +290,10 @@ internal fun SortSheet(
     onPick: (FavoriteSort) -> Unit,
     onReverse: () -> Unit,
     onDismiss: () -> Unit,
+    title: String = "Trier les favoris",
 ) {
     val colors = Sillon.colors
-    LibraryOverlay(title = "Trier les favoris", onDismiss = onDismiss) {
+    LibraryOverlay(title = title, onDismiss = onDismiss) {
         FavoriteSort.entries.forEach { option ->
             val chosen = option == sort
             Row(

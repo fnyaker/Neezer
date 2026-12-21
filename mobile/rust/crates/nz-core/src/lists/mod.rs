@@ -379,6 +379,27 @@ impl List {
             .collect()
     }
 
+    /// `count` rows from `start` in the order the list was OPENED in, whatever
+    /// the filter and the sort: « Tout lire » plays the whole list from its
+    /// first row (`Library.svelte#playOffline`, `playLocal`, `playFavorites`
+    /// pass the list itself, never the `TrackBrowser`'s projection), where a
+    /// tap on a row plays what the screen shows ([`List::window`]).
+    pub fn source_window(&self, start: u32, count: u32) -> Vec<Row> {
+        let state = self.state.read().unwrap_or_else(|err| err.into_inner());
+        let start = start as usize;
+        if start >= state.rows.len() || count == 0 {
+            return Vec::new();
+        }
+        let end = (start + count as usize).min(state.rows.len());
+        state.rows[start..end].to_vec()
+    }
+
+    /// How many rows the list was opened with, whatever the filter.
+    pub fn source_len(&self) -> usize {
+        let state = self.state.read().unwrap_or_else(|err| err.into_inner());
+        state.rows.len()
+    }
+
     /// The display position of the row carrying `key`, or `None` when the
     /// filter hid it (or the list never had it).
     pub fn index_of(&self, key: &str) -> Option<u32> {
@@ -673,6 +694,23 @@ mod tests {
         (0..count)
             .map(|n| Row::test_row(n, &format!("Titre {n}")))
             .collect()
+    }
+
+    /// « Tout lire » reads the list as it was opened: a search and a reversed
+    /// sort change what the screen windows, never what the source hands out.
+    #[test]
+    fn the_source_window_ignores_the_filter_and_the_sort() {
+        let list = List::new(rows(300));
+        assert_eq!(list.filter("Titre 29"), 11); // 29, 290..=299
+        list.sort(SortKey::Title, true);
+        assert_eq!(list.len(), 11);
+        assert_eq!(list.source_len(), 300);
+        let head = list.source_window(0, 3);
+        let titles: Vec<&str> = head.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["Titre 0", "Titre 1", "Titre 2"]);
+        assert_eq!(list.source_window(298, 10).len(), 2);
+        assert!(list.source_window(300, 10).is_empty());
+        assert!(list.source_window(0, 0).is_empty());
     }
 
     /// The acceptance: 8 000 rows, one window of 64, and the count `appcore`'s

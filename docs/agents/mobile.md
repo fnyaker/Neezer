@@ -553,6 +553,39 @@ The rules that make a download's error unable to crash anything:
   copy below the asked quality is skipped only while the server is online
   (`source::plays_the_copy`; an equal or better copy never reads the setting).
 
+### A list the person only reads carries the web's `TrackBrowser` toolbar (2026-12-21)
+
+The web draws `components/TrackBrowser.svelte` (search, sort, order, « Télécharger la liste ») on a
+playlist the person cannot edit, on « Téléchargés » and « Mes fichiers » (`downloadable={false}`)
+and on an import's matches. The phone drew a toolbar on the EDITABLE playlist only: a public,
+shared or Deezer playlist had no search, no sort and no way to ask the server to archive it, and the
+two library leaves had no search or sort at all.
+
+- **« Télécharger la liste » is the SERVER's archive, not the device's download** (that is MB15's
+  `DownloadButton`, kept beside it as on the web). Same request as the web: `POST /api/download
+  {ids, why: "bulk"}`, ONE lot of `ARCHIVE_LOT` = 2 000 ids at a time (the server's
+  `_DOWNLOAD_BATCH_MAX`; it drops the rest silently), a `busy` answer stops the loop and counts every
+  id left as refused, and the toasts are the web's words (`ListArchive.kt#archiveInLots`).
+- **The ids are the whole list, never the search's view** (`data.tracks`): `Core::
+  playlist_archive_refs` reads the open page in memory (0 requests), and `nz_core::playlist::
+  archive_refs` keeps the web's filter — Deezer titles only, by row ref; uploads, local files and
+  YouTube fallbacks are on the server already (the web's « 0 titres » bug). One rule, in Rust.
+- `Core::archive_tracks` sends nothing for an empty lot and refuses a lot over 2 000 before the
+  network. On the bench (no Deezer) one lot is ONE request answered `deezer-disabled`, which the
+  toast turns into « Téléchargement impossible : Deezer est désactivé sur le serveur » with
+  « Réessayer » (`tests/real_archive.rs`, measured: refs 12 of 12 rows, 1 request, 503).
+- The library leaves keep their search per leaf (`TrackTools`, not persisted: the web's component
+  state), re-apply it when the store is re-read (a download landed), and the count line says the
+  list's length before the search (`{offline.length} titres`), never the filtered one.
+- **« Tout lire » and « Mélanger » play the list itself, a tap plays what is shown.** The web hands
+  `offline`, `local` and `favorites` to `playQueue` and never the toolbar's projection; the phone read
+  the filtered, sorted handle, so a search for one artist turned « Tout lire » into « lire ces trois
+  titres ». `ListHandle::source_window` / `source_len` answer the rows in the order the list was
+  opened, search and sort ignored (`lists::tests::the_source_window_ignores_the_filter_and_the_sort`,
+  `LibraryModelTest#playAllIgnoresTheSearchAndTheSortLikeTheWeb`: 6 rows queued with 3 shown).
+- Still missing: the import's search and sort (its rows are a plain list, not a `ListHandle`; the
+  « Télécharger la liste » button is there).
+
 ### Auth, security, data
 
 - `POST /api/login`, cookie jar `SessionJar::at(filesDir/neezer/session.json)` (app-private).

@@ -192,6 +192,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             query = model::onQuery,
             sort = model::chooseSort,
             direction = model::toggleDirection,
+            archiveAll = model::archiveAll,
             openMore = model::openMore,
             openMeta = model::openMeta,
             addTracks = model::openAddTracks,

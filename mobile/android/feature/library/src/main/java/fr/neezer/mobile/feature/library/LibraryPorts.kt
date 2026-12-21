@@ -41,6 +41,16 @@ interface LibraryRows {
     fun sort(by: SortKey, descending: Boolean): Int
 
     fun version(): ULong
+
+    /**
+     * The list as it was OPENED, whatever the search and the sort: what « Tout
+     * lire » and « Mélanger » play (`Library.svelte` passes `offline`, `local`,
+     * `favorites` themselves, never the toolbar's projection). A fake with no
+     * search answers its rows as they are.
+     */
+    fun sourceLen(): Int = len()
+
+    fun sourceWindow(start: Int, count: Int): List<TrackRow> = window(start, count)
 }
 
 /** The real handle, unchanged — the rows never cross the boundary whole. */
@@ -55,6 +65,11 @@ class HandleRows(override val handle: ListHandle) : LibraryRows {
     override fun sort(by: SortKey, descending: Boolean): Int = handle.sort(by, descending).toInt()
 
     override fun version(): ULong = handle.version()
+
+    override fun sourceLen(): Int = handle.sourceLen().toInt()
+
+    override fun sourceWindow(start: Int, count: Int): List<TrackRow> =
+        handle.sourceWindow(start.coerceAtLeast(0).toUInt(), count.coerceAtLeast(0).toUInt())
 }
 
 /**

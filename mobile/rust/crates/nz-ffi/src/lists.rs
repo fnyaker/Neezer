@@ -221,6 +221,22 @@ impl ListHandle {
             .collect()
     }
 
+    /// The number of rows the list was opened with, whatever the filter.
+    pub fn source_len(&self) -> u32 {
+        self.list.source_len().min(u32::MAX as usize) as u32
+    }
+
+    /// [`ListHandle::window`] in the order the list was OPENED in, ignoring the
+    /// filter and the sort: what « Tout lire » plays (the web passes the list
+    /// itself, not the toolbar's projection). Clamped to [`MAX_WINDOW`] too.
+    pub fn source_window(&self, start: u32, count: u32) -> Vec<TrackRow> {
+        self.list
+            .source_window(start, count.min(MAX_WINDOW))
+            .into_iter()
+            .map(TrackRow::from)
+            .collect()
+    }
+
     /// The `key` of EVERY row, in display order. `window` stops at
     /// [`MAX_WINDOW`] rows, so a screen that means « the whole list » (a bulk
     /// genre, « tout sélectionner ») asks here instead: strings only, one lock,

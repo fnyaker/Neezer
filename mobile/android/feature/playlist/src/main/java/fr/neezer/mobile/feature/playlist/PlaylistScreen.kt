@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -214,6 +215,8 @@ data class PlaylistActions(
     /** The folder the person filed it in (`myFolder`), and its link to the library. */
     val folder: String? = null,
     val openFolder: () -> Unit = {},
+    /** « Télécharger la liste » of a read-only list (`TrackBrowser#downloadAll`). */
+    val archiveAll: () -> Unit = {},
 )
 
 @Composable
@@ -522,7 +525,11 @@ private fun Tracks(
                     ActionLine(state, actions)
                     if (state.readOnlyNote) ReadOnlyNote(state)
                 }
-                if (state.editable) Toolbar(state, actions)
+                // The web draws a toolbar on EVERY playlist: its own on a list
+                // the person may edit, `TrackBrowser`'s on one they read (a
+                // public, shared or Deezer playlist) — search, sort, and
+                // « Télécharger la liste ». Read-only had none here.
+                Toolbar(state, actions)
             }
         }
         if (state.trackCount == 0) {
@@ -794,6 +801,13 @@ private fun EditRow(
     }
 }
 
+/**
+ * The list's toolbar: the search box on its own line, then the sort and the
+ * order (`.selwrap .sortsel` under 640 px). On a list the person only reads it
+ * is `TrackBrowser.svelte`'s — the same search and sort, plus « Télécharger la
+ * liste » (the server archives every Deezer title, `POST /api/download` in lots),
+ * dimmed while its lots are sent.
+ */
 @Composable
 private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
     val colors = Sillon.colors
@@ -803,7 +817,12 @@ private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
             onValueChange = actions.query,
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Rechercher dans la playlist…", style = Sillon.type.bodySmall) },
+            placeholder = {
+                Text(
+                    if (state.editable) "Rechercher dans la playlist…" else "Rechercher dans cette liste…",
+                    style = Sillon.type.bodySmall,
+                )
+            },
             leadingIcon = {
                 Icon(glyph = NzGlyph.Search, size = 16.dp, tint = colors.dim, contentDescription = null)
             },
@@ -830,6 +849,23 @@ private fun Toolbar(state: PlaylistModel.State, actions: PlaylistActions) {
                 outlined = true,
                 onClick = actions.direction,
             )
+            if (!state.editable) {
+                // `.tb:disabled { opacity: .5 }`, reached in a fast fade rather
+                // than a jump (an opacity, so eco and reduced keep it).
+                val dim by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (state.archiving) 0.5f else 1f,
+                    animationSpec = Sillon.motion.tween(fr.neezer.mobile.designsystem.NzDur.Fast),
+                    label = "playlist-archive-busy",
+                )
+                NzIconButton(
+                    glyph = NzGlyph.Download,
+                    contentDescription = "Télécharger la liste",
+                    outlined = true,
+                    enabled = !state.archiving && state.page != null,
+                    onClick = actions.archiveAll,
+                    modifier = Modifier.alpha(dim),
+                )
+            }
         }
     }
 }

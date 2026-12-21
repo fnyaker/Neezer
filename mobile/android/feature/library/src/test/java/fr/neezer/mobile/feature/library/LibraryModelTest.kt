@@ -709,6 +709,81 @@ class LibraryModelTest {
         assertEquals(4, harness.state.downloadedRows?.len())
     }
 
+    /**
+     * « Téléchargés » and « Mes fichiers » carry `TrackBrowser`'s search and sort
+     * (`Library.svelte` draws both through it, `downloadable={false}`): one filter
+     * pass and one sort per change on the leaf's handle, the count line keeps the
+     * list's length, and a re-read of the store (a download landed) keeps the
+     * search the person typed. Each leaf has its own.
+     */
+    @Test
+    fun theDownloadedAndLocalLeavesSearchAndSortLikeTheWebsTrackBrowser() {
+        val service = FakeLibrary()
+        service.onDevice = FakeRows(LibraryFixtures.rows(6))
+        val harness = Harness(service = service, leaf = LibraryLeaf.Downloaded).loaded()
+        val first = harness.state.downloadedRows as FakeRows
+        assertEquals("a fresh list is left as the core built it", 0, first.filters)
+        assertEquals(6, harness.state.totalOf(LibraryLeaf.Downloaded))
+
+        harness.model.filterLeaf(LibraryLeaf.Downloaded, "sinnerman")
+        assertEquals(3, harness.state.downloadedRows?.len())
+        assertEquals("the count line is the list's, not the search's", 6, harness.state.totalOf(LibraryLeaf.Downloaded))
+        assertEquals(1, first.filters)
+
+        harness.model.sortLeaf(LibraryLeaf.Downloaded, FavoriteSort.Title)
+        harness.model.reverseLeaf(LibraryLeaf.Downloaded)
+        val tools = harness.state.toolsOf(LibraryLeaf.Downloaded)
+        assertEquals(FavoriteSort.Title, tools.sort)
+        assertEquals(true, tools.descending)
+        assertEquals(listOf("k-5", "k-3", "k-1"), first.keys())
+
+        // A title landed: the store is read again, the search survives it.
+        val again = FakeRows(LibraryFixtures.rows(8))
+        service.onDevice = again
+        harness.model.refreshDownloaded()
+        assertEquals(8, harness.state.totalOf(LibraryLeaf.Downloaded))
+        assertEquals(listOf("k-7", "k-5", "k-3", "k-1"), again.keys())
+
+        // « Mes fichiers » has its own tools: the downloads' search is not its.
+        assertEquals("", harness.state.toolsOf(LibraryLeaf.Local).filter)
+        harness.model.filterLeaf(LibraryLeaf.Favorites, "x")
+        assertEquals("only the TrackBrowser leaves take these", null, harness.state.tools[LibraryLeaf.Favorites])
+    }
+
+    /**
+     * The web's « Tout lire » and « Mélanger » pass the list itself
+     * (`Library.svelte#playOffline`, `playFavorites`, `shuffleFavorites`), never
+     * the toolbar's projection: a search and a reversed sort leave the queue the
+     * whole list, in its own order. A tap on a row still plays what is shown.
+     */
+    @Test
+    fun playAllIgnoresTheSearchAndTheSortLikeTheWeb() {
+        val service = FakeLibrary()
+        service.onDevice = FakeRows(LibraryFixtures.rows(6))
+        val harness = Harness(service = service, leaf = LibraryLeaf.Downloaded).loaded()
+        harness.model.filterLeaf(LibraryLeaf.Downloaded, "sinnerman")
+        harness.model.reverseLeaf(LibraryLeaf.Downloaded)
+        assertEquals(3, harness.state.downloadedRows?.len())
+
+        harness.model.playAll(LibraryLeaf.Downloaded)
+        val play = harness.player.plays.single()
+        assertEquals(listOf("k-0", "k-1", "k-2", "k-3", "k-4", "k-5"), play.keys)
+        assertEquals(0, play.start)
+    }
+
+    @Test
+    fun shuffleIgnoresTheFavouritesSearchLikeTheWeb() {
+        val player = FakePlayer()
+        val harness = Harness(player = player).loaded()
+        harness.model.filterFavorites("sinnerman")
+        assertEquals(20, harness.state.favoriteRows?.len())
+
+        harness.model.shuffleFavorites()
+        assertEquals("every favourite, not the 20 the search shows", 40, player.shuffled.single().keys.size)
+        harness.model.playFavorites()
+        assertEquals(40, player.plays.single().keys.size)
+    }
+
     @Test
     fun anUnreadableDeviceStoreNamesItsCauseAndRetries() {
         val service = FakeLibrary()
