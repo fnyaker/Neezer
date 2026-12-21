@@ -125,7 +125,7 @@ const { page, ptr, centerOf, title } = await openPhone();
 const fullOpen = async () => (await page.locator(".m").count()) > 0;
 const slideX = () =>
   page.evaluate(() => {
-    const el = document.querySelector("footer.player .slide");
+    const el = document.querySelector("footer.player .follow");
     return el ? new DOMMatrixReadOnly(getComputedStyle(el).transform).m41 : null;
   });
 async function closeFull() {

@@ -247,7 +247,7 @@
       {#if $current}
         <!-- The sleeve and the names: on a phone they follow a sideways swipe
              (`--mx`, written by the gesture only; a layout box on desktop). -->
-        <span class="slide" style={slideX ? `--mx:${slideX.toFixed(1)}px; --mo:${miniFade(slideX).toFixed(3)}` : undefined}>
+        <span class="follow" style={slideX ? `--mx:${slideX.toFixed(1)}px; --mo:${miniFade(slideX).toFixed(3)}` : undefined}>
           <Cover src={$current.album?.cover} alt={$current.title} size={mobile ? 44 : 56} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
           <!-- P15: the bar leaves its empty state with a fade (its own intro, so
                only the FIRST play animates, not every track). P12: inside it, the
@@ -416,7 +416,7 @@
   }
   /* A layout box only off the phone: the sleeve and the names stay `.now`'s
      own flex items. */
-  .slide {
+  .follow {
     display: contents;
   }
   .now:hover .t {
@@ -818,7 +818,7 @@
     .player.held .now {
       transform: none; /* a claimed swipe lets go of the press scale */
     }
-    .slide {
+    .follow {
       display: flex;
       align-items: center;
       gap: 10px;
