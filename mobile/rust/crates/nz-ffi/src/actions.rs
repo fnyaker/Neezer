@@ -611,6 +611,21 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// `GET /api/replace/candidates/<id>?best=<n>` — ONE request: only the
+    /// stand-ins safe enough for a one-click swap, best first (the inline
+    /// suggestions of « Indisponibles » on a wide screen).
+    pub async fn best_replacements(
+        &self,
+        key: String,
+        n: u32,
+    ) -> Result<Vec<ReplaceCandidate>, NzError> {
+        self.core()
+            .best_replacements(&key, n)
+            .await
+            .map(|candidates| candidates.into_iter().map(ReplaceCandidate::from).collect())
+            .map_err(NzError::from)
+    }
+
     /// `POST /api/replace` — swap it everywhere. Answers the server's job.
     pub async fn replace(&self, key: String, candidate: String) -> Result<MutationReport, NzError> {
         self.core()
@@ -636,6 +651,18 @@ impl Screens {
     pub async fn delete_uploads(&self, keys: Vec<String>) -> Result<MutationReport, NzError> {
         self.core()
             .delete_uploads(&keys)
+            .await
+            .map(MutationReport::from)
+            .map_err(NzError::from)
+    }
+
+    /// `DELETE /api/track/<id>` — « Supprimer ce titre » of the replacement
+    /// sheet, ONE request. A `409` means a source still has it; a success is
+    /// the removal, and its job (read with `replace_status`) takes it out of
+    /// the lists.
+    pub async fn delete_track(&self, key: String) -> Result<MutationReport, NzError> {
+        self.core()
+            .delete_track(&key)
             .await
             .map(MutationReport::from)
             .map_err(NzError::from)

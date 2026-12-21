@@ -167,6 +167,10 @@ class LibraryModel(
     private val prefs: LibraryPrefs = NoLibraryPrefs,
     /** How often a deletion's job is asked about (`pollJob`'s `every: 700`). */
     private val deletePollMs: Long = 700,
+    /** How often an inline replacement's job is asked about (`watchJob`: 1 s). */
+    private val replacePollMs: Long = 1000,
+    /** A failure's French sentence (`NzErrors.text`; a JVM test passes its own). */
+    private val causeText: (Throwable) -> String = { NzErrors.text(it) },
 ) {
     data class State(
         val leaf: LibraryLeaf = LibraryLeaf.Favorites,
@@ -203,6 +207,16 @@ class LibraryModel(
         val deadConfirming: Boolean = false,
         /** A deletion running: (done, total), else `null`. */
         val deadProgress: Pair<Int, Int>? = null,
+        /**
+         * Each dead row's safest stand-ins, by key (`UnavailableList.svelte`'s
+         * `sugg`), for the rows a wide screen showed. Kept for the model's life:
+         * the answer does not change when the leaf is left and re-entered.
+         */
+        val deadSuggestions: Map<String, DeadSuggestions> = emptyMap(),
+        /** The rows whose inline « Remplacer » is in flight (`pending` = "replace"). */
+        val deadReplacing: Set<String> = emptySet(),
+        /** The rows an inline replacement took out of the list (`drop`). */
+        val deadDropped: Set<String> = emptySet(),
         val dislikes: ScreenState<LibraryRows> = ScreenState.Loading,
         /** `Some(false)` hides the folder affordances (an older server, rule 7). */
         val foldersSupported: Boolean? = null,
@@ -1082,6 +1096,126 @@ class LibraryModel(
         }
     }
 
+    // -- « Indisponibles » on a wide screen: the safest stand-ins inline -------
+
+    private val suggestionsWaiting = ArrayDeque<String>()
+    private var suggestionsInFlight = 0
+    private val suggestionsSeen = HashSet<String>()
+
+    /**
+     * A row came near the screen for the FIRST time (the web's
+     * IntersectionObserver unobserves a row once it fired): its stand-ins are
+     * asked. Scrolling it away and back asks nothing; a failure is retried by
+     * its « Réessayer » ([wantSuggestions]), never by a scroll.
+     */
+    fun showSuggestions(key: String) {
+        if (!suggestionsSeen.add(key)) return
+        wantSuggestions(key)
+    }
+
+    /**
+     * `UnavailableList.svelte#want`: a row's safest
+     * stand-ins are asked ONCE — the rows on screen only, [SUGGESTIONS_IN_FLIGHT]
+     * at a time, so a 300-row list is not 300 searches on open (rule 3). A
+     * failure is not an answer about the title (Deezer unreachable, offline): it
+     * stays retryable.
+     */
+    fun wantSuggestions(key: String) {
+        val have = _state.value.deadSuggestions[key]
+        if (have != null && !have.failed) return
+        _state.update { it.copy(deadSuggestions = it.deadSuggestions + (key to DeadSuggestions())) }
+        suggestionsWaiting.addLast(key)
+        pumpSuggestions()
+    }
+
+    private fun pumpSuggestions() {
+        while (suggestionsInFlight < SUGGESTIONS_IN_FLIGHT && suggestionsWaiting.isNotEmpty()) {
+            val key = suggestionsWaiting.removeFirst()
+            suggestionsInFlight++
+            scope.launch {
+                try {
+                    val answer = try {
+                        DeadSuggestions(candidates = withContext(io) { service.bestReplacements(key, SUGGESTIONS_BEST) })
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        DeadSuggestions(failed = true)
+                    }
+                    _state.update { it.copy(deadSuggestions = it.deadSuggestions + (key to answer)) }
+                } finally {
+                    suggestionsInFlight--
+                    pumpSuggestions()
+                }
+            }
+        }
+    }
+
+    /**
+     * An inline « Remplacer » (`UnavailableList.svelte#pick` →
+     * `lib/replace.js#applyReplacement`): ONE `POST /api/replace`, the web's
+     * sentence, the row leaves the list at once, and the job is followed to its
+     * end (« Mis à jour dans … », then the list is read again).
+     */
+    fun pickSuggestion(row: TrackRow, candidate: uniffi.nz_ffi.ReplaceCandidate) {
+        val key = row.key
+        if (key in _state.value.deadReplacing || key in _state.value.deadDropped) return
+        _state.update { it.copy(deadReplacing = it.deadReplacing + key) }
+        scope.launch {
+            try {
+                val report = withContext(io) { service.replace(key, candidate.id) }
+                toast(
+                    if (candidate.title == row.title && candidate.album.isNotBlank()) {
+                        "« ${row.title} » remplacé par la version de « ${candidate.album} »"
+                    } else {
+                        "« ${candidate.title} » remplace « ${row.title} »"
+                    },
+                )
+                _state.update {
+                    it.copy(
+                        deadReplacing = it.deadReplacing - key,
+                        deadDropped = it.deadDropped + key,
+                        deadSelected = it.deadSelected - key,
+                    )
+                }
+                report.job?.let { job -> watchReplacement(job) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(deadReplacing = it.deadReplacing - key) }
+                toast(causeText(e).ifBlank { "Le remplacement a échoué" })
+            }
+        }
+    }
+
+    /** `lib/replace.js#watchJob`: [REPLACE_POLLS] reads at most, then its end said. */
+    private suspend fun watchReplacement(job: String) {
+        repeat(REPLACE_POLLS) { attempt ->
+            if (attempt > 0) kotlinx.coroutines.delay(replacePollMs)
+            val report = try {
+                withContext(io) { service.replaceStatus(job) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@repeat
+            }
+            if (report.running) return@repeat
+            if (report.ok) {
+                val bits = buildList {
+                    if (report.playlists > 0u) {
+                        add("${report.playlists} playlist${if (report.playlists > 1u) "s" else ""}")
+                    }
+                    if (report.favorites > 0u) add("favoris")
+                }
+                if (bits.isNotEmpty()) toast("Mis à jour dans " + bits.joinToString(" et "))
+                // Only NOW is the server in its new state: the list is read again.
+                loadUnavailable(force = true)
+            } else {
+                toast("Le remplacement a échoué côté serveur")
+            }
+            return
+        }
+    }
+
     /** The job's last report, the done count folded into the bar as it goes. */
     private suspend fun pollDeletion(job: String, base: Int, total: Int): uniffi.nz_ffi.MutationReport {
         var last: uniffi.nz_ffi.MutationReport? = null
@@ -1201,9 +1335,28 @@ class LibraryModel(
 
         /** 700 ms × 860 ≈ 10 min for one batch, then it reads as unconfirmed. */
         const val DELETE_POLLS = 860
+
+        /** `UnavailableList.svelte#MAX_IN_FLIGHT`: two rows asked at a time. */
+        const val SUGGESTIONS_IN_FLIGHT = 2
+
+        /** `api.bestReplacements(id, n = 2)`: the `?best=` the web sends. */
+        const val SUGGESTIONS_BEST = 2
+
+        /** `watchJob`'s `pollJob(job, null, { max: 40 })`. */
+        const val REPLACE_POLLS = 40
         const val CONTEXT_DISLIKES = "dislikes"
     }
 }
+
+/**
+ * One dead row's inline stand-ins (`UnavailableList.svelte`'s `sugg` entry):
+ * `candidates == null && !failed` while it is asked; an empty list is « Pas de
+ * correspondance sûre »; [failed] is « Suggestions indisponibles » + « Réessayer ».
+ */
+data class DeadSuggestions(
+    val candidates: List<uniffi.nz_ffi.ReplaceCandidate>? = null,
+    val failed: Boolean = false,
+)
 
 /** `Library.svelte`'s `plural`: « 1 titre », « 12 titres ». */
 internal fun plural(count: Int, one: String, many: String): String =

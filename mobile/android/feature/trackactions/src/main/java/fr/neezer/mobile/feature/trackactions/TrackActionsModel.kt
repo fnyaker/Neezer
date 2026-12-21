@@ -815,9 +815,13 @@ class TrackActionsModel(
     }
 
     /**
-     * "Supprimer ce titre" — the third answer, and the only one that asks twice.
-     * The server re-checks both sources first and answers `409` when the title
-     * turns out playable; that answer has its own sentence.
+     * "Supprimer ce titre" — the third answer, and the only one that asks twice
+     * (`ReplaceSheet.svelte#removeTrack`, PORTED request for request): ONE
+     * `DELETE /api/track/<id>`. The server re-checks BOTH sources before it
+     * answers, so a success IS the removal — said at once, « « titre » retiré de
+     * la bibliothèque » — and its job only takes the title out of the lists,
+     * followed like a replacement's (« Mis à jour dans … », or the failure). A
+     * `409` is the title turning out playable, with its own sentence.
      */
     fun deleteTarget() {
         val current = _state.value.replace ?: return
@@ -827,40 +831,32 @@ class TrackActionsModel(
             return
         }
         val row = _state.value.row
-        _state.update { it.copy(replace = current.copy(busy = true, confirming = false)) }
+        _state.update { it.copy(replace = current.copy(busy = true)) }
         writes.launch {
             try {
-                val report = withContext(io) { service.deleteTracks(listOf(row.key)) }
-                // The request only STARTS a job that re-checks the title: nothing is
-                // deleted yet, so the sentence is « en cours », and the verdict (gone,
-                // or kept and why) is the job's end (audit MOBILEKT09-01).
-                toast("Suppression de « ${row.title} » en cours…", null, null)
-                val job = report.job
-                if (job != null) {
-                    watchJob(
-                        job,
-                        "La suppression a échoué côté serveur",
-                        service::deleteStatus,
-                        verdict = { ended -> deleteVerdict(row.title, row.key, ended) },
-                    )
+                val report = withContext(io) { service.deleteTrack(row.key) }
+                toast("« ${row.title} » retiré de la bibliothèque", null, null)
+                report.job?.let { job ->
+                    watchJob(job, "La suppression a échoué côté serveur", service::deleteStatus)
                 }
                 close()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { state -> state.copy(replace = state.replace?.copy(busy = false)) }
+                _state.update { state ->
+                    state.copy(replace = state.replace?.copy(busy = false, confirming = false))
+                }
                 toast(deleteCause(e), null, null)
             }
         }
     }
 
     /**
-     * What a refused deletion says. The only `409` of this route means a deletion is
-     * ALREADY RUNNING (`availability.py`); a title that turns out playable is not an
-     * error but a `kept` entry of the job, spelled by [deleteVerdict].
+     * What a refused deletion says (`removeTrack`'s catch): the one error worth
+     * spelling out is the `409` — the server found the title playable after all.
      */
     private fun deleteCause(cause: Exception): String = when (cause) {
-        is NzException.Conflict -> "Une suppression est déjà en cours"
+        is NzException.Conflict -> "Ce titre est en fait disponible — rien n'a été supprimé"
         else -> "Suppression impossible : ${causeText(cause)}"
     }
 
@@ -958,25 +954,5 @@ class TrackActionsModel(
         const val WATCH_POLLS = 40
         const val WATCH_MISSES = 3
         const val WATCH_BEAT_MS = 1000L
-    }
-}
-
-/**
- * The sentence a finished deletion job ends on, for [title] (the key it was asked
- * with). A title the server KEPT says why; one it removed says so; a job that names
- * neither says only that it ended.
- */
-internal fun deleteVerdict(title: String, key: String, report: MutationReport): String {
-    report.kept.firstOrNull { it.id == key }?.let { kept ->
-        return when (kept.reason) {
-            "playable" -> "« $title » est en fait disponible — rien n'a été supprimé"
-            "archived" -> "« $title » est archivé sur le serveur — rien n'a été supprimé"
-            else -> "« $title » n'a pas pu être vérifié — rien n'a été supprimé"
-        }
-    }
-    return if (key in report.deleted) {
-        "« $title » retiré de la bibliothèque"
-    } else {
-        "La suppression de « $title » est terminée"
     }
 }

@@ -166,6 +166,10 @@ pub struct BenchState {
     /// How long `GET /api/audio/edges/<id>` takes to answer, in milliseconds:
     /// the round trip the worker's priming pays on a mobile link.
     pub edges_delay_ms: std::sync::atomic::AtomicU64,
+    /// What `GET /api/track/<id>/probe` answers per id (the body); a track
+    /// not named answers `{"available":true,"reason":null}`, as the server
+    /// does for an archived one.
+    pub probes: Mutex<HashMap<String, String>>,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -263,6 +267,15 @@ impl Bench {
             .lock()
             .unwrap()
             .insert(id.to_owned(), code.to_owned());
+    }
+
+    /// What `GET /api/track/<id>/probe` answers for `id`.
+    pub fn probe(&self, id: &str, body: &str) {
+        self.state
+            .probes
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), body.to_owned());
     }
 
     /// The server answers `id` again: a refusal set by [`Bench::refuse`] lifts.
@@ -694,6 +707,21 @@ fn route(
                 .collect();
             json(200, tracks_json(&ids))
         }
+        ("GET", path) if path.starts_with("/api/track/") && path.ends_with("/probe") => {
+            let id = path
+                .trim_start_matches("/api/track/")
+                .trim_end_matches("/probe");
+            let body = state
+                .probes
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| r#"{"available":true,"reason":null}"#.to_owned());
+            json(200, body)
+        }
+        // `webui#download`: queued at once, the archiving is the server's.
+        ("POST", "/api/download") => json(200, r#"{"ok":true,"queued":1}"#.to_owned()),
         ("GET", path) if path.starts_with("/api/audio/edges/") => {
             let id = path.trim_start_matches("/api/audio/edges/");
             let delay = state.edges_delay_ms.load(Ordering::SeqCst);
@@ -759,6 +787,12 @@ fn route(
                         "Content-Type: text/html".to_owned(),
                         b"<html><body><h1>502 Bad Gateway</h1></body></html>".to_vec(),
                     );
+                }
+                if code == "502" {
+                    // `webui#stream`'s own answer when Deezer's metadata read
+                    // failed (`"track unavailable"`, 502), every time: no
+                    // `X-NS-Error`, so the policy retries — and asks the probe.
+                    return json(502, r#"{"error":"track unavailable"}"#.to_owned());
                 }
                 if code == "409" {
                     // "Not archived yet": a wait, which the policy retries.

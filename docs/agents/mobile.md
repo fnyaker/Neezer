@@ -10624,3 +10624,49 @@ donnait `x.srt.txt`), octet-stream n'en a pas, donc `<titre>.vtt` reste `<titre>
 restant. Vrai serveur (`tests/real_podcasts.rs`, `perf_api.py --podcasts`) : les quatre formats,
 **1** requête chacun, le fichier est le rendu de `transcribe/export.py` (240 lignes, `1\n00:00:00,000
 --> 00:00:15,000` en SRT, `WEBVTT` en tête du VTT), l'épisode en cours répond `409` en **1** requête.
+
+## Titre mort : quatre requêtes du web, à l'identique (2026-12-21)
+
+**La règle.** Chaque geste autour d'un titre indisponible envoie la requête du web, méthode, chemin,
+requête et corps compris (`webapp/src/lib/api.js`), et le même nombre de fois.
+
+- **« Supprimer ce titre » (feuille de remplacement)** = `DELETE /api/track/<id>`, sans corps
+  (`ReplaceSheet.svelte#removeTrack`). Le natif envoyait `POST /api/tracks/delete` (la route de la
+  sélection) : même effet, autre contrat, et la réponse n'était lue qu'à la fin du travail. Le serveur
+  vérifie les DEUX sources avant de répondre, donc un `200` EST la suppression : « « titre » retiré de la
+  bibliothèque » tout de suite, puis le travail (lu par `/api/replace/status/<job>`) dit « Mis à jour
+  dans … ». Un `409` = un source l'a encore : « Ce titre est en fait disponible — rien n'a été supprimé ».
+  `Core::delete_track`, `nz-api::delete_track` rend maintenant le corps (`{ok, job, reason}`).
+- **Remplaçants en ligne dans « Indisponibles »** = `GET /api/replace/candidates/<id>?best=2`. Le web ne
+  les montre QUE sur un bureau (`(min-width: 1000px) and (hover: hover) and (pointer: fine)`) : un
+  téléphone n'en demande AUCUN, le natif non plus. Fenêtre ≥ 1 000 dp et une vraie souris branchée
+  (`InputDevice.SOURCE_MOUSE`, non virtuelle) : chaque ligne demande les siens la PREMIÈRE fois qu'elle
+  est composée (l'observateur du web se désabonne aussi), **2 en vol au plus**, gardés pour la vie du
+  modèle ; un échec reste « Suggestions indisponibles » + « Réessayer » (jamais relancé par un
+  défilement). « Remplacer » = UN `POST /api/replace`, la phrase du web, la ligne quitte la liste, le
+  travail est suivi (40 lectures) et la liste relue UNE fois à sa fin. L'écoute (`togglePreview`) n'est
+  pas portée : un chemin audio appartient au lecteur (même règle que la feuille).
+- **La sonde du lecteur** = `GET /api/track/<id>/probe`, une fois par ligne (`probedId`), au premier échec
+  qui GARDE la ligne (un nouvel essai, une pause) — `Player.svelte#recoverPlayback`. Sa réponse est lue
+  dans l'ordre de `probeCurrent` (`fault::probe_cause`) : un `cause` Deezer/YouTube (seulement si
+  `available` n'est pas `false`) passe dans la même politique que l'`X-NS-Error` ; `available: false`
+  termine la ligne sans attendre l'essai suivant, « Titre indisponible — vous pouvez le remplacer ».
+  **Écart volontaire** : pas de sonde quand le flux portait déjà `X-NS-Error` (la sonde ne dirait que ce
+  code ; le web la demande parce qu'un `<audio>` ne lit pas l'en-tête), ni pour un SKIP immédiat (404,
+  décodage) : la réponse arriverait après le passage et le web l'ignore alors (`curId !== id`). Ni hors
+  ligne, ni podcast, ni copie sur l'appareil (`curIsBlob`), comme le web.
+- **`POST /api/download {ids:[suivant], why:"prefetch"}`** : le minuteur d'archivage du lecteur
+  (`Player.svelte`, `ARCHIVE_DELAY` = 4 s), pas un geste : une fois par ligne suivante, 4 s après qu'elle
+  l'est devenue, en ligne et pas déjà sur l'appareil. Le natif avait l'état (une ligne suivante) sans la
+  requête. Le bouton « Télécharger la liste » de `TrackBrowser.svelte#downloadAll` (playlist non
+  modifiable, import), lui, n'a pas de geste natif : la playlist non modifiable n'a pas de barre d'outils
+  (`PlaylistScreen.kt`, `if (state.editable) Toolbar(…)`) ; à porter avec cette barre.
+
+**Mesures.** Faux serveurs : titre mort (502 + sonde `available:false`) passé en **0,01 s**, **1 sonde,
+1 flux** (avant : trois essais 2/5/10 s puis une pause) ; titre sain en 502 : **2 flux, 1 sonde** ;
+archivage du suivant : **1 requête, 4,01 s** après le tap, corps exact. Vrai serveur
+(`tests/real_replace.rs`, `perf_api.py --unavailable 2`, nouveau drapeau) : `?best=2` **1 requête**
+(0 remplaçant sur le banc) ; `DELETE` **1 requête**, `409` (pas de Deezer = rien de prouvé) ; sonde du
+mort `{available:false, reason:"unavailable"}`, d'un vivant `{available:true, cause:"deezer-disabled"}` ;
+`/download` **1 requête**, refus `deezer-disabled`. Kotlin (JVM, assertions de `LibraryModelTest`) : 5 lignes = 5
+`?best=2`, **pic de 2 en vol**, 0 de plus au second passage.

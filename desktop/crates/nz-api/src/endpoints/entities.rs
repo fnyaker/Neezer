@@ -325,11 +325,15 @@ impl Api {
 
     /// `DELETE /api/track/<id>` — drop a track that is on neither the provider
     /// nor the disk. The server re-checks both and answers `409` if either one
-    /// still has it.
-    pub async fn delete_track(&self, id: &str) -> Result<(), ApiError> {
+    /// still has it; otherwise `{ok, job, reason}`: the removal from the lists
+    /// runs on a server worker, followed with [`Api::replace_status`].
+    ///
+    /// No body, as `webapp/src/lib/api.js#deleteTrack` sends it.
+    pub async fn delete_track(&self, id: &str) -> Result<Value, ApiError> {
         let path = format!("/track/{}", encode(id));
-        self.send_none(Method::DELETE, &path, &serde_json::json!({}))
+        self.send::<Value, Value>(Lane::User, Method::DELETE, &path, None)
             .await
+            .map(|answer| answer.unwrap_or(Value::Null))
     }
 
     /// `POST /api/tracks/delete` — the same for a selection (at most 200): one

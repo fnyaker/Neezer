@@ -249,6 +249,11 @@ pub struct TrackProbe {
     /// The server's own reason when it is not (`"unavailable"`, `"unknown"`, …).
     #[serde(default)]
     pub reason: Option<String>,
+    /// What the stream itself refuses with (`X-NS-Error`: `deezer-unreachable`,
+    /// `deezer-disabled`, `youtube-denied`, …) when the server cannot tell —
+    /// never a verdict about the title (`availability.py#probe_track`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 /// `/api/track/<id>/credits` — the people behind one track, grouped by role.

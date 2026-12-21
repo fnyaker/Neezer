@@ -18,6 +18,8 @@
 //! | [`Core::set_dislike`] | `lib/actions.js#toggleDislike` |
 //! | [`Core::menu_playlists`], [`Core::add_to_playlist`], [`Core::create_playlist`] | `PlaylistPicker.svelte` + `lib/actions.js` |
 //! | [`Core::replace_candidates`], [`Core::replace`], [`Core::replace_status`] | `ReplaceSheet.svelte` + `lib/replace.js` |
+//! | [`Core::best_replacements`] | `UnavailableList.svelte`'s inline stand-ins (`?best=2`) |
+//! | [`Core::delete_track`] | `ReplaceSheet.svelte#removeTrack` (`DELETE /api/track/<id>`) |
 //! | [`Core::delete_uploads`], [`Core::delete_tracks`] | `DELETE /api/local/<id>`, `UnavailableList.svelte#deleteSelected` |
 //! | [`Core::share_link`] | the share sheet's link, `playlist_share.py` |
 //!
@@ -475,6 +477,48 @@ impl Core {
                     .filter(|auto| *auto)
                     .map(|_| "youtube".to_owned())
             }),
+        })
+    }
+
+    /// `GET /api/replace/candidates/<id>?best=<n>` — ONE request: only the
+    /// stand-ins safe enough for a one-click swap (same song, artist, version,
+    /// about the same length), best first. What « Indisponibles » shows inline
+    /// on a wide screen; the caller bounds how many rows ask at once
+    /// (`UnavailableList.svelte`: the rows on screen, two at a time).
+    pub async fn best_replacements(
+        &self,
+        key: &str,
+        n: u32,
+    ) -> Result<Vec<ReplaceCandidate>, CoreError> {
+        let answer = self
+            .spend(|api| {
+                let reference = reference_of(key).to_owned();
+                async move { wire::best_replacements(&api, &reference, n).await }
+            })
+            .await?;
+        Ok(answer
+            .candidates
+            .iter()
+            .filter_map(wire::candidate)
+            .collect())
+    }
+
+    /// `DELETE /api/track/<id>` — « Supprimer ce titre » of the replacement
+    /// sheet. ONE request. The server verified the title gone from both
+    /// sources before answering (a `409` otherwise), so a success IS the
+    /// removal; its job (followed with [`Core::replace_status`]) only takes it
+    /// out of the playlists and favourites.
+    pub async fn delete_track(&self, key: &str) -> Result<MutationReport, CoreError> {
+        let reference = reference_of(key).to_owned();
+        let job = self
+            .spend(|api| async move { wire::delete_track(&api, &reference).await })
+            .await?;
+        Ok(match job {
+            Some(job) => MutationReport::started(job),
+            None => MutationReport {
+                ok: true,
+                ..MutationReport::default()
+            },
         })
     }
 
@@ -1501,6 +1545,50 @@ mod tests {
         assert!(report.ok);
         assert_eq!(report.playlists, 2);
         assert_eq!(report.favorites, 1);
+    }
+
+    /// « Supprimer ce titre » is `DELETE /api/track/<id>`, as the web sends it:
+    /// ONE request, no body, and its job is followed with the replacement's
+    /// status route. A `409` (a source still has it) is the error the sheet
+    /// spells « en fait disponible ».
+    #[tokio::test]
+    async fn deleting_one_title_is_one_delete_of_its_row() {
+        let (server, _dir, core) = testing::configured().await;
+        let report = core.delete_track("deezer:9001").await.expect("accepted");
+        assert_eq!(server.routes(), ["DELETE /api/track/9001"]);
+        assert_eq!(server.last_body("/api/track/9001").as_deref(), Some(""));
+        assert_eq!(report.job.as_deref(), Some("job-delete-one"));
+        assert!(report.running);
+
+        server.forget();
+        let refused = core.delete_track("deezer:9009").await;
+        assert!(
+            matches!(refused, Err(CoreError::Conflict { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(
+            server.count(),
+            1,
+            "a refusal is not retried: {:?}",
+            server.routes()
+        );
+    }
+
+    /// The inline stand-ins of « Indisponibles »: ONE `?best=2` per row asked,
+    /// the server's `best` shape read into the sheet's own candidate.
+    #[tokio::test]
+    async fn the_safest_stand_ins_are_one_request_with_best() {
+        let (server, _dir, core) = testing::configured().await;
+        let best = core
+            .best_replacements("deezer:9001", 2)
+            .await
+            .expect("the safest matches");
+        assert_eq!(server.routes(), ["GET /api/replace/candidates/9001"]);
+        assert_eq!(server.hits()[0].path, "/api/replace/candidates/9001?best=2");
+        assert_eq!(best.len(), 1);
+        assert!(best[0].local);
+        assert_eq!(best[0].id, "44444444-4444-4444-8444-444444444444");
+        assert_eq!(best[0].artists, "Ascenseur");
     }
 
     /// A bulk deletion reports each title it kept WITH its cause, never a count.

@@ -76,6 +76,12 @@ interface TrackActionsService {
     /** `POST /api/tracks/delete` — the bulk deletion of dead titles. */
     suspend fun deleteTracks(keys: List<String>): MutationReport
 
+    /**
+     * `DELETE /api/track/<id>` — the sheet's « Supprimer ce titre », one
+     * request; the job it answers is read with [deleteStatus].
+     */
+    suspend fun deleteTrack(key: String): MutationReport
+
     suspend fun deleteStatus(job: String): MutationReport
 
     /** `DELETE /api/local/<id>` — one of your own uploads. */
@@ -138,6 +144,9 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
 
     override suspend fun deleteTracks(keys: List<String>): MutationReport =
         NzLibrary.after(*REWRITTEN) { screens.deleteTracks(keys) }
+
+    override suspend fun deleteTrack(key: String): MutationReport =
+        NzLibrary.after(*REWRITTEN) { screens.deleteTrack(key) }
 
     override suspend fun deleteStatus(job: String): MutationReport = ended(screens.deleteStatus(job))
 

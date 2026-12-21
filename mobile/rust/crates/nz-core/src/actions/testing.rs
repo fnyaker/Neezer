@@ -321,7 +321,15 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
             ok(r#"{"ok":true,"added":1,"version":3,"nb_tracks":5}"#)
         }
         ("GET", route) if route.starts_with("/api/replace/candidates/") => {
-            if path.contains("q=") {
+            if path.contains("best=") {
+                // `?best=n`: the server's other shape (`fallback`/`youtube`).
+                ok(r#"{"query":"Ascenseur Ouverture","candidates":[
+                  {"id":"44444444-4444-4444-8444-444444444444","deezer_id":"44444444-4444-4444-8444-444444444444",
+                   "title":"Ouverture","duration":181,"local":true,
+                   "artist":{"deezer_id":"42","name":"Ascenseur"},
+                   "album":{"deezer_id":"bbbbbbbb-1111-4111-8111-111111111111","title":"Le matin","cover":null}}],
+                  "fallback":null,"youtube":false}"#)
+            } else if path.contains("q=") {
                 ok(r#"{"query":"June","candidates":[],"fallback_auto":"youtube"}"#)
             } else {
                 ok(CANDIDATES)
@@ -337,6 +345,16 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 "kept":[{"id":"deezer:9002","reason":"playable"}],"missing":[],"done":2,"total":2}"#,
         ),
         ("DELETE", route) if route.starts_with("/api/local/") => ok(r#"{"ok":true}"#),
+        // `availability.py#delete_track`: `409` when a source still has it,
+        // else the job that takes it out of the lists.
+        ("DELETE", "/api/track/9009") => (
+            409,
+            json.to_owned(),
+            br#"{"error":"track is available","reason":"playable"}"#.to_vec(),
+        ),
+        ("DELETE", route) if route.starts_with("/api/track/") => {
+            ok(r#"{"ok":true,"job":"job-delete-one","reason":"unavailable"}"#)
+        }
         ("GET", route) if route.starts_with("/api/track/") && route.ends_with("/share") => {
             ok(r#"{"link":null}"#)
         }

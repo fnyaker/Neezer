@@ -234,6 +234,39 @@ class LibraryModelTest {
             return report(job = job, running = true, total = keys.size)
         }
 
+        /** Every `?best=` asked: (key, n), in order. */
+        val bestAsked = mutableListOf<Pair<String, Int>>()
+        var bestInFlight = 0
+        var bestPeak = 0
+        /** A row's answer waits for the test to open its gate. */
+        val bestGates = mutableMapOf<String, CompletableDeferred<Unit>>()
+        var bestFails: Set<String> = emptySet()
+        val replaced = mutableListOf<Pair<String, String>>()
+        val replaceStatuses = mutableListOf<String>()
+
+        override suspend fun bestReplacements(key: String, n: Int): List<uniffi.nz_ffi.ReplaceCandidate> {
+            bestAsked += key to n
+            bestInFlight++
+            bestPeak = maxOf(bestPeak, bestInFlight)
+            try {
+                bestGates[key]?.await()
+                if (key in bestFails) throw java.io.IOException("Deezer injoignable")
+                return listOf(candidate(title = "Ouverture", album = "Le matin"))
+            } finally {
+                bestInFlight--
+            }
+        }
+
+        override suspend fun replace(key: String, candidate: String): uniffi.nz_ffi.MutationReport {
+            replaced += key to candidate
+            return report(job = "job-replace", running = true)
+        }
+
+        override suspend fun replaceStatus(job: String): uniffi.nz_ffi.MutationReport {
+            replaceStatuses += job
+            return report(job = job, running = false, ok = true).copy(playlists = 2u, favorites = 1u)
+        }
+
         override suspend fun deleteStatus(job: String): uniffi.nz_ffi.MutationReport {
             val keys = jobs.getValue(job)
             return report(
@@ -447,6 +480,114 @@ class LibraryModelTest {
         model.deleteDead()
         model.cancelDeadDelete()
         assertTrue(!model.state.value.deadConfirming)
+    }
+
+    /**
+     * « Indisponibles » on a wide screen (`UnavailableList.svelte`, desktop): a
+     * row that reaches the screen asks ITS safest stand-ins, `?best=2`, two rows
+     * at a time — five rows on screen are five requests, never more than two in
+     * flight — and a row seen again asks nothing.
+     */
+    @Test
+    fun deadRowsAskTheirStandInsTwoAtATimeAndOncePerRow() {
+        val dead = LibraryFixtures.rows(5).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        val gates = dead.associate { it.key to CompletableDeferred<Unit>() }
+        service.bestGates.putAll(gates)
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = {},
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        assertEquals("opening the leaf asks no stand-in", 0, service.bestAsked.size)
+
+        dead.forEach { model.showSuggestions(it.key) }
+        assertEquals("two in flight, the rest wait", 2, service.bestAsked.size)
+        assertEquals(listOf(2, 2), service.bestAsked.map { it.second })
+        assertNull(model.state.value.deadSuggestions.getValue(dead[0].key).candidates)
+
+        gates.getValue(dead[0].key).complete(Unit)
+        assertEquals("an answer lets the next row ask", 3, service.bestAsked.size)
+        gates.values.forEach { it.complete(Unit) }
+        assertEquals(dead.map { it.key }, service.bestAsked.map { it.first })
+        assertEquals("never more than two at once", 2, service.bestPeak)
+        assertEquals(1, model.state.value.deadSuggestions.getValue(dead[4].key).candidates?.size)
+
+        dead.forEach { model.showSuggestions(it.key) }
+        assertEquals("a row seen again asks nothing", 5, service.bestAsked.size)
+    }
+
+    /** A failure is no answer about the title: « Réessayer » asks again, a scroll never does. */
+    @Test
+    fun aFailedStandInReadIsRetriedOnlyByItsButton() {
+        val dead = LibraryFixtures.rows(1).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        service.bestFails = setOf(dead[0].key)
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = {},
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        model.showSuggestions(dead[0].key)
+        assertTrue(model.state.value.deadSuggestions.getValue(dead[0].key).failed)
+        model.showSuggestions(dead[0].key)
+        assertEquals(1, service.bestAsked.size)
+
+        service.bestFails = emptySet()
+        model.wantSuggestions(dead[0].key)
+        assertEquals(2, service.bestAsked.size)
+        assertFalse(model.state.value.deadSuggestions.getValue(dead[0].key).failed)
+        model.wantSuggestions(dead[0].key)
+        assertEquals("an answer is kept", 2, service.bestAsked.size)
+    }
+
+    /**
+     * An inline « Remplacer » (`pick` → `applyReplacement`): ONE `POST /api/replace`
+     * with the candidate's id, the web's sentence, the row leaves at once, its job
+     * is followed (« Mis à jour dans … ») and the list is read again ONCE, at the end.
+     */
+    @Test
+    fun anInlineReplacementIsOneRequestThenItsJob() {
+        val dead = LibraryFixtures.rows(3).map { it.copy(unavailable = true) }
+        val service = FakeLibrary(cachedUnavailable = null, freshUnavailable = FakeRows(dead))
+        val toasts = mutableListOf<String>()
+        val model = LibraryModel(
+            service = service,
+            player = FakePlayer(),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            io = Dispatchers.Unconfined,
+            toast = { toasts += it },
+            replacePollMs = 0,
+        )
+        model.load(LibraryLeaf.Favorites)
+        model.selectLeaf(LibraryLeaf.Unavailable)
+        assertEquals(1, service.unavailableCalls)
+        val row = dead[0]
+        val stand = candidate(title = row.title, album = "Le matin")
+        model.pickSuggestion(row, stand)
+        model.pickSuggestion(row, stand)
+        assertEquals("one request, a second press sends nothing", listOf(row.key to stand.id), service.replaced)
+        assertTrue(row.key in model.state.value.deadDropped)
+        assertTrue(model.state.value.deadReplacing.isEmpty())
+        assertEquals(listOf("job-replace"), service.replaceStatuses)
+        assertEquals(
+            listOf("« ${row.title} » remplacé par la version de « Le matin »", "Mis à jour dans 2 playlists et favoris"),
+            toasts,
+        )
+        assertEquals("the list is read again once, at the job's end", 2, service.unavailableCalls)
+
+        // Another title: « X remplace Y ».
+        toasts.clear()
+        model.pickSuggestion(dead[1], candidate(title = "Autre chose", album = ""))
+        assertEquals("« Autre chose » remplace « ${dead[1].title} »", toasts.first())
     }
 
     /** With the provider off, the server cannot verify: the toast says so. */
@@ -1101,3 +1242,17 @@ class LibraryModelTest {
         assertNull(harness.state.openPlaylist)
     }
 }
+
+/** A stand-in as the core hands it over (`nz-ffi`'s `ReplaceCandidate`). */
+private fun candidate(title: String, album: String): uniffi.nz_ffi.ReplaceCandidate =
+    uniffi.nz_ffi.ReplaceCandidate(
+        key = "local:44444444-4444-4444-8444-444444444444",
+        id = "44444444-4444-4444-8444-444444444444",
+        title = title,
+        artists = "Ascenseur",
+        album = album,
+        durationS = 181u,
+        cover = null,
+        source = "local",
+        local = true,
+    )
