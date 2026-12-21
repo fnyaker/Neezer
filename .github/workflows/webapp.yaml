@@ -132,6 +132,22 @@ jobs:
           npm install --global playwright
           npx playwright install --with-deps chromium
 
+      # The bench TRANSCODES (Opus, seeks) and `actions/shared.mjs` writes its
+      # FLAC with ffmpeg: without it the run stops at `spawnSync ffmpeg ENOENT`
+      # (run 50833831573). The image's own pinned static build, as bughunt does.
+      - name: Install ffmpeg (the image's static build)
+        working-directory: .
+        run: |
+          set -euo pipefail
+          ref="$(sed -n 's/^FROM \(mwader\/static-ffmpeg:[^ ]*@sha256:[0-9a-f]\{64\}\) AS ffmpeg$/\1/p' Dockerfile)"
+          [ -n "$ref" ] || { echo "no pinned static ffmpeg in the Dockerfile" >&2; exit 1; }
+          id="$(docker create "$ref")"
+          mkdir -p "$RUNNER_TEMP/ffmpeg"
+          docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
+          docker rm "$id" >/dev/null
+          "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+
       - name: Build
         run: npm run build
 
