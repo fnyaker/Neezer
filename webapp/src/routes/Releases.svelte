@@ -140,6 +140,7 @@
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import Card from "../components/Card.svelte";
   import Icon from "../components/Icon.svelte";
+  import PlayAllButton from "../components/PlayAllButton.svelte";
   import Cover from "../components/Cover.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
@@ -315,7 +316,7 @@
 {:else}
   <div class="bar">
     {#if allTracks.length}
-      <button class="btn btn-primary" on:click={playAll}><Icon name="play" size={15} /> Tout lire · {allTracks.length}</button>
+      <PlayAllButton context={{ kind: "releases" }} onPlay={playAll} label="Tout lire" suffix={` · ${allTracks.length}`} />
     {/if}
     {#if newCount}
       <span class="fresh" aria-label={freshLabel}>{freshLabel}</span>

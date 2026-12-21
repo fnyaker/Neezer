@@ -18,6 +18,7 @@
   } from "./Releases.svelte";
   import Cover from "../components/Cover.svelte";
   import Icon from "../components/Icon.svelte";
+  import PlayAllButton from "../components/PlayAllButton.svelte";
   import TrackList from "../components/TrackList.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import LoadFailed from "../components/LoadFailed.svelte";
@@ -129,9 +130,7 @@
     </header>
 
     <div class="actions">
-      <button class="btn btn-primary" on:click={playAll} disabled={!tracks.length}>
-        <Icon name="play" size={15} /> Lire
-      </button>
+      <PlayAllButton {context} onPlay={playAll} disabled={!tracks.length} />
       <button class="btn btn-ghost" on:click={shufflePlay} disabled={!tracks.length}>
         <Icon name="shuffle" size={16} /> Mélanger
       </button>

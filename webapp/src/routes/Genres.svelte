@@ -248,6 +248,15 @@
     }
   }
 
+  // « Recharger » on an empty queue: when the server still has nothing to
+  // label, say so — the same list again would read as a button that does
+  // nothing (the bug hunt's bloquant, 2026-12-21).
+  async function reloadCandidates() {
+    if (tagging) return;
+    await loadCandidates();
+    if (candidatesLoaded && candidates.length === 0) toasts.push("Toujours rien à étiqueter");
+  }
+
   // Switching the order re-fetches rather than re-sorts what is in hand: the
   // uncertain tracks are drawn from a much wider window of the library, so the
   // list is a different set of tracks and not the same ones rearranged.
@@ -1179,7 +1188,7 @@
               {#if lastAction}
                 <button class="ghost" on:click={undo}><Icon name="prev" size={16} /> Annuler la dernière</button>
               {/if}
-              <button class="ghost" on:click={loadCandidates}>
+              <button class="ghost" on:click={reloadCandidates} disabled={tagging} aria-busy={tagging}>
                 <Icon name="refresh" size={16} /> Recharger
               </button>
             </div>
@@ -1360,7 +1369,7 @@
           <div class="empty-state">
             <Icon name="refresh" size={28} />
             <p>Rien à afficher.</p>
-            <button class="ghost" on:click={loadCandidates}>Recharger</button>
+            <button class="ghost" on:click={reloadCandidates} disabled={tagging} aria-busy={tagging}>Recharger</button>
           </div>
         {/if}
       </section>

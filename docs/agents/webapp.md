@@ -1273,3 +1273,18 @@ Bibliothèque's « + » at 412 px.
   is not dropped. **`gesture.settle`'s cancel calls `done`** (a finger landing mid-settle left a row
   displaced). Tables keyed by a server-supplied name are read with `Object.hasOwn`
   (`genreOf("Hard Constructor")` threw).
+
+## A list's « Lire » pauses the list it is already playing (2026-12-21)
+
+Every list header (album, playlist, favorites, downloads, local, Nouveautés, a release shelf) uses
+`PlayAllButton.svelte`. When `$player.context` is THAT list (same `kind` and `id`), the button
+reads « Pause » and calls `player.toggle()`; paused, it reads its label and resumes. Elsewhere it
+starts the list from the top, as before. This is how the big play button of an album or playlist
+works in Spotify, Apple Music and Deezer. Before, a tap restarted the first track
+(`playQueue` bumps `seq`), and only the clock moved. The bug hunt saw that as « rien », a bloquant
+on « Nouveautés › Tes artistes » in two full passes. Both labels share one grid cell, so the button
+keeps its width and its row never shifts. Rerun of the four screens: 0 bloquant; « Lire » →
+« Pause » → « Lire ».
+
+A manual « Recharger » that finds the same empty list says so (« Toujours rien à étiqueter » in the
+genre studio) instead of repainting the same screen.
