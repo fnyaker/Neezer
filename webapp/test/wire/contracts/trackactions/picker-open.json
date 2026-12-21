@@ -1,0 +1,18 @@
+{
+  "action": "trackactions/picker-open",
+  "web": "webapp/src/components/PlaylistPicker.svelte loadList → actions.js:93 userPlaylists(false)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": []
+}

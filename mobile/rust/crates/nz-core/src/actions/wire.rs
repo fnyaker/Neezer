@@ -264,9 +264,14 @@ fn job_of(answer: &serde_json::Value) -> Result<String, CoreError> {
 /// sometimes with a fallback `source` (`youtube`).
 pub(super) fn candidate(value: &serde_json::Value) -> Option<super::ReplaceCandidate> {
     let track: Track = nz_model::decode::from_value(value.clone()).ok()?;
+    let key = row_key(&track);
+    // `trackRef(candidate)` (`trackkey.js`): the row's UUID when it has one —
+    // the SPA's `POST /replace {to}` — else the provider's id. The key's id IS
+    // that reference.
+    let id = super::reference_of(&key).to_owned();
     Some(super::ReplaceCandidate {
-        key: row_key(&track),
-        id: track.deezer_id.to_string(),
+        key,
+        id,
         title: track.title.clone(),
         artists: artists_line(&track),
         album: track.album.title.clone(),

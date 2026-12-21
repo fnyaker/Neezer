@@ -22,6 +22,10 @@ class EntityActionsTest {
     private val localAlbum = album.copy(deezerId = null)
     private val playlist = EntityTarget(kind = "playlist", id = "7001", title = "French Touch", deezerId = "908622995")
     private val artist = EntityTarget(kind = "artist", id = "27", title = "Daft Punk")
+    /** A show from the catalogue (search): its id IS its Deezer id. */
+    private val show = EntityTarget(kind = "show", id = "1234", title = "Les Pieds sur terre", deezerId = "1234")
+    /** The same show once the library holds it: its row id. */
+    private val heldShow = show.copy(id = "8c3d5a0e-0000-4000-8000-000000000001")
 
     @Test
     fun theEntriesAreTheWebsInItsOrder() {
@@ -104,12 +108,44 @@ class EntityActionsTest {
         assertEquals(setOf("Ajouté à vos favoris", "« Discovery » ajouté aux téléchargements", "Artiste suivi"), toasts.toSet())
     }
 
+    /// `buildPodcastMenu`: a catalogue show offers « S'abonner et ouvrir » and
+    /// « S'abonner »; a show the library holds only opens. Old: a long press on a
+    /// show card did nothing, so there was no way to subscribe without leaving.
+    @Test
+    fun aShowCardOffersTheWebsTwoSubscriptions() {
+        assertEquals(listOf(EntityEntry.SubscribeAndOpen, EntityEntry.Subscribe), entityEntries(show))
+        assertEquals(listOf(EntityEntry.Open), entityEntries(heldShow))
+    }
+
+    /// `subscribeToPodcast`: each entry is ONE subscription; « S'abonner » stays
+    /// on the results, « S'abonner et ouvrir » opens the row the server answered.
+    @Test
+    fun subscribingIsOneCallAndOnlyOneOfThemOpens() {
+        val port = FakePort()
+        val toasts = mutableListOf<String>()
+        val nav = FakeNav()
+        val runner = newRunner(port, toasts)
+        runner.run(EntityEntry.Subscribe, show, nav)
+        assertEquals(listOf("subscribe show:1234"), port.calls)
+        assertEquals(emptyList<AppLink>(), nav.links)
+        runner.run(EntityEntry.SubscribeAndOpen, show, nav)
+        assertEquals(listOf("subscribe show:1234", "subscribe show:1234"), port.calls)
+        assertEquals(listOf<AppLink>(AppLink.Podcast("row-1234")), nav.links)
+        assertEquals(listOf("Podcast ajouté", "Podcast ajouté"), toasts)
+
+        val refused = mutableListOf<String>()
+        newRunner(FakePort(fail = true), refused).run(EntityEntry.SubscribeAndOpen, show, nav)
+        assertEquals(listOf("Le podcast n'a pas pu être ajouté : hors ligne."), refused)
+        assertEquals("a refusal opens nothing", 1, nav.links.size)
+    }
+
     @Test
     fun eachKindOpensItsOwnPage() {
         assertEquals(AppLink.Album("501"), entityLink(album))
         assertEquals(AppLink.Artist("27"), entityLink(artist))
         assertEquals(AppLink.Playlist("7001"), entityLink(playlist))
-        assertNull(entityLink(album.copy(kind = "show")))
+        assertEquals(AppLink.Podcast("1234"), entityLink(show))
+        assertNull(entityLink(album.copy(kind = "episode")))
     }
 
     @Test
@@ -152,6 +188,13 @@ class EntityActionsTest {
             gate?.await()
             if (fail) error("hors ligne")
             calls += "favorite ${target.kind}:${target.id}"
+        }
+
+        override suspend fun subscribe(target: EntityTarget): String {
+            gate?.await()
+            if (fail) error("hors ligne")
+            calls += "subscribe ${target.kind}:${target.deezerId}"
+            return "row-${target.deezerId}"
         }
     }
 

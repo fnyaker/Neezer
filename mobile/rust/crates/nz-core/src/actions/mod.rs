@@ -446,7 +446,11 @@ impl Core {
                 async move { wire::create_playlist(&api, title, &keys).await }
             })
             .await?;
-        store::write_last_playlist(self, created.id.as_str(), title, true);
+        // `postNewPlaylist`: `if (list.length) lastPlaylist.set(…)` — an empty
+        // playlist is no target the next title's menu offers in one tap.
+        if !keys.is_empty() {
+            store::write_last_playlist(self, created.id.as_str(), title, true);
+        }
         // `postNewPlaylist` → `invalidatePlaylists()`: every list learns it.
         self.invalidate_playlists();
         Ok(self.choice(created))
@@ -517,8 +521,10 @@ impl Core {
         let job = self
             .spend(|api| async move { wire::delete_track(&api, &reference).await })
             .await?;
-        // `ReplaceSheet.svelte`: the title left the playlists that held it.
+        // `ReplaceSheet.svelte#removeTrack`: the title left the playlists that
+        // held it, and the favourites.
         self.invalidate_playlists();
+        self.reload_hearts().await;
         Ok(match job {
             Some(job) => MutationReport::started(job),
             None => MutationReport {
@@ -537,9 +543,22 @@ impl Core {
         let job = self
             .spend(|api| async move { wire::replace(&api, &from, &to).await })
             .await?;
-        // `replace.js#applyReplacement` refreshes the lists once accepted.
+        // `replace.js#applyReplacement` refreshes the lists once accepted, and
+        // the hearts (the stand-in takes the dead title's place in them).
         self.invalidate_playlists();
+        self.reload_hearts().await;
         Ok(MutationReport::started(job))
+    }
+
+    /// `loadFavorites(true)` after a replacement or a deletion was accepted:
+    /// ONE `GET /api/me/favorite-ids`, right after the write and before the
+    /// list's debounced refresh — the SPA's order (`replace.js#applyReplacement`,
+    /// `ReplaceSheet.svelte#removeTrack`). The write already landed: a failure
+    /// here is the web's `catch {}`, the hearts keep what they showed.
+    async fn reload_hearts(&self) {
+        if let Err(cause) = self.favorite_ids().await {
+            tracing::debug!(?cause, "hearts not re-read after a replacement");
+        }
     }
 
     /// `GET /api/replace/status/<job>` — how the rewrite is going.
@@ -1561,6 +1580,76 @@ mod tests {
         assert_eq!(report.favorites, 1);
     }
 
+    /// `replace.js#applyReplacement`: once the swap is accepted, the hearts are
+    /// re-read AT ONCE (`loadFavorites(true)`) — the stand-in took the dead
+    /// title's place in the favourites — and the lists after their debounce.
+    /// The old core sent the POST alone, so every heart of the stand-in stayed
+    /// dark until the next sign-in (`wire_trackactions.rs` measured it on the
+    /// real server: 5 requests where the SPA sends 6).
+    #[tokio::test]
+    async fn a_replacement_rereads_the_hearts_like_the_web() {
+        let (server, _dir, core) = testing::configured().await;
+        core.replace("deezer:9001", "44444444-4444-4444-8444-444444444444")
+            .await
+            .expect("accepted");
+        assert_eq!(
+            server.routes(),
+            ["POST /api/replace", "GET /api/me/favorite-ids"]
+        );
+        assert!(
+            core.is_track_liked(&["44444444-4444-4444-8444-444444444444"]),
+            "the stand-in's heart is the server's word"
+        );
+    }
+
+    /// `trackRef(candidate)`: a stand-in that is a library row is named by its
+    /// row UUID in `POST /replace {to}`, as the SPA names it; a catalogue hit
+    /// with no row keeps the provider's id. The body is the REAL answer of
+    /// `GET /api/replace/candidates/<id>` on `perf_api.py --lost-upload` (an
+    /// archived Deezer row: `id` a UUID, `deezer_id` a number). The old core
+    /// sent `3000005`, the SPA `1015e283-…`.
+    #[test]
+    fn a_stand_in_is_named_by_its_row_uuid_like_the_web() {
+        let real = serde_json::json!({
+            "album": {"cover": "/api/cover/1f51fa3c-2018-5955-b6d4-e938ec1cb3f1",
+                      "deezer_id": "2000008", "title": "Night rain rêve danse 8"},
+            "artist": {"deezer_id": "1000007", "name": "Echo 7"},
+            "artists": [{"deezer_id": "1000007", "name": "Echo 7", "role": "Main"}],
+            "bitrate": 1000, "deezer_id": "3000005", "display_artist": "Echo 7",
+            "duration": 324, "explicit": false, "gain": null,
+            "id": "1015e283-00ff-5d55-8dc7-91d2c78960bd", "quality": "FLAC",
+            "release_date": null, "suffix": "flac", "title": "Hier", "unavailable": false
+        });
+        let row = wire::candidate(&real).expect("a candidate");
+        assert_eq!(row.id, "1015e283-00ff-5d55-8dc7-91d2c78960bd");
+        assert_eq!(row.key, "deezer:1015e283-00ff-5d55-8dc7-91d2c78960bd");
+
+        let catalogue = serde_json::json!({
+            "deezer_id": "9002", "title": "Ouverture (live)", "duration": 240,
+            "artist": {"deezer_id": "42", "name": "Ascenseur"},
+            "album": {"deezer_id": "501", "title": "En concert"}
+        });
+        assert_eq!(wire::candidate(&catalogue).expect("a hit").id, "9002");
+    }
+
+    /// `postNewPlaylist`: `if (list.length) lastPlaylist.set(…)` — a playlist made
+    /// EMPTY (« Nouvelle playlist » in the Library) is no one-tap target of the
+    /// next title's menu; one made with a title is. The old core remembered both.
+    #[tokio::test]
+    async fn only_a_playlist_made_with_titles_is_the_next_one_tap_target() {
+        let (_server, _dir, core) = testing::configured().await;
+        core.create_playlist("Vide", &[]).await.expect("created");
+        assert!(
+            core.last_playlist().is_none(),
+            "an empty list is no shortcut"
+        );
+        let made = core
+            .create_playlist("Ma playlist 4", &["deezer:9001".to_owned()])
+            .await
+            .expect("created");
+        assert_eq!(core.last_playlist().map(|last| last.id), Some(made.id));
+    }
+
     /// « Supprimer ce titre » is `DELETE /api/track/<id>`, as the web sends it:
     /// ONE request, no body, and its job is followed with the replacement's
     /// status route. A `409` (a source still has it) is the error the sheet
@@ -1569,7 +1658,11 @@ mod tests {
     async fn deleting_one_title_is_one_delete_of_its_row() {
         let (server, _dir, core) = testing::configured().await;
         let report = core.delete_track("deezer:9001").await.expect("accepted");
-        assert_eq!(server.routes(), ["DELETE /api/track/9001"]);
+        // `removeTrack` → `loadFavorites(true)`: the hearts re-read at once.
+        assert_eq!(
+            server.routes(),
+            ["DELETE /api/track/9001", "GET /api/me/favorite-ids"]
+        );
         assert_eq!(server.last_body("/api/track/9001").as_deref(), Some(""));
         assert_eq!(report.job.as_deref(), Some("job-delete-one"));
         assert!(report.running);

@@ -1,0 +1,30 @@
+{
+  "action": "trackactions/entity-favorite-playlist",
+  "web": "webapp/src/lib/trackmenu.js:318 buildEntityMenu « Ajouter aux favoris » → actions.js:822 toggleEntityFavorite",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/favorite/playlist",
+      "q": {},
+      "b": [
+        "id",
+        "on",
+        "title"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "action": "trackactions/queue-save",
+  "web": "webapp/src/components/QueueList.svelte:280 openQueueSave → PlaylistPicker.svelte submit → actions.js:999 saveQueueAsPlaylist",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/stream/",
+    "/api/gains",
+    "/api/audio/",
+    "/api/lyrics/",
+    "/api/analysis/",
+    "/api/history",
+    "/api/scrobble",
+    "/api/track/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlists",
+      "q": {},
+      "b": [
+        "folder",
+        "title",
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

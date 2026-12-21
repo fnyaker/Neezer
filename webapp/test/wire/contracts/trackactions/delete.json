@@ -1,0 +1,67 @@
+{
+  "action": "trackactions/delete",
+  "web": "webapp/src/components/ReplaceSheet.svelte:196 removeTrack + replace.js:266 watchJob",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/replace/candidates/878d9bdb-cca9-4192-b1ef-55e8037f7475",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "DELETE",
+      "p": "/api/track/878d9bdb-cca9-4192-b1ef-55e8037f7475",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/favorite-ids",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/replace/status/25d04dda8a404d058a9901f740405a93",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

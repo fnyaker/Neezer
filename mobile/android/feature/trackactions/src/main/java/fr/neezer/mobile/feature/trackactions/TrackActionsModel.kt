@@ -470,23 +470,43 @@ class TrackActionsModel(
      * third title of one artist offers to stop recommending the artist — the
      * server's `artist_hint`, posted back to `/api/discover/mute`, the same two
      * requests as the SPA's.
+     *
+     * Disliking the title PLAYING in a queue the server generated (the Flow, a
+     * radio, a mix) skips it at once, before the request (`GENERATED`: « not this
+     * one », Pandora's thumbs down); in an album or a playlist the person chose
+     * it, and it plays on.
      */
-    fun setDislike(on: Boolean) {
-        val row = _state.value.row
+    fun setDislike(on: Boolean) = dislike(on, quiet = false)
+
+    /**
+     * The dislike toast's « Annuler »: `toggleDislike(track, { quiet: true })` —
+     * the write back, and no toast of its own when it lands (the SPA's). A
+     * refusal still says so.
+     */
+    fun undoDislike() = dislike(false, quiet = true)
+
+    /** [row] is captured by the toast's « Annuler »: the title disliked, whatever opened since. */
+    private fun dislike(on: Boolean, quiet: Boolean, row: TrackRow = _state.value.row) {
         val tag = "dislike:$on:${row.key}"
         if (!inFlight.add(tag)) return
         _state.update { it.copy(disliked = on) }
+        val skipped = on && runCatching { player.skipIfGenerated(row) }.getOrDefault(false)
         writes.launch {
             try {
                 val hint = withContext(io) {
                     if (on) service.dislike(row.key) else service.undislike(row.key).let { null }
                 }
-                if (hint != null) {
+                if (quiet) {
+                    // The undo: nothing to say.
+                } else if (hint != null) {
                     toast("${hint.count} titres de ${hint.name} que vous n'aimez pas", "Ne plus le recommander") {
                         muteArtist(hint)
                     }
                 } else if (on) {
-                    toast("Ce titre ne sera plus proposé", "Annuler") { setDislike(false) }
+                    toast(
+                        if (skipped) "Titre passé, il ne sera plus proposé" else "Ce titre ne sera plus proposé",
+                        "Annuler",
+                    ) { dislike(false, quiet = true, row = row) }
                 } else {
                     toast("Ce titre peut de nouveau être proposé", null, null)
                 }
@@ -495,7 +515,8 @@ class TrackActionsModel(
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(disliked = !on) }
-                toast("Échec : ${causeText(e)}", "Réessayer") { setDislike(on) }
+                val what = if (on) "Le titre n'a pas pu être écarté" else "Le titre n'a pas pu être rétabli"
+                toast("$what : ${causeText(e)}.", "Réessayer") { dislike(on, quiet, row) }
             } finally {
                 inFlight.remove(tag)
             }
@@ -892,6 +913,15 @@ class TrackActionsModel(
      * Watches a rewrite's job until it ends, then says what it changed — or its
      * cause. Rule 2: a long job says where it is; nothing here is a bare count.
      * It runs on [writes]: the sheet is closed by then, and [close] leaves it be.
+     *
+     * The reads are `replace.js#watchJob` → `followJobToEnd` (`lib/jobpoll.js`),
+     * request for request: the first one beat AFTER the write (`later(every)`:
+     * the job has had a second to run), one per beat while it runs, at most
+     * [WATCH_POLLS] answers; a failed read waits `beat × 2^failures` (15 s at
+     * most) and [WATCH_MISSES] failures in a row end the watch, as does a
+     * `401`/`403`/`404` at once (the server forgot the job, or the session). The
+     * old watch read at once, then on a flat beat, and gave up after 3 misses.
+     * Where the SPA then goes silent, this says the job goes on (rule 2).
      */
     private fun watchJob(
         job: String,
@@ -902,8 +932,11 @@ class TrackActionsModel(
         jobWatch?.cancel()
         jobWatch = writes.launch {
             var misses = 0
+            var answers = 0
             var lastCause: Throwable? = null
-            repeat(WATCH_POLLS) {
+            var wait = watchBeatMs
+            while (true) {
+                kotlinx.coroutines.delay(wait)
                 val report = try {
                     withContext(io) { status(job) }.also { misses = 0 }
                 } catch (e: CancellationException) {
@@ -912,13 +945,14 @@ class TrackActionsModel(
                     // One dropped poll (a tunnel) is not the end of the watch.
                     lastCause = e
                     misses += 1
-                    if (misses >= WATCH_MISSES) {
+                    if (misses >= WATCH_MISSES || lostJob(e)) {
                         toast(unreadable(e), null, null)
                         return@launch
                     }
-                    kotlinx.coroutines.delay(watchBeatMs)
-                    return@repeat
+                    wait = minOf(WATCH_MAX_WAIT_MS, watchBeatMs * (1L shl misses))
+                    continue
                 }
+                answers += 1
                 if (!report.running) {
                     if (report.ok) {
                         val bits = mutableListOf<String>()
@@ -939,20 +973,31 @@ class TrackActionsModel(
                     }
                     return@launch
                 }
-                kotlinx.coroutines.delay(watchBeatMs)
+                if (answers >= WATCH_POLLS) break
+                wait = watchBeatMs
             }
             // The watch gave up before the job ended: say so, and that it goes on.
             toast(unreadable(lastCause), null, null)
         }
     }
 
+    /** `followJobToEnd`'s final refusals: the server no longer knows the job, or the session ended. */
+    private fun lostJob(cause: Exception): Boolean =
+        cause is NzException.Session ||
+            (cause is NzException.Server && cause.status.toInt() in setOf(401, 403, 404))
+
     private fun unreadable(cause: Throwable?): String =
         "Le travail continue sur le serveur ; son résultat n'a pas pu être lu" +
             (cause?.let { " : ${causeText(it)}" } ?: "")
 
     private companion object {
+        /** `watchJob`'s `max: 40`. */
         const val WATCH_POLLS = 40
-        const val WATCH_MISSES = 3
+        /** `pollJob`'s `maxFailures: 6`. */
+        const val WATCH_MISSES = 6
+        /** `followJobToEnd`'s `every`: 1 s. */
         const val WATCH_BEAT_MS = 1000L
+        /** `followJobToEnd`'s `maxDelay`: 15 s. */
+        const val WATCH_MAX_WAIT_MS = 15_000L
     }
 }

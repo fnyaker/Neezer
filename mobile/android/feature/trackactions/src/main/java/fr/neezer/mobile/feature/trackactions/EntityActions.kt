@@ -56,7 +56,7 @@ import uniffi.nz_ffi.PlayerCommand
  * when the star is the first thing that ever named it (`trackmenu.js#entityMeta`).
  */
 data class EntityTarget(
-    /** `album`, `artist` or `playlist`. */
+    /** `album`, `artist`, `playlist`, or `show` (a podcast card). */
     val kind: String,
     val id: String,
     val title: String,
@@ -74,6 +74,10 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
     Download("Télécharger", NzGlyph.Download),
     Favorite("Ajouter aux favoris", NzGlyph.Heart),
     Follow("Suivre", NzGlyph.Heart),
+    /** A catalogue show (`buildPodcastMenu`): subscribe, then its page. */
+    SubscribeAndOpen("S'abonner et ouvrir", NzGlyph.Plus),
+    /** A catalogue show, kept for later without leaving the results. */
+    Subscribe("S'abonner", NzGlyph.Mic),
 }
 
 /**
@@ -83,6 +87,17 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
  * menu (its cards carry them); a card elsewhere does not know the library's tree.
  */
 fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<EntityEntry> = buildList {
+    if (target.kind == "show") {
+        // `buildPodcastMenu`: a show the library holds (its row id) opens; a
+        // catalogue one is subscribed first — and opened, or kept for later.
+        if (showHeld(target)) {
+            add(EntityEntry.Open)
+        } else if (!target.deezerId.isNullOrEmpty()) {
+            add(EntityEntry.SubscribeAndOpen)
+            add(EntityEntry.Subscribe)
+        }
+        return@buildList
+    }
     add(EntityEntry.Play)
     add(EntityEntry.Open)
     val listed = target.kind == "album" || target.kind == "playlist"
@@ -91,6 +106,10 @@ fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<Entit
     if (target.kind == "artist" && target.id.isNotEmpty()) add(EntityEntry.Follow)
 }
 
+/** A show card names a row of the library (`id` ≠ its Deezer id): nothing to subscribe to. */
+internal fun showHeld(target: EntityTarget): Boolean =
+    target.id.isNotBlank() && target.id != target.deezerId
+
 /** What a card's menu does, behind a port so a JVM test counts the calls. */
 interface EntityActionsPort {
     fun play(kind: String, id: String)
@@ -98,6 +117,12 @@ interface EntityActionsPort {
     suspend fun download(target: EntityTarget)
 
     suspend fun favorite(target: EntityTarget)
+
+    /**
+     * `actions.js#subscribeToPodcast`: ONE `POST /api/podcasts {url}` for a
+     * catalogue show; answers the library's row id ("" when none came back).
+     */
+    suspend fun subscribe(target: EntityTarget): String = ""
 }
 
 /** The real one: the app's player, the core's offline store and its favourite write. */
@@ -123,6 +148,11 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
         )
         fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(target.kind)
     }
+
+    override suspend fun subscribe(target: EntityTarget): String =
+        fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Podcasts) {
+            core.screens().subscribePodcast("https://www.deezer.com/show/${target.deezerId}").id
+        }
 }
 
 /**
@@ -156,6 +186,17 @@ class EntityMenuRunner(
                     toast("Téléchargement impossible : ${NzErrors.text(e)}")
                 }
             }
+            EntityEntry.SubscribeAndOpen, EntityEntry.Subscribe -> writes.launch {
+                try {
+                    val id = withContext(io) { port.subscribe(target) }
+                    toast("Podcast ajouté")
+                    if (entry == EntityEntry.SubscribeAndOpen && id.isNotBlank()) nav.go(AppLink.Podcast(id))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    toast("Le podcast n'a pas pu être ajouté : ${NzErrors.text(e)}.")
+                }
+            }
             EntityEntry.Favorite, EntityEntry.Follow -> writes.launch {
                 try {
                     withContext(io) { port.favorite(target) }
@@ -175,6 +216,7 @@ fun entityLink(target: EntityTarget): AppLink? = when (target.kind) {
     "album" -> AppLink.Album(target.id)
     "artist" -> AppLink.Artist(target.id)
     "playlist" -> AppLink.Playlist(target.id)
+    "show" -> AppLink.Podcast(target.id)
     else -> null
 }
 

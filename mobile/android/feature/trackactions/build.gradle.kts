@@ -90,6 +90,9 @@ dependencies {
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.test.ext:junit:1.3.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
+    // A server job's watch is proven on a VIRTUAL clock (`kotlinx-coroutines-test`):
+    // its first read one beat after the write and its back-off are seconds long.
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.coroutines.get()}")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     // --- the device test (the acceptance's own run) --------------------------
