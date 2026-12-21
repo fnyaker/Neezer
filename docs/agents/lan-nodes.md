@@ -2053,6 +2053,7 @@ otherwise, 2026-11-18):
 | the pair's traffic | **8–10 datagrams out, 6 in, 5 834 B out**, RTT **0–1 ms** | same (`Lan::wire`) |
 | asleep | A **9 datagrams / 5 895 B**, B **15 / 8 708** — and **0 new** after `set_active(all false)`, across a `found`, a `network_changed` and an `enroll_now` | `a_paused_node_closes_everything_and_sends_nothing` |
 | the connections close | **at once** (asserted with a **5 s** net, well under quinn's 30 s idle timeout) | same |
+| asleep, a peer dials | A closes it at once: **0** peers on A, `wire()` frozen, B back to **0** within 5 s | `a_sleeping_node_admits_no_connection` |
 | `enabled = false` | state `Off`, peers 0, the UDP port is **bindable again**, `wire()` frozen; back on → **1 dial** of the stored address → 1 peer | `switching_the_feature_off_stops_everything` |
 | a server without the feature | `Err(Unsupported)`, **1** request (the `OPTIONS` probe), **no** directory, **0** thread | `a_server_without_the_feature_starts_nothing` |
 | a server that loses it | `LanState::Unsupported`, peers 0, `wire()` frozen | `a_server_that_loses_the_feature_stops_the_node` |
@@ -2102,6 +2103,14 @@ bind-the-port assertion.
 - **A connection closed by the sleep arrives AFTER the map was drained.** `Closed` was matched
   against `conns`, the sleep had already emptied it, and the peer's replica stayed for ever. The
   message removes the replica even when the connection is no longer in the map.
+- **The socket outlives the sleep, so `admit` checks it.** The endpoint stays bound while asleep
+  (a peer's last-known address must find it on wake), and a handshake can still end on it: a dial
+  in flight when the screen went off, or a peer's dial. `admit` used to start its serve and sync
+  loops regardless: CI run 50727231956 counted **10 datagrams / 6 286 B** out of A after its sleep.
+  A node asleep or switched off now closes such a connection with code 0 and does not count it (the
+  counted wire is the connections a node HELD, as for a refused handshake); `sleep_now` samples
+  every connection before draining the map. `a_sleeping_node_admits_no_connection` (B awake dials A
+  asleep) fails on the old code with `peers = 1`.
 - **quinn's idle timeout can pass for work the node did.** A mutant that removed the close on sleep
   still passed a 40 s bound: the connection died at 30 s by itself. The bound for "it happened
   because the node did it" is 5 s — far under `IDLE_TIMEOUT` — and the same reasoning applies to

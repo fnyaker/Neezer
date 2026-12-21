@@ -911,7 +911,15 @@ and lets **Android Monkey** inject **3 000 seeded events** (`-s 20261125`, `--th
 draws `--pct-anyevent` keys (13 % of the default mix) from every keycode but POWER/ENDCALL/SLEEP, BACK
 and HOME included, and one BACK on the start screen sends the task home — the 2026-12-20 nightly left
 the app **7 s** into a 3-minute crawl and spent the rest on the launcher (the 12-18 one aborted there
-at event 2985), red with « cause: unknown ». A crawl that leaves now says when. A run is
+at event 2985), red with « cause: unknown ». A crawl that leaves now says when. **A touch is not
+a key, though**: both crawls' logcat also holds five `LAUNCHER_TASKBAR_{BACK,HOME,OVERVIEW}_BUTTON_TAP`
+each, random taps on the 3-button bar Launcher3 draws, which no `--pct-*` flag reaches. The crawl
+therefore runs with the app **pinned** (`am task lock <task>` from `am stack list`; the shell is a
+system caller, so AOSP's `LockTaskController` enters PINNED with no prompt and refuses Home,
+`canMoveTaskToBack` and the root's finish), checks `mLockTaskModeState=PINNED` in `dumpsys activity
+activities` before the crawl, and lifts it after. `hw.mainKeys=yes` on the AVD was tried first and
+does nothing on this image (run 50727683523: `qemu.hw.mainkeys` empty, the five presses still there,
+red). A crawl that leaves names the bar presses in its cause. A run is
 red on ANY record the crash buffer attributes to our process (`FATAL EXCEPTION`, `Fatal signal`,
 `UnsatisfiedLinkError`, `dlopen failed`), any `ANR in fr.neezer.mobile`, Monkey's own `// CRASH:` /
 `// NOT RESPONDING:`, a `pidof` that came back empty, or a resumed activity that is not the app — and
@@ -920,7 +928,7 @@ keeping `crash.log`, `logcat.log`, `screencap.png` and `monkey.log` as artifacts
 contract: the same `--seed` injects the same events, so a red night reproduces instead of being
 retried. `--apk <path>` runs the published file instead (how v1.6.6's first-cover crash was proved:
 `crashes=1`, the line naming `NoSuchMethodError … CoilCovers`). It is **nightly only** (`mobile.yaml`
-`schedule: 0 3 * * *`, `if: github.event_name == 'schedule'`, `needs: apk`) — never on a pull request,
+`schedule: 0 3 * * *`, plus `workflow_dispatch` to prove a change to it on a branch, `needs: apk`) — never on a pull request,
 never a gate. Measured on run **45735007009** (dispatch, the branch's own release APK): boot **25 s**,
 sign-in **38 s** with `covers_served=2`, **3 000 events in 3 min 44 s**, the whole crawl script
 **4 min 47 s** and the job **5 min 53 s** without the temporary v1.6.6 step — the emulator's

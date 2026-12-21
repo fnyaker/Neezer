@@ -1081,7 +1081,9 @@ jobs:
   monkey:
     name: Monkey crawler (nightly)
     runs-on: ubuntu-latest
-    if: github.event_name == 'schedule'
+    # `workflow_dispatch` too, as the perf gate: a change to the crawl is proven
+    # on a branch before a night spends a run on it.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: apk
     # Bounded in time: apk's p90 24.9 min, then the crawl itself — measured on
     # run 45735007009: boot 25 s, sign-in 38 s, 3 000 events 3 min 44 s, the

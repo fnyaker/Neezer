@@ -37,6 +37,12 @@
 #    the app 7 s into a 3-minute crawl and spent the rest on the launcher, and
 #    the 2026-12-18 one aborted there at event 2985. `--pct-flip` (a hardware
 #    keyboard lid) only ever fails on an emulator (`/dev/input/event0: EACCES`).
+#    A TOUCH is not a key, though: the same two crawls TAPPED the navigation
+#    bar Launcher3 draws (5 `LAUNCHER_TASKBAR_{BACK,HOME,OVERVIEW}_BUTTON_TAP`
+#    each), which no `--pct-*` flag reaches. The crawl therefore runs with the
+#    app PINNED (`am task lock <task>`, AOSP's screen pinning): Home is refused,
+#    Back on the root activity cannot move the task back or finish it, the
+#    shade cannot open. Pinning is checked before the crawl, and lifted after.
 #
 # Prints, on success:
 #   monkey=ok events=3000 crashes=0 anrs=0 app_alive=1 seconds=<n>
@@ -72,7 +78,7 @@ while [[ $# -gt 0 ]]; do
         --seed=*) seed="${1#*=}"; shift ;;
         --apk) apk="$2"; shift 2 ;;
         --apk=*) apk="${1#*=}"; shift ;;
-        -h | --help) sed -n '2,52p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,59p' "$0"; exit 0 ;;
         *) printf 'monkey.sh: unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
 done
@@ -276,6 +282,23 @@ adb_dev logcat -c >/dev/null 2>&1 || true
 adb_dev shell command -v monkey >/dev/null 2>&1 ||
     die "the system image carries no monkey ($(nz_sdk_root))"
 
+# The pin (see the header): the app's task, from `am stack list`'s
+# `taskId=<n>: fr.neezer.mobile/...` lines, locked by the shell — a SYSTEM
+# caller, so `LockTaskController` enters PINNED mode with no prompt to accept.
+# Then CHECKED: `dumpsys activity activities` must say so, or the crawl would
+# be a lottery again. `hw.mainKeys=yes` was tried first and did nothing on this
+# image (`qemu.hw.mainkeys` empty, the 5 bar presses still there: run
+# 50727683523).
+task_id="$(adb_dev shell am stack list 2>/dev/null | tr -d '\r' |
+    sed -n 's/^ *taskId=\([0-9][0-9]*\): fr\.neezer\.mobile\/.*/\1/p' | head -1 || true)"
+[[ -n "$task_id" ]] || die "no task of fr.neezer.mobile in \`am stack list\`: nothing to pin"
+adb_dev shell am task lock "$task_id" 2>&1 | tr -d '\r' | sed 's/^/  /'
+activities="$(adb_dev shell dumpsys activity activities 2>/dev/null | tr -d '\r' || true)"
+lock_state="$(grep -m1 -oE 'mLockTaskModeState=[A-Z_]+' <<<"$activities" || true)"
+note "task $task_id: ${lock_state:-no lock state in dumpsys}"
+[[ "$lock_state" == *PINNED ]] ||
+    die "the app is not pinned (${lock_state:-unknown}): monkey's touches would press Back/Home on the navigation bar"
+
 monkey_status=0
 crawl_ran=1
 adb_dev shell monkey \
@@ -292,6 +315,9 @@ grep -m1 -E 'Events injected|Monkey aborted' "$evidence/monkey.log" | sed 's/^/ 
 step "analyse"
 check_alive "the crawl"
 collect_evidence
+# Lifted only once the resumed activity is recorded: unpinned, the emulator is
+# a plain device again for whatever follows.
+adb_dev shell am task lock stop >/dev/null 2>&1 || true
 analyse
 
 fail=0
@@ -316,7 +342,13 @@ elif [[ "$resumed" != *"$ui_package/"* ]]; then
     left_at="$(awk '/Displayed fr\.neezer\.mobile/ { shown = 1; next }
         shown && /TopTaskTracker: onTaskMovedToFront.*category\.HOME|LAUNCHER_ONRESUME/ { print $1 " " $2; exit }' \
         "$evidence/logcat.log" 2>/dev/null || true)"
+    # Launcher3 logs every press of the bar it draws: say so when one did it.
+    bar_taps="$(grep -cE 'LAUNCHER_TASKBAR_(BACK|HOME|OVERVIEW)_BUTTON_TAP' "$evidence/logcat.log" 2>/dev/null || true)"
+    [[ "$bar_taps" =~ ^[0-9]+$ ]] || bar_taps=0
     outside_cause="the crawl left the app for the launcher${left_at:+ at $left_at} and never came back"
+    if (( bar_taps > 0 )); then
+        outside_cause+=" ($bar_taps press(es) of the navigation bar's Back/Home/Overview)"
+    fi
     fail=1
 fi
 
