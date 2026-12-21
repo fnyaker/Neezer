@@ -319,7 +319,8 @@ class AdminModelTest {
         model.dismissIssued()
         assertNull(model.state.issuedUrl)
         assertFalse(model.state.confirmCloseIssued)
-        assertEquals("asking and closing send nothing", 2, service.calls.size)
+        // The calls were cleared after the first link: only the second one was sent.
+        assertEquals("asking and closing send nothing", 1, service.calls.size)
         assertTrue(service.calls.all { it == "createInvite" })
     }
 
