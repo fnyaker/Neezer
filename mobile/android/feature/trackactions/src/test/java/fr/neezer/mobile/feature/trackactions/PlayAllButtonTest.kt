@@ -131,8 +131,10 @@ class PlayAllButtonTest {
         rule.onNodeWithTag("play-all").performClick()
         assertEquals(2 to 1, toggles to plays)
 
-        assertEquals("the row never shifts", idle.width, pausing.width)
-        assertEquals(idle.width, rule.onNodeWithTag("play-all").getUnclippedBoundsInRoot().width)
+        // `DpRect` has no `width` member here: the repo reads `right - left`.
+        val after = rule.onNodeWithTag("play-all").getUnclippedBoundsInRoot()
+        assertEquals("the row never shifts", idle.right - idle.left, pausing.right - pausing.left)
+        assertEquals(idle.right - idle.left, after.right - after.left)
     }
 
     /** « Tout lire · 12 » ↔ « Pause · 12 »: the count stays while it plays. */
