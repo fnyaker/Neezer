@@ -306,6 +306,17 @@
     return false;
   }
 
+  // The version a queued op sends, read when it RUNS: the first edit waits for
+  // the fresh copy (`readyPromise`), whose payload replaces `data.playlist` —
+  // the object an op captured at the tap still holds the kept copy's version,
+  // and the write met a 409 it did not cause (wire contract
+  // playlists/rename-before-fresh). Only for the writes no index or order
+  // depends on (a name, an append at the end). Another playlist's op keeps its own.
+  function versionOf(plId, pl) {
+    if (String(plId) === String(id) && data?.playlist) return data.playlist.version ?? null;
+    return pl?.version ?? null;
+  }
+
   // The next queued op must carry the version the server just returned.
   function adoptVersion(r) {
     if (!data?.playlist || !r) return;
@@ -568,8 +579,10 @@
     forgetRecommendations(plId);
     const ok = await enqueue(async () => {
       try {
-        const r = await api.addToPlaylist(plId, batch.map(trackRef), pl.version ?? null);
+        const r = await api.addToPlaylist(plId, batch.map(trackRef), versionOf(plId, pl));
         if (plId === id) {
+          const missing = data?.tracks ? batch.filter((t) => !data.tracks.includes(t)) : [];
+          if (missing.length) data.tracks = [...data.tracks, ...missing];
           ledger.added(batch);
           adoptVersion(r);
         }
@@ -636,8 +649,13 @@
     data = data;
     await enqueue(async () => {
       try {
-        const r = await api.editPlaylist(plId, { title, description }, pl.version ?? null);
-        if (plId === id) adoptVersion(r);
+        const r = await api.editPlaylist(plId, { title, description }, versionOf(plId, pl));
+        if (plId === id && data?.playlist) {
+          // The fresh copy that came in meanwhile carried the old name.
+          data.playlist.title = title;
+          data.playlist.description = description;
+          adoptVersion(r);
+        }
         upsertPlaylistLocal({ id: plId, title }); // rename everywhere, at once
         invalidatePlaylists();
         return true;
@@ -690,6 +708,8 @@
     enqueue(async () => {
       orderQueued = Math.max(0, orderQueued - 1);
       try {
+        // The version of the list the order was made on (not `versionOf`): a
+        // list replaced since means the server moved, and the 409 is right.
         const r = await api.reorderPlaylist(plId, order, pl?.version ?? null);
         if (plId === id) {
           ledger.reordered(rows);
@@ -725,6 +745,8 @@
     queueOrder();
     enqueue(async () => {
       try {
+        // An INDEX means something only on the list it was read from: its
+        // version, so a list that moved since answers 409, never the wrong row.
         const r = await api.removePlaylistIndexes(plId, [index], pl.version ?? null);
         if (plId === id) {
           ledger.removed(index);
@@ -748,8 +770,10 @@
     data = data;
     return enqueue(async () => {
       try {
-        const r = await api.addToPlaylist(plId, [trackRef(track)], pl.version ?? null);
+        const r = await api.addToPlaylist(plId, [trackRef(track)], versionOf(plId, pl));
         if (plId === id) {
+          // A fresh copy that came in meanwhile did not have it yet.
+          if (data?.tracks && !data.tracks.includes(track)) data.tracks = [...data.tracks, track];
           ledger.added([track]);
           adoptVersion(r);
         }

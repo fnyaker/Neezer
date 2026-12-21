@@ -1,0 +1,40 @@
+{
+  "action": "playlists/remove-gone",
+  "web": "webapp/src/routes/Playlist.svelte:191 markGone (removePlaylistLocal, invalidatePlaylists, push /library)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/me/favorites",
+    "/api/upload/usage",
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/7f42086b-9a07-4dbf-b4a1-140d787624c9/tracks",
+      "q": {},
+      "b": [
+        "indexes",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

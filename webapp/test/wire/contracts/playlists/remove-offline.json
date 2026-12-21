@@ -1,0 +1,16 @@
+{
+  "action": "playlists/remove-offline",
+  "web": "webapp/src/routes/Playlist.svelte:213 onNetworkError (restore, no request)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": []
+}

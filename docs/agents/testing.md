@@ -338,6 +338,19 @@ browser's did. So a parity claim is a CONTRACT:
   the Library's `/me/favorites` and `/upload/usage`). A contract is a sequence, so the recorder
   holds one in the browser over CDP `Fetch` (`holdUntil`); `page.route` would switch the page's
   HTTP cache off and erase every `If-None-Match`.
+- **A refusal is forced, never waited for** (2026-12-21, lot 1b). `perf_api.py --fault-file FILE`
+  (only with `--serve --request-log`; `tools/wirelog.py#Faults`, the file emptied at start) answers
+  the next request of an exact method + path with a given status, `before` the app runs (a 403 that
+  changed nothing) or `after` it (a 503 on a write that LANDED — the case a client cannot know),
+  once, and logs it with `"fault"`. Both halves use the same rule (`ctx.fault(rule)` in an action,
+  `Bench::fault(method, path, status, after)`), so web and native meet the same refusal. A rule
+  for another method or path never fires (`tests/test_wirelog.py::FaultTest`).
+- **What another device does is done OUTSIDE the page** — Playwright's `page.request` (it shares
+  the cookie, not the HTTP cache), natively `common::raw_client`. A `fetch` from the page that
+  PATCHes or DELETEs `/api/playlist/<id>` makes the browser drop its cached copy of that URL, so
+  the page's next GET carries no `If-None-Match` and the contract records a cold read the person
+  would never cause (measured: `remove-conflict` recorded its resync GET without `If-None-Match`
+  until the setup moved to `page.request`).
 - A test under tokio's paused clock that talks to a socket server pauses AFTER the server holds the
   request (`after_receipt`): paused from the start, the idle client jumps to its 30 s deadline
   before the server thread has even accepted, and every test reads « 0 requests ».

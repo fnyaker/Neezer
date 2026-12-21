@@ -366,3 +366,341 @@ async fn share_revoke_sends_what_the_web_sends() {
     bench.assert_wire(mark, "playlists/share-revoke");
     done(core, dir);
 }
+
+// -- a refused write, by cause (row 25, `Playlist.svelte#failed`) -------------
+//
+// The server's answer is forced by the bench's fault file (`tools/wirelog.py`,
+// `perf_api.py --fault-file`, test-only): the SAME rule the web recording used,
+// on the same route, so both sides meet the same refusal.
+
+/// [25] A remove the server answers `503` (after doing it — the worst case:
+/// the client cannot know): the rows go back to the confirmed list and the page
+/// is read ONCE (`refusalPlan` → `resyncOnce("content")`), never replayed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_remove_rereads_the_page_once_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    bench.fault("DELETE", &format!("/api/playlist/{id}/tracks"), 503, true);
+
+    let mark = bench.wire_mark();
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    let refused = core.playlist_save_cut(&id, &[0]).await;
+    assert!(refused.is_err(), "a 503 is a refusal: {refused:?}");
+    bench.assert_wire(mark, "playlists/remove-refused");
+    // The re-read is the server's truth: it DID remove the title.
+    let rows = core.playlist_rows(&id).expect("still open");
+    assert_eq!(rows.len(), page.rows.len() - 1);
+    done(core, dir);
+}
+
+/// [25] A remove the server refuses `403` (the person lost the right to edit):
+/// the rows go back and the MEMBERS are read once (`onForbidden`), the page is
+/// not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forbidden_remove_rereads_the_members_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    bench.fault("DELETE", &format!("/api/playlist/{id}/tracks"), 403, false);
+
+    let mark = bench.wire_mark();
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    let refused = core.playlist_save_cut(&id, &[0]).await;
+    assert!(refused.is_err(), "a 403 is a refusal: {refused:?}");
+    bench.assert_wire(mark, "playlists/remove-forbidden");
+    let rows = core.playlist_rows(&id).expect("still open");
+    assert_eq!(rows.len(), page.rows.len(), "the cut was rolled back");
+    done(core, dir);
+}
+
+/// [25] A remove on a playlist another device deleted: `404` → the playlist
+/// goes from the device's list and the list is refreshed ONCE, debounced
+/// (`markGone` → `removePlaylistLocal` + `invalidatePlaylists()`); the page
+/// itself is not re-read (it is gone).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remove_on_a_deleted_playlist_drops_it_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    open_playlist(&core, &id).await;
+    let other = common::raw_client(&bench, "bench").await;
+    other
+        .delete_playlist(&id, None)
+        .await
+        .expect("deleted elsewhere");
+
+    let mark = bench.wire_mark();
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    let refused = core.playlist_save_cut(&id, &[0]).await;
+    assert!(refused.is_err(), "a 404 is a refusal: {refused:?}");
+    bench.assert_wire(mark, "playlists/remove-gone");
+    let tree = core.cached_library_playlists().expect("the list");
+    assert!(
+        tree.playlists.iter().all(|card| card.id != id),
+        "the deleted playlist left the device's list"
+    );
+    done(core, dir);
+}
+
+/// [25] A remove with no link: the rows go back at once and NOTHING is sent
+/// (`onNetworkError`: « Hors ligne : la modification n'a pas été enregistrée. »).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_remove_sends_nothing_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    core.set_network(nz_core::core::NetworkState::None);
+
+    let mark = bench.wire_mark();
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    let refused = core.playlist_save_cut(&id, &[0]).await;
+    assert!(
+        matches!(refused, Err(nz_core::core::CoreError::Offline)),
+        "{refused:?}"
+    );
+    bench.assert_wire(mark, "playlists/remove-offline");
+    let rows = core.playlist_rows(&id).expect("still open");
+    assert_eq!(rows.len(), page.rows.len(), "the cut was rolled back");
+    done(core, dir);
+}
+
+/// [24] A remove after another device changed the playlist: `409` → the queue
+/// is dropped and the page read ONCE (`onConflict`), the remove never replayed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conflicting_remove_rereads_once_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    open_playlist(&core, &id).await;
+    let other = common::raw_client(&bench, "bench").await;
+    other
+        .edit_playlist(
+            &id,
+            &serde_json::json!({ "description": "Changée ailleurs" }),
+            None,
+        )
+        .await
+        .expect("edited elsewhere");
+
+    let mark = bench.wire_mark();
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    let write = core.playlist_save_cut(&id, &[0]).await.expect("answered");
+    assert!(write.conflict.is_some(), "a stale remove is a conflict");
+    bench.assert_wire(mark, "playlists/remove-conflict");
+    done(core, dir);
+}
+
+/// [26] The page opens from its kept copy, one version behind, and the person
+/// renames it while the fresh copy is still on its way. The rename WAITS for
+/// that copy and carries its version (`enqueue` awaits `readyPromise`): one
+/// `GET`, one `PATCH`, the list's refresh — and no `409`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_before_the_fresh_copy_waits_for_it_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    open_library(&core).await;
+    let other = common::raw_client(&bench, "bench").await;
+    other
+        .edit_playlist(
+            &id,
+            &serde_json::json!({ "description": "Changée ailleurs" }),
+            None,
+        )
+        .await
+        .expect("edited elsewhere");
+
+    let mark = bench.wire_mark();
+    // `PlaylistModel.load`: the kept copy is drawn, the fresh read leaves;
+    // « Renommer » → « Enregistrer » is pressed before it answers.
+    let _ = core.cached_playlist(&id);
+    let (fresh, write) = tokio::join!(
+        core.playlist(&id),
+        core.playlist_edit(
+            &id,
+            Some("Renommée".to_owned()),
+            Some(page.meta.description.trim().to_owned()),
+        )
+    );
+    fresh.expect("the fresh copy");
+    let write = write.expect("renamed");
+    assert!(
+        write.conflict.is_none(),
+        "the rename carried the fresh version"
+    );
+    assert_eq!(write.data.meta.title, "Renommée");
+    bench.assert_wire(mark, "playlists/rename-before-fresh");
+    done(core, dir);
+}
+
+// -- the suggestions, once per playlist per session (row 6) -------------------
+
+/// [6] Back to a playlist opened earlier: the page is revalidated, its
+/// suggestions are NOT asked again (`recsCache`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopen_does_not_ask_the_suggestions_again_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    open_library(&core).await;
+    open_playlist(&core, &id).await;
+    open_library(&core).await;
+
+    let mark = bench.wire_mark();
+    open_playlist(&core, &id).await;
+    bench.assert_wire(mark, "playlists/reopen");
+    done(core, dir);
+}
+
+/// [6] The same after a remove on that playlist: the remove dropped the kept
+/// suggestions (`forgetRecommendations`), so the reopen asks them again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopen_after_a_remove_asks_the_suggestions_again_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    open_library(&core).await;
+    open_playlist(&core, &id).await;
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    core.playlist_save_cut(&id, &[0]).await.expect("removed");
+    core.playlists_settled().await;
+    open_library(&core).await;
+
+    let mark = bench.wire_mark();
+    open_playlist(&core, &id).await;
+    bench.assert_wire(mark, "playlists/reopen-after-remove");
+    done(core, dir);
+}
+
+// -- the folder orders, debounced per container (rows 32, 33) -----------------
+
+/// [32] « Organiser les playlists » → « Dossiers », three moves in a burst
+/// (`LibraryModel.organizeMove`, each one calling the core at once): ONE `PUT`
+/// 400 ms after the last, carrying the last order (`scheduleOrder`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_reorder_burst_is_one_put_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    open_library(&core).await;
+    core.create_folder("Premier").await.expect("created");
+    let tree = core.create_folder("Second").await.expect("created");
+    let (first, second) = (folder_id(&tree, "Premier"), folder_id(&tree, "Second"));
+    let down = vec![second.clone(), first.clone()];
+    let up = vec![first.clone(), second.clone()];
+
+    let mark = bench.wire_mark();
+    let (a, b, c) = tokio::join!(
+        core.reorder_folders(&down),
+        core.reorder_folders(&up),
+        core.reorder_folders(&down),
+    );
+    for answer in [a, b, c] {
+        answer.expect("each gesture answered");
+    }
+    bench.assert_wire(mark, "playlists/folder-reorder-burst");
+    let tree = core.cached_library_playlists().expect("the tree");
+    assert_eq!(tree.folders[0].id, second, "the last order won");
+    done(core, dir);
+}
+
+/// [33] The same on « Sans dossier »: three moves of its first playlist, ONE
+/// `PUT` of the root container's order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_container_reorder_burst_is_one_put_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let tree = open_library(&core).await;
+    let root: Vec<String> = tree
+        .container(None)
+        .iter()
+        .map(|card| card.id.clone())
+        .collect();
+    assert_eq!(root.len(), 2, "the seed's two playlists are at the root");
+    let down = vec![root[1].clone(), root[0].clone()];
+
+    let mark = bench.wire_mark();
+    let (a, b, c) = tokio::join!(
+        core.reorder_container(None, &down),
+        core.reorder_container(None, &root),
+        core.reorder_container(None, &down),
+    );
+    for answer in [a, b, c] {
+        answer.expect("each gesture answered");
+    }
+    bench.assert_wire(mark, "playlists/container-reorder-burst");
+    done(core, dir);
+}
+
+/// [32] Leaving the library sends an armed order AT ONCE
+/// (`flushPlaylistFolderOrders`): the `PUT` is on the wire before its 400 ms ran
+/// out, and the gesture's caller hears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_the_library_sends_the_armed_order_at_once() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    open_library(&core).await;
+    core.create_folder("Premier").await.expect("created");
+    let tree = core.create_folder("Second").await.expect("created");
+    let down = vec![folder_id(&tree, "Second"), folder_id(&tree, "Premier")];
+
+    let mark = bench.wire_mark();
+    let started = std::time::Instant::now();
+    let (answer, ()) = tokio::join!(core.reorder_folders(&down), async {
+        tokio::task::yield_now().await;
+        core.flush_folder_orders();
+    });
+    answer.expect("sent");
+    assert!(
+        started.elapsed() < nz_core::library::ORDER_DELAY,
+        "the flush did not wait for the debounce ({:?})",
+        started.elapsed()
+    );
+    bench.assert_wire(mark, "playlists/folder-reorder-burst");
+    done(core, dir);
+}
+
+// -- lanes: the probe, the ZIP (rows 22, 52) ----------------------------------
+
+/// [22] A shared playlist's version probe (every 30 s while the page is open):
+/// nobody waits for it — `X-NS-Background`, on both sides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_version_probe_is_background_like_the_web() {
+    let bench = Bench::start(&["--admin-users", "1"]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    open_playlist(&core, &id).await;
+    core.playlist_invite(&id, "membre", nz_core::playlist::Role::Editor)
+        .await
+        .expect("invited");
+
+    let mark = bench.wire_mark();
+    core.playlist_version(&id).await.expect("the probe");
+    bench.assert_wire(mark, "playlists/version-probe");
+    done(core, dir);
+}
+
+/// [52] ⋯ → « Exporter » → « Télécharger le ZIP »: the person's own download —
+/// the device keeps it on its `Bulk` lane (it yields the link to what plays),
+/// but it does not claim a server background slot: no `X-NS-Background`, like
+/// the SPA's hidden-frame download.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_zip_export_is_the_persons_request_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    open_playlist(&core, &id).await;
+
+    let mark = bench.wire_mark();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let export = core.export_archive("playlist", &id, "mp3_320", dir.join("export.zip"), cancel);
+    // The body's fate (ffmpeg, the seed's audio) is not this contract's: the
+    // request as it left is.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(60), export).await;
+    bench.assert_wire(mark, "playlists/export-zip");
+    done(core, dir);
+}

@@ -446,7 +446,10 @@ impl Screens {
             .map_err(NzError::from)
     }
 
-    /// `PUT /api/playlist-folders/order` — the complete desired order.
+    /// `actions.js#reorderFolders`: the tree takes the order at once and ONE
+    /// `PUT /api/playlist-folders/order` leaves 400 ms after the LAST reorder of
+    /// the folders. A call a later one replaced answers at once; the last one
+    /// answers the request's outcome (a refusal keeps the order drawn).
     pub async fn reorder_folders(&self, ids: Vec<String>) -> Result<LibraryTree, NzError> {
         self.core()
             .reorder_folders(&ids)
@@ -456,7 +459,8 @@ impl Screens {
     }
 
     /// `PUT /api/playlist-folders/{<id>|root}/order` — the complete desired order
-    /// of ONE container (`folder: None` is « Sans dossier »).
+    /// of ONE container (`folder: None` is « Sans dossier »), debounced 400 ms per
+    /// container like [`Self::reorder_folders`].
     pub async fn reorder_container(
         &self,
         folder: Option<String>,
@@ -467,6 +471,13 @@ impl Screens {
             .await
             .map(LibraryTree::from)
             .map_err(NzError::from)
+    }
+
+    /// `flushPlaylistFolderOrders()`: every armed folder order leaves NOW (the
+    /// person left the library or closed the organiser). Never blocks: callable
+    /// from the main thread.
+    pub fn flush_folder_orders(&self) {
+        self.core().flush_folder_orders();
     }
 
     /// `actions.js#movePlaylistTo`: the playlist goes to the END of its new

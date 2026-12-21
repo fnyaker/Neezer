@@ -37,7 +37,9 @@
 //! (`actions.js#movePlaylistTo` moves locally then sends the destination's
 //! order), the one request carries the whole desired order, and a refusal rolls
 //! the answer back — the caller gets `Err` and keeps the tree it drew, which is
-//! what "rolls back with Réessayer" means for a person.
+//! what "rolls back with Réessayer" means for a person. The two reorders are
+//! the SPA's exception: debounced per container and never rolled back
+//! (`library/order.rs`).
 //!
 //! `Core` has no field this lot may add (`core/mod.rs` is MB2's file, worker rule
 //! 3), so the tree's optimistic copy lives in the store under the CACHE
@@ -53,10 +55,13 @@
 //! phone is not ported (see the lot's section of the note for the cause).
 
 mod life;
+mod order;
 mod store;
 #[cfg(test)]
 mod testing;
 mod wire;
+
+pub use order::ORDER_DELAY;
 
 pub use life::{
     FOCUS_AGE, ListLife, REFRESH_DELAY, WARM_BUSY_GAP, WARM_GAP, WARM_MAX, WARM_MAX_AGE,
@@ -747,14 +752,19 @@ impl Core {
         answer
     }
 
-    /// `PUT /api/playlist-folders/order` — the complete desired order of the
-    /// folders (the SPA debounces 400 ms, then sends the ids).
+    /// `actions.js#reorderFolders`: the tree takes the order at once, and ONE
+    /// `PUT /api/playlist-folders/order` leaves [`ORDER_DELAY`] after the LAST
+    /// reorder of the folders, carrying the order as it then stands
+    /// (`scheduleOrder("folders", …)`, `library/order.rs`).
+    ///
+    /// A call a later one replaced answers `Ok` at once; the last one answers
+    /// the request's outcome. A refusal keeps the tree as the person made it
+    /// (`putOrder` does not roll back: « Ordre non enregistré », « Réessayer »).
     pub async fn reorder_folders(&self, ids: &[String]) -> Result<LibraryTree, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
         tree.folders = order_folders(&tree.folders, ids);
         tree.regroup();
-        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let ids: Vec<String> = tree
             .folders
@@ -762,21 +772,13 @@ impl Core {
             .map(|folder| folder.id.clone())
             .collect();
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
-        let before = traffic(&api);
-        let answer = async {
-            api.reorder_playlist_folders(&ids).await?;
-            Ok::<_, CoreError>(tree)
-        }
-        .await;
-        note_traffic(self, &api, before);
-        if answer.is_ok() {
-            restore.accepted();
-        }
-        answer
+        order::schedule(self, api, order::Order::Folders(ids)).await?;
+        Ok(tree)
     }
 
-    /// `PUT /api/playlist-folders/{<id>|root}/order` — the complete desired order
-    /// of ONE container.
+    /// `actions.js#reorderContainer`: the same for ONE container — the order of
+    /// « Sans dossier » (`folder` `None`) or of one folder, keyed by it, so a
+    /// burst on two containers is two requests and a burst on one is one.
     pub async fn reorder_container(
         &self,
         folder: Option<&str>,
@@ -795,20 +797,11 @@ impl Core {
         }
         tree.playlists = order_container(&tree.playlists, &tree.folders, folder, ids);
         tree.regroup();
-        let restore = RestoreTree::new(self);
         self.keep_tree(&tree);
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
-        let before = traffic(&api);
-        let answer = async {
-            api.reorder_playlist_container(folder, ids).await?;
-            Ok::<_, CoreError>(tree)
-        }
-        .await;
-        note_traffic(self, &api, before);
-        if answer.is_ok() {
-            restore.accepted();
-        }
-        answer
+        let order = order::Order::Container(folder.map(str::to_owned), ids.to_vec());
+        order::schedule(self, api, order).await?;
+        Ok(tree)
     }
 
     /// `actions.js#movePlaylistTo`: the playlist goes to the END of its new

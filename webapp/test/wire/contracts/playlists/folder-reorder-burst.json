@@ -1,0 +1,26 @@
+{
+  "action": "playlists/folder-reorder-burst",
+  "web": "webapp/src/lib/actions.js:492 reorderFolders → scheduleOrder (Library.svelte:294 organizeMove)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/playlist-folders/order",
+      "q": {},
+      "b": [
+        "folders"
+      ],
+      "h": {}
+    }
+  ]
+}

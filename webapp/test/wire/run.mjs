@@ -12,7 +12,9 @@
 // seed (`Bench::assert_wire`). When one side changes, one of the two goes red.
 //
 // Each action lives in test/wire/actions/<area>.mjs:
-//   export const actions = [{ name, web, ignore?, setup?(ctx), run(ctx) }]
+//   export const actions = [{ name, web, ignore?, server?, setup?(ctx), run(ctx) }]
+// `ctx` is { page, base, ids, fault(rule) }: `fault` arms one test-only failure
+// of the server (tools/wirelog.py#Faults), for the contracts of a failed write.
 // `web` is the file:line of the SPA entry point the action exercises; `run`
 // drives the REAL UI (a click, a typed name), never a hand-made fetch, and
 // `setup` brings the page to where the action starts. After `run`, the page is
@@ -153,7 +155,10 @@ for (const action of actions) {
   // One server per action: a contract never depends on what another action left.
   const work = mkdtempSync(join(tmpdir(), "nz-wire-"));
   const log = join(work, "wire.jsonl");
-  const srv = await startServer([...SEED, "--request-log", log, ...(action.server || [])]);
+  // The test-only failures (tools/wirelog.py#Faults): `ctx.fault(rule)` makes the
+  // server fail ONE request the way a contract about a failed write needs.
+  const faults = join(work, "faults.json");
+  const srv = await startServer([...SEED, "--request-log", log, "--fault-file", faults, ...(action.server || [])]);
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -169,7 +174,11 @@ for (const action of actions) {
     await page.reload();
     await warmed();
     await quiet();
-    const ctx = { page, base: srv.base, ids: srv.ids };
+    const fault = (rule) => {
+      const rules = existsSync(faults) ? JSON.parse(readFileSync(faults, "utf8") || "[]") : [];
+      writeFileSync(faults, JSON.stringify([...rules, rule]));
+    };
+    const ctx = { page, base: srv.base, ids: srv.ids, fault };
     if (action.setup) await action.setup(ctx);
     await quiet();
     const mark = readLog(log).length;

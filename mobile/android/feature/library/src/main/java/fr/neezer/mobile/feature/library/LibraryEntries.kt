@@ -91,6 +91,8 @@ fun LibraryEntry(
     }
     // Leaving stops following a service job (the SPA's `onDestroy`).
     DisposableEffect(exportModel) { onDispose { exportModel?.flow?.stop() } }
+    // Leaving sends the folder orders still armed (`flushPlaylistFolderOrders`).
+    DisposableEffect(model) { onDispose { model?.leave() } }
 
     if (model == null || historyModel == null) {
         Column(modifier.fillMaxSize()) {

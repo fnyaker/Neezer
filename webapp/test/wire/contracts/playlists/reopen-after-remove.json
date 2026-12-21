@@ -1,0 +1,41 @@
+{
+  "action": "playlists/reopen-after-remove",
+  "web": "webapp/src/routes/Playlist.svelte:13 forgetRecommendations (removeAt) → loadRecommendations",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/playlist/7a6d663a-9447-4da2-a224-af40c7a9e44e",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/7a6d663a-9447-4da2-a224-af40c7a9e44e/recommendations",
+      "q": {
+        "limit": [
+          "12"
+        ]
+      },
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}
