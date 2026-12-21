@@ -148,6 +148,37 @@ pub struct LibraryTree {
     pub sections: Vec<LibrarySection>,
 }
 
+/// What « Supprimer le dossier » answers: the tree without it, and what the
+/// toast's « Annuler » hands back to [`Screens::restore_folder`]
+/// (`actions.js#deleteFolder` → `restoreFolder(folder, restoredOrder)`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
+pub struct FolderDeleted {
+    pub tree: LibraryTree,
+    pub id: String,
+    pub title: String,
+    /// The playlists it held, in their order (the server's answer).
+    pub playlists: Vec<String>,
+}
+
+impl From<core::FolderDeleted> for FolderDeleted {
+    fn from(deleted: core::FolderDeleted) -> Self {
+        FolderDeleted {
+            tree: LibraryTree::from(deleted.tree),
+            id: deleted.id,
+            title: deleted.title,
+            playlists: deleted.playlists,
+        }
+    }
+}
+
+/// What « Nouvelle playlist ici » answers: the playlist to open, and the tree
+/// with its card already in the folder.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Default)]
+pub struct PlaylistCreatedIn {
+    pub id: String,
+    pub tree: LibraryTree,
+}
+
 impl From<core::LibraryTree> for LibraryTree {
     fn from(tree: core::LibraryTree) -> Self {
         LibraryTree {
@@ -437,12 +468,48 @@ impl Screens {
     }
 
     /// `DELETE /api/playlist-folders/<id>` — the folder goes, its playlists move
-    /// to « Sans dossier » (never deleted).
-    pub async fn delete_folder(&self, id: String) -> Result<LibraryTree, NzError> {
+    /// to « Sans dossier » (never deleted). The answer carries what « Annuler »
+    /// needs: the folder's id, its title and the order it held.
+    pub async fn delete_folder(&self, id: String) -> Result<FolderDeleted, NzError> {
         self.core()
             .delete_folder(&id)
             .await
+            .map(FolderDeleted::from)
+            .map_err(NzError::from)
+    }
+
+    /// « Annuler » after a folder deletion (`actions.js#restoreFolder`):
+    /// `POST /api/playlist-folders {id, title}` with the same id, then — when
+    /// it held playlists — ONE `PUT /api/playlist-folders/<id>/order
+    /// {playlists}`. Offline it is refused before anything moves.
+    pub async fn restore_folder(
+        &self,
+        id: String,
+        title: String,
+        playlists: Vec<String>,
+    ) -> Result<LibraryTree, NzError> {
+        self.core()
+            .restore_folder(&id, &title, &playlists)
+            .await
             .map(LibraryTree::from)
+            .map_err(NzError::from)
+    }
+
+    /// « Nouvelle playlist ici » (`Library.svelte#newPlaylistIn`): ONE `POST
+    /// /api/playlists {title, tracks: [], folder}`, the card upserted in the
+    /// folder, the list's debounced refetch armed. `folder: None` is the root.
+    pub async fn create_playlist_in(
+        &self,
+        title: String,
+        folder: Option<String>,
+    ) -> Result<PlaylistCreatedIn, NzError> {
+        self.core()
+            .create_playlist_in(&title, folder.as_deref())
+            .await
+            .map(|(id, tree)| PlaylistCreatedIn {
+                id,
+                tree: LibraryTree::from(tree),
+            })
             .map_err(NzError::from)
     }
 

@@ -1161,6 +1161,40 @@ class PlaylistModel(
         }
     }
 
+    /**
+     * The page's heart (`Playlist.svelte#toggleFav`, shown when the person
+     * cannot edit the list): flips at once, ONE write, the SPA's words
+     * (« Ajouté à vos favoris » / « Retiré de vos favoris »); a refusal flips
+     * it back and says why, with « Réessayer ». Runs on [writeScope]: a tap
+     * just before « retour » still reaches the server.
+     */
+    fun toggleFavorite() {
+        val state = _state.value
+        val page = state.page ?: return
+        if (state.editable) return
+        val next = !page.meta.isFavorite
+        val title = state.title ?: page.meta.title
+        setFavoriteLocally(next)
+        writeScope.launch {
+            try {
+                withContext(io) { service.setFavorite(state.id, next, title) }
+                toast(if (next) "Ajouté à vos favoris" else "Retiré de vos favoris", null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A newer tap owns the heart: only the latest refusal puts it back.
+                if (_state.value.page?.meta?.isFavorite != next) return@launch
+                setFavoriteLocally(!next)
+                toast("Échec de la mise à jour : ${NzErrors.text(e)}") { toggleFavorite() }
+            }
+        }
+    }
+
+    private fun setFavoriteLocally(on: Boolean) = _state.update { current ->
+        val page = current.page ?: return@update current
+        current.copy(page = page.copy(meta = page.meta.copy(isFavorite = on)))
+    }
+
     fun playRecommendation(row: TrackRow) {
         player.play(listOf(row), "radio", "track:${row.id}")
     }

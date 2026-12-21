@@ -133,6 +133,8 @@ class LibraryActions(
     val openImport: () -> Unit = {},
     /** « Nouvelle playlist » de la feuille d'ajout. */
     val newPlaylist: (String) -> Unit = {},
+    /** « Nouvelle playlist ici » du ⋯ d'un dossier : (dossier, nom). */
+    val newPlaylistIn: (String, String) -> Unit = { _, _ -> },
     /** « Importer des fichiers audio » (the picker); `null` hides it. */
     val importFiles: (() -> Unit)? = null,
     /** « Synchroniser depuis Deezer » (an administrator's); `null` hides it. */
@@ -193,6 +195,8 @@ fun LibraryScreen(
     var sectionMenu by remember { mutableStateOf<SectionView?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     var newPlaylistSheet by remember { mutableStateOf(false) }
+    // The folder « Nouvelle playlist ici » creates in; `null` is the root.
+    var newPlaylistFolder by remember { mutableStateOf<String?>(null) }
     // The leaf whose sort sheet is open: the favourites', or a `TrackBrowser` leaf's.
     var sortSheet by remember { mutableStateOf<LibraryLeaf?>(null) }
     val openSectionMenu: (SectionView) -> Unit = { sectionMenu = it }
@@ -329,6 +333,10 @@ fun LibraryScreen(
                     state = state,
                     onDismiss = { sectionMenu = null },
                     actions = actions,
+                    onNewPlaylistHere = { folderId ->
+                        newPlaylistFolder = folderId
+                        newPlaylistSheet = true
+                    },
                 )
             }
             if (addMenu) {
@@ -336,7 +344,7 @@ fun LibraryScreen(
                     onDismiss = { addMenu = false },
                     onNewFolder = { addMenu = false; actions.openFolderSheet(null, "") },
                     onOrganize = { addMenu = false; actions.organize() },
-                    onNewPlaylist = { addMenu = false; newPlaylistSheet = true },
+                    onNewPlaylist = { addMenu = false; newPlaylistFolder = null; newPlaylistSheet = true },
                     onImport = { addMenu = false; actions.openImport() },
                     canFolders = state.foldersSupported != false,
                     onImportFiles = actions.importFiles?.let { pick -> { addMenu = false; pick() } },
@@ -345,8 +353,13 @@ fun LibraryScreen(
             }
             if (newPlaylistSheet) {
                 NewPlaylistSheet(
-                    onDismiss = { newPlaylistSheet = false },
-                    onCreate = { name -> newPlaylistSheet = false; actions.newPlaylist(name) },
+                    onDismiss = { newPlaylistSheet = false; newPlaylistFolder = null },
+                    onCreate = { name ->
+                        val folder = newPlaylistFolder
+                        newPlaylistSheet = false
+                        newPlaylistFolder = null
+                        if (folder != null) actions.newPlaylistIn(folder, name) else actions.newPlaylist(name)
+                    },
                 )
             }
             when (val sorting = sortSheet) {
@@ -1536,11 +1549,20 @@ private fun SectionSheet(
     state: LibraryModel.State,
     onDismiss: () -> Unit,
     actions: LibraryActions,
+    onNewPlaylistHere: (String) -> Unit = {},
 ) {
     val folderId = section.folderId ?: return
     val folders = state.treeData?.folders.orEmpty()
     val index = folders.indexOfFirst { it.id == folderId }
     LibraryOverlay(title = section.title, onDismiss = onDismiss) {
+        // The web's first entry (`sectionMenu`): the name sheet, then the
+        // playlist made in THIS folder.
+        NzButton(
+            text = "Nouvelle playlist ici",
+            onClick = { onDismiss(); onNewPlaylistHere(folderId) },
+            glyph = NzGlyph.Plus,
+            kind = NzButtonKind.Ghost,
+        )
         NzButton(
             text = "Renommer le dossier",
             onClick = { onDismiss(); actions.openFolderSheet(folderId, section.title) },

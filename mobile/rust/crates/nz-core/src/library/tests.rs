@@ -336,7 +336,7 @@ async fn a_rename_and_a_delete_are_one_request_each() {
     );
 
     server.forget();
-    let tree = core.delete_folder(folder).await.expect("deleted");
+    let tree = core.delete_folder(folder).await.expect("deleted").tree;
     assert_eq!(
         server
             .hits()
@@ -366,6 +366,173 @@ async fn a_rename_and_a_delete_are_one_request_each() {
 
     // A folder this person does not have is a cause, not a silent success.
     assert!(core.rename_folder("inconnu", "X").await.is_err());
+}
+
+/// [31] « Annuler » after « Supprimer le dossier » (`actions.js#restoreFolder`):
+/// the deletion answers the folder and the order the SERVER says it held; the
+/// undo is ONE `POST /api/playlist-folders {id, title}` with that same id, then
+/// ONE `PUT <id>/order {playlists}` — and no read: the tree is patched.
+#[tokio::test]
+async fn a_deleted_folder_comes_back_with_its_playlists_like_the_web() {
+    let (server, _dir, core) = configured().await;
+    core.library_playlists().await.expect("the tree");
+    let folder = "ffffffff-1111-4111-8111-000000000001";
+
+    let deleted = core.delete_folder(folder).await.expect("deleted");
+    assert_eq!(deleted.id, folder);
+    assert_eq!(deleted.title, "Voyage");
+    assert_eq!(
+        deleted.playlists,
+        ["aaaaaaaa-1111-4111-8111-000000000001"],
+        "the order the DELETE answered"
+    );
+    assert!(deleted.tree.folder(folder).is_none());
+
+    server.forget();
+    let tree = core
+        .restore_folder(&deleted.id, &deleted.title, &deleted.playlists)
+        .await
+        .expect("restored");
+    assert_eq!(
+        server.routes(),
+        [
+            "POST /api/playlist-folders",
+            "PUT /api/playlist-folders/ffffffff-1111-4111-8111-000000000001/order",
+        ],
+        "the SPA's two requests, in its order, and no re-read"
+    );
+    let post: serde_json::Value =
+        serde_json::from_str(&server.last_body("/api/playlist-folders").expect("a body"))
+            .expect("JSON");
+    assert_eq!(post["id"], folder, "the folder comes back with its OWN id");
+    assert_eq!(post["title"], "Voyage");
+    let put: serde_json::Value = serde_json::from_str(
+        &server
+            .last_body("/api/playlist-folders/ffffffff-1111-4111-8111-000000000001/order")
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        put["playlists"],
+        serde_json::json!(["aaaaaaaa-1111-4111-8111-000000000001"])
+    );
+    assert_eq!(
+        tree.container(Some(folder))
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>(),
+        ["aaaaaaaa-1111-4111-8111-000000000001"],
+        "its playlist is back in it"
+    );
+    assert_eq!(tree.folder(folder).map(|card| card.count), Some(1));
+    let kept = core.cached_library_playlists().expect("the copy");
+    assert!(
+        kept.folder(folder).is_some(),
+        "the device keeps the restored folder"
+    );
+}
+
+/// [31] An empty folder comes back with the `POST` alone (`if (order.length)`).
+#[tokio::test]
+async fn an_empty_folder_comes_back_with_one_post() {
+    let (server, _dir, core) = configured().await;
+    core.library_playlists().await.expect("the tree");
+    let deleted = core
+        .delete_folder("ffffffff-1111-4111-8111-000000000002")
+        .await
+        .expect("deleted");
+    assert!(deleted.playlists.is_empty());
+    server.forget();
+    let tree = core
+        .restore_folder(&deleted.id, &deleted.title, &deleted.playlists)
+        .await
+        .expect("restored");
+    assert_eq!(server.routes(), ["POST /api/playlist-folders"]);
+    assert!(
+        tree.folder("ffffffff-1111-4111-8111-000000000002")
+            .is_some()
+    );
+}
+
+/// [31] Offline the undo is refused before anything moves (`offlineFolders()`):
+/// no request, and the tree keeps the folder gone.
+#[tokio::test]
+async fn an_offline_undo_sends_nothing() {
+    let (server, _dir, core) = configured().await;
+    core.library_playlists().await.expect("the tree");
+    let deleted = core
+        .delete_folder("ffffffff-1111-4111-8111-000000000001")
+        .await
+        .expect("deleted");
+    server.forget();
+    core.set_network(NetworkState::None);
+    assert_eq!(
+        core.restore_folder(&deleted.id, &deleted.title, &deleted.playlists)
+            .await
+            .err(),
+        Some(CoreError::Offline)
+    );
+    assert_eq!(server.count(), 0);
+    let kept = core.cached_library_playlists().expect("the copy");
+    assert!(kept.folder(&deleted.id).is_none());
+}
+
+/// [10] « Nouvelle playlist ici » (`Library.svelte#newPlaylistIn`): ONE `POST
+/// /api/playlists {title, tracks: [], folder}`, the card at the head of that
+/// folder at once, and the list's ONE debounced refetch after it.
+#[tokio::test]
+async fn a_playlist_made_in_a_folder_lands_in_it_like_the_web() {
+    let (server, _dir, core) = configured().await;
+    core.library_playlists().await.expect("the tree");
+    let folder = "ffffffff-1111-4111-8111-000000000001";
+
+    server.forget();
+    let (id, tree) = core
+        .create_playlist_in("  Dans le dossier ", Some(folder))
+        .await
+        .expect("created");
+    assert_eq!(id, "abababab-1111-4111-8111-000000000001");
+    assert_eq!(
+        server.routes(),
+        ["POST /api/playlists"],
+        "nothing re-read first"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&server.last_body("/api/playlists").expect("a body")).expect("JSON");
+    assert_eq!(
+        body,
+        serde_json::json!({"title": "Dans le dossier", "tracks": [], "folder": folder})
+    );
+    let held: Vec<&str> = tree
+        .container(Some(folder))
+        .iter()
+        .map(|card| card.title.as_str())
+        .collect();
+    assert_eq!(
+        held,
+        ["Dans le dossier", "Route"],
+        "newest first, in the folder"
+    );
+    assert_eq!(tree.folder(folder).map(|card| card.count), Some(2));
+    assert!(
+        core.cached_library_playlists()
+            .expect("the copy")
+            .container(Some(folder))
+            .iter()
+            .any(|card| card.id == id),
+        "the device's copy holds it before the refetch"
+    );
+    core.playlists_settled().await;
+    assert_eq!(
+        server.routes(),
+        ["POST /api/playlists", "GET /api/me/playlists"],
+        "invalidatePlaylists(): ONE refetch"
+    );
+
+    // An empty name asks nothing.
+    server.forget();
+    assert!(core.create_playlist_in("  ", Some(folder)).await.is_err());
+    assert_eq!(server.count(), 0);
 }
 
 /// The folder order is the ids' order, and ONE `PUT` carries it; anything the

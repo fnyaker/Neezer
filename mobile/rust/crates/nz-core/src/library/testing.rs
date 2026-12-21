@@ -425,8 +425,29 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
             )
         }
         ("PATCH", _) if route.starts_with("/api/playlist-folders/") => ok(r#"{"ok":true}"#),
+        // The server answers the order the folder held (« Annuler »'s input):
+        // « Vide » held nothing.
+        ("DELETE", "/api/playlist-folders/ffffffff-1111-4111-8111-000000000002") => {
+            ok(r#"{"ok":true,"playlists":[]}"#)
+        }
         ("DELETE", _) if route.starts_with("/api/playlist-folders/") => {
             ok(r#"{"ok":true,"playlists":["aaaaaaaa-1111-4111-8111-000000000001"]}"#)
+        }
+        // `create_playlist`'s answer: the server's id, the folder it placed it in.
+        ("POST", "/api/playlists") => {
+            let folder = if body.contains(r#""folder":"ffffffff-1111-4111-8111-000000000001""#) {
+                r#""ffffffff-1111-4111-8111-000000000001""#
+            } else {
+                "null"
+            };
+            (
+                201,
+                json.to_owned(),
+                format!(
+                    r#"{{"id":"abababab-1111-4111-8111-000000000001","deezer_id":null,"folder_id":{folder},"version":1}}"#
+                )
+                .into_bytes(),
+            )
         }
         ("PUT", "/api/playlist-folders/order") => ok(r#"{"ok":true,"folders":[]}"#),
         ("PUT", _) if route.starts_with("/api/playlist-folders/") => ok(r#"{"ok":true}"#),

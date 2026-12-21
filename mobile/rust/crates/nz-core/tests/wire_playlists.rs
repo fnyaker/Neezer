@@ -400,6 +400,83 @@ async fn folder_delete_sends_what_the_web_sends() {
     done(core, dir);
 }
 
+/// [10] A folder's ⋯ → « Nouvelle playlist ici » → a name → « Créer »:
+/// `LibraryModel.newPlaylistIn` → `service.createPlaylistIn(title, folder)` →
+/// `Core::create_playlist_in` (ONE `POST /playlists {title, tracks, folder}`,
+/// the card upserted, the refetch armed), then the shell opens the new page
+/// (`PlaylistModel.load`) — and the list's debounced refetch lands after it,
+/// as the SPA's does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_playlist_made_in_a_folder_sends_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    open_library(&core).await;
+    let tree = core.create_folder("Rangement").await.expect("created");
+    let folder = folder_id(&tree, "Rangement");
+
+    let mark = bench.wire_mark();
+    let (id, tree) = core
+        .create_playlist_in("Dans le dossier", Some(&folder))
+        .await
+        .expect("created in the folder");
+    assert!(
+        tree.container(Some(&folder))
+            .iter()
+            .any(|card| card.id == id),
+        "the card is in the folder before any read"
+    );
+    open_playlist(&core, &id).await;
+    bench.assert_wire(mark, "playlists/folder-new-playlist");
+    let tree = core.library_playlists().await.expect("the list");
+    assert!(
+        tree.container(Some(&folder))
+            .iter()
+            .any(|card| card.id == id),
+        "the server placed it in the folder too"
+    );
+    done(core, dir);
+}
+
+/// [31] A folder holding « Playlist 1 », deleted; then the toast's « Annuler »:
+/// `LibraryModel.restoreFolder` → `service.restoreFolder(id, title, order)` →
+/// `Core::restore_folder` — `POST /playlist-folders {id, title}` with the same
+/// id, then ONE `PUT <id>/order {playlists}` with the order the `DELETE`
+/// answered. No read: the tree is patched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_undo_sends_what_the_web_sends() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    open_library(&core).await;
+    let tree = core.create_folder("Rangement").await.expect("created");
+    let folder = folder_id(&tree, "Rangement");
+    let id = bench.small_playlist();
+    core.move_playlist_to(&id, Some(&folder))
+        .await
+        .expect("moved");
+    let deleted = core.delete_folder(&folder).await.expect("deleted");
+    assert_eq!(
+        deleted.playlists,
+        std::slice::from_ref(&id),
+        "the order the server answered"
+    );
+
+    let mark = bench.wire_mark();
+    let tree = core
+        .restore_folder(&deleted.id, &deleted.title, &deleted.playlists)
+        .await
+        .expect("restored");
+    assert_eq!(tree.container(Some(&folder)).len(), 1);
+    bench.assert_wire(mark, "playlists/folder-restore");
+    let tree = core.library_playlists().await.expect("the list");
+    assert!(
+        tree.container(Some(&folder))
+            .iter()
+            .any(|card| card.id == id),
+        "the server holds it back in the folder"
+    );
+    done(core, dir);
+}
+
 /// [32] Two folders; the first one's ⋯ → « Déplacer le dossier vers le bas »:
 /// `LibraryModel.moveFolder(id, +1)` (LibraryModel.kt:870) →
 /// `writeFolderOrder` (:977-986) → `service.reorderFolders(ids)`.
@@ -803,6 +880,44 @@ async fn opening_the_members_sheet_sends_nothing_like_the_web() {
 
     let mark = bench.wire_mark();
     bench.assert_wire(mark, "playlists/members-open");
+    done(core, dir);
+}
+
+/// [21] A playlist bench may only read (`--member-role viewer`, and
+/// `--plain-bench`: an admin may edit every playlist): the page shows
+/// the heart (`PlaylistScreen.ActionLine`, `!editable`), and one tap is
+/// `PlaylistModel.toggleFavorite` → `service.setFavorite` →
+/// `Core::set_playlist_favorite`: ONE `POST /favorite/playlist {title, id, on}`,
+/// nothing re-read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_heart_of_a_read_only_playlist_sends_what_the_web_sends() {
+    let bench = Bench::start(&[
+        "--member-playlist",
+        "--member-role",
+        "viewer",
+        "--plain-bench",
+    ]);
+    let (core, dir, _) = warmed_with(&bench, 3).await;
+    let id = member_playlist(&bench);
+    let page = open_playlist(&core, &id).await;
+    assert!(
+        !page.editable,
+        "a viewer cannot edit it: the page offers the heart"
+    );
+    assert!(!page.meta.is_favorite);
+
+    let mark = bench.wire_mark();
+    core.set_playlist_favorite(&id, true, &page.meta.title)
+        .await
+        .expect("starred");
+    assert!(
+        core.cached_playlist(&id)
+            .expect("the page")
+            .meta
+            .is_favorite,
+        "the page in memory holds the new heart"
+    );
+    bench.assert_wire(mark, "playlists/favorite");
     done(core, dir);
 }
 

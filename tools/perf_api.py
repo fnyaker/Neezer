@@ -667,11 +667,13 @@ def seed_admin(app, users, invite_count):
         }
 
 
-def seed_member_playlist(app):
+def seed_member_playlist(app, role="editor"):
     """A playlist 'bench' is only a MEMBER of: « Playlist partagée », owned by
     ``proprio`` (a second account, ``BENCH_PASSWORD``), with 'bench' as an
-    editor and four of the library's titles. What « Quitter la playlist » and
-    the collaborators sheet act on; every other seeded playlist is bench's own.
+    editor (or ``role``: a viewer cannot edit it, so its page shows the heart)
+    and four of the library's titles. What « Quitter la playlist », the
+    collaborators sheet and the playlist page's heart act on; every other
+    seeded playlist is bench's own.
     """
     from neezer.db import Playlist, PlaylistMember, PlaylistTrack, Track, User, now
     from neezer.managers.user import UserManager, encrypt_password
@@ -695,8 +697,8 @@ def seed_member_playlist(app):
         ).execute()
         stamp = now()
         PlaylistMember.create(playlist=pl, user=owner, role="owner", added=stamp)
-        PlaylistMember.create(playlist=pl, user=bench, role="editor", added=stamp)
-        return {"id": str(pl.id), "owner": "proprio"}
+        PlaylistMember.create(playlist=pl, user=bench, role=role, added=stamp)
+        return {"id": str(pl.id), "owner": "proprio", "role": role}
 
 
 def _silent_wav(path, seconds=1):
@@ -1352,6 +1354,21 @@ def main():
         "'bench' as an editor (ids[\"member\"]): a playlist bench can only leave",
     )
     ap.add_argument(
+        "--plain-bench",
+        action="store_true",
+        help="make 'bench' an ordinary account, not an admin: an admin may edit "
+        "every playlist (playlist_access.py's override), so a read-only page "
+        "(--member-role viewer) needs a bench that is not one",
+    )
+    ap.add_argument(
+        "--member-role",
+        choices=("editor", "viewer"),
+        default="editor",
+        help="bench's role on --member-playlist's « Playlist partagée »: a viewer "
+        "cannot edit it (with --plain-bench), so the page offers the heart "
+        "(POST /api/favorite/playlist)",
+    )
+    ap.add_argument(
         "--seed-provider-account",
         action="store_true",
         help="link one Deezer provider account to 'bench' so /api/me/accounts "
@@ -1418,7 +1435,7 @@ def main():
         except Exception:  # the version route is not what a bench measures
             pass
     with app.app_context():
-        UserManager.add("bench", BENCH_PASSWORD, admin=True)
+        UserManager.add("bench", BENCH_PASSWORD, admin=not args.plain_bench)
         from neezer.db import db as _db
 
         # One transaction for the whole fill: SQLite commits one statement at a
@@ -1515,7 +1532,7 @@ def main():
         ids["genre"] = seed_genre_scores(app, ids)
     if args.member_playlist:
         print("seeding a playlist bench is a member of…", file=sys.stderr)
-        ids["member"] = seed_member_playlist(app)
+        ids["member"] = seed_member_playlist(app, args.member_role)
     if args.seed_provider_account:
         print("seeding a provider account…", file=sys.stderr)
         ids["account"] = seed_provider_account(app)

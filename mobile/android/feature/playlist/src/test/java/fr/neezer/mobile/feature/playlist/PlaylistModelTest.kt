@@ -672,4 +672,76 @@ class PlaylistModelTest {
         assertEquals(listOf(row.key to true, row.key to false), harness.service.likes)
         assertEquals("« Réessayer » is offered", true, harness.retryValue != null)
     }
+
+    /**
+     * [21] A playlist the person cannot edit (a viewer's): the page's heart
+     * flips in the same frame, ONE write with the page's title, and the SPA's
+     * words once it landed (`toggleEntityFavorite`).
+     */
+    @Test
+    fun the_heart_of_a_read_only_playlist_flips_at_once_and_writes_once() = runTest {
+        val harness = harness()
+        harness.service.page = PlaylistFixtures.page(role = PlaylistRole.VIEWER, editable = false, canManage = false)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.service.writeGate = gate
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        assertFalse(model.state.value.editable)
+        assertEquals(false, model.state.value.page?.meta?.isFavorite)
+
+        model.toggleFavorite()
+        assertEquals("optimistic: the heart is full before the answer", true, model.state.value.page?.meta?.isFavorite)
+        runCurrent()
+        assertTrue("nothing said before the answer", harness.toasts.isEmpty())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(Triple("pl-1", true, "Playlist de 4 000 titres")), harness.service.favorites)
+        assertEquals(listOf("Ajouté à vos favoris"), harness.toasts)
+        assertEquals(true, model.state.value.page?.meta?.isFavorite)
+
+        model.toggleFavorite()
+        advanceUntilIdle()
+        assertEquals(Triple("pl-1", false, "Playlist de 4 000 titres"), harness.service.favorites.last())
+        assertEquals("Retiré de vos favoris", harness.toasts.last())
+    }
+
+    /** [21] A refused heart flips back, says why and offers « Réessayer ». */
+    @Test
+    fun a_refused_heart_flips_back_with_its_cause() = runTest {
+        val harness = harness()
+        harness.service.page = PlaylistFixtures.page(role = PlaylistRole.VIEWER, editable = false, canManage = false)
+        harness.service.favoriteFails = true
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+
+        model.toggleFavorite()
+        assertEquals(true, model.state.value.page?.meta?.isFavorite)
+        advanceUntilIdle()
+        assertEquals("the refusal puts the heart back", false, model.state.value.page?.meta?.isFavorite)
+        assertTrue(harness.toasts.toString(), harness.toasts.single().startsWith("Échec de la mise à jour : "))
+        assertNotNull("« Réessayer » is offered", harness.retryValue)
+
+        harness.service.favoriteFails = false
+        harness.retryValue!!.invoke()
+        advanceUntilIdle()
+        assertEquals(true, model.state.value.page?.meta?.isFavorite)
+        assertEquals(2, harness.service.favorites.size)
+    }
+
+    /** [21] The owner's page has no heart (`{#if editable} … {:else if CAN_KEEP}`): a stray call sends nothing. */
+    @Test
+    fun an_editable_playlist_sends_no_heart() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        assertTrue(model.state.value.editable)
+
+        model.toggleFavorite()
+        advanceUntilIdle()
+        assertTrue(harness.service.favorites.isEmpty())
+        assertEquals(false, model.state.value.page?.meta?.isFavorite)
+    }
 }

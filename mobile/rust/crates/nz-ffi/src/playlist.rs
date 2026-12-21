@@ -744,6 +744,21 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// The heart of a playlist the person cannot edit: ONE `POST
+    /// /api/favorite/playlist {title, id|deezer_id, on}`. The page in memory
+    /// flips first and back on a refusal, which is the `Err` to toast.
+    pub async fn playlist_set_favorite(
+        &self,
+        id: String,
+        on: bool,
+        title: String,
+    ) -> Result<(), NzError> {
+        self.core()
+            .set_playlist_favorite(&id, on, &title)
+            .await
+            .map_err(NzError::from)
+    }
+
     /// Leaves a playlist somebody shared (`leaving` the owner is refused).
     pub async fn playlist_leave(&self, id: String) -> Result<(), NzError> {
         self.core().playlist_leave(&id).await.map_err(NzError::from)

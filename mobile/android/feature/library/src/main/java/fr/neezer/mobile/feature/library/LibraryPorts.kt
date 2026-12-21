@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.library
 
 import fr.neezer.mobile.bridge.NzBridge
 import uniffi.nz_ffi.FavoriteIdsData
+import uniffi.nz_ffi.FolderDeleted
 import uniffi.nz_ffi.HistoryPageData
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
@@ -10,6 +11,7 @@ import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
+import uniffi.nz_ffi.PlaylistCreatedIn
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.SortKey
 import uniffi.nz_ffi.TrackRef
@@ -92,11 +94,25 @@ interface LibraryService {
     /** `POST /api/playlists` — une requête ; rend l'identifiant de la playlist créée. */
     suspend fun createPlaylist(title: String): String
 
+    /**
+     * « Nouvelle playlist ici » (`Library.svelte#newPlaylistIn`): ONE `POST
+     * /api/playlists {title, tracks: [], folder}`; the answer is the id to open
+     * and the tree with the card already in the folder (no read in between).
+     */
+    suspend fun createPlaylistIn(title: String, folder: String): PlaylistCreatedIn
+
     suspend fun createFolder(title: String): LibraryTree
 
     suspend fun renameFolder(id: String, title: String): LibraryTree
 
-    suspend fun deleteFolder(id: String): LibraryTree
+    /** ONE `DELETE`; the answer carries what « Annuler » needs. */
+    suspend fun deleteFolder(id: String): FolderDeleted
+
+    /**
+     * « Annuler » (`actions.js#restoreFolder`): `POST /api/playlist-folders
+     * {id, title}`, then ONE `PUT …/<id>/order {playlists}` when it held some.
+     */
+    suspend fun restoreFolder(id: String, title: String, playlists: List<String>): LibraryTree
 
     suspend fun reorderFolders(ids: List<String>): LibraryTree
 
@@ -214,7 +230,13 @@ class NzLibraryService(
     override suspend fun renameFolder(id: String, title: String): LibraryTree =
         screens.renameFolder(id, title)
 
-    override suspend fun deleteFolder(id: String): LibraryTree = screens.deleteFolder(id)
+    override suspend fun createPlaylistIn(title: String, folder: String): PlaylistCreatedIn =
+        screens.createPlaylistIn(title, folder)
+
+    override suspend fun deleteFolder(id: String): FolderDeleted = screens.deleteFolder(id)
+
+    override suspend fun restoreFolder(id: String, title: String, playlists: List<String>): LibraryTree =
+        screens.restoreFolder(id, title, playlists)
 
     override suspend fun reorderFolders(ids: List<String>): LibraryTree =
         screens.reorderFolders(ids)
