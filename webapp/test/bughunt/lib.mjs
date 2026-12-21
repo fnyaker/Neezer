@@ -1253,23 +1253,37 @@ const ANOMALIES = new Set(["blank", "exception", "freeze", "console-error", "ope
  */
 export async function clickAndObserve(page, el, screen, ctx, { scope = null, index = 0 } = {}) {
   const t0 = Date.now();
-  trace(el, "fingerprint before");
-  const before = await fingerprint(page);
-  trace(el, "fingerprinted");
-  const mark = {
-    pageerrors: ctx.events.pageerrors.length,
-    consoleErrors: ctx.events.consoleErrors.length,
-    httpErrors: ctx.events.httpErrors.length,
-    failed: ctx.events.failed.length,
-    dialogs: ctx.events.dialogs.length,
-    writes: ctx.events.writes.length,
-    deezerOff: ctx.events.deezerOff.length,
-    newPages: ctx.events.newPages.length,
-    downloads: ctx.events.downloads.length,
+  // The baseline the click is judged against. It is taken again whenever the
+  // walker itself restored or reloaded the screen to find the element: the
+  // first one then describes a state the walker threw away, and a click that
+  // only brings that state back read as « rien » (measured, CI run
+  // 50700677419: « Lecture » was absent because a track played, the reload
+  // stopped it, the click played it again — « Pause » before and after; the
+  // same with « Enregistrer comme… » behind a naming field left open).
+  let before;
+  let mark;
+  let tBase = t0;
+  const baseline = async () => {
+    trace(el, "fingerprint before");
+    before = await fingerprint(page);
+    trace(el, "fingerprinted");
+    tBase = Date.now();
+    mark = {
+      pageerrors: ctx.events.pageerrors.length,
+      consoleErrors: ctx.events.consoleErrors.length,
+      httpErrors: ctx.events.httpErrors.length,
+      failed: ctx.events.failed.length,
+      dialogs: ctx.events.dialogs.length,
+      writes: ctx.events.writes.length,
+      deezerOff: ctx.events.deezerOff.length,
+      newPages: ctx.events.newPages.length,
+      downloads: ctx.events.downloads.length,
+    };
+    await page.evaluate(() => {
+      if (window.__bh) window.__bh.longtasks.length = 0;
+    });
   };
-  await page.evaluate(() => {
-    if (window.__bh) window.__bh.longtasks.length = 0;
-  });
+  await baseline();
 
   let action = "click";
   const d = destructiveFor(el.name);
@@ -1332,6 +1346,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
             await page.waitForSelector(screen.ready, { timeout: 8000 }).catch(() => {});
             await quiet(page, 200, 1500);
           }
+          await baseline();
           continue;
         }
         failure = "absent de l'arbre avant le clic";
@@ -1460,14 +1475,14 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
   const after = await fingerprint(page);
   const longtasks = await page.evaluate(() => (window.__bh ? window.__bh.longtasks.slice() : []));
   const observed = {
-    pageerrors: since(ctx.events.pageerrors, mark.pageerrors, t0, t1),
-    consoleErrors: since(ctx.events.consoleErrors, mark.consoleErrors, t0, t1),
-    httpErrors: since(ctx.events.httpErrors, mark.httpErrors, t0, t1),
-    failed: since(ctx.events.failed, mark.failed, t0, t1),
-    dialogs: since(ctx.events.dialogs, mark.dialogs, t0, t1),
-    deezerOff: since(ctx.events.deezerOff, mark.deezerOff, t0, t1),
-    newPages: since(ctx.events.newPages, mark.newPages, t0, t1),
-    downloads: since(ctx.events.downloads, mark.downloads, t0, t1),
+    pageerrors: since(ctx.events.pageerrors, mark.pageerrors, tBase, t1),
+    consoleErrors: since(ctx.events.consoleErrors, mark.consoleErrors, tBase, t1),
+    httpErrors: since(ctx.events.httpErrors, mark.httpErrors, tBase, t1),
+    failed: since(ctx.events.failed, mark.failed, tBase, t1),
+    dialogs: since(ctx.events.dialogs, mark.dialogs, tBase, t1),
+    deezerOff: since(ctx.events.deezerOff, mark.deezerOff, tBase, t1),
+    newPages: since(ctx.events.newPages, mark.newPages, tBase, t1),
+    downloads: since(ctx.events.downloads, mark.downloads, tBase, t1),
     longtasks,
   };
   let { outcome, detail } = classify(before, after, observed);
@@ -1477,14 +1492,14 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
     const after2 = await fingerprint(page);
     const long2 = await page.evaluate(() => (window.__bh ? window.__bh.longtasks.slice() : []));
     const observed2 = {
-      pageerrors: since(ctx.events.pageerrors, mark.pageerrors, t0, t1b),
-      consoleErrors: since(ctx.events.consoleErrors, mark.consoleErrors, t0, t1b),
-      httpErrors: since(ctx.events.httpErrors, mark.httpErrors, t0, t1b),
-      failed: since(ctx.events.failed, mark.failed, t0, t1b),
-      dialogs: since(ctx.events.dialogs, mark.dialogs, t0, t1b),
-      deezerOff: since(ctx.events.deezerOff, mark.deezerOff, t0, t1b),
-      newPages: since(ctx.events.newPages, mark.newPages, t0, t1b),
-      downloads: since(ctx.events.downloads, mark.downloads, t0, t1b),
+      pageerrors: since(ctx.events.pageerrors, mark.pageerrors, tBase, t1b),
+      consoleErrors: since(ctx.events.consoleErrors, mark.consoleErrors, tBase, t1b),
+      httpErrors: since(ctx.events.httpErrors, mark.httpErrors, tBase, t1b),
+      failed: since(ctx.events.failed, mark.failed, tBase, t1b),
+      dialogs: since(ctx.events.dialogs, mark.dialogs, tBase, t1b),
+      deezerOff: since(ctx.events.deezerOff, mark.deezerOff, tBase, t1b),
+      newPages: since(ctx.events.newPages, mark.newPages, tBase, t1b),
+      downloads: since(ctx.events.downloads, mark.downloads, tBase, t1b),
       longtasks: long2,
     };
     const again = classify(before, after2, observed2);

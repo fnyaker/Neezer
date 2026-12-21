@@ -356,3 +356,20 @@ Two `bloquant` rows of the first full pass on Chromium 153 were the walker's, no
 
 Rule: before calling a back button or a field broken, replay the gesture by hand in a throwaway
 Playwright script and log `history.length` / `history.state` around it.
+
+## A click is judged against the screen it was MADE on (2026-12-21)
+
+`clickAndObserve` took its « before » snapshot, then looked for the element. When the element was
+absent (the screen had moved under the walker), it restored the screen or reloaded it, found the
+element, clicked it — and still compared with the first snapshot, taken on a screen the walker had
+just thrown away. A click that only brought that state back read as « rien ». Measured twice, on a
+local pass and on CI (run 50700677419), both bloquants:
+
+- « Lecture » (search results): a track was playing, so the button read « Pause » and « Lecture »
+  was absent. The reload stopped playback, the click started it again: « Pause » before and after.
+- « Enregistrer comme… » (Réglages › Lecture): the naming field was left open, so the button was
+  absent. The reload closed the field, the click opened it: the field before and after.
+
+Now the baseline (snapshot, event marks, long tasks) is taken again after every restore or reload
+of the walker's own. Rule: anything the walker does to FIND an element is part of the setup, never
+of the observation.
