@@ -92,7 +92,7 @@ def _deezer_page(link, api):
     try:
         got = card(getattr(api, method)(link["id"]))
     except Exception:
-        logger.info("Pasted link: Deezer %s %s not read", link["kind"], link["id"], exc_info=True)
+        logger.info("Pasted link: Deezer %s, id %d not read", into, int(link["id"]), exc_info=True)
         got = None
     return {into: [got] if got else []}
 
