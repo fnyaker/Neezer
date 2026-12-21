@@ -6,7 +6,7 @@ supy_module_path = os.path.join(
 )
 with open(supy_module_path, "rt", encoding="utf-8") as f:
     neezer = type("", (), {})()
-    exec(f.read(), neezer.__dict__)  # nosemgrep: python.lang.security.audit.exec-detected.exec-detected -- the Sphinx build reads the version from the repository's own neezer/__init__.py, never from input
+    exec(f.read(), neezer.__dict__)
 
 
 # -- Project information -----------------------------------------------------
