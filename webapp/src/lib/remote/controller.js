@@ -146,6 +146,12 @@ function rebindPlayer() {
       const out = local[name](...args);
       afterLocal(name, before);
       send(cmd);
+      // The local « Annuler » would only put the picture back: the player being
+      // driven has to get the rows again.
+      if (name === "clearUpcoming") {
+        const gone = before.queue.slice(before.index + 1);
+        return () => gone.length && player.addToQueue(gone);
+      }
       return out;
     };
   }

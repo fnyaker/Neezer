@@ -212,8 +212,10 @@ async function publish() {
     // The line is dated when the position is READ. Dated after the round trip,
     // it carried the request's latency as if it were playback: past SEEK_JUMP
     // (1.5 s on a bad uplink) the watcher read its own line as a seek and
-    // published again, round after round.
-    const readAt = Date.now();
+    // published again, round after round. And it holds whatever the answer: left
+    // alone by a failure, a real seek stayed a seek on every tick, a request
+    // three times a second on a dead link.
+    line = { p: s.currentTime || 0, at: Date.now(), playing: !!s.playing };
     const status = get(playbackStatus);
     const cur = get(current);
     const payload = {
@@ -242,13 +244,15 @@ async function publish() {
     if (sendSettings) payload.settings = snapshotSettings();
     const { body, headers } = await jsonBody(payload);
     const r = await wire(`/api/remote/host/${deviceId()}`, { method: "POST", body, headers });
-    if (!r.ok) return; // the poll loop owns the backoff; the next change retries
+    if (!r.ok) {
+      lastPublishAt = 0; // the poll loop owns the backoff: its next answer publishes
+      return;
+    }
     if (!r.data || !r.data.active) {
       stopRemoteHost();
       return;
     }
     lastPublishAt = Date.now();
-    line = { p: payload.state.p, at: readAt, playing: payload.state.playing };
     ackSent = applied;
     if (sendQueue) queueDirty = false;
     if (sendSettings) settingsDirty = false;

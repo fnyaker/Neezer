@@ -80,6 +80,7 @@
   // back: a slip of the thumb on a 4 000-title queue costs nothing.
   function clearAll() {
     const undo = player.clearUpcoming();
+    if (!undo) return; // a remote control that may not: it has said so
     toasts.push("File vidée", "info", 2600, { label: "Annuler", run: undo });
     showRest();
   }

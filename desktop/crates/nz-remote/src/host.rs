@@ -1104,6 +1104,11 @@ impl RemoteHost {
             *lock(&self.shared.publish_due) = true;
             return;
         };
+        // The line is dated when the position is READ, and holds whatever the
+        // answer (`host.js#publish`). Dated after the round trip, a link slower
+        // than SEEK_JUMP_S read its own line as a seek; left alone by a failure,
+        // a real seek stayed "news" on every tick: both posted back to back.
+        *lock(&self.shared.line) = Some((view.p, view.playing, std::time::Instant::now()));
         let (queue, sent_queue) = {
             let push = lock(&self.shared.queue);
             let rows = push
@@ -1145,7 +1150,6 @@ impl RemoteHost {
                     return;
                 }
                 *lock(&self.shared.published_at) = Some(std::time::Instant::now());
-                *lock(&self.shared.line) = Some((view.p, view.playing, std::time::Instant::now()));
                 let republish = match lock(&self.shared.session).as_mut() {
                     Some(session) => session.absorb_publish(&answer),
                     None => false,
@@ -1169,7 +1173,7 @@ impl RemoteHost {
                 }
             }
             Err(error) => {
-                // The poll loop owns the backoff; the next change retries.
+                // The poll loop owns the backoff: its next answer publishes this.
                 debug!(%error, "publication de l'état du lecteur");
                 *lock(&self.shared.publish_due) = true;
             }
@@ -2449,6 +2453,44 @@ mod tests {
                 ),
                 "la session du contrôleur est terminée : {ended:?}"
             );
+        });
+    }
+
+    /// A seek whose publish fails waits for the next poll: the ticks that follow
+    /// it are plain progress, not one more POST every 120 ms on a dead link.
+    #[test]
+    fn a_failed_publish_waits_for_the_poll_not_the_next_tick() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let port = {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+                listener.local_addr().expect("its address").port()
+            };
+            let dead = nz_api::Api::builder(format!("http://127.0.0.1:{port}"))
+                .build()
+                .expect("a client");
+            let host = RemoteHost {
+                shared: Arc::new(Shared::default()),
+            };
+            *lock(&host.shared.session) = Some(Session::new("deskdev1", page_id()));
+            let state = |p: f64| Published {
+                playing: true,
+                p,
+                duration: 200.0,
+                ..Published::default()
+            };
+            host.publish_state(state(30.0));
+            host.publish(&dead).await;
+            host.publish_state(state(90.0));
+            host.publish(&dead).await;
+            assert!(host.take_publish_due(), "the next poll publishes the seek");
+            host.publish_state(state(90.1));
+            assert!(!host.take_publish_due(), "a tick after it is not news");
+            host.publish_state(state(20.0));
+            assert!(host.take_publish_due(), "another seek still is");
         });
     }
 

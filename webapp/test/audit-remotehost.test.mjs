@@ -32,13 +32,18 @@ Date.now = () => now;
 const ROUND_TRIP_MS = 2000;
 let position = 30;
 let publishes = 0;
+let down = false;
+let polls = 0;
 const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
 globalThis.fetch = async (url, init = {}) => {
   const path = String(url);
-  if (/\/api\/remote\/host\/[^/]+\/poll/.test(path))
+  if (/\/api\/remote\/host\/[^/]+\/poll/.test(path)) {
+    polls += 1;
     return json({ active: true, chan: "c1", has_state: publishes > 0, cmds: [], seq: 0, controllers: [{ name: "ami" }] });
+  }
   if (init.method === "POST" && /\/api\/remote\/host\//.test(path)) {
     publishes += 1;
+    if (down) return json({}, 503);
     // The upload takes two seconds; the music does not wait for it.
     now += ROUND_TRIP_MS;
     position += ROUND_TRIP_MS / 1000;
@@ -86,6 +91,27 @@ test("10: a real seek is still published", async () => {
   position += 40;
   player.setProgress(position, 200);
   assert.ok(await until(() => publishes > before), "a 40 s jump was not published");
+});
+
+test("a seek whose publish fails waits for the poll, not for the next tick", async () => {
+  down = true;
+  const before = publishes;
+  position += 40;
+  player.setProgress(position, 200);
+  assert.ok(await until(() => publishes > before), "the seek was not tried");
+  // The poll may try again, once a period; the ticks may not.
+  await new Promise((r) => setTimeout(r, 20));
+  const tried = publishes;
+  const asked = polls;
+  for (let i = 0; i < 4; i++) {
+    now += 250;
+    position += 0.25;
+    player.setProgress(position, 200);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(publishes - tried <= polls - asked, `${publishes - tried} tries for ${polls - asked} polls`);
+  down = false;
+  assert.ok(await until(() => publishes > tried), "the poll never published it");
 });
 
 test.after(() => {
