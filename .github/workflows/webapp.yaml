@@ -170,7 +170,10 @@ jobs:
   phone-benches:
     name: phone benches (queue, import)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 14.5 and 15.5 min on the two last green runs (2026-12-21, 8 of them the
+    # crossfade bench), before the mini player card and the contextual menu
+    # (~2.3 min) joined: ~19 min left no margin under 20.
+    timeout-minutes: 25
     needs: test
     defaults:
       run:
@@ -238,6 +241,12 @@ jobs:
       # (5/16 red on the old card).
       - name: Mini player card (tap, swipe up, swipe left/right)
         run: node test/mini/run.mjs
+      # The contextual menu on every surface (title, album, playlist, artist,
+      # show, episode, history, queue), desktop and phone: its items, the
+      # keyboard, the focus given back, and 0 request to open it. It was red
+      # for weeks (5 checks, 2026-12-21) because nothing in CI ran it.
+      - name: Contextual menu (items, keyboard, focus, 0 request to open)
+        run: node test/menu/run.mjs
       # What is HEARD at a pause and at a change of title, measured on the
       # graph's output: a softened pause/play is a ramp, a skip in the middle
       # of a fade never steps a title's gain, a burst of « Suivant » fetches

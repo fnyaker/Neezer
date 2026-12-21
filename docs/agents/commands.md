@@ -341,7 +341,8 @@ second copy of it.
   Chromium globally (`test/harness.mjs` resolves it through `npm root -g`, so it stays out of the app's
   lockfile) and pip-installs `ci-requirements.txt`, because `test/harness.mjs` starts
   `tools/perf_api.py` on the runner's `python3`. Two benches nothing used to run: the phone
-  Escape-under-a-finger and the 412 px import row had been red for weeks.
+  Escape-under-a-finger and the 412 px import row had been red for weeks. `test/menu/run.mjs` joined
+  them on 2026-12-21 for the same reason (5 red checks, ~2.3 min).
 - `desktop.yaml` — the GPUI workspace in **independent jobs** (`fmt`, `clippy`, `test`, `floor`,
   `build`, `audit`, no `needs` between them): the workflow lasts its LONGEST job, never the sum, so
   work that shares nothing with the suite gets its own job rather than a place at the end of
