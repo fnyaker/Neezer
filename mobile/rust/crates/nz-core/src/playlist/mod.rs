@@ -898,6 +898,15 @@ impl Playlist {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// The heart's state in the page this process holds.
+    fn set_favorite(&self, on: bool) {
+        self.meta
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_favorite = on;
+        self.bump();
+    }
+
     /// Puts the rows back after a failed write.
     fn set_rows(&self, rows: Vec<Row>) {
         *self.rows.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(rows);
@@ -1949,6 +1958,49 @@ impl Core {
         answer?;
         forget(self, id);
         Ok(())
+    }
+
+    /// The heart of a playlist the person cannot edit (`Playlist.svelte`
+    /// `toggleFav`, shown when `!editable && CAN_KEEP`): ONE `POST
+    /// /api/favorite/playlist {title, id|deezer_id, on}`. The page this process
+    /// holds flips FIRST (a reopen while it flies paints the new heart) and
+    /// flips back on any way out but a yes — a refusal, no session, the future
+    /// dropped — which is the `Err` the screen turns into its toast.
+    pub async fn set_playlist_favorite(
+        &self,
+        id: &str,
+        on: bool,
+        title: &str,
+    ) -> Result<(), CoreError> {
+        struct Restore {
+            state: Option<Arc<Playlist>>,
+            before: bool,
+            armed: bool,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if self.armed
+                    && let Some(state) = &self.state
+                {
+                    state.set_favorite(self.before);
+                }
+            }
+        }
+        let state = held(self, id);
+        let mut restore = Restore {
+            before: state.as_ref().is_some_and(|state| state.meta().is_favorite),
+            state,
+            armed: true,
+        };
+        if let Some(state) = &restore.state {
+            state.set_favorite(on);
+        }
+        let meta = Core::favorite_meta("playlist", title, None, None);
+        let answer = wire::favorite(self, id, on, &meta).await.map_err(cause_of);
+        if answer.is_ok() {
+            restore.armed = false;
+        }
+        answer
     }
 
     /// `GET /api/playlist/<id>/members` — who is on it and what the caller may

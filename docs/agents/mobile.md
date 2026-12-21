@@ -876,6 +876,26 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   seed. A contract can be EMPTY (`members-open`: 0 requests), and `assert_wire` still waits for
   1.5 s of quiet to prove nothing left.
 
+### A write the core invalidates is never followed by a read; an undo outlives its screen (2026-12-21, lot 1d)
+
+- **No read right after a write the core invalidates.** The web lets its 600 ms
+  debounced `GET /me/playlists` land AFTER the page it opens. A Kotlin model that
+  calls `tree()` right after `createPlaylistIn` put that GET 2nd instead of 4th
+  and broke the `folder-new-playlist` contract. The core's answer carries the
+  patched tree (`PlaylistCreatedIn {id, tree}`, `FolderDeleted`): paint that.
+- **An undo runs on the process's write scope.** « Annuler » sits on a toast that
+  outlives the library (8 s, the SPA's `toasts.push(…, 8000, …)`; `NzToasts.show`
+  takes `lingerMs`). On the screen's scope, leaving the library cancelled the
+  restore between its `POST` and its `PUT …/order`. `LibraryModel.writeScope` is
+  `NzWrites.scope` when `null` (a JVM test passes its own: no main dispatcher).
+- **A contract about a read-only playlist needs `perf_api.py --plain-bench`.** The
+  bench account is an admin, and the admin override makes every playlist
+  editable. With `--member-role viewer` alone, the SPA drew « Modifier », never
+  the heart.
+- **A JVM test injects `RuntimeException`, not `NzException`, where the model
+  formats the cause** (`NzErrors.text` → `nz_error_text`, the `.so`). Lot 1c's
+  first CI run lost 3 tests to an `UnsatisfiedLinkError` raised inside the catch.
+
 ### Where things run
 
 - **Rust, host**: `cargo test --workspace --locked` in `mobile/rust` (the core's logic, the FFI

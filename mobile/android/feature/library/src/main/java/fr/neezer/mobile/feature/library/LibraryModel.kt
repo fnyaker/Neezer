@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.library
 
 import fr.neezer.mobile.bridge.NzLibrary
 import fr.neezer.mobile.bridge.NzShelf
+import fr.neezer.mobile.bridge.NzWrites
 
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.ScreenState
@@ -18,10 +19,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.nz_ffi.FolderDeleted
 import uniffi.nz_ffi.FolderRow
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.LibraryTree
+import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistRow
 import uniffi.nz_ffi.SortKey
 import uniffi.nz_ffi.TrackRow
@@ -187,6 +190,21 @@ class LibraryModel(
     private val replacePollMs: Long = 1000,
     /** A failure's French sentence (`NzErrors.text`; a JVM test passes its own). */
     private val causeText: (Throwable) -> String = { NzErrors.text(it) },
+    /**
+     * A toast with an action and its own linger (`toasts.push(text, kind, ms,
+     * {label, run})`): the folder deletion's « Annuler » stays 8 s, the SPA's.
+     */
+    private val toastAction: (String, String, Long, () -> Unit) -> Unit = { text, label, ms, run ->
+        NzToasts.show(text, label, run, ms)
+    },
+    /**
+     * Where a write that must outlive the screen runs (`NzWrites.scope`, the
+     * process's): « Annuler » is pressed on a toast that can outlast the
+     * library, and leaving it must not cancel the folder's return half-way
+     * (the POST sent, the order never put back). `null` = the process's,
+     * read only when a restore runs (a JVM test has no main dispatcher).
+     */
+    private val writeScope: CoroutineScope? = null,
 ) {
     data class State(
         val leaf: LibraryLeaf = LibraryLeaf.Favorites,
@@ -760,6 +778,35 @@ class LibraryModel(
         }
     }
 
+    /**
+     * « Nouvelle playlist ici » sur le ⋯ d'un dossier (`Library.svelte#newPlaylistIn`) :
+     * UNE requête (`POST /api/playlists {title, tracks: [], folder}`), la carte
+     * posée en tête du dossier par le cœur (`upsertPlaylistLocal`) et la page
+     * ouverte ; la relecture différée de la liste est celle du cœur
+     * (`invalidatePlaylists()`), jamais une lecture ici.
+     */
+    fun newPlaylistIn(folderId: String, title: String) {
+        val name = title.trim()
+        if (name.isEmpty()) return
+        scope.launch {
+            try {
+                val created = withContext(io) { service.createPlaylistIn(name, folderId) }
+                _state.update {
+                    it.copy(
+                        tree = ScreenState.Ready(created.tree),
+                        // The folder opens on its new card (`openFolderLocally`'s spirit).
+                        closed = it.closed - "folder:$folderId",
+                        openPlaylist = created.id,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Impossible de créer la playlist : ${causeText(e)}")
+            }
+        }
+    }
+
     /** La coquille a suivi la playlist ouverte. */
     fun consumeOpenPlaylist() = _state.update { it.copy(openPlaylist = null) }
 
@@ -831,31 +878,80 @@ class LibraryModel(
      * « Supprimer le dossier »: the tree loses it and its playlists fall back to
      * « Sans dossier » — then ONE `DELETE`. A refusal puts both back.
      *
-     * The SPA's « Annuler » is NOT ported: the design system's toast carries no
-     * action (`NzToasts.show(text)`) and adding one there is MB1's file. The
-     * toast states how many playlists moved instead, so nothing is silent.
+     * The toast says how many playlists moved and offers « Annuler » for 8 s
+     * (`actions.js#deleteFolder`): [restoreFolder] with what the deletion
+     * answered — the folder's id, its title, the order the server says it held.
      */
     fun deleteFolder(folderId: String) {
         val before = _state.value.treeData ?: return
         if (_state.value.busy != null) return
-        val released = containerPlaylists(before, folderId).size
         _state.update { it.copy(busy = "folder:$folderId") }
         scope.launch {
             try {
-                val next = withContext(io) { service.deleteFolder(folderId) }
-                _state.update { it.copy(tree = ScreenState.Ready(next), busy = null) }
-                toast(
+                val deleted = withContext(io) { service.deleteFolder(folderId) }
+                _state.update { it.copy(tree = ScreenState.Ready(deleted.tree), busy = null) }
+                val released = deleted.playlists.size
+                toastAction(
                     if (released > 0) {
                         "Dossier supprimé · ${plural(released, "playlist déplacée", "playlists déplacées")} dans « Sans dossier »"
                     } else {
                         "Dossier supprimé"
                     },
-                )
+                    "Annuler",
+                    UNDO_LINGER_MS,
+                ) { restoreFolder(deleted) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(tree = ScreenState.Ready(before), busy = null) }
-                toast("Impossible de supprimer le dossier : ${NzErrors.text(e)}. Réessayer.")
+                toast(
+                    if (e is NzException.Offline) {
+                        OFFLINE_FOLDERS
+                    } else {
+                        "Impossible de supprimer le dossier : ${causeText(e)}. Réessayer."
+                    },
+                )
+            }
+        }
+    }
+
+    /**
+     * The deletion toast's « Annuler » (`actions.js#restoreFolder`): the folder
+     * comes back with its own id, open, its playlists in it in the order the
+     * deletion answered — `POST /api/playlist-folders {id, title}`, then ONE
+     * `PUT …/<id>/order` when it held some; « Dossier restauré ». Nothing is
+     * re-read: the core patched the tree as the SPA's store is.
+     *
+     * Offline it is refused with the SPA's words and sends nothing. When the
+     * folder came back but its order was refused, the tree the device keeps
+     * (0 requests) shows the folder, as the SPA's store does.
+     */
+    fun restoreFolder(deleted: FolderDeleted) {
+        (writeScope ?: NzWrites.scope).launch {
+            try {
+                val tree = withContext(io) {
+                    service.restoreFolder(deleted.id, deleted.title, deleted.playlists)
+                }
+                _state.update {
+                    it.copy(tree = ScreenState.Ready(tree), closed = it.closed - "folder:${deleted.id}")
+                }
+                toast("Dossier restauré")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is NzException.Offline) {
+                    toast(OFFLINE_FOLDERS)
+                    return@launch
+                }
+                val kept = try {
+                    withContext(io) { service.cachedTree() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (kept != null) _state.update { it.copy(tree = ScreenState.Ready(kept)) }
+                toast("Impossible de restaurer le dossier : ${causeText(e)}")
             }
         }
     }
@@ -1390,6 +1486,12 @@ class LibraryModel(
 
         /** `Library.svelte#organizeContainer`: « Sans dossier ». */
         const val CONTAINER_ROOT = "root"
+
+        /** `actions.js#OFFLINE_FOLDERS`: a folder write refused before it leaves. */
+        const val OFFLINE_FOLDERS = "Hors ligne : impossible de modifier les dossiers"
+
+        /** How long the deletion's « Annuler » stays (`toasts.push(…, 8000, …)`). */
+        const val UNDO_LINGER_MS = 8_000L
 
         /** `Player.svelte`'s context kinds: what the queue's refill reads. */
         const val CONTEXT_FAVORITES = "favorites"

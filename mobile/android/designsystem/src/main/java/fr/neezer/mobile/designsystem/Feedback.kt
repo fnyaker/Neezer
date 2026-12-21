@@ -63,6 +63,8 @@ data class NzToast(
     val text: String,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    /** How long it stays: [NzToasts.LingerMs], longer for an undo (the SPA's 8 s). */
+    val lingerMs: Long = NzToasts.LingerMs,
 )
 
 /**
@@ -87,8 +89,13 @@ object NzToasts {
     val toasts = mutableStateListOf<NzToast>()
 
     /** Raise a toast. [text] is a French sentence with its cause, never a code. */
-    fun show(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null): NzToast {
-        val toast = NzToast(nextId.incrementAndGet(), text, actionLabel, onAction)
+    fun show(
+        text: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+        lingerMs: Long = LingerMs,
+    ): NzToast {
+        val toast = NzToast(nextId.incrementAndGet(), text, actionLabel, onAction, lingerMs)
         onMain {
             toasts.add(toast)
             while (toasts.size > Max) toasts.removeAt(0)
@@ -145,7 +152,7 @@ fun NzToastHost(modifier: Modifier = Modifier, bottomPadding: Dp = 96.dp) {
             NzToasts.toasts.forEach { toast ->
                 key(toast.id) {
                     LaunchedEffect(toast.id) {
-                        delay(NzToasts.LingerMs)
+                        delay(toast.lingerMs)
                         NzToasts.dismiss(toast.id)
                     }
                     // Starts hidden and flips on the first frame: an

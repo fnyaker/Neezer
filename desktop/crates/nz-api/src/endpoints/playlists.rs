@@ -98,10 +98,30 @@ impl Api {
     }
 
     /// `DELETE /api/playlist-folders/<id>` — delete a folder (its playlists are
-    /// kept).
-    pub async fn delete_playlist_folder(&self, id: &str) -> Result<(), ApiError> {
-        self.send_empty(Method::DELETE, &format!("/playlist-folders/{}", encode(id)))
-            .await
+    /// kept). The answer names the playlists it held, in their order
+    /// (`{"ok": true, "playlists": [id, …]}`): what the SPA's « Annuler »
+    /// re-applies (`actions.js#restoreFolder`). `None` when the server said
+    /// nothing of them (an older server, an empty `204`).
+    pub async fn delete_playlist_folder(&self, id: &str) -> Result<Option<Vec<String>>, ApiError> {
+        let answer = self
+            .send::<(), Value>(
+                crate::lanes::Lane::User,
+                Method::DELETE,
+                &format!("/playlist-folders/{}", encode(id)),
+                None,
+            )
+            .await?;
+        Ok(answer.and_then(|body| {
+            body.get("playlists")?.as_array().map(|ids| {
+                ids.iter()
+                    .filter_map(|id| match id {
+                        Value::String(id) => Some(id.clone()),
+                        Value::Number(id) => Some(id.to_string()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        }))
     }
 
     /// `PUT /api/playlist-folders/order` — the folders' order, as the person

@@ -1,0 +1,57 @@
+{
+  "action": "playlists/folder-new-playlist",
+  "web": "webapp/src/routes/Library.svelte:223 newPlaylistIn (sectionMenu « Nouvelle playlist ici »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlists",
+      "q": {},
+      "b": [
+        "folder",
+        "title",
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/c4076c06-d323-4b94-b703-9220f9f9ade5",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/c4076c06-d323-4b94-b703-9220f9f9ade5/recommendations",
+      "q": {
+        "limit": [
+          "12"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

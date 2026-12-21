@@ -1,0 +1,30 @@
+{
+  "action": "playlists/favorite",
+  "web": "webapp/src/routes/Playlist.svelte:626 toggleFav → actions.js#toggleEntityFavorite",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/favorite/playlist",
+      "q": {},
+      "b": [
+        "id",
+        "on",
+        "title"
+      ],
+      "h": {}
+    }
+  ]
+}

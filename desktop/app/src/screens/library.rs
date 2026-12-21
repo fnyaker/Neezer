@@ -1645,7 +1645,7 @@ impl Screen {
             },
             |this, result, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         push_toast(
                             cx,
                             &this.state,

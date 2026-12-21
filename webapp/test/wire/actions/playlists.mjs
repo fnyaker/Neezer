@@ -117,6 +117,10 @@ async function removeFirst(page, id) {
   await removed;
 }
 
+/** The page's own heart (its action line), not a row's « Favori ». */
+const pageHeart = (page) =>
+  page.getByRole("main").locator(".actions").getByRole("button", { name: "Favori", exact: true });
+
 /** The Library's « Organiser les playlists » panel, on one container's chip. */
 async function openOrganizer(page, chip) {
   await page.getByRole("main").getByRole("button", { name: "Ajouter à la bibliothèque" }).click();
@@ -385,6 +389,68 @@ export const actions = [
       const gone = answered(page, "DELETE", ONE_FOLDER);
       await menuItem(page, "Supprimer le dossier").click();
       await gone;
+    },
+  },
+  {
+    // [10] A folder section's ⋯ → « Nouvelle playlist ici » → a typed name →
+    // « Créer » (Library.svelte#newPlaylistIn): ONE POST /playlists with the
+    // folder, the card upserted locally, the page of the new playlist opened
+    // (its read, then its suggestions: it is editable), and the debounced
+    // refetch of the list 600 ms after the POST.
+    name: "folder-new-playlist",
+    web: "webapp/src/routes/Library.svelte:223 newPlaylistIn (sectionMenu « Nouvelle playlist ici »)",
+    // The sleeves are the image layer's (see « open »).
+    ignore: ["/api/cover/"],
+    async setup({ page, base }) {
+      await openLibrary(page, base);
+      await createFolderInLibrary(page, "Rangement");
+    },
+    async run({ page }) {
+      await folderActions(page, "Rangement").click();
+      await menuItem(page, "Nouvelle playlist ici").click();
+      const dialog = page.getByRole("alertdialog");
+      await dialog.getByRole("textbox", { name: "Nom de la playlist" }).fill("Dans le dossier");
+      const refetch = answered(page, "GET", "/me/playlists");
+      await dialog.getByRole("button", { name: "Créer", exact: true }).click();
+      await page.getByRole("heading", { level: 1, name: /^Dans le dossier/ }).waitFor();
+      await refetch;
+    },
+  },
+  {
+    // [31] A folder holding « Playlist 1 » (moved there from its page) is
+    // deleted (setup: the DELETE answers the order it held), then the toast's
+    // « Annuler » (actions.js#restoreFolder): POST /playlist-folders {id, title}
+    // with the SAME id, then ONE PUT <id>/order {playlists} with the order the
+    // DELETE answered. No refetch: the store is patched.
+    name: "folder-restore",
+    web: "webapp/src/lib/actions.js:468 restoreFolder (the « Annuler » of deleteFolder's toast)",
+    // The Library's mount reads (lot 4) and the sleeves are not this action's.
+    ignore: ["/api/me/favorites", "/api/upload/usage", "/api/cover/"],
+    async setup({ page, base }) {
+      await openLibrary(page, base);
+      await createFolderInLibrary(page, "Rangement");
+      await page.getByRole("tabpanel", { name: "Playlists" }).getByRole("button", { name: /^Playlist 1 / }).click();
+      await page.getByRole("heading", { level: 1, name: /^Playlist 1 / }).waitFor();
+      await playlistActions(page).click();
+      await menuItem(page, "Déplacer vers un dossier…").click();
+      const moved = answered(page, "PUT", "/order");
+      await page
+        .getByRole("dialog", { name: "Déplacer vers" })
+        .getByRole("button", { name: /^Déplacer vers Rangement, / })
+        .click();
+      await moved;
+      await page.goto(base + "/app/#/library/playlists");
+      await folderActions(page, "Rangement").waitFor();
+      await folderActions(page, "Rangement").click();
+      const gone = answered(page, "DELETE", ONE_FOLDER);
+      await menuItem(page, "Supprimer le dossier").click();
+      await gone;
+    },
+    async run({ page }) {
+      const restored = answered(page, "PUT", /^\/api\/playlist-folders\/[0-9a-f-]{36}\/order$/);
+      await page.locator(".toast.with-action").getByRole("button", { name: "Annuler", exact: true }).click();
+      await restored;
+      await page.getByText("Dossier restauré").waitFor();
     },
   },
   {
@@ -713,6 +779,28 @@ export const actions = [
       await page.getByRole("alertdialog").getByRole("button", { name: "Quitter", exact: true }).click();
       await left;
       await refetch;
+    },
+  },
+  {
+    // [21] A playlist bench may only READ (perf_api.py --member-role viewer,
+    // and --plain-bench: an admin may edit every playlist):
+    // the page shows the heart instead of « Modifier » (Playlist.svelte:1053,
+    // `!editable && CAN_KEEP`); one tap → ONE POST /favorite/playlist
+    // {title, id, on} (toggleEntityFavorite → api.favoriteEntity). Nothing is
+    // re-read after it.
+    name: "favorite",
+    web: "webapp/src/routes/Playlist.svelte:626 toggleFav → actions.js#toggleEntityFavorite",
+    server: ["--member-playlist", "--member-role", "viewer", "--plain-bench"],
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.member.id);
+      await pageHeart(page).waitFor();
+    },
+    async run({ page }) {
+      const starred = answered(page, "POST", "/favorite/playlist");
+      await pageHeart(page).click();
+      await starred;
+      await page.getByText("Ajouté à vos favoris").waitFor();
     },
   },
   {

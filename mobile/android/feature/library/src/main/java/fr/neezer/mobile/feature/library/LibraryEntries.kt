@@ -247,6 +247,7 @@ fun LibraryEntry(
             openSearch = { nav.go(AppLink.Search(q = null)) },
             openImport = { nav.go(AppLink.Import(url = "")) },
             newPlaylist = model::newPlaylist,
+            newPlaylistIn = model::newPlaylistIn,
             importFiles = if (importPort != null) pickFiles else null,
             syncDeezer = if (admin && importPort != null) {
                 { imports.syncDeezer(importPort) }

@@ -10,9 +10,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.nz_ffi.FavoriteIdsData
+import uniffi.nz_ffi.FolderDeleted
 import uniffi.nz_ffi.LibraryAlbum
 import uniffi.nz_ffi.LibraryArtist
 import uniffi.nz_ffi.LibraryTree
+import uniffi.nz_ffi.NzException
+import uniffi.nz_ffi.PlaylistCreatedIn
 import uniffi.nz_ffi.PlaylistRow
 import uniffi.nz_ffi.TrackRow
 import uniffi.nz_ffi.UploadUsageData
@@ -132,10 +135,40 @@ class LibraryModelTest {
             return freshTree
         }
 
-        override suspend fun deleteFolder(id: String): LibraryTree {
+        override suspend fun deleteFolder(id: String): FolderDeleted {
             failDelete?.let { throw it }
-            freshTree = freshTree.copy(folders = freshTree.folders.filter { it.id != id })
+            val folder = freshTree.folders.first { it.id == id }
+            val held = freshTree.playlists.filter { it.folderId == id }.map { it.id }
+            freshTree = freshTree.copy(
+                folders = freshTree.folders.filter { it.id != id },
+                playlists = freshTree.playlists.map { if (it.folderId == id) it.copy(folderId = null) else it },
+            )
+            return FolderDeleted(tree = freshTree, id = id, title = folder.title, playlists = held)
+        }
+
+        /** Every « Annuler »: (id, title, order), in order. */
+        val restored = mutableListOf<Triple<String, String, List<String>>>()
+        var failRestore: Exception? = null
+
+        override suspend fun restoreFolder(id: String, title: String, playlists: List<String>): LibraryTree {
+            restored += Triple(id, title, playlists)
+            failRestore?.let { throw it }
+            freshTree = freshTree.copy(
+                folders = freshTree.folders + LibraryFixtures.folder(id, title, 9, playlists.size.toUInt()),
+                playlists = freshTree.playlists.map { if (it.id in playlists) it.copy(folderId = id) else it },
+            )
             return freshTree
+        }
+
+        /** Every « Nouvelle playlist ici »: (title, folder). */
+        val createdIn = mutableListOf<Pair<String, String>>()
+
+        override suspend fun createPlaylistIn(title: String, folder: String): PlaylistCreatedIn {
+            failCreatePlaylist?.let { throw it }
+            createdIn += title to folder
+            val card = LibraryFixtures.playlist("abababab-1111-4111-8111-000000000001", title, folder = folder, tracks = 0u)
+            freshTree = freshTree.copy(playlists = listOf(card) + freshTree.playlists)
+            return PlaylistCreatedIn(id = card.id, tree = freshTree)
         }
 
         override suspend fun reorderFolders(ids: List<String>): LibraryTree {
@@ -371,6 +404,11 @@ class LibraryModelTest {
         prefs: LibraryPrefs = NoLibraryPrefs,
     ) {
         val toasts = mutableListOf<String>()
+
+        /** A toast with an action: its text, its label, its linger, and the action itself. */
+        data class ActionToast(val text: String, val label: String, val lingerMs: Long, val run: () -> Unit)
+
+        val actionToasts = mutableListOf<ActionToast>()
         val model = LibraryModel(
             service = service,
             player = player,
@@ -378,6 +416,8 @@ class LibraryModelTest {
             io = Dispatchers.Unconfined,
             toast = { toasts += it },
             prefs = prefs,
+            toastAction = { text, label, ms, run -> actionToasts += ActionToast(text, label, ms, run) },
+            writeScope = CoroutineScope(Dispatchers.Unconfined),
         )
 
         fun loaded(): Harness {
@@ -1116,10 +1156,120 @@ class LibraryModelTest {
 
         harness.model.deleteFolder(LibraryFixtures.VOYAGE)
         assertTrue(
-            "the toast states the release: ${harness.toasts}",
-            harness.toasts.any { it.contains("1 playlist déplacée") },
+            "the toast states the release: ${harness.actionToasts}",
+            harness.actionToasts.any { it.text.contains("1 playlist déplacée") },
         )
         assertFalse(harness.state.treeData!!.folders.any { it.id == LibraryFixtures.VOYAGE })
+    }
+
+    /**
+     * [31] The deletion's toast offers « Annuler » for 8 s (`actions.js#deleteFolder`);
+     * pressing it hands the core the folder's own id, its title and the order the
+     * deletion answered (`restoreFolder(folder, restoredOrder)`): the folder is
+     * back, open, holding its playlist — « Dossier restauré », and no re-read.
+     */
+    @Test
+    fun aDeletedFolderOffersAnUndoThatRestoresIt() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        harness.model.toggleSection("folder:${LibraryFixtures.VOYAGE}")
+        val reads = service.treeCalls
+
+        harness.model.deleteFolder(LibraryFixtures.VOYAGE)
+        val undo = harness.actionToasts.single()
+        assertEquals("Dossier supprimé · 1 playlist déplacée dans « Sans dossier »", undo.text)
+        assertEquals("Annuler", undo.label)
+        assertEquals(LibraryModel.UNDO_LINGER_MS, undo.lingerMs)
+        assertEquals(8_000L, undo.lingerMs)
+
+        undo.run()
+        assertEquals(
+            listOf(Triple(LibraryFixtures.VOYAGE, "Voyage", listOf(LibraryFixtures.ROUTE))),
+            service.restored,
+        )
+        val tree = harness.state.treeData!!
+        assertTrue("the folder is back", tree.folders.any { it.id == LibraryFixtures.VOYAGE })
+        assertEquals(LibraryFixtures.VOYAGE, tree.playlists.first { it.id == LibraryFixtures.ROUTE }.folderId)
+        assertFalse(
+            "it comes back open (`openFolderLocally`)",
+            harness.state.closed.contains("folder:${LibraryFixtures.VOYAGE}"),
+        )
+        assertEquals(listOf("Dossier restauré"), harness.toasts)
+        assertEquals("nothing is re-read", reads, service.treeCalls)
+    }
+
+    /** [31] An empty folder's toast says no more than « Dossier supprimé », and still undoes. */
+    @Test
+    fun anEmptyFolderStillOffersTheUndo() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+
+        harness.model.deleteFolder(LibraryFixtures.EMPTY_FOLDER)
+        val undo = harness.actionToasts.single()
+        assertEquals("Dossier supprimé", undo.text)
+        undo.run()
+        assertEquals(listOf(Triple(LibraryFixtures.EMPTY_FOLDER, "Vide", emptyList<String>())), service.restored)
+    }
+
+    /**
+     * [31] Offline, « Annuler » is refused with the SPA's own words
+     * (`offlineFolders()`), and the folder stays gone. The core refused it before
+     * any request (`nz-core` `an_offline_undo_sends_nothing`); this branch never
+     * formats the error.
+     */
+    @Test
+    fun anOfflineUndoSaysSo() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        harness.model.deleteFolder(LibraryFixtures.VOYAGE)
+
+        service.failRestore = NzException.Offline()
+        harness.actionToasts.single().run()
+        assertEquals(listOf(LibraryModel.OFFLINE_FOLDERS), harness.toasts)
+        assertFalse(harness.state.treeData!!.folders.any { it.id == LibraryFixtures.VOYAGE })
+    }
+
+    /**
+     * [31] A refused undo says why; when the folder did come back and only its
+     * order was refused, the tree the device keeps (0 requests) shows it.
+     */
+    @Test
+    fun aRefusedUndoNamesItsCauseAndShowsTheKeptTree() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        harness.model.deleteFolder(LibraryFixtures.VOYAGE)
+        val reads = service.treeCalls
+
+        service.failRestore = RuntimeException("hors ligne")
+        service.cachedTree = LibraryFixtures.tree()
+        harness.actionToasts.single().run()
+        assertTrue(
+            "the cause is said: ${harness.toasts}",
+            harness.toasts.single().startsWith("Impossible de restaurer le dossier : "),
+        )
+        assertTrue(
+            "the device's tree, with the folder back",
+            harness.state.treeData!!.folders.any { it.id == LibraryFixtures.VOYAGE },
+        )
+        assertEquals("no read either way", reads, service.treeCalls)
+    }
+
+    /** [30] An offline deletion says the SPA's words (`OFFLINE_FOLDERS`), the folder stays. */
+    @Test
+    fun anOfflineDeletionSaysTheWebsWords() {
+        val service = FakeLibrary()
+        service.failDelete = NzException.Offline()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+
+        harness.model.deleteFolder(LibraryFixtures.VOYAGE)
+        assertEquals(listOf(LibraryModel.OFFLINE_FOLDERS), harness.toasts)
+        assertTrue(harness.state.treeData!!.folders.any { it.id == LibraryFixtures.VOYAGE })
+        assertTrue(harness.actionToasts.isEmpty())
     }
 
     /** A refused deletion brings the folder back with its cause. */
@@ -1316,6 +1466,53 @@ class LibraryModelTest {
 
         harness.model.consumeOpenPlaylist()
         assertNull("the shell followed it once", harness.state.openPlaylist)
+    }
+
+    /**
+     * [10] « Nouvelle playlist ici » : UNE création dans le dossier, la carte
+     * déjà dans l'arbre que le cœur rend, la page ouverte — et AUCUNE lecture
+     * de l'arbre ici (la relecture différée est celle du cœur, comme
+     * `invalidatePlaylists()` : `wire_playlists.rs` le prouve sur le fil).
+     */
+    @Test
+    fun aPlaylistMadeInAFolderOpensWithoutARead() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        harness.model.toggleSection("folder:${LibraryFixtures.VOYAGE}")
+        val reads = service.treeCalls
+
+        harness.model.newPlaylistIn(LibraryFixtures.VOYAGE, "   ")
+        assertTrue("a blank name asks nothing", service.createdIn.isEmpty())
+
+        harness.model.newPlaylistIn(LibraryFixtures.VOYAGE, "  Dans le dossier  ")
+        assertEquals(listOf("Dans le dossier" to LibraryFixtures.VOYAGE), service.createdIn)
+        assertEquals("no read in between", reads, service.treeCalls)
+        assertEquals("abababab-1111-4111-8111-000000000001", harness.state.openPlaylist)
+        assertEquals(
+            LibraryFixtures.VOYAGE,
+            harness.state.treeData!!.playlists.first { it.title == "Dans le dossier" }.folderId,
+        )
+        assertFalse(
+            "the folder opens on its new card",
+            harness.state.closed.contains("folder:${LibraryFixtures.VOYAGE}"),
+        )
+        assertTrue(harness.toasts.isEmpty())
+    }
+
+    /** [10] Refusée, la création dans un dossier dit sa cause et n'ouvre rien. */
+    @Test
+    fun aRefusedCreationInAFolderNamesItsCause() {
+        val service = FakeLibrary()
+        service.failCreatePlaylist = RuntimeException("hors ligne")
+        val harness = Harness(service = service).loaded()
+
+        harness.model.newPlaylistIn(LibraryFixtures.VOYAGE, "Test")
+        assertTrue(
+            "the toast names the cause: ${harness.toasts}",
+            harness.toasts.single().startsWith("Impossible de créer la playlist : "),
+        )
+        assertNull(harness.state.openPlaylist)
     }
 
     /** Une création refusée dit sa cause et n'ouvre rien. */

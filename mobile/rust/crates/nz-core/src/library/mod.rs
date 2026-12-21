@@ -151,6 +151,21 @@ pub struct Section {
     pub rows: Vec<PlaylistCard>,
 }
 
+/// What « Supprimer le dossier » answers: the tree without the folder, and
+/// what its toast's « Annuler » re-applies ([`Core::restore_folder`]) — the
+/// SPA's `deleteFolder` closes over the same three (`restoreFolder(folder,
+/// restoredOrder)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderDeleted {
+    pub tree: LibraryTree,
+    /// The folder's own id: the undo re-creates it with THIS id.
+    pub id: String,
+    pub title: String,
+    /// The playlists it held, in their order: the `DELETE`'s answer
+    /// (`r.playlists`), else the order this device drew (`|| order`).
+    pub playlists: Vec<String>,
+}
+
 /// Everything `GET /api/me/playlists` answers, grouped the way the SPA groups
 /// it: the folders in the person's order, the playlists in the server's render
 /// order, and the sections both of them make.
@@ -719,20 +734,24 @@ impl Core {
     /// `DELETE /api/playlist-folders/<id>` — the folder goes, its playlists move
     /// to « Sans dossier » (the server cascades the placements; the local tree
     /// mirrors it, `actions.js#deleteFolder`).
-    pub async fn delete_folder(&self, id: &str) -> Result<LibraryTree, CoreError> {
+    ///
+    /// The answer carries what « Annuler » needs ([`FolderDeleted`]): the
+    /// folder's id and title, and the order of the playlists it held — the
+    /// server's (`r?.playlists`), else the one this device drew.
+    pub async fn delete_folder(&self, id: &str) -> Result<FolderDeleted, CoreError> {
         let api = self.api()?;
         let mut tree = self.tree_now().await?;
-        if !tree.folders.iter().any(|folder| folder.id == id) {
+        let Some(folder) = tree.folders.iter().find(|folder| folder.id == id).cloned() else {
             return Err(CoreError::Invalid {
                 detail: "Ce dossier n'existe plus".to_owned(),
             });
-        }
+        };
         // What it held, BEFORE the folder goes: `actions.js#deleteFolder` sends
         // them to the END of « Sans dossier », and their count is what the toast
         // states.
         let released = container_ids(&tree, Some(id));
         let mut root_ids = container_ids(&tree, None);
-        root_ids.extend(released);
+        root_ids.extend(released.iter().cloned());
         tree.folders.retain(|folder| folder.id != id);
         tree.playlists = order_container(&tree.playlists, &tree.folders, None, &root_ids);
         tree.regroup();
@@ -741,8 +760,13 @@ impl Core {
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
         let answer = async {
-            api.delete_playlist_folder(id).await?;
-            Ok::<_, CoreError>(tree)
+            let held = api.delete_playlist_folder(id).await?;
+            Ok::<_, CoreError>(FolderDeleted {
+                tree,
+                id: folder.id,
+                title: folder.title,
+                playlists: held.unwrap_or(released),
+            })
         }
         .await;
         note_traffic(self, &api, before);
@@ -750,6 +774,122 @@ impl Core {
             restore.accepted();
         }
         answer
+    }
+
+    /// « Annuler » after « Supprimer le dossier » (`actions.js#restoreFolder`):
+    /// `POST /api/playlist-folders {id, title}` with the folder's OWN id, then —
+    /// when it held playlists — ONE `PUT /api/playlist-folders/<id>/order
+    /// {playlists}` with the order the deletion answered. Nothing is re-read:
+    /// the tree is patched the way the SPA's store is (the folder at the end,
+    /// open, its playlists back in it in that order).
+    ///
+    /// Offline it is refused before anything moves (`offlineFolders()`). A
+    /// refused `POST` changes nothing; a `PUT` refused after the folder came
+    /// back keeps the folder (the SPA does not roll it back either): the `Err`
+    /// is « Impossible de restaurer le dossier », and the tree this device
+    /// keeps ([`Core::cached_library_playlists`]) holds the folder.
+    pub async fn restore_folder(
+        &self,
+        id: &str,
+        title: &str,
+        playlists: &[String],
+    ) -> Result<LibraryTree, CoreError> {
+        let api = self.api()?;
+        let mut tree = self.tree_now().await?;
+        let api = Arc::new(api.with_tag(TAG_LIBRARY));
+        let before = traffic(&api);
+        let created = api.create_playlist_folder(title, Some(id)).await;
+        note_traffic(self, &api, before);
+        created?;
+        // `playlistFolders.update([...list, {...folder, nb_playlists}])`, then
+        // `orderContainer(replaced, folders, folder.id, order)`.
+        if !tree.folders.iter().any(|folder| folder.id == id) {
+            let position = tree
+                .folders
+                .iter()
+                .map(|folder| folder.position)
+                .max()
+                .unwrap_or(-1)
+                + 1;
+            tree.folders.push(FolderCard {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                position,
+                count: playlists.len() as u32,
+            });
+        }
+        tree.playlists = order_container(&tree.playlists, &tree.folders, Some(id), playlists);
+        tree.regroup();
+        self.keep_tree(&tree);
+        if !playlists.is_empty() {
+            let before = traffic(&api);
+            let put = api.reorder_playlist_container(Some(id), playlists).await;
+            note_traffic(self, &api, before);
+            put?;
+        }
+        Ok(tree)
+    }
+
+    /// « Nouvelle playlist ici » on a folder's ⋯ (`Library.svelte#newPlaylistIn`):
+    /// ONE `POST /api/playlists {title, tracks: [], folder}`, then the card is
+    /// upserted at the head of the list in that folder (`upsertPlaylistLocal`,
+    /// newest first like the server) and the list's debounced refetch is armed
+    /// (`invalidatePlaylists()`): no read in between. Answers the new
+    /// playlist's id (the page the screen opens) and the patched tree.
+    ///
+    /// Nothing is optimistic before the answer: a name without a playlist would
+    /// be a lie, and the id is the server's.
+    pub async fn create_playlist_in(
+        &self,
+        title: &str,
+        folder: Option<&str>,
+    ) -> Result<(String, LibraryTree), CoreError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "Le nom de la playlist ne peut pas être vide".to_owned(),
+            });
+        }
+        let api = self.api()?;
+        let mut tree = self.tree_now().await?;
+        let api = Arc::new(api.with_tag(TAG_LIBRARY));
+        let before = traffic(&api);
+        let created = api.create_playlist(title, &[], folder).await;
+        note_traffic(self, &api, before);
+        let created = created?;
+        let id = created.id.as_str().to_owned();
+        let folder_id = created
+            .folder_id
+            .clone()
+            .or_else(|| folder.map(str::to_owned))
+            .filter(|folder| tree.folder(folder).is_some());
+        match tree.playlists.iter_mut().find(|card| card.id == id) {
+            Some(card) => {
+                card.title = title.to_owned();
+                card.folder_id = folder_id;
+            }
+            None => tree.playlists.insert(
+                0,
+                PlaylistCard {
+                    id: id.clone(),
+                    deezer_id: created.deezer_id.clone(),
+                    title: title.to_owned(),
+                    cover: None,
+                    tracks: 0,
+                    shared: false,
+                    role: "owner".to_owned(),
+                    owner: String::new(),
+                    editable: true,
+                    can_manage: true,
+                    folder_id,
+                    position: None,
+                },
+            ),
+        }
+        tree.regroup();
+        self.keep_tree(&tree);
+        self.invalidate_playlists();
+        Ok((id, tree))
     }
 
     /// `actions.js#reorderFolders`: the tree takes the order at once, and ONE

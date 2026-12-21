@@ -200,6 +200,7 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             addAllRecommendations = model::addAllRecommendations,
             retryRecommendations = model::retryRecommendations,
             staleRefresh = model::refresh,
+            toggleFavorite = model::toggleFavorite,
             leavePlaylist = { model.leave(false) },
             refreshChanged = model::refreshChanged,
             folder = folderState?.currentName,

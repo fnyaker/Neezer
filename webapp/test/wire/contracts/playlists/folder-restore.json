@@ -1,0 +1,40 @@
+{
+  "action": "playlists/folder-restore",
+  "web": "webapp/src/lib/actions.js:468 restoreFolder (the « Annuler » of deleteFolder's toast)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/me/favorites",
+    "/api/upload/usage",
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlist-folders",
+      "q": {},
+      "b": [
+        "id",
+        "title"
+      ],
+      "h": {}
+    },
+    {
+      "m": "PUT",
+      "p": "/api/playlist-folders/633fd108-3e22-4d55-8f4f-93321402658a/order",
+      "q": {},
+      "b": [
+        "playlists"
+      ],
+      "h": {}
+    }
+  ]
+}

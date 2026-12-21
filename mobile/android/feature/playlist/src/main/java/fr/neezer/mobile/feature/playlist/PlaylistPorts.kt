@@ -174,6 +174,13 @@ interface PlaylistService : ExportService {
     /** « J'aime » / retirer, from a row's heart. */
     suspend fun setLiked(key: String, liked: Boolean) {}
 
+    /**
+     * The page's own heart, on a playlist the person cannot edit
+     * (`Playlist.svelte#toggleFav`): ONE `POST /api/favorite/playlist
+     * {title, id, on}`. A refusal throws; the core put its copy back.
+     */
+    suspend fun setFavorite(id: String, on: Boolean, title: String) {}
+
     /** Disk only, no request: what a warm visit paints before a socket opens. */
     suspend fun cachedPlaylist(id: String): PlaylistPage?
 
@@ -267,6 +274,11 @@ interface PlaylistService : ExportService {
 class NZPlaylistService(private val screens: Screens) : PlaylistService {
     override suspend fun setLiked(key: String, liked: Boolean) {
         if (liked) screens.like(key) else screens.unlike(key)
+    }
+
+    override suspend fun setFavorite(id: String, on: Boolean, title: String) {
+        screens.playlistSetFavorite(id, on, title)
+        fr.neezer.mobile.bridge.NzLibrary.favoriteChanged("playlist")
     }
 
     override suspend fun cachedPlaylist(id: String): PlaylistPage? =

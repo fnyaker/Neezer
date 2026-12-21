@@ -379,6 +379,16 @@ class FakePlaylistService(
         return uniffi.nz_ffi.PlaylistConflict.CONTENT
     }
 
+    /** Every page heart sent: (id, on, title). */
+    val favorites = mutableListOf<Triple<String, Boolean, String>>()
+    var favoriteFails = false
+
+    override suspend fun setFavorite(id: String, on: Boolean, title: String) {
+        writeGate?.await()
+        favorites += Triple(id, on, title)
+        if (favoriteFails) error("hors ligne")
+    }
+
     override suspend fun setLiked(key: String, liked: Boolean) {
         writeGate?.await()
         landed += 1
