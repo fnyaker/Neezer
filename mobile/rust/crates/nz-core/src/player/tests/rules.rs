@@ -1328,6 +1328,20 @@ fn a_sleep_timer_fades_out_then_pauses_at_its_deadline() {
         loudest_after < 0.01,
         "nothing is heard after the deadline: {loudest_after:.4}"
     );
+
+    // Play pressed right after the stop sets the same timer again, as a full
+    // new run (`sleep.js#offerRearm`); « Désactiver » is still the last word.
+    player.command(Command::Play, 2);
+    let rearmed = player.snapshot().sleep;
+    assert_eq!(
+        rearmed.map(|sleep| (sleep.minutes, sleep.at_end_of_track)),
+        Some((1, false)),
+        "the same timer runs again"
+    );
+    player.set_sleep(None);
+    player.command(Command::Pause, 3);
+    player.command(Command::Play, 4);
+    assert!(player.snapshot().sleep.is_none(), "the offer was spent");
     player.shutdown();
 }
 
@@ -1388,6 +1402,14 @@ fn a_sleep_timer_at_the_end_of_the_track_pauses_on_the_next_row() {
         peak(&heard) < 0.01,
         "nothing is heard after the end: peak {:.4}",
         peak(&heard)
+    );
+
+    // Play pressed right after: « fin du titre » again, for the row now on.
+    player.command(Command::Play, 2);
+    assert_eq!(
+        player.snapshot().sleep.map(|sleep| sleep.at_end_of_track),
+        Some(true),
+        "who presses play half asleep wants it to stop again"
     );
     player.shutdown();
 }

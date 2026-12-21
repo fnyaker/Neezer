@@ -1142,8 +1142,6 @@ def make_archived(app, clusters=40):
     how long the full neighbours rebuild takes."""
     import datetime
 
-    import numpy as np
-
     from neezer import similar
     from neezer.db import Track, TrackAnalysis, now
     from neezer.deezer import embedding as emb
@@ -1151,8 +1149,12 @@ def make_archived(app, clusters=40):
     styles = ["frenchcore", "techno", "house", "trance", "dnb", "hardstyle", "ambient",
               "pop", "rock", "jazz", "hiphop", "dubstep", "psytrance", "uptempo"]
     r = random.Random(11)
-    rs = np.random.RandomState(3)
-    centres = rs.randn(clusters, emb.V2_EMBED_DIM)
+    # Pure Python, not numpy: the server reads vectors back without it
+    # (setup.cfg `embedding`), and the jobs that seed `--archived` for the radio
+    # contract have none (run 50860705962: `No module named 'numpy'`).
+    rs = random.Random(3)
+    width = emb.V2_EMBED_DIM
+    centres = [[rs.gauss(0.0, 1.0) for _ in range(width)] for _ in range(clusters)]
     t0 = time.time()
     with app.app_context():
         base = now()
@@ -1177,9 +1179,9 @@ def make_archived(app, clusters=40):
                                                  "centroid": 1200 + 2500 * loud,
                                                  "fluxPeak": 0.2 + 0.7 * loud,
                                                  "entropy": 0.5 + 0.3 * loud})})
-            vec = centres[c] + rs.randn(emb.V2_EMBED_DIM) * 0.4
+            vec = [x + rs.gauss(0.0, 1.0) * 0.4 for x in centres[c]]
             os.makedirs(os.path.dirname(t.path), exist_ok=True)
-            emb.save_embedding(t, [float(x) for x in vec])
+            emb.save_embedding(t, vec)
         with Track._meta.database.atomic():
             for t, plays, last, created in rows:
                 Track.update(last_modification=1700000000, play_count=plays, last_play=last,

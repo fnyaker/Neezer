@@ -634,6 +634,13 @@ two library leaves had no search or sort at all.
 - An entity's own page reuses its card's menu with `EntityTarget.onPage`: only the verbs the page
   has no button for (an album band's long press: « Lire ensuite », « Ajouter à la file »), never
   « Ouvrir » to where you already are; an empty entry list opens no sheet (`AlbumBandMenuTest`).
+- **What UniFFI writes in Kotlin**: enum variants are SCREAMING_CASE (`Quality.OPUS320`, never `Opus320`), and every
+  object already has a `close()`; exporting a Rust method of that name is « Conflicting overloads » (run 50860705962:
+  five jobs red at once). `mobile/tools/kotlin-local.sh` shows both in 4 min, before CI does in 15.
+- The episode-position mirror (`podcast.progress` in kv) is read-modify-write: it has ONE writer,
+  the player worker. « Marquer comme écouté » goes through `Job::MarkEpisode`
+  (`Player::mark_episode`), never a second writer from the screens; same body as the web's
+  `POST /api/podcast/progress` (contract `podcasts/mark-heard`).
 - "The whole list" pages through the handle: `window` is clamped to 128 rows (`MAX_WINDOW`,
   `lists.rs`), so one window over a box set silently drops its tail. « Lire ensuite » on an album
   card first queued only 128 of 300; `EntityActions.readAllRows` reads 128 + 128 + 44 and stops on

@@ -58,6 +58,7 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
     offline = context.offline,
     genreTag = context.genreTag,
     markers = context.markPosition != null,
+    episodeHeard = context.episodeHeard.takeIf { context.markHeard != null },
 )
 
 /**
@@ -537,6 +538,7 @@ class TrackActionsModelTest {
             },
             downloads = downloads,
             markPosition = context.markPosition,
+            markHeard = context.markHeard,
             genreDoor = genreDoor,
             watchBeatMs = 0L,
             audition = audition,
@@ -1222,6 +1224,36 @@ class TrackActionsModelTest {
     fun no_writer_means_no_mark_entry() {
         val harness = Harness(context = TrackActionsContext(episode = true, episodePlaying = true))
         assertEquals(false, harness.model.mergedContext().markers)
+    }
+
+    // -- « Marquer comme écouté » ----------------------------------------------
+
+    /// The show page hands its writer and the row's state: the core is told
+    /// which verb to offer, the entry runs the writer ONCE with the value to
+    /// write, and the menu closes without a toast of its own (the row repaints).
+    @Test
+    fun marking_an_episode_heard_runs_the_surfaces_writer_once() {
+        val writes = mutableListOf<Boolean>()
+        val harness = Harness(
+            context = TrackActionsContext(episode = true, episodeHeard = false, markHeard = { writes += it }),
+        )
+        assertEquals(false, harness.model.mergedContext().episodeHeard)
+        harness.model.run(MenuAction.MarkHeard(on = true))
+        assertEquals(listOf(true), writes)
+        assertTrue(harness.toasts.entries.isEmpty())
+        assertEquals(1, harness.closed)
+
+        val heard = Harness(
+            context = TrackActionsContext(episode = true, episodeHeard = true, markHeard = { writes += it }),
+        )
+        assertEquals(true, heard.model.mergedContext().episodeHeard)
+    }
+
+    /// A surface that would not show the change hands no writer: neither verb.
+    @Test
+    fun no_writer_means_no_heard_entry() {
+        val harness = Harness(context = TrackActionsContext(episode = true, episodeHeard = true))
+        assertNull(harness.model.mergedContext().episodeHeard)
     }
 
     // -- « Étiqueter le genre… » ------------------------------------------------

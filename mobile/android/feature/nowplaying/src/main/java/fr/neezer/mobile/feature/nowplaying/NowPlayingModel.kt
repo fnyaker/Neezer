@@ -121,6 +121,7 @@ class NowPlayingModel(
         val snapshot = runCatching { player.snapshot() }.getOrNull()
         val audio = runCatching { player.audio() }.getOrNull()
         val queue = runCatching { player.queueSource() }.getOrNull()
+        if (snapshot != null) sayRearm(_state.value.snapshot?.sleep, snapshot.sleep)
         _state.update {
             it.copy(
                 snapshot = snapshot ?: it.snapshot,
@@ -134,6 +135,7 @@ class NowPlayingModel(
     /** Rust pushed a new picture: replace what the guess said. */
     fun onSnapshot(snapshot: PlayerSnapshot) {
         val audio = runCatching { player.audio() }.getOrNull()
+        sayRearm(_state.value.snapshot?.sleep, snapshot.sleep)
         _state.update {
             it.copy(
                 snapshot = snapshot,
@@ -363,8 +365,27 @@ class NowPlayingModel(
         toast("Qualité : ${qualityLabel(quality)} · au prochain titre")
     }
 
+    /**
+     * A timer appeared that [setSleep] did not ask for: the player set it again
+     * because play was pressed right after it stopped the music (`sleep.js`'s
+     * re-arm, core `Machine::rearm_sleep`). The person is told, as the web's
+     * toast does; « Désactiver » is in the moon's menu.
+     */
+    @Volatile private var ownSleep = false
+
+    private fun sayRearm(before: SleepState?, after: SleepState?) {
+        if (before != null || after == null) return
+        if (ownSleep) {
+            ownSleep = false
+            return
+        }
+        val what = if (after.atEndOfTrack) "fin du titre" else minutesName(after.minutes)
+        toast("Minuteur relancé : $what")
+    }
+
     /** A sleep timer: minutes, the end of the track, or `null` to cancel it. */
     fun setSleep(timer: SleepTimer?) {
+        ownSleep = timer != null && _state.value.snapshot?.sleep == null
         player.setSleep(timer)
         val sentence = when (timer) {
             null -> "Minuteur désactivé"

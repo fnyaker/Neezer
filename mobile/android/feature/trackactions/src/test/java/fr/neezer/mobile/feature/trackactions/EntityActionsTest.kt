@@ -107,7 +107,7 @@ class EntityActionsTest {
         assertEquals(listOf(0 to 128, 128 to 128, 256 to 44), asked)
         // A list that shrank under the read stops at its short page.
         assertEquals(listOf(0, 1, 2), readAllRows(300) { start, _ -> if (start == 0) listOf(0, 1, 2) else error("asked again") })
-        assertEquals(emptyList<Int>(), readAllRows(0) { _, _ -> error("nothing to read") })
+        assertEquals(emptyList<Int>(), readAllRows<Int>(0) { _, _ -> error("nothing to read") })
     }
 
     @Test

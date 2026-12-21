@@ -595,6 +595,11 @@ allocate, work that must be identical everywhere.
   `advancePaused` — « À la fin du titre » then played the next title. `endPending()` holds the restart until
   `onEnded` has run for that track (`endSeenFor`); after it, a press on play at the queue's end restarts as
   before. Measured: `test/player/run.mjs` 23/24 → 24/24 (red on master, now in `webapp.yaml` phone-benches).
+- **A sleep timer that stopped the music comes back on the next play**, for 5 min (`SLEEP_REARM_MS`; Pocket Casts'
+  « Auto Restart Sleep Timer »). The first play spends the offer; any choice, « Désactiver » included, clears it.
+  One rule in two places: `sleep.js#offerRearm` and `Machine::rearm_sleep`, inside the command's ONE lock.
+- **« Vider la file » hands back its own undo** (`player.clearUpcoming()` returns it, the toast runs it): exact restore
+  while nothing touched the queue, the cleared rows after an edit, nothing once another queue plays.
 
 
 **The output chain's order, and the transition gain (the owner's contract, 2026-12-13; web and native

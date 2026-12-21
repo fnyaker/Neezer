@@ -132,6 +132,43 @@ test("clearing with nothing playing leaves an empty queue", () => {
   assert.equal(get(player).queue.length, 0);
 });
 
+test("« Annuler » after a clear puts the queue back exactly as it was", () => {
+  fresh(6, 2, { autoplay: true }); // 1 2 [3] 4 5 6
+  const seq = get(player).seq;
+  const undo = player.clearUpcoming();
+  assert.equal(ids(), "123");
+  undo();
+  assert.equal(ids(), "123456");
+  assert.equal(get(current).deezer_id, "3", "the playing title never moved");
+  assert.equal(get(player).autoplay, true, "the continuation comes back with the rows");
+  assert.equal(get(player).seq, seq, "an undo is not a navigation: the track does not restart");
+  undo();
+  assert.equal(ids(), "123456", "a second tap does nothing");
+});
+
+test("« Annuler » after an edit brings the cleared rows back after it, once each", () => {
+  fresh(); // 1 2 [3] 4 5 6
+  const undo = player.clearUpcoming();
+  player.playNext([track(5)]);
+  undo();
+  assert.equal(ids(), "123546", "what was queued since stays next; 5 is not doubled");
+});
+
+test("« Annuler » after another queue started does not graft the old rows onto it", () => {
+  fresh();
+  const undo = player.clearUpcoming();
+  player.playQueue([track(7), track(8)], 0);
+  undo();
+  assert.equal(ids(), "78");
+});
+
+test("clearing with nothing after the playing title has nothing to undo", () => {
+  fresh(3, 2);
+  const undo = player.clearUpcoming();
+  undo();
+  assert.equal(ids(), "123");
+});
+
 test("advancePaused lines the next track up without playing it", () => {
   fresh(); // 1 2 [3] 4 5 6
   const seq = get(player).seq;

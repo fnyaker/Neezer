@@ -103,6 +103,9 @@ pub struct MenuContext {
     pub genre_tag: bool,
     /// The podcast markers are on this device (MB13).
     pub markers: bool,
+    /// An episode whose surface shows whether it was heard: « Marquer comme
+    /// écouté » or « … non écouté ». `None` offers neither.
+    pub episode_heard: Option<bool>,
     /// The owner of the player this phone drives, during a remote-control loan.
     pub loan_owner: Option<String>,
 }
@@ -140,6 +143,7 @@ impl From<MenuContext> for core::MenuContext {
             offline: ctx.offline,
             genre_tag: ctx.genre_tag,
             markers: ctx.markers,
+            episode_heard: ctx.episode_heard,
             loan_owner: ctx.loan_owner,
         }
     }
@@ -207,6 +211,10 @@ pub enum MenuAction {
         id: String,
     },
     MarkPosition,
+    /// « Marquer comme écouté » (`on`) or « non écouté » on an episode.
+    MarkHeard {
+        on: bool,
+    },
     TagGenre,
 }
 
@@ -234,6 +242,7 @@ impl From<core::MenuAction> for MenuAction {
             core::MenuAction::GoToAlbum { id } => MenuAction::GoToAlbum { id },
             core::MenuAction::OpenPodcast { id } => MenuAction::OpenPodcast { id },
             core::MenuAction::MarkPosition => MenuAction::MarkPosition,
+            core::MenuAction::MarkHeard { on } => MenuAction::MarkHeard { on },
             core::MenuAction::TagGenre => MenuAction::TagGenre,
         }
     }
@@ -891,8 +900,10 @@ impl ShareAudition {
             .map_err(NzError::from)
     }
 
-    /// Stops the request; the handle answers nothing more.
-    pub fn close(&self) {
+    /// Stops the request; the handle answers nothing more. Not `close`: UniFFI
+    /// gives every object a `close()` of its own (it frees the handle), and a
+    /// second one is a Kotlin « Conflicting overloads » (run 50860705962).
+    pub fn stop(&self) {
         self.inner.close();
     }
 }
@@ -988,6 +999,7 @@ mod tests {
             offline: false,
             genre_tag: false,
             markers: false,
+            episode_heard: None,
             loan_owner: None,
         }
     }
@@ -1109,6 +1121,7 @@ mod tests {
             core::MenuAction::GoToAlbum { id: "b".to_owned() },
             core::MenuAction::OpenPodcast { id: "c".to_owned() },
             core::MenuAction::MarkPosition,
+            core::MenuAction::MarkHeard { on: true },
             core::MenuAction::TagGenre,
         ];
         let crossed: Vec<MenuAction> = verbs.into_iter().map(MenuAction::from).collect();
@@ -1125,7 +1138,8 @@ mod tests {
             &crossed[15],
             MenuAction::OpenPodcast { id } if id == "c"
         ));
-        assert_eq!(crossed.len(), 18);
+        assert!(matches!(crossed[17], MenuAction::MarkHeard { on: true }));
+        assert_eq!(crossed.len(), 19);
     }
 
     /// The surface tells the core which builder and which gates: `"queue"` parses

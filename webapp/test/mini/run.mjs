@@ -16,21 +16,11 @@
 //   5. play/pause still toggles, and a tap on it never opens the player.
 //
 // Counts and geometry, never wall-clock durations.
-import { startServer, login, checker } from "../harness.mjs";
+// Playwright through the harness: CI installs it globally (`npm root -g`), the
+// app does not depend on it — a bare `import("playwright")` from here found
+// nothing on the runner (run 50860705963).
+import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
 import { mkdirSync } from "node:fs";
-
-async function loadPlaywright() {
-  const specs = [process.env.PLAYWRIGHT, "playwright", "playwright-core"].filter(Boolean);
-  let last;
-  for (const spec of specs) {
-    try {
-      return await import(spec);
-    } catch (e) {
-      last = e;
-    }
-  }
-  throw last;
-}
 
 const { chromium } = await loadPlaywright();
 const shots = process.env.SHOTS || "";

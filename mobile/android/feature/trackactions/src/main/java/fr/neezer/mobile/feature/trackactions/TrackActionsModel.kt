@@ -89,6 +89,8 @@ class TrackActionsModel(
     initialRow: TrackRow? = null,
     /** « Marquer cette position »: the surface's own writer (the show page's). */
     private val markPosition: (() -> Unit)? = null,
+    /** « Marquer comme écouté / non écouté »: the surface's own writer. */
+    private val markHeard: ((Boolean) -> Unit)? = null,
     /** Whether the shell installed the genre sheet's door (MB18's component). */
     private val genreDoor: Boolean = false,
     /** The pause between two reads of a server job (a test asks for 0). */
@@ -296,6 +298,7 @@ class TrackActionsModel(
             offline = context.offline,
             genreTag = context.genreTag && genreDoor,
             markers = context.markers,
+            episodeHeard = context.episodeHeard,
             loanOwner = context.loanOwner,
         )
     }
@@ -405,6 +408,13 @@ class TrackActionsModel(
                 } else {
                     toast("Cette action arrivera dans une prochaine version", null, null)
                 }
+                close()
+            }
+            is MenuAction.MarkHeard -> {
+                // The surface writes (the player's mirror, then the server) and
+                // repaints its row; the change on screen is the answer.
+                markHeard?.invoke(action.on)
+                    ?: toast("Cette action arrivera dans une prochaine version", null, null)
                 close()
             }
             is MenuAction.TagGenre -> if (genreDoor) {

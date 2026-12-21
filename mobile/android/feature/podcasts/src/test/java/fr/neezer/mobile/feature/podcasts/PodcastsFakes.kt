@@ -339,6 +339,10 @@ class FakePodcastsPlayer : PodcastsPlayer {
         seeks += seconds
         commands += "seek:$seconds"
     }
+
+    override fun markEpisode(episodeId: String, finished: Boolean, durationS: Double) {
+        commands += "mark:$episodeId:$finished:$durationS"
+    }
 }
 
 /** A `ListHandle` a JVM test can hand a model: the model only reads its length. */

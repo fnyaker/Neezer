@@ -13,11 +13,25 @@
 //
 // When it fires the player is PAUSED, not stopped: the queue and the position
 // are where they were, and one tap on play resumes.
+//
+// That tap, within SLEEP_REARM_MS of the stop, sets the same timer again: who
+// presses play half asleep wants the music to stop by itself again, not to set
+// the timer a second time in the dark (Pocket Casts' « Auto Restart Sleep
+// Timer », same five minutes). A toast says so; « Désactiver » is one tap away.
+// Later than that, play is just play.
 import { writable, get } from "svelte/store";
-import { player } from "./stores.js";
+import { player, toasts } from "./stores.js";
 
 export const SLEEP_CHOICES = [5, 10, 15, 30, 45, 60, 90]; // minutes
 export const SLEEP_FADE_MS = 15000;
+export const SLEEP_REARM_MS = 5 * 60000;
+
+/** "30 minutes", "1 heure", "1 h 30": a choice, said the way the menu says it. */
+export function sleepName(m) {
+  if (m < 60) return `${m} minutes`;
+  if (m === 60) return "1 heure";
+  return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+}
 
 /** null, or the timer that is running. */
 export const sleepTimer = writable(null);
@@ -37,6 +51,31 @@ function halt() {
   tick = null;
   if (unwatch) unwatch();
   unwatch = null;
+  forgetRearm();
+}
+
+// The timer that just stopped the music, waiting for a play to set it again.
+let unrearm = null;
+function forgetRearm() {
+  if (unrearm) unrearm();
+  unrearm = null;
+}
+function offerRearm(timer) {
+  const at = Date.now();
+  let first = true;
+  const stop = player.subscribe((s) => {
+    if (first) return void (first = false);
+    if (!s.playing) return;
+    forgetRearm();
+    if (Date.now() - at > SLEEP_REARM_MS) return;
+    if (timer.kind === "minutes") sleepIn(timer.minutes);
+    else sleepAtTrackEnd();
+    toasts.push(
+      `Minuteur relancé : ${timer.kind === "minutes" ? sleepName(timer.minutes) : "fin du titre"}`,
+      "info"
+    );
+  });
+  unrearm = stop;
 }
 
 /** The gain for `left` ms still to go: 1 before the fade, 0 at the end. */
@@ -49,9 +88,11 @@ export function fadeAt(left) {
 }
 
 function fire() {
+  const t = get(sleepTimer);
   halt();
   sleepTimer.set(null);
   player.pause();
+  if (t) offerRearm(t);
   // Put the level back only once the element is really paused, or the last
   // instant of the track comes back at full volume.
   setTimeout(() => sleepFade.set(1), 400);
@@ -109,6 +150,7 @@ export function finishSleepAtTrackEnd() {
   if (!sleepStopsAtTrackEnd()) return false;
   cancelSleep();
   player.advancePaused();
+  offerRearm({ kind: "track" });
   return true;
 }
 

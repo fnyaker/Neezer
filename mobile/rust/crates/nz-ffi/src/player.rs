@@ -630,6 +630,15 @@ impl PlayerApi {
         }
     }
 
+    /// « Marquer comme écouté » / « non écouté » on an episode (its menu): the
+    /// position mirror at once, then the server (`POST /api/podcast/progress`,
+    /// the web's body), or later when there is no link. Returns at once.
+    pub fn mark_episode(&self, episode_id: String, finished: bool, duration_s: f64) {
+        if let Some(player) = self.player() {
+            player.mark_episode(&episode_id, finished, duration_s);
+        }
+    }
+
     /// Stops and joins every thread the player started. Android kills the
     /// process instead, so nothing correct depends on this running.
     pub fn shutdown(&self) {

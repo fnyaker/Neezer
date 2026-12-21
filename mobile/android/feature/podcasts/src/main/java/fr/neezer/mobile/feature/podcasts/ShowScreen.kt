@@ -231,6 +231,10 @@ internal fun openEpisodeMenu(card: uniffi.nz_ffi.EpisodeData, nav: NzNavigator, 
             episode = true,
             episodePlaying = playingThis,
             channelId = card.channelId.ifBlank { null },
+            // The row shows « Terminé » or its resume bar, so the verb that
+            // changes it is offered (`buildEpisodeMenu`).
+            episodeHeard = card.position?.finished == true,
+            markHeard = { heard -> model.markHeard(card.id, heard) },
             markPosition = if (playingThis) {
                 { model.addMarker(card.id, player.position()?.positionS ?: 0.0) }
             } else {

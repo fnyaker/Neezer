@@ -157,6 +157,10 @@ pub struct MenuContext {
     pub genre_tag: bool,
     /// The podcast markers are on this device (MB13).
     pub markers: bool,
+    /// An episode whose surface knows (and can show) whether it was heard to
+    /// the end: « Marquer comme écouté » or « … non écouté ». `None` offers
+    /// neither (a surface that would not show the change).
+    pub episode_heard: Option<bool>,
     /// This phone is driving another person's player (a remote-control loan),
     /// named by its owner. The phone keeps its OWN queue (MB19: the loan is a
     /// screen, never a rebound player), so the owner's queue gets entries of its
@@ -245,6 +249,9 @@ pub enum MenuAction {
     OpenPodcast { id: String },
     /// A one-tap marker at the playing position (MB13).
     MarkPosition,
+    /// « Marquer comme écouté » (`on`) or « non écouté » on an episode
+    /// (`podcastProgress.js`): the player's position mirror and the server.
+    MarkHeard { on: bool },
     /// The genre tag sheet over the current screen (MB18).
     TagGenre,
 }
@@ -334,6 +341,21 @@ fn episode_menu(row: &Row, ctx: &MenuContext) -> Vec<MenuEntry> {
             "bookmarkPlus",
             MenuAction::MarkPosition,
         )));
+    }
+    // Every podcast app's long-press verb (Apple Podcasts, Pocket Casts,
+    // Overcast): settle an episode heard elsewhere, or start one over.
+    match ctx.episode_heard {
+        Some(true) => entries.push(item(MenuItem::new(
+            "Marquer comme non écouté",
+            "refresh",
+            MenuAction::MarkHeard { on: false },
+        ))),
+        Some(false) => entries.push(item(MenuItem::new(
+            "Marquer comme écouté",
+            "check",
+            MenuAction::MarkHeard { on: true },
+        ))),
+        None => {}
     }
     entries.push(item(MenuItem::new("Partager…", "share", MenuAction::Share)));
     if ctx.offline && !ctx.remote {
@@ -701,6 +723,52 @@ mod tests {
         for absent in ["Aller à l'album", "Lancer la radio", "Ajouter aux favoris"] {
             assert!(!labels_of(&entries).contains(&absent), "{absent}");
         }
+    }
+
+    /// A surface that shows whether an episode was heard (the show page) offers
+    /// the verb that changes it, before « Partager… » (`buildEpisodeMenu`): heard
+    /// → « non écouté », else « écouté ». A surface that does not know offers
+    /// neither.
+    #[test]
+    fn an_episode_is_marked_heard_or_unheard_from_its_menu() {
+        let mut ctx = MenuContext::own_list();
+        ctx.episode = true;
+        ctx.episode_heard = Some(false);
+        let entries = build(&row(2, "Épisode 12"), &ctx);
+        assert_eq!(
+            labels_of(&entries),
+            [
+                "Lire ensuite",
+                "Ajouter à la file",
+                "Marquer comme écouté",
+                "Partager…",
+            ],
+        );
+        let action = |entries: &[MenuEntry], label: &str| {
+            entries.iter().find_map(|entry| match entry {
+                MenuEntry::Item(item) if item.label == label => Some(item.action.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            action(&entries, "Marquer comme écouté"),
+            Some(MenuAction::MarkHeard { on: true })
+        );
+        ctx.episode_heard = Some(true);
+        let heard = build(&row(2, "Épisode 12"), &ctx);
+        assert_eq!(
+            action(&heard, "Marquer comme non écouté"),
+            Some(MenuAction::MarkHeard { on: false })
+        );
+        assert!(!labels_of(&heard).contains(&"Marquer comme écouté"));
+        // A title is never marked: the verb is an episode's.
+        ctx.episode = false;
+        let track = build(&row(2, "Titre"), &ctx);
+        assert!(
+            !labels_of(&track)
+                .iter()
+                .any(|label| label.starts_with("Marquer comme"))
+        );
     }
 
     /// The queue's own row: what comes later can be removed, and nothing is

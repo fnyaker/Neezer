@@ -285,6 +285,13 @@ interface PodcastsPlayer {
 
     /** A seek inside the current entry (a chapter, a transcript hit, a marker). */
     fun seek(seconds: Double)
+
+    /**
+     * « Marquer comme écouté » ([finished]) or « non écouté »: the player's own
+     * position mirror at once, then `POST /api/podcast/progress` (the web's
+     * body), or later when there is no link. Returns at once.
+     */
+    fun markEpisode(episodeId: String, finished: Boolean, durationS: Double) = Unit
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -325,6 +332,10 @@ class NzPodcastsPlayer(private val player: PlayerApi) : PodcastsPlayer {
 
     override fun seek(seconds: Double) {
         player.command(PlayerCommand.Seek(s = seconds.coerceAtLeast(0.0)), 0uL)
+    }
+
+    override fun markEpisode(episodeId: String, finished: Boolean, durationS: Double) {
+        runCatching { player.markEpisode(episodeId, finished, durationS) }
     }
 
     private fun ref(row: TrackRow): TrackRef = TrackRef(

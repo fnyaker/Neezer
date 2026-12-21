@@ -72,7 +72,8 @@ pub use quality::{
     AudioSettings, BANDS, Ladder, MAX_CROSSFADE_S, Normalization, Quality, RUNG_128_BYTES_PER_S,
     RUNG_320_BYTES_PER_S, rung_of,
 };
-pub use sleep::{SLEEP_FADE_MS, Sleep, SleepState, SleepTimer};
+use sleep::Rearm;
+pub use sleep::{SLEEP_FADE_MS, SLEEP_REARM_MS, Sleep, SleepState, SleepTimer};
 
 pub use source::{Failures, ServerOpener};
 
@@ -730,6 +731,9 @@ struct Machine {
     audio: AudioSettings,
     faults: Faults,
     sleep: Option<Sleep>,
+    /// The timer that just stopped the music: the next play sets it again
+    /// while it is still soon enough ([`Machine::rearm_sleep`]).
+    rearm: Option<Rearm>,
     version: u64,
     error: Option<String>,
     fault: Option<String>,
@@ -761,6 +765,7 @@ impl Machine {
             audio,
             faults: Faults::new(),
             sleep: None,
+            rearm: None,
             version: 1,
             error: None,
             fault: None,
@@ -820,6 +825,21 @@ impl Machine {
 
     fn bump(&mut self) {
         self.version += 1;
+    }
+
+    /// The music plays again after a sleep timer stopped it: the same timer,
+    /// as a full new run, if the stop was recent enough. The first play spends
+    /// the offer either way (`sleep.js#offerRearm`).
+    fn rearm_sleep(&mut self, now: u64) -> bool {
+        if !self.state.playing() {
+            return false;
+        }
+        let Some(sleep) = self.rearm.take().and_then(|rearm| rearm.take(now)) else {
+            return false;
+        };
+        self.sleep = Some(sleep);
+        self.bump();
+        true
     }
 
     /// Applies one command to the state machine, under the lock the caller
@@ -1037,6 +1057,13 @@ enum Job {
     Gains {
         ids: Vec<String>,
         gains: Option<Vec<(String, Option<f32>)>>,
+    },
+    /// « Marquer comme écouté / non écouté » from an episode's menu: the
+    /// mirror and the server, by the one writer of both ([`Reports`]).
+    MarkEpisode {
+        id: String,
+        finished: bool,
+        duration_s: f64,
     },
     Shutdown,
 }
@@ -1390,12 +1417,13 @@ impl Player {
             || was_step
             || matches!(&cmd, Command::Play | Command::Toggle | Command::Seek { .. });
         let sets_level = matches!(&cmd, Command::SetVolume { .. } | Command::ToggleMute);
-        let (action, playing, replacing, soften) = {
+        let (action, playing, replacing, soften, rearmed) = {
             let mut machine = self.lock();
             let action = machine.apply_command(cmd, now);
             if chosen {
                 machine.faults.reloaded();
             }
+            let rearmed = machine.rearm_sleep(now);
             let new_row = machine
                 .state
                 .current()
@@ -1427,7 +1455,7 @@ impl Player {
             }
             // « Adoucir les changements manuels », read under this one lock.
             let soften = machine.audio.crossfade_s > 0.0 && machine.audio.skip_fade_s > 0.0;
-            (action, machine.state.playing(), replacing, soften)
+            (action, machine.state.playing(), replacing, soften, rearmed)
         };
         if replacing {
             self.drop_voices(soften);
@@ -1452,6 +1480,11 @@ impl Player {
             0
         };
         let _ = self.jobs.send(Job::Act(action, now, generation));
+        if rearmed {
+            // What `set_sleep` asks of the worker: « fin du titre » lets the
+            // next row's voice go, a deadline keeps the tick.
+            let _ = self.jobs.send(Job::Sleep);
+        }
         self.apply_transport(playing);
         // The volume bar and the mute reach the mixer NOW (two atomic stores):
         // the machine alone changed the number on screen, not the sound.
@@ -1875,6 +1908,9 @@ impl Player {
         {
             let mut machine = self.lock();
             machine.sleep = timer.map(|timer| Sleep::new(timer, now));
+            // A choice of the person's own, « Désactiver » included, is the
+            // last word: nothing left over from an earlier stop comes back.
+            machine.rearm = None;
             machine.bump();
         }
         let _ = self.jobs.send(Job::Sleep);
@@ -1938,6 +1974,23 @@ impl Player {
         self.ram.clear();
         self.core.set_queue_bytes(self.memory_bytes());
         let _ = self.jobs.send(Job::Trim);
+    }
+
+    /// « Marquer comme écouté » (`finished`) or « non écouté » on an episode,
+    /// from its menu (`trackmenu.js#buildEpisodeMenu`): the web's one write —
+    /// the local mirror at once, then `POST /api/podcast/progress` with the
+    /// same body (`{position: d, finished: true}` or `{position: 0, finished:
+    /// false}`), kept in `pending_progress` when there is no link. The worker
+    /// does it, so the mirror keeps ONE writer.
+    pub fn mark_episode(&self, id: &str, finished: bool, duration_s: f64) {
+        if id.is_empty() {
+            return;
+        }
+        let _ = self.jobs.send(Job::MarkEpisode {
+            id: id.to_owned(),
+            finished,
+            duration_s,
+        });
     }
 
     /// The bytes the RAM slot holds right now (a test reads it).
@@ -2160,6 +2213,18 @@ impl Player {
                 let now = self.now_ms();
                 self.probed(id, probe, now, work);
                 self.offer_work(work);
+            }
+            Job::MarkEpisode {
+                id,
+                finished,
+                duration_s,
+            } => {
+                let now = self.now_ms();
+                if finished {
+                    work.reports.podcast_finished(&id, duration_s, now);
+                } else {
+                    work.reports.podcast_unplayed(&id, duration_s, now);
+                }
             }
             Job::Trim => {
                 if self.ram.bytes() > 0 {
@@ -2744,10 +2809,9 @@ impl Player {
     /// moves on as it would, and the transport stays PAUSED — the next row is
     /// lined up, never heard. `None` when no such timer is armed.
     fn end_for_sleep(machine: &mut Machine, now: u64) -> Option<Vec<Effect>> {
-        if !machine.sleep.is_some_and(|sleep| sleep.at_end_of_track()) {
-            return None;
-        }
+        let sleep = machine.sleep.filter(|sleep| sleep.at_end_of_track())?;
         machine.sleep = None;
+        machine.rearm = Some(Rearm::after(sleep, now));
         let mut effects = machine.state.track_ended(now);
         effects.extend(machine.state.apply(nz_player::Command::pause(), now));
         for effect in &mut effects {
@@ -4145,6 +4209,7 @@ impl Player {
             match machine.sleep {
                 Some(sleep) if sleep.expired(now) => {
                     machine.sleep = None;
+                    machine.rearm = Some(Rearm::after(sleep, now));
                     machine.bump();
                     true
                 }

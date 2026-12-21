@@ -322,3 +322,68 @@ async fn the_positions_are_pulled_once_and_the_player_resumes_there() {
     );
     done(core, dir);
 }
+
+/// An episode's « ⋯ » → « Marquer comme écouté » (`TrackActionsModel`'s episode
+/// menu → `PlayerApi.markEpisode`): ONE `POST /api/podcast/progress`, the web's
+/// body (`podcastProgress.js#markEpisodeFinished`), written by the player's own
+/// worker so the mirror keeps one writer — and the mirror says heard at once.
+// A plain test: the player owns a runtime, which may not be dropped inside
+// another one.
+#[test]
+fn marking_an_episode_heard_sends_what_the_web_sends() {
+    let bench = Bench::start(&["--podcasts"]);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let show = id(&bench, "show");
+    let (core, dir) = runtime.block_on(async {
+        let (core, dir) = phone(&bench).await;
+        assert!(open_show(&core, &show).await);
+        (core, dir)
+    });
+    let first = core
+        .cached_show(&show)
+        .and_then(|page| page.episodes.first().cloned())
+        .expect("the show's first episode");
+    let core = std::sync::Arc::new(core);
+    let player = nz_core::player::Player::open(std::sync::Arc::clone(&core)).expect("the player");
+    // `run.mjs` lets the page go quiet between setup and run.
+    let from = bench.wire_mark();
+    let mut seen = 0;
+    let mut since = std::time::Instant::now();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while since.elapsed() < common::WIRE_QUIET && std::time::Instant::now() < deadline {
+        let now = bench.wire_since(from, 0).len();
+        if now != seen {
+            seen = now;
+            since = std::time::Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mark = bench.wire_mark();
+    player.mark_episode(&first.id, true, f64::from(first.duration_s));
+    let sent = bench.wire_since(mark, 1);
+    assert!(
+        sent.iter()
+            .any(|line| line.m == "POST" && line.p == "/api/podcast/progress"),
+        "the mark reached the server: {sent:?}"
+    );
+    bench.assert_wire(mark, "podcasts/mark-heard");
+    let mirror: std::collections::BTreeMap<String, nz_core::player::EpisodeProgress> = core
+        .cache()
+        .kv()
+        .get(nz_core::podcasts::KEY_PROGRESS)
+        .unwrap_or_default();
+    assert!(
+        mirror.get(&first.id).is_some_and(|entry| entry.done),
+        "heard on the device too: {mirror:?}"
+    );
+    player.shutdown();
+    drop(player);
+    drop(core);
+    let _ = std::fs::remove_dir_all(dir);
+    drop(runtime);
+}

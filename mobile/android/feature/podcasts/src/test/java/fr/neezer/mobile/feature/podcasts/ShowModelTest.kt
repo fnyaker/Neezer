@@ -94,6 +94,42 @@ class ShowModelTest {
         assertEquals("the end of the list is far away", 0, service.count("showMore"))
     }
 
+    /**
+     * « Marquer comme écouté » then « non écouté » from an episode's menu: the
+     * row says « Terminé » in the same frame, then loses it, and each is ONE
+     * call to the player (its mirror and the server), with the episode's
+     * length. No request of the screen's own.
+     */
+    @Test
+    fun `an episode is marked heard then unheard from its menu`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = "offset:50"))
+        service.cardsByIndex = (0 until 50).associateWith { index ->
+            episode("ep-%05d".format(index), position = if (index == 3) resumeAt(600) else null)
+        }.toMutableMap()
+        val player = FakePodcastsPlayer()
+        val model = ShowModel(service, player, this, io = testIo(), writes = this)
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 11, scrolling = false)
+        runCurrent()
+        service.calls.clear()
+
+        model.markHeard("ep-00003", heard = true)
+        val heard = model.state.value.cards.values.first { it.id == "ep-00003" }.position
+        assertEquals(true, heard?.finished)
+        assertEquals(3_600u, heard?.seconds)
+        assertEquals(listOf("mark:ep-00003:true:3600.0"), player.commands)
+
+        model.markHeard("ep-00003", heard = false)
+        assertNull(model.state.value.cards.values.first { it.id == "ep-00003" }.position)
+        assertEquals("mark:ep-00003:false:3600.0", player.commands.last())
+        assertEquals("the player writes; the screen asks nothing", 0, service.calls.size)
+
+        model.markHeard("not-on-screen", heard = true)
+        assertEquals("an episode the page does not hold is left alone", 2, player.commands.size)
+    }
+
     @Test
     fun `reaching the end asks the next cursor, fifty rows at a time`() = runTest {
         val service = FakePodcastService()

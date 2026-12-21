@@ -53,6 +53,8 @@ object TrackActions {
         val queue: List<String>? = null,
         /** Straight to « Remplacer le titre » (a dead row's badge), no menu first. */
         val replace: Boolean = false,
+        /** Straight to the share sheet (the player's « À propos »), no menu first. */
+        val share: Boolean = false,
     )
 
     private val current = mutableStateOf<Request?>(null)
@@ -123,6 +125,15 @@ object TrackActions {
     }
 
     /**
+     * The player's « À propos » share button: the share sheet at once (the link
+     * first, the file second), and closing it closes everything.
+     */
+    fun openShare(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
+        if (row == null) return
+        current.value = Request(row, nav, context, share = true)
+    }
+
+    /**
      * A row's tap: a dead title (`isDead`) opens « Remplacer le titre » — it
      * cannot play, and the web's 13 px badge is no target for a finger — and
      * any other runs [play].
@@ -182,6 +193,14 @@ data class TrackActionsContext(
     val offline: Boolean = false,
     val genreTag: Boolean = false,
     val markers: Boolean = false,
+    /** Whether the episode was heard to the end, as the surface shows it. */
+    val episodeHeard: Boolean = false,
+    /**
+     * « Marquer comme écouté » (`true`) / « non écouté »: the surface's own
+     * writer (the show page updates its row at once). The entry exists only
+     * when a surface hands this — one that would not show the change offers none.
+     */
+    val markHeard: ((Boolean) -> Unit)? = null,
     /**
      * « Marquer cette position »: what the surface does with the playhead. The
      * entry exists only when a surface hands this (the show page, while its
@@ -264,6 +283,8 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                     genreTag = request.context.genreTag || genreDoor,
                     // Offered only with somewhere to put the mark.
                     markers = request.context.markPosition != null,
+                    // Offered only where the change shows (the show page's rows).
+                    episodeHeard = request.context.episodeHeard.takeIf { request.context.markHeard != null },
                 ),
                 scope = scope,
                 creditsDoor = credits,
@@ -273,11 +294,12 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 downloads = downloads,
                 initialRow = request.row,
                 markPosition = request.context.markPosition,
+                markHeard = request.context.markHeard,
                 genreDoor = genreDoor,
                 audition = audition,
                 auditionQuality = { auditionQuality() },
                 normalized = {
-                    (TrackActionsPlayerHolder.api()?.audio()?.normalization ?: Normalization.Off) != Normalization.Off
+                    (TrackActionsPlayerHolder.api()?.audio()?.normalization ?: Normalization.OFF) != Normalization.OFF
                 },
                 auditionScratch = {
                     scratchDir.mkdirs()
@@ -290,6 +312,7 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                     queue != null -> fresh.openQueueSave(queue)
                     request.picker -> fresh.openPicker()
                     request.replace -> fresh.openReplace()
+                    request.share -> fresh.share()
                 }
             }
         }
@@ -405,7 +428,7 @@ private fun TrackShareHost(
             },
             pauseMain = { TrackActionsPlayerHolder.api()?.command(PlayerCommand.Pause, 0uL) },
             normalized = {
-                (TrackActionsPlayerHolder.api()?.audio()?.normalization ?: Normalization.Off) != Normalization.Off
+                (TrackActionsPlayerHolder.api()?.audio()?.normalization ?: Normalization.OFF) != Normalization.OFF
             },
             level = { gain -> previewVolume(gain) },
         )
@@ -490,9 +513,9 @@ class AndroidSharer(private val context: Context) : TrackActionSharer {
 internal fun auditionQuality(): String? {
     val quality = runCatching { TrackActionsPlayerHolder.api()?.audio()?.quality }.getOrNull()
     return when (quality) {
-        uniffi.nz_ffi.Quality.Opus320 -> "OPUS_320"
-        uniffi.nz_ffi.Quality.Opus128 -> "OPUS_128"
-        uniffi.nz_ffi.Quality.Opus64 -> "OPUS_64"
+        uniffi.nz_ffi.Quality.OPUS320 -> "OPUS_320"
+        uniffi.nz_ffi.Quality.OPUS128 -> "OPUS_128"
+        uniffi.nz_ffi.Quality.OPUS64 -> "OPUS_64"
         else -> null
     }
 }
@@ -507,7 +530,7 @@ internal fun previewVolume(gain: Double?): Float {
     val player = TrackActionsPlayerHolder.api() ?: return 1f
     val now = runCatching { player.snapshot() }.getOrNull()
     val volume = if (now == null) 1f else if (now.muted) 0f else now.volume
-    val normalization = runCatching { player.audio().normalization }.getOrDefault(Normalization.Off)
+    val normalization = runCatching { player.audio().normalization }.getOrDefault(Normalization.OFF)
     val factor = runCatching { uniffi.nz_ffi.previewLevel(gain, normalization) }.getOrDefault(1.0)
     return (volume * factor.toFloat()).coerceIn(0f, 1f)
 }

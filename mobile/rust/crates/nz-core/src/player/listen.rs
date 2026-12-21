@@ -285,14 +285,46 @@ impl Reports {
 
     /// One episode finished by itself: `finished: true`, kept so the show page
     /// can say "Terminé" and no resume is offered into the credits.
+    ///
+    /// An unknown length (0: a menu's « Marquer comme écouté » on a row that
+    /// did not carry it) keeps the one the mirror already knows.
     pub fn podcast_finished(&mut self, id: &str, d: f64, now_ms: u64) {
+        let mut map = self.map();
+        let d = if d.is_finite() && d > 0.0 {
+            d
+        } else {
+            map.get(id).map(|entry| entry.d).unwrap_or(0.0)
+        };
         let entry = EpisodeProgress {
             t: d,
             d,
             at: now_ms,
             done: true,
         };
+        map.insert(id.to_owned(), entry.clone());
+        self.store(map);
+        self.push(id, &entry);
+    }
+
+    /// « Marquer comme non écouté » (`podcastProgress.js#markEpisodeUnplayed`):
+    /// back to the start on every device. A position of 0, not a deleted row,
+    /// so the newest-wins merge carries it to the others.
+    pub fn podcast_unplayed(&mut self, id: &str, d: f64, now_ms: u64) {
+        if id.is_empty() {
+            return;
+        }
         let mut map = self.map();
+        let d = if d.is_finite() && d > 0.0 {
+            d
+        } else {
+            map.get(id).map(|entry| entry.d).unwrap_or(0.0)
+        };
+        let entry = EpisodeProgress {
+            t: 0.0,
+            d,
+            at: now_ms,
+            done: false,
+        };
         map.insert(id.to_owned(), entry.clone());
         self.store(map);
         self.push(id, &entry);
@@ -585,6 +617,63 @@ mod tests {
                 value["episode_id"].as_str().unwrap_or_default().to_owned()
             })
             .collect()
+    }
+
+    /// An episode's menu (`podcastProgress.js`): « Marquer comme écouté »
+    /// sends `{position: d, duration: d, finished: true}`, « non écouté »
+    /// `{position: 0, duration: d, finished: false}` — ONE push each, the web's
+    /// body — and the mirror says the same at once: no resume offered after
+    /// the first, a fresh start after the second. A menu row without a length
+    /// keeps the one the mirror knew.
+    #[test]
+    fn an_episode_is_marked_heard_then_unheard_with_the_webs_bodies() {
+        use crate::player::tests::{Bench, TempDir, core_for};
+        let dir = TempDir::new("progress-marked");
+        let bench = Bench::start();
+        let core = Arc::new(core_for(&dir, bench.base()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (mut reports, _stop) = reports_for(&core, &runtime);
+
+        reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        reports.podcast_finished("ep-1", 0.0, 2_000);
+        let heard = reports.mirror()["ep-1"].clone();
+        assert!(heard.done);
+        assert_eq!(heard.d, 600.0, "the length the mirror knew");
+        assert_eq!(reports.resume_point("ep-1", 600.0), None);
+
+        reports.podcast_unplayed("ep-1", 0.0, 3_000);
+        let fresh = reports.mirror()["ep-1"].clone();
+        assert!(!fresh.done);
+        assert_eq!(fresh.t, 0.0);
+        assert_eq!(fresh.d, 600.0);
+        assert_eq!(reports.resume_point("ep-1", 600.0), None, "from the start");
+
+        let bodies: Vec<serde_json::Value> = bench
+            .progress()
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("json"))
+            .collect();
+        assert_eq!(bodies.len(), 3, "one push per write: {bodies:?}");
+        assert_eq!(bodies[1]["position"], 600);
+        assert_eq!(bodies[1]["duration"], 600);
+        assert_eq!(bodies[1]["finished"], true);
+        assert_eq!(bodies[2]["episode_id"], "ep-1");
+        assert_eq!(bodies[2]["position"], 0);
+        assert_eq!(bodies[2]["duration"], 600);
+        assert_eq!(bodies[2]["finished"], false);
+        let owner = owner(&core);
+        assert!(
+            core.cache()
+                .pending_progress()
+                .pending(&owner)
+                .unwrap_or_default()
+                .is_empty(),
+            "nothing waits once the server took them"
+        );
     }
 
     /// MOBILERS04-00: a position the server ACCEPTED leaves `pending_progress`.

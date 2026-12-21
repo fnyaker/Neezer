@@ -187,10 +187,23 @@ check(/4\s?0\d\d|39\d\d/.test(await counting()) || (await counting()).includes("
 {
   let radio = 0;
   page.on("request", (r) => /\/api\/radio|\/api\/flow/.test(r.url()) && radio++);
+  const full = await page.evaluate(() => document.querySelectorAll(".qitem").length);
+  const playingBefore = (await at(0)).t;
   await page.locator(".qclear").first().click();
   await page.waitForTimeout(600);
-  const left = await rows();
+  let left = await rows();
   check(left.length === 1 && left[0].now, "'Vider la file' keeps only the playing track", `${left.length} row(s)`);
+  // One tap with no confirm, so its toast takes it back.
+  const undo = page.locator(".toast.with-action", { hasText: "File vidée" }).locator(".act");
+  check((await undo.count()) === 1 && (await undo.textContent()) === "Annuler", "the toast offers « Annuler »");
+  await undo.click();
+  await page.waitForTimeout(400);
+  const back = await page.evaluate(() => document.querySelectorAll(".qitem").length);
+  check(back === full && (await at(0)).t === playingBefore, "« Annuler » puts the queue back, the same title playing", `${back}/${full} rows`);
+  await page.locator(".qclear").first().click();
+  await page.waitForTimeout(600);
+  left = await rows();
+  check(left.length === 1 && left[0].now, "cleared again", `${left.length} row(s)`);
   check((await page.locator(".qhead").count()) === 0, "and the header goes with what it counted");
   await page.waitForTimeout(6500);
   check(radio === 0 && (await rows()).length === 1, "nothing refills it", `${radio} radio request(s)`);

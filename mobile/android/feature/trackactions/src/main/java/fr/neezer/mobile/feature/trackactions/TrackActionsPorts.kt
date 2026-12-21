@@ -388,6 +388,7 @@ fun TrackActionsGlyph(name: String): NzGlyph = when (name) {
     "plus" -> NzGlyph.Plus
     "music" -> NzGlyph.Music
     "refresh" -> NzGlyph.Refresh
+    "check" -> NzGlyph.Check
     "tag" -> NzGlyph.Tag
     "download" -> NzGlyph.Download
     "downloaded" -> NzGlyph.Downloaded
@@ -428,6 +429,7 @@ internal fun menuContext(
     offline: Boolean = false,
     genreTag: Boolean = false,
     markers: Boolean = false,
+    episodeHeard: Boolean? = null,
     loanOwner: String? = fr.neezer.mobile.bridge.NzLoan.owner,
 ): MenuContext = MenuContext(
     surface = surface,
@@ -449,5 +451,6 @@ internal fun menuContext(
     offline = offline,
     genreTag = genreTag,
     markers = markers,
+    episodeHeard = episodeHeard,
     loanOwner = loanOwner,
 )

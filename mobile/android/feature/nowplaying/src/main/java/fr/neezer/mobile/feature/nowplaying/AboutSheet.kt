@@ -111,6 +111,21 @@ fun AboutSheet(
                     )
                 }
             }
+            // What it is, then pass it on (`MobileNowPlaying.svelte`'s `.share`):
+            // the share sheet at once, over this one.
+            if (track != null) {
+                NzIconButton(
+                    glyph = NzGlyph.Share,
+                    contentDescription = ABOUT_SHARE_LABEL,
+                    onClick = {
+                        fr.neezer.mobile.feature.trackactions.TrackActions.openShare(
+                            row = nowPlayingRow(track),
+                            nav = nav,
+                            context = fr.neezer.mobile.feature.trackactions.TrackActionsContext(surface = "player"),
+                        )
+                    },
+                )
+            }
             NzIconButton(
                 glyph = NzGlyph.Close,
                 contentDescription = "Fermer",
@@ -131,6 +146,9 @@ fun AboutSheet(
         }
     }
 }
+
+/** The « À propos » header's share button (`MobileNowPlaying.svelte`'s aria-label). */
+internal const val ABOUT_SHARE_LABEL = "Partager ce titre"
 
 /** The panel's height: the same room as the words' sheet, whatever has arrived. */
 internal val ABOUT_PANEL_MAX = 460.dp

@@ -1311,6 +1311,41 @@ class ShowModel(
 
     private fun State.cachedChapter(episodeId: String): ChaptersData? = chapters[episodeId]
 
+    /**
+     * « Marquer comme écouté » ([heard]) or « non écouté » from an episode's
+     * menu (`podcastProgress.js#markEpisodeFinished` / `markEpisodeUnplayed`):
+     * the row says « Terminé » (or loses its resume bar) in this frame, and the
+     * player writes its mirror and the server — the position's ONE writer.
+     */
+    fun markHeard(episodeId: String, heard: Boolean) {
+        val card = _state.value.cards.values.firstOrNull { it.id == episodeId } ?: return
+        val duration = card.position?.durationS?.takeIf { it > 0u } ?: card.durationS
+        val position = if (heard) {
+            uniffi.nz_ffi.EpisodePositionData(
+                seconds = duration,
+                durationS = duration,
+                finished = true,
+                fraction = 1.0,
+                remainingS = 0u,
+                pending = false,
+            )
+        } else {
+            null
+        }
+        _state.update { current ->
+            val at = indexOf(current, episodeId)
+            if (at < 0) {
+                current
+            } else {
+                current.copy(
+                    cards = current.cards + (at to card.copy(position = position)),
+                    version = current.version + 1,
+                )
+            }
+        }
+        player.markEpisode(episodeId, heard, duration.toDouble())
+    }
+
     private fun indexOf(state: State, episodeId: String): Int =
         state.cards.entries.firstOrNull { it.value.id == episodeId }?.key ?: -1
 

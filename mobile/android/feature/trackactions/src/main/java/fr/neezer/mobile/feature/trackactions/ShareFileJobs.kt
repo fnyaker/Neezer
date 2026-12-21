@@ -219,7 +219,11 @@ class NzPreviewSource(private val audition: uniffi.nz_ffi.ShareAudition) : Previ
     override fun size(): Long = audition.size()
     override fun readAt(position: Long, size: Int): ByteArray =
         audition.readAt(position.coerceAtLeast(0).toULong(), size.coerceAtLeast(0).toUInt())
-    override fun close() = audition.close()
+    override fun close() {
+        // The request stops first; then the handle itself is freed (UniFFI's own `close`).
+        audition.stop()
+        audition.close()
+    }
 }
 
 /**

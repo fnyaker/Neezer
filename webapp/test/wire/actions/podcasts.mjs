@@ -218,6 +218,24 @@ export const actions = [
     },
   },
   {
+    // An episode's « ⋯ » → « Marquer comme écouté »: ONE
+    // `POST /api/podcast/progress {episode_id, position, duration, finished}`,
+    // the body the player's own writes carry (`podcastProgress.js#pushToServer`).
+    name: "mark-heard",
+    web: "webapp/src/lib/trackmenu.js buildEpisodeMenu → podcastProgress.js markEpisodeFinished",
+    server,
+    ignore,
+    async setup({ page, base, ids }) {
+      await openShow(page, base, ids.podcast.show);
+    },
+    async run({ page }) {
+      const sent = answered(page, "POST", "/api/podcast/progress");
+      await page.locator(".episodes li .emenu").first().click();
+      await page.getByRole("menuitem", { name: "Marquer comme écouté" }).click();
+      await sent;
+    },
+  },
+  {
     // [18] The show page open while an episode transcribes: 15 s after the
     // open, ONE `GET /api/podcast/<id>?limit=50` (`watchTranscript`), merged.
     name: "show-transcript-watch",
