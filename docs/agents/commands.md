@@ -162,6 +162,7 @@ cd webapp && node test/share/run.mjs                # sharing a TRACK as a link:
                                                      # 0 gain, 1 POST), a guest page with OG/oEmbed/twitter tags, 0 audio bytes
                                                      # before play, Opus stream, embed mode, 390 px, Settings revoke (needs a build)
 cd webapp && node test/wire/run.mjs                 # the WIRE CONTRACTS (docs/parity/): each action's requests as the server got them
+cd webapp && node test/wire/run.mjs --shard 2/4      # one CI shard: every 4th action from the 2nd (round-robin)
                                                      # match test/wire/contracts/<area>/<action>.json; --update re-records,
                                                      # --only <area>/<action> runs one. The native half: cargo test -p nz-core --test wire_<area>
 cd webapp && node test/requests/run.mjs             # what playing costs in requests: a track the server refuses (Deezer off) is

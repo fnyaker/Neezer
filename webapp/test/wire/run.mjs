@@ -5,6 +5,7 @@
 //   node test/wire/run.mjs              check: every contract still matches the SPA
 //   node test/wire/run.mjs --update     (re)record the contracts from the SPA
 //   node test/wire/run.mjs --only playlists/create
+//   node test/wire/run.mjs --shard 2/4    the 2nd quarter of the actions (CI's matrix)
 //
 // The web app is the reference (the owner's rule): a contract under
 // test/wire/contracts/<area>/<action>.json is what the SPA sends for that action,
@@ -40,6 +41,21 @@ const here = dirname(fileURLToPath(import.meta.url));
 const update = process.argv.includes("--update");
 const onlyAt = process.argv.indexOf("--only");
 const only = onlyAt > 0 ? process.argv[onlyAt + 1] : null;
+// `--shard k/n`: every n-th action from the k-th (1-based), so CI runs the
+// contracts as n parallel jobs. Round-robin over the sorted ids, not slices:
+// an area's actions (which cost alike) spread over every shard.
+const shardAt = process.argv.indexOf("--shard");
+const shard = (() => {
+  if (shardAt < 0) return null;
+  const m = /^(\d+)\/(\d+)$/.exec(process.argv[shardAt + 1] || "");
+  const k = m ? Number(m[1]) : 0;
+  const n = m ? Number(m[2]) : 0;
+  if (!(n >= 1 && k >= 1 && k <= n)) {
+    console.error(`--shard wants k/n with 1 <= k <= n, not ${process.argv[shardAt + 1]}`);
+    process.exit(2);
+  }
+  return { k, n };
+})();
 
 // The SAME seed as the native side's `Bench::start` (nz-core/tests/common/mod.rs):
 // the two halves of a contract must see the same library.
@@ -144,12 +160,13 @@ async function loadActions() {
     const mod = await import(pathToFileURL(join(dir, file)).href);
     for (const action of mod.actions) out.push({ ...action, id: `${area}/${action.name}` });
   }
-  return only ? out.filter((action) => action.id === only) : out;
+  const picked = only ? out.filter((action) => action.id === only) : out;
+  return shard ? picked.filter((_, i) => i % shard.n === shard.k - 1) : picked;
 }
 
 const actions = await loadActions();
 if (actions.length === 0) {
-  console.error(only ? `no action ${only}` : "no action under test/wire/actions");
+  console.error(only ? `no action ${only}` : shard ? `no action in shard ${shard.k}/${shard.n}` : "no action under test/wire/actions");
   process.exit(2);
 }
 
