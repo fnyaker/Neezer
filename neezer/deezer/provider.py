@@ -364,7 +364,7 @@ def decrypt_blocks(pieces, key: bytes):
     of the cost of decrypting it. The chain is applied by hand over ECB
     instead — plain = D(block) xor (IV + block[:-8]) — for the same bytes.
     """
-    ecb = Blowfish.new(key, Blowfish.MODE_ECB)
+    ecb = Blowfish.new(key, Blowfish.MODE_ECB)  # nosemgrep: python.pycryptodome.security.insecure-cipher-algorithm-blowfish.insecure-cipher-algorithm-blowfish -- Deezer encrypts its streams with Blowfish-CBC: decrypting them is the only use, nothing is encrypted with it
     buf = bytearray()
     index = 0
     for piece in pieces:

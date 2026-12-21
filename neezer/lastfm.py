@@ -94,7 +94,7 @@ class LastFm:
             k = k.encode("utf-8")
             v = v.encode("utf-8") if isinstance(v, str) else str(v).encode("utf-8")
             sig_str += k + v
-        sig = hashlib.md5(sig_str + self.__api_secret).hexdigest()
+        sig = hashlib.md5(sig_str + self.__api_secret).hexdigest()  # nosemgrep: python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5 -- Last.fm's API signature is defined as md5(params + secret)
 
         kwargs["api_sig"] = sig
         kwargs["format"] = "json"

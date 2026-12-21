@@ -569,7 +569,9 @@ class UserManager:
             password = decrypt_password(user.password_clear)
         except Exception:
             return None
-        expected = hashlib.md5((password + salt).encode("utf-8")).hexdigest()
+        # The Subsonic API defines token auth as md5(password + salt): a client
+        # sends that, so it is checked as that (the stored hash is argon2id).
+        expected = hashlib.md5((password + salt).encode("utf-8")).hexdigest()  # nosemgrep: python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5, python.lang.security.audit.md5-used-as-password.md5-used-as-password -- Subsonic token auth, not storage
         if hmac.compare_digest(expected, str(token).lower()):
             UserManager.touch_last_login(user)
             return user
@@ -664,6 +666,6 @@ class UserManager:
 
     @staticmethod
     def __legacy_sha1(password, salt):
-        return hashlib.sha1(
+        return hashlib.sha1(  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 -- verifies a pre-argon2 account once, which is then rehashed with argon2id
             salt.encode("utf-8") + password.encode("utf-8")
         ).hexdigest()

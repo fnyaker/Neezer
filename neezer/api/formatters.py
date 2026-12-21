@@ -8,7 +8,7 @@
 import re
 
 from flask import json, jsonify, make_response
-from xml.etree import ElementTree
+from xml.etree import ElementTree  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml -- only BUILDS the Subsonic XML answer (Element, SubElement, tostring); nothing here parses XML
 
 from . import API_VERSION
 

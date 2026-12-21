@@ -1365,6 +1365,13 @@ same reason as the inline comment), never in bulk and never by disabling a rule.
 every existing database already holds those 20 bytes, so a SHA-256 switch would fail to find them
 all and duplicate the library. The same scanners call `0o700` on the daemon's socket directory
 "widely permissive" (`daemon/server.py`), which is inverted: 0o700 is owner-only.
+The nine Semgrep blocking findings that stood on every run until 2026-12-21 were all bound by a
+protocol or by the code's own scope, and each now names its rule: Deezer's stream cipher (Blowfish,
+decrypt only), Last.fm's `md5(params + secret)` signature, Subsonic token auth `md5(password +
+salt)`, the one-time check of a pre-argon2 SHA-1 password before its rehash, `ElementTree` that only
+BUILDS the XML answer, the SPA build id, Sphinx reading the repository's own `__init__.py`, and the
+admin-registered Spotify redirect (its old `# nosemgrep: <words>` silenced nothing). Measured with
+CI's six rule packs: 9 → 0.
 
 **This lot's numbers, and the two cases.** The 24 `py/log-injection` alerts of the `neezer/webui/`
 routes — `request.path` in the shared error handler of seven blueprints, a Deezer id, an account
