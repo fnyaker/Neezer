@@ -27,29 +27,29 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **1. Open Bibliothèque → Playlists (list)**
 - W: `Library.svelte:421-425` `onMount → loadMyFavorites(); userPlaylists(); loadUsage()` ⇒ `GET /api/me/favorites`, `GET /api/me/playlists` (via `userPlaylists`, `actions.js:93-120`, shared in-flight, skipped when the `playlists` store is already filled), `GET /api/upload/usage`, whatever the tab. Cacheable (`/me/playlists` prefix), served from IndexedDB when offline/slow. After success: store `playlists`+`playlistFolders` set, then `warmPlaylists(list)` (row 4).
 - N: `Core::library_playlists` (`library/mod.rs:605`) → `GET /me/playlists` on `Lane::User` through `Api::bytes`, kept in `library::store`. `cached_library_playlists` paints first (0 req). `LibModel.load/selectLeaf` (`LibraryModel.kt:469-495`): **one leaf = one request**, reads only the opened leaf; re-reads only when `NzLibrary.version(Playlists)` moved.
-- Status: **DIFFERENT** — N sends 1 request (the leaf), W sends 3 (favourites + playlists + usage) on every Library mount; N never re-reads on its own (W re-reads on focus, row 2). Deliberate per the Kotlin doc ("phone pays only for the leaf") but not "exactly the same". Also N's copy is not the `nz-api` response cache.
-- Proven by: `real_playlists.rs:47-55` COUNT only (`costs!(…,1,"the Playlists shelf")`) — no route/header/sequence check.
+- Status (2026-12-21): **SAME for the playlist list** — `library_playlists()` is now the web's `userPlaylists(false)` (`library/life.rs`: one memo per account, one shared in-flight request, a pending invalidation served at once by the next read with ONE GET, then the warm of row 4). Still **DIFFERENT** on the mount: W also reads `/me/favorites` and `/upload/usage` whatever the tab (the phone reads only the opened leaf — lot 4).
+- Proven by: ``nz-core/tests/wire_playlists.rs::create_then_the_library_read_is_still_one_get`, `open_sends_what_the_web_sends` (method, route, query, body keys, headers, order against `webapp/test/wire/contracts/playlists/*.json`); `real_playlists.rs` count 1 for the cold shelf.
 
 **2. Refresh of the list when the tab regains focus**
 - W: `actions.js:149-167` `refreshPlaylistsIfStale` on `focus`/`visibilitychange`: `GET /me/playlists` at most every 60 s, never offline/hidden/in flight.
 - N: none (only `afterSync()` and shelf stamps, `LibraryModel.kt:717-722`, `486-490`).
-- Status: **MISSING**. Effect: a playlist shared with the person (invitation) while the app was in background does not appear until another screen bumps the shelf. Proven by: none.
+- Status (2026-12-21): **SAME** — `Core::refresh_playlists_if_stale()` (exported as `NzCore.refreshPlaylistsIfStale`) applies the web's rule (a memo, none in flight, last read ≥60 s ago, online) and is called from `ForegroundWatcher.onStart` (Kotlin, not compiled in this lot). Proven by: `nz-core/src/library/life.rs::tests::the_focus_refresh_keeps_the_webs_sixty_seconds` (0 request before a read, 0 under 60 s, 0 sockets offline, 1 GET past 60 s); no wire contract (the web recorder does not record a focus).
 
 **3. Refetch of `/me/playlists` after any playlist mutation (invalidatePlaylists)**
 - W: after addTrack/remove/edit/delete/leave/create/import-save/sync: `invalidatePlaylists()` → `GET /me/playlists` 600 ms later, debounced (`actions.js:137-147`; call sites `Pl.svelte:641,730,771,757,572,…`, `actions.js:912,958`, `Import.svelte:onSaved`).
 - N: no request. `NzLibrary.after(NzShelf.Playlists){…}` only bumps a counter for `saveAppend/saveCut/edit/delete/leave` and picker create/add (`PlaylistPorts.kt:218-232`, `TrackActionsPorts.kt:118`); the Library re-reads on next open. `saveOrder` bumps nothing (W does not refetch for reorder either). **Import save does not bump the shelf at all** (`ImportScreen.kt:707-710`, `NZPlaylistService.importSave` has no `after`).
-- Status: **DIFFERENT** (fewer requests natively; the card counts/titles are stale until next open; after an import-save the Library tree is not even marked stale — UNSURE whether `LibraryModel` is re-created on navigation). Proven by: none (real test asserts the count of the write only).
+- Status (2026-12-21): **SAME** — the core now invalidates after exactly the web's writes (create, picker add incl. 409, append/« Tout ajouter », rename, remove, delete, leave, import save, track replace/delete, Deezer sync end) and refreshes with ONE `GET /me/playlists` 600 ms after the last one (debounced); reorder and folder writes patch the memo instead, as the web's store. Proven by: ``nz-core/tests/wire_playlists.rs::create_sends_what_the_web_sends`, `add_track_sends_what_the_web_sends`, `rename_sends_what_the_web_sends`, `remove_track_sends_what_the_web_sends`, `delete_sends_what_the_web_sends` (each ends with the debounced GET), `reorder_sends_what_the_web_sends` (no GET).
 
 **4. Background warm of playlists for offline (`warmPlaylists`)**
 - W: after row 1: 10 s later, for `/me/favorites` + first 25 playlists, skipping entries <24 h old: `await whenClear()` then `GET /playlist/<id>` with **`X-NS-Background: 1`**, 1.5 s gap (5 s on 503) (`actions.js:560-617`).
 - N: nothing. `Api::prefetch_library` exists (`endpoints/library.rs:133`) but has no caller in `mobile/`.
-- Status: **MISSING** (offline browsing of un-opened playlists, rule 1/3). Proven by: none.
+- Status (2026-12-21): **SAME** — `library/life.rs::warm`: 10 s after the first list, `/me/favorites` then the first 25 `/playlist/<id>`, skipping copies younger than 24 h, Bulk lane (`X-NS-Background: 1`, waits for 1 s of User quiet), 1.5 s gap (5 s after a 503), stops on an account change or a dead link. Residual: the Bulk lane retries a 503 once after `Retry-After`; the web's warm does not retry. Proven by: every ``nz-core/tests/wire_playlists.rs::*` test waits for the warm on the wire log (`common::Bench::wait_warm`) before its mark; `open_sends_what_the_web_sends` proves the warmed page is revalidated (`If-None-Match`).
 
 **5. Open a playlist page**
 - W: `Pl.svelte:450` `api.swr("/playlist/"+id)` → cached copy first (IndexedDB), then `GET /api/playlist/<id>` (User, cacheable, 4 attempts). Edits wait for the fresh copy (`readyPromise`, `Pl.svelte:104-122,178`). After the fresh paint: recommendations (row 6) if `editable && CAN_KEEP`.
 - N: `Core::cached_playlist` (0 req) then `Core::playlist` → `wire::read_page` → `GET /playlist/<id>` User lane via typed get (`playlist/mod.rs:1019-1044`, `wire.rs:150`). Kotlin `PlModel.load` (`screenFlow`).
-- Status: **SAME** for the request. **DIFFERENT** behaviour: N edits are NOT gated on the fresh copy (see row 26).
-- Proven by: `real_playlists.rs:148` (count 1), `real_archive.rs:33-34` (count 1). Unit: `a_four_thousand_row_playlist_opens_with_one_request`. COUNT only.
+- Status: **SAME** for the requests (page GET with `If-None-Match` once warmed, then `recommendations?limit=12`). **DIFFERENT** behaviour: N edits are NOT gated on the fresh copy (see row 26).
+- Proven by: ``nz-core/tests/wire_playlists.rs::open_sends_what_the_web_sends` (failed on the old core: no warm, so no `If-None-Match`); `real_playlists.rs` count 1.
 
 **6. Recommendations at the bottom of a playlist**
 - W: `Pl.svelte:473-530` `GET /playlist/<id>/recommendations?limit=12` once per playlist **per session** (`recsCache` module Map; `recsInflight` dedupe; cache dropped only by `forgetRecommendations` after an add/remove). Only if `editable && CAN_KEEP`. Cacheable (`/playlist/` prefix). Failure ⇒ "failed", retry button.
@@ -80,13 +80,13 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **13. Open the « Ajouter à une playlist » picker (list of targets)**
 - W: `PlaylistPicker.svelte:125` `userPlaylists(false)` → **0 requests** when the `playlists` store is filled (it is, from boot/sidebar + focus refresh), else one `GET /me/playlists`.
 - N: `TrackActionsModel.readPicker` (`:548-583`) → `cachedPlaylists()` (disk, 0 req) then `Core::menu_playlists` → **always** `GET /me/playlists` (User, via `Api::bytes`) on every opening.
-- Status: **DIFFERENT** (N: +1 request per opening). Proven by: `real_playlists.rs:117` count 1 (documents N's behaviour, W is 0 when warm).
+- Status (2026-12-21): **SAME** — `menu_playlists` reads the library's memo (`userPlaylists(false)`): 0 requests once the list was read, one GET cold. Proven by: ``nz-core/tests/wire_playlists.rs::add_track_sends_what_the_web_sends` (failed on the old core: a GET before the POST); `real_playlists.rs` picker count changed 1 → 0 (the web's number).
 
 **14. Add a track to a playlist (tick in picker / « Ajouter à "X" » shortcut)**
 - W: `actions.js:903-940` `addTrackToPlaylist` → toast + optimistic count at once, `POST /playlist/<id>/tracks {tracks:[String(trackId)]}` **without `version`** (picker never sends one, §8.5), then `invalidatePlaylists()`. On 409: toast with « Réessayer ». On failure: toast with « Réessayer » (retry without version).
 - N: `TrackActionsModel.addToPlaylist` → `Core::add_to_playlist` (`actions/mod.rs:384-418`) → `POST …/tracks {tracks:[ref]}` no version (`actions/wire.rs:84-96`). 403/404 ⇒ forgets `last_playlist`. Toast after answer (not optimistic), sheet closes on success.
-- Status: **SAME** request. DIFFERENT: no `/me/playlists` refresh (row 3); toast after rather than before the answer (UI only).
-- Proven by: `real_playlists.rs:167` count 1; asserts no `version` indirectly through the real server (an add made after a bump would 409 — not asserted).
+- Status (2026-12-21): **SAME** requests (POST without `version`, then the debounced GET of row 3). DIFFERENT: toast after rather than before the answer (UI only).
+- Proven by: ``nz-core/tests/wire_playlists.rs::add_track_sends_what_the_web_sends` (body keys `[tracks]`).
 
 **15. « Ajouter des titres » sheet (search then add) on an editable playlist**
 - W: `AddTracksSheet.svelte:30-60` 280 ms debounce, `GET /api/search?q=<term>` (any length ≥1) ; each tap on a row calls `onadd(track)` ⇒ **one `POST /playlist/<id>/tracks {tracks:[ref], version}` per picked title** (`Pl.svelte:748-765` `onAdded`), each through `enqueue`, each followed by `invalidatePlaylists()`.
@@ -101,25 +101,25 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **17. Rename / edit description (« Renommer »)**
 - W: `Pl.svelte:626-657` optimistic, then `PATCH /playlist/<id> {title, description, version}` through `enqueue` (waits for fresh copy, runs after earlier writes). 400 ⇒ « Nom ou description invalide ». Success: `adoptVersion`, `upsertPlaylistLocal`, `invalidatePlaylists()`.
 - N: `PlModel.saveMeta` (`:472-499`) → `freshen` → `enqueue` → `Core::playlist_edit` → `PATCH /playlist/<id> {title, description, version}` (`wire.rs:413-440`; both fields always sent by Kotlin, trimmed). 409 ⇒ one `GET /playlist/<id>` resync. Failure ⇒ restore previous name + toast « Réessayer ».
-- Status: **SAME** body fields/route. DIFFERENT: no refresh of `/me/playlists` (row 3); not gated on fresh copy (row 26); local length validation 256 (`TEXT_MAX`) before the request (W only `maxlength=256`).
+- Status (2026-12-21): **SAME** body fields/route and the debounced refresh. DIFFERENT: not gated on fresh copy (row 26); local length validation 256 (`TEXT_MAX`) before the request (W only `maxlength=256`).
 - Cover edit: **no cover editing exists on the web** (only `title`, `description` are PATCHed from the UI; `api.editPlaylist` is called only at `Pl.svelte:639`) ⇒ nothing to compare.
-- Proven by: `real_playlists.rs:254-270` count 1 + checks the server holds the new title/description (state, not request shape).
+- Proven by: ``nz-core/tests/wire_playlists.rs::rename_sends_what_the_web_sends`; `real_playlists.rs` server state.
 
 **18. Reorder tracks (drag / up-down)**
 - W: `Pl.svelte:667-707` rows move now; **debounce 400 ms coalescing** (`orderTimer`), flushed on leave/« Terminé »/before a remove; ONE `PUT /playlist/<id>/order {tracks:[trackRef…], version}` through `enqueue`. 409 ⇒ drop queue + `GET /playlist/<id>` (content scope). No `invalidatePlaylists()`.
 - N: `PlModel.move` (`:536-557`) → `Core::playlist_move` (memory) → `armOrderSave` 400 ms (`ORDER_DEBOUNCE_MS`) → `enqueue{saveOrder}` → `Core::playlist_save_order` → `PUT /playlist/<id>/order {tracks:[row.id…], version}` (`wire.rs:361`). 409 ⇒ `resync` (one `GET /playlist/<id>` or members) with the cause.
 - Status: **SAME** (route, body, debounce, one PUT).  
-- Proven by: `real_playlists.rs:210` count 1 + server state checked. Sequence/version not asserted. Unit: `a_reorder_answers_at_once_and_survives_a_409_with_one_re_read` (fake server, counts GETs).
+- Proven by: ``nz-core/tests/wire_playlists.rs::reorder_sends_what_the_web_sends` (one PUT `{tracks, version}`, no `/me/playlists`); `real_playlists.rs` server state.
 
 **19. Remove a track (edit mode)**
 - W: `Pl.svelte:709-735` removes row, `queueOrder()` first (pending reorder flushed BEFORE), then `DELETE /playlist/<id>/tracks {indexes:[index], version}` via `enqueue`; ledger tracks confirmed order; success: `invalidatePlaylists()`.
 - N: `PlModel.removeAt` (`:576-602`) → `Core::playlist_cut` (memory) → `enqueue{saveCut}` → `Core::playlist_save_cut` → `DELETE …/tracks {indexes:[i], version}` (`wire.rs:395`). Does NOT call `flushOrder()` first (W calls `queueOrder()` first) — the lane is FIFO but a drag still in its 400 ms window is sent AFTER the delete: UNSURE whether `armOrderSave`'s later `saveOrder` then sends the order of the post-delete rows (it re-reads `state.rows()` at send time, so the order is consistent but the index was resolved by the server against the pre-reorder order ⇒ possible wrong-row delete). **RISK, needs a test.**
-- Status: **DIFFERENT** (ordering of a pending reorder vs a remove; no `/me/playlists` refresh). Proven by: `real_playlists.rs:234` count 1 and checks exactly the cut rows disappeared (cut done with no pending reorder).
+- Status (2026-12-21): request **SAME** (DELETE `{indexes, version}` then the debounced GET); still **DIFFERENT** for a pending reorder vs a remove (Kotlin, untouched). Proven by: ``nz-core/tests/wire_playlists.rs::remove_track_sends_what_the_web_sends` (no pending reorder); `real_playlists.rs` cut rows.
 
 **20. Delete a playlist**
 - W: `Pl.svelte:767-787` confirm; `DELETE /playlist/<id>` (NO version, no body); `removePlaylistLocal`, `invalidatePlaylists()`; 404 ⇒ treated as gone.
 - N: `PlModel.delete` → `Core::playlist_delete` → `DELETE /playlist/<id>` with `{}` body, no version (`wire.rs:442`, `nz-api/pl:63`); 404 ⇒ leaves; `NzLibrary.after(Playlists)`.
-- Status: **SAME** (`{}` body is the only difference). Proven by: `real_playlists.rs:489` count 1.
+- Status (2026-12-21): **SAME** (body-less DELETE since lot 0, then the debounced GET). Proven by: ``nz-core/tests/wire_playlists.rs::delete_sends_what_the_web_sends`.
 
 **21. Favourite a playlist (heart on a read-only/shared playlist page)**
 - W: `Pl.svelte:613-616` `POST /favorite/playlist {id|deezer_id, on, title…}` via `toggleEntityFavorite`.
@@ -158,19 +158,19 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 
 ### C. Folders (Bibliothèque)
 
-**28. Create folder** — W `actions.js:368-399`: offline guard; local id `crypto.randomUUID`; `POST /playlist-folders {id,title}`. N `Core::create_folder` (`library/mod.rs:634-672`) → `tree_now()` (disk tree or ONE `GET /me/playlists`) then `POST /playlist-folders {id,title}`. **SAME** request (+possible 1 GET if the device has no tree). Proven by: `real_playlists.rs:272` count 1.
+**28. Create folder** — W `actions.js:368-399`: offline guard; local id `crypto.randomUUID`; `POST /playlist-folders {id,title}`. N `Core::create_folder` (`library/mod.rs:634-672`) → `tree_now()` (disk tree or ONE `GET /me/playlists`) then `POST /playlist-folders {id,title}`. **SAME** (client id, `{id,title}`; the tree comes from the memo, 0 GET). Proven by: ``nz-core/tests/wire_playlists.rs::folder_create_sends_what_the_web_sends`.
 
-**29. Rename folder** — W `PATCH /playlist-folders/<id> {title}` (`actions.js:401-425`). N `rename_folder` → same. **SAME**. Proven: `real_playlists.rs` (count 1).
+**29. Rename folder** — W `PATCH /playlist-folders/<id> {title}` (`actions.js:401-425`). N `rename_folder` → same. **SAME**. Proven: ``nz-core/tests/wire_playlists.rs::folder_rename_sends_what_the_web_sends`.
 
-**30. Delete folder** — W `DELETE /playlist-folders/<id>` (no body), toast « Annuler » 8 s. N `delete_folder` → `DELETE` with `{}` body. **SAME** (body `{}`). Proven: count 1.
+**30. Delete folder** — W `DELETE /playlist-folders/<id>` (no body), toast « Annuler » 8 s. N `delete_folder` → body-less `DELETE`. **SAME**. Proven: ``nz-core/tests/wire_playlists.rs::folder_delete_sends_what_the_web_sends`.
 
-**31. Undo folder deletion (« Annuler »)** — W `actions.js:468-490` `restoreFolder`: `POST /playlist-folders {id, title}` then `PUT /playlist-folders/<id>/order {playlists:[restoredOrder]}` (order taken from the DELETE answer's `playlists`). N: **not ported** (`LibraryModel.kt` doc: "« Annuler » is NOT ported"). **MISSING**. Proven: none.
+**31. Undo folder deletion (« Annuler »)** — W `actions.js:468-490` `restoreFolder`: `POST /playlist-folders {id, title}` then `PUT /playlist-folders/<id>/order {playlists:[restoredOrder]}` (order taken from the DELETE answer's `playlists`). N: **not ported** (`LibraryModel.kt` doc: "« Annuler » is NOT ported"). **MISSING** (still, 2026-12-21: a UI feature, not a wire fix). Proven: none.
 
-**32. Reorder folders** — W `reorderFolders` → debounced **400 ms per key**, last order wins, ONE `PUT /playlist-folders/order {folders:[ids]}`; failure ⇒ notice « Ordre non enregistré · Réessayer »; `flushPlaylistFolderOrders` on leave (`actions.js:322-366,492-499`, `Library.svelte:243`). N `LibModel.writeFolderOrder` (`:976-1006`): NO debounce — the first gesture sends a `PUT /playlist-folders/order` **immediately**, gestures made while it flies are coalesced into ONE more PUT. Success of the first overwrites tree with its (older) answer unless pending is empty. **DIFFERENT**: 3 quick taps ⇒ W 1 PUT, N 2 PUTs (1 + the latest). Proven: `real_playlists.rs` count 1 for a single reorder only.
+**32. Reorder folders** — W `reorderFolders` → debounced **400 ms per key**, last order wins, ONE `PUT /playlist-folders/order {folders:[ids]}`; failure ⇒ notice « Ordre non enregistré · Réessayer »; `flushPlaylistFolderOrders` on leave (`actions.js:322-366,492-499`, `Library.svelte:243`). N `LibModel.writeFolderOrder` (`:976-1006`): NO debounce — the first gesture sends a `PUT /playlist-folders/order` **immediately**, gestures made while it flies are coalesced into ONE more PUT. Success of the first overwrites tree with its (older) answer unless pending is empty. **DIFFERENT** for bursts (Kotlin, untouched): 3 quick taps ⇒ W 1 PUT, N 2 PUTs (1 + the latest). A single reorder is **SAME** (one PUT `{folders}`, no GET). Proven: ``nz-core/tests/wire_playlists.rs::folder_reorder_sends_what_the_web_sends`.
 
-**33. Reorder playlists inside a folder/root** — W `PUT /playlist-folders/{<id>|root}/order {playlists:[ids]}` debounced 400 ms per container (`actions.js:501-506`). N `Core::reorder_container` same route/body, same immediate-first/coalesce behaviour as row 32. **DIFFERENT** (as 32). Body ids: N builds from the on-disk tree (`tree_now()`), W from the live store (partial lists are safe — server appends omitted residents, `playlist_folders.py:29-35`).
+**33. Reorder playlists inside a folder/root** — W `PUT /playlist-folders/{<id>|root}/order {playlists:[ids]}` debounced 400 ms per container (`actions.js:501-506`). N `Core::reorder_container` same route/body, same immediate-first/coalesce behaviour as row 32. **DIFFERENT** for bursts (as 32), single gesture SAME. Body ids: N builds from the memo (`tree_now()`, the web's live store since 2026-12-21), W from the live store (partial lists are safe — server appends omitted residents, `playlist_folders.py:29-35`).
 
-**34. Move a playlist to a folder / « Retirer du dossier » (Library sheet, playlist page ⋯, MoveToFolderSheet)** — W `movePlaylistTo` (`actions.js:508-535`): no-op if already there; offline ⇒ no request; ONE `PUT /playlist-folders/{<target>|root}/order {playlists:[…others, pid]}`. N `Core::move_playlist_to` (`library/mod.rs:816-865`) same ONE PUT, same body construction; no-op if already there. **SAME**. The playlist page's folder model (`PlaylistFolders.kt`) reads the tree with `cachedLibraryPlaylists()` else one `GET /me/playlists` (W: store, already loaded). Proven: `real_playlists.rs:302,356` count 1 each.
+**34. Move a playlist to a folder / « Retirer du dossier » (Library sheet, playlist page ⋯, MoveToFolderSheet)** — W `movePlaylistTo` (`actions.js:508-535`): no-op if already there; offline ⇒ no request; ONE `PUT /playlist-folders/{<target>|root}/order {playlists:[…others, pid]}`. N `Core::move_playlist_to` (`library/mod.rs:816-865`) same ONE PUT, same body construction; no-op if already there. **SAME** (2026-12-21: the page's folder model reads the memo, 0 GET, like the web's store). Proven: ``nz-core/tests/wire_playlists.rs::move_to_folder_sends_what_the_web_sends` (failed on the old core: a GET before the PUT).
 
 **35. Create folder from the move sheet (« Nouveau dossier » while moving)** — W `MoveToFolderSheet` → `createFolder` then `movePlaylistTo` = POST + PUT. N `PlaylistFolderModel.createAndMove` → `createFolder` + `move`. **SAME** (POST then PUT). Proven: none for the combined flow.
 
@@ -192,7 +192,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 
 **42. Public link tab: read / create / revoke**
 - W `ExportSheet.svelte:84-130`: on open (owner/admin only) `GET /playlist/<id>/share`; « Créer » `POST /playlist/<id>/share {}`; « Révoquer » `DELETE /playlist/<id>/share`.
-- N `ExportController.loadLink/createLink/revokeLink` → `Core::playlist_share/create_share/revoke_share` → same three routes (`{}` bodies; ttl None ⇒ `{}`). **SAME**. Proven: `real_playlists.rs:464,479` count 1 each (create, revoke; GET read counted in 464 region).
+- N `ExportController.loadLink/createLink/revokeLink` → `Core::playlist_share/create_share/revoke_share` → same three routes (create `{}`, revoke body-less). **SAME**. Proven: ``nz-core/tests/wire_playlists.rs::share_create_sends_what_the_web_sends`, `share_revoke_sends_what_the_web_sends`.
 
 **43. Entity-menu « share playlist link »** — N only: `Core::share_link("playlist", id)` (`actions/mod.rs:608-630`, `actions/wire.rs:204`) = `GET /playlist/<id>/share`, then `POST` if none. W has no such menu entry (link is minted only from the export sheet's button). **NATIVE-ONLY**. Proven: none.
 
@@ -252,13 +252,13 @@ Actions inventoried: **51 entries** (rows numbered 1-55; 7/8, 11/12 and 38-40 ar
 
 | Status | Count | Rows |
 |---|---|---|
-| SAME | 26 | 5, 7/8, 9, 11/12, 14, 16, 17, 18, 20, 23, 24, 28, 29, 30, 34, 35, 37, 38-40, 41, 42, 44, 46, 49, 50, 51, 53 |
-| DIFFERENT | 16 | 1, 3, 6, 13, 15, 19, 22, 25, 26, 32, 33, 47, 48, 52, 54, 55 |
-| MISSING | 6 | 2, 4, 10, 21, 31, 45 |
+| SAME | 30 | 2, 3, 4, 5, 7/8, 9, 11/12, 13, 14, 16, 17, 18, 20, 23, 24, 28, 29, 30, 34, 35, 37, 38-40, 41, 42, 44, 46, 49, 50, 51, 53 |
+| DIFFERENT | 14 | 1, 6, 15, 19, 22, 25, 26, 32, 33, 47, 48, 52, 54, 55 |
+| MISSING | 4 | 10, 21, 31, 45 |
 | NATIVE-ONLY | 3 | 27, 36, 43 |
 | UNSURE (flagged inside rows, not a status of their own) | 4 | 3 (does the Library re-read after navigation?), 19 (reorder/remove race), 52 (server background gate on /export), 54 (offline lane) |
 
-Primary status only: several SAME rows carry a secondary delta (missing `/me/playlists` refresh, row 3; not gated on fresh copy, row 26; body `{}` on DELETEs).
+Updated 2026-12-21 (rows 1-5, 13, 14, 17-20, 28-34, 42: the playlist-list lifecycle ported into the core, each proven by a `wire_playlists.rs` test). Primary status only: several SAME rows carry a secondary delta (missing `/me/playlists` refresh, row 3; not gated on fresh copy, row 26; body `{}` on DELETEs).
 
 ## 3. Proof situation
 

@@ -1,0 +1,36 @@
+{
+  "action": "playlists/remove-track",
+  "web": "webapp/src/routes/Playlist.svelte:709 removeAt (PlaylistTracks.svelte « Retirer de la playlist »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/1bcd81f9-a3bb-452d-a4da-3f77d7ed09dc/tracks",
+      "q": {},
+      "b": [
+        "indexes",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

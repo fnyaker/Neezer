@@ -1,0 +1,39 @@
+{
+  "action": "playlists/open",
+  "web": "webapp/src/routes/Playlist.svelte:450 (load → api.swr('/playlist/'+id)), from Library.svelte card",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/playlist/88c4f569-2aa3-4f38-92a7-f8fe53f04da0",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/88c4f569-2aa3-4f38-92a7-f8fe53f04da0/recommendations",
+      "q": {
+        "limit": [
+          "12"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

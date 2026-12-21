@@ -48,15 +48,6 @@ pub(super) fn seg(value: &str) -> String {
     out
 }
 
-/// `GET` one path as text, on the `User` lane. The raw body is what the picker
-/// keeps on disk, so a cached list and a fresh one go through the same parser.
-pub(super) async fn fetch_text(api: &Api, path: &str) -> Result<String, CoreError> {
-    let bytes = api.bytes(Lane::User, path).await?;
-    String::from_utf8(bytes).map_err(|error| CoreError::Internal {
-        detail: format!("{path} : {error}"),
-    })
-}
-
 /// `POST /api/favorite` — star or unstar one title. The server resolves the
 /// reference the way `trackkey.js#trackRef` names it (a row UUID, or a
 /// catalogue's provider id).

@@ -364,6 +364,15 @@ impl NzCore {
         self.core.set_foreground(visible);
     }
 
+    /// The app came back to the foreground: the SPA's `refreshPlaylistsIfStale`
+    /// on `focus` — one `GET /api/me/playlists` when the list in memory was
+    /// last asked for more than a minute ago, none offline or while one flies.
+    /// Never blocks (an atomic check, then a task on the core's runtime): it is
+    /// called from Kotlin's main thread.
+    pub fn refresh_playlists_if_stale(&self) {
+        self.core.refresh_playlists_if_stale();
+    }
+
     pub fn subscribe_session(&self, listener: Box<dyn SessionListener>) {
         self.core
             .subscribe_session(Arc::new(SessionSinkAdapter(Arc::from(listener))));

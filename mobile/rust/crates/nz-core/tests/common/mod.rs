@@ -196,14 +196,25 @@ impl Bench {
                     .iter()
                     .any(|prefix| wire.p.starts_with(prefix.as_str()))
         };
+        // The web's half ends once the page went QUIET (`run.mjs`, `QUIET_MS`):
+        // the same here, so a request the core sends late (a refresh, a
+        // re-read) is in the recording instead of after it. Lines are counted
+        // on the file, which the server appends as each answer leaves.
         let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = usize::MAX;
+        let mut since = Instant::now();
         let got = loop {
             let got: Vec<Wire> = self
                 .wire_since(mark, 0)
                 .into_iter()
                 .filter(counted)
                 .collect();
-            if got.len() >= expected.len() || Instant::now() >= deadline {
+            if got.len() != seen {
+                seen = got.len();
+                since = Instant::now();
+            }
+            let quiet = since.elapsed() >= WIRE_QUIET;
+            if (got.len() >= expected.len() && quiet) || Instant::now() >= deadline {
                 break got;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -218,6 +229,35 @@ impl Bench {
         );
     }
 
+    /// Waits, on the wire log (never a sleep), until the core's offline warm
+    /// read every playlist of `ids` after `from` (`library/life.rs#warm`) —
+    /// the recorder's own wait before each action (`run.mjs#warmWatch`), so a
+    /// contract never catches the warm in the middle of an action.
+    pub fn wait_warm(&self, from: usize, ids: &[String]) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let lines = self.wire_since(from, 0);
+            let missing: Vec<&String> = ids
+                .iter()
+                .filter(|id| {
+                    !lines.iter().any(|line| {
+                        line.m == "GET"
+                            && line.p == format!("/api/playlist/{id}")
+                            && line.h.contains_key("X-NS-Background")
+                    })
+                })
+                .collect();
+            if missing.is_empty() {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the core's playlist warm never read {missing:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -225,6 +265,14 @@ impl Bench {
     /// The seed's small playlist (the bench's `ids.small`).
     pub fn small_playlist(&self) -> String {
         self.ids["small"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the bench printed no playlist id: {}", self.ids))
+            .to_owned()
+    }
+
+    /// The seed's big playlist (`ids.big`, « Playlist 0 »).
+    pub fn big_playlist(&self) -> String {
+        self.ids["big"]
             .as_str()
             .unwrap_or_else(|| panic!("the bench printed no playlist id: {}", self.ids))
             .to_owned()
@@ -298,6 +346,9 @@ pub async fn raw_client(bench: &Bench, user: &str) -> nz_api::Api {
     api.login(user, PASSWORD).await.expect("a raw login");
     api
 }
+
+/// `run.mjs`'s `QUIET_MS`: no new request for this long = the action is over.
+pub const WIRE_QUIET: Duration = Duration::from_millis(1500);
 
 static WIRE_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

@@ -1,0 +1,26 @@
+{
+  "action": "playlists/folder-rename",
+  "web": "webapp/src/lib/actions.js:401 renameFolder (FolderSheet.svelte, from Library.svelte sectionMenu)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PATCH",
+      "p": "/api/playlist-folders/ec2a0fd5-1359-4d0f-952a-6731ee324bde",
+      "q": {},
+      "b": [
+        "title"
+      ],
+      "h": {}
+    }
+  ]
+}

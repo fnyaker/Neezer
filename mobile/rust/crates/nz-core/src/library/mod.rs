@@ -52,10 +52,16 @@
 //! they draw and asks them by their MB0 stubs. Uploading NEW files from the
 //! phone is not ported (see the lot's section of the note for the cause).
 
+mod life;
 mod store;
 #[cfg(test)]
 mod testing;
 mod wire;
+
+pub use life::{
+    FOCUS_AGE, ListLife, REFRESH_DELAY, WARM_BUSY_GAP, WARM_GAP, WARM_MAX, WARM_MAX_AGE,
+    WARM_START_DELAY,
+};
 
 use std::sync::Arc;
 
@@ -68,6 +74,10 @@ use crate::lists::Row;
 
 /// The tag every request of this area is counted under (`NzCore::stats`).
 pub const TAG_LIBRARY: &str = "library";
+
+/// The offline warm of the playlists (`library/life.rs`): nobody tapped it, so
+/// it is not any screen's cost.
+pub const TAG_WARM: &str = "warm";
 
 /// How many history events one page asks for (`History.svelte#PAGE`).
 pub const HISTORY_PAGE: u32 = 50;
@@ -592,29 +602,24 @@ pub struct HistoryPage {
 impl Core {
     // -- playlists and folders ------------------------------------------------
 
-    /// The playlist tree as this device last saw it — the CACHE directory's
-    /// copy, no request.
+    /// The playlist tree as this device last saw it — the list this process
+    /// holds, else the CACHE directory's copy; no request.
     pub fn cached_library_playlists(&self) -> Option<LibraryTree> {
+        if let Some(list) = self.kept_playlist_list() {
+            return Some(tree_of(&list));
+        }
         let body = store::read(self, store::PLAYLISTS, "")?;
         let answer = wire::parse_playlists(&body).ok()?;
         Some(tree_of(&answer))
     }
 
-    /// `GET /api/me/playlists` — the SPA's own route, on the `User` lane, one
-    /// request; the answer is kept for the next visit.
+    /// `userPlaylists()`: the tree this process holds (**0 requests**), or ONE
+    /// `GET /api/me/playlists` on the `User` lane — the first time, and after a
+    /// write changed it (`library/life.rs`). Every caller asking while it flies
+    /// shares it; the answer is kept for the next visit and a restart.
     pub async fn library_playlists(&self) -> Result<LibraryTree, CoreError> {
-        let api = self.api()?;
-        let api = Arc::new(api.with_tag(TAG_LIBRARY));
-        let before = traffic(&api);
-        let answer = async {
-            let body = wire::fetch_playlists(&api).await?;
-            let parsed = wire::parse_playlists(&body)?;
-            keep(self, store::PLAYLISTS, "", &body);
-            Ok::<_, CoreError>(tree_of(&parsed))
-        }
-        .await;
-        note_traffic(self, &api, before);
-        answer
+        let list = self.playlist_list_now().await?;
+        Ok(tree_of(&list))
     }
 
     /// Whether this server has the playlist-folder routes at all (rule 7): one
@@ -1044,7 +1049,14 @@ impl Core {
         let before = traffic(&api);
         let answer = api.sync_status().await;
         note_traffic(self, &api, before);
-        answer.map(|status| status.running).map_err(CoreError::from)
+        let running = answer
+            .map(|status| status.running)
+            .map_err(CoreError::from)?;
+        // `actions.js#syncFromDeezer`: the sync is over, the lists refetch.
+        if !running {
+            self.invalidate_playlists();
+        }
+        Ok(running)
     }
 
     /// The dislikes as this device last saw them.
@@ -1171,6 +1183,8 @@ impl Core {
     /// this device never opened the leaf (the SPA's `userPlaylists()` would ask
     /// it too).
     async fn tree_now(&self) -> Result<LibraryTree, CoreError> {
+        // The list in memory even when a refresh waits: the SPA's folder writes
+        // work on its store as it stands (`actions.js#createFolder`).
         match self.cached_library_playlists() {
             Some(tree) => Ok(tree),
             None => self.library_playlists().await,
@@ -1180,6 +1194,17 @@ impl Core {
     /// Keeps the optimistic tree on the device: the next visit — and a restart —
     /// paints what the person just did, before any request answers.
     fn keep_tree(&self, tree: &LibraryTree) {
+        // What the server said of each playlist and the tree does not carry (a
+        // version, a description): kept from the list in memory.
+        let known: std::collections::HashMap<String, nz_model::Playlist> = self
+            .kept_playlist_list()
+            .map(|list| {
+                list.playlists
+                    .iter()
+                    .map(|playlist| (playlist.id.as_str().to_owned(), playlist.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let answer = PlaylistList {
             folders: tree
                 .folders
@@ -1206,7 +1231,7 @@ impl Core {
                     nb_tracks: playlist.tracks,
                     folder_id: playlist.folder_id.clone(),
                     position: playlist.position,
-                    ..nz_model::Playlist::default()
+                    ..known.get(&playlist.id).cloned().unwrap_or_default()
                 })
                 .collect(),
         };
@@ -1218,6 +1243,9 @@ impl Core {
             }
         };
         keep(self, store::PLAYLISTS, "", &body);
+        // The SPA's folder writes patch its `playlists`/`playlistFolders` stores
+        // and refetch nothing: the list in memory says what the person did.
+        self.patch_playlist_list(answer);
     }
 }
 
@@ -1248,6 +1276,8 @@ struct RestoreTree<'a> {
     core: &'a Core,
     /// The body before the write; `None` when the device had no copy.
     previous: Option<String>,
+    /// The list in memory before the write.
+    memo: Option<Arc<PlaylistList>>,
     armed: bool,
 }
 
@@ -1256,6 +1286,7 @@ impl<'a> RestoreTree<'a> {
         RestoreTree {
             core,
             previous: store::read(core, store::PLAYLISTS, ""),
+            memo: core.kept_playlist_list(),
             armed: true,
         }
     }
@@ -1271,6 +1302,7 @@ impl Drop for RestoreTree<'_> {
         if !self.armed {
             return;
         }
+        self.core.restore_playlist_list(self.memo.take());
         match self.previous.as_deref() {
             Some(body) => keep(self.core, store::PLAYLISTS, "", body),
             None => store::forget(self.core, store::PLAYLISTS, ""),

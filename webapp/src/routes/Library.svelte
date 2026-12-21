@@ -24,6 +24,7 @@
   import {
     userPlaylists,
     loadMyFavorites,
+    loadUploadUsage,
     runDeezerSync,
     upsertPlaylistLocal,
     deleteFolder,
@@ -121,9 +122,9 @@
   // are unlimited). Null until loaded.
   let usage = null;
   $: usagePct = usage && usage.quota ? Math.min(100, (usage.used / usage.quota) * 100) : 0;
-  async function loadUsage() {
+  async function loadUsage(force = false) {
     try {
-      usage = await api.uploadUsage();
+      usage = await loadUploadUsage(force);
     } catch {
       usage = null;
     }
@@ -491,7 +492,7 @@
       else if (r.skipped && r.skipped.length)
         toasts.push(`${r.skipped.length} ignoré(s) (format non géré)`, "error");
       await loadLocal();
-      await loadUsage();
+      await loadUsage(true);
       choose("local");
     } catch (e) {
       toasts.push(e?.status === 413 ? e.message : "Échec de l'import", "error");

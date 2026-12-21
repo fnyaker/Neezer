@@ -1,0 +1,37 @@
+{
+  "action": "playlists/rename",
+  "web": "webapp/src/routes/Playlist.svelte:626 saveMeta (⋯ « Renommer »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PATCH",
+      "p": "/api/playlist/6eeb56c2-96bf-4ff5-91d9-47288d538f82",
+      "q": {},
+      "b": [
+        "description",
+        "title",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

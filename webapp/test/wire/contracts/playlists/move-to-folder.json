@@ -1,0 +1,26 @@
+{
+  "action": "playlists/move-to-folder",
+  "web": "webapp/src/lib/actions.js:508 movePlaylistTo (MoveToFolderSheet.svelte, from Playlist.svelte ⋯ « Déplacer vers un dossier… »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/playlist-folders/1fc0530c-2366-4512-9dcf-8f0d900bcd9f/order",
+      "q": {},
+      "b": [
+        "playlists"
+      ],
+      "h": {}
+    }
+  ]
+}

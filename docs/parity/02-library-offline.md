@@ -285,3 +285,21 @@ Real-server proof coverage: 0 of 43 actions have a test that checks the request 
 - A12/A42: play-from-library and prefetch-archive conditions belong to the player inventory; only the request shape was read here.
 - A21/A23: native sends the Deezer number as stream id for Deezer rows (`Resolved::push` uses `track.deezer_id`); the server accepts both, but the paths differ from the web's UUID. Whether uploaded/local rows (deezer_id = UUID per `nz-model/track.rs`) download correctly on native was not exercised.
 - No request log of either client was captured; every claim is from code reading (file:line above).
+
+## Constat du lot 1 (2026-12-21) — à traiter dans ce lot
+
+**Défaut des deux côtés, web d'abord.** Chaque montage de la Bibliothèque web relit `GET /me/favorites`
+et `GET /upload/usage`, quel que soit l'onglet ouvert (`Library.svelte:421-425`), y compris en y
+revenant après la suppression d'une playlist. Le commentaire du SPA lui-même (`actions.js:664`) dit
+que `/me/favorites` coûte au serveur deux allers-retours Deezer : sur un lien mobile lent, c'est le
+coût de la règle 3, payé à chaque visite. Les deux lectures partent dans le même tick et arrivent
+dans un ordre ou l'autre (1 fois sur 4). Le contrat `playlists/delete` les ignore pour cette raison
+(elles sont le coût d'« ouvrir la Bibliothèque », pas de la suppression) ; le contrat
+`library/open` de ce lot doit trancher : ne lire que ce que l'onglet montre, et le natif suit.
+
+**Corrigé côté web (lot 1, à la demande du propriétaire).** Les deux lectures suivent la règle que
+la liste des playlists suit déjà (`PLAYLIST_FOCUS_AGE`) : une copie de moins d'une minute est la
+vérité (`FAVORITES_FRESH_AGE`, `USAGE_FRESH_AGE` dans `actions.js`) ; un cœur la corrige sur place,
+un envoi de fichiers relit le quota à l'instant. Prouvé par le contrat `library/revisit` (revenir
+d'une playlist à la Bibliothèque) : 2 requêtes avec l'ancien SPA, 0 avec le nouveau. Le natif ne
+lit déjà que la feuille ouverte (ligne 1) ; son contrat est pour ce lot.
