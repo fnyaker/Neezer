@@ -424,10 +424,15 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
     );
 
     // -- members: invite, change the role, remove ----------------------------
+    // Opening the sheet costs NOTHING (the page carries the list, on both sides:
+    // `PlaylistModel.openMembers`, `PlaylistMembersSheet.svelte` — proven by
+    // `wire_playlists.rs::opening_the_members_sheet_sends_nothing_like_the_web`).
+    // This ONE `GET …/members` is the re-read the live probe asks when it sees
+    // the members move (`PlaylistModel.probe`, row 22 of docs/parity/01).
     let members = costs!(
         core,
         1,
-        "open the members sheet",
+        "re-read the members (the probe saw them move)",
         core.playlist_members(&with_tracks.id).await
     )
     .expect("GET /api/playlist/<id>/members");

@@ -1,0 +1,46 @@
+{
+  "action": "playlists/reorder-then-remove",
+  "web": "webapp/src/routes/Playlist.svelte:720 removeAt → queueOrder before the DELETE",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/playlist/966d209c-1ba5-496d-815a-261767bbcb2f/order",
+      "q": {},
+      "b": [
+        "tracks",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/966d209c-1ba5-496d-815a-261767bbcb2f/tracks",
+      "q": {},
+      "b": [
+        "indexes",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

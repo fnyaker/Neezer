@@ -865,8 +865,9 @@ fun PlaylistRenameSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
 
 /**
  * « Ajouter des titres » (`AddTracksSheet.svelte`): the library searched, the rows
- * already in the playlist marked, and one « Ajouter » that appends every picked
- * row in ONE request.
+ * already in the playlist marked, and a tap on a row IS the add — one request per
+ * title, the row ticked at once, the sheet left open for the next one (the
+ * picker's grammar: dismissing it never loses a pick).
  *
  * The sheet asks MB6's own search (`searchTracks`), never a copy of the library:
  * a 4 000-row playlist plus an 8 000-row library is not something a phone holds
@@ -876,13 +877,12 @@ fun PlaylistRenameSheet(state: PlaylistModel.State, actions: PlaylistSheetAction
 fun AddTracksSheet(
     state: PlaylistModel.State,
     onTerm: (String) -> Unit,
-    onAdd: (List<uniffi.nz_ffi.TrackRow>) -> Unit,
+    onAdd: (uniffi.nz_ffi.TrackRow) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val add = state.add ?: return
     val colors = Sillon.colors
-    val picked = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<uniffi.nz_ffi.TrackRow>() }
     NzSheet(visible = true, onDismiss = onDismiss, modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Ajouter des titres", style = Sillon.type.titleSmall, color = colors.tx)
@@ -917,16 +917,14 @@ fun AddTracksSheet(
         LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
             items(add.rows, key = { it.key }) { row ->
                 val already = row.key in add.existing
-                val chosen = picked.any { it.key == row.key }
+                val chosen = row.key in add.added
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = NzMinTouchTarget)
                         .clip(RoundedCornerShape(NzRadius.field))
                         .background(if (chosen) colors.s2 else colors.s1)
-                        .clickable(enabled = !already, role = Role.Checkbox) {
-                            if (chosen) picked.removeAll { it.key == row.key } else picked.add(row)
-                        }
+                        .clickable(enabled = !already && !chosen, role = Role.Checkbox) { onAdd(row) }
                         .padding(horizontal = NzSpacing.s),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
@@ -955,15 +953,6 @@ fun AddTracksSheet(
                     }
                 }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            NzButton(text = "Annuler", onClick = onDismiss, kind = NzButtonKind.Secondary)
-            NzButton(
-                text = if (picked.size > 1) "Ajouter ${picked.size} titres" else "Ajouter",
-                onClick = { onAdd(picked.toList()) },
-                glyph = NzGlyph.Plus,
-                enabled = picked.isNotEmpty(),
-            )
         }
     }
 }

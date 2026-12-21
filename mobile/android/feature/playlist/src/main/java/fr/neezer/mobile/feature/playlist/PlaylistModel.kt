@@ -187,6 +187,8 @@ class PlaylistModel(
         val failure: String? = null,
         /** The keys already in the playlist: they are shown, not addable. */
         val existing: Set<String> = emptySet(),
+        /** The keys this opening added (ticked at the tap, `AddTracksSheet`'s `added`). */
+        val added: Set<String> = emptySet(),
     )
 
     private val _state = MutableStateFlow(State())
@@ -630,6 +632,13 @@ class PlaylistModel(
             val order = runCatching { withContext(io) { service.cut(state.id, listOf(at)) } }
                 .getOrNull() ?: return@launch
             _state.update { it.copy(rows = order.rows, wake = it.wake + 1) }
+            // `Playlist.svelte#removeAt` → `queueOrder()`: the core's cut took the
+            // order a drag left unsent, and `saveCut` sends it BEFORE the `DELETE`
+            // (the server reads the index on its own order). The armed save has
+            // nothing left to send.
+            orderJob?.cancel()
+            orderJob = null
+            orderPending = false
             enqueue { saveCut(at) }
         }
     }
@@ -648,15 +657,23 @@ class PlaylistModel(
         }
     }
 
-    /** Appends the rows the sheet (or a suggestion) handed over; one request. */
-    fun addTracks(tracks: List<TrackRow>) {
+    /**
+     * Appends the rows a suggestion (or a tap in « Ajouter des titres ») handed
+     * over; one request. [done] hears whether the server took them (a refusal or
+     * a conflict: `false`).
+     */
+    fun addTracks(tracks: List<TrackRow>, done: (Boolean) -> Unit = {}) {
         val state = _state.value
-        if (!state.editable || tracks.isEmpty()) return
+        if (!state.editable || tracks.isEmpty()) {
+            done(false)
+            return
+        }
         writeScope.launch {
             freshen(state.id)
             val order = runCatching { withContext(io) { service.append(state.id, tracks) } }
                 .getOrNull()
             if (order == null) {
+                done(false)
                 toast("L'ajout a échoué.") { addTracks(tracks) }
                 return@launch
             }
@@ -666,6 +683,7 @@ class PlaylistModel(
                 try {
                     val write = withContext(io) { service.saveAppend(state.id) }
                     adopt(write.page)
+                    done(write.conflict == null)
                     if (write.conflict != null) {
                         conflicted(write.conflict)
                     } else {
@@ -678,6 +696,7 @@ class PlaylistModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    done(false)
                     refreshRows()
                     toast("L'ajout a échoué : ${NzErrors.text(e)}") { addTracks(tracks) }
                 }
@@ -1083,10 +1102,22 @@ class PlaylistModel(
         }
     }
 
-    /** The sheet's own « Ajouter »: the picked rows, then the sheet closes. */
-    fun addChosen(rows: List<TrackRow>) {
-        closeAddTracks()
-        addTracks(rows)
+    /**
+     * A tap on a row of « Ajouter des titres »: THAT title is added now, one
+     * `POST …/tracks {tracks:[ref], version}` per tap, and the sheet stays open
+     * (`AddTracksSheet.svelte#add` → `Playlist.svelte#onAdded`). The row ticks at
+     * once; a refusal un-ticks it. A tap on a row already added does nothing.
+     */
+    fun addFromSheet(row: TrackRow) {
+        val sheet = _state.value.add ?: return
+        if (row.key in sheet.existing || row.key in sheet.added) return
+        tick(row.key, on = true)
+        addTracks(listOf(row)) { ok -> if (!ok) tick(row.key, on = false) }
+    }
+
+    private fun tick(key: String, on: Boolean) = _state.update { current ->
+        val sheet = current.add ?: return@update current
+        current.copy(add = sheet.copy(added = if (on) sheet.added + key else sheet.added - key))
     }
 
     // -- play -------------------------------------------------------------------
@@ -1134,20 +1165,28 @@ class PlaylistModel(
         player.play(listOf(row), "radio", "track:${row.id}")
     }
 
-    fun playAll() {
-        val state = _state.value
-        val rows = state.rows ?: return
-        val page = pageRows(rows)
-        if (page.isEmpty()) return
-        player.play(page, "playlist", state.id)
-    }
+    /**
+     * « Lire »: the WHOLE list in its natural order, whatever the search or the
+     * sort shows (`Playlist.svelte` plays `data.tracks`) — a fresh handle on the
+     * core's rows, not the filtered projection on screen.
+     */
+    fun playAll() = playWhole(shuffle = false)
 
-    fun shufflePlay() {
+    /** « Mélanger »: the whole list too, shuffled by the player (`shufflePlay(data.tracks)`). */
+    fun shufflePlay() = playWhole(shuffle = true)
+
+    private fun playWhole(shuffle: Boolean) {
         val state = _state.value
-        val rows = state.rows ?: return
-        val page = pageRows(rows)
-        if (page.isEmpty()) return
-        player.shuffle(page, "playlist", state.id)
+        val shown = state.rows ?: return
+        scope.launch {
+            val page = withContext(io) { pageRows(service.rows(state.id) ?: shown) }
+            if (page.isEmpty()) return@launch
+            if (shuffle) {
+                player.shuffle(page, "playlist", state.id)
+            } else {
+                player.play(page, "playlist", state.id)
+            }
+        }
     }
 
     /** The rows of the whole list, in pages: 4 000 rows cross 64 at a time. */
@@ -1315,8 +1354,8 @@ class PlaylistModel(
         /** One page of rows when a whole list has to cross (the queue's window). */
         private const val LIST_PAGE = 64
 
-        /** The add-tracks box's own beat (the same 250 ms a search waits). */
-        const val ADD_DEBOUNCE_MS = 250L
+        /** The add-tracks box's own beat (`AddTracksSheet.svelte`'s 280 ms). */
+        const val ADD_DEBOUNCE_MS = 280L
     }
 }
 

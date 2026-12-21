@@ -667,6 +667,38 @@ def seed_admin(app, users, invite_count):
         }
 
 
+def seed_member_playlist(app):
+    """A playlist 'bench' is only a MEMBER of: « Playlist partagée », owned by
+    ``proprio`` (a second account, ``BENCH_PASSWORD``), with 'bench' as an
+    editor and four of the library's titles. What « Quitter la playlist » and
+    the collaborators sheet act on; every other seeded playlist is bench's own.
+    """
+    from neezer.db import Playlist, PlaylistMember, PlaylistTrack, Track, User, now
+    from neezer.managers.user import UserManager, encrypt_password
+
+    crypt, salt = UserManager._hash_fields(BENCH_PASSWORD)
+    with app.app_context():
+        bench = User.get(name="bench")
+        owner = User.create(
+            name="proprio",
+            name_key="proprio",
+            password=crypt,
+            salt=salt,
+            password_clear=encrypt_password(BENCH_PASSWORD),
+            admin=False,
+            onboarding_step="done",
+        )
+        pl = Playlist.create(user=owner, name="Playlist partagée")
+        rows = list(Track.select(Track.id).order_by(Track.id).limit(4))
+        PlaylistTrack.insert_many(
+            [{"playlist": pl.id, "track": t.id, "index": k} for k, t in enumerate(rows)]
+        ).execute()
+        stamp = now()
+        PlaylistMember.create(playlist=pl, user=owner, role="owner", added=stamp)
+        PlaylistMember.create(playlist=pl, user=bench, role="editor", added=stamp)
+        return {"id": str(pl.id), "owner": "proprio"}
+
+
 def _silent_wav(path, seconds=1):
     """A silent WAV: the routes that matter here only check that the archived
     file exists (the bench answers /api/stream itself)."""
@@ -1314,6 +1346,12 @@ def main():
         "([[label, score, head, proto]]) instead of []",
     )
     ap.add_argument(
+        "--member-playlist",
+        action="store_true",
+        help="seed « Playlist partagée », owned by a second account 'proprio' with "
+        "'bench' as an editor (ids[\"member\"]): a playlist bench can only leave",
+    )
+    ap.add_argument(
         "--seed-provider-account",
         action="store_true",
         help="link one Deezer provider account to 'bench' so /api/me/accounts "
@@ -1475,6 +1513,9 @@ def main():
     if args.seed_genre_scores:
         print("seeding genre scores…", file=sys.stderr)
         ids["genre"] = seed_genre_scores(app, ids)
+    if args.member_playlist:
+        print("seeding a playlist bench is a member of…", file=sys.stderr)
+        ids["member"] = seed_member_playlist(app)
     if args.seed_provider_account:
         print("seeding a provider account…", file=sys.stderr)
         ids["account"] = seed_provider_account(app)

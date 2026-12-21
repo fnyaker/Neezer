@@ -248,6 +248,70 @@ export const actions = [
     },
   },
   {
+    // [15] « Ajouter des titres » on « Playlist 0 » (6 of the 12 titles), the
+    // name of a title it does not hold typed in the box, then THAT row's box
+    // ticked: the search once the box rests (280 ms), then ONE POST per tapped
+    // title (AddTracksSheet.svelte#add → Playlist.svelte#onAdded) and the
+    // list's refetch. The term is the first title of « Playlist 1 » that
+    // « Playlist 0 » lacks — read in setup by another client, the same rule as
+    // the native half (nz-core/tests/wire_playlists.rs#title_to_add).
+    name: "add-tracks-sheet",
+    web: "webapp/src/components/AddTracksSheet.svelte:64 add → Playlist.svelte:748 onAdded",
+    // The search finds what is ON DISK (`_local_search_tracks`: archived or
+    // uploaded) and the bench has no Deezer: every title archived, one file.
+    server: ["--audio-all"],
+    // The results' sleeves are the image layer's.
+    ignore: ["/api/cover/"],
+    async setup(ctx) {
+      const { page, base, ids } = ctx;
+      await openPlaylist(page, base, ids.big);
+      const read = async (id) => {
+        const r = await page.request.get(new URL(`/api/playlist/${id}`, page.url()).href);
+        return (await r.json()).tracks || [];
+      };
+      const held = new Set((await read(ids.big)).map((t) => t.id));
+      const pick = (await read(ids.small)).find((t) => !held.has(t.id));
+      if (!pick) throw new Error("the seed has no title « Playlist 0 » lacks");
+      ctx.term = pick.title;
+    },
+    async run({ page, ids, term }) {
+      await page.getByRole("main").getByRole("button", { name: "Ajouter des titres" }).click();
+      const sheet = page.getByRole("dialog", { name: "Ajouter des titres" });
+      const searched = answered(page, "GET", "/search");
+      await sheet.getByRole("textbox", { name: "Rechercher un titre" }).fill(term);
+      await searched;
+      const added = answered(page, "POST", `/playlist/${ids.big}/tracks`);
+      const refetch = answered(page, "GET", "/me/playlists");
+      await sheet.getByRole("checkbox", { name: `Ajouter « ${term} »` }).first().click();
+      await added;
+      await refetch;
+    },
+  },
+  {
+    // [19] Edit mode, « Descendre le titre » on the first row, then at once
+    // (inside the 400 ms of orderTimer) « Retirer de la playlist » on the new
+    // first row. The remove queues the pending order FIRST (queueOrder): the
+    // server resolves the index against its own order, which must be the one
+    // the person saw. PUT, then DELETE, then the list's refetch.
+    name: "reorder-then-remove",
+    web: "webapp/src/routes/Playlist.svelte:720 removeAt → queueOrder before the DELETE",
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      await page.getByRole("main").getByRole("button", { name: "Modifier" }).click();
+      await page.getByRole("button", { name: "Descendre le titre" }).first().waitFor();
+    },
+    async run({ page, ids }) {
+      const saved = answered(page, "PUT", `/playlist/${ids.small}/order`);
+      const removed = answered(page, "DELETE", `/playlist/${ids.small}/tracks`);
+      const refetch = answered(page, "GET", "/me/playlists");
+      await page.getByRole("button", { name: "Descendre le titre" }).first().click();
+      await page.getByRole("button", { name: "Retirer de la playlist" }).first().click();
+      await saved;
+      await removed;
+      await refetch;
+    },
+  },
+  {
     // [20] ⋯ → « Supprimer la playlist » → confirm. The SPA then goes to the
     // Library, whose mount reads are part of what the gesture costs.
     name: "delete",
@@ -610,6 +674,45 @@ export const actions = [
         (r) => r.request().method() === "GET" && new URL(r.url()).pathname === `/api/playlist/${ids.small}/version`,
         { timeout: 45000 },
       );
+    },
+  },
+  {
+    // [37] A playlist somebody else owns, bench an editor on it (perf_api.py
+    // --member-playlist): « Voir les collaborateurs (2) » opens the sheet from
+    // the page's own payload — no request (PlaylistMembersSheet.svelte).
+    name: "members-open",
+    web: "webapp/src/routes/Playlist.svelte:997 members-stack → PlaylistMembersSheet.svelte (request on open: none)",
+    server: ["--member-playlist"],
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.member.id);
+    },
+    async run({ page }) {
+      await page.getByRole("button", { name: "Voir les collaborateurs (2)" }).click();
+      await page.getByRole("dialog", { name: "Collaborateurs" }).waitFor();
+    },
+  },
+  {
+    // [41] The same playlist, ⋯ → « Quitter la playlist » → « Quitter »: ONE
+    // POST /leave {}, then the page leaves for the Library and the lists
+    // refetch (onLeft → removePlaylistLocal + invalidatePlaylists).
+    name: "leave",
+    web: "webapp/src/routes/Playlist.svelte:812 leavePlaylist → onLeft",
+    server: ["--member-playlist"],
+    // The Library's mount reads are the « open the Library » contract's (lot 4),
+    // as in « delete »; the sleeves are the image layer's.
+    ignore: ["/api/me/favorites", "/api/upload/usage", "/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.member.id);
+    },
+    async run({ page, ids }) {
+      await playlistActions(page).click();
+      await menuItem(page, "Quitter la playlist").click();
+      const left = answered(page, "POST", `/playlist/${ids.member.id}/leave`);
+      const refetch = answered(page, "GET", "/me/playlists");
+      await page.getByRole("alertdialog").getByRole("button", { name: "Quitter", exact: true }).click();
+      await left;
+      await refetch;
     },
   },
   {

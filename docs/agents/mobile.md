@@ -850,6 +850,32 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
 - The JVM tests of this lot (`LibraryModelTest`) could not run in the cloud container (no Gradle
   cache, no SDK): CI's `mobile` workflow is their first run.
 
+### A remove waits for no drag; a sheet's tap is the add; a poll backs off (2026-12-21, lot 1c)
+
+- **An index-based write names a row of the order the person SAW.** A remove tapped inside a drag's
+  400 ms debounce must send that order first (`Playlist.svelte#removeAt` → `queueOrder()`). The old
+  phone sent the `DELETE` first and the server removed ANOTHER title (measured on the real bench,
+  `a_remove_during_a_reorder_sends_the_order_first_like_the_web`). The rule is the core's, not a
+  Kotlin timer's: `playlist_move` marks the order unsent, `playlist_cut` takes it WITH the cut (the
+  rows captured at the tap, never at send time — by then the removed row is missing), `playlist_save_cut`
+  sends `PUT` then `DELETE`, and `playlist_save_order` with nothing moved sends nothing (so a timer
+  that still fires is harmless). Put an ordering rule where a wire test can see it.
+- **A sheet whose tap is the add beats a multi-select behind « Ajouter » on a phone.** One tiny
+  POST per tap, serialized, at human pace, costs about what one batch costs, and nothing the person
+  ticked is lost to a dismissed sheet or a dead link mid-way. « Ajouter des titres » now adds per
+  tap like the web (`addFromSheet`). A search contract needs `perf_api.py --audio-all`: `/api/search`
+  finds only titles ON DISK (`_local_search_tracks`), and the bench has no Deezer.
+- **A screen's poll follows `lib/pollbackoff.js`**: 2 s doubling to 30 s after a failure, the cause
+  said from the second, nothing sent while the screen is stopped (`LifecycleStartEffect`), one poll
+  on the way back. The import poll's old fixed 2.1 s retry was 29 requests a minute into a dead
+  link; now 6 (`ImportModelTest`, virtual time).
+- **« Lire » / « Mélanger » play the list, not the view**: a fresh `Screens.playlistRows` handle
+  (natural order, 0 requests), never the filtered/sorted handle the screen projects.
+- **A playlist bench is only a member of**: `perf_api.py --member-playlist` (owner `proprio`,
+  bench an editor, `ids.member.id`); `wire_playlists.rs::warmed_with(bench, 3)` for its three-list
+  seed. A contract can be EMPTY (`members-open`: 0 requests), and `assert_wire` still waits for
+  1.5 s of quiet to prove nothing left.
+
 ### Where things run
 
 - **Rust, host**: `cargo test --workspace --locked` in `mobile/rust` (the core's logic, the FFI

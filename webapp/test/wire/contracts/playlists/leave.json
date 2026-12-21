@@ -1,0 +1,37 @@
+{
+  "action": "playlists/leave",
+  "web": "webapp/src/routes/Playlist.svelte:812 leavePlaylist → onLeft",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/me/favorites",
+    "/api/upload/usage",
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlist/8c06d236-ec90-480c-8861-b5aeb85a4fa8/leave",
+      "q": {},
+      "b": [],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

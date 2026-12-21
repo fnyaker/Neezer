@@ -523,7 +523,35 @@ class PlaylistModelTest {
         advanceUntilIdle()
         model.playAll()
         model.shufflePlay()
+        advanceUntilIdle()
         assertEquals(listOf(4_000 to "pl-1", 4_000 to "shuffle:pl-1"), harness.player.played)
+    }
+
+    /**
+     * Row 55: « Lire » and « Mélanger » play the WHOLE list in its natural order
+     * whatever the search and the sort show (`Playlist.svelte` plays
+     * `data.tracks`). The old model played the projection: 1 111 titles sorted
+     * by title for « titre 1 ».
+     */
+    @Test
+    fun play_ignores_the_search_and_the_sort_like_the_web() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.onQuery("titre 1")
+        model.chooseSort(PlaylistSort.Title)
+        advanceUntilIdle()
+        assertTrue("the screen shows a projection", model.state.value.trackCount < 4_000)
+        harness.service.naturalRows = PlaylistFixtures.tracks(4_000)
+
+        model.playAll()
+        model.shufflePlay()
+        advanceUntilIdle()
+        assertEquals(listOf(4_000 to "pl-1", 4_000 to "shuffle:pl-1"), harness.player.played)
+        val natural = PlaylistFixtures.tracks(4_000).map { it.key }
+        assertEquals("the natural order", natural, harness.player.queues[0])
+        assertEquals(natural, harness.player.queues[1])
     }
 
     /** « Ajouter des titres » asks MB6's search once per settled term. */
@@ -547,10 +575,65 @@ class PlaylistModelTest {
         assertEquals(1, harness.service.calls.count { it.startsWith("search:") })
         assertEquals(1, model.state.value.add!!.rows.size)
 
-        model.addChosen(model.state.value.add!!.rows)
+        // The fake's hit is already in the 4 000-row page: shown, not addable.
+        model.addFromSheet(model.state.value.add!!.rows.first())
         advanceUntilIdle()
-        assertNull("the sheet closes once it added", model.state.value.add)
+        assertEquals("a title already in the playlist is not sent", 0, harness.service.appends)
+    }
+
+    /**
+     * Row 15: a tap on a row of « Ajouter des titres » IS the add — ONE
+     * `POST …/tracks` per tapped title, the row ticked at once, the sheet left
+     * open (`AddTracksSheet.svelte#add` → `Playlist.svelte#onAdded`). The old
+     * sheet gathered the picks behind an « Ajouter » and sent them in one POST,
+     * and a dismissed sheet lost them.
+     */
+    @Test
+    fun each_tap_in_the_add_sheet_is_one_add_like_the_web() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        harness.service.searchHits = listOf(PlaylistFixtures.track(9_500), PlaylistFixtures.track(9_501))
+        model.openAddTracks()
+        model.onAddTerm("titre 95")
+        advanceTimeBy(PlaylistModel.ADD_DEBOUNCE_MS - 1)
+        runCurrent()
+        assertEquals("the box waits the web's 280 ms", 0, harness.service.calls.count { it.startsWith("search:") })
+        advanceTimeBy(2)
+        advanceUntilIdle()
+        assertEquals(1, harness.service.calls.count { it.startsWith("search:") })
+        val (first, second) = model.state.value.add!!.rows
+
+        model.addFromSheet(first)
+        assertTrue("ticked at the tap", first.key in model.state.value.add!!.added)
+        advanceUntilIdle()
         assertEquals(1, harness.service.appends)
+        model.addFromSheet(first) // a second tap on a ticked row sends nothing
+        model.addFromSheet(second)
+        advanceUntilIdle()
+        assertEquals("one request per tapped title", 2, harness.service.appends)
+        assertEquals(2, harness.service.calls.count { it == "saveAppend" })
+        assertNotNull("the sheet stays open", model.state.value.add)
+        assertEquals(setOf(first.key, second.key), model.state.value.add!!.added)
+    }
+
+    /** A refused add un-ticks its row in the sheet. */
+    @Test
+    fun a_refused_add_from_the_sheet_unticks_the_row() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        harness.service.searchHits = listOf(PlaylistFixtures.track(9_500))
+        model.openAddTracks()
+        model.onAddTerm("titre 9500")
+        advanceTimeBy(PlaylistModel.ADD_DEBOUNCE_MS + 1)
+        advanceUntilIdle()
+        harness.service.writeFailure = RuntimeException("hors ligne")
+        model.addFromSheet(model.state.value.add!!.rows.first())
+        advanceUntilIdle()
+        assertTrue(model.state.value.add!!.added.isEmpty())
     }
 
     /**
