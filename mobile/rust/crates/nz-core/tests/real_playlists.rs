@@ -11,21 +11,51 @@
 //!
 //! Each step also counts the requests it cost (`Core::stats`) and asserts the
 //! web app's own count for the same action (`webapp/src/lib/actions.js`,
-//! `Playlist.svelte`): one request per click, no hidden refetch.
+//! `Playlist.svelte`): one request per click, no hidden refetch. The list's own
+//! life (`library/life.rs`: the refetch a write owes, the offline warm) runs on
+//! its timers like the SPA's; each count starts once the last write's refetch
+//! has gone (`Core::playlists_settled`), and the warm, which no click sends, is
+//! nobody's count (`TAG_WARM`). WHICH requests an action sends, in which order,
+//! is `tests/wire_playlists.rs`'s.
 
 mod common;
 
 use common::Bench;
 use nz_core::core::Core;
+use nz_core::library::{FolderCard, LibraryTree, PlaylistCard, TAG_WARM};
 use nz_core::playlist::Role;
 
+/// What the clicks cost: the warm (`library/life.rs`) is no click's.
 fn requests(core: &Core) -> u64 {
-    core.stats().iter().map(|tag| tag.requests).sum()
+    core.stats()
+        .iter()
+        .filter(|tag| tag.tag != TAG_WARM)
+        .map(|tag| tag.requests)
+        .sum()
+}
+
+/// The tree the SERVER holds, read by a plain client: the phone's own read
+/// answers from the list it keeps (`userPlaylists()`), which a folder write
+/// patches without asking the server — so it proves nothing about the server.
+async fn server_tree(api: &nz_api::Api) -> LibraryTree {
+    let body = api
+        .bytes(nz_api::Lane::User, "/me/playlists")
+        .await
+        .expect("GET /api/me/playlists");
+    let list: nz_model::PlaylistList =
+        nz_model::decode::from_str(std::str::from_utf8(&body).expect("utf-8"))
+            .expect("/api/me/playlists decodes");
+    LibraryTree::new(
+        list.folders.iter().map(FolderCard::from).collect(),
+        list.playlists.iter().map(PlaylistCard::from).collect(),
+    )
 }
 
 /// Runs `$action` and asserts it cost exactly `$expected` requests.
 macro_rules! costs {
     ($core:expr, $expected:expr, $what:expr, $action:expr) => {{
+        // The previous write's refetch (600 ms later) is that write's, not this.
+        $core.playlists_settled().await;
         let before = requests(&$core);
         let answer = $action;
         let spent = requests(&$core) - before;
@@ -43,6 +73,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
     // `--admin-users 1` seeds « membre », a second account to invite.
     let bench = Bench::start(&["--admin-users", "1"]);
     let (core, dir) = bench.device("bench", "phone").await;
+    let raw = common::raw_client(&bench, "bench").await;
 
     // -- load: the seed's two playlists -------------------------------------
     let tree = costs!(
@@ -113,8 +144,10 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         .expect("the shelf's copy decodes");
     assert_eq!(cached.playlists.len(), 5);
 
-    // -- the « Ajouter à une playlist » picker reads the same route ----------
-    let picker = costs!(core, 1, "the playlist picker", core.menu_playlists().await)
+    // -- the « Ajouter à une playlist » picker reads the list in memory -------
+    // `PlaylistPicker.svelte` → `userPlaylists(false)`: 0 requests once the
+    // list is in (row 13). It was 1 before the core kept the list.
+    let picker = costs!(core, 0, "the playlist picker", core.menu_playlists().await)
         .expect("the picker decodes /api/me/playlists");
     assert_eq!(picker.len(), 5);
     assert!(
@@ -284,7 +317,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         .id
         .clone();
     core.create_folder("Sport").await.expect("a second folder");
-    let server = core.library_playlists().await.expect("the server's tree");
+    let server = server_tree(&raw).await;
     assert_eq!(server.folders.len(), 2, "the server holds both folders");
     let sport = server
         .folders
@@ -303,7 +336,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         )
         .expect("move into Voiture");
     }
-    let server = core.library_playlists().await.expect("the server's tree");
+    let server = server_tree(&raw).await;
     let filed: Vec<&str> = server
         .playlists
         .iter()
@@ -326,7 +359,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         core.reorder_container(Some(&voiture), &reversed).await
     )
     .expect("PUT /api/playlist-folders/<id>/order");
-    let server = core.library_playlists().await.unwrap();
+    let server = server_tree(&raw).await;
     let filed: Vec<&str> = server
         .playlists
         .iter()
@@ -344,7 +377,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
             .await
     )
     .expect("PUT /api/playlist-folders/order");
-    let server = core.library_playlists().await.unwrap();
+    let server = server_tree(&raw).await;
     let order: Vec<&str> = server.folders.iter().map(|f| f.title.as_str()).collect();
     assert_eq!(order, ["Sport", "Voiture"]);
 
@@ -364,7 +397,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         core.rename_folder(&voiture, "En voiture").await
     )
     .expect("PATCH /api/playlist-folders/<id>");
-    let server = core.library_playlists().await.unwrap();
+    let server = server_tree(&raw).await;
     assert!(server.folders.iter().any(|f| f.title == "En voiture"));
 
     costs!(
@@ -374,7 +407,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         core.delete_folder(&voiture).await
     )
     .expect("DELETE /api/playlist-folders/<id>");
-    let server = core.library_playlists().await.unwrap();
+    let server = server_tree(&raw).await;
     assert_eq!(server.folders.len(), 1, "only Sport is left");
     assert!(
         server
@@ -418,6 +451,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
 
     // The invited account sees it, from its own device, as shared.
     let (friend, friend_dir) = bench.device("membre", "friend").await;
+    let friend_raw = common::raw_client(&bench, "membre").await;
     let theirs = friend.library_playlists().await.expect("their shelf loads");
     let shared = theirs
         .playlists
@@ -450,7 +484,9 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
     )
     .expect("DELETE /api/playlist/<id>/members/<user>");
     assert!(removed.members.iter().all(|row| row.id != member.id));
-    let theirs = friend.library_playlists().await.unwrap();
+    // Their phone keeps its list until a write, a sync or the return to the
+    // app refetches it (the SPA's store does too): the server says it now.
+    let theirs = server_tree(&friend_raw).await;
     assert!(
         theirs
             .playlists
@@ -493,7 +529,7 @@ async fn own_playlists_load_create_and_manage_on_the_real_server() {
         core.playlist_delete(&with_tracks.id).await
     )
     .expect("DELETE /api/playlist/<id>");
-    let server = core.library_playlists().await.unwrap();
+    let server = server_tree(&raw).await;
     assert!(
         server
             .playlists

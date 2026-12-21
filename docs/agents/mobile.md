@@ -789,6 +789,32 @@ key goes through `actions::reference_of`, which strips only the four row sources
   folder, a move), and keeps the write answers the apps decode (`playlist-created`). A fixture of the
   seed alone proves the seed, not the person's library.
 
+### The playlist list lives in the core, as the web's `userPlaylists` (2026-12-21)
+
+`nz-core/src/library/life.rs` holds the web's `actions.js` list lifecycle, and every screen reads
+through it (`library_playlists`, `menu_playlists`, the folder model's `cached_library_playlists`).
+Measured against `webapp/test/wire/contracts/playlists/*.json`: the old core failed 7 of the 15
+contracts (`tests/wire_playlists.rs`): a GET before the picker's add and before a folder move, no
+refresh after five writes, no warm (so the opened page carried no `If-None-Match`).
+- ONE memo per account and ONE shared request in flight; a pending invalidation is served at once
+  by the next read (the timer is cancelled, still one GET). The picker's list costs 0 requests
+  once either screen read it (`real_playlists.rs` 1 → 0, the web's number).
+- Invalidate after exactly the writes where the web calls `invalidatePlaylists()` (create, picker
+  add incl. its 409, append, rename, remove, delete and leave incl. their 404, import save, track
+  replace/delete, sync end): ONE `GET /me/playlists` 600 ms after the LAST one. Reorder and folder
+  writes patch the memo instead (`keep_tree`, `RestoreTree`), as the web patches its store.
+- The warm (`warmPlaylists`) starts after the first non-empty list: 10 s, then `/me/favorites` and the
+  first 25 pages on the Bulk lane (`X-NS-Background`, 1 s of User quiet), 1.5 s apart (5 s after a
+  503), copies younger than 24 h skipped. A background task holds a `Ctx` (`Arc<Api>`, meter, cache,
+  store place), never `Core`: the core is not `Arc`'d and must not be kept alive by a timer.
+- Offline, the gate answers `Offline` BEFORE the memo: the screen keeps its copy and prints the cause
+  (`a_dead_link_opens_no_socket_and_keeps_the_copy`). An account change drops memo, timer, flight and
+  warm (`forget_liked` → `ListLife::reset`, a generation number refuses a late answer).
+- Focus: `refresh_playlists_if_stale` (web's 60 s rule) is called from `ForegroundWatcher.onStart`.
+- A wire test waits for the warm on the wire log (`Bench::wait_warm`) before its mark, and
+  `assert_wire` waits for 1.5 s of quiet past the expected count (the recorder's `QUIET_MS`): a
+  request that leaves 600 ms late is counted, not missed. The 15 tests take 69 s.
+
 ### Where things run
 
 - **Rust, host**: `cargo test --workspace --locked` in `mobile/rust` (the core's logic, the FFI

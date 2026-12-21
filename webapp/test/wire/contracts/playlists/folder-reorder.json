@@ -1,0 +1,26 @@
+{
+  "action": "playlists/folder-reorder",
+  "web": "webapp/src/lib/actions.js:492 reorderFolders (Library.svelte:242 moveFolderBy, sectionMenu « Déplacer le dossier vers le bas »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/playlist-folders/order",
+      "q": {},
+      "b": [
+        "folders"
+      ],
+      "h": {}
+    }
+  ]
+}

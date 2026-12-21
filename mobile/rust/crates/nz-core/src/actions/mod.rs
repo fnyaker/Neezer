@@ -41,13 +41,15 @@
 //!
 //! Every request of this area is booked under [`TAG_ACTIONS`], so
 //! `NzCore::stats()` answers what the menu cost: **0 requests to open it** (it is
-//! a pure function), 1 for a favourite, 1 for the picker's list, 1 to add, 1 to
-//! look for a replacement.
+//! a pure function), 1 for a favourite, 1 to add, 1 to look for a replacement.
+//! The picker's list is the library's own (`userPlaylists(false)`, one memo and
+//! one request for both screens), so it is booked under `TAG_LIBRARY`: 1 cold,
+//! 0 once either screen read it.
 
 mod lanes;
 mod menu;
 mod shares;
-mod store;
+pub(crate) mod store;
 mod wire;
 
 #[cfg(test)]
@@ -321,28 +323,22 @@ impl Core {
     /// The playlist list this device last saw — disk only, **0 requests**. `None`
     /// the first time, which is the one moment the picker shows a skeleton.
     pub fn cached_menu_playlists(&self) -> Option<Vec<PlaylistChoice>> {
+        if let Some(list) = self.kept_playlist_list() {
+            return Some(self.choices(list.playlists.clone()));
+        }
         let body = store::read_playlists(self)?;
         let list: nz_model::PlaylistList = nz_model::decode::from_str(&body).ok()?;
         Some(self.choices(list.playlists))
     }
 
-    /// `GET /api/me/playlists` — ONE request, kept for the next opening and for a
-    /// bad link.
+    /// `PlaylistPicker.svelte#loadList` → `userPlaylists(false)`: the list this
+    /// process holds, **0 requests** — the SPA's picker reads its store, kept
+    /// current by the writes' refresh and the focus refresh — or ONE
+    /// `GET /api/me/playlists` the first time and after a write
+    /// (`library/life.rs`), kept for the next opening and for a bad link.
     pub async fn menu_playlists(&self) -> Result<Vec<PlaylistChoice>, CoreError> {
-        let body = self
-            .spend(|api| async move { wire::fetch_text(&api, "/me/playlists").await })
-            .await?;
-        // The copy is written before the parse: a body this build cannot read is
-        // still what the next one may read, and a failure to write it never costs
-        // the opening (`cached_menu_playlists` simply asks again).
-        if let Err(cause) = store::write_playlists(self, &body) {
-            tracing::debug!(%cause, "the picker's playlist copy was not kept");
-        }
-        let list: nz_model::PlaylistList =
-            nz_model::decode::from_str(&body).map_err(|error| CoreError::Internal {
-                detail: format!("/me/playlists : {error}"),
-            })?;
-        Ok(self.choices(list.playlists))
+        let list = self.playlist_list_now().await?;
+        Ok(self.choices(list.playlists.clone()))
     }
 
     /// `POST /api/favorite` — star or unstar one title. **The rows flip before the
@@ -412,6 +408,10 @@ impl Core {
         let added = match added {
             Ok(added) => added,
             Err(cause) => {
+                // `addTrackToPlaylist`: a conflict reloads the list too.
+                if matches!(cause, CoreError::Conflict { .. }) {
+                    self.invalidate_playlists();
+                }
                 // The list is gone (404) or no longer writable (403): its
                 // shortcut must not offer the same refusal on every title.
                 if matches!(
@@ -428,6 +428,8 @@ impl Core {
             }
         };
         store::write_last_playlist(self, playlist_id, title, true);
+        // The lists show track counts: refresh them (debounced).
+        self.invalidate_playlists();
         Ok(added)
     }
 
@@ -445,6 +447,8 @@ impl Core {
             })
             .await?;
         store::write_last_playlist(self, created.id.as_str(), title, true);
+        // `postNewPlaylist` → `invalidatePlaylists()`: every list learns it.
+        self.invalidate_playlists();
         Ok(self.choice(created))
     }
 
@@ -513,6 +517,8 @@ impl Core {
         let job = self
             .spend(|api| async move { wire::delete_track(&api, &reference).await })
             .await?;
+        // `ReplaceSheet.svelte`: the title left the playlists that held it.
+        self.invalidate_playlists();
         Ok(match job {
             Some(job) => MutationReport::started(job),
             None => MutationReport {
@@ -531,6 +537,8 @@ impl Core {
         let job = self
             .spend(|api| async move { wire::replace(&api, &from, &to).await })
             .await?;
+        // `replace.js#applyReplacement` refreshes the lists once accepted.
+        self.invalidate_playlists();
         Ok(MutationReport::started(job))
     }
 
@@ -542,7 +550,13 @@ impl Core {
                 async move { wire::replace_status(&api, &job).await }
             })
             .await?;
-        Ok(report_of(&answer))
+        let report = report_of(&answer);
+        // `replace.js#watchJob` / `UnavailableList.svelte`: once the job is
+        // over and did something, the playlists hold their new rows.
+        if !report.running && report.ok {
+            self.invalidate_playlists();
+        }
+        Ok(report)
     }
 
     /// `POST /api/tracks/delete` — the bulk deletion of titles gone from both
@@ -1342,8 +1356,8 @@ mod tests {
         let actions = core
             .stats()
             .into_iter()
-            .find(|row| row.tag == TAG_ACTIONS)
-            .expect("the actions tag");
+            .find(|row| row.tag == crate::library::TAG_LIBRARY)
+            .expect("the library tag: the picker reads the library's own list");
         assert_eq!(actions.requests, 1);
         assert_eq!(
             actions.bytes_in as usize,
@@ -1359,7 +1373,7 @@ mod tests {
         assert_eq!(
             core.stats()
                 .into_iter()
-                .find(|row| row.tag == TAG_ACTIONS)
+                .find(|row| row.tag == crate::library::TAG_LIBRARY)
                 .map(|row| row.requests),
             Some(1),
             "a warm open adds nothing to the meter"

@@ -1,0 +1,27 @@
+{
+  "action": "playlists/reorder",
+  "web": "webapp/src/routes/Playlist.svelte:667 reorder → queueOrder (PlaylistTracks.svelte « Descendre le titre »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/playlist/9133ad66-4950-422a-a237-ce5aca2ef7d7/order",
+      "q": {},
+      "b": [
+        "tracks",
+        "version"
+      ],
+      "h": {}
+    }
+  ]
+}

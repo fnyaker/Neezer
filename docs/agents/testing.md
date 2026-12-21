@@ -327,6 +327,17 @@ browser's did. So a parity claim is a CONTRACT:
 - A contract test that passes on its first run proves nothing: break the native side once (or run
   the old code) and see it fail. The transport tests in `nz-api/tests/deadlines.rs` failed 3 of 5
   on the old client and hung on the fourth; the fifth (body stall) passes on both by design.
+- **Playwright's `networkidle` is useless after a hash navigation**: it is a load state, reached
+  once per document, so after the first page it returns at once (measured < 70 ms after a click,
+  with the edit list's covers still in flight: 6 to 10 setup lines leaked into three contracts).
+  The recorder waits on `quiet()` instead (no request of the page in flight for 1.5 s, from
+  Playwright's request events) and, before each action, on the end of the SPA's offline warm
+  (`warmPlaylists`, 10 s after the list): contracts describe a warmed app, which is why `open`'s
+  page GET revalidates. A full check costs ~13 s an action.
+- Two requests a screen sends in the same tick reach the server in either order (1 run in 4 for
+  the Library's `/me/favorites` and `/upload/usage`). A contract is a sequence, so the recorder
+  holds one in the browser over CDP `Fetch` (`holdUntil`); `page.route` would switch the page's
+  HTTP cache off and erase every `If-None-Match`.
 - A test under tokio's paused clock that talks to a socket server pauses AFTER the server holds the
   request (`after_receipt`): paused from the start, the idle client jumps to its 30 s deadline
   before the server thread has even accepted, and every test reads « 0 requests ».

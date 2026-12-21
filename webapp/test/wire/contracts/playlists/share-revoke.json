@@ -1,0 +1,24 @@
+{
+  "action": "playlists/share-revoke",
+  "web": "webapp/src/components/ExportSheet.svelte:120 revokeLink (« Lien public » tab)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/0a40986b-0cf6-4f51-b223-9773e250c320/share",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -7,7 +7,8 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import uniffi.nz_ffi.NzCore
 
 /**
- * `ProcessLifecycleOwner` → `NzCore.set_foreground`.
+ * `ProcessLifecycleOwner` → `NzCore.set_foreground`, and on the way back
+ * `NzCore.refresh_playlists_if_stale` (the SPA's focus refresh of the list).
  *
  * Rule 1 puts "what comes right after the action just taken" (the next track,
  * the next screen) above everything else, but only while it can be SEEN: a
@@ -23,6 +24,9 @@ internal object ForegroundWatcher {
         val watcher = object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 core.setForeground(true)
+                // The SPA's `refreshPlaylistsIfStale` on focus: a list shared
+                // while the app was away appears (one GET at most a minute).
+                core.refreshPlaylistsIfStale()
             }
 
             override fun onStop(owner: LifecycleOwner) {

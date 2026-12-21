@@ -162,7 +162,10 @@ pub struct Core {
     network: RwLock<NetworkState>,
     foreground: AtomicBool,
     sinks: Mutex<Vec<Arc<dyn SessionSink>>>,
-    meter: Meter,
+    /// Shared (`Arc`) so a background task the core starts — the playlist
+    /// list's debounced refresh and its offline warm (`library/life.rs`) —
+    /// books what it spent like a screen does.
+    meter: Arc<Meter>,
     lists: Registry,
     /// The counted bytes of the player's queue, published by MB3b after every
     /// change: the store lives in `nz-core::player`, and `memory()` is where the
@@ -182,6 +185,10 @@ pub struct Core {
     /// (it used to say « non aimé » for every title), and every heart write
     /// patches it before its request (`actions::set_track_favorite`).
     liked: RwLock<Liked>,
+    /// The person's playlist LIST (`/me/playlists`), kept the way the SPA keeps
+    /// its `playlists` store: one memo, one shared request, a debounced refresh
+    /// after a write, a focus refresh and the offline warm (`library/life.rs`).
+    playlist_list: Arc<crate::library::ListLife>,
 }
 
 /// The starred set as the server last said it, and the hearts flipped since.
@@ -250,12 +257,13 @@ impl Core {
             network: RwLock::new(NetworkState::Wifi { metered: false }),
             foreground: AtomicBool::new(false),
             sinks: Mutex::new(Vec::new()),
-            meter: Meter::new(),
+            meter: Arc::new(Meter::new()),
             lists: Registry::new(),
             queue_bytes: AtomicU64::new(0),
             player_rebuffers: AtomicU64::new(0),
             write_lanes: Default::default(),
             liked: RwLock::new(Liked::default()),
+            playlist_list: Arc::default(),
         };
 
         // The server the person configured survives a restart (rule 7): the
@@ -337,6 +345,16 @@ impl Core {
     /// The counters of what this device spent.
     pub fn meter(&self) -> &Meter {
         &self.meter
+    }
+
+    /// The same meter, for a task that outlives the call that started it.
+    pub(crate) fn shared_meter(&self) -> Arc<Meter> {
+        Arc::clone(&self.meter)
+    }
+
+    /// The playlist list's lifecycle (`library/life.rs`).
+    pub(crate) fn playlist_list(&self) -> &Arc<crate::library::ListLife> {
+        &self.playlist_list
     }
 
     /// The open lists, so a lot can patch every visible row in one frame.
@@ -560,6 +578,9 @@ impl Core {
     /// Forgets everything (a logout: the next account's hearts are its own).
     pub(crate) fn forget_liked(&self) {
         *self.liked.write().unwrap_or_else(|err| err.into_inner()) = Liked::default();
+        // The same moments end the person's playlist list: a logout, another
+        // server, a launch whose cookie died (`library/life.rs`).
+        self.playlist_list.reset();
     }
 
     /// A person was confirmed (`set_me`): the hearts held for ANOTHER person —
@@ -574,6 +595,8 @@ impl Core {
                     owner: Some(owner.to_owned()),
                     ..Liked::default()
                 };
+                // Another person signed in: their playlists are not these.
+                self.playlist_list.reset();
             }
             None => guard.owner = Some(owner.to_owned()),
         }

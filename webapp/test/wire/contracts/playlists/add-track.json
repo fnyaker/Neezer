@@ -1,0 +1,35 @@
+{
+  "action": "playlists/add-track",
+  "web": "webapp/src/lib/actions.js:903 addTrackToPlaylist (PlaylistPicker.svelte tick, from lib/trackmenu.js « Ajouter à une playlist… »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlist/a7d47242-9b18-48bf-a036-896baf4c1758/tracks",
+      "q": {},
+      "b": [
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

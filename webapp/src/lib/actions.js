@@ -654,10 +654,20 @@ export function isFavorite(id) {
 // when the favorites haven't changed, thanks to its checksum cache).
 let favTracksInFlight = null;
 export const favTracksError = writable(null);
+// How old the favourites in memory may be before a screen that shows them asks
+// again. Every heart tap patches the list in place (`toggleFavorite`), so a
+// younger copy IS the truth: only another device can have changed it. The
+// Library used to re-read the whole list on every visit, whatever its tab —
+// a call the server answers with two live Deezer round-trips (see below) —
+// even when coming back from a playlist one second later. The same rule and
+// age as the playlist list's focus refresh (`PLAYLIST_FOCUS_AGE`).
+const FAVORITES_FRESH_AGE = 60 * 1000;
+let favTracksAt = 0;
+
 export async function loadMyFavorites(force = false) {
   const cached = get(favTracks);
   if (cached && !force) {
-    refreshFavTracks();
+    if (Date.now() - favTracksAt >= FAVORITES_FRESH_AGE) refreshFavTracks();
     return cached;
   }
   // Nothing in memory (first library open of the session): paint the last-seen
@@ -687,6 +697,7 @@ function refreshFavTracks() {
       // artwork.
       favTracksError.set(null);
       favTracks.set(reconcileList(get(favTracks), r.tracks || []));
+      favTracksAt = Date.now();
       return get(favTracks);
     })
     .catch((e) => {
@@ -1103,6 +1114,31 @@ const MENUS = createTrackMenus({
   subscribeToPodcast,
 });
 
+// The person's upload quota (`/upload/usage`), for the Library's bar. It only
+// moves when this person uploads (the caller forces a read then) or deletes an
+// upload elsewhere, so it is asked once a minute at most, like the lists
+// above — not on every Library visit, whatever tab it opens on.
+const USAGE_FRESH_AGE = 60 * 1000;
+let usageKept = null;
+let usageAt = 0;
+let usageInFlight = null;
+
+export function loadUploadUsage(force = false) {
+  if (!force && usageKept && Date.now() - usageAt < USAGE_FRESH_AGE) return Promise.resolve(usageKept);
+  if (usageInFlight) return usageInFlight;
+  usageInFlight = api
+    .uploadUsage()
+    .then((r) => {
+      usageKept = r;
+      usageAt = Date.now();
+      return r;
+    })
+    .finally(() => {
+      usageInFlight = null;
+    });
+  return usageInFlight;
+}
+
 export const buildTrackMenu = (track, nav, options = {}) => MENUS.track(track, nav, options);
 export const buildEntityMenu = (kind, item, nav) => MENUS.entity(kind, item, nav);
 export const buildPodcastMenu = (item, nav, options = {}) => MENUS.podcast(item, nav, options);
@@ -1121,5 +1157,9 @@ onOwnerChange(() => {
   heartTouched.clear();
   dislikeTouched.clear();
   favTracksInFlight = null;
+  favTracksAt = 0;
   favTracks.set(null);
+  usageKept = null;
+  usageAt = 0;
+  usageInFlight = null;
 });

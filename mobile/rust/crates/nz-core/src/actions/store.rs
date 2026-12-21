@@ -37,9 +37,22 @@ pub(super) fn read_playlists(core: &Core) -> Option<String> {
     std::fs::read_to_string(playlists_path(core)).ok()
 }
 
-/// Keeps `body` as this account's playlist list.
+/// Keeps `body` as this account's playlist list (a test seeds the copy).
+#[cfg(test)]
 pub(super) fn write_playlists(core: &Core, body: &str) -> Result<(), CoreError> {
-    let path = playlists_path(core);
+    write_playlists_for(core.cache(), &core.config().cache_dir, &owner(core), body)
+}
+
+/// Keeps `body` as this account's playlist list. Written by the list's one
+/// request (`library/life.rs`), which holds no `Core`: `owner` is [`owner_of`]
+/// taken when it started.
+pub(crate) fn write_playlists_for(
+    cache: &nz_cache::Cache,
+    cache_dir: &std::path::Path,
+    owner: &str,
+    body: &str,
+) -> Result<(), CoreError> {
+    let path = playlists_path_for(cache_dir, owner);
     let temporary = path.with_extension("part");
     let inner = || -> Result<(), CoreError> {
         std::fs::write(&temporary, body).map_err(|error| CoreError::Internal {
@@ -52,7 +65,7 @@ pub(super) fn write_playlists(core: &Core, body: &str) -> Result<(), CoreError> 
     };
     match inner() {
         Ok(()) => {
-            let _ = core.cache().kv().set(&playlists_at_key(core), &now_ns());
+            let _ = cache.kv().set(&playlists_at_key_for(owner), &now_ns());
             Ok(())
         }
         Err(cause) => {
@@ -111,10 +124,11 @@ pub(super) fn playlists_written_ns(core: &Core) -> Option<u64> {
 }
 
 fn playlists_at_key(core: &Core) -> String {
-    format!(
-        "actions.playlists.at.{:016x}",
-        fnv1a(owner(core).as_bytes())
-    )
+    playlists_at_key_for(&owner(core))
+}
+
+fn playlists_at_key_for(owner: &str) -> String {
+    format!("actions.playlists.at.{:016x}", fnv1a(owner.as_bytes()))
 }
 
 fn now_ns() -> u64 {
@@ -127,13 +141,21 @@ fn now_ns() -> u64 {
 
 /// Where the account's playlist list lives.
 fn playlists_path(core: &Core) -> PathBuf {
-    core.cache_path(&format!(
+    playlists_path_for(&core.config().cache_dir, &owner(core))
+}
+
+fn playlists_path_for(cache_dir: &std::path::Path, owner: &str) -> PathBuf {
+    cache_dir.join(format!(
         "actions-playlists-{:016x}.json",
-        fnv1a(owner(core).as_bytes())
+        fnv1a(owner.as_bytes())
     ))
 }
 
 /// The cache belongs to ONE account (`apicache.js#owner`).
+pub(crate) fn owner_of(core: &Core) -> String {
+    owner(core)
+}
+
 fn owner(core: &Core) -> String {
     core.me()
         .map(|me| me.user.id.as_str().to_owned())

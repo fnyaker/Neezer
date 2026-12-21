@@ -963,6 +963,18 @@ async fn resync(core: &Core, state: &Arc<Playlist>, scope: ConflictScope) -> Res
     Ok(())
 }
 
+/// A 404 on a delete or a leave: the list was already gone.
+fn is_gone<T>(answer: &Result<T, CoreError>) -> bool {
+    matches!(answer, Err(CoreError::Server { status: 404, .. }))
+}
+
+/// `Import.svelte#onSaved`: a kept import is a new playlist in every list.
+fn saved_import(core: &Core, status: &ImportStatus) {
+    if status.state == "saved" {
+        core.invalidate_playlists();
+    }
+}
+
 fn cause_of(failure: wire::Failure) -> CoreError {
     failure.cause
 }
@@ -1189,6 +1201,9 @@ impl Core {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
                 state.landed();
+                // `onAdded` / `removeAt` → `invalidatePlaylists()`: the lists'
+                // track counts follow.
+                self.invalidate_playlists();
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
@@ -1276,6 +1291,9 @@ impl Core {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
                 state.landed();
+                // `onAdded` / `removeAt` → `invalidatePlaylists()`: the lists'
+                // track counts follow.
+                self.invalidate_playlists();
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
@@ -1349,6 +1367,8 @@ impl Core {
         match wire::patch_meta(self, id, title_text, description_text, previous.version).await {
             Ok(counters) => {
                 state.adopt_counters(counters.version, None);
+                // `saveMeta` → `invalidatePlaylists()`: every list shows the name.
+                self.invalidate_playlists();
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
@@ -1373,14 +1393,24 @@ impl Core {
 
     /// `DELETE /api/playlist/<id>` — terminal, no version (`#deletePlaylist`).
     pub async fn playlist_delete(&self, id: &str) -> Result<(), CoreError> {
-        wire::delete_playlist(self, id).await.map_err(cause_of)?;
+        let answer = wire::delete_playlist(self, id).await.map_err(cause_of);
+        // `deletePlaylist`: gone (or already gone, 404) → the lists refetch.
+        if answer.is_ok() || is_gone(&answer) {
+            self.invalidate_playlists();
+        }
+        answer?;
         forget(self, id);
         Ok(())
     }
 
     /// `POST /api/playlist/<id>/leave` — stop being a member; the owner cannot.
     pub async fn playlist_leave(&self, id: &str) -> Result<(), CoreError> {
-        wire::leave_playlist(self, id).await.map_err(cause_of)?;
+        let answer = wire::leave_playlist(self, id).await.map_err(cause_of);
+        // `leavePlaylist` / `onLeft`: the list is no longer the person's.
+        if answer.is_ok() || is_gone(&answer) {
+            self.invalidate_playlists();
+        }
+        answer?;
         forget(self, id);
         Ok(())
     }
@@ -1531,7 +1561,9 @@ impl Core {
     /// `GET /api/import/playlist/<job>` — progress, the per-line causes, and the
     /// items once the read is complete.
     pub async fn playlist_import_status(&self, job: &str) -> Result<ImportStatus, CoreError> {
-        wire::read_import(self, job).await.map_err(cause_of)
+        let status = wire::read_import(self, job).await.map_err(cause_of)?;
+        saved_import(self, &status);
+        Ok(status)
     }
 
     /// `POST /api/import/playlist/<job>/save` — keep the matched lines as a local
@@ -1542,9 +1574,11 @@ impl Core {
         title: &str,
         keep: Option<Vec<u32>>,
     ) -> Result<ImportStatus, CoreError> {
-        wire::save_import(self, job, title, keep)
+        let status = wire::save_import(self, job, title, keep)
             .await
-            .map_err(cause_of)
+            .map_err(cause_of)?;
+        saved_import(self, &status);
+        Ok(status)
     }
 
     /// The ids « Télécharger la liste » archives for an open playlist: the

@@ -16,8 +16,13 @@
 // `web` is the file:line of the SPA entry point the action exercises; `run`
 // drives the REAL UI (a click, a typed name), never a hand-made fetch, and
 // `setup` brings the page to where the action starts. After `run`, the page is
-// let go quiet (Playwright's network idle: an event, not a sleep) and the
-// lines the server logged since the action began are the recording.
+// let go quiet (`quiet()` below: no request of the page in flight for QUIET_MS)
+// and the lines the server logged since the action began are the recording.
+//
+// Not Playwright's "networkidle": it is a load-state, reached ONCE per
+// document, and the SPA navigates by hash — after the first load it resolved
+// at once, with the action's requests still flying (measured: it returned in
+// under 70 ms while the covers of the edit list were being asked for).
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -33,6 +38,84 @@ const only = onlyAt > 0 ? process.argv[onlyAt + 1] : null;
 // The SAME seed as the native side's `Bench::start` (nz-core/tests/common/mod.rs):
 // the two halves of a contract must see the same library.
 export const SEED = ["--tracks", "12", "--playlists", "2", "--favorites", "4", "--big-playlist", "6"];
+
+// No request of the page in flight for this long = the page is quiet. Longer
+// than the SPA's own short timers that chain one request to another (the
+// cover queue's 1 s re-check, lib/coverqueue.js RECHECK_MS), so what an action
+// sets off is in its recording, every run.
+const QUIET_MS = 1500;
+const QUIET_CAP_MS = 30000;
+
+/** Counts the page's requests in flight; `quiet()` resolves once there has
+ *  been none for QUIET_MS (the events are the page's own request events). */
+function networkWatch(page) {
+  const inflight = new Set();
+  let last = Date.now();
+  const touch = () => (last = Date.now());
+  page.on("request", (r) => {
+    inflight.add(r);
+    touch();
+  });
+  const done = (r) => {
+    inflight.delete(r);
+    touch();
+  };
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  return async function quiet() {
+    const start = Date.now();
+    while (inflight.size || Date.now() - last < QUIET_MS) {
+      if (Date.now() - start > QUIET_CAP_MS) {
+        const open = [...inflight].map((r) => `${r.method()} ${new URL(r.url()).pathname}`);
+        throw new Error(`the page never went quiet; in flight: ${open.join(", ") || "none"}`);
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+}
+
+// The SPA's offline warm (lib/actions.js#warmPlaylists): WARM_START_DELAY
+// (10 s) after the list of playlists arrives, it reads each of the first
+// WARM_MAX (25) playlists not read yet, one at a time, X-NS-Background. It is
+// a timer of its own, unrelated to any action, and it landed in the middle of
+// whichever action happened to be running ten seconds after the boot. So each
+// action starts once it is OVER — an event per playlist, not a sleep: every
+// listed playlist has been answered (by the warm, or by an earlier read of the
+// page, which the warm then skips). Once done, it never sends again for the
+// same lists (it skips what is less than 24 h old).
+const WARM_MAX = 25;
+function warmWatch(page) {
+  const answered = new Set();
+  let ids = null;
+  let wake = () => {};
+  page.on("response", (r) => {
+    if (r.request().method() !== "GET") return;
+    const path = new URL(r.url()).pathname;
+    answered.add(path);
+    if (ids === null && path === "/api/me/playlists" && r.status() === 200) {
+      r.json()
+        .then((body) => {
+          if (ids === null) ids = (body.playlists || []).slice(0, WARM_MAX).map((p) => `/api/playlist/${p.id}`);
+          wake();
+        })
+        .catch(() => {});
+    }
+    wake();
+  });
+  return async function warmed(timeout = 60000) {
+    const pending = () => ids === null || ids.some((path) => !answered.has(path));
+    const timer = setTimeout(() => wake(true), timeout);
+    try {
+      while (pending()) {
+        const timedOut = await new Promise((r) => (wake = r));
+        if (timedOut === true && pending()) throw new Error("the SPA's playlist warm never finished");
+      }
+    } finally {
+      clearTimeout(timer);
+      wake = () => {};
+    }
+  };
+}
 
 function readLog(path) {
   if (!existsSync(path)) return [];
@@ -59,6 +142,11 @@ if (actions.length === 0) {
   process.exit(2);
 }
 
+// harness.mjs#startServer adds one `exit` listener per server (its SIGTERM on
+// a failed await), and this runs one server per action: past ten actions Node
+// warned of a leak that is not one.
+process.setMaxListeners(Math.max(10, actions.length + 5));
+
 const { chromium } = await loadPlaywright();
 let failed = 0;
 for (const action of actions) {
@@ -72,15 +160,21 @@ for (const action of actions) {
     const page = await context.newPage();
     await login(page, srv.base);
     await context.addInitScript(installSessionPrefix);
+    const warmed = warmWatch(page);
     // The session cookie is set by login()'s fetch: a reload is what makes the
     // SPA start signed in (a hash change alone keeps its sign-in screen).
+    // Counted from here: login()'s own fetch (its body never read) would stay
+    // "in flight" across the reload for good.
+    const quiet = networkWatch(page);
     await page.reload();
+    await warmed();
+    await quiet();
     const ctx = { page, base: srv.base, ids: srv.ids };
     if (action.setup) await action.setup(ctx);
-    await page.waitForLoadState("networkidle");
+    await quiet();
     const mark = readLog(log).length;
     await action.run(ctx);
-    await page.waitForLoadState("networkidle");
+    await quiet();
     const got = readLog(log)
       .slice(mark)
       .filter((line) => counted(line, action.ignore || []));

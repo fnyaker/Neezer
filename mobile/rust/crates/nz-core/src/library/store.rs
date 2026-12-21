@@ -55,7 +55,24 @@ pub(super) fn read(core: &Core, kind: &str, key: &str) -> Option<String> {
 
 /// Keeps `body` as the answer for `(kind, key)`.
 pub(super) fn write(core: &Core, kind: &str, key: &str, body: &str) -> Result<(), CoreError> {
-    let path = path(core, kind, key);
+    write_at(&path(core, kind, key), body)
+}
+
+/// [`write`] for a task that holds no `Core` (the playlist list's refresh and
+/// warm, `life.rs`): the account and the directory were taken when it started.
+pub(super) fn write_for(place: &Place, kind: &str, key: &str, body: &str) -> Result<(), CoreError> {
+    write_at(&place.path(kind, key), body)
+}
+
+/// The modification time of the copy kept for `(kind, key)`, if any.
+pub(super) fn written_at(place: &Place, kind: &str, key: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(place.path(kind, key))
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+fn write_at(path: &std::path::Path, body: &str) -> Result<(), CoreError> {
+    let path = path.to_path_buf();
     let temporary = path.with_extension("part");
     let inner = || -> Result<(), CoreError> {
         std::fs::write(&temporary, body).map_err(|error| CoreError::Internal {
@@ -84,11 +101,32 @@ pub(super) fn forget(core: &Core, kind: &str, key: &str) {
 
 /// Where `(kind, key)` lives for the signed-in account.
 fn path(core: &Core, kind: &str, key: &str) -> PathBuf {
-    core.cache_path(&format!(
-        "library-{:016x}-{kind}-{:016x}.json",
-        fnv1a(owner(core).as_bytes()),
-        fnv1a(key.as_bytes())
-    ))
+    Place::of(core).path(kind, key)
+}
+
+/// The signed-in account's corner of the cache directory, taken once: what a
+/// background task writes into after the call that started it returned.
+#[derive(Debug, Clone)]
+pub(super) struct Place {
+    cache_dir: PathBuf,
+    owner: String,
+}
+
+impl Place {
+    pub(super) fn of(core: &Core) -> Place {
+        Place {
+            cache_dir: core.config().cache_dir.clone(),
+            owner: owner(core),
+        }
+    }
+
+    fn path(&self, kind: &str, key: &str) -> PathBuf {
+        self.cache_dir.join(format!(
+            "library-{:016x}-{kind}-{:016x}.json",
+            fnv1a(self.owner.as_bytes()),
+            fnv1a(key.as_bytes())
+        ))
+    }
 }
 
 /// The cache belongs to ONE account (`apicache.js#owner`): another person on the

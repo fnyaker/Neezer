@@ -1,0 +1,27 @@
+{
+  "action": "playlists/folder-create",
+  "web": "webapp/src/lib/actions.js:368 createFolder (FolderSheet.svelte, from Library.svelte addMenu « Nouveau dossier »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlist-folders",
+      "q": {},
+      "b": [
+        "id",
+        "title"
+      ],
+      "h": {}
+    }
+  ]
+}
