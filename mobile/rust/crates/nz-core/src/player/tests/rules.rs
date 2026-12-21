@@ -2479,3 +2479,38 @@ fn the_next_row_is_archived_once_four_seconds_after_it_became_next() {
     );
     player.shutdown();
 }
+
+/// **The snapshot names the list that plays** (`PlayAllButton.svelte`): a list
+/// header's « Lire » reads « Pause » while ITS list plays, so the shell must see
+/// the context's id as well as its kind. Without `context_id` an album's header
+/// could not tell its own album from another one: both said `album`.
+#[test]
+fn the_snapshot_names_the_context_kind_and_id() {
+    let dir = TempDir::new("context-id");
+    let bench = Bench::start();
+    let path = Fixture::Noise45.write(dir.path());
+    bench.track("a1", &path);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    assert_eq!(player.snapshot().context_id, None, "no queue, no context");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("a1", 45)],
+            start: 0,
+            context: Some(nz_player::Context {
+                kind: "album".to_owned(),
+                id: Some("al-7".to_owned()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let snapshot = pump_until(&mut sink, &player, 15.0, |snapshot| snapshot.len == 1);
+    assert_eq!(snapshot.context_kind.as_deref(), Some("album"));
+    assert_eq!(
+        snapshot.context_id.as_deref(),
+        Some("al-7"),
+        "the header compares the id too"
+    );
+    player.shutdown();
+}

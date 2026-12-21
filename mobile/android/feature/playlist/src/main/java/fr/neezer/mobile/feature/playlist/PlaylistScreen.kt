@@ -69,6 +69,8 @@ import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberListWindow
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
+import fr.neezer.mobile.feature.trackactions.ListContext
+import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
 import uniffi.nz_ffi.PlaylistRole
 import uniffi.nz_ffi.TrackRow
 
@@ -388,7 +390,8 @@ private fun ActionLine(state: PlaylistModel.State, actions: PlaylistActions) {
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        NzButton(text = "Lire", onClick = actions.play, glyph = NzGlyph.Play)
+        // « Pause » while THIS playlist plays: `PlaylistModel.play`'s context.
+        NzPlayAllButton(context = ListContext("playlist", state.id), onPlay = actions.play)
         NzButton(
             text = "Mélanger",
             onClick = actions.shuffle,

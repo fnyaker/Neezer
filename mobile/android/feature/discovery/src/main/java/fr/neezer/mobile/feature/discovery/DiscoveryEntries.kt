@@ -14,6 +14,7 @@ import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.feature.trackactions.ListContext
 import fr.neezer.mobile.feature.trackactions.TrackActions
 import uniffi.nz_ffi.AppLink
 import uniffi.nz_ffi.Screens
@@ -120,6 +121,7 @@ fun ReleaseShelfEntry(kind: String, nav: NzNavigator, modifier: Modifier = Modif
             openReleases = { nav.go(AppLink.Releases) },
         ),
         modifier = modifier,
+        playContext = ListContext(ReleaseShelfModel.CONTEXT_RELEASES, shelf),
     )
 }
 

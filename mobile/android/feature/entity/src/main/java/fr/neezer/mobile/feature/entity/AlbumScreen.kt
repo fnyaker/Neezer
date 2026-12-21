@@ -42,6 +42,8 @@ import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
 import fr.neezer.mobile.designsystem.rememberPaneEnter
 import fr.neezer.mobile.feature.offline.DownloadButton
+import fr.neezer.mobile.feature.trackactions.ListContext
+import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
 import uniffi.nz_ffi.TrackRow
 
 /** The screen's marker, in every state (see [ARTIST_MARKER]). */
@@ -312,7 +314,12 @@ private fun AlbumBand(
     // its hairline, 18 above the list) — the band is the sleeve and the facts.
     Box(modifier.padding(start = NzSpacing.pageX, end = NzSpacing.pageX, top = 20.dp, bottom = 18.dp)) {
         ActionRow {
-            NzButton(text = "Lire", onClick = actions.playAll, glyph = NzGlyph.Play)
+            // « Pause » while THIS album plays (`PlayAllButton.svelte`): the
+            // context `AlbumModel.playAll` hands the player.
+            NzPlayAllButton(
+                context = ListContext(AlbumModel.CONTEXT_ALBUM, state.id),
+                onPlay = actions.playAll,
+            )
             NzButton(
                 text = "Mélanger",
                 onClick = actions.shuffle,

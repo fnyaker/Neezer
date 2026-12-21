@@ -277,7 +277,21 @@ class GenresModel(
     }
 
     /** `listOf(...)` — l'ordre du noyau pour le titre courant, à la frappe près. */
-    fun loadCandidates() {
+    fun loadCandidates() = loadCandidates(manual = false)
+
+    /**
+     * « Recharger » sur une file vide (`Genres.svelte#reloadCandidates`) : la
+     * même lecture, mais l'état vide RESTE à l'écran, son bouton éteint pendant
+     * qu'elle court, et si le serveur n'a toujours rien, un toast le dit —
+     * la même page repeinte se lisait comme un bouton qui ne fait rien.
+     * Un second appui pendant la lecture ne relance rien.
+     */
+    fun reloadCandidates() {
+        if (state.candidates.loading) return
+        loadCandidates(manual = true)
+    }
+
+    private fun loadCandidates(manual: Boolean) {
         candidatesJob?.cancel()
         candidatesJob = scope.launch {
             screenFlow(
@@ -285,17 +299,34 @@ class GenresModel(
                 fresh = { withContext(io) { service.candidates(state.sort, null) } },
             ).collect { incoming ->
                 state = when (incoming) {
-                    is ScreenState.Loading -> state.copy(candidates = Section(loading = true))
+                    // A manual reload keeps what is drawn (the empty state and
+                    // its button, now off) instead of a blank frame.
+                    is ScreenState.Loading -> state.copy(
+                        candidates = if (manual) {
+                            state.candidates.copy(loading = true, failure = null)
+                        } else {
+                            Section(loading = true)
+                        },
+                    )
                     // Ranked for the title of the NEW page (`reranked` reads the
                     // state after the copy): computed inside `copy(...)`, it
                     // ranked the old page's title — or nothing, after `Loading`.
                     is ScreenState.Ready -> state.copy(
-                        candidates = Section(data = incoming.data, stale = incoming.stale),
+                        candidates = Section(
+                            data = incoming.data,
+                            stale = incoming.stale,
+                            loading = manual && incoming.refreshing,
+                        ),
                         cursor = state.cursor.coerceIn(0, (incoming.data.rows.size - 1).coerceAtLeast(0)),
                     ).reranked()
                     is ScreenState.Failed -> state.copy(
                         candidates = Section(failure = incoming.cause),
                     )
+                }
+                // Only the SERVER's answer is a verdict: the device's copy (stale)
+                // may be older than what the server now has.
+                if (manual && incoming is ScreenState.Ready && !incoming.stale && incoming.data.rows.isEmpty()) {
+                    toast(GenresCopy.STILL_NOTHING)
                 }
             }
         }

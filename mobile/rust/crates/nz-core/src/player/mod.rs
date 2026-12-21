@@ -466,6 +466,10 @@ pub struct Snapshot {
     /// The queue's context kind (`flow`, `radio`, `album`…): the full-screen
     /// player's header says « Flow » for a Flow, like the web's `.ctx-k`.
     pub context_kind: Option<String>,
+    /// The queue's context id (an album's, a playlist's, a shelf's key), `None`
+    /// without one: a list header's « Lire » reads « Pause » while its own list
+    /// plays, like the web's `PlayAllButton.svelte` reads `$player.context`.
+    pub context_id: Option<String>,
 }
 
 /// The HOT read: atomics only.
@@ -1361,6 +1365,10 @@ impl Player {
             fault: machine.fault.clone(),
             version: machine.version,
             context_kind: machine.state.context().map(|context| context.kind.clone()),
+            context_id: machine
+                .state
+                .context()
+                .and_then(|context| context.id.clone()),
         };
         (snapshot, keys)
     }

@@ -845,4 +845,91 @@ class GenresModelTest {
         assertNull(model.state.explorer)
         assertTrue(toasts.isEmpty())
     }
+
+    // --- « Recharger » sur une file vide (`Genres.svelte#reloadCandidates`) ----
+
+    private fun FakeGenresService.candidateReads() = calls.count { it.startsWith("GET /genre/candidates") }
+
+    /**
+     * Un « Recharger » qui retrouve la même file vide le DIT : la même page
+     * repeinte se lisait comme un bouton qui ne fait rien. L'ouverture, elle,
+     * ne toaste pas (l'état vide parle déjà).
+     */
+    @Test
+    fun aReloadThatStillFindsNothingSaysSo() = runTest {
+        val service = FakeGenresService()
+        service.candidates = emptyList()
+        val toasts = mutableListOf<String>()
+        val model = model(service, this, toasts)
+        model.open()
+        advanceUntilIdle()
+        assertEquals(0, model.state.candidates.data?.rows?.size)
+        assertTrue("opening says nothing: $toasts", toasts.isEmpty())
+        model.reloadCandidates()
+        advanceUntilIdle()
+        assertEquals(2, service.candidateReads())
+        assertEquals(listOf(GenresCopy.STILL_NOTHING), toasts)
+        assertEquals("Toujours rien à étiqueter", GenresCopy.STILL_NOTHING)
+    }
+
+    /** Un « Recharger » qui trouve des titres les montre, sans toast. */
+    @Test
+    fun aReloadThatFindsTitlesShowsThemQuietly() = runTest {
+        val service = FakeGenresService()
+        val titles = service.candidates
+        service.candidates = emptyList()
+        val toasts = mutableListOf<String>()
+        val model = model(service, this, toasts)
+        model.open()
+        advanceUntilIdle()
+        service.candidates = titles
+        model.reloadCandidates()
+        advanceUntilIdle()
+        assertEquals(2, model.state.candidates.data?.rows?.size)
+        assertTrue("a full queue is no « toujours rien »: $toasts", toasts.isEmpty())
+    }
+
+    /**
+     * Pendant la lecture, l'état vide RESTE (pas de page blanche), son bouton
+     * est éteint (`loading`), et un second appui ne relance rien : 1 requête.
+     */
+    @Test
+    fun aReloadInFlightKeepsTheEmptyStateAndIgnoresASecondTap() = runTest {
+        val service = FakeGenresService()
+        service.candidates = emptyList()
+        val toasts = mutableListOf<String>()
+        val model = model(service, this, toasts)
+        model.open()
+        advanceUntilIdle()
+        val before = service.candidateReads()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        service.gateCandidates = gate
+        model.reloadCandidates()
+        advanceUntilIdle()
+        assertTrue("the button is off while it reads", model.state.candidates.loading)
+        assertEquals("the empty state stays drawn", 0, model.state.candidates.data?.rows?.size)
+        model.reloadCandidates()
+        advanceUntilIdle()
+        assertEquals("a second tap starts nothing", before + 1, service.candidateReads())
+        assertTrue("no verdict before the server answered: $toasts", toasts.isEmpty())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(!model.state.candidates.loading)
+        assertEquals(listOf(GenresCopy.STILL_NOTHING), toasts)
+    }
+
+    /** Une lecture qui échoue n'est pas « toujours rien » : la cause, pas le toast. */
+    @Test
+    fun aFailedReloadIsNoVerdict() = runTest {
+        val service = FakeGenresService()
+        service.candidates = emptyList()
+        val toasts = mutableListOf<String>()
+        val model = model(service, this, toasts)
+        model.open()
+        advanceUntilIdle()
+        service.failures["candidates"] = "Pas de réseau"
+        model.reloadCandidates()
+        advanceUntilIdle()
+        assertTrue("a failure is not « toujours rien »: $toasts", GenresCopy.STILL_NOTHING !in toasts)
+    }
 }

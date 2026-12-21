@@ -58,6 +58,8 @@ import fr.neezer.mobile.designsystem.NzArtistLine
 import fr.neezer.mobile.designsystem.SwipeRow
 import fr.neezer.mobile.designsystem.nzDuration
 import fr.neezer.mobile.feature.trackactions.EntityPlayButton
+import fr.neezer.mobile.feature.trackactions.ListContext
+import fr.neezer.mobile.feature.trackactions.NzPlayAllButton
 import uniffi.nz_ffi.ReleaseGroupData
 import uniffi.nz_ffi.ReleaseRowData
 import uniffi.nz_ffi.ReleaseShelfData
@@ -169,10 +171,13 @@ fun ReleasesScreen(
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (data.trackCount > 0u) {
-                            NzButton(
-                                text = "Tout lire · ${data.trackCount}",
-                                glyph = NzGlyph.Play,
-                                onClick = actions.playAll,
+                            // « Pause · N » while the feed plays (`ReleasesModel.playAll`:
+                            // `releases`, no id), like `Releases.svelte`.
+                            NzPlayAllButton(
+                                context = ListContext(ReleasesModel.CONTEXT_RELEASES, ""),
+                                onPlay = actions.playAll,
+                                label = "Tout lire",
+                                suffix = " · ${data.trackCount}",
                             )
                         }
                         if (data.unseen > 0u) {

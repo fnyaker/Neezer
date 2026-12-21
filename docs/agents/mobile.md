@@ -10718,3 +10718,37 @@ qui restait ensuite à ~5 Go pendant les 25 min de mesure. Pendant ce temps, qem
 :baselineprofile:packageBenchmarkRelease` dans un Gradle à part, avec le compilateur Kotlin en
 process (aucun démon ne lui survit). Ce Gradle se termine et rend sa mémoire avant la mesure.
 Règle : un job qui garde un émulateur longtemps ne compile pas dans le JVM qui attend les tests.
+
+## Le « Lire » d'une liste met en pause la liste qui joue déjà (2026-12-21, port du web)
+
+Même règle que `PlayAllButton.svelte` (dernière section de [webapp.md](webapp.md)) : quand le
+contexte du lecteur est CETTE liste (même `kind` et même `id`) et qu'elle joue, le bouton principal
+de l'en-tête lit « Pause » avec le glyphe pause et un appui met en pause ; en pause, il garde son
+libellé (« Lire », « Tout lire », « Tout lire · N ») et un appui reprend ; ailleurs, il lance la liste
+depuis le début, comme avant. Avant, un appui relançait le premier titre et seule l'horloge bougeait.
+
+- **Un seul composant** : `NzPlayAllButton` (`:feature:trackactions`, `PlayAllButton.kt`), dans
+  l'album, la playlist, les favoris, les téléchargés, les fichiers locaux, « Nouveautés » et une
+  étagère de sorties, c'est-à-dire exactement les écrans du web. L'artiste, l'accueil et le « Lire »
+  de chaque groupe des Nouveautés ne changent pas. Chaque écran donne le contexte que son modèle
+  passe à `PlayQueue` : `album`/`state.id`, `playlist`/`state.id`, `favorites`/`favorites`,
+  `local`/`local`, `downloads`/`downloads`, `releases`/`""`, `releases`/<clé de l'étagère>.
+- **Le contexte arrive par le snapshot** : `PlayerSnapshot` porte désormais `context_id` (à côté de
+  `context_kind`, avec `#[uniffi(default = None)]`, donc les constructeurs Kotlin écrits avant restent
+  valides). `PlayerFeed`, l'unique abonnement du processus, le republie dans `PlayingList.now`, parce
+  que `:feature:nowplaying` dépend de trackactions et pas l'inverse. Aucun second écouteur Rust n'est
+  ajouté. « Joue » veut dire PLAYING ou BUFFERING (le `wantsPlay` du mini-lecteur). L'appui envoie
+  `Pause`/`Play` comme `NowPlayingModel.toggle`, jamais `PlayQueue`, et le libellé bascule dans la
+  même frame.
+- **La largeur ne bouge pas** : les deux libellés sont dans une même `Box`, l'inactif transparent et
+  sans sémantique, donc la pastille prend la largeur du plus long. Le glyphe passe par `NzGlyphSwap`
+  (140 ms) et les libellés par un fondu `motion.fast()` (0 ms en éco). Sans flux du lecteur (un
+  golden JVM, un processus sans noyau), c'est le `NzButton` d'avant, pixel pour pixel : les goldens
+  de ces en-têtes ne changent pas.
+- **Studio des genres** : sur une file d'étiquetage vide, le bouton « Recharger » (glyphe refresh,
+  auparavant « Réessayer ») garde l'état vide à l'écran, il est éteint pendant la lecture et un
+  second appui ne relance rien. Si le serveur (pas la copie de l'appareil) répond encore vide, un
+  toast dit « Toujours rien à étiqueter ». Un échec n'est pas un verdict : il ne toaste pas.
+- **Tests** : `nz-core --lib player::tests::rules::the_snapshot_names_the_context_kind_and_id`,
+  `PlayAllButtonTest` (décision, appui compté, largeur identique en dp entre « Lire » et « Pause »,
+  suffixe gardé, bouton simple sans lecteur), et 4 tests `GenresModelTest` sur « Recharger ».

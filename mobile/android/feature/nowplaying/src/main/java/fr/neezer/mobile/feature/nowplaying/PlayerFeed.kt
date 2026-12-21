@@ -1,9 +1,10 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import fr.neezer.mobile.feature.trackactions.PlayingList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import uniffi.nz_ffi.PlayerListener
 import uniffi.nz_ffi.PlayerSnapshot
 import uniffi.nz_ffi.PositionInfo
@@ -52,6 +53,10 @@ object PlayerFeed {
         // The first snapshot NOW, so a screen opened before any change still has
         // the queue and the title instead of an empty player.
         _snapshot.value = runCatching { port.snapshot() }.getOrNull()
+        // Every list header's « Lire » reads the context from here (the module
+        // below this one cannot read this feed): `PlayAllButton.svelte`'s
+        // `$player.context`.
+        PlayingList.publish(_snapshot.value)
         val sink = object : PlayerListener {
             override fun onSnapshot(snapshot: PlayerSnapshot) {
                 // ONLY a state write: this runs on a RUST thread, and calling back
@@ -62,7 +67,7 @@ object PlayerFeed {
                 // last word (`version` only grows): two Rust threads push, and
                 // a late delivery would leave the previous track on screen
                 // until the next change.
-                _snapshot.update { shown -> newer(shown, snapshot) }
+                PlayingList.publish(_snapshot.updateAndGet { shown -> newer(shown, snapshot) })
             }
 
             override fun onQueueChanged(version: ULong) {

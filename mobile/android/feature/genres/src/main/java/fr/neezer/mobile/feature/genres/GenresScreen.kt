@@ -166,8 +166,12 @@ private fun TagTab(model: GenresModel, state: GenresModel.State) {
         page.data != null && page.data.rows.isEmpty() -> EmptyState(
             title = GenresCopy.NO_CANDIDATES,
             glyph = NzGlyph.Check,
-            actionLabel = GenresCopy.RETRY,
-            onAction = { model.loadCandidates() },
+            // `Genres.svelte`'s « Recharger » (refresh glyph): off while it
+            // reads, and a queue still empty says so (`reloadCandidates`).
+            actionLabel = GenresCopy.RELOAD,
+            onAction = { model.reloadCandidates() },
+            actionGlyph = NzGlyph.Refresh,
+            actionEnabled = !page.loading,
             modifier = Modifier.padding(NzSpacing.pageX),
         )
         else -> Column(

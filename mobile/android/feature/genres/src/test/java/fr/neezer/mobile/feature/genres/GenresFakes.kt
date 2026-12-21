@@ -158,8 +158,12 @@ class FakeGenresService(
     override fun cachedCandidates(sort: String): GenreCandidates? =
         if (caches) candidatesNow(sort) else null
 
+    /** Quand il est posé, la lecture fraîche des candidats ATTEND (un « Recharger » en cours). */
+    var gateCandidates: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
     override suspend fun candidates(sort: String, last: String?): GenreCandidates {
         calls += "GET /genre/candidates?sort=$sort"
+        gateCandidates?.await()
         fail("candidates")
         return candidatesNow(sort)
     }
