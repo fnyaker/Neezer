@@ -251,7 +251,17 @@ interface TrackActionPlayer {
 
     /** The swipe right on a row (its own gesture in `TrackRowView`). */
     fun swipeQueue(row: TrackRow) = playNext(row)
+
+    /**
+     * « Je n'aime pas » on the title PLAYING in a queue the server generated
+     * (`actions.js#toggleDislike`, `GENERATED`: the Flow, a radio, a mix): skip
+     * it now. True when it was. A port without a player skips nothing.
+     */
+    fun skipIfGenerated(row: TrackRow): Boolean = false
 }
+
+/** The queues the server generates (`actions.js`'s `GENERATED`): a dislike there means « not this one ». */
+internal val GENERATED_QUEUES = setOf("flow", "radio", "artist-radio", "reco", "genre-radio")
 
 /** A port that does nothing, for a process whose core could not be built. */
 object NoTrackActionPlayer : TrackActionPlayer {
@@ -302,6 +312,15 @@ class NzTrackActionPlayer(private val player: PlayerApi) : TrackActionPlayer {
                 tap,
             )
         }
+    }
+
+    override fun skipIfGenerated(row: TrackRow): Boolean {
+        val snapshot = runCatching { player.snapshot() }.getOrNull() ?: return false
+        val current = snapshot.current ?: return false
+        if (current.key != row.key && current.id != row.id) return false
+        if (snapshot.contextKind !in GENERATED_QUEUES) return false
+        player.command(PlayerCommand.Next, System.nanoTime().toULong())
+        return true
     }
 
     /** A screen row, as the queue's own reference. */

@@ -1078,8 +1078,10 @@ private fun EntityCard(
             .clip(RoundedCornerShape(NzRadius.card))
             .combinedClickable(
                 role = Role.Button,
-                onLongClick = if (show) null else ({ actions.entityMenu(row) }),
-                onLongClickLabel = if (show) null else "Actions",
+                // A show's long press is `buildPodcastMenu`: « S'abonner et
+                // ouvrir » / « S'abonner » (kept for later, the results stay).
+                onLongClick = { actions.entityMenu(row) },
+                onLongClickLabel = "Actions",
             ) {
                 if (show) actions.openShow(row) else actions.openEntity(row.kind, row.id)
             }

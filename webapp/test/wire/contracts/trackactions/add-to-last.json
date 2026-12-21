@@ -1,0 +1,37 @@
+{
+  "action": "trackactions/add-to-last",
+  "web": "webapp/src/lib/trackmenu.js:166 « Ajouter à « <dernière> » » → actions.js:914 addTrackToPlaylist",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlist/eb3d4671-3194-4165-a3dc-c64198c90a2c/tracks",
+      "q": {},
+      "b": [
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "action": "trackactions/picker-create",
+  "web": "webapp/src/components/PlaylistPicker.svelte:205 submit → actions.js:978 createPlaylistFrom",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlists",
+      "q": {},
+      "b": [
+        "folder",
+        "title",
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

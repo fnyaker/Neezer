@@ -11,6 +11,8 @@ import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -158,6 +160,8 @@ class TrackActionsModelTest {
         var deletedKeys: List<String> = emptyList()
         /** Polls of a job status that fail before one answers. */
         var statusFailures = 0
+        /** What every status read throws (a forgotten job, say), when set. */
+        var statusError: Exception? = null
         val deleteStatuses = mutableListOf<String>()
         /** Whether each read of the picker's copy ran on the `io` dispatcher. */
         val cachedOnIo = mutableListOf<Boolean>()
@@ -271,6 +275,7 @@ class TrackActionsModelTest {
 
         private suspend fun status(job: String): MutationReport {
             statusGate?.await()
+            statusError?.let { throw it }
             if (statusFailures > 0) {
                 statusFailures--
                 throw java.io.IOException("réseau coupé")
@@ -354,6 +359,15 @@ class TrackActionsModelTest {
         val queued = mutableListOf<String>()
         val removed = mutableListOf<Pair<String, Int>>()
         val radios = mutableListOf<String>()
+        /** The title tapped is the one playing in the Flow (a generated queue). */
+        var playingGenerated = false
+        val skipped = mutableListOf<String>()
+
+        override fun skipIfGenerated(row: TrackRow): Boolean {
+            if (!playingGenerated) return false
+            skipped += row.key
+            return true
+        }
 
         override fun playNext(row: TrackRow) {
             next += row.key
@@ -546,6 +560,7 @@ class TrackActionsModelTest {
         assertFalse(harness.model.state.value.liked)
         val undo = harness.toasts.last()
         assertEquals("Annuler", undo.action)
+        val said = harness.toasts.entries.size
         undo.run?.invoke()
         assertEquals(
             "the undo is the opposite write, not a second dislike",
@@ -553,6 +568,45 @@ class TrackActionsModelTest {
             harness.service.dislikes.map { it.second },
         )
         assertFalse(harness.model.state.value.disliked)
+        // `toggleDislike(track, { quiet: true })`: the undo says nothing. Old: a
+        // second toast, « Ce titre peut de nouveau être proposé ».
+        assertEquals(said, harness.toasts.entries.size)
+        assertTrue("nothing was skipped: nothing plays", harness.player.skipped.isEmpty())
+    }
+
+    /// `toggleDislike`'s `GENERATED`: the title PLAYING in the Flow (or a radio, a
+    /// mix) is skipped at once, before the request, and the toast says it was;
+    /// the undo skips nothing back. Old: it played on until its end.
+    @Test
+    fun a_dislike_of_the_title_playing_in_the_flow_skips_it() {
+        val harness = Harness()
+        harness.player.playingGenerated = true
+        harness.model.setDislike(true)
+        assertEquals(listOf(TrackActionsFixtures.KEY), harness.player.skipped)
+        assertEquals(listOf(TrackActionsFixtures.KEY to true), harness.service.dislikes)
+        val toast = harness.toasts.last()
+        assertEquals("Titre passé, il ne sera plus proposé", toast.text)
+        assertEquals("Annuler", toast.action)
+        toast.run!!.invoke()
+        assertEquals("the undo is no second skip", 1, harness.player.skipped.size)
+        assertEquals(listOf(true, false), harness.service.dislikes.map { it.second })
+    }
+
+    /// A refused undo still says so, in the SPA's sentence (`toggleDislike`'s
+    /// catch, whatever `quiet`), and its « Réessayer » sends the undo again.
+    @Test
+    fun a_refused_undo_names_its_cause() {
+        val harness = Harness()
+        harness.model.setDislike(true)
+        val undo = harness.toasts.last()
+        harness.service.failDislike = RuntimeException("réseau coupé")
+        undo.run!!.invoke()
+        val toast = harness.toasts.last()
+        assertEquals("Le titre n'a pas pu être rétabli : réseau coupé.", toast.text)
+        assertTrue("rolled back to disliked", harness.model.state.value.disliked)
+        harness.service.failDislike = null
+        toast.run!!.invoke()
+        assertEquals(listOf(true, false), harness.service.dislikes.map { it.second })
     }
 
     /// `lib/actions.js#toggleDislike`: the third title of one artist names the
@@ -999,7 +1053,8 @@ class TrackActionsModelTest {
         assertEquals("Suppression impossible : réseau coupé", harness.toasts.last().text)
     }
 
-    /// MOBILEKT09-03: one dropped poll does not end the watch; three do, and it says so.
+    /// MOBILEKT09-03: one dropped poll does not end the watch; six do (`pollJob`'s
+    /// `maxFailures`), and it says so.
     @Test
     fun a_dropped_poll_is_tolerated_and_a_dead_link_is_named() {
         val service = FakeService()
@@ -1139,7 +1194,8 @@ class TrackActionsModelTest {
         // Old: [true] — the undo launched on the dead sheet scope and never ran.
         // New: [true, false].
         assertEquals(listOf(true, false), harness.service.dislikes.map { it.second })
-        assertEquals("Ce titre peut de nouveau être proposé", harness.toasts.last().text)
+        // Quiet, like `toggleDislike(track, { quiet: true })`: the last word is still the dislike's.
+        assertEquals("Ce titre ne sera plus proposé", harness.toasts.last().text)
     }
 
     /// A tick in the picker, then a swipe down before the server answers: the
@@ -1281,5 +1337,94 @@ class TrackActionsModelTest {
         assertTrue(TrackActions.currentRequest() === second)
         TrackActions.close(second)
         assertNull(TrackActions.currentRequest())
+    }
+
+    // -- a server job's reads, on a virtual clock --------------------------------
+
+    /** A model whose writes, reads and timers all run on [test]'s virtual clock. */
+    private fun timed(test: TestScope, service: FakeService): TrackActionsModel {
+        val clock = StandardTestDispatcher(test.testScheduler)
+        return TrackActionsModel(
+            service = service,
+            player = FakePlayer(),
+            nav = RecordingNav(),
+            sharer = RecordingSharer(),
+            context = menuContextOf(TrackActionsContext()),
+            scope = test,
+            io = clock,
+            writes = test,
+            toast = { _, _, _ -> },
+            causeText = { it.message ?: it::class.java.simpleName },
+            initialRow = TrackActionsFixtures.row(),
+        )
+    }
+
+    /** `replace.js#watchJob` → `followJobToEnd`: `later(every)` — the first status
+     *  read ONE beat after the write, then one per beat. Old: one at once. */
+    @Test
+    fun a_job_is_first_read_one_beat_after_the_write_like_the_web() {
+        val test = TestScope()
+        val service = FakeService()
+        service.jobsLeft = 3
+        val model = timed(test, service)
+        model.openReplace()
+        test.testScheduler.runCurrent()
+        model.commitReplace(TrackActionsFixtures.candidate())
+        test.testScheduler.runCurrent()
+        assertEquals(listOf(TrackActionsFixtures.KEY to TrackActionsFixtures.candidate().id), service.replaces)
+        assertEquals("no read at the write (old: one)", 0, service.statuses.size)
+        test.testScheduler.advanceTimeBy(999)
+        test.testScheduler.runCurrent()
+        assertEquals(0, service.statuses.size)
+        test.testScheduler.advanceTimeBy(1)
+        test.testScheduler.runCurrent()
+        assertEquals("the first read, 1 s after", 1, service.statuses.size)
+        test.testScheduler.advanceTimeBy(2000)
+        test.testScheduler.runCurrent()
+        assertEquals("one a beat until it ends", 3, service.statuses.size)
+        test.testScheduler.advanceTimeBy(60_000)
+        test.testScheduler.runCurrent()
+        assertEquals("nothing once it ended", 3, service.statuses.size)
+    }
+
+    /** `lib/jobpoll.js`: a failed read waits `every × 2^failures` (15 s at most),
+     *  and the sixth failure in a row ends the watch — reads at 1, 3, 7, 15, 30
+     *  and 45 s. Old: 3 reads, at 0, 1 and 2 s. */
+    @Test
+    fun a_failing_job_read_backs_off_like_the_web() {
+        val test = TestScope()
+        val service = FakeService()
+        service.statusFailures = 100
+        val model = timed(test, service)
+        model.openReplace()
+        test.testScheduler.runCurrent()
+        model.commitReplace(TrackActionsFixtures.candidate())
+        val at = mutableListOf<Long>()
+        var seen = 0
+        repeat(120) {
+            test.testScheduler.advanceTimeBy(500)
+            test.testScheduler.runCurrent()
+            if (service.statuses.size > seen) {
+                seen = service.statuses.size
+                at += test.testScheduler.currentTime
+            }
+        }
+        assertEquals(listOf(1000L, 3000L, 7000L, 15000L, 30000L, 45000L), at)
+    }
+
+    /** `followJobToEnd`'s final refusals: a job the server forgot (`404`) is not
+     *  asked again. Old: two more reads. */
+    @Test
+    fun a_forgotten_job_is_not_asked_again() {
+        val test = TestScope()
+        val service = FakeService()
+        service.statusError = NzException.Server(404u, "unknown job")
+        val model = timed(test, service)
+        model.openReplace()
+        test.testScheduler.runCurrent()
+        model.commitReplace(TrackActionsFixtures.candidate())
+        test.testScheduler.advanceTimeBy(120_000)
+        test.testScheduler.runCurrent()
+        assertEquals(1, service.statuses.size)
     }
 }

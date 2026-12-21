@@ -1,0 +1,70 @@
+{
+  "action": "trackactions/replace",
+  "web": "webapp/src/lib/replace.js:73 applyReplacement + :266 watchJob (ReplaceSheet.svelte replaceWith)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/replace/candidates/99cfa8e7-707a-404a-b637-a90de17b0fcd",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/replace",
+      "q": {},
+      "b": [
+        "from",
+        "to"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/favorite-ids",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/replace/status/02f238284d814218a8a0b3964b823bd5",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

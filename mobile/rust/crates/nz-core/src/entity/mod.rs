@@ -540,6 +540,18 @@ impl Core {
         let (store_kind, section) = match kind {
             "artist" => (store::ARTIST, "artist"),
             "album" => (store::ALBUM, "album"),
+            // A playlist card's « Ajouter aux favoris » (`buildEntityMenu`,
+            // `toggleEntityFavorite("playlist", …)`): the page's own heart, the
+            // same `POST /favorite/playlist {title, id|deezer_id, on}`, and the
+            // page held in memory follows. It used to answer « Type inconnu »
+            // and send nothing.
+            "playlist" => {
+                let title = meta
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                return self.set_playlist_favorite(id, on, title).await;
+            }
             other => {
                 return Err(CoreError::Invalid {
                     detail: format!("Type inconnu : {other}"),

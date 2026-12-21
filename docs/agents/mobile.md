@@ -876,6 +876,23 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   seed. A contract can be EMPTY (`members-open`: 0 requests), and `assert_wire` still waits for
   1.5 s of quiet to prove nothing left.
 
+### A job's first read waits a beat; a contract logs keys, not values (2026-12-21, lot 2a)
+
+- **A server job is first read one beat (1 s) AFTER its write** (`lib/jobpoll.js`
+  `followJobToEnd`: `later(every)`), then failed reads back off `min(15 s, 1 s·2^n)`,
+  6 misses or 40 reads end it, 401/403/404 at once (`TrackActionsModel.watchJob`).
+  An immediate read put `/replace/status` before the first `/me/playlists` and the
+  two refreshes merged: 5 requests instead of the web's 6.
+- **A wire contract records body KEYS, not values.** A value that matters (replace's
+  `to` is the candidate row's uuid, not its deezer_id) is asserted in the native
+  test against the bench's ids: the old core passed the key check while sending
+  `to: "3000005"`.
+- **`perf_api.py --lost-upload`** makes a deletion or a replacement succeed without
+  Deezer (the upload's file is missing, so `verify_gone` lets it through);
+  `--deezer-playlist` gives a library playlist card a `deezer_id`.
+- **A native wire setup reads `/me/favorite-ids` at boot, as the SPA does**: the later
+  `If-None-Match` revalidations differ from the web's otherwise.
+
 ### A write the core invalidates is never followed by a read; an undo outlives its screen (2026-12-21, lot 1d)
 
 - **No read right after a write the core invalidates.** The web lets its 600 ms

@@ -701,6 +701,62 @@ def seed_member_playlist(app, role="editor"):
         return {"id": str(pl.id), "owner": "proprio", "role": role}
 
 
+# -- the track menu's wire contracts (docs/parity/06-track-actions.md) --------
+
+
+def seed_track_actions(app, ids, lost_upload, deezer_playlist):
+    """The targets the track menu's contracts act on, in « Playlist 1 » (ids.small).
+
+    ``lost_upload``: an upload of bench's (no Deezer id, an owner) whose file is
+    gone, FIRST in the playlist, the twin (same title, artist and album) of the
+    playlist's first title, which is stamped on disk: the replacement sheet's
+    own query (title + artist, `availability.replacement_candidates`) finds the
+    twin, and `verify_gone` lets « Supprimer ce titre » go through with no
+    provider — the one title the server deletes without asking Deezer.
+    ``ids["lost"] = {"id", "title", "twin"}``.
+
+    ``deezer_playlist``: the same playlist with a Deezer id, which is what makes
+    its card offer « Ajouter aux favoris »; ``ids["deezer_playlist"]``.
+    """
+    from neezer.db import Playlist, PlaylistTrack, Track, User
+
+    with app.app_context():
+        pl = Playlist[ids["small"]]
+        if deezer_playlist:
+            Playlist.update(deezer_id="4000001").where(Playlist.id == pl.id).execute()
+            ids["deezer_playlist"] = {"id": str(pl.id), "deezer_id": "4000001"}
+        if not lost_upload:
+            return
+        bench = User.get(name="bench")
+        head = (
+            PlaylistTrack.select()
+            .where(PlaylistTrack.playlist == pl.id)
+            .order_by(PlaylistTrack.index)
+            .first()
+        )
+        twin = Track[head.track_id]
+        Track.update(last_modification=1700000000).where(Track.id == twin.id).execute()
+        lost = Track.create(
+            disc=twin.disc,
+            number=twin.number,
+            title=twin.title,
+            duration=twin.duration,
+            album=twin.album_id,
+            artist=twin.artist_id,
+            bitrate=twin.bitrate,
+            path=os.path.join(os.path.dirname(twin.path), "bench-lost-upload.flac"),
+            last_modification=1700000000,
+            root_folder=twin.root_folder_id,
+            folder=twin.folder_id,
+            owner=bench.id,
+        )
+        PlaylistTrack.update(index=PlaylistTrack.index + 1).where(
+            PlaylistTrack.playlist == pl.id
+        ).execute()
+        PlaylistTrack.create(playlist=pl.id, track=lost.id, index=0)
+        ids["lost"] = {"id": str(lost.id), "title": lost.title, "twin": str(twin.id)}
+
+
 def _silent_wav(path, seconds=1):
     """A silent WAV: the routes that matter here only check that the archived
     file exists (the bench answers /api/stream itself)."""
@@ -1394,6 +1450,22 @@ def main():
         "« Indisponibles » list, its probe (available: false) and its replacement sheet "
         "answer real rows; the bench has no Deezer, so a deletion answers its 409",
     )
+    # -- the track menu's wire contracts (docs/parity/06-track-actions.md) --
+    ap.add_argument(
+        "--lost-upload",
+        action="store_true",
+        help="put, FIRST in « Playlist 1 » (ids.small), an upload of bench's whose file is "
+        "gone (ids[\"lost\"]): a twin of an archived title of the same playlist, so the "
+        "replacement sheet finds that title as its stand-in and « Supprimer ce titre » "
+        "succeeds (a lost upload is the one title the server may delete without Deezer)",
+    )
+    ap.add_argument(
+        "--deezer-playlist",
+        action="store_true",
+        help="give « Playlist 1 » (ids.small) a Deezer id, so its card's menu offers "
+        "« Ajouter aux favoris » (trackmenu.js#buildEntityMenu); no provider is called",
+    )
+    # -- end of the track menu's flags --
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
@@ -1539,6 +1611,9 @@ def main():
     if args.releases:
         print(f"seeding {args.releases} releases…", file=sys.stderr)
         ids["releases"] = seed_releases(app, args.releases)
+    if args.lost_upload or args.deezer_playlist:
+        print("seeding the track menu's targets…", file=sys.stderr)
+        seed_track_actions(app, ids, args.lost_upload, args.deezer_playlist)
     # Each request opens its own connection (web.py), as the server does.
     from neezer.db import close_connection
 

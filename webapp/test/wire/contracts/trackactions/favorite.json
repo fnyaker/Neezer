@@ -1,0 +1,29 @@
+{
+  "action": "trackactions/favorite",
+  "web": "webapp/src/lib/actions.js:713 toggleFavorite (lib/trackmenu.js « Ajouter aux favoris »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/favorite",
+      "q": {},
+      "b": [
+        "id",
+        "on"
+      ],
+      "h": {}
+    }
+  ]
+}

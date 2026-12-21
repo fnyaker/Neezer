@@ -335,6 +335,11 @@ fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String
                 ok(CANDIDATES)
             }
         }
+        // `loadFavorites(true)` after a replacement or a deletion: the real
+        // answer's shape (`library/testing.rs`, from `/api/me/favorite-ids`).
+        ("GET", "/api/me/favorite-ids") => ok(
+            r#"{"ids":["44444444-4444-4444-8444-444444444444","9000001"],"albums":["501"],"artists":["42"],"playlists":[],"disliked":["7001"]}"#,
+        ),
         ("POST", "/api/replace") => ok(r#"{"ok":true,"job":"job-replace"}"#),
         ("GET", "/api/replace/status/job-replace") => ok(
             r#"{"kind":"replace","running":false,"ok":true,"playlists":2,"favorites":1,"error":null}"#,
