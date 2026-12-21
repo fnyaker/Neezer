@@ -89,13 +89,18 @@ object NzToasts {
     val toasts = mutableStateListOf<NzToast>()
 
     /** Raise a toast. [text] is a French sentence with its cause, never a code. */
-    fun show(
-        text: String,
-        actionLabel: String? = null,
-        onAction: (() -> Unit)? = null,
-        lingerMs: Long = LingerMs,
-    ): NzToast {
-        val toast = NzToast(nextId.incrementAndGet(), text, actionLabel, onAction, lingerMs)
+    fun show(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null): NzToast =
+        raise(NzToast(nextId.incrementAndGet(), text, actionLabel, onAction))
+
+    /**
+     * A toast with an action that stays [lingerMs] (an undo: the SPA's 8 s). Its
+     * own overload, with the action LAST: a trailing lambda on [show] must keep
+     * binding to `onAction`, never to a duration (`AudioFxModel`'s « Annuler »).
+     */
+    fun show(text: String, actionLabel: String, lingerMs: Long, onAction: () -> Unit): NzToast =
+        raise(NzToast(nextId.incrementAndGet(), text, actionLabel, onAction, lingerMs))
+
+    private fun raise(toast: NzToast): NzToast {
         onMain {
             toasts.add(toast)
             while (toasts.size > Max) toasts.removeAt(0)

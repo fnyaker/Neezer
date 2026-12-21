@@ -885,7 +885,9 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   patched tree (`PlaylistCreatedIn {id, tree}`, `FolderDeleted`): paint that.
 - **An undo runs on the process's write scope.** « Annuler » sits on a toast that
   outlives the library (8 s, the SPA's `toasts.push(…, 8000, …)`; `NzToasts.show`
-  takes `lingerMs`). On the screen's scope, leaving the library cancelled the
+  takes `lingerMs` in its own overload, `show(text, label, lingerMs, onAction)`: a parameter
+  appended AFTER `onAction` stole every trailing lambda, `show(a, b) { … }`, and
+  `AudioFxModel` stopped compiling). On the screen's scope, leaving the library cancelled the
   restore between its `POST` and its `PUT …/order`. `LibraryModel.writeScope` is
   `NzWrites.scope` when `null` (a JVM test passes its own: no main dispatcher).
 - **A contract about a read-only playlist needs `perf_api.py --plain-bench`.** The

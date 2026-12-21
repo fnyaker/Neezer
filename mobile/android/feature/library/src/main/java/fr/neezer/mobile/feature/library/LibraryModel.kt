@@ -195,7 +195,7 @@ class LibraryModel(
      * {label, run})`): the folder deletion's « Annuler » stays 8 s, the SPA's.
      */
     private val toastAction: (String, String, Long, () -> Unit) -> Unit = { text, label, ms, run ->
-        NzToasts.show(text, label, run, ms)
+        NzToasts.show(text, label, ms, run)
     },
     /**
      * Where a write that must outlive the screen runs (`NzWrites.scope`, the
