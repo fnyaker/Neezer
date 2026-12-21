@@ -10719,6 +10719,18 @@ qui restait ensuite à ~5 Go pendant les 25 min de mesure. Pendant ce temps, qem
 process (aucun démon ne lui survit). Ce Gradle se termine et rend sa mémoire avant la mesure.
 Règle : un job qui garde un émulateur longtemps ne compile pas dans le JVM qui attend les tests.
 
+Le premier run avec ce correctif (50709783277) n'a plus manqué de mémoire (Gradle à 1,2 Go, qemu
+5,1 → 11,7 Go, 1,4 Go encore libres au 5e test), mais il a atteint la limite de 45 min pendant le
+5e test. L'étape « The benchmark APK » compilait aussi le type de build `benchmark`, une troisième
+passe R8 (7 min 38 s) pour un APK que les benches n'installent jamais : le graphe de
+`connectedBenchmarkReleaseAndroidTest` ne contient que `:app:packageRelease`. Cette étape compile
+maintenant exactement ce que la mesure installe, et la connexion pilote ce même APK release. Le
+`install -r` du bench retrouve donc la même app, la même clé et la même session, et le `prebuild`
+de `perf-benches.sh` ne trouve plus rien à faire. La limite passe à 60 min : les cinq benches
+seuls prennent 29 min (run 50304776145 : 5 + 5 + 3,5 + 4 + 11 min). Règle : ne compiler que les
+variantes que le graphe de la mesure installe, et vérifier ce graphe dans le log (`Task :app:…`)
+plutôt que dans un commentaire.
+
 ## Le « Lire » d'une liste met en pause la liste qui joue déjà (2026-12-21, port du web)
 
 Même règle que `PlayAllButton.svelte` (dernière section de [webapp.md](webapp.md)) : quand le
