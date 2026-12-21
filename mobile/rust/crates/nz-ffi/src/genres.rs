@@ -70,6 +70,15 @@ pub struct GenreExtractor {
     pub available: bool,
     pub dim: u32,
     pub model: Option<String>,
+    /// Its size in bytes (0 without a model).
+    pub model_size: u64,
+    /// `"config"` (named by `embed_model`, never removed from here) or
+    /// `"models"` (uploaded on this server).
+    pub model_source: Option<String>,
+    /// The server may store an uploaded model (« Importer le modèle .onnx »).
+    pub uploadable: bool,
+    /// Where the exact export the server reads is published.
+    pub model_url: Option<String>,
     /// The ONNX runtime is installed (a boolean, never a version).
     pub runtime: bool,
     pub reason: Option<String>,
@@ -83,6 +92,10 @@ impl From<core_genres::ExtractorView> for GenreExtractor {
             available: info.available,
             dim: info.dim,
             model: info.model,
+            model_size: info.model_size,
+            model_source: info.model_source,
+            uploadable: info.uploadable,
+            model_url: info.model_url,
             runtime: info.runtime,
             reason: info.reason,
             session_state: info.session_state,
@@ -621,6 +634,137 @@ impl From<core_genres::ExtractorTestView> for GenreExtractorTest {
     }
 }
 
+/// `POST /api/genre/share/preview` — what a model file would do here.
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq)]
+pub struct GenreSharePreview {
+    /// The picked file's name (`shareName`).
+    pub name: String,
+    pub tags_total: u32,
+    pub tags_local: u32,
+    pub tags_deezer: u32,
+    pub tags_unknown: u32,
+    pub tags_already: u32,
+    pub tags_kept: u32,
+    pub new_genres: Vec<String>,
+    pub genres: u32,
+    pub head: Option<GenreShareHead>,
+}
+
+/// The head a model file carries.
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq)]
+pub struct GenreShareHead {
+    pub labels: u32,
+    pub kind: String,
+    pub dim: u32,
+    pub examples: Option<u32>,
+    pub balanced: Option<f64>,
+    pub compatible: bool,
+    /// Why this server cannot read it, in the server's words.
+    pub reason: Option<String>,
+}
+
+impl From<core_genres::SharePreviewView> for GenreSharePreview {
+    fn from(view: core_genres::SharePreviewView) -> Self {
+        GenreSharePreview {
+            name: view.name,
+            tags_total: view.tags_total,
+            tags_local: view.tags_local,
+            tags_deezer: view.tags_deezer,
+            tags_unknown: view.tags_unknown,
+            tags_already: view.tags_already,
+            tags_kept: view.tags_kept,
+            new_genres: view.new_genres,
+            genres: view.genres,
+            head: view.head.map(|head| GenreShareHead {
+                labels: head.labels,
+                kind: head.kind,
+                dim: head.dim,
+                examples: head.examples,
+                balanced: head.balanced,
+                compatible: head.compatible,
+                reason: head.reason,
+            }),
+        }
+    }
+}
+
+/// `GET /api/genre/share/import` — the labels' import job.
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq, Eq)]
+pub struct GenreShareJob {
+    pub running: bool,
+    pub total: u32,
+    pub done: u32,
+    pub tagged: u32,
+    pub already: u32,
+    pub kept: u32,
+    pub not_found: u32,
+    /// Not fetched: Deezer did not answer (never a verdict about a track).
+    pub failed: u32,
+    pub stopped: bool,
+}
+
+impl From<core_genres::ShareJobView> for GenreShareJob {
+    fn from(view: core_genres::ShareJobView) -> Self {
+        GenreShareJob {
+            running: view.running,
+            total: view.total,
+            done: view.done,
+            tagged: view.tagged,
+            already: view.already,
+            kept: view.kept,
+            not_found: view.not_found,
+            failed: view.failed,
+            stopped: view.stopped,
+        }
+    }
+}
+
+/// What `POST /api/genre/share/import` did.
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq, Eq)]
+pub struct GenreShareImported {
+    /// The file's head is now the active model.
+    pub head: bool,
+    /// The labels' job, when labels were asked for.
+    pub job: Option<GenreShareJob>,
+}
+
+impl From<core_genres::ShareImportView> for GenreShareImported {
+    fn from(view: core_genres::ShareImportView) -> Self {
+        GenreShareImported {
+            head: view.head,
+            job: view.job.map(GenreShareJob::from),
+        }
+    }
+}
+
+/// `GET`/`PUT /api/explorer` — « Exploration automatique ».
+#[derive(uniffi::Record, Debug, Clone, Default, PartialEq, Eq)]
+pub struct GenreExplorer {
+    pub enabled: bool,
+    pub archive: bool,
+    /// How many finds it keeps ready (sent back unchanged).
+    pub pool: u32,
+    pub pool_now: u32,
+    pub running: bool,
+    /// `listening`, `download` or `load` while it waits.
+    pub paused: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl From<core_genres::ExplorerView> for GenreExplorer {
+    fn from(view: core_genres::ExplorerView) -> Self {
+        GenreExplorer {
+            enabled: view.enabled,
+            archive: view.archive,
+            pool: view.pool,
+            pool_now: view.pool_now,
+            running: view.running,
+            paused: view.paused,
+            last_error: view.last_error,
+        }
+    }
+}
+
 /// What `PUT /genre/model` did.
 #[derive(uniffi::Record, Debug, Clone, Default, PartialEq)]
 pub struct GenreSent {
@@ -1043,6 +1187,98 @@ impl Screens {
         Ok(GenreExtractorTest::from(
             self.studio()
                 .extractor_test_start()
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// `POST /api/genre/extractor` — one `.onnx` file on this device (`path`,
+    /// staged by the screen; `name` is the picked file's). ONE multipart
+    /// request on the Bulk lane; the extractor's new state.
+    pub async fn genre_extractor_upload(
+        &self,
+        path: String,
+        name: String,
+    ) -> Result<GenreExtractor, NzError> {
+        Ok(GenreExtractor::from(
+            self.studio()
+                .extractor_upload(&path, &name)
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// `DELETE /api/genre/extractor` — remove the uploaded extractor.
+    pub async fn genre_extractor_delete(&self) -> Result<(), NzError> {
+        self.studio()
+            .extractor_delete()
+            .await
+            .map_err(NzError::from)
+    }
+
+    /// `GET /api/genre/share/export` — the model file, written at `path`. ONE
+    /// request; its byte count.
+    pub async fn genre_share_export(&self, path: String) -> Result<u64, NzError> {
+        self.studio()
+            .share_export(&path)
+            .await
+            .map_err(NzError::from)
+    }
+
+    /// `POST /api/genre/share/preview` — the picked file (staged at `path`)
+    /// parsed and previewed. ONE request; none for a file the page refuses.
+    pub async fn genre_share_preview(
+        &self,
+        path: String,
+        name: String,
+    ) -> Result<GenreSharePreview, NzError> {
+        Ok(GenreSharePreview::from(
+            self.studio()
+                .share_preview(&path, &name)
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// `POST /api/genre/share/import` with `{file, head, tags}`. ONE request.
+    pub async fn genre_share_import(
+        &self,
+        path: String,
+        head: bool,
+        tags: bool,
+    ) -> Result<GenreShareImported, NzError> {
+        Ok(GenreShareImported::from(
+            self.studio()
+                .share_import(&path, head, tags)
+                .await
+                .map_err(NzError::from)?,
+        ))
+    }
+
+    /// `GET /api/genre/share/import` — the labels' import job.
+    pub async fn genre_share_status(&self) -> Result<GenreShareJob, NzError> {
+        Ok(GenreShareJob::from(
+            self.studio().share_status().await.map_err(NzError::from)?,
+        ))
+    }
+
+    /// `GET /api/explorer` — « Exploration automatique ».
+    pub async fn genre_explorer(&self) -> Result<GenreExplorer, NzError> {
+        Ok(GenreExplorer::from(
+            self.studio().explorer().await.map_err(NzError::from)?,
+        ))
+    }
+
+    /// `PUT /api/explorer` with `{enabled, archive, pool}`.
+    pub async fn genre_explorer_save(
+        &self,
+        enabled: bool,
+        archive: bool,
+        pool: u32,
+    ) -> Result<GenreExplorer, NzError> {
+        Ok(GenreExplorer::from(
+            self.studio()
+                .explorer_save(enabled, archive, pool)
                 .await
                 .map_err(NzError::from)?,
         ))

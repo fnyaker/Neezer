@@ -181,6 +181,17 @@ pub struct ExtractorView {
     pub dim: u32,
     /// The operator's model file, when one is in place.
     pub model: Option<String>,
+    /// Its size in bytes (0 when no model is in place).
+    pub model_size: u64,
+    /// `"config"` (named by `[deezer] embed_model`: never removed from here)
+    /// or `"models"` (uploaded on this server) — `GenreExtractor.svelte`'s
+    /// « défini par embed_model » / « importé sur ce serveur ».
+    pub model_source: Option<String>,
+    /// The server has a models directory it may write: the card offers
+    /// « Importer le modèle .onnx » / « Remplacer ».
+    pub uploadable: bool,
+    /// Where the exact export the front-end reads is published.
+    pub model_url: Option<String>,
     /// The ONNX runtime is installed (a boolean, never a version).
     pub runtime: bool,
     /// Why it is not available, in the server's own words.
@@ -195,11 +206,170 @@ impl ExtractorView {
         ExtractorView {
             available: info.available,
             dim: info.dim,
-            model: info.model.clone(),
+            model: info.model.as_ref().map(|model| model.filename.clone()),
+            model_size: info.model.as_ref().map_or(0, |model| model.size),
+            model_source: info.model.as_ref().and_then(|model| model.source.clone()),
+            uploadable: info.uploadable,
+            model_url: info.model_url.clone(),
             runtime: info.onnxruntime,
             reason: info.reason.clone(),
             session_state: info.session_state.clone(),
             session_error: info.session_error.clone(),
+        }
+    }
+}
+
+/// `POST /api/genre/share/preview` — what a model file would do here, as
+/// `Genres.svelte`'s review draws it (the two choices and their lines).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SharePreviewView {
+    /// The file's name, as the picker gave it (`shareName`).
+    pub name: String,
+    /// `tags.total`: the labels the file carries.
+    pub tags_total: u32,
+    /// Already in this library.
+    pub tags_local: u32,
+    /// To fetch from Deezer.
+    pub tags_deezer: u32,
+    /// Found nowhere here.
+    pub tags_unknown: u32,
+    /// Already carry that same genre.
+    pub tags_already: u32,
+    /// Carry another genre, which stays.
+    pub tags_kept: u32,
+    /// The file's genres this server does not have yet.
+    pub new_genres: Vec<String>,
+    /// How many genres the file defines.
+    pub genres: u32,
+    /// The head the file carries, `None` when it has none.
+    pub head: Option<ShareHeadView>,
+}
+
+/// The head of a shared file (`genreshare.py#_head_summary`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShareHeadView {
+    pub labels: u32,
+    /// `linear` or `mlp`.
+    pub kind: String,
+    pub dim: u32,
+    pub examples: Option<u32>,
+    pub balanced: Option<f64>,
+    /// This server can read it.
+    pub compatible: bool,
+    /// Why not, in the server's words (French, `genreshare.py`).
+    pub reason: Option<String>,
+}
+
+/// `GET /api/genre/share/import` — the labels' import job.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShareJobView {
+    pub running: bool,
+    pub total: u32,
+    pub done: u32,
+    pub tagged: u32,
+    pub already: u32,
+    pub kept: u32,
+    pub not_found: u32,
+    /// Deezer did not answer for these (never a verdict about a track).
+    pub failed: u32,
+    /// Deezer stopped answering, the job gave up on the rest.
+    pub stopped: bool,
+}
+
+impl ShareJobView {
+    pub fn of(job: &nz_model::GenreShareStatus) -> ShareJobView {
+        ShareJobView {
+            running: job.running,
+            total: job.total,
+            done: job.done,
+            tagged: job.tagged,
+            already: job.already,
+            kept: job.kept,
+            not_found: job.not_found,
+            failed: job.failed,
+            stopped: job.stopped,
+        }
+    }
+}
+
+/// What `POST /api/genre/share/import` did: whether the head was stored (the
+/// server then re-applies it to the library), and the labels' job.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShareImportView {
+    pub head: bool,
+    pub job: Option<ShareJobView>,
+}
+
+/// The preview as the review draws it. A head's `examples`/`balanced` come
+/// from the FILE's metrics: a number is kept, anything else is « not said ».
+pub(super) fn share_preview_of(
+    name: &str,
+    preview: &super::wire::SharePreviewWire,
+) -> SharePreviewView {
+    let tags = &preview.tags;
+    SharePreviewView {
+        name: name.to_owned(),
+        tags_total: tags.total,
+        tags_local: tags.local,
+        tags_deezer: tags.deezer,
+        tags_unknown: tags.unknown,
+        tags_already: tags.already,
+        tags_kept: tags.kept,
+        new_genres: preview.new_genres.clone(),
+        genres: preview.genres,
+        head: preview.head.as_ref().map(|head| ShareHeadView {
+            labels: head.labels.len() as u32,
+            kind: if head.kind.is_empty() {
+                "linear".to_owned()
+            } else {
+                head.kind.clone()
+            },
+            dim: head
+                .dim
+                .as_u64()
+                .map_or(0, |dim| dim.min(u64::from(u32::MAX)) as u32),
+            examples: head
+                .examples
+                .as_u64()
+                .or_else(|| {
+                    head.examples
+                        .as_f64()
+                        .filter(|v| *v >= 0.0)
+                        .map(|v| v as u64)
+                })
+                .map(|count| count.min(u64::from(u32::MAX)) as u32),
+            balanced: head.balanced.as_f64().filter(|value| value.is_finite()),
+            compatible: head.compatible,
+            reason: head.reason.clone(),
+        }),
+    }
+}
+
+/// `GET`/`PUT /api/explorer` — the background explorer's switches and state,
+/// as `GenreLibrary.svelte`'s « Exploration automatique » card reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExplorerView {
+    pub enabled: bool,
+    pub archive: bool,
+    /// How many finds it keeps ready (sent back as is).
+    pub pool: u32,
+    pub pool_now: u32,
+    pub running: bool,
+    /// The throttle's word (`listening`, `download`, `load`), `None` when it runs.
+    pub paused: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl ExplorerView {
+    pub fn of(explorer: &nz_model::Explorer) -> ExplorerView {
+        ExplorerView {
+            enabled: explorer.enabled,
+            archive: explorer.archive,
+            pool: explorer.pool,
+            pool_now: explorer.pool_now,
+            running: explorer.running,
+            paused: explorer.paused.clone(),
+            last_error: explorer.last_error.clone(),
         }
     }
 }

@@ -35,8 +35,8 @@ use std::sync::Arc;
 
 use nz_api::{Api, Lane, Method};
 use nz_model::{
-    ExtractorTest, GenreConstruction, GenreEmbed, GenreLabelled, GenrePool, GenreRelabel,
-    GenreStatus, GenreTag, GenreTrack, GenreTree,
+    Explorer, ExtractorInfo, ExtractorTest, GenreConstruction, GenreEmbed, GenreLabelled,
+    GenrePool, GenreRelabel, GenreShareStatus, GenreStatus, GenreTag, GenreTrack, GenreTree,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -529,6 +529,134 @@ pub(super) async fn extractor_test(api: &Api) -> Result<ExtractorTest, CoreError
 pub(super) async fn extractor_test_start(api: &Api) -> Result<(), CoreError> {
     api.genre_extractor_test().await?;
     Ok(())
+}
+
+// --- the model as a file, the extractor, the explorer -----------------------
+
+/// `GET /api/genre/share/export` — the model file, written to `destination`
+/// as it arrives (`nz-api`'s `.part` then rename). Its byte count.
+pub(super) async fn share_export(
+    api: &Api,
+    destination: &std::path::Path,
+) -> Result<u64, CoreError> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let report = api.genre_share_export_to(destination, &cancel).await?;
+    Ok(report.bytes)
+}
+
+/// `POST /api/genre/share/preview`'s answer (`genreshare.py#genre_share_preview`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct SharePreviewWire {
+    #[serde(default)]
+    pub tags: ShareCountsWire,
+    #[serde(default)]
+    pub genres: u32,
+    #[serde(default)]
+    pub new_genres: Vec<String>,
+    #[serde(default)]
+    pub head: Option<ShareHeadWire>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct ShareCountsWire {
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub local: u32,
+    #[serde(default)]
+    pub deezer: u32,
+    #[serde(default)]
+    pub unknown: u32,
+    #[serde(default)]
+    pub kept: u32,
+    #[serde(default)]
+    pub already: u32,
+}
+
+/// `_head_summary`: `examples` and `balanced` are copied from the file's own
+/// metrics, so they are whatever its author wrote — read as numbers or not at all.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct ShareHeadWire {
+    #[serde(default)]
+    pub labels: Vec<Value>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub dim: Value,
+    #[serde(default)]
+    pub examples: Value,
+    #[serde(default)]
+    pub balanced: Value,
+    #[serde(default)]
+    pub compatible: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /api/genre/share/preview` — what the parsed file would do here.
+pub(super) async fn share_preview(api: &Api, file: &Value) -> Result<SharePreviewWire, CoreError> {
+    let answer = api.genre_share_preview(file).await?;
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
+        detail: format!("aperçu du fichier illisible: {error}"),
+    })
+}
+
+/// `POST /api/genre/share/import`'s answer: `head` when the model was stored,
+/// `job` the labels' import.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct ShareImportWire {
+    #[serde(default)]
+    pub head: Option<Value>,
+    #[serde(default)]
+    pub job: Option<GenreShareStatus>,
+}
+
+/// `POST /api/genre/share/import` — `{file, head, tags}`, the SPA's body.
+pub(super) async fn share_import(
+    api: &Api,
+    file: &Value,
+    head: bool,
+    tags: bool,
+) -> Result<ShareImportWire, CoreError> {
+    let options = serde_json::json!({ "head": head, "tags": tags });
+    let answer = api.genre_share_import(file, &options).await?;
+    nz_model::decode::from_value(answer).map_err(|error| CoreError::Internal {
+        detail: format!("réponse d'import illisible: {error}"),
+    })
+}
+
+/// `GET /api/genre/share/import` — the labels' import job.
+pub(super) async fn share_status(api: &Api) -> Result<GenreShareStatus, CoreError> {
+    Ok(api.genre_share_status().await?)
+}
+
+/// `POST /api/genre/extractor` — one `files` part, streamed from `path`. The
+/// answer's `extractor` is the card's new state.
+pub(super) async fn extractor_upload(
+    api: &Api,
+    path: &std::path::Path,
+    name: &str,
+) -> Result<ExtractorInfo, CoreError> {
+    let answer = api.genre_extractor_upload(path, name).await?;
+    let extractor = answer
+        .get("extractor")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    nz_model::decode::from_value(extractor).map_err(|error| CoreError::Internal {
+        detail: format!("état de l'extracteur illisible: {error}"),
+    })
+}
+
+/// `DELETE /api/genre/extractor`.
+pub(super) async fn extractor_delete(api: &Api) -> Result<(), CoreError> {
+    api.genre_extractor_delete().await?;
+    Ok(())
+}
+
+/// `GET /api/explorer`, or `PUT` it with `settings` (`api.explorer`).
+pub(super) async fn explorer(api: &Api, settings: Option<&Value>) -> Result<Explorer, CoreError> {
+    Ok(api.explorer(settings).await?)
 }
 
 // --- the device's copy -------------------------------------------------------

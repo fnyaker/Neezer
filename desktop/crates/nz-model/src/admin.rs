@@ -292,8 +292,11 @@ pub struct Explorer {
     pub archive: bool,
     #[serde(default)]
     pub running: bool,
+    /// Why it waits, as a word (`listening`, `download`, `load`), `null` when
+    /// it does not (`explorer.py`'s `throttle.reason`). A string, never a
+    /// boolean: a `bool` refused the whole status while it was paused.
     #[serde(default)]
-    pub paused: Option<bool>,
+    pub paused: Option<String>,
     #[serde(default)]
     pub pool: u32,
     #[serde(default)]
@@ -416,9 +419,13 @@ pub struct ExtractorInfo {
     /// The vector's dimension.
     #[serde(default)]
     pub dim: u32,
-    /// The model file in place, `null` when it is not.
-    #[serde(default)]
-    pub model: Option<String>,
+    /// The model file in place, `null` when it is not: `{filename, size,
+    /// source}` (`embedding.model_info()`). A bare file name (what this field
+    /// was first typed as) still reads, so an older copy on disk keeps working;
+    /// the object refused the WHOLE `/genre/status` as soon as an extractor was
+    /// installed.
+    #[serde(default, deserialize_with = "extractor_model")]
+    pub model: Option<ExtractorModel>,
     /// Where the model would come from, when it has to be fetched.
     #[serde(default)]
     pub model_url: Option<String>,
@@ -439,6 +446,36 @@ pub struct ExtractorInfo {
     /// The operator may upload their own copy of the model.
     #[serde(default)]
     pub uploadable: bool,
+}
+
+/// The extractor file the server uses (`embedding.model_info()`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtractorModel {
+    #[serde(default)]
+    pub filename: String,
+    /// Its size in bytes.
+    #[serde(default)]
+    pub size: u64,
+    /// `"config"` (named by `[deezer] embed_model`: the studio never removes
+    /// it) or `"models"` (uploaded on this server).
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// `ExtractorInfo::model`: the server's object, or a bare file name; anything
+/// else is « no model », never a reason to lose the status.
+fn extractor_model<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ExtractorModel>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::String(filename) => Some(ExtractorModel {
+            filename,
+            ..ExtractorModel::default()
+        }),
+        object @ serde_json::Value::Object(_) => ExtractorModel::deserialize(object).ok(),
+        _ => None,
+    })
 }
 
 /// One node of the genre tree.
@@ -936,5 +973,49 @@ mod stamp_tests {
             (numbers.started, numbers.at),
             (Some(1_793_553_002), Some(1_793_553_295))
         );
+    }
+}
+
+#[cfg(test)]
+mod extractor_tests {
+    use super::*;
+
+    /// The server's own `_extractor_status` once a model is installed: the
+    /// object form, which a `String` field refused (the whole studio then read
+    /// « Erreur interne »). Taken from `webui/genre.py` + `embedding.model_info`.
+    #[test]
+    fn an_installed_extractor_reads_as_its_file() {
+        let body = r#"{"available":true,"reason":null,"dim":1280,"version":3,
+            "onnxruntime":true,"uploadable":true,"session_state":"ok",
+            "session_error":null,"model_url":"https://x/m.onnx",
+            "model":{"filename":"discogs-effnet-bsdynamic-1.onnx","size":18366619,"source":"models"}}"#;
+        let info: ExtractorInfo = crate::decode::from_str(body).expect("the object form");
+        let model = info.model.expect("a model");
+        assert_eq!(model.filename, "discogs-effnet-bsdynamic-1.onnx");
+        assert_eq!(model.size, 18_366_619);
+        assert_eq!(model.source.as_deref(), Some("models"));
+        // A bare name (an older copy) and `null` both still read.
+        let old: ExtractorInfo = crate::decode::from_str(r#"{"model":"a.onnx"}"#).expect("a name");
+        assert_eq!(old.model.expect("kept").filename, "a.onnx");
+        let none: ExtractorInfo = crate::decode::from_str(r#"{"model":null}"#).expect("null");
+        assert!(none.model.is_none());
+        // And it round-trips through the device's copy (serialize, read back).
+        let copy = serde_json::to_string(&ExtractorInfo {
+            model: Some(model),
+            ..ExtractorInfo::default()
+        })
+        .expect("serialize");
+        let back: ExtractorInfo = crate::decode::from_str(&copy).expect("read back");
+        assert_eq!(back.model.expect("kept").size, 18_366_619);
+    }
+
+    /// `explorer.status()` while it waits: `paused` is the throttle's reason.
+    #[test]
+    fn a_paused_explorer_reads() {
+        let body = r#"{"enabled":true,"archive":false,"pool":40,"running":false,
+            "last":null,"last_error":null,"paused":"listening","pool_now":12,"rejected_total":3}"#;
+        let explorer: Explorer = crate::decode::from_str(body).expect("a paused explorer");
+        assert_eq!(explorer.paused.as_deref(), Some("listening"));
+        assert_eq!(explorer.pool_now, 12);
     }
 }

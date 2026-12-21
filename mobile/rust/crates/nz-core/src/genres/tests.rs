@@ -1036,3 +1036,367 @@ impl TrainingSink for Silent {
 
     fn finished(&self, _ok: bool, _cause: Option<&str>) {}
 }
+
+// --- the model as a file, the extractor file, the explorer ----------------------
+//
+// `Genres.svelte`'s « Partager le modèle », `GenreExtractor.svelte`'s import and
+// removal, `GenreLibrary.svelte`'s « Exploration automatique »: the SAME method,
+// path and body as the page, and the page's count per gesture.
+
+/// « Exporter »: ONE `GET /genre/share/export`, the body written to the file
+/// the screen asked for, byte for byte.
+#[test]
+fn exporting_the_model_is_one_request_written_to_the_file() {
+    let bench = Bench::start("share-export");
+    let destination = bench.dir.path().join("exports/modele.nsgenre.json");
+    let bytes = bench
+        .runtime
+        .block_on(bench.studio.share_export(&destination.to_string_lossy()))
+        .expect("the export");
+    assert_eq!(
+        bench.server.routes(),
+        ["GET /api/genre/share/export".to_owned()]
+    );
+    let written = std::fs::read_to_string(&destination).expect("the file");
+    assert_eq!(written, super::testing::SHARE_FILE);
+    assert_eq!(bytes, super::testing::SHARE_FILE.len() as u64);
+    // The `.part` is gone: a reader never sees half a file.
+    let leftovers: Vec<_> = std::fs::read_dir(destination.parent().expect("a folder"))
+        .expect("the folder")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// A refused export carries the server's cause, and leaves no file behind.
+#[test]
+fn a_refused_export_says_why_and_writes_nothing() {
+    let bench = Bench::start("share-export-refused");
+    bench
+        .server
+        .break_code("/api/genre/share/export", 403, "forbidden");
+    let destination = bench.dir.path().join("exports/modele.nsgenre.json");
+    let error = bench
+        .runtime
+        .block_on(bench.studio.share_export(&destination.to_string_lossy()))
+        .expect_err("refused");
+    assert!(
+        format!("{error:?}").contains("Réservé aux administrateurs"),
+        "{error:?}"
+    );
+    assert!(!destination.exists());
+    assert_eq!(bench.server.count(), 1);
+}
+
+/// Picking a file: the preview is ONE `POST /genre/share/preview` whose body IS
+/// the parsed file; then « Importer » is ONE `POST /genre/share/import` with
+/// `{file, head, tags}`; then the job is followed by polls until it ends —
+/// preview + import + N polls, nothing else.
+#[test]
+fn preview_then_import_then_polls_send_the_pages_bodies() {
+    let bench = Bench::start("share-import");
+    let path = bench.dir.path().join("pick.nsgenre.json");
+    std::fs::write(&path, super::testing::SHARE_FILE).expect("the picked file");
+    let path = path.to_string_lossy().into_owned();
+    let file: serde_json::Value =
+        serde_json::from_str(super::testing::SHARE_FILE).expect("the file");
+
+    let preview = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .share_preview(&path, "modele-genres-2026-12-21.nsgenre.json"),
+        )
+        .expect("the preview");
+    assert_eq!(
+        bench.server.routes(),
+        ["POST /api/genre/share/preview".to_owned()]
+    );
+    let sent: serde_json::Value = serde_json::from_str(
+        &bench
+            .server
+            .last_body_of("POST", "/api/genre/share/preview")
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(sent, file, "the preview's body is the file itself");
+    assert_eq!(preview.name, "modele-genres-2026-12-21.nsgenre.json");
+    assert_eq!(
+        (
+            preview.tags_total,
+            preview.tags_local,
+            preview.tags_deezer,
+            preview.tags_already
+        ),
+        (3, 2, 1, 1)
+    );
+    assert_eq!(preview.new_genres, vec!["Zaag".to_owned()]);
+    let head = preview.head.expect("the file's head");
+    assert!(head.compatible);
+    assert_eq!((head.labels, head.examples), (2, Some(120)));
+    assert_eq!(head.balanced, Some(0.82));
+
+    bench.server.forget();
+    let imported = bench
+        .runtime
+        .block_on(bench.studio.share_import(&path, true, true))
+        .expect("the import");
+    assert_eq!(
+        bench.server.routes(),
+        ["POST /api/genre/share/import".to_owned()]
+    );
+    let sent: serde_json::Value = serde_json::from_str(
+        &bench
+            .server
+            .last_body_of("POST", "/api/genre/share/import")
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        sent,
+        serde_json::json!({ "file": file, "head": true, "tags": true }),
+        "the SPA's `{{file, ...opts}}`, not the file's keys at the top"
+    );
+    assert!(imported.head, "the head was stored");
+    let mut job = imported.job.expect("the labels' job");
+    assert!(job.running);
+
+    bench.server.forget();
+    let mut polls = 0;
+    while job.running {
+        polls += 1;
+        assert!(polls < 10, "the job never ended");
+        job = bench
+            .runtime
+            .block_on(bench.studio.share_status())
+            .expect("a poll");
+    }
+    assert_eq!(polls, 2, "the fake's job takes two steps");
+    assert_eq!(bench.server.count(), polls, "one request per poll");
+    assert!(
+        bench
+            .server
+            .routes()
+            .iter()
+            .all(|route| route == "GET /api/genre/share/import")
+    );
+    assert_eq!((job.done, job.total, job.failed), (3, 3, 1));
+}
+
+/// The page's two local refusals cost ZERO requests: a file over 48 MB and one
+/// that is not JSON; and nothing chosen is refused before the wire too.
+#[test]
+fn a_file_the_page_refuses_sends_nothing() {
+    let bench = Bench::start("share-refusals");
+    let not_json = bench.dir.path().join("notes.txt");
+    std::fs::write(&not_json, "pas du json").expect("a file");
+    let error = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .share_preview(&not_json.to_string_lossy(), "notes.txt"),
+        )
+        .expect_err("refused");
+    assert_eq!(
+        error,
+        CoreError::Invalid {
+            detail: SHARE_NOT_A_MODEL.to_owned()
+        }
+    );
+    let big = bench.dir.path().join("big.json");
+    let handle = std::fs::File::create(&big).expect("a file");
+    handle
+        .set_len(SHARE_MAX_BYTES + 1)
+        .expect("a sparse 48 MB + 1");
+    let error = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .share_preview(&big.to_string_lossy(), "big.json"),
+        )
+        .expect_err("too large");
+    assert_eq!(
+        error,
+        CoreError::Invalid {
+            detail: SHARE_TOO_LARGE.to_owned()
+        }
+    );
+    let good = bench.dir.path().join("good.json");
+    std::fs::write(&good, super::testing::SHARE_FILE).expect("a file");
+    let error = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .share_import(&good.to_string_lossy(), false, false),
+        )
+        .expect_err("nothing chosen");
+    assert!(matches!(error, CoreError::Invalid { .. }), "{error:?}");
+    assert_eq!(bench.server.count(), 0, "{:?}", bench.server.routes());
+}
+
+/// « Importer le modèle .onnx »: ONE multipart `POST /genre/extractor` whose
+/// single part is named `files` and carries the file's bytes; the answer's
+/// extractor replaces the device's copy. Then « Supprimer »: ONE `DELETE`,
+/// with no body (the page sends none).
+#[test]
+fn the_extractor_is_uploaded_as_one_files_part_then_removed() {
+    let bench = Bench::start("extractor-upload");
+    // The status first, so the device's copy exists and can be replaced.
+    bench
+        .runtime
+        .block_on(bench.studio.studio())
+        .expect("the status");
+    bench.server.forget();
+    let onnx = bench.dir.path().join("staged-extractor");
+    std::fs::write(&onnx, b"ONNX-BYTES-\x00\x01\x02").expect("the staged file");
+    let view = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .extractor_upload(&onnx.to_string_lossy(), "discogs-effnet-bsdynamic-1.onnx"),
+        )
+        .expect("installed");
+    assert_eq!(
+        bench.server.routes(),
+        ["POST /api/genre/extractor".to_owned()]
+    );
+    let hit = bench.server.hits().pop().expect("the upload");
+    assert_eq!(
+        hit.body.matches("Content-Disposition: form-data;").count(),
+        1,
+        "ONE part: {}",
+        hit.body
+    );
+    assert!(
+        hit.body.contains(
+            "Content-Disposition: form-data; name=\"files\"; filename=\"discogs-effnet-bsdynamic-1.onnx\""
+        ),
+        "{}",
+        hit.body
+    );
+    assert!(
+        hit.body.contains("ONNX-BYTES-"),
+        "the file's bytes are the part"
+    );
+    assert_eq!(
+        view.model.as_deref(),
+        Some("discogs-effnet-bsdynamic-1.onnx")
+    );
+    assert_eq!(view.model_size, 18_366_619);
+    assert_eq!(view.model_source.as_deref(), Some("models"));
+    assert!(view.uploadable);
+    // The staged file is the caller's: never removed, and no `.form` left.
+    assert!(onnx.exists());
+    assert!(!bench.dir.path().join("staged-extractor.form").exists());
+    let copy = bench.studio.cached_studio().expect("the copy");
+    assert_eq!(copy.extractor.model_size, 18_366_619);
+
+    bench.server.forget();
+    bench
+        .runtime
+        .block_on(bench.studio.extractor_delete())
+        .expect("removed");
+    assert_eq!(
+        bench.server.routes(),
+        ["DELETE /api/genre/extractor".to_owned()]
+    );
+    assert_eq!(
+        bench
+            .server
+            .last_body_of("DELETE", "/api/genre/extractor")
+            .as_deref(),
+        Some(""),
+        "no body, as `api.genreExtractorDelete`"
+    );
+    // A second removal: the server's own refusal, with its cause.
+    let error = bench
+        .runtime
+        .block_on(bench.studio.extractor_delete())
+        .expect_err("nothing to remove");
+    assert!(
+        format!("{error:?}").contains("no uploaded extractor to remove"),
+        "{error:?}"
+    );
+}
+
+/// A file not named `.onnx` is refused with the page's words, ZERO requests;
+/// a `413` is the page's « Fichier trop volumineux (limite du serveur) ».
+#[test]
+fn the_extractor_upload_refuses_like_the_page() {
+    let bench = Bench::start("extractor-refusals");
+    let file = bench.dir.path().join("staged");
+    std::fs::write(&file, b"x").expect("a file");
+    let error = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .extractor_upload(&file.to_string_lossy(), "modele.bin"),
+        )
+        .expect_err("not onnx");
+    assert_eq!(
+        error,
+        CoreError::Invalid {
+            detail: EXTRACTOR_NOT_ONNX.to_owned()
+        }
+    );
+    assert_eq!(bench.server.count(), 0);
+    bench
+        .server
+        .break_code("/api/genre/extractor", 413, "too_large");
+    let error = bench
+        .runtime
+        .block_on(
+            bench
+                .studio
+                .extractor_upload(&file.to_string_lossy(), "m.onnx"),
+        )
+        .expect_err("too large");
+    assert_eq!(
+        error,
+        CoreError::Invalid {
+            detail: EXTRACTOR_TOO_LARGE.to_owned()
+        }
+    );
+    assert_eq!(bench.server.count(), 1, "one try, never retried");
+}
+
+/// « Exploration automatique »: ONE `GET /explorer` to show the card, ONE
+/// `PUT /explorer` with `{enabled, archive, pool}` per (debounced) change, and
+/// its `paused` word reads (a boolean field refused it).
+#[test]
+fn the_explorer_card_reads_once_and_writes_its_three_keys() {
+    let bench = Bench::start("explorer");
+    let state = bench
+        .runtime
+        .block_on(bench.studio.explorer())
+        .expect("the explorer");
+    assert_eq!(bench.server.routes(), ["GET /api/explorer".to_owned()]);
+    assert!(state.enabled && !state.archive);
+    assert_eq!((state.pool, state.pool_now), (40, 12));
+    assert_eq!(state.paused.as_deref(), Some("listening"));
+    bench.server.forget();
+    let saved = bench
+        .runtime
+        .block_on(bench.studio.explorer_save(true, true, state.pool))
+        .expect("saved");
+    assert_eq!(bench.server.routes(), ["PUT /api/explorer".to_owned()]);
+    let sent: serde_json::Value = serde_json::from_str(
+        &bench
+            .server
+            .last_body_of("PUT", "/api/explorer")
+            .expect("a body"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        sent,
+        serde_json::json!({ "enabled": true, "archive": true, "pool": 40 })
+    );
+    assert!(saved.archive, "the answer is the new state");
+}

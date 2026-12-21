@@ -215,9 +215,11 @@ class GenresModelTest {
         service.calls.clear()
         model.selectTab(GenresCopy.TAB_MODEL)
         advanceUntilIdle()
+        // Plus ONE read of the model file's import (a job started elsewhere is
+        // followed, rule 2): four reads, once.
         assertEquals(
-            listOf("GET /genre/relabel", "GET /genre/embed", "GET /genre/construction"),
-            service.calls,
+            listOf("GET /genre/construction", "GET /genre/embed", "GET /genre/relabel", "GET /genre/share/import"),
+            service.calls.sorted(),
         )
         assertEquals(1u, model.state.model.data?.embed?.failed)
         val again = model(service, this)
@@ -234,7 +236,7 @@ class GenresModelTest {
         assertTrue("the copy is flagged as one", again.state.model.stale)
         gate.complete(Unit)
         advanceUntilIdle()
-        assertEquals(3, service.calls.size)
+        assertEquals(4, service.calls.size)
         assertTrue("the fresh answer replaced the copy", !again.state.model.stale)
     }
 
@@ -605,5 +607,242 @@ class GenresModelTest {
         model(service, this).open()
         advanceUntilIdle()
         assertEquals(1, service.trainingListeners.size)
+    }
+
+    // --- the model file, the extractor file, the explorer (parity with the page) ---
+
+    private fun filesModel(
+        service: FakeGenresService,
+        scope: TestScope,
+        toasts: MutableList<String>,
+    ) = GenresModel(
+        service = service,
+        scope = scope,
+        io = UnconfinedTestDispatcher(scope.testScheduler),
+        toast = { toasts += it },
+        causeText = { it.message ?: "?" },
+    )
+
+    /** « Exporter » : UNE requête, le fichier remis au document choisi, « Modèle exporté ». */
+    @Test
+    fun exportingTheModelIsOneRequestThenTheDocument() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles()
+        val model = filesModel(service, this, toasts)
+        model.exportShare(files, "content://doc/1")
+        advanceUntilIdle()
+        assertEquals(listOf("GET /genre/share/export"), service.calls)
+        assertEquals(1, files.delivered.size)
+        assertEquals("content://doc/1", files.delivered.single().second)
+        assertEquals(listOf(GenreFilesCopy.SHARE_EXPORTED), toasts)
+        assertEquals(false, model.state.shareBusy)
+    }
+
+    /** Un export refusé dit sa CAUSE et ne laisse ni fichier ni document vide. */
+    @Test
+    fun aRefusedExportSaysWhyAndLeavesNothing() = runTest {
+        val service = FakeGenresService()
+        service.failures["export"] = "aucune étiquette à exporter"
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles()
+        val model = filesModel(service, this, toasts)
+        model.exportShare(files, "content://doc/1")
+        advanceUntilIdle()
+        assertEquals(listOf("GET /genre/share/export"), service.calls)
+        assertEquals(listOf("aucune étiquette à exporter"), toasts)
+        assertTrue(files.delivered.isEmpty())
+        assertEquals(listOf("content://doc/1"), files.discardedDocuments)
+        assertEquals(1, files.discarded.size)
+    }
+
+    /** L'aperçu : UNE requête ; les deux cases partent comme sur la page. */
+    @Test
+    fun pickingAModelFileIsOnePreview() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(names = mutableMapOf("content://f" to "modele.nsgenre.json"))
+        val model = filesModel(service, this, toasts)
+        model.pickShare(files, "content://f")
+        advanceUntilIdle()
+        assertEquals(listOf("POST /genre/share/preview"), service.calls)
+        assertEquals("modele.nsgenre.json", model.state.sharePreview?.name)
+        assertTrue(model.state.shareHead)
+        assertTrue(model.state.shareTags)
+        assertEquals(files.staged.single(), model.state.shareStaged)
+        model.cancelShare(files)
+        advanceUntilIdle()
+        assertNull(model.state.sharePreview)
+        assertEquals(files.staged, files.discarded)
+        assertEquals(1, service.calls.size)
+    }
+
+    /** Un fichier de plus de 48 Mo est refusé ici, sans une requête. */
+    @Test
+    fun aTooLargeModelFileSendsNothing() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(tooLarge = mutableSetOf("content://big"))
+        val model = filesModel(service, this, toasts)
+        model.pickShare(files, "content://big")
+        advanceUntilIdle()
+        assertTrue(service.calls.isEmpty())
+        assertEquals(listOf(GenreFilesCopy.SHARE_TOO_LARGE), toasts)
+        assertNull(model.state.sharePreview)
+    }
+
+    /**
+     * Importer par-dessus un modèle actif se confirme ; puis UNE requête
+     * `{file, head, tags}`, le suivi du reclassement, et UN sondage par seconde
+     * jusqu'à la fin de l'import des étiquettes.
+     */
+    @Test
+    fun importingConfirmsThenFollowsTheJobToItsEnd() = runTest {
+        val service = FakeGenresService()
+        service.activeModel = true
+        service.shareSteps = 2
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(names = mutableMapOf("content://f" to "modele.nsgenre.json"))
+        val model = filesModel(service, this, toasts)
+        model.open()
+        advanceUntilIdle()
+        model.pickShare(files, "content://f")
+        advanceUntilIdle()
+        service.calls.clear()
+        model.importShare(files)
+        assertTrue("an active model asks first", model.state.shareConfirm)
+        assertTrue(service.calls.isEmpty())
+        model.confirmShareImport(files)
+        advanceUntilIdle()
+        assertEquals(listOf(Triple(files.staged.single(), true, true)), service.imports)
+        assertEquals(1, service.calls.count { it == "POST /genre/share/import" })
+        assertEquals(2, service.calls.count { it == "GET /genre/share/import" })
+        assertTrue(service.calls.contains("GET /genre/relabel"))
+        assertTrue(toasts.contains(GenreFilesCopy.SHARE_HEAD_IMPORTED))
+        val job = model.state.shareJob!!
+        assertEquals(false, job.running)
+        assertEquals(1u, job.failed)
+        assertEquals(" · 1 non récupéré (Deezer injoignable)", GenreFilesCopy.jobFailed(job))
+        assertNull(model.state.sharePreview)
+        assertEquals(files.staged, files.discarded)
+    }
+
+    /** Un import refusé garde l'aperçu et dit la CAUSE. */
+    @Test
+    fun aRefusedImportSaysWhy() = runTest {
+        val service = FakeGenresService()
+        service.failures["import"] = "ce fichier ne contient pas de modèle"
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(names = mutableMapOf("content://f" to "a.json"))
+        val model = filesModel(service, this, toasts)
+        model.pickShare(files, "content://f")
+        advanceUntilIdle()
+        model.importShare(files)
+        advanceUntilIdle()
+        assertEquals(listOf("POST /genre/share/preview", "POST /genre/share/import"), service.calls)
+        assertEquals(listOf("ce fichier ne contient pas de modèle"), toasts)
+        assertNotNull(model.state.sharePreview)
+    }
+
+    /** Un fichier qui n'est pas `.onnx` est refusé comme sur la page : rien copié, rien envoyé. */
+    @Test
+    fun aNonOnnxExtractorSendsNothing() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(names = mutableMapOf("content://x" to "photo.jpg"))
+        val model = filesModel(service, this, toasts)
+        model.uploadExtractor(files, "content://x")
+        advanceUntilIdle()
+        assertTrue(service.calls.isEmpty())
+        assertTrue(files.staged.isEmpty())
+        assertEquals(listOf(GenreFilesCopy.EXTRACTOR_NOT_ONNX), toasts)
+        assertEquals(false, model.state.extractorUploading)
+    }
+
+    /** L'envoi : UNE requête, le studio relu, la vérification lancée ; la copie est jetée. */
+    @Test
+    fun uploadingTheExtractorIsOneRequestThenTheCheck() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(names = mutableMapOf("content://x" to "discogs-effnet-bsdynamic-1.onnx"))
+        val model = filesModel(service, this, toasts)
+        model.uploadExtractor(files, "content://x")
+        advanceUntilIdle()
+        assertEquals("POST /genre/extractor", service.calls.first())
+        assertEquals(1, service.calls.count { it == "POST /genre/extractor" })
+        assertTrue(service.calls.contains("GET /genre/status"))
+        assertTrue(service.calls.contains("POST /genre/extractor/test"))
+        assertEquals(listOf(files.staged.single() to "discogs-effnet-bsdynamic-1.onnx"), service.uploads)
+        assertEquals(files.staged, files.discarded)
+        assertTrue(toasts.contains(GenreFilesCopy.EXTRACTOR_INSTALLED))
+    }
+
+    /** Un 413 du serveur dit sa cause (le noyau la met en français), la copie est jetée. */
+    @Test
+    fun aTooLargeExtractorSaysTheServersLimit() = runTest {
+        val service = FakeGenresService()
+        service.failures["upload"] = "Fichier trop volumineux (limite du serveur)"
+        val toasts = mutableListOf<String>()
+        val files = FakeGenreFiles(names = mutableMapOf("content://x" to "m.onnx"))
+        val model = filesModel(service, this, toasts)
+        model.uploadExtractor(files, "content://x")
+        advanceUntilIdle()
+        assertEquals(listOf("POST /genre/extractor"), service.calls)
+        assertEquals(listOf("Fichier trop volumineux (limite du serveur)"), toasts)
+        assertEquals(files.staged, files.discarded)
+    }
+
+    /** « Supprimer » se confirme ; puis UNE requête et le studio relu. */
+    @Test
+    fun removingTheExtractorConfirmsThenSendsOne() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val model = filesModel(service, this, toasts)
+        model.removeExtractor()
+        advanceUntilIdle()
+        assertTrue("nothing without the confirm", service.calls.isEmpty())
+        model.askRemoveExtractor()
+        assertTrue(model.state.extractorConfirm)
+        model.removeExtractor()
+        advanceUntilIdle()
+        assertEquals(listOf("DELETE /genre/extractor", "GET /genre/status"), service.calls)
+        assertEquals(listOf(GenreFilesCopy.EXTRACTOR_REMOVED), toasts)
+        assertNull(model.state.studio.data?.extractor?.model)
+    }
+
+    /** L'exploration : UNE lecture à l'ouverture de *Bibliothèque*, deux gestes rapides = UNE écriture. */
+    @Test
+    fun theExplorerReadsOnceAndDebouncesItsWrites() = runTest {
+        val service = FakeGenresService()
+        val toasts = mutableListOf<String>()
+        val model = filesModel(service, this, toasts)
+        model.selectTab(GenresCopy.TAB_LIBRARY)
+        advanceUntilIdle()
+        model.selectTab(GenresCopy.TAB_TAG)
+        model.selectTab(GenresCopy.TAB_LIBRARY)
+        advanceUntilIdle()
+        assertEquals(listOf("GET /explorer"), service.calls)
+        service.calls.clear()
+        model.setExplorerArchive(true)
+        assertEquals(true, model.state.explorer?.archive)
+        model.setExplorerEnabled(false)
+        model.setExplorerArchive(false)
+        assertEquals("archive is held while the explorer is off", true, model.state.explorer?.archive)
+        advanceUntilIdle()
+        assertEquals(listOf("PUT /explorer"), service.calls)
+        assertEquals(listOf(Triple(false, true, 200u)), service.explorerWrites)
+    }
+
+    /** Une lecture de l'exploration perdue cache la carte, sans toast. */
+    @Test
+    fun aLostExplorerReadHidesTheCard() = runTest {
+        val service = FakeGenresService()
+        service.failures["explorer"] = "connexion perdue"
+        val toasts = mutableListOf<String>()
+        val model = filesModel(service, this, toasts)
+        model.selectTab(GenresCopy.TAB_LIBRARY)
+        advanceUntilIdle()
+        assertNull(model.state.explorer)
+        assertTrue(toasts.isEmpty())
     }
 }

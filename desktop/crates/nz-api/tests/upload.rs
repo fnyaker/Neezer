@@ -175,3 +175,43 @@ async fn a_hostile_name_cannot_add_a_header() {
     assert!(!text.contains("\r\nX-Evil"));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+/// `api.genreExtractorUpload` through the same helper: `POST
+/// /api/genre/extractor`, ONE part named `files` holding the ONNX bytes, the
+/// background header, and the answer as the server sent it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_extractor_goes_to_its_own_route_as_one_files_part() {
+    let (base, seen) = serve_once(
+        200,
+        r#"{"ok":true,"extractor":{"available":true,"model":{"filename":"m.onnx","size":9,"source":"models"}}}"#,
+    );
+    let onnx = b"\x08\x07ONNX\x00\x01".to_vec();
+    let path = scratch("extractor-staged", &onnx);
+    let api = Api::new(base).unwrap();
+
+    let answer = api.genre_extractor_upload(&path, "m.onnx").await.unwrap();
+    assert_eq!(answer["extractor"]["model"]["filename"], "m.onnx");
+
+    let seen = seen.lock().unwrap().take().expect("the request");
+    assert!(
+        seen.head.starts_with("POST /api/genre/extractor "),
+        "{}",
+        seen.head
+    );
+    assert_eq!(header(&seen.head, "x-ns-background"), Some("1"));
+    let kind = header(&seen.head, "content-type").unwrap();
+    let boundary = kind
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("a multipart body");
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"m.onnx\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    assert_eq!(
+        seen.body,
+        [head.as_bytes(), &onnx[..], tail.as_bytes()].concat(),
+        "exactly one part, exactly the file"
+    );
+    assert!(!path.with_file_name("extractor-staged.form").exists());
+    assert!(path.exists(), "the staged file is the caller's");
+}

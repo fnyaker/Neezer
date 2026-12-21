@@ -6385,14 +6385,11 @@ native graphics, no emulator):
 
 **Deliberate differences from the SPA, and why** (each is a sentence a reviewer can check):
 
-- **The extractor is not UPLOADED from the phone.** `POST /genre/extractor` is multipart and the
-  model is a 40 MB ONNX the operator obtains themselves (`docs/agents/genre.md`); a phone has no file
-  picker for it and no place to keep it. The card reads `/genre/status`'s extractor, starts and reads
-  its self-test, and says where the file comes from.
-- **A shared model file (`/genre/share/*`) is not ported**: it is a 48 MB JSON written by a desktop,
-  and the SPA's own export path is the Android host's `saveText` bridge — which this app does not
-  have (no WebView). The server-side import stays reachable from the desktop and the SPA.
-- **Explorer is MB14's**, not a fifth tab (the desktop added it because the SPA puts it on Search).
+- ~~The extractor upload and the shared model file are not ported~~ — superseded 2026-12-21: both
+  are ported, with the same requests as the page (see *Studio de genres : fichiers et exploration*
+  at the end of this file).
+- **Explorer is MB14's**, not a fifth tab (the desktop added it because the SPA puts it on Search);
+  its two switches (`GenreLibrary.svelte`'s card) are on *Bibliothèque* since 2026-12-21.
 - **The studio's upkeep card (analysis plan/backfill/schedule) is MB17's**, in Réglages → Serveur;
   the *Modèle* tab's measure card runs the CLIENT pass (`lib/analysis/runner.js`), which is the
   studio's own job.
@@ -10670,3 +10667,42 @@ archivage du suivant : **1 requête, 4,01 s** après le tap, corps exact. Vrai s
 mort `{available:false, reason:"unavailable"}`, d'un vivant `{available:true, cause:"deezer-disabled"}` ;
 `/download` **1 requête**, refus `deezer-disabled`. Kotlin (JVM, assertions de `LibraryModelTest`) : 5 lignes = 5
 `?best=2`, **pic de 2 en vol**, 0 de plus au second passage.
+
+## Studio de genres : fichiers et exploration (2026-12-21)
+
+**La règle.** Chaque geste du studio web existe dans l'app et envoie EXACTEMENT la même requête
+(méthode, chemin, requête, corps) — pas d'imitation. Ces gestes passent par `nz_core::genres::Studio`
+(l'écran ne construit aucun corps) :
+
+| Geste | Requêtes (mesurées sur le faux serveur, puis sur le vrai `Bench`) | Voie |
+|---|---|---|
+| « Exporter » | 1 `GET /api/genre/share/export`, écrit sur disque (`download_to`), puis copié dans le document SAF `modele-genres-AAAA-MM-JJ.nsgenre.json` | User |
+| « Importer un fichier » | 1 `POST /api/genre/share/preview`, corps = le fichier tel quel (48 Mo au plus, refusé AVANT envoi au-delà) | User |
+| « Importer » | 1 `POST /api/genre/share/import` `{file, head, tags}`, puis 1 `GET /api/genre/share/import` par seconde tant que `running` | User |
+| « Importer le modèle .onnx » / « Remplacer » | 1 `POST /api/genre/extractor` multipart à UNE partie `files`, lue en flux depuis le disque | **Bulk** |
+| « Supprimer » (après « Supprimer l'extracteur importé ? ») | 1 `DELETE /api/genre/extractor`, SANS corps | User |
+| Exploration (*Bibliothèque*) | 1 `GET /api/explorer` à la première ouverture ; deux gestes en 300 ms = 1 `PUT /api/explorer` `{enabled, archive, pool}` | User |
+
+**Pourquoi l'envoi de l'extracteur est Bulk.** C'est le seul envoi long (≈ 18 Mo, des minutes sur un
+lien mobile) : il porte `X-NS-Background`, cède à la lecture et n'est jamais rejoué, comme `/upload`
+(`upload_form` est la même fonction que `upload_file`, `/upload` reste octet pour octet identique).
+Un 413 du proxy devient « Fichier trop volumineux (limite du serveur) ». Un nom qui n'est pas `.onnx`
+est refusé sans rien copier ni envoyer (0 requête).
+
+**Bugs de forme trouvés en chemin** (corrigés dans `nz-api`/`nz-model`, ils cassaient aussi le
+bureau) : le corps de l'import était le fichier fusionné aux options au lieu de `{file: …}` (le vrai
+serveur répondait 400 « ce fichier n'est pas un modèle de genres Neezer » — le test réel échoue
+sur l'ancien code) ; `ExtractorInfo.model` est un OBJET `{filename, size, source}` (un `String`
+refusait tout `/genre/status` dès qu'un extracteur était installé) ; `Explorer.paused` est une raison
+(`"listening"`, …), pas un booléen (le corps entier était refusé pendant une pause) ; le `DELETE`
+envoyait `{}` là où la page n'envoie rien.
+
+**Ce que ça coûte.** *Modèle* fait 4 lectures à froid au lieu de 3 : la 4e est `GET
+/genre/share/import`, une fois, pour suivre un import lancé ailleurs (règle 2). Mesuré sur
+`--seed-genre-scores` : export 716 o / 3 étiquettes, 1 requête ; import suivi en 1 sondage ;
+`tests/real_genres.rs` compte 1 requête par geste. Les fichiers choisis sont copiés dans le cache
+(`cache/genres/`), jetés après l'envoi ou à « Annuler ».
+
+**Tests.** `nz-core --lib genres` (7 tests : méthode, chemin, corps et nombre par geste),
+`nz-core --test real_genres` (le vrai serveur), `nz-api --test upload` (la partie `files` sur sa
+route), `GenresModelTest` (12 tests JVM : succès, échec avec sa cause, nombre de requêtes).

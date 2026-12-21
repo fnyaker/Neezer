@@ -103,7 +103,8 @@ fun GenresEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
         GenreYielding.install(service)
         model.open()
     }
-    GenresPage(nav = nav, model = model, modifier = modifier)
+    val actions = rememberGenreFileActions(model)
+    GenresPage(nav = nav, model = model, modifier = modifier, actions = actions)
 }
 
 /**
@@ -111,7 +112,12 @@ fun GenresEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
  * (une capture d'une maquette n'aurait pas attrapé une mise en page cassée).
  */
 @Composable
-fun GenresPage(nav: NzNavigator?, model: GenresModel, modifier: Modifier = Modifier) {
+fun GenresPage(
+    nav: NzNavigator?,
+    model: GenresModel,
+    modifier: Modifier = Modifier,
+    actions: GenreFileActions = GenreFileActions(),
+) {
     val state = model.state
     Column(modifier = modifier.fillMaxSize().background(fr.neezer.mobile.designsystem.nzPageGround())) {
         NzTopBar(title = GenresCopy.TITLE, onBack = nav?.let { back -> { back.back() } })
@@ -121,9 +127,9 @@ fun GenresPage(nav: NzNavigator?, model: GenresModel, modifier: Modifier = Modif
             // and nothing at eco (X0's preset).
             NzSwap(targetState = state.tab, label = "genres-tab") { tab ->
                 when (tab) {
-                    GenresCopy.TAB_LIBRARY -> LibraryTab(model, state)
+                    GenresCopy.TAB_LIBRARY -> LibraryTab(model, state, actions)
                     GenresCopy.TAB_TREE -> TreeTab(model, state)
-                    GenresCopy.TAB_MODEL -> ModelTab(model, state)
+                    GenresCopy.TAB_MODEL -> ModelTab(model, state, actions)
                     else -> TagTab(model, state)
                 }
             }
@@ -135,6 +141,8 @@ fun GenresPage(nav: NzNavigator?, model: GenresModel, modifier: Modifier = Modif
         is GenresModel.Sheet.Bulk -> GenreBulkSheetPage(model = model, state = state, sheet = sheet)
         null -> Unit
     }
+    ShareReplaceSheet(model, state, actions)
+    ExtractorRemoveSheet(model, state)
 }
 
 // --- *Étiquetage* ---------------------------------------------------------------
@@ -446,7 +454,7 @@ private fun StaleNote() {
 // --- *Bibliothèque* --------------------------------------------------------------
 
 @Composable
-private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
+private fun LibraryTab(model: GenresModel, state: GenresModel.State, actions: GenreFileActions) {
     val studio = state.studio
     if (studio.failure != null && studio.data == null) {
         LoadFailed(
@@ -531,7 +539,8 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State) {
                 )
             }
         }
-        ExtractorCard(model, state)
+        ExtractorCard(model, state, actions)
+        ExplorerCard(model, state)
         Text(
             text = GenresCopy.countLabel(state.tags.size, "genre", "genres") + " · " +
                 GenresCopy.labelledTracks(state.labelled),
@@ -604,42 +613,6 @@ private fun TagRow(tag: GenreTagRow, enabled: Boolean, model: GenresModel) {
                     enabled = enabled,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun ExtractorCard(model: GenresModel, state: GenresModel.State) {
-    val extractor = state.studio.data?.extractor ?: return
-    NzCard(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(NzSpacing.m), verticalArrangement = Arrangement.spacedBy(NzSpacing.xs)) {
-            Text(GenresCopy.EXTRACTOR, style = Sillon.type.label, color = Sillon.colors.tx)
-            Text(
-                text = when {
-                    extractor.available -> "Installé · ${extractor.dim} dimensions"
-                    extractor.reason != null -> extractor.reason!!
-                    else -> "Absent : la mesure des empreintes est faite par le serveur."
-                },
-                style = Sillon.type.bodySmall,
-                color = Sillon.colors.dim,
-            )
-            extractor.sessionError?.let {
-                Text(it, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
-            }
-            state.extractorTest?.let { test ->
-                val verdict = when {
-                    test.running -> GenresCopy.EXTRACTOR_CHECKING
-                    test.ok == true -> GenresCopy.EXTRACTOR_OK
-                    else -> test.error ?: GenresCopy.EXTRACTOR_BROKEN
-                }
-                Text(verdict, style = Sillon.type.labelSmall, color = Sillon.colors.dim)
-            }
-            NzButton(
-                text = GenresCopy.EXTRACTOR_TEST,
-                onClick = { model.testExtractor() },
-                kind = NzButtonKind.Secondary,
-                enabled = extractor.available && !state.busy && state.extractorTest?.running != true,
-            )
         }
     }
 }
@@ -886,7 +859,7 @@ private fun TreeRow(row: TrackRow, model: GenresModel, enabled: Boolean) {
 // --- *Modèle* -------------------------------------------------------------------
 
 @Composable
-private fun ModelTab(model: GenresModel, state: GenresModel.State) {
+private fun ModelTab(model: GenresModel, state: GenresModel.State, actions: GenreFileActions) {
     val modelTab = state.model
     if (modelTab.failure != null && modelTab.data == null) {
         LoadFailed(
@@ -917,6 +890,7 @@ private fun ModelTab(model: GenresModel, state: GenresModel.State) {
             }
         }
         MeasureCard(model, state)
+        ShareCard(model, state, actions)
     }
 }
 

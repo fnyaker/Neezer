@@ -11,6 +11,7 @@ import uniffi.nz_ffi.GenreClass
 import uniffi.nz_ffi.GenreConfusion
 import uniffi.nz_ffi.GenreConstruction
 import uniffi.nz_ffi.GenreEmbedJob
+import uniffi.nz_ffi.GenreExplorer
 import uniffi.nz_ffi.GenreExtractor
 import uniffi.nz_ffi.GenreExtractorTest
 import uniffi.nz_ffi.GenreFailure
@@ -23,6 +24,10 @@ import uniffi.nz_ffi.GenreModelTab
 import uniffi.nz_ffi.GenreRankedTag
 import uniffi.nz_ffi.GenreRelabelJob
 import uniffi.nz_ffi.GenreSent
+import uniffi.nz_ffi.GenreShareHead
+import uniffi.nz_ffi.GenreShareImported
+import uniffi.nz_ffi.GenreShareJob
+import uniffi.nz_ffi.GenreSharePreview
 import uniffi.nz_ffi.GenreStudio
 import uniffi.nz_ffi.GenreTagRow
 import uniffi.nz_ffi.GenreTrackSheet
@@ -447,6 +452,132 @@ class FakeGenresService(
         this.yielding += yielding
     }
 
+    // --- the model file, the extractor file, the explorer -----------------------
+
+    /** Un modèle est actif sur le serveur (« Remplacer le modèle actif ? »). */
+    var activeModel = false
+    var extractorModel: String? = "discogs-effnet.onnx"
+    /** Les sondages que l'import des étiquettes met à finir. */
+    var shareSteps = 2
+    private var sharePolls = 0
+    private var shareRunning = false
+    var shareHeadInFile = true
+    var exports = mutableListOf<String>()
+    var previews = mutableListOf<Pair<String, String>>()
+    var imports = mutableListOf<Triple<String, Boolean, Boolean>>()
+    var uploads = mutableListOf<Pair<String, String>>()
+    var explorerWrites = mutableListOf<Triple<Boolean, Boolean, UInt>>()
+    var explorerState = GenreExplorer(
+        enabled = true,
+        archive = false,
+        pool = 200u,
+        poolNow = 12u,
+        running = true,
+        paused = null,
+        lastError = null,
+    )
+
+    override suspend fun extractorUpload(path: String, name: String): GenreExtractor {
+        calls += "POST /genre/extractor"
+        fail("upload")
+        uploads += path to name
+        extractorModel = name
+        return studioNow().extractor
+    }
+
+    override suspend fun extractorDelete() {
+        calls += "DELETE /genre/extractor"
+        fail("remove")
+        extractorModel = null
+    }
+
+    override suspend fun shareExport(path: String): ULong {
+        calls += "GET /genre/share/export"
+        fail("export")
+        exports += path
+        return 716uL
+    }
+
+    override suspend fun sharePreview(path: String, name: String): GenreSharePreview {
+        calls += "POST /genre/share/preview"
+        fail("preview")
+        previews += path to name
+        return GenreSharePreview(
+            name = name,
+            tagsTotal = 3u,
+            tagsLocal = 3u,
+            tagsDeezer = 0u,
+            tagsUnknown = 0u,
+            tagsAlready = 1u,
+            tagsKept = 0u,
+            newGenres = listOf("Gabber"),
+            genres = 3u,
+            head = if (shareHeadInFile) {
+                GenreShareHead(
+                    labels = 3u,
+                    kind = "linear",
+                    dim = 1280u,
+                    examples = 40u,
+                    balanced = 0.82,
+                    compatible = true,
+                    reason = null,
+                )
+            } else {
+                null
+            },
+        )
+    }
+
+    override suspend fun shareImport(path: String, head: Boolean, tags: Boolean): GenreShareImported {
+        calls += "POST /genre/share/import"
+        fail("import")
+        imports += Triple(path, head, tags)
+        if (head) activeModel = true
+        if (tags) {
+            shareRunning = true
+            sharePolls = 0
+        }
+        return GenreShareImported(head = head, job = if (tags) shareJobNow() else null)
+    }
+
+    override suspend fun shareStatus(): GenreShareJob {
+        calls += "GET /genre/share/import"
+        if (shareRunning) {
+            sharePolls += 1
+            if (sharePolls >= shareSteps) shareRunning = false
+        }
+        return shareJobNow()
+    }
+
+    private fun shareJobNow(): GenreShareJob {
+        val done = if (shareRunning) sharePolls.toUInt() else 3u
+        return GenreShareJob(
+            running = shareRunning,
+            total = 3u,
+            done = done.coerceAtMost(3u),
+            tagged = if (shareRunning) 0u else 1u,
+            already = 1u,
+            kept = 0u,
+            notFound = 0u,
+            failed = if (shareRunning) 0u else 1u,
+            stopped = false,
+        )
+    }
+
+    override suspend fun explorer(): GenreExplorer {
+        calls += "GET /explorer"
+        fail("explorer")
+        return explorerState
+    }
+
+    override suspend fun explorerSave(enabled: Boolean, archive: Boolean, pool: UInt): GenreExplorer {
+        calls += "PUT /explorer"
+        fail("explorer-save")
+        explorerWrites += Triple(enabled, archive, pool)
+        explorerState = explorerState.copy(enabled = enabled, archive = archive, pool = pool)
+        return explorerState
+    }
+
     // --- what a listener would be told ---------------------------------------
 
     fun finishTraining(ok: Boolean, cause: String? = null, head: GenreHead? = null) {
@@ -490,7 +621,7 @@ class FakeGenresService(
         archetypes = listOf("groove", "voice"),
         tags = tags,
         labelled = 74u,
-        model = if (sentHead) {
+        model = if (sentHead || activeModel) {
             GenreModelRow(
                 usable = true,
                 version = 3,
@@ -505,9 +636,13 @@ class FakeGenresService(
             null
         },
         extractor = GenreExtractor(
-            available = true,
+            available = extractorModel != null,
             dim = 1280u,
-            model = "discogs-effnet.onnx",
+            model = extractorModel,
+            modelSize = if (extractorModel != null) 18366619uL else 0uL,
+            modelSource = if (extractorModel != null) "models" else null,
+            uploadable = true,
+            modelUrl = "https://essentia.upf.edu/models/discogs-effnet-bsdynamic-1.onnx",
             runtime = true,
             reason = null,
             sessionState = "ok",
@@ -649,4 +784,44 @@ class FakeTreeRows(private val rows: List<TrackRow>) : TreeRows {
     }
 
     override fun version(): ULong = 1uL
+}
+
+/**
+ * Les fichiers sans Android : le choix du système est une clé, « copier » ne
+ * fait que la noter, et ce qui est jeté est compté.
+ */
+class FakeGenreFiles(
+    /** La clé → le nom que le sélecteur montre. */
+    val names: MutableMap<String, String> = mutableMapOf(),
+    /** Une clé trop lourde (au-delà de la limite demandée). */
+    val tooLarge: MutableSet<String> = mutableSetOf(),
+) : GenreFiles {
+    val staged = mutableListOf<String>()
+    val delivered = mutableListOf<Pair<String, String>>()
+    val discarded = mutableListOf<String>()
+    val discardedDocuments = mutableListOf<String>()
+    private var next = 0
+
+    override fun name(ref: String): String? = names[ref]
+
+    override fun stage(ref: String, kind: String, maxBytes: Long): StagedFile {
+        if (ref in tooLarge) throw FileTooLargeException()
+        val path = "/cache/genres/$kind-${next++}"
+        staged += path
+        return StagedFile(path = path, name = names[ref] ?: "fichier")
+    }
+
+    override fun exportPath(): String = "/files/exports/genres-${next++}.json"
+
+    override fun deliver(path: String, ref: String) {
+        delivered += path to ref
+    }
+
+    override fun discard(path: String) {
+        discarded += path
+    }
+
+    override fun discardDocument(ref: String) {
+        discardedDocuments += ref
+    }
 }

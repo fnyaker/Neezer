@@ -12,18 +12,22 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.nz_ffi.GenreBulkPreview
 import uniffi.nz_ffi.GenreCandidates
 import uniffi.nz_ffi.GenreEmbedJob
+import uniffi.nz_ffi.GenreExplorer
 import uniffi.nz_ffi.GenreExtractorTest
 import uniffi.nz_ffi.GenreMeasure
 import uniffi.nz_ffi.GenreMeasureListener
 import uniffi.nz_ffi.GenreModelTab
 import uniffi.nz_ffi.GenreRankedTag
 import uniffi.nz_ffi.GenreRelabelJob
+import uniffi.nz_ffi.GenreShareJob
+import uniffi.nz_ffi.GenreSharePreview
 import uniffi.nz_ffi.GenreStudio
 import uniffi.nz_ffi.GenreTagRow
 import uniffi.nz_ffi.GenreTraining
@@ -66,6 +70,10 @@ class GenresModel(
      * does, and nothing of the studio is re-read behind it.
      */
     private val onSheetDone: (() -> Unit)? = null,
+    /** L'import des étiquettes se sonde au rythme de la page (`watchShare`, 1 s). */
+    private val sharePollMs: Long = 1_000,
+    /** `saveExplorer` attend 300 ms après le dernier geste. */
+    private val explorerDebounceMs: Long = 300,
 ) {
     /** Un écran, ses quatre états (règle 3). */
     data class Section<T>(
@@ -157,7 +165,31 @@ class GenresModel(
         /** Le filtre de l'étape « choisir un genre ». */
         val bulkQuery: String = "",
         val bulkApplying: Boolean = false,
+        // -- « Partager le modèle » (le modèle comme fichier) ----------------
+        /** L'aperçu du fichier choisi ; `null` = les deux boutons « Exporter » / « Importer un fichier ». */
+        val sharePreview: GenreSharePreview? = null,
+        /** Le fichier choisi, copié où le noyau le relit à l'import. */
+        val shareStaged: String? = null,
+        val shareHead: Boolean = false,
+        val shareTags: Boolean = true,
+        val shareBusy: Boolean = false,
+        /** L'import des étiquettes, travail du SERVEUR (sondé toutes les secondes). */
+        val shareJob: GenreShareJob? = null,
+        /** « Remplacer le modèle actif ? » est ouvert. */
+        val shareConfirm: Boolean = false,
+        // -- le fichier de l'extracteur --------------------------------------
+        val extractorUploading: Boolean = false,
+        val extractorRemoving: Boolean = false,
+        /** « Supprimer l'extracteur importé ? » est ouvert. */
+        val extractorConfirm: Boolean = false,
+        // -- « Exploration automatique » -------------------------------------
+        /** `null` tant qu'il n'est pas lu, ou si la lecture a échoué : la carte reste cachée. */
+        val explorer: GenreExplorer? = null,
     ) {
+        /** « Exporter » : un modèle ou des étiquettes à exporter (`status.model || status.labelled`). */
+        val canExport: Boolean
+            get() = !shareBusy && (studio.data?.model != null || labelled > 0)
+
         val tags: List<GenreTagRow> get() = studio.data?.tags ?: emptyList()
 
         val current: uniffi.nz_ffi.GenreCandidate?
@@ -200,6 +232,10 @@ class GenresModel(
     private var embedJob: Job? = null
     private var extractorJob: Job? = null
     private var measureJob: Job? = null
+    private var sharePoll: Job? = null
+    private var shareResumed = false
+    private var explorerRead = false
+    private var explorerSave: Job? = null
 
     // --- opening ------------------------------------------------------------
 
@@ -529,6 +565,7 @@ class GenresModel(
     // --- the model tab -------------------------------------------------------
 
     fun loadModel() {
+        resumeShare()
         if (state.model.loading) return
         state = state.copy(
             model = state.model.copy(loading = state.model.data == null),
@@ -783,6 +820,7 @@ class GenresModel(
                     test = withContext(io) { service.extractorTest() }
                     state = state.copy(extractorTest = test)
                 }
+                if (test.ok == true) toast(GenreFilesCopy.EXTRACTOR_VERIFIED)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1032,6 +1070,289 @@ class GenresModel(
         onSheetDone?.invoke()
     }
 
+    // --- « Partager le modèle » (`Genres.svelte`, genreshare.py) ---------------
+
+    /**
+     * « Exporter » : la personne a créé le document [document] (SAF) ; UNE
+     * requête écrit le fichier chez l'app, puis il est copié dedans. Un échec
+     * retire le document vide et dit sa CAUSE.
+     */
+    fun exportShare(files: GenreFiles, document: String) {
+        if (state.shareBusy) return
+        state = state.copy(shareBusy = true)
+        scope.launch {
+            var written: String? = null
+            try {
+                val path = withContext(io) { files.exportPath() }
+                written = path
+                withContext(io) { service.shareExport(path) }
+                withContext(io) { files.deliver(path, document) }
+                toast(GenreFilesCopy.SHARE_EXPORTED)
+            } catch (e: CancellationException) {
+                val leftover = written
+                if (leftover != null) withContext(NonCancellable + io) { runCatching { files.discard(leftover) } }
+                throw e
+            } catch (e: Exception) {
+                val leftover = written
+                withContext(io) {
+                    if (leftover != null) runCatching { files.discard(leftover) }
+                    runCatching { files.discardDocument(document) }
+                }
+                toast(causeText(e))
+            } finally {
+                state = state.copy(shareBusy = false)
+            }
+        }
+    }
+
+    /**
+     * « Importer un fichier » : le fichier choisi est copié (au plus 48 Mo, la
+     * limite de la page), puis UNE requête d'aperçu. Les deux cases partent
+     * comme sur la page : le modèle s'il est lisible ici, les étiquettes s'il y
+     * en a.
+     */
+    fun pickShare(files: GenreFiles, ref: String) {
+        if (state.shareBusy || state.shareJob?.running == true) return
+        state = state.copy(shareBusy = true)
+        scope.launch {
+            var picked: String? = null
+            try {
+                val staged = withContext(io) { files.stage(ref, "share", GenreFilesCopy.SHARE_MAX_BYTES) }
+                picked = staged.path
+                val preview = withContext(io) { service.sharePreview(staged.path, staged.name) }
+                val previous = state.shareStaged
+                if (previous != null && previous != staged.path) withContext(io) { runCatching { files.discard(previous) } }
+                state = state.copy(
+                    sharePreview = preview,
+                    shareStaged = staged.path,
+                    shareHead = preview.head?.compatible == true,
+                    shareTags = preview.tagsTotal > 0u,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val leftover = picked
+                if (leftover != null) withContext(io) { runCatching { files.discard(leftover) } }
+                toast(if (e is FileTooLargeException) GenreFilesCopy.SHARE_TOO_LARGE else causeText(e))
+            } finally {
+                state = state.copy(shareBusy = false)
+            }
+        }
+    }
+
+    fun setShareHead(on: Boolean) {
+        if (state.sharePreview?.head?.compatible != true) return
+        state = state.copy(shareHead = on)
+    }
+
+    fun setShareTags(on: Boolean) {
+        if ((state.sharePreview?.tagsTotal ?: 0u) == 0u) return
+        state = state.copy(shareTags = on)
+    }
+
+    /** « Annuler » : l'aperçu part, la copie du fichier aussi. */
+    fun cancelShare(files: GenreFiles) {
+        val staged = state.shareStaged
+        state = state.copy(sharePreview = null, shareStaged = null, shareConfirm = false)
+        if (staged != null) scope.launch { withContext(io) { runCatching { files.discard(staged) } } }
+    }
+
+    /**
+     * « Importer » : remplacer un modèle actif se confirme d'abord (la question
+     * de la page), puis UNE requête `{file, head, tags}` ; les étiquettes sont
+     * suivies jusqu'à la fin de leur travail (règle 2).
+     */
+    fun importShare(files: GenreFiles) {
+        val s = state
+        if (s.sharePreview == null || s.shareStaged == null || s.shareBusy || !(s.shareHead || s.shareTags)) return
+        if (s.shareHead && s.studio.data?.model != null) {
+            state = s.copy(shareConfirm = true)
+            return
+        }
+        runImport(files)
+    }
+
+    fun confirmShareImport(files: GenreFiles) {
+        if (!state.shareConfirm) return
+        state = state.copy(shareConfirm = false)
+        runImport(files)
+    }
+
+    fun dismissShareConfirm() {
+        state = state.copy(shareConfirm = false)
+    }
+
+    private fun runImport(files: GenreFiles) {
+        val path = state.shareStaged ?: return
+        val head = state.shareHead
+        val tags = state.shareTags
+        state = state.copy(shareBusy = true)
+        scope.launch {
+            try {
+                val res = withContext(io) { service.shareImport(path, head, tags) }
+                if (res.head) {
+                    toast(GenreFilesCopy.SHARE_HEAD_IMPORTED)
+                    watchRelabel()
+                }
+                state = state.copy(shareJob = if (tags) res.job else null)
+                cancelShare(files)
+                watchShare()
+                loadStudio()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(causeText(e))
+            } finally {
+                state = state.copy(shareBusy = false)
+            }
+        }
+    }
+
+    /**
+     * L'import des étiquettes, sondé toutes les secondes tant qu'il travaille
+     * (`watchShare`) ; une lecture perdue n'arrête pas le suivi. À la fin, le
+     * studio se relit (les comptes ont bougé).
+     */
+    private fun watchShare() {
+        sharePoll?.cancel()
+        if (state.shareJob?.running != true) return
+        sharePoll = scope.launch {
+            while (state.shareJob?.running == true) {
+                delay(sharePollMs)
+                try {
+                    val job = withContext(io) { service.shareStatus() }
+                    state = state.copy(shareJob = job)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Not knowing is not « done »: the import goes on at the server.
+                }
+            }
+            loadStudio()
+        }
+    }
+
+    /** Un import lancé avant (un autre écran, un autre appareil) : UNE lecture, puis le suivi. */
+    private fun resumeShare() {
+        if (shareResumed) return
+        shareResumed = true
+        scope.launch {
+            val job = runCatching { withContext(io) { service.shareStatus() } }.getOrNull() ?: return@launch
+            if (state.shareJob != null || !job.running) return@launch
+            state = state.copy(shareJob = job)
+            watchShare()
+        }
+    }
+
+    // --- the extractor file (`GenreExtractor.svelte`) -------------------------
+
+    /**
+     * « Importer le modèle .onnx » / « Remplacer » : un nom qui n'est pas
+     * `.onnx` est refusé sans rien copier ni envoyer ; sinon UNE requête
+     * multipart (voie Bulk, dans le noyau), puis le studio se relit et, si le
+     * serveur peut l'exécuter, la vérification part, comme sur la page.
+     */
+    fun uploadExtractor(files: GenreFiles, ref: String) {
+        if (state.extractorUploading) return
+        state = state.copy(extractorUploading = true)
+        scope.launch {
+            var picked: String? = null
+            try {
+                val name = withContext(io) { files.name(ref) }
+                if (name == null || !name.lowercase().endsWith(".onnx")) {
+                    toast(GenreFilesCopy.EXTRACTOR_NOT_ONNX)
+                    return@launch
+                }
+                extractorJob?.cancel()
+                state = state.copy(extractorTest = null)
+                val staged = withContext(io) { files.stage(ref, "extractor", Long.MAX_VALUE) }
+                picked = staged.path
+                val extractor = withContext(io) { service.extractorUpload(staged.path, name) }
+                toast(GenreFilesCopy.EXTRACTOR_INSTALLED)
+                loadStudio()
+                if (extractor.runtime) testExtractor()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(causeText(e))
+            } finally {
+                val leftover = picked
+                if (leftover != null) withContext(NonCancellable + io) { runCatching { files.discard(leftover) } }
+                state = state.copy(extractorUploading = false)
+            }
+        }
+    }
+
+    fun askRemoveExtractor() {
+        state = state.copy(extractorConfirm = true)
+    }
+
+    fun dismissRemoveExtractor() {
+        state = state.copy(extractorConfirm = false)
+    }
+
+    /** « Supprimer » confirmé : UNE requête, puis le studio se relit. */
+    fun removeExtractor() {
+        if (!state.extractorConfirm || state.extractorRemoving) return
+        extractorJob?.cancel()
+        state = state.copy(extractorConfirm = false, extractorRemoving = true, extractorTest = null)
+        scope.launch {
+            try {
+                withContext(io) { service.extractorDelete() }
+                toast(GenreFilesCopy.EXTRACTOR_REMOVED)
+                loadStudio()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(causeText(e))
+            } finally {
+                state = state.copy(extractorRemoving = false)
+            }
+        }
+    }
+
+    // --- « Exploration automatique » (`GenreLibrary.svelte`) -------------------
+
+    /** UNE lecture à la première ouverture de *Bibliothèque* ; un échec cache la carte. */
+    fun loadExplorer() {
+        if (explorerRead) return
+        explorerRead = true
+        scope.launch {
+            val explorer = runCatching { withContext(io) { service.explorer() } }.getOrNull()
+            if (explorer != null) state = state.copy(explorer = explorer)
+        }
+    }
+
+    fun setExplorerEnabled(on: Boolean) {
+        val explorer = state.explorer ?: return
+        state = state.copy(explorer = explorer.copy(enabled = on))
+        saveExplorer()
+    }
+
+    fun setExplorerArchive(on: Boolean) {
+        val explorer = state.explorer ?: return
+        if (!explorer.enabled) return
+        state = state.copy(explorer = explorer.copy(archive = on))
+        saveExplorer()
+    }
+
+    /** `saveExplorer` : l'interrupteur bouge tout de suite, UNE écriture 300 ms après le dernier geste. */
+    private fun saveExplorer() {
+        explorerSave?.cancel()
+        explorerSave = scope.launch {
+            delay(explorerDebounceMs)
+            val wanted = state.explorer ?: return@launch
+            try {
+                val saved = withContext(io) { service.explorerSave(wanted.enabled, wanted.archive, wanted.pool) }
+                state = state.copy(explorer = saved)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(causeText(e))
+            }
+        }
+    }
+
     // --- the tabs and the shell ----------------------------------------------
 
     fun selectTab(tab: String) {
@@ -1040,7 +1361,7 @@ class GenresModel(
         when (tab) {
             GenresCopy.TAB_TREE -> if (state.tree.data == null) loadTree()
             GenresCopy.TAB_MODEL -> loadModel()
-            GenresCopy.TAB_LIBRARY -> Unit
+            GenresCopy.TAB_LIBRARY -> loadExplorer()
         }
     }
 
