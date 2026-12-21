@@ -914,10 +914,12 @@ the app **7 s** into a 3-minute crawl and spent the rest on the launcher (the 12
 at event 2985), red with « cause: unknown ». A crawl that leaves now says when. **A touch is not
 a key, though**: both crawls' logcat also holds five `LAUNCHER_TASKBAR_{BACK,HOME,OVERVIEW}_BUTTON_TAP`
 each, random taps on the 3-button bar Launcher3 draws, which no `--pct-*` flag reaches. The crawl
-therefore runs on its own AVD `nz35-monkey` created with `NEEZER_AVD_MAIN_KEYS=1` (`hw.mainKeys=yes`
-→ `qemu.hw.mainkeys=1`: no navigation bar), fails before the crawl when a `NavigationBar` window is
-still there, and a crawl that leaves names the bar presses in its cause. The benches and the
-instrumented tests keep `nz35` and the bar a person has. A run is
+therefore runs with the app **pinned** (`am task lock <task>` from `am stack list`; the shell is a
+system caller, so AOSP's `LockTaskController` enters PINNED with no prompt and refuses Home,
+`canMoveTaskToBack` and the root's finish), checks `mLockTaskModeState=PINNED` in `dumpsys activity
+activities` before the crawl, and lifts it after. `hw.mainKeys=yes` on the AVD was tried first and
+does nothing on this image (run 50727683523: `qemu.hw.mainkeys` empty, the five presses still there,
+red). A crawl that leaves names the bar presses in its cause. A run is
 red on ANY record the crash buffer attributes to our process (`FATAL EXCEPTION`, `Fatal signal`,
 `UnsatisfiedLinkError`, `dlopen failed`), any `ANR in fr.neezer.mobile`, Monkey's own `// CRASH:` /
 `// NOT RESPONDING:`, a `pidof` that came back empty, or a resumed activity that is not the app — and
