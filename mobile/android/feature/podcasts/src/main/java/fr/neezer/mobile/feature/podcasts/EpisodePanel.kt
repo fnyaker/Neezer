@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.Icon
+import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
@@ -111,6 +112,9 @@ fun EpisodePanelSheet(
     /** Why there is no episode to show, when the caller knows. */
     absent: String? = null,
 ) {
+    // « Exporter » in Transcription: its picker is registered at the panel's
+    // root, never inside the segment, so its answer survives a segment swap.
+    val transcriptExport = rememberEpisodeTranscriptExport()
     NzSheet(visible = true, onDismiss = onDismiss) {
         if (episode == null) {
             Box(Modifier.padding(NzSpacing.xl)) {
@@ -157,6 +161,7 @@ fun EpisodePanelSheet(
             onRestartTranscript = onRestartTranscript,
             onDeleteTranscript = onDeleteTranscript,
             onOpenShow = onOpenShow,
+            transcriptExport = transcriptExport,
         )
     }
 }
@@ -185,6 +190,7 @@ private fun EpisodePanelBody(
     onRestartTranscript: (String) -> Unit,
     onDeleteTranscript: () -> Unit,
     onOpenShow: (String) -> Unit,
+    transcriptExport: EpisodeTranscriptExport? = null,
 ) {
     val colors = Sillon.colors
     val transcriptState = model?.state?.collectAsState()?.value
@@ -247,6 +253,7 @@ private fun EpisodePanelBody(
                     onStop = onStopTranscript,
                     onRestart = onRestartTranscript,
                     onDelete = onDeleteTranscript,
+                    export = transcriptExport,
                 )
             }
         }
@@ -986,6 +993,7 @@ private fun TranscriptBlock(
     onStop: () -> Unit,
     onRestart: (String) -> Unit,
     onDelete: () -> Unit,
+    export: EpisodeTranscriptExport? = null,
 ) {
     val colors = Sillon.colors
     if (model == null || state == null) {
@@ -997,6 +1005,13 @@ private fun TranscriptBlock(
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+        // `TranscriptPanel.svelte`: « Exporter » only while the transcript is
+        // `ready`, appearing in flow with the status (late content never pops).
+        NzAppear(visible = export != null && state.status == "ready") {
+            if (export != null) {
+                EpisodeTranscriptExportControl(episodeId = episode.id, title = episode.title, export = export)
+            }
+        }
         when {
             state.failure != null && !state.hasText -> {
                 Text("Transcription indisponible.", style = Sillon.type.label, color = colors.tx)

@@ -722,6 +722,83 @@ async fn a_transcripts_export_without_a_known_format_or_a_season_sends_nothing()
     assert_eq!(server.count(), 0);
 }
 
+/// « Exporter » in one episode's Transcription (`TranscriptPanel.svelte`):
+/// **1** request, exactly the web's `transcriptExportUrl` route with its
+/// `format=`, and the rendered file landing whole at the destination (no
+/// `.part` left behind). Failed before: the core had no such call.
+#[tokio::test]
+async fn one_episode_s_transcript_export_is_one_request_with_its_format() {
+    let (server, dir, core) = configured("episode-transcript-export").await;
+    server.forget();
+    let destination = dir.file("exports/episode.srt");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bytes = core
+        .export_episode_transcript(EPISODE, "srt", destination.clone(), cancel)
+        .await
+        .expect("the file");
+    assert_eq!(server.count(), 1, "one request for the file");
+    let hit = server.hits().remove(0);
+    assert_eq!(hit.method, "GET");
+    assert_eq!(
+        hit.route(),
+        format!("/api/podcast/episode/{EPISODE}/transcript/export")
+    );
+    assert_eq!(hit.query("format").as_deref(), Some("srt"));
+    assert_eq!(
+        hit.path,
+        format!("/api/podcast/episode/{EPISODE}/transcript/export?format=srt"),
+        "no other parameter than the web's"
+    );
+    assert_eq!(bytes, super::testing::EPISODE_TRANSCRIPT_SRT.len() as u64);
+    assert_eq!(
+        std::fs::read(&destination).expect("the file"),
+        super::testing::EPISODE_TRANSCRIPT_SRT
+    );
+    assert!(!destination.with_extension("srt.part").exists());
+}
+
+/// A format the server does not write, or no episode, never leaves the device;
+/// a transcript that is not ready is the server's `409`, ONE request, and no
+/// file is left where the person asked for one.
+#[tokio::test]
+async fn an_episode_transcript_export_refused_sends_nothing_or_leaves_no_file() {
+    let (server, dir, core) = configured("episode-transcript-refused").await;
+    server.forget();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for (episode, fmt) in [
+        (EPISODE, "pdf"),
+        (EPISODE, "SRT"),
+        (EPISODE, ""),
+        (" ", "txt"),
+    ] {
+        let refused = core
+            .export_episode_transcript(episode, fmt, dir.file("a.txt"), cancel.clone())
+            .await;
+        assert!(
+            matches!(refused, Err(CoreError::Invalid { .. })),
+            "{episode:?} {fmt:?}: {refused:?}"
+        );
+    }
+    assert_eq!(server.count(), 0, "a refused format sends nothing");
+
+    let destination = dir.file("b.txt");
+    let refused = core
+        .export_episode_transcript(
+            super::testing::EPISODE_NOT_READY,
+            "txt",
+            destination.clone(),
+            cancel,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(CoreError::Conflict { detail }) if detail.contains("pas encore")),
+        "the server's cause reaches the toast: {refused:?}"
+    );
+    assert_eq!(server.count(), 1, "a 409 is answered once, never retried");
+    assert!(!destination.exists());
+    assert!(!destination.with_extension("txt.part").exists());
+}
+
 /// Finding 6 of the 2026-12-03 audit: the archive poll re-read the show with
 /// `show()`, which STORED the first page alone. A person who had scrolled to
 /// 150 rows kept `loaded = 150` on screen while the device's copy held 50: the

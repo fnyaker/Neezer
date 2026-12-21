@@ -1028,6 +1028,27 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// Downloads ONE episode's transcript, rendered by the server in `fmt`
+    /// (`txt`, `srt`, `vtt`, `md`), to `destination`, on the `User` lane: the
+    /// person just tapped « Exporter ». Answers the bytes written.
+    pub async fn podcast_export_episode_transcript(
+        &self,
+        episode_id: String,
+        fmt: String,
+        destination: String,
+    ) -> Result<u64, NzError> {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.core()
+            .export_episode_transcript(
+                &episode_id,
+                &fmt,
+                std::path::PathBuf::from(destination),
+                cancel,
+            )
+            .await
+            .map_err(NzError::from)
+    }
+
     /// What the device holds of transcripts: pages, bytes and episodes. The
     /// panel says it, and the acceptance reads the cap from here.
     pub fn podcast_transcript_cache(&self) -> TranscriptCacheData {

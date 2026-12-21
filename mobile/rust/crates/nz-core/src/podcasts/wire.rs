@@ -395,3 +395,30 @@ pub(super) async fn download_transcripts(
         .await?;
     Ok(report.bytes)
 }
+
+/// `GET /api/podcast/episode/<id>/transcript/export?format=` into
+/// `destination` (`api.js#transcriptExportUrl`): ONE episode's text, rendered by
+/// the server, landing in `<destination>.part` and renamed whole.
+///
+/// On the `User` lane, unlike the show's ZIP: the person just tapped
+/// « Exporter » and waits for this one file, which is a few dozen kB of text
+/// (rule 1a), not a download they leave running. `Bulk` would queue it behind
+/// a running ZIP or an offline sync for as long as those take, and hold it a
+/// whole second after any screen request (`BULK_QUIET`).
+pub(super) async fn download_episode_transcript(
+    api: &Api,
+    episode_id: &str,
+    fmt: &str,
+    destination: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<u64, CoreError> {
+    let path = format!(
+        "/podcast/episode/{}/transcript/export?format={}",
+        encode_path(episode_id),
+        encode_path(fmt)
+    );
+    let report = api
+        .download_to(Lane::User, &path, destination, |_done, _total| {}, cancel)
+        .await?;
+    Ok(report.bytes)
+}

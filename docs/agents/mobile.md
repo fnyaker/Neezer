@@ -10594,3 +10594,33 @@ feuille native révoquait par l'id du LIEN (`DELETE /api/track-shares/<id>`), la
 maintenant par `Api::revoke_track_shares_of` → `Core::revoke_track_share` → FFI `revoke_track_share`.
 La liste des Réglages garde la route par id, comme `SharedLinks.svelte`
 (`the_share_sheet_reads_mints_and_downloads_one_request_each`).
+
+## Exporter la transcription d'UN épisode (2026-12-21)
+
+**Le besoin.** Parité 1:1 avec `TranscriptPanel.svelte` : quand la transcription est `ready`, la
+Transcription du panneau d'épisode offre « Exporter » (glyphe téléchargement) et le menu des quatre
+formats du web, dans ses mots (`EXPORT_FORMATS` : « Texte (.txt) », « Sous-titres (.srt) »,
+« WebVTT (.vtt) », « Markdown (.md) » — le test JVM les relit dans le `.svelte`). Le natif n'exportait
+que l'émission entière en ZIP.
+
+**La règle.** Un choix = **1** requête, exactement celle du web :
+`GET /api/podcast/episode/<id>/transcript/export?format=<fmt>` (`Core::export_episode_transcript`,
+FFI `podcast_export_episode_transcript`), écrite dans `<destination>.part` puis renommée entière.
+Voie **`User`**, pas `Bulk` comme le ZIP d'une émission : la personne vient de taper, et c'est
+quelques dizaines de ko de texte ; `Bulk` l'aurait fait attendre derrière un ZIP ou une synchro hors
+ligne, plus `BULK_QUIET` (1 s) après chaque requête d'écran (règle 1a). Pour la même raison l'export
+d'épisode a son propre exporteur (`EpisodeTranscriptExporter`, un à la fois) au lieu de
+`ArchiveExporter` (un seul ZIP `Bulk` à la fois, copie « ZIP ») ; il en reprend les deux ports
+(`FileArchiveScratch` dans `filesDir/transcript-exports`, `ContentArchiveDestination`). Un format
+hors des quatre (ou en majuscules) ne part pas (`CoreError::Invalid`, **0** requête) ; un `409
+not_ready` coûte **1** requête, jamais rejouée, et son message arrive au toast du web
+« Export impossible : pas encore de transcription. », le document vide créé par le sélecteur est
+supprimé. Le sélecteur SAF demande `application/octet-stream` : un type qui ne correspond pas à
+l'extension fait AJOUTER la sienne par le fournisseur (`FileUtils.splitFileName` d'AOSP, lu dans la source, pas mesuré sur un appareil : `text/plain`
+donnait `x.srt.txt`), octet-stream n'en a pas, donc `<titre>.vtt` reste `<titre>.vtt`.
+
+**Mesuré.** Faux serveur (`podcasts::tests::one_episode_s_transcript_export_is_one_request_with_its_format`) :
+1 requête, chemin complet `…/transcript/export?format=srt` sans autre paramètre, aucun `.part`
+restant. Vrai serveur (`tests/real_podcasts.rs`, `perf_api.py --podcasts`) : les quatre formats,
+**1** requête chacun, le fichier est le rendu de `transcribe/export.py` (240 lignes, `1\n00:00:00,000
+--> 00:00:15,000` en SRT, `WEBVTT` en tête du VTT), l'épisode en cours répond `409` en **1** requête.

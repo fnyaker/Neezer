@@ -902,6 +902,43 @@ impl Core {
         answer
     }
 
+    /// `GET /api/podcast/episode/<id>/transcript/export?format=` into
+    /// `destination` — ONE episode's transcript as the server renders it
+    /// (`TranscriptPanel.svelte#exportTranscript`), on the `User` lane: the
+    /// person just tapped it and it is a small text file (rule 1a). A format
+    /// the server does not write, or no episode, is refused here without a
+    /// request. Answers the bytes written.
+    pub async fn export_episode_transcript(
+        &self,
+        episode_id: &str,
+        fmt: &str,
+        destination: std::path::PathBuf,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<u64, CoreError> {
+        if !TRANSCRIPT_EXPORT_FORMATS.contains(&fmt) {
+            return Err(CoreError::Invalid {
+                detail: format!("format de transcription inconnu : {fmt}"),
+            });
+        }
+        let episode_id = episode_id.trim();
+        if episode_id.is_empty() {
+            return Err(CoreError::Invalid {
+                detail: "épisode manquant".to_owned(),
+            });
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| CoreError::Internal {
+                detail: format!("{} : {error}", parent.display()),
+            })?;
+        }
+        let api = self.podcasts_api()?;
+        let before = wire::totals(&api);
+        let answer =
+            wire::download_episode_transcript(&api, episode_id, fmt, &destination, &cancel).await;
+        self.note_podcasts_traffic(&api, before);
+        answer
+    }
+
     /// What this device holds of this episode's transcript: pages and bytes
     /// (`transcriptcache.js#cacheStats`), so the panel can say it and a test can
     /// assert the caps.
