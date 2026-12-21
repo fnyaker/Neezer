@@ -1302,19 +1302,50 @@ pattern), so a copy of the table opens nothing; one live link per playlist, revo
 404 on the very next request. The public page lists the playlist and plays ONLY files already on
 disk (`streamable` checks `os.path.isfile`), never archives, transcodes or asks a provider; another
 person's private upload is excluded from both the list and the stream. 120 stream requests / 10 min
-per (token, IP), `no-store` + `noindex` everywhere. A 4 000-title page costs **5 statements / 50 ms**
-and 10.2 kB gzip; Range works. `remote.POLICY`: the owner routes are `NEVER`, the public ones
-`queue`.
+per (token, IP), `no-store` + `noindex` everywhere. A 4 000-title page costs **7 statements**
+(the 5 of the list, the owner's name, the download switch in `Meta`) and ~10 kB gzip; each row
+carries its `gain` (null = never measured: the page then applies none) and the payload says
+`download`. The stream answers the raw archived file with Range (old pages), or **Opus** with
+`?q=OPUS_*` (+ `?start=` slice) through `trackshare.opus_answer`, which the page asks for: a
+phone on a mobile link gets 128 kbit/s (≈ 3.8 MB for 4 minutes) instead of a 25–30 MB FLAC.
+`remote.POLICY`: the owner routes are `NEVER`, the public ones `queue`.
+
+**The public download** (`share.public_download`, `/api/shared/track/<token>/download` and
+`/api/shared/playlist/<token>/download/<mid>`, GET + HEAD) is one function for both links. Order
+matters and is pinned by tests: dead/foreign token or non-member → 404; switch off → **403**; (GET
+only) the window per (link, IP) → **429** + `Retry-After` (12 / 10 min for a track, 30 for a
+playlist; a HEAD never spends it); file not on disk → **409** (never a provider call); then an
+**MP3 320, tagged** (title, artist, album, front cover) and named `Artiste - Titre.mp3`
+(`Content-Disposition` RFC 6266 with an ASCII fold and `filename*`). Cold, it streams while
+ffmpeg encodes (no length, `Accept-Ranges: none`) and `cache.set_generated` keeps it only if the
+encode finished; warm, it is `send_file` with Content-Length and **Range/206**. ffmpeg runs in one
+of `_ffmpeg_slots` (2; 5 s wait, then **503** + `Retry-After: 10`) held until the body closes, and
+the child is reniced + `ionice` idle (`workload.renice_child`: never `renice` a request thread).
+The ID3 tag is written by **mutagen** and prefixed to ffmpeg's raw frames (`-id3v2_version 0
+-write_xing 0`): ffmpeg cannot write an ID3v2 with an attached picture to a pipe (it seeks back to
+fill the size), so its piped tags came out empty. The page asks HEAD first so a refusal shows its
+CAUSE in French, never a dead button. The admin switch « Téléchargement depuis les liens publics »
+(Réglages → Serveur, `/api/settings` `public_download`, bool only) lives in `Meta`
+(`public_download`) and overrides `[webapp] public_download` (default on): an upgraded server with
+neither keeps downloads allowed. Off: no button on either page and 403 on the route.
 
 **A public TRACK link** (`webui/trackshare.py`, table `track_share` schema `20261125`, page
 `/t/<token>` in `spa.py`) is the share sheet's default, because a chat is a bad place to send an
 audio file. The token is the same `<id>.<hmac>` capability; **one track only** (no route accepts a
 media id from the visitor), one live link per track, and revoking it is dead on the next request
 (including a disabled owner). The **server** renders the page, not the SPA: a preview bot does not
-run JavaScript, and the recipient may be on a slow phone. Measured in `webapp/test/share/run.mjs` on
-the built app and a real server: **12 390 B raw / 4 096 B gzip** of HTML, **one cover** (400 px;
-640 px for the card) and **zero audio bytes until the play button** (`preload="none"` plus a
-`data-src` assigned on click). The page is one public `GET` plus the cover; the Open Graph tags
+run JavaScript, and the recipient may be on a slow phone. It is a whole minimal player in that one
+response (play, seek with times, mute + volume, the loudness level, « Télécharger », keyboard, Media
+Session, the cover's own colour as the ground — `analyse_palette` ports `lib/coverpalette.js` and
+`levelFactor` from `lib/color.js`, cached per track): measured in `webapp/test/share/run.mjs` on the
+built app and a real server, **25 203 B raw / 8 200 B gzip** of HTML (was 12 390 / 4 096 for the
+play-only page), **one cover** (400 px; 640 px for the card) and **zero audio bytes until the play
+button** (`preload="none"` plus a `data-src` assigned on click). The page's loudness model is a
+copy of `webapp/src/lib/audio/loudness.js` (no bundler there), held equal by
+`test_the_pages_loudness_model_is_the_apps`; the audio element carries `data-gain` ("" when
+unmeasured). A seek past what the stream has sent reloads it from `?start=` (a slice, `X-NS-Start`).
+The CSP keeps `default-src 'none'` and opens `connect-src 'self'` only, for the HEAD that learns
+why a play or a download failed. The page is one public `GET` plus the cover; the Open Graph tags
 (`music.song`, `og:audio` on the Opus stream, `og:image`), the oEmbed `rich` answer
 (`/api/oembed?url=…`, 480×180 iframe at `?embed=1`) and the Twitter player fields are what the apps
 read. The **public stream is Opus only** (128 kbit/s default, `q=OPUS_64..320`), from the archived

@@ -233,6 +233,10 @@
   let quotaGb = null;
   let quotaLoaded = false;
   let quotaSaving = false;
+  // Admin-only: whether a public link (/t/…, /pl/…) offers « Télécharger »
+  // (Meta overrides the config file; absent everywhere = allowed).
+  let publicDownload = true;
+  let publicDownloadSaving = false;
   // Admin-only: the Deezer account credential (ARL). The server never sends the
   // value back — only whether one is set, where it comes from and its last four
   // characters — so the field always starts empty and only a real paste saves.
@@ -258,6 +262,7 @@
     try {
       const s = await api.getSettings();
       quotaGb = s.upload_quota_gb;
+      publicDownload = s.public_download !== false;
       quotaLoaded = true;
       dz = s.deezer || null;
     } catch (e) {
@@ -671,6 +676,23 @@
       toasts.push(e?.message || "Impossible de vider le cache", "error");
     } finally {
       flushing = false;
+    }
+  }
+
+  // Optimistic: the switch moves at once, and comes back if the save fails.
+  async function togglePublicDownload() {
+    if (publicDownloadSaving) return;
+    const want = !publicDownload;
+    publicDownload = want;
+    publicDownloadSaving = true;
+    try {
+      const s = await api.setSettings({ public_download: want });
+      publicDownload = s.public_download !== false;
+    } catch (e) {
+      publicDownload = !want;
+      toasts.push(`Réglage non enregistré : ${e?.message || "le serveur ne répond pas"}`, "error");
+    } finally {
+      publicDownloadSaving = false;
     }
   }
 
@@ -1483,6 +1505,22 @@
         {quotaSaving ? "Enregistrement…" : "Enregistrer"}
       </button>
     </div>
+  </section>
+
+  <section class="card">
+    <h2>Liens publics</h2>
+    <button
+      class="toggle"
+      role="switch"
+      aria-checked={publicDownload}
+      aria-busy={publicDownloadSaving}
+      on:click={togglePublicDownload}
+    >
+      <span class="tg-txt">
+        <span class="tg-title">Téléchargement depuis les liens publics</span>
+      </span>
+      <span class="sw" class:on={publicDownload}><span class="knob"></span></span>
+    </button>
   </section>
 {/if}
 

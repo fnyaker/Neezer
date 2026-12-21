@@ -31,8 +31,8 @@ from . import test_playlist_share, test_track_share
 
 # Borrowed below as plain functions: importing the classes themselves would
 # make the loader run their whole suites a second time from this module.
-_Playlists = test_playlist_share.PlaylistShareTestCase.__dict__
-_Tracks = test_track_share.TrackShareTestCase.__dict__
+_Playlists = test_playlist_share._PlaylistShareBase.__dict__
+_Tracks = test_track_share._TrackShareBase.__dict__
 
 _NEEDS_FFMPEG = unittest.skipUnless(
     shutil.which("ffmpeg") or os.environ.get("NS_REQUIRE_FFMPEG") == "1",

@@ -100,8 +100,7 @@ class _Markup(HTMLParser):
             self.texts[self._capturing] += data
 
 
-@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the Opus stream")
-class TrackShareTestCase(unittest.TestCase):
+class _TrackShareBase(unittest.TestCase):
     def setUp(self):
         self.__db = tempfile.mkstemp()
         self.__dir = tempfile.mkdtemp()
@@ -207,6 +206,9 @@ class TrackShareTestCase(unittest.TestCase):
     def _public(self):
         return self.app.test_client()
 
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the Opus stream")
+class TrackShareTestCase(_TrackShareBase):
     # -- the owner's lifecycle ----------------------------------------------
 
     def test_owner_creates_reads_and_revokes_a_link(self):
@@ -345,16 +347,24 @@ class TrackShareTestCase(unittest.TestCase):
         self.assertIn("music:duration", page)
         self.assertIn("twitter:player", page)
         self.assertIn("application/json+oembed", page)
-        self.assertIn("Titre partagé", page)
+        # The player: play, seek, volume, the loudness level (« Élevée » by
+        # default) and the download, all in the one response.
+        for marker in ("id=play", "id=seek", "id=vol", "id=mute", "id=norm", "id=dl", "Élevée"):
+            self.assertIn(marker, page)
         self.assertNotIn(self.archive, page)
         self.assertNotIn("ffmpeg", page.lower())
         self.assertNotIn("deezer.com", page.lower())
-        # Enough detail for a messaging app to build a card, not a whole app.
+        # A preview card AND a whole minimal player (seek, volume, loudness,
+        # download, Media Session, the cover's ground), in one response:
+        # measured 25 060 B raw / 8 062 B gzip (was 12 390 / 4 096 for the
+        # play-only page).
         raw = len(r.data)
         packed = len(gzip.compress(r.data))
-        self.assertLessEqual(raw, 13_000, f"{raw} B raw")
-        self.assertLessEqual(packed, 4_200, f"{packed} B gzip")
-        self.assertLessEqual(sum(stmts.values()), 6, stmts)
+        self.assertLessEqual(raw, 26_500, f"{raw} B raw")
+        self.assertLessEqual(packed, 8_600, f"{packed} B gzip")
+        # 7: the switch « Téléchargement depuis les liens publics » is one
+        # more SELECT (Meta), read so a page never shows a refused button.
+        self.assertLessEqual(sum(stmts.values()), 7, stmts)
         # The inline script is allowed by ITS response's nonce, not by a blanket
         # 'unsafe-inline'.
         nonce = re.search(r"script-src 'nonce-([^']+)'", r.headers["Content-Security-Policy"])
@@ -658,3 +668,260 @@ class TrackShareSchemaTestCase(unittest.TestCase):
         TrackShare.create(id="c" * 16, track=t2, user=self.alice)
         self.alice.delete_instance()
         self.assertEqual(TrackShare.select().count(), 0)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for the public download")
+class TrackSharePlayerTestCase(_TrackShareBase):
+    """The player the public page became (2026-12): the loudness the page is
+    handed, the seek slice, the download and its admin switch."""
+
+    def _ffprobe(self, data, suffix=".mp3"):
+        import json
+
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
+            fh.write(data)
+            name = fh.name
+        try:
+            out = subprocess.run(
+                ["ffprobe", "-v", "0", "-show_streams", "-show_format", "-of", "json", name],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            ).stdout
+            return json.loads(out)
+        finally:
+            os.remove(name)
+
+    def _audio_attrs(self, page):
+        doc = _Markup()
+        doc.feed(page)
+        return next(attrs for tag, attrs in doc.tags if tag == "audio")
+
+    def test_the_page_hands_the_player_the_tracks_loudness(self):
+        t = self._deezer_track("301")
+        t.gain = -8.4
+        t.save()
+        link = self._make_link(self.owner, t)
+        page = self._public().get(link["url"]).get_data(as_text=True)
+        audio = self._audio_attrs(page)
+        self.assertEqual(audio["data-gain"], "-8.40")
+        self.assertEqual(audio["preload"], "none")
+        self.assertNotIn("src", audio)  # still zero audio bytes until play
+        # A loudness never measured is handed as nothing: never invent a gain.
+        t.gain = None
+        t.save()
+        page = self._public().get(link["url"]).get_data(as_text=True)
+        self.assertEqual(self._audio_attrs(page)["data-gain"], "")
+        # « Élevée » is the level checked by default.
+        self.assertIn("data-l='high' aria-checked='true'", page)
+        self.assertIn("data-l='off' aria-checked='false'", page)
+
+    def test_the_pages_loudness_model_is_the_apps(self):
+        """The page has no bundler: its model is a copy, held equal here to
+        webapp/src/lib/audio/loudness.js (the app's own)."""
+        from neezer.webui import trackshare
+
+        with open(
+            os.path.join(os.path.dirname(__file__), "..", "webapp", "src", "lib", "audio", "loudness.js"),
+            encoding="utf-8",
+        ) as fh:
+            src = fh.read()
+        self.assertIn(f"RG_REFERENCE = {trackshare.RG_REFERENCE};", src)
+        self.assertIn(f"GAIN_MIN_DB = {trackshare.GAIN_MIN_DB};", src)
+        self.assertIn(f"GAIN_MAX_DB = {trackshare.GAIN_MAX_DB};", src)
+        offsets = ", ".join(f"{k}: {v}" for k, v in trackshare.NORM_OFFSET.items())
+        self.assertIn(f"NORM_OFFSET = {{ {offsets} }};", src)
+        self.assertIn('"ref":18.4', trackshare._SCRIPT)
+        self.assertIn('"def":"high"', trackshare._SCRIPT)
+
+    def test_the_csp_lets_the_page_ask_only_its_own_routes(self):
+        t = self._deezer_track("302")
+        link = self._make_link(self.owner, t)
+        csp = self._public().get(link["url"]).headers["Content-Security-Policy"]
+        self.assertIn("connect-src 'self'", csp)
+        self.assertIn("media-src 'self'", csp)
+        self.assertIn("default-src 'none'", csp)
+
+    def test_the_ground_carries_the_covers_own_colour(self):
+        from neezer.webui import trackshare
+
+        # The port of lib/coverpalette.js#analyse: the most present 4-bit
+        # bucket's mean, and lib/color.js#levelFactor on the average.
+        found = trackshare.analyse_palette([(200, 20, 20)] * 30 + [(10, 10, 200)] * 10)
+        self.assertEqual(found["dominant"], (200, 20, 20))
+        self.assertEqual(found["average"], (152, 18, 65))
+        self.assertAlmostEqual(trackshare._level_factor((255, 255, 255)), 0.65)
+        self.assertAlmostEqual(trackshare._level_factor((10, 10, 10)), 1.5)
+        self.assertAlmostEqual(trackshare._level_factor((100, 100, 100)), 1.0)
+        t = self._deezer_track("303")  # a white 12 px sleeve
+        link = self._make_link(self.owner, t)
+        page = self._public().get(link["url"]).get_data(as_text=True)
+        self.assertIn("--tint:rgba(255,255,255,.55);--lvl:0.65", page)
+
+    def test_a_seek_into_the_cold_stream_is_a_slice_from_there(self):
+        t = self._deezer_track("304")
+        link = self._make_link(self.owner, t)
+        public = self._public()
+        r = public.get(f"/api/shared/track/{link['token']}/stream?start=1")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers.get("X-NS-Start"), "1.000")
+        self.assertEqual(r.mimetype, "audio/ogg")
+        self.assertEqual(r.headers.get("X-Robots-Tag"), "noindex, nofollow")
+        info = self._ffprobe(r.data, ".ogg")
+        self.assertAlmostEqual(float(info["format"]["duration"]), 1.0, delta=0.15)
+        for bad in ("x", "-1", "nan", "inf"):
+            r = public.get(f"/api/shared/track/{link['token']}/stream?start={bad}")
+            self.assertEqual(r.status_code, 400, bad)
+            self.assertEqual(r.headers.get("Cache-Control"), "no-store")
+
+    def test_the_download_is_a_tagged_mp3_of_the_archived_file(self):
+        t = self._deezer_track("305", title="Été à Paris")
+        link = self._make_link(self.owner, t)
+        path = f"/api/shared/track/{link['token']}/download"
+        public = self._public()
+        with mock.patch(
+            "neezer.deezer.archive.ensure_archived",
+            side_effect=AssertionError("the public download asked a provider"),
+        ), mock.patch("neezer.deezer.workload.renice_child") as reniced:
+            head = public.head(path)
+            self.assertEqual(head.status_code, 200)
+            self.assertEqual(head.data, b"")
+            self.assertNotEqual(head.headers.get("Content-Length"), "0")
+            reniced.assert_not_called()  # a HEAD encodes nothing
+            r = public.get(path)
+            body = r.data
+            self.assertEqual(r.status_code, 200)
+            reniced.assert_called_once()  # the encode runs behind a listener
+        self.assertEqual(r.mimetype, "audio/mpeg")
+        cd = r.headers["Content-Disposition"]
+        self.assertTrue(cd.startswith("attachment;"), cd)
+        self.assertIn("filename*=UTF-8''Artiste%20Test%20-%20%C3%89t%C3%A9%20%C3%A0%20Paris.mp3", cd)
+        self.assertIn('filename="Artiste Test - Ete a Paris.mp3"', cd)
+        for name, value in (
+            ("Cache-Control", "no-store"),
+            ("X-Robots-Tag", "noindex, nofollow"),
+            ("Referrer-Policy", "no-referrer"),
+        ):
+            self.assertEqual(r.headers.get(name), value)
+        info = self._ffprobe(body)
+        audio = [x for x in info["streams"] if x["codec_type"] == "audio"]
+        pics = [x for x in info["streams"] if x.get("disposition", {}).get("attached_pic")]
+        self.assertEqual(audio[0]["codec_name"], "mp3")
+        self.assertEqual(int(audio[0]["bit_rate"]), 320000)
+        self.assertEqual(len(pics), 1, "the sleeve is the file's front cover")
+        tags = {k.lower(): v for k, v in info["format"].get("tags", {}).items()}
+        self.assertEqual(tags.get("title"), "Été à Paris")
+        self.assertEqual(tags.get("artist"), "Artiste Test")
+        self.assertEqual(tags.get("album"), "Album Test")
+        self.assertAlmostEqual(float(info["format"]["duration"]), 2.0, delta=0.15)
+        # The next one is the cached FILE: a length and byte ranges.
+        again = public.get(path)
+        self.assertEqual(again.data, body)
+        self.assertEqual(int(again.headers["Content-Length"]), len(body))
+        again.close()
+        rng = public.get(path, headers={"Range": "bytes=0-99"})
+        self.assertEqual(rng.status_code, 206)
+        self.assertEqual(len(rng.data), 100)
+        self.assertEqual(rng.headers.get("Cache-Control"), "no-store")
+        rng.close()
+
+    def test_the_download_refuses_what_a_public_route_may_not_do(self):
+        from neezer.webui import trackshare
+
+        t = self._deezer_track("306")
+        link = self._make_link(self.owner, t)
+        path = f"/api/shared/track/{link['token']}/download"
+        public = self._public()
+        # A forged token, then an expired and a revoked one: 404 at once.
+        rid, _mac = link["token"].split(".")
+        self.assertEqual(public.get(f"/api/shared/track/{rid}.{'A' * 24}/download").status_code, 404)
+        # The file left the disk: a 409 with its cause, never a provider call.
+        moved = t.path + ".away"
+        os.rename(t.path, moved)
+        with mock.patch(
+            "neezer.deezer.archive.ensure_archived",
+            side_effect=AssertionError("the public download asked a provider"),
+        ):
+            r = public.get(path)
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.get_json()["code"], "not-archived")
+        os.rename(moved, t.path)
+        # Every ffmpeg slot taken: 503 + Retry-After, never a wait for ever.
+        with mock.patch("neezer.webui.share._ffmpeg_slots") as slots:
+            slots.acquire.return_value = False
+            busy = public.get(path)
+        self.assertEqual(busy.status_code, 503)
+        self.assertEqual(busy.headers.get("Retry-After"), "10")
+        # The window per (link, address).
+        trackshare._clear_limiters()
+        old = trackshare._download_limiter.max_requests
+        trackshare._download_limiter.max_requests = 1
+        try:
+            self.assertEqual(public.get(path).status_code, 200)
+            third = public.get(path)
+            self.assertEqual(third.status_code, 429)
+            self.assertGreaterEqual(int(third.headers["Retry-After"]), 1)
+            # A HEAD (the page's check) does not spend it.
+            self.assertEqual(public.head(path).status_code, 200)
+        finally:
+            trackshare._download_limiter.max_requests = old
+            trackshare._clear_limiters()
+        TrackShare.update(expires=now() - timedelta(seconds=1)).where(
+            TrackShare.id == link["id"]
+        ).execute()
+        self.assertEqual(public.get(path).status_code, 404)
+        TrackShare.update(expires=None, revoked=now()).where(TrackShare.id == link["id"]).execute()
+        self.assertEqual(public.get(path).status_code, 404)
+
+    def test_the_admins_switch_turns_the_download_off(self):
+        t = self._deezer_track("307")
+        link = self._make_link(self.owner, t)
+        path = f"/api/shared/track/{link['token']}/download"
+        public = self._public()
+        # An upgraded server: no Meta key, a config without the option — allowed.
+        from neezer.db import Meta
+
+        self.assertIsNone(Meta.get_or_none(Meta.key == "public_download"))
+        self.assertEqual(public.head(path).status_code, 200)
+        # Only an admin may turn it; a non-bool is refused.
+        self.assertEqual(self.owner.post("/api/settings", json={"public_download": False}).status_code, 403)
+        UserManager.add("root", "R00tt", admin=True)
+        admin = self.app.test_client()
+        admin.post("/api/login", json={"username": "root", "password": "R00tt"})
+        self.assertTrue(admin.get("/api/settings").get_json()["public_download"])
+        self.assertEqual(admin.post("/api/settings", json={"public_download": "no"}).status_code, 400)
+        r = admin.post("/api/settings", json={"public_download": False})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.get_json()["public_download"])
+        self.assertEqual(Meta.get(Meta.key == "public_download").value, "0")
+        # Off: no button on the page, and the route answers 403 at once.
+        page = public.get(link["url"]).get_data(as_text=True)
+        self.assertNotIn("id=dl", page)
+        for method in (public.get, public.head):
+            refused = method(path)
+            self.assertEqual(refused.status_code, 403)
+            self.assertEqual(refused.headers.get("Cache-Control"), "no-store")
+        # Back on.
+        admin.post("/api/settings", json={"public_download": True})
+        self.assertIn("id=dl", public.get(link["url"]).get_data(as_text=True))
+        self.assertEqual(public.head(path).status_code, 200)
+
+    def test_the_config_file_sets_the_default_and_the_database_wins(self):
+        t = self._deezer_track("308")
+        link = self._make_link(self.owner, t)
+        path = f"/api/shared/track/{link['token']}/download"
+        self.app.config["WEBAPP"]["public_download"] = False
+        self.assertEqual(self._public().head(path).status_code, 403)
+        from neezer.webui.share import set_public_download
+
+        with self.app.app_context():
+            set_public_download(True)
+        self.assertEqual(self._public().head(path).status_code, 200)
+
+    def test_the_embed_offers_no_download(self):
+        t = self._deezer_track("309")
+        link = self._make_link(self.owner, t)
+        page = self._public().get(link["url"] + "?embed=1").get_data(as_text=True)
+        self.assertNotIn("id=dl", page)
+        self.assertIn("target=_blank", page)  # its title opens the full page

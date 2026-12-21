@@ -208,6 +208,9 @@ class _RequestLimiter:
 
 
 _stream_limiter = _RequestLimiter(max_requests=120, window=600)
+# A download is a whole encode (``share.public_download``): a person keeping a
+# few titles of the list fits, a script pulling all 4 000 does not.
+_download_limiter = _RequestLimiter(max_requests=30, window=600)
 
 # -- owner side ---------------------------------------------------------------------
 
@@ -445,7 +448,12 @@ def _public_payload(share, token):
         row["streamable"] = bool(modified and path and os.path.isfile(path))
         tracks.append(row)
     owner = User.get_or_none(User.id == pl.user_id)
+    from .share import public_download_enabled
+
     return {
+        # Additive (2026-12): whether the page may offer « Télécharger » — the
+        # admin's switch; an older page ignores it.
+        "download": public_download_enabled(),
         "playlist": {
             "title": pl.name,
             "description": pl.comment or "",
@@ -553,7 +561,13 @@ def shared_playlist_cover(token, mid):
 @webapi.route("/shared/playlist/<token>/stream/<mid>")
 def shared_playlist_stream(token, mid):
     """The ARCHIVED file, and nothing else: never an archive-on-play, never a
-    transcode, never a provider call. Range requests work (``send_file``)."""
+    provider call. Range requests work (``send_file``).
+
+    ``?q=OPUS_<kbps>`` (the page since 2026-12) asks for the archived file as
+    Opus — the same answer as the public track page (``trackshare.opus_answer``):
+    a 4-minute FLAC is ~30 MB on a phone's mobile link, its Opus 128 ~4 MB — and
+    ``?start=`` is then a seek into a stream still being encoded. Without ``q``
+    (an older page) the file is served as it is, as before."""
     share_id = _parse_token(token)
     share = _live_row(share_id) if share_id else None
     if share is None:
@@ -564,6 +578,14 @@ def shared_playlist_stream(token, mid):
         resp.status_code = 429
         resp.headers["Retry-After"] = str(retry)
         return resp
+    opus = (request.args.get("q") or "").upper().startswith("OPUS_")
+    start = None
+    if opus:
+        from . import _start_offset
+
+        start, refused = _start_offset()
+        if refused is not None:
+            return _no_store(refused[0]), refused[1]
     track = _member_track(share, mid)
     if track is None:
         return _no_store(jsonify({"error": "not found"})), 404
@@ -576,7 +598,51 @@ def shared_playlist_stream(token, mid):
         resp.status_code = 409
         return resp
     _touch_used(share)
+    if opus:
+        import shutil
+
+        from .trackshare import _requested_bitrate, opus_answer
+
+        if not shutil.which("ffmpeg"):
+            resp = _no_store(jsonify({"error": "transcoder unavailable"}))
+            resp.status_code = 503
+            return resp
+        return _no_store(opus_answer(track, _requested_bitrate(), start))
     return send_file(track.path, mimetype=track.mimetype, conditional=True)
+
+
+@webapi.route("/shared/playlist/<token>/download/<mid>", methods=["GET", "HEAD"])
+def shared_playlist_download(token, mid):
+    """One title of the list as a tagged MP3 320 (``Artiste - Titre.mp3``), from
+    the archived file only — the rules are ``share.public_download``'s, and the
+    title must be a member this link shows (another person's private upload is
+    not)."""
+    from .share import _public_error, public_download, public_download_enabled
+    from .trackshare import OG_COVER_WIDTH, _cover_path
+
+    share_id = _parse_token(token)
+    share = _live_row(share_id) if share_id else None
+    if share is None:
+        return _no_store(jsonify({"error": "not found"})), 404
+    track = _member_track(share, mid)
+    if track is None:
+        return _no_store(jsonify({"error": "not found"})), 404
+    if not public_download_enabled():
+        return _public_error(403, "downloads disabled", "disabled")
+    archived = bool(
+        track.path and os.path.isfile(track.path) and (track.last_modification or 0) > 0
+    )
+    if not archived:
+        resp = _no_store(jsonify({"error": "not archived", "code": "not-archived"}))
+        resp.status_code = 409
+        return resp
+    _touch_used(share)
+    return public_download(
+        track,
+        _download_limiter,
+        f"pl:{share.id}:{request.remote_addr or ''}",
+        cover=_cover_path(track, OG_COVER_WIDTH),
+    )
 
 
 def preview(token):

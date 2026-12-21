@@ -69,6 +69,13 @@ log_rotate = yes
 ; takes precedence. 0 disables the per-user quota. Default: 5
 ;upload_quota_gb = 5
 
+; Whether a public link (a track's /t/…, a playlist's /pl/…) offers its titles
+; as a file to keep (MP3 320, from the archived file only, never fetched from a
+; provider). Only the initial default: an admin can change it live from the web
+; UI (Réglages → Serveur), and that value is stored in the database and takes
+; precedence. Default: on
+;public_download = on
+
 ; Number of trusted reverse proxies in front of the server. 0 = the app is
 ; reached directly. When > 0, that many X-Forwarded-For / -Proto hops are
 ; trusted (ProxyFix), so request IP (rate limiting, logs) and HTTPS detection

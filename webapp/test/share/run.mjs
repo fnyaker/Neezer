@@ -8,27 +8,46 @@
 //     ZERO audio bytes until play; then the stream is audio/ogg (Opus);
 //   · the page carries the Open Graph / oEmbed / twitter:player tags, an
 //     embeddable compact mode, and no sideways overflow at 390 px;
+//   · the player: at the default level « Élevée » the measured output of a
+//     known-loudness title (a 440 Hz tone at −12 dBFS, gain −6.2 dB) is
+//     −(−6.2 + 18.4) + 8 = −4.2 dB; « Désactivée » gives 0 dB; the volume bar
+//     at 50 % gives −6.0 dB; both choices survive a reload (localStorage);
+//   · « Télécharger » saves a playable, tagged MP3 320 (ffprobe), HEAD first;
 //   · Réglages → Compte lists the link and revoking it kills the page on the
 //     very next request.
 //
 //   npm run build && node test/share/run.mjs      (SHOTS=<dir> keeps pictures)
 //
-// Runs tools/perf_api.py --serve with a real WAV archived as the first twelve
+// Runs tools/perf_api.py --serve with a real tone FLAC archived as the first twelve
 // tracks and a real cover.jpg on every album (Deezer off). The link targets the
 // first of those twelve, whose exact title/artist the tool puts in `ids.share`.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { loadPlaywright, startServer, silence, login, checker } from "../harness.mjs";
+import { loadPlaywright, startServer, login, checker } from "../harness.mjs";
 
 const { chromium } = await loadPlaywright();
 const SHOTS = process.env.SHOTS || null;
 mkdirSync("/tmp/opencode", { recursive: true });
 const tmp = mkdtempSync("/tmp/opencode/share-bench-");
-const WAV = join(tmp, "tone.wav");
+const WAV = join(tmp, "tone.flac");
 // The track has to be a real file: the public stream transcodes it to Opus.
-writeFileSync(WAV, silence(6));
+// A steady tone at a KNOWN level, so the loudness the page applies can be
+// measured at its output.
+const GAIN_DB = -6.2;
+execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=20", "-af", "volume=-12dB",
+  "-ar", "48000", "-ac", "2", WAV]);
+// The file's own RMS, measured (ffmpeg's mono→stereo upmix is −3 dB per
+// channel: never assume it), and the limiter's makeup gain: the Web Audio
+// DynamicsCompressor adds (1/curve(0 dBFS))^0.6 — with threshold −0.5 dB,
+// ratio 20 and no knee, 0.6 × (0.5 − 0.5/20) = +0.285 dB on everything.
+const fileDb = +/RMS level dB: (-?[\d.]+)\s*$/m.exec(
+  spawnSync("ffmpeg", ["-hide_banner", "-i", WAV, "-af", "astats=measure_perchannel=none", "-f", "null", "-"]).stderr.toString()
+)?.[1];
+const TONE_RMS = 10 ** (fileDb / 20);
+const MAKEUP_DB = 0.6 * (0.5 - 0.5 / 20);
 const COVER = resolve(dirname(fileURLToPath(import.meta.url)), "../../../tests/assets/cover.jpg");
 const cleanup = () => rmSync(tmp, { recursive: true, force: true });
 process.on("exit", cleanup);
@@ -38,12 +57,20 @@ const { base, ids, stop } = await startServer([
   WAV,
   "--covers",
   COVER,
+  "--audio-gain",
+  String(GAIN_DB),
 ]);
 const { check, state } = checker();
 const target = ids.share;
 const duration = `${Math.floor(target.duration / 60)}:${String(target.duration % 60).padStart(2, "0")}`;
 
-const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+// A UTF-8 locale: Chromium on Linux names a download in the filesystem's
+// charset, and with LANG unset an accented « Artiste - Titre.mp3 » (RFC 5987
+// filename*) falls back to « download » — a bench artefact, not the header's.
+const browser = await chromium.launch({
+  args: ["--autoplay-policy=no-user-gesture-required"],
+  env: { ...process.env, LANG: "C.UTF-8", LC_ALL: "C.UTF-8" },
+});
 try {
   // -- the owner's share sheet ------------------------------------------------
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -119,7 +146,26 @@ try {
   if (SHOTS) await page.screenshot({ path: join(SHOTS, "share-sheet-link.png") });
 
   // -- a guest with no session -------------------------------------------------
-  const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const guestCtx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  // The page's Web Audio graph, seen from outside: every GainNode it makes and
+  // its limiter (the graph's last node), so the bench can tap the OUTPUT.
+  await guestCtx.addInitScript(() => {
+    window.__gains = [];
+    const AC = window.AudioContext;
+    if (!AC) return;
+    const g = AC.prototype.createGain;
+    AC.prototype.createGain = function () {
+      const n = g.call(this);
+      window.__gains.push(n);
+      return n;
+    };
+    const dc = AC.prototype.createDynamicsCompressor;
+    AC.prototype.createDynamicsCompressor = function () {
+      const n = dc.call(this);
+      window.__limiter = n;
+      return n;
+    };
+  });
   const guestApi = [];
   const guestPage = await guestCtx.newPage();
   guestPage.on("pageerror", (e) => console.log("guest pageerror:", e.message));
@@ -134,8 +180,18 @@ try {
   check(resp.headers()["referrer-policy"] === "no-referrer", "and leaks no referrer");
   const raw = (await resp.body()).length;
   const packed = gzipSync(await resp.body()).length;
-  check(raw <= 14_000, `the HTML is small: ${raw} B raw`, `${raw} B`);
-  check(packed <= 4_500, `and ${packed} B gzipped`, `${packed} B gzip`);
+  // A whole minimal player in one response (seek, volume, loudness, download,
+  // Media Session, the cover's ground): measured 25.3 kB raw / 8.1 kB gzip.
+  check(raw <= 26_500, `the HTML is small: ${raw} B raw`, `${raw} B`);
+  check(packed <= 8_600, `and ${packed} B gzipped`, `${packed} B gzip`);
+  const first = await guestPage.evaluate(() => ({
+    level: document.querySelector("#nl")?.textContent,
+    vol: document.querySelector("#vol")?.value,
+    dl: !!document.querySelector("#dl"),
+  }));
+  check(first.level === "Élevée", "the loudness level is « Élevée » by default", first.level);
+  check(first.vol === "100", "the volume bar starts full", first.vol);
+  check(first.dl, "the page offers « Télécharger »");
   const streamBefore = guestApi.filter((r) => r.url.endsWith("/stream"));
   check(streamBefore.length === 0, "no audio byte is fetched before the play button", `${streamBefore.length} stream`);
   const preview = await guestPage.evaluate(() => {
@@ -188,6 +244,118 @@ try {
   check(streamResponses.length >= 1, "the audio request happened after the click", `${streamResponses.length} stream`);
   const streamType = streamResponses[0]?.headers()["content-type"] || "";
   check(streamType.startsWith("audio/ogg"), "the stream is Opus (audio/ogg), never the FLAC", streamType);
+
+  // -- loudness and volume, measured at the graph's OUTPUT -------------------
+  // RMS over ~0.6 s from an analyser on the limiter (the last node), in dB
+  // against the tone's own RMS.
+  const levelDb = () =>
+    guestPage.evaluate(async (ref) => {
+      const lim = window.__TAP === "pre" ? window.__gains[1] : window.__limiter;
+      if (!lim) return null;
+      const an = lim.context.createAnalyser();
+      an.fftSize = 8192;
+      lim.connect(an);
+      const buf = new Float32Array(an.fftSize);
+      let acc = 0;
+      let n = 0;
+      await new Promise((r) => setTimeout(r, 250)); // let a ramp (τ 10 ms) settle
+      for (let k = 0; k < 8; k++) {
+        await new Promise((r) => setTimeout(r, 80));
+        an.getFloatTimeDomainData(buf);
+        for (const x of buf) acc += x * x;
+        n += buf.length;
+      }
+      lim.disconnect(an);
+      return 20 * Math.log10(Math.sqrt(acc / n) / ref);
+    }, TONE_RMS);
+  const nodes = () => guestPage.evaluate(() => window.__gains.map((g) => +g.gain.value.toFixed(4)));
+  const expectHigh = -(GAIN_DB + 18.4) + 8; // −4.2 dB
+  const atHigh = await levelDb();
+  const gHigh = await nodes();
+  check(
+    gHigh.length === 2 && Math.abs(gHigh[0] - 10 ** (expectHigh / 20)) < 0.005,
+    `« Élevée »: the loudness GainNode is ${expectHigh.toFixed(1)} dB (×${(10 ** (expectHigh / 20)).toFixed(4)})`,
+    JSON.stringify(gHigh)
+  );
+  check(
+    atHigh !== null && Math.abs(atHigh - expectHigh - MAKEUP_DB) < 0.3,
+    `and the measured output is ${atHigh?.toFixed(2)} dB (want ${expectHigh.toFixed(1)} + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`,
+    `${atHigh}`
+  );
+  await guestPage.locator("#norm").click();
+  await guestPage.locator("#menu button[data-l=off]").click();
+  const atOff = await levelDb();
+  const gOff = await nodes();
+  check(Math.abs(gOff[0] - 1) < 0.005, "« Désactivée »: the loudness GainNode is ×1", JSON.stringify(gOff));
+  check(Math.abs(atOff - MAKEUP_DB) < 0.3, `and the measured output is ${atOff?.toFixed(2)} dB (want 0 + ${MAKEUP_DB.toFixed(3)} makeup ± 0.3)`, `${atOff}`);
+  await guestPage.locator("#vol").evaluate((el) => {
+    el.value = "50";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const atHalf = await levelDb();
+  const gHalf = await nodes();
+  check(Math.abs(gHalf[1] - 0.5) < 0.005, "the volume bar at 50 % sets the volume GainNode to ×0.5", JSON.stringify(gHalf));
+  check(
+    Math.abs(atHalf - atOff + 6.02) < 0.3,
+    `and the output drops by ${(atOff - atHalf).toFixed(2)} dB (want 6.02 ± 0.3)`,
+    `${atHalf}`
+  );
+  const stored = await guestPage.evaluate(() => ({
+    norm: localStorage.getItem("neezer.public.norm"),
+    vol: localStorage.getItem("neezer.public.volume"),
+  }));
+  check(stored.norm === "off" && stored.vol === "0.5", "both choices are kept on the device", JSON.stringify(stored));
+  await guestPage.reload({ waitUntil: "load" });
+  const kept = await guestPage.evaluate(() => ({
+    level: document.querySelector("#nl").textContent,
+    vol: document.querySelector("#vol").value,
+  }));
+  check(kept.level === "Désactivée" && kept.vol === "50", "and come back after a reload", JSON.stringify(kept));
+  await guestPage.evaluate(() => localStorage.clear());
+
+  // -- « Télécharger »: a HEAD first (the cause of a refusal), then the file --
+  const dlCalls = guestApi.length;
+  const [download] = await Promise.all([guestPage.waitForEvent("download", { timeout: 60000 }), guestPage.locator("#dl").click()]);
+  const mp3 = join(tmp, "dl.mp3");
+  await download.saveAs(mp3);
+  const dlReqs = guestApi.slice(dlCalls).filter((r) => r.url.endsWith("/download"));
+  // (the GET itself is the download: Playwright reports it as one, not as a
+  // page request)
+  check(
+    dlReqs.length === 1 && dlReqs[0].method === "HEAD",
+    "the button asks the server first (HEAD: the cause of a refusal), then downloads",
+    dlReqs.map((r) => r.method).join(",")
+  );
+  check(
+    download.suggestedFilename() === `${target.artist} - ${target.title}.mp3`.replace(/[\\/:*?"<>|]/g, "_"),
+    "the file is named « Artiste - Titre.mp3 »",
+    download.suggestedFilename()
+  );
+  const probe = JSON.parse(
+    execFileSync("ffprobe", ["-v", "0", "-show_streams", "-show_format", "-of", "json", mp3]).toString()
+  );
+  const aud = probe.streams.find((x) => x.codec_type === "audio");
+  const tags = Object.fromEntries(Object.entries(probe.format.tags || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  check(aud?.codec_name === "mp3" && +aud.bit_rate === 320000, "it is a playable MP3 at 320 kb/s", `${aud?.codec_name} ${aud?.bit_rate}`);
+  check(Math.abs(+probe.format.duration - 20) < 0.2, "of the whole title", probe.format.duration);
+  check(tags.title === target.title && tags.artist === target.artist, "tagged with its title and artist", JSON.stringify(tags));
+  check(
+    probe.streams.some((x) => x.disposition?.attached_pic),
+    "and its sleeve as the front cover"
+  );
+  const dlUrl = await guestPage.locator("#dl").evaluate((a) => a.href);
+  const dlHead = await guestCtx.request.head(dlUrl);
+  check(
+    dlHead.headers()["cache-control"] === "no-store" &&
+      dlHead.headers()["referrer-policy"] === "no-referrer" &&
+      (dlHead.headers()["content-disposition"] || "").startsWith("attachment;"),
+    "the download is an attachment, never cached, with no referrer",
+    JSON.stringify(dlHead.headers())
+  );
+  const ranged = await guestCtx.request.get(dlUrl, { headers: { Range: "bytes=0-99" } });
+  check(ranged.status() === 206 && (await ranged.body()).length === 100, "once encoded it answers byte ranges", `${ranged.status()}`);
+  check(readFileSync(mp3).length > 700_000, "and holds the whole file", `${readFileSync(mp3).length} B`);
 
   // The compact player an oEmbed consumer embeds.
   const embed = await guestCtx.newPage();

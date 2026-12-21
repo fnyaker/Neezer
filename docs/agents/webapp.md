@@ -1129,14 +1129,31 @@ never a skeleton. 12 rows, ~7 kB / 1.7 kB gzip, 12 statements whatever the playl
 **A playlist can be published as a read-only link** (`ExportSheet.svelte` → « Lien public »,
 `routes/SharedPlaylist.svelte`, `/pl/<token>`): the sheet creates/reads/revokes the capability, copies
 the full URL, and says that only archived tracks play. The public page is loaded BEFORE login, with
-no app shell and no global player: its own `<audio>` queue, Lire/Mélanger, next on `ended`, previous,
-seek and volume, the capability cover URLs, a disabled « Non archivé » row, and a calm « Ce lien
-n'est plus valide. » for a revoked/expired token. No edit, favourite, add, download or library
-navigation. The short link is a real HTML page (OG title/description, meta refresh into
+no app shell and no global player: its own `<audio>` queue (Opus 128 via `?q=OPUS_128`, never the
+FLAC — except in a browser whose `canPlayType` refuses Ogg Opus, Safari before 18.4, which gets the
+archived file as it is and seeks inside it by byte range, the page's behaviour before Opus; checked in
+`test/sharedplaylist/run.mjs` with `canPlayType` refusing Opus), Lire/Mélanger (Fisher–Yates), next on `ended`, previous, seek with times, mute + volume, the
+loudness level, « Télécharger » per row and for the title playing (a HEAD first: a refusal says its
+cause), the blurred cover + palette tint as the ground, keyboard (space/k, ←/→ 5 s, ↑/↓ volume, m),
+Media Session, a disabled « Non archivé » row and a calm « Ce lien n'est plus valide. ». No edit,
+favourite, add or library navigation. **Loudness and volume** are `lib/audio/publicchain.js`:
+MediaElementSource → loudness GainNode → volume GainNode → limiter, built on the first play gesture
+(a GainNode is the only volume iOS honours: `audio.volume` is read-only there), resumed on play and
+`visibilitychange` (iOS leaves the context « interrupted » after the lock screen). The model is the
+app's own, from `lib/audio/loudness.js` (also `graph.js`'s): `−(gain + 18.4) + offset`, offsets
+off/low/medium/high 0/2/5/8 dB, clamped −24..+12, a null gain is never normalised; labels
+Désactivée/Faible/Moyenne/**Élevée** (default), kept in `localStorage` `neezer.public.{norm,volume,
+muted}` and shared with the track page. Measured with a −6.2 dB title in
+`test/sharedplaylist/run.mjs`: GainNode ×0.6166 (−4.2 dB) at Élevée, output −3.92 dB (the limiter's
+own +0.285 dB makeup gain: `0.6 × (0.5 − 0.5/20)`, applied to everything), 0.28 dB at Désactivée,
+−6.02 dB at volume 50 %. The short link is a real HTML page (OG title/description, meta refresh into
 `#/shared/playlist/<token>`, noindex, no-referrer). Measured 390/1440: no sideways overflow, 44 px
-targets; a 4 000-title page is 50 ms / 5 statements. The list mounts **100 rows at first** and
-« Afficher les N titres suivants » extends it in slices, so the DOM and the cover queue never mount
-4 000 rows on a phone; the queue itself still holds every streamable title.
+targets, every duration on one column (tabular figures, a 44 px spacer on rows with no download),
+the list's bottom padding = the bar's measured height (165 px on a phone, 79 on desktop) so the last
+row scrolls clear of it. The chunk is 22.5 kB / 8.6 kB gzip JS + 16.9 / 3.6 kB CSS (was 9.8 / 3.6 +
+7.0 / 1.9). The list mounts **100 rows at first** and « Afficher les N titres suivants » extends it
+in slices, so the DOM and the cover queue never mount 4 000 rows on a phone; the queue itself still
+holds every streamable title.
 
 ## La chasse aux bugs (web)
 
