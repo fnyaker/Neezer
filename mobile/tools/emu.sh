@@ -249,6 +249,20 @@ require_kvm() {
 
 # --- commands ---------------------------------------------------------------
 
+# `NEEZER_AVD_MAIN_KEYS=1` gives the AVD hardware keys (`hw.mainKeys=yes`, which
+# the emulator passes on as `qemu.hw.mainkeys=1`): the system then draws NO
+# navigation bar. Only the crawler asks for it, on its own AVD (`monkey.sh`):
+# random touches pressed the bar's Back and Home. Applied to an AVD that already
+# exists too, so a local one created before follows.
+apply_main_keys() { # <avd dir>
+    [[ "${NEEZER_AVD_MAIN_KEYS:-0}" == 1 ]] || return 0
+    local config="$1/config.ini"
+    [[ -f "$config" ]] || die "no config.ini in $1"
+    sed -i '/^hw\.mainKeys *=/d' "$config"
+    printf 'hw.mainKeys = yes\n' >>"$config"
+    note "AVD $AVD: hardware keys, no navigation bar"
+}
+
 cmd_create() {
     require_sdk
     local avd_dir home
@@ -256,6 +270,7 @@ cmd_create() {
     avd_dir="$home/$AVD.avd"
     if [[ -d "$avd_dir" ]]; then
         note "AVD $AVD already exists ($avd_dir)"
+        apply_main_keys "$avd_dir"
         return 0
     fi
     local sdkmanager avdmanager
@@ -276,6 +291,7 @@ cmd_create() {
         -n "$AVD" -k "$IMAGE" --device "$DEVICE_PROFILE" --force
     [[ -d "$avd_dir" ]] || die "avdmanager did not create $avd_dir"
     note "AVD $AVD created ($avd_dir)"
+    apply_main_keys "$avd_dir"
 }
 
 cmd_start() {
