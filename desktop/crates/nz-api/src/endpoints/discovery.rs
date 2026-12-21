@@ -48,7 +48,7 @@ impl Api {
         let path = format!(
             "/recommend{}",
             query(&[
-                ("d", Some(format!("{level:.2}"))),
+                ("d", Some(to_fixed_2(level))),
                 ("seed", seed.map(str::to_owned)),
             ])
         );
@@ -145,5 +145,30 @@ impl Api {
     pub async fn search(&self, q: &str) -> Result<SearchResults, ApiError> {
         self.get_value(&format!("/search{}", query(&[("q", Some(q.to_owned()))])))
             .await
+    }
+}
+
+/// `Number.prototype.toFixed(2)`, the SPA's `d` (`Home.svelte`,
+/// `encodeURIComponent(Number(lv).toFixed(2))`): a tie goes UP. Rust's `{:.2}`
+/// rounds a tie to even, so the web's « Exploration » stop (0.625) was
+/// `d=0.62` on the phone and `d=0.63` on the web (contract
+/// `search/discovery-level`).
+pub fn to_fixed_2(value: f64) -> String {
+    format!("{:.2}", (value * 100.0).round() / 100.0)
+}
+
+#[cfg(test)]
+mod to_fixed_tests {
+    use super::to_fixed_2;
+
+    /// `(0.625).toFixed(2)`, `(0.375).toFixed(2)`, … as node prints them.
+    #[test]
+    fn a_tie_rounds_up_like_the_web() {
+        assert_eq!(to_fixed_2(0.625), "0.63");
+        assert_eq!(to_fixed_2(0.375), "0.38");
+        assert_eq!(to_fixed_2(0.875), "0.88");
+        assert_eq!(to_fixed_2(0.35), "0.35");
+        assert_eq!(to_fixed_2(0.0), "0.00");
+        assert_eq!(to_fixed_2(1.0), "1.00");
     }
 }

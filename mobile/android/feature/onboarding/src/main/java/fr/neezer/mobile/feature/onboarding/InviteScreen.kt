@@ -326,6 +326,9 @@ private fun Form(
             onValue = actions.confirm,
             masked = !state.showPassword,
             error = feedback.confirmError,
+            // `Invite.svelte`'s `<form on:submit>`: Entrée on the last field
+            // creates the account, the button's own action.
+            onDone = actions.submit,
             onBlur = { actions.blur(InviteModel.Field.Confirm) },
         )
         if (state.formError.isNotEmpty()) {

@@ -5,6 +5,7 @@
 //   node test/wire/run.mjs              check: every contract still matches the SPA
 //   node test/wire/run.mjs --update     (re)record the contracts from the SPA
 //   node test/wire/run.mjs --only playlists/create
+//   node test/wire/run.mjs --shard 2/4    the 2nd quarter of the actions (CI's matrix)
 //
 // The web app is the reference (the owner's rule): a contract under
 // test/wire/contracts/<area>/<action>.json is what the SPA sends for that action,
@@ -12,7 +13,7 @@
 // seed (`Bench::assert_wire`). When one side changes, one of the two goes red.
 //
 // Each action lives in test/wire/actions/<area>.mjs:
-//   export const actions = [{ name, web, ignore?, loose?, server?, setup?(ctx), run(ctx) }]
+//   export const actions = [{ name, web, ignore?, loose?, unordered?, server?, setup?(ctx), run(ctx) }]
 // `ctx` is { page, base, ids, fault(rule) }: `fault` arms one test-only failure
 // of the server (tools/wirelog.py#Faults), for the contracts of a failed write.
 // `web` is the file:line of the SPA entry point the action exercises; `run`
@@ -40,6 +41,21 @@ const here = dirname(fileURLToPath(import.meta.url));
 const update = process.argv.includes("--update");
 const onlyAt = process.argv.indexOf("--only");
 const only = onlyAt > 0 ? process.argv[onlyAt + 1] : null;
+// `--shard k/n`: every n-th action from the k-th (1-based), so CI runs the
+// contracts as n parallel jobs. Round-robin over the sorted ids, not slices:
+// an area's actions (which cost alike) spread over every shard.
+const shardAt = process.argv.indexOf("--shard");
+const shard = (() => {
+  if (shardAt < 0) return null;
+  const m = /^(\d+)\/(\d+)$/.exec(process.argv[shardAt + 1] || "");
+  const k = m ? Number(m[1]) : 0;
+  const n = m ? Number(m[2]) : 0;
+  if (!(n >= 1 && k >= 1 && k <= n)) {
+    console.error(`--shard wants k/n with 1 <= k <= n, not ${process.argv[shardAt + 1]}`);
+    process.exit(2);
+  }
+  return { k, n };
+})();
 
 // The SAME seed as the native side's `Bench::start` (nz-core/tests/common/mod.rs):
 // the two halves of a contract must see the same library.
@@ -123,6 +139,11 @@ function warmWatch(page) {
   };
 }
 
+/** The lines in the order of their normalized form (an `unordered` contract). */
+function sortedLines(lines) {
+  return [...lines].sort((a, b) => (normalized(a) < normalized(b) ? -1 : normalized(a) > normalized(b) ? 1 : 0));
+}
+
 function readLog(path) {
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8")
@@ -139,12 +160,13 @@ async function loadActions() {
     const mod = await import(pathToFileURL(join(dir, file)).href);
     for (const action of mod.actions) out.push({ ...action, id: `${area}/${action.name}` });
   }
-  return only ? out.filter((action) => action.id === only) : out;
+  const picked = only ? out.filter((action) => action.id === only) : out;
+  return shard ? picked.filter((_, i) => i % shard.n === shard.k - 1) : picked;
 }
 
 const actions = await loadActions();
 if (actions.length === 0) {
-  console.error(only ? `no action ${only}` : "no action under test/wire/actions");
+  console.error(only ? `no action ${only}` : shard ? `no action in shard ${shard.k}/${shard.n}` : "no action under test/wire/actions");
   process.exit(2);
 }
 
@@ -190,10 +212,13 @@ for (const action of actions) {
     const mark = readLog(log).length;
     await action.run(ctx);
     await quiet();
-    const got = readLog(log)
+    const logged = readLog(log)
       .slice(mark)
       .filter((line) => counted(line, action.ignore || []))
       .map((line) => unheaded(line, action.loose || []));
+    // `unordered`: reads fired in one tick, logged as their answers leave; the
+    // contract is their set, kept sorted (Bench::assert_wire sorts the same way).
+    const got = action.unordered ? sortedLines(logged) : logged;
     const file = join(here, "contracts", `${action.id}.json`);
     if (update) {
       mkdirSync(dirname(file), { recursive: true });
@@ -203,13 +228,14 @@ for (const action of actions) {
         seed: SEED,
         ignore: action.ignore || [],
         ...(action.loose ? { loose: action.loose } : {}),
+        ...(action.unordered ? { unordered: true } : {}),
         requests: got.map(contractLine),
       };
       writeFileSync(file, JSON.stringify(contract, null, 2) + "\n");
       console.log(`rec  ${action.id}: ${got.length} request(s)`);
     } else {
       const contract = JSON.parse(readFileSync(file, "utf8"));
-      const want = contract.requests.map(normalized);
+      const want = (contract.unordered ? sortedLines(contract.requests) : contract.requests).map(normalized);
       const have = got.map(normalized);
       const same = want.length === have.length && want.every((line, i) => line === have[i]);
       console.log(`${same ? "ok  " : "FAIL"} ${action.id}: ${have.length} request(s)`);

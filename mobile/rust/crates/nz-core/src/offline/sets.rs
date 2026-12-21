@@ -135,6 +135,48 @@ pub fn known_kind(kind: &str) -> bool {
     matches!(kind, "playlist" | "album" | "show" | "track" | "favorites")
 }
 
+/// The titles of a page the person is LOOKING AT, from the copy this device
+/// already holds: **0 requests**. The SPA's page button hands its own
+/// `data.tracks` to the downloader (`Album.svelte`, `Playlist.svelte` →
+/// `actions.js#downloadTracks`) and reads nothing; the phone's button carries
+/// only the context, and asked `GET /album/<id>` or `GET /playlist/<id>` again
+/// for the list the page had just painted (one request, an `If-None-Match`
+/// round trip on a slow link, before the first byte of audio).
+///
+/// The playlist's copy is the client's own (`nz-api` keeps the answer to
+/// `/playlist/<id>`, the page read it through `Api::get`); the album's is the
+/// album screen's store (`Core::album`). `None` when the device holds no copy:
+/// the caller reads the page then, as the SPA's card menu does
+/// (`actions.js#downloadEntity`).
+pub fn resolve_shown(core: &crate::core::Core, kind: &str, id: &str) -> Option<Resolved> {
+    let (title, tracks) = match kind {
+        "playlist" => {
+            let owner = core.me()?.user.id.as_str().to_owned();
+            let cache: &dyn nz_api::ResponseCache = core.cache();
+            let body = cache.get(&owner, &format!("/playlist/{id}"))?;
+            let page = nz_model::decode::from_str::<nz_model::PlaylistPage>(&body).ok()?;
+            (page.playlist.title, page.tracks)
+        }
+        "album" => {
+            let body = core.album_page_copy(id)?;
+            let page = nz_model::decode::from_str::<nz_model::AlbumPage>(&body).ok()?;
+            (page.album.title, page.tracks)
+        }
+        _ => return None,
+    };
+    if tracks.is_empty() {
+        return None;
+    }
+    let mut resolved = Resolved {
+        title,
+        ..Resolved::default()
+    };
+    for track in &tracks {
+        resolved.push(track);
+    }
+    Some(resolved)
+}
+
 /// Resolve `kind:id` into the titles it holds.
 pub async fn resolve(
     api: &Api,

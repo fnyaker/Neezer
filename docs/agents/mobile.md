@@ -11008,3 +11008,37 @@ avant qu'on le touche (FLAC de 20 à 60 Mo), alors que ses six premières second
   l'appareil, 503, tap à froid, tête épuisée, seek au-delà, seek dedans, nouveau titre ; 7 échouent
   sur l'ancien code), `player::head` (2 unitaires), `nz-core --test real_head`, et
   `nz-api` `the_head_url_matches_api_stream_head_url`.
+
+## Lot z4 + z5 + petites features (2026-12-21)
+
+Bibliothèque/hors ligne (z4), recherche/accueil (z5) and small native-only features, each proven
+on the wire: 11 `library/*` and 12 `search/*` web contracts, `wire_library.rs` (10 tests) and
+`wire_search.rs` (12). Native fixes were run against the old core first and failed (download +1
+`GET /playlist`, upload with `X-NS-Background`, home reopen 7 reads vs 4, releases reopen, one
+letter). Search: 280 ms debounce, 1-letter search (`MIN_TERM = 1`; passages and car keep 2),
+home reopen = 4 INM reads with no skeleton, discovery level = `GET recommend?d=` + `PUT prefs`,
+Flow start `n=3` (reserve in `take_flow_reserve`, not consumed by `player/` yet), releases memo
+5 min, shelf sends 0. Library: one leaf per open, `add_shown_set`, one `POST /upload` per file.
+
+- **Clear the browser cache over CDP (`Network.clearBrowserCache`) before recording a cold
+  contract**: else every line has `If-None-Match` from the boot (home cold = 7 reads, no INM).
+- **JS `toFixed(2)` rounds ties up, Rust `{:.2}` to even** (0.625 → "0.63" vs "0.62"): any query
+  value formatted on both sides goes through `nz-api::to_fixed_2`.
+- **`unordered: true` for multi-lane screens**: reads fired in one tick log in answer order; the
+  contract compares sorted lines and proves the SET, not the order.
+- **`screenFlow` emits Loading first**: showing a page again needs its own path
+  (`HomeModel.revisit()`, stale page kept on failure), else each return flashes a skeleton.
+- **An upload never carries `X-NS-Background`**: the server refuses a background request with 503
+  after the bytes crossed the link and uploads are never retried; the Bulk lane is the yield.
+- **A device download sends `X-NS-Background` + `X-NS-Download` on both apps** (web fixed: it was
+  a foreground play); measured 12 titles = 12 serial requests.
+- **A contract holding a cursor needs a fixed-clock seed** (`--history-events`, from 2025-06-01);
+  a `now()` seed changed the cursor every run.
+- **A page's « Télécharger » resolves from the page's copy** (`Offline::add_shown_set`); the old
+  core spent one `GET /playlist/{id}` per press.
+- **A keyboard OK calls the button's model method, which holds a second call while busy**: the key
+  then the button fires twice (tests: one redeem / probe / save / link / import).
+- **A name field's `maxlength` is a cut, never a silent refusal**: `LanModel.renameDevice` dropped
+  a 65-character name so « OK » seemed dead; now the first 64 are sent; an unchanged name sends 0.
+- **Shared formatters equal `format.js` byte for byte**: `nzDuration` wrote « 92:15 » where the
+  web writes « 1:32:15 »; `DurationTest` and `format-duration.test.mjs` hold the same cases.

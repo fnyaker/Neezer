@@ -77,6 +77,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             radio = model::startRadio,
             favorite = model::toggleFavorite,
             playAllTracks = model::playAllTracks,
+            shuffleTracks = model::shuffleAllTracks,
             playTrack = { row -> TrackActions.tap(row, nav) { model.playFromTracks(row) } },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },

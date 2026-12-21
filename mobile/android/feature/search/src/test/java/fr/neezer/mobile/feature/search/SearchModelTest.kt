@@ -131,17 +131,54 @@ class SearchModelTest {
         gate.complete(Unit)
     }
 
-    /** Two characters is the floor: one letter names nothing and asks nothing. */
+    /**
+     * ONE character is a search, the SPA's (`Search.svelte#run` refuses only an
+     * empty term; contract `search/one-letter`: `GET /api/search?q=n`); an empty
+     * box asks nothing. The phone used to ask nothing under two characters.
+     */
     @Test
-    fun oneLetterSearchesNothing() = bench { bench ->
+    fun oneLetterIsASearchLikeTheWeb() = bench { bench ->
+        bench.model.onQuery(" ")
+        advanceTimeBy(SearchModel.DEBOUNCE_MS + 1)
+        runCurrent()
+        assertEquals("an empty term asks nothing", 0, bench.service.searches)
         bench.model.onQuery("d")
         advanceTimeBy(SearchModel.DEBOUNCE_MS + 1)
         runCurrent()
-        assertEquals(0, bench.service.searches)
-        bench.model.onQuery("da")
-        advanceTimeBy(SearchModel.DEBOUNCE_MS + 1)
+        assertEquals(1, bench.service.searches)
+        assertEquals("d", bench.service.terms.single())
+    }
+
+    /**
+     * The web's beats: the list 280 ms after the last key (`onInput`), the
+     * passages 300 ms (`trTimer`) — the phone used 250 for both.
+     */
+    @Test
+    fun theListWaitsTheWebsTwoHundredEightyMilliseconds() = bench { bench ->
+        assertEquals(280L, SearchModel.DEBOUNCE_MS)
+        assertEquals(300L, SearchModel.TRANSCRIPT_DEBOUNCE_MS)
+        bench.model.onQuery("nuit")
+        advanceTimeBy(279)
+        runCurrent()
+        assertEquals("not before the 280th millisecond", 0, bench.service.searches)
+        advanceTimeBy(2)
         runCurrent()
         assertEquals(1, bench.service.searches)
+    }
+
+    /** The passages keep the web's own beat (`trTimer`): 300 ms, not the list's 280. */
+    @Test
+    fun thePassagesWaitTheWebsThreeHundredMilliseconds() = bench { bench ->
+        bench.model.chooseScope(SearchScope.PODCASTS)
+        runCurrent()
+        bench.model.onQuery("memoire")
+        advanceTimeBy(SearchModel.DEBOUNCE_MS + 1)
+        runCurrent()
+        assertEquals("not at the list's 280 ms", 0, bench.service.searches)
+        advanceTimeBy(SearchModel.TRANSCRIPT_DEBOUNCE_MS - SearchModel.DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(1, bench.service.searches)
+        assertEquals(SearchScope.PODCASTS, bench.service.scopes.last())
     }
 
     /** A pasted playlist link is an IMPORT: no query, no request. */

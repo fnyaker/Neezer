@@ -783,6 +783,39 @@ impl Offline {
         self.configure();
         let api = api.with_tag(TAG_OFFLINE);
         let resolved = sets::resolve(&api, kind, id, title_hint, artist_hint).await?;
+        self.queue_resolved(kind, id, row_id, resolved, quality)
+    }
+
+    /// The « Télécharger » of a page the person is looking at (an album, a
+    /// playlist): the titles of the copy the page painted, **0 requests** —
+    /// the SPA hands its page's own `data.tracks` to the downloader
+    /// (`Album.svelte#downloadAll`, `Playlist.svelte#downloadAll`). With no
+    /// copy on the device it is [`Offline::add_set`], one read.
+    pub async fn add_shown_set(
+        &self,
+        kind: &str,
+        id: &str,
+        quality: &str,
+    ) -> Result<SetRow, CoreError> {
+        let Some(resolved) = sets::resolve_shown(&self.inner.core, kind, id) else {
+            return self.add_set(kind, id, quality, "", "").await;
+        };
+        // The session's client, as `add_set` binds it: without one the worker
+        // could not fetch what this queues.
+        self.inner.core.api()?;
+        self.configure();
+        self.queue_resolved(kind, id, id, resolved, quality)
+    }
+
+    /// Labels, aliases and the worker's queue for a resolved context.
+    fn queue_resolved(
+        &self,
+        kind: &str,
+        id: &str,
+        row_id: &str,
+        resolved: sets::Resolved,
+        quality: &str,
+    ) -> Result<SetRow, CoreError> {
         if resolved.tracks.is_empty() {
             return Err(CoreError::Invalid {
                 detail: format!(

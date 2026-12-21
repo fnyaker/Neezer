@@ -1,0 +1,46 @@
+{
+  "action": "search/flow-start",
+  "web": "webapp/src/lib/flow.js:261 startFlow (HomeHero.svelte:34 « Lancer le Flow »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/stream/",
+    "/api/gains",
+    "/api/audio/",
+    "/api/track/",
+    "/api/lyrics/",
+    "/api/now",
+    "/api/listen",
+    "/api/scrobble",
+    "/api/analysis",
+    "/rest/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/flow/next",
+      "q": {},
+      "b": [
+        "d",
+        "energy",
+        "exclude",
+        "heard",
+        "less",
+        "more",
+        "n",
+        "sid",
+        "styles"
+      ],
+      "h": {}
+    }
+  ]
+}

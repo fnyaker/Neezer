@@ -44,6 +44,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -434,12 +441,33 @@ internal fun PickRow(tag: GenreRankedTag, enabled: Boolean, onClick: () -> Unit)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GenreSearchField(query: String, onQuery: (String) -> Unit, hint: String) {
+    val focus = LocalFocusManager.current
     OutlinedTextField(
         value = query,
         onValueChange = onQuery,
         singleLine = true,
         label = { Text(hint, style = Sillon.type.labelSmall) },
+        // `type="search"` on the web: a « × » empties the field once it holds
+        // something. It fades in and out (no pop), in a slot that is always
+        // there, so the field's width never moves under the text.
+        trailingIcon = {
+            AnimatedVisibility(
+                visible = query.isNotEmpty(),
+                enter = fadeIn(Sillon.motion.fast()),
+                exit = fadeOut(Sillon.motion.tween(NzDur.Fast, NzEase.Exit)),
+            ) {
+                fr.neezer.mobile.designsystem.NzIconButton(
+                    glyph = NzGlyph.Close,
+                    contentDescription = GenresCopy.CLEAR_SEARCH,
+                    onClick = { onQuery("") },
+                    size = 16.dp,
+                )
+            }
+        },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        // « Rechercher » on the keyboard: the list is already filtered as one
+        // types, so the key only puts the keyboard away to show it.
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("genre-search"),
@@ -481,11 +509,22 @@ private fun LibraryTab(model: GenresModel, state: GenresModel.State, actions: Ge
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // `GenreTree.svelte`'s create form: 48 characters, and Entrée submits
+            // it like « Ajouter » (a `<form on:submit>`).
             OutlinedTextField(
                 value = newName,
-                onValueChange = { newName = it },
+                onValueChange = { newName = GenresCopy.tagName(it) },
                 singleLine = true,
                 label = { Text("Nom du genre", style = Sillon.type.labelSmall) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (!state.busy && newName.isNotBlank()) {
+                            model.createTag(newName)
+                            newName = ""
+                        }
+                    },
+                ),
                 modifier = Modifier.weight(1f).testTag("genre-new-tag"),
             )
             NzButton(
@@ -575,20 +614,38 @@ private fun TagRow(tag: GenreTagRow, enabled: Boolean, model: GenresModel) {
                 horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // The web renames through `promptDialog` (« Renommer » /
+                // « Annuler »): the field takes the focus, Entrée renames, and
+                // « Annuler » puts the name back without a request.
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                val save = {
+                    if (enabled && name.isNotBlank()) {
+                        if (GenresCopy.renamed(tag.name, name)) model.editTag(tag.id, name = name.trim())
+                        renaming = false
+                    }
+                }
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { name = GenresCopy.tagName(it) },
                     singleLine = true,
-                    modifier = Modifier.weight(1f),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { save() }),
+                    modifier = Modifier.weight(1f).focusRequester(focus),
                 )
                 NzButton(
                     text = "Enregistrer",
-                    onClick = {
-                        model.editTag(tag.id, name = name)
-                        renaming = false
-                    },
+                    onClick = save,
                     kind = NzButtonKind.Primary,
                     enabled = enabled && name.isNotBlank(),
+                )
+                NzButton(
+                    text = "Annuler",
+                    onClick = {
+                        name = tag.name
+                        renaming = false
+                    },
+                    kind = NzButtonKind.Ghost,
                 )
             }
         } else {

@@ -172,7 +172,7 @@ class FakeSearchService(
     override fun importOffer(text: String): ImportOffer? =
         offer?.takeIf { text.contains(it.url) }
 
-    override val minTerm: Int = 2
+    override val minTerm: Int = 1
 
     override val topTracks: Int = 10
 

@@ -7,6 +7,7 @@
   // its root fades once the shell resolves "nobody is signed in" (I15), and the
   // error line arrives with a fade instead of appearing (I7).
   import { fadeIn } from "../lib/motion.js";
+  import { reveal } from "../lib/reveal.js";
 
   let username = "";
   let password = "";
@@ -14,6 +15,10 @@
   let alertEl;
   let busy = false;
   let passwordEl;
+  // « Afficher » / « Masquer », as on the invitation page: a long password typed
+  // on a phone keyboard is checked before « Se connecter ».
+  let showPassword = false;
+  $: shown = reveal(showPassword);
 
   function failureMessage(err) {
     if (!err) return "La connexion a échoué. Réessaie.";
@@ -77,13 +82,28 @@
 
       <div class="control">
         <label for="login-password">Mot de passe</label>
-        <input
-          id="login-password"
-          bind:this={passwordEl}
-          bind:value={password}
-          type="password"
-          autocomplete="current-password"
-        />
+        <div class="passwrap">
+          <input
+            id="login-password"
+            bind:this={passwordEl}
+            value={password}
+            on:input={(e) => (password = e.currentTarget.value)}
+            type={shown.type}
+            autocomplete="current-password"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+          />
+          <button
+            class="reveal"
+            type="button"
+            aria-pressed={showPassword}
+            aria-label={shown.aria}
+            on:click={() => (showPassword = !showPassword)}
+          >
+            {shown.label}
+          </button>
+        </div>
       </div>
 
       {#if error}
@@ -173,6 +193,30 @@
   }
   input:focus {
     border-color: var(--ac-text);
+  }
+  /* `Invite.svelte`'s reveal: a 44 px pill inside the field's right edge. */
+  .passwrap {
+    position: relative;
+  }
+  .passwrap input {
+    padding-right: 76px;
+  }
+  .reveal {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 64px;
+    height: 44px;
+    padding: 0 10px;
+    border-radius: 999px;
+    color: var(--dim);
+    font-size: 12.5px;
+    font-weight: 600;
+    transition: color var(--dur-instant) var(--ease-standard), background-color var(--dur-instant) var(--ease-standard);
+  }
+  .reveal:hover {
+    color: var(--tx);
+    background: var(--s2);
   }
   .err {
     display: flex;

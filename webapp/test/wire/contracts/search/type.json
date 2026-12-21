@@ -1,0 +1,30 @@
+{
+  "action": "search/type",
+  "web": "webapp/src/routes/Search.svelte:427 onInput (280 ms) → run → api.search",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/search",
+      "q": {
+        "q": [
+          "nuit"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -247,7 +247,7 @@ artifact in a form CI never ran.
 | Workflow | What ships | What the workflow does on the shipped form |
 |---|---|---|
 | `tests` | the Python server (inside the image and the packages) | `tools/partest.py` on two Python versions (image + minimal), and the migrations replayed on a real PostgreSQL 16 and MySQL 8 (`NS_REQUIRE_DATABASE=1`, so an absent engine fails instead of skipping). Providers' real endpoints are the weekly `network` run. |
-| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. Its `phone benches` job runs, on the built SPA and the bench server, `test/{queue,import}/run.mjs --phone`, `test/player`, `test/flow`, `test/remote` (5/34 red on master before the audit of 2026-12: nothing ran it) and `test/flowfade` with the image's ffmpeg. Its `wire contracts` job runs `test/wire/run.mjs` alone (~13 s an action, ~10 min for 27): inside the phone benches it pushed that job past its 20 min. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
+| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. Its `phone benches` job runs, on the built SPA and the bench server, `test/{queue,import}/run.mjs --phone`, `test/player`, `test/flow`, `test/remote` (5/34 red on master before the audit of 2026-12: nothing ran it) and `test/flowfade` with the image's ffmpeg. Its `wire contracts k/4` jobs run `test/wire/run.mjs --shard k/4` (~13 s an action, plus ~8 min installing Playwright): one job of ~110 actions passed its 25 min, and inside the phone benches 27 had pushed that job past its 20 min. Add a shard when one nears 15 min. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
 | `docker` | `ghcr.io/fnyaker/neezer` (amd64 + arm64) | builds amd64 and runs `docker/smoke.sh` (boot, admin bootstrap, `/app/` serves the SPA, a real `/rest/ping` login, a wrong password refused); then **pulls the published tag back (linux/amd64) and re-runs the same smoke**, so the manifest a person pulls is proven, not a lookalike. |
 | `android` | `neezer.apk` (the WebView app) | release-variant unit tests, lint, the structural verify (signature v1/v2/v3, 4-byte alignment, package id), and now **the release APK installed and driven on a headless emulator**: setup screen → point it at `tools/perf_api.py` over the emulator's `10.0.2.2` bridge → « Se connecter » → MainActivity → the WebView fetches the SPA (a `/app/*.js` request in the server's log), empty crash buffer. The bench server is plain HTTP: this app carries no verifier of its own, so the TLS path is `mobile`'s. |
 | `desktop` | the four release binaries (packaged by `release`) | fmt, clippy, `cargo test --workspace`, the **debug window** under Xvfb + lavapipe, the **release binary's window** (`--self-test-quit-after-first-frame`), and the CPU floors on the engine children those binaries run. |
@@ -361,3 +361,11 @@ browser's did. So a parity claim is a CONTRACT:
 - A test under tokio's paused clock that talks to a socket server pauses AFTER the server holds the
   request (`after_receipt`): paused from the start, the idle client jumps to its 30 s deadline
   before the server thread has even accepted, and every test reads « 0 requests ».
+- **`unordered: true` on a contract** (lot z5): a screen that fires several reads in one tick (the
+  home: 7 cold, 4 reopened) logs them in the order their ANSWERS leave the threaded bench server;
+  both halves compare the sorted lines (`sortedLines` in `run.mjs`, `common/mod.rs`). The order
+  between lanes is then NOT proven. A contract that holds a cursor needs a fixed-clock seed
+  (`perf_api.py --history-events N`, listens dated 2025-06-01).
+- **A cold contract clears the browser cache first**: CDP `Network.clearBrowserCache` before
+  recording (`actions/search.mjs`); otherwise every line carries `If-None-Match` from the boot
+  while a fresh device has none (nz-api validators live in memory).

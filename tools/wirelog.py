@@ -89,6 +89,9 @@ def _headers(environ):
     picked = {}
     for name, key in (
         ("X-NS-Background", "HTTP_X_NS_BACKGROUND"),
+        # A title the person asked to KEEP (an offline download): what the
+        # server reads to fetch it for nobody listening (webui/youtube.py).
+        ("X-NS-Download", "HTTP_X_NS_DOWNLOAD"),
         ("Priority", "HTTP_PRIORITY"),
         ("Range", "HTTP_RANGE"),
     ):

@@ -128,6 +128,9 @@ interface OfflinePort {
     suspend fun setPreferServerQuality(on: Boolean) = Unit
 }
 
+/** The kinds whose page holds its tracklist when its button is pressed. */
+internal val SHOWN_KINDS = setOf("album", "playlist")
+
 /** `OfflinePort` over the Rust service. Every call binds the service first. */
 internal class FfiOfflinePort : OfflinePort {
     private suspend fun api(): OfflineApi =
@@ -142,6 +145,10 @@ internal class FfiOfflinePort : OfflinePort {
         artist: String,
     ): SetProgress {
         val (kind, id) = splitContext(context)
+        // The page's own button (`DownloadButton` on an album or a playlist):
+        // the titles the page painted, no request — the SPA hands its page's
+        // `data.tracks` to the downloader. A card's menu (no page) keeps `addSet`.
+        if (kind in SHOWN_KINDS) return api().addShownSet(kind, id, quality)
         return api().addSet(kind, id, quality, title, artist)
     }
 

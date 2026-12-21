@@ -78,14 +78,20 @@ jobs:
       - name: Build
         run: npm run build
 
-  # The wire contracts in a job of their own: one server per action, ~13 s
+  # The wire contracts in jobs of their own: one server per action, ~13 s
   # each, ~10 min for 27 actions (2026-12-21) — inside the phone benches they
-  # pushed that job past its 20 min. In parallel, each job keeps its budget.
+  # pushed that job past its 20 min. At ~110 actions one job passed its 25 min
+  # (8 of them installing Playwright), so they run as a matrix of shards
+  # (`run.mjs --shard k/n`, round-robin): add a shard when one nears 15 min.
   wire-contracts:
-    name: wire contracts (what the native core must send too)
+    name: wire contracts ${{ matrix.shard }}/4 (what the native core must send too)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: webapp
@@ -155,7 +161,7 @@ jobs:
       # native core asserts the same lines (`nz-core/tests/wire_*.rs`), so a
       # change to the SPA's traffic that is not re-recorded fails here first.
       - name: Wire contracts (what the native core must send too)
-        run: node test/wire/run.mjs
+        run: node test/wire/run.mjs --shard ${{ matrix.shard }}/4
 
   # The two phone benches, on every SPA change. They were red on master for
   # weeks and nothing said so: `npm test` only picks up `*.test.mjs`, and no

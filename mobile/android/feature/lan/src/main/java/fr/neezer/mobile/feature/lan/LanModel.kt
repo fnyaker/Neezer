@@ -329,9 +329,13 @@ class LanModel(
 
     /** Renames one of my devices; the row moves first, a refusal puts it back. */
     fun renameDevice(id: String, name: String) {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty() || trimmed.length > 64) return
+        // `LanSettings.svelte#saveName`: the trimmed name, cut at `NAME_MAX`
+        // (a longer one used to be dropped in silence), and nothing sent when
+        // it did not change.
+        val trimmed = name.trim().take(DEVICE_NAME_MAX)
+        if (trimmed.isEmpty()) return
         val before = _state.value.devicesSeen
+        if (before.firstOrNull { it.id == id }?.name == trimmed) return
         optimisticDevices(before.map { if (it.id == id) it.copy(name = trimmed) else it })
         mutate("device:$id", onFailure = { optimisticDevices(before) }) {
             port.rename(id, trimmed)

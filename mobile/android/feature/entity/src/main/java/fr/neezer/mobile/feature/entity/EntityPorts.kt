@@ -381,11 +381,8 @@ internal fun albumSubtitle(card: AlbumCardData): String {
     return card.year?.let { "$type · $it" } ?: type
 }
 
-/** `format.js#duration`: `m:ss` for the page's facts line. */
-internal fun minutesSeconds(seconds: Int): String {
-    val total = seconds.coerceAtLeast(0)
-    return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
-}
+/** `format.js#duration`: `m:ss` for the page's facts line, `h:mm:ss` past an hour. */
+internal fun minutesSeconds(seconds: Int): String = fr.neezer.mobile.designsystem.nzDuration(seconds)
 
 /** A count as the SPA writes it: `1 204` (a narrow no-break space). */
 internal fun frenchCount(value: Int): String {

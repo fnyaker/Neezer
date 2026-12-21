@@ -316,6 +316,9 @@ const FLOW_NEXT: &str = r#"{"tracks":[
   "album":{"deezer_id":"501","title":"Le matin","cover":"/api/cover/501"},"energy":0.5},
  {"id":"11111111-1111-4111-8111-666666666666","deezer_id":"9006","title":"Flow 2","duration":191,
   "artist":{"deezer_id":"42","name":"Ascenseur"},
+  "album":{"deezer_id":"501","title":"Le matin","cover":"/api/cover/501"},"energy":0.5},
+ {"id":"11111111-1111-4111-8111-777777777777","deezer_id":"9007","title":"Flow 3","duration":192,
+  "artist":{"deezer_id":"42","name":"Ascenseur"},
   "album":{"deezer_id":"501","title":"Le matin","cover":"/api/cover/501"},"energy":0.5}]}"#;
 
 fn answer_for(method: &str, route: &str, path: &str, body: &str) -> (u16, String, Vec<u8>) {

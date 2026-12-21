@@ -1095,6 +1095,8 @@ internal fun NzField(
     masked: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     error: String = "",
+    /** The keyboard's « OK » on the LAST field of a form: it submits, as Entrée does a `<form>`. */
+    onDone: (() -> Unit)? = null,
     onBlur: () -> Unit = {},
 ) {
     val colors = Sillon.colors
@@ -1108,7 +1110,11 @@ internal fun NzField(
             textStyle = Sillon.type.body.copy(color = colors.tx),
             cursorBrush = SolidColor(colors.acText),
             visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = keyboardType),
+            keyboardOptions = KeyboardOptions(
+                imeAction = if (onDone != null) ImeAction.Done else ImeAction.Next,
+                keyboardType = keyboardType,
+            ),
+            keyboardActions = onDone?.let { done -> KeyboardActions(onDone = { done() }) } ?: KeyboardActions.Default,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = NzMinTouchTarget)

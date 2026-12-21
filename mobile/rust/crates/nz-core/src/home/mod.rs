@@ -69,6 +69,12 @@ pub const NEW_ROWS: usize = 6;
 pub const RECO_ROWS: usize = 6;
 /// `Home.svelte#ARTISTS_SHOWN`: twelve portraits before "Tout afficher".
 pub const ARTISTS_SHOWN: usize = 12;
+/// `flow.js#startFlow`: one start asks three titles — two queued, one reserve.
+pub const FLOW_START_N: u8 = 3;
+/// How many titles of a start are queued; the rest is the reserve.
+pub const FLOW_QUEUED: usize = 2;
+/// `flow.js#PICK_N`: a pick asks the next title and a reserve.
+pub const FLOW_PICK_N: u8 = 2;
 
 /// The person's name and the Flow's opening decision (`HomeHero.svelte`).
 ///
@@ -538,7 +544,14 @@ impl Core {
 
     /// `GET /flow/styles` — one request; the answer is kept for the next screen
     /// (the home's chips and Explorer's tiles name the same styles).
+    ///
+    /// ONCE per session (`StylePicker.svelte#loadStyleRows`'s module promise):
+    /// a later home or picker reads the session's answer for 0 requests; a
+    /// failure is forgotten, so the next open asks again.
     pub async fn flow_styles(&self) -> Result<Vec<FlowStyleRow>, CoreError> {
+        if let Some(rows) = home_session(self, |session| session.styles.clone()) {
+            return Ok(rows);
+        }
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
         let before = wire::totals(&api);
@@ -548,6 +561,7 @@ impl Core {
             // The copy is a convenience: the answer is in hand whatever the
             // disk says (`write_json` already logs the cause).
             let _ = wire::write_styles(self, &rows);
+            home_session(self, |session| session.styles = Some(rows.clone()));
             Ok::<_, CoreError>(rows)
         }
         .await;
@@ -644,19 +658,27 @@ impl Core {
     }
 
     /// "Lancer le Flow": the SPA's OWN body (`flow.js#startFlow`), so the notch,
-    /// the level and the styles really steer the first pick. One request, two
-    /// titles (the first and the reserve).
+    /// the level and the styles really steer the first pick. One request,
+    /// `n: 3` (the phone asked 2): the first title plays, the second is queued
+    /// (it preloads, and a « suivant » finds it), the third is the RESERVE,
+    /// held off the queue ([`Core::take_flow_reserve`]).
     ///
     /// The queue then holds the playing title and AT MOST the next; the player's
-    /// own refill asks for one more at the end of each row, with the level the
+    /// own refill asks for more at the end of each row, with the level the
     /// server now holds for this account.
     pub async fn start_flow(&self) -> Result<FlowStart, CoreError> {
         let (session, body) = self.flow_start_body(None);
+        home_session(self, |kept| kept.reserve = None);
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
         let before = wire::totals(&api);
         let answer = async {
-            let tracks = wire::flow_pick(&api, &body).await?;
+            let mut tracks = wire::flow_pick(&api, &body).await?;
+            let reserve = (tracks.len() > FLOW_QUEUED).then(|| tracks.remove(FLOW_QUEUED));
+            tracks.truncate(FLOW_QUEUED);
+            home_session(self, |kept| {
+                kept.reserve = reserve.map(|card| (session.sid.clone(), card));
+            });
             Ok::<_, CoreError>(FlowStart {
                 sid: session.sid.clone(),
                 tracks,
@@ -689,15 +711,45 @@ impl Core {
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_HOME));
         let before = wire::totals(&api);
+        // `flow.js`: « plus comme ça » and a re-aim are a pick (`PICK_N` = 2:
+        // the next title and a new reserve); « moins comme ça » drops the
+        // reserve and asks ONE (`lessLikeThis` → `ask(1)`). The phone asked 1
+        // for all three.
+        let n = match kind {
+            FlowFeedback::More | FlowFeedback::Reaim => FLOW_PICK_N,
+            FlowFeedback::Less => 1,
+        };
+        if kind == FlowFeedback::Less {
+            home_session(self, |kept| kept.reserve = None);
+        }
+        let sid = session.sid.clone();
         let answer = async {
             let exclude = self.queued_keys();
-            let body = self.flow_body(&prefs, &session, 1, &exclude);
-            let tracks = wire::flow_pick(&api, &body).await?;
-            Ok::<_, CoreError>(tracks.into_iter().next())
+            let body = self.flow_body(&prefs, &session, n, &exclude);
+            let mut tracks = wire::flow_pick(&api, &body).await?.into_iter();
+            let next = tracks.next();
+            if let Some(reserve) = tracks.next() {
+                home_session(self, |kept| kept.reserve = Some((sid, reserve)));
+            }
+            Ok::<_, CoreError>(next)
         }
         .await;
         self.note_home_traffic(&api, before);
         answer
+    }
+
+    /// The Flow's reserve (`flow.js`'s `reserve`): the title a start (the
+    /// third of `n: 3`) or a pick (the second of `n: 2`) held OFF the queue,
+    /// for an instant « suivant » and for when the next pick fails. Taken
+    /// once, and only by the Flow session `sid` it was chosen for.
+    pub fn take_flow_reserve(&self, sid: &str) -> Option<TrackCard> {
+        home_session(self, |kept| match kept.reserve.take() {
+            Some((owner, card)) if owner == sid && !sid.is_empty() => Some(card),
+            other => {
+                kept.reserve = other.filter(|(owner, _)| owner != sid);
+                None
+            }
+        })
     }
 
     /// `GET /api/moods/<id>` — the mix a card starts, one request per tap
@@ -726,6 +778,24 @@ impl Core {
         let answer = async {
             let seed = wire::seed();
             let answer = wire::fetch_recommend(&api, level, Some(&seed)).await?;
+            Ok::<_, CoreError>(answer.tracks.iter().map(wire::track_card).collect())
+        }
+        .await;
+        self.note_home_traffic(&api, before);
+        answer
+    }
+
+    /// « Pour toi » at a level the person just chose (`Home.svelte`'s
+    /// `onDiscoverySettled(lv => loadReco(lv))`): `GET /recommend?d=<lv>`, no
+    /// seed, ONE request. The phone kept the old level's rows until the next
+    /// home open.
+    pub async fn suggestions_at(&self, level: f64) -> Result<Vec<TrackCard>, CoreError> {
+        let level = prefs::clamp_level(level);
+        let api = self.api()?;
+        let api = Arc::new(api.with_tag(TAG_HOME));
+        let before = wire::totals(&api);
+        let answer = async {
+            let answer = wire::fetch_recommend(&api, level, None).await?;
             Ok::<_, CoreError>(answer.tracks.iter().map(wire::track_card).collect())
         }
         .await;
@@ -871,8 +941,8 @@ impl Core {
     }
 
     /// A NEW Flow session and the body of its first pick (`flow.js#startFlow`):
-    /// a fresh id, nothing heard, no press, two titles (the first and the
-    /// reserve). `style` is a start aimed at one genre (a station, the car):
+    /// a fresh id, nothing heard, no press, three titles (the two queued and
+    /// the reserve). `style` is a start aimed at one genre (a station, the car):
     /// it stands in for the styles the person chose on the home.
     pub(crate) fn flow_start_body(&self, style: Option<&str>) -> (Session, serde_json::Value) {
         let mut prefs = self.home_prefs();
@@ -885,7 +955,7 @@ impl Core {
                 ..Session::default()
             };
         });
-        let body = self.flow_body(&prefs, &session, 2, &[]);
+        let body = self.flow_body(&prefs, &session, FLOW_START_N, &[]);
         (session, body)
     }
 
@@ -1051,9 +1121,23 @@ impl Core {
             .collect())
     }
 
+    /// The Récap card: `recapyears.js#loadRecapYears`'s memo, shared with the
+    /// Récap screen — ONE `GET /recap/years` per ten minutes, not one per home
+    /// open (contract `search/home-reopen`).
     async fn fetch_recap(&self, api: &Api) -> Result<Option<RecapCard>, CoreError> {
-        let answer = wire::fetch_recap_years(api).await?;
-        Ok(wire::advertised_year(&answer).map(|row| RecapCard {
+        let answer = match self.fresh_recap_years() {
+            Some(kept) => kept,
+            None => self.fetch_recap_years_on(api).await?,
+        };
+        // The home's own pick (`recap.js#advertisedYear`), on the kept years.
+        let years = nz_model::RecapYears {
+            years: answer.years,
+            latest: answer.latest,
+            now_year: answer.now_year,
+            min_year: answer.min_year,
+            ..nz_model::RecapYears::default()
+        };
+        Ok(wire::advertised_year(&years).map(|row| RecapCard {
             year: row.year,
             listens: row.listens,
             minutes: row.minutes,
@@ -1073,14 +1157,24 @@ impl Core {
         api: &Api,
         local_level: f64,
     ) -> Result<(Option<wire::AdoptedPrefs>, Vec<TrackCard>), CoreError> {
-        let adopted = match wire::fetch_prefs(api).await {
-            Ok(answer) => Some(wire::AdoptedPrefs {
-                level: prefs::clamp_level(answer.level),
-                energy: answer.energy.map(prefs::clamp_level),
-            }),
-            Err(cause) => {
-                tracing::debug!(%cause, "the discovery prefs failed; the device's level is used");
-                None
+        // `discovery.js#loadDiscovery`: the account's prefs are read ONCE per
+        // session (a failure is forgotten, so the next open asks again); after
+        // that the device's copy, which adopted them, is the level.
+        let adopted = if home_session(self, |session| session.prefs_read) {
+            None
+        } else {
+            match wire::fetch_prefs(api).await {
+                Ok(answer) => {
+                    home_session(self, |session| session.prefs_read = true);
+                    Some(wire::AdoptedPrefs {
+                        level: prefs::clamp_level(answer.level),
+                        energy: answer.energy.map(prefs::clamp_level),
+                    })
+                }
+                Err(cause) => {
+                    tracing::debug!(%cause, "the discovery prefs failed; the device's level is used");
+                    None
+                }
             }
         };
         let level = adopted
@@ -1092,6 +1186,31 @@ impl Core {
             answer.tracks.iter().map(wire::track_card).collect(),
         ))
     }
+}
+
+/// What the SPA keeps for the life of its page (`discovery.js`'s `loaded`,
+/// `StylePicker.svelte`'s `rowsPromise`), kept here for the life of the
+/// process, per device directory and account (a sign-out is a new key).
+#[derive(Default)]
+struct HomeSession {
+    /// `/discover/prefs` answered once: the device's copy is the level since.
+    prefs_read: bool,
+    /// `/flow/styles`' answer.
+    styles: Option<Vec<FlowStyleRow>>,
+    /// The Flow's reserve and the session it was chosen for.
+    reserve: Option<(String, TrackCard)>,
+}
+
+fn home_session<T>(core: &Core, use_it: impl FnOnce(&mut HomeSession) -> T) -> T {
+    static SESSIONS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, HomeSession>>,
+    > = std::sync::OnceLock::new();
+    let key = format!("{}|{}", core.config().data_dir.display(), owner(core));
+    let mut sessions = SESSIONS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    use_it(sessions.entry(key).or_default())
 }
 
 /// Where the snapshot lives: the CACHE directory (evictable), named after a hash
@@ -1544,21 +1663,34 @@ mod lot_tests {
         assert_eq!(sent["energy"], 0.7, "the notch steers the first pick");
         assert_eq!(sent["d"], 0.8, "the level travels as two decimals");
         assert_eq!(sent["styles"], serde_json::json!(["Techno", "House"]));
-        assert_eq!(sent["n"], 2, "the first title and its reserve");
+        assert_eq!(
+            sent["n"], 3,
+            "two titles queued and the reserve (flow.js#startFlow)"
+        );
         assert_eq!(
             sent["sid"].as_str().map(str::len),
             Some(16),
             "a session id, so the server can steer the rest"
         );
-        assert_eq!(start.tracks.len(), 2);
+        assert_eq!(start.tracks.len(), 2, "the queue gets two");
         assert_eq!(start.tracks[0].title, "Flow 1");
         assert_eq!(start.sid, sent["sid"].as_str().unwrap_or_default());
+        assert!(
+            core.take_flow_reserve("another-session").is_none(),
+            "another session's reserve is not this one's"
+        );
+        assert_eq!(
+            core.take_flow_reserve(&start.sid).map(|card| card.title),
+            Some("Flow 3".to_owned()),
+            "the third title is held off the queue"
+        );
+        assert!(core.take_flow_reserve(&start.sid).is_none(), "taken once");
     }
 
     /// "Plus / moins comme ça" sends the session's own vocabulary and answers the
     /// next title; the queue's tail is excluded so it does not come back.
     #[tokio::test]
-    async fn the_flow_feedback_records_the_press_and_asks_one_title() {
+    async fn the_flow_feedback_records_the_press_and_asks_the_webs_counts() {
         let (server, _dir, core) = testing::configured().await;
         core.cache()
             .queue()
@@ -1597,7 +1729,16 @@ mod lot_tests {
             serde_json::json!(["11111111-1111-4111-8111-555555555555"]),
             "the playing title is what 'plus comme ça' names"
         );
-        assert_eq!(body["n"], 1);
+        assert_eq!(
+            body["n"], 2,
+            "a pick: the next title and a reserve (PICK_N)"
+        );
+        assert_eq!(
+            core.take_flow_reserve(body["sid"].as_str().unwrap_or_default())
+                .map(|card| card.title),
+            Some("Flow 2".to_owned()),
+            "the second title is the new reserve"
+        );
         assert_eq!(
             body["exclude"],
             serde_json::json!([
@@ -1616,6 +1757,10 @@ mod lot_tests {
         assert_eq!(
             body["less"],
             serde_json::json!(["11111111-1111-4111-8111-555555555555"])
+        );
+        assert_eq!(
+            body["n"], 1,
+            "« moins comme ça » asks one (lessLikeThis → ask(1))"
         );
     }
 
@@ -1686,6 +1831,52 @@ mod lot_tests {
         let kept = core.cached_flow_styles();
         assert_eq!(kept.len(), 4);
         assert_eq!(server.count(), 0, "the second screen pays nothing");
+        // `StylePicker.svelte#loadStyleRows`: a second ask in the session is
+        // the session's answer, 0 requests (a new HomeModel asked again).
+        let again = core.flow_styles().await.expect("the genres again");
+        assert_eq!(again.len(), 4);
+        assert_eq!(server.count(), 0, "once per session");
+    }
+
+    /// `discovery.js#loadDiscovery` and `recapyears.js`: a second home in the
+    /// session asks neither `/discover/prefs` nor `/recap/years` again — four
+    /// requests, not six (contract `search/home-reopen`).
+    #[tokio::test]
+    async fn a_second_home_asks_the_prefs_and_the_years_once_per_session() {
+        let (server, _dir, core) = testing::configured().await;
+        core.home().await.expect("a first home");
+        server.forget();
+        let data = core.home().await.expect("a second home");
+        let mut asked = server.routes();
+        asked.sort();
+        assert_eq!(
+            asked,
+            vec![
+                "GET /api/me/artists".to_owned(),
+                "GET /api/moods".to_owned(),
+                "GET /api/recommend".to_owned(),
+                "GET /api/releases".to_owned(),
+            ]
+        );
+        assert_eq!(data.discovery.level, 0.6, "the level the session adopted");
+        assert_eq!(
+            data.recap.as_ref().map(|card| card.year),
+            Some(2025),
+            "the card from the kept years"
+        );
+    }
+
+    /// A level just chosen reads « Pour toi » at it, no seed, the web's
+    /// `toFixed(2)` (0.625 is `d=0.63`, not Rust's tie-to-even `0.62`).
+    #[tokio::test]
+    async fn the_level_chosen_reads_pour_toi_at_it() {
+        let (server, _dir, core) = testing::configured().await;
+        server.forget();
+        let rows = core.suggestions_at(0.625).await.expect("rows");
+        assert_eq!(rows.len(), 1);
+        let hit = server.hits().pop().expect("the hit");
+        assert_eq!(hit.query("d").as_deref(), Some("0.63"));
+        assert_eq!(hit.query("seed"), None);
     }
 
     /// "Autres suggestions" asks again with a seed, as `Home.svelte#refreshReco`

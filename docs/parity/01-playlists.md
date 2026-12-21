@@ -29,6 +29,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 - N: `Core::library_playlists` (`library/mod.rs:605`) → `GET /me/playlists` on `Lane::User` through `Api::bytes`, kept in `library::store`. `cached_library_playlists` paints first (0 req). `LibModel.load/selectLeaf` (`LibraryModel.kt:469-495`): **one leaf = one request**, reads only the opened leaf; re-reads only when `NzLibrary.version(Playlists)` moved.
 - Status (2026-12-21): **SAME for the playlist list** — `library_playlists()` is now the web's `userPlaylists(false)` (`library/life.rs`: one memo per account, one shared in-flight request, a pending invalidation served at once by the next read with ONE GET, then the warm of row 4). Still **DIFFERENT** on the mount: W also reads `/me/favorites` and `/upload/usage` whatever the tab (the phone reads only the opened leaf — lot 4).
 - Proven by: ``nz-core/tests/wire_playlists.rs::create_then_the_library_read_is_still_one_get`, `open_sends_what_the_web_sends` (method, route, query, body keys, headers, order against `webapp/test/wire/contracts/playlists/*.json`); `real_playlists.rs` count 1 for the cold shelf.
+- Status (2026-12-21, lot z4): **SAME for the mount** — the web mount keeps `userPlaylists()` only; `/me/favorites` runs only when Titres is open and `/upload/usage` only on « Mes fichiers »; the phone reads only the opened leaf. Proven by: contracts `library/open-*`, `library/revisit` (see 02 A1).
 
 **2. Refresh of the list when the tab regains focus**
 - W: `actions.js:149-167` `refreshPlaylistsIfStale` on `focus`/`visibilitychange`: `GET /me/playlists` at most every 60 s, never offline/hidden/in flight.
@@ -244,6 +245,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 - W page button: `downloadTracks(data.tracks)` — NO extra `GET /playlist/<id>`; per track `downloadTrack` (stream URL, 4 parallel). W menu/entity path: `downloadEntity` = `GET /playlist/<id>` then tracks.
 - N `DownloadButton(context="playlist:<id>")` → `offline/sets.rs:147` `api.playlist(id)` = `GET /playlist/<id>` always, then per-track downloads (offline area).
 - Status: **DIFFERENT** for the page button (+1 GET), SAME for the menu path. UNSURE on lane/concurrency (offline area, not read in depth).
+- Status (2026-12-21, lot z4): **SAME on the wire** — the page button resolves from the page's copy (`Offline::add_shown_set`, no `GET /playlist/<id>`); serial `GET /stream/{id}` with `X-NS-Background` + `X-NS-Download` on both apps. Proven by: contract `library/download-playlist`, `a_playlist_download_sends_what_the_web_sends` (see 02 A21/A24/A30).
 
 ### H. Playback entry points
 

@@ -336,6 +336,24 @@ impl OfflineApi {
             .map_err(NzError::from)
     }
 
+    /// The « Télécharger » of the album or playlist page on screen: the titles
+    /// of the copy the page painted, with **no request** (the SPA's page hands
+    /// its own tracks to the downloader). With no copy on the device it is
+    /// [`OfflineApi::add_set`]: one read of the page.
+    pub async fn add_shown_set(
+        &self,
+        kind: String,
+        id: String,
+        quality: String,
+    ) -> Result<SetProgress, NzError> {
+        let service = self.service()?;
+        service
+            .add_shown_set(&kind, &id, &quality)
+            .await
+            .map(SetProgress::from)
+            .map_err(NzError::from)
+    }
+
     /// Take a set back, files and all. The files go now; the click never waits
     /// on the disk.
     pub async fn remove_set(&self, kind: String, id: String) -> Result<(), NzError> {

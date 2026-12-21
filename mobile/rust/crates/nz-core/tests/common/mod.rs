@@ -258,8 +258,14 @@ impl Bench {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let expected: Vec<String> = expected.iter().map(Wire::normalized).collect();
-        let got: Vec<String> = got.iter().map(Wire::normalized).collect();
+        let mut expected: Vec<String> = expected.iter().map(Wire::normalized).collect();
+        let mut got: Vec<String> = got.iter().map(Wire::normalized).collect();
+        // `run.mjs`'s `unordered`: reads fired in one tick, logged as their
+        // answers leave — the contract is their set, compared sorted.
+        if parsed["unordered"].as_bool() == Some(true) {
+            expected.sort();
+            got.sort();
+        }
         assert_eq!(
             got,
             expected,

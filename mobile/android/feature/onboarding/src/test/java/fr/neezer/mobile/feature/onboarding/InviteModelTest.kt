@@ -207,6 +207,26 @@ class InviteModelTest {
         assertFalse(model.state.value.busy)
     }
 
+    /**
+     * The keyboard's « OK » on « Confirmer le mot de passe » submits (the web's
+     * `<form on:submit>`), and it can fire while « Créer mon compte » is already
+     * greyed: the key, then the button, sends ONE redeem.
+     */
+    @Test
+    fun the_keyboard_ok_then_the_button_sends_one_redeem() = runTest {
+        val service = FakeInviteService()
+        val model = model(service)
+        model.start()
+        runCurrent()
+        model.onUsername("elodie")
+        model.onPassword("une phrase de passe simple")
+        model.onConfirm("une phrase de passe simple")
+        model.submit()
+        model.submit()
+        runCurrent()
+        assertEquals(1, service.calls.count { it.startsWith("redeem:") })
+    }
+
     @Test
     fun a_link_that_vanishes_at_redeem_switches_to_invalid() = runTest {
         val service = FakeInviteService()

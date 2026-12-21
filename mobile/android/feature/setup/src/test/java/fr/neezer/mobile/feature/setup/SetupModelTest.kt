@@ -102,6 +102,30 @@ class SetupModelTest {
         assertTrue(model.state.value.saved)
     }
 
+    /**
+     * The port field's keyboard « OK » is « Vérifier le serveur »: the key, then
+     * the button still under the finger, while the probe is on its way — ONE
+     * probe, ONE commit (`canCheck` is false while `checking`).
+     */
+    @Test
+    fun theKeyboardThenTheButtonProbeOnce() {
+        val queued = ArrayDeque<Runnable>()
+        val held = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                queued.addLast(block)
+            }
+        }
+        val fake = Fake()
+        val model = SetupModel(fake, CoroutineScope(held))
+        model.onHost("music.example.org")
+        model.check()
+        assertTrue(model.state.value.checking)
+        model.check()
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+        assertEquals(1, fake.probes)
+        assertEquals(1, fake.commits)
+    }
+
     @Test
     fun anEmptyHostNeverReachesTheNetwork() {
         val fake = Fake()

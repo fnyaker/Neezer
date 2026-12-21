@@ -137,6 +137,25 @@ class AudioFxModelTest {
         assertNotNull("the field stays open", model.draftName)
     }
 
+    /**
+     * The keyboard's « OK » and the button are the same `confirmSave`
+     * (`AudioEffects.svelte#onNameKey`): a quick double « OK » — the key, then
+     * the button that is still under the finger — saves the preset ONCE.
+     */
+    @Test
+    fun aDoubleConfirmSavesThePresetOnce() {
+        val backend = FakeAudioFx()
+        val model = AudioFxModel(backend)
+        model.start()
+        model.openNaming()
+        model.editName("  Casque  ")
+        model.confirmSave()
+        model.confirmSave()
+        assertEquals(listOf("save=Casque"), backend.writes.filter { it.startsWith("save=") })
+        assertNull(model.draftName)
+        fr.neezer.mobile.designsystem.NzToasts.clear()
+    }
+
     @Test
     fun theMeterRunsOnlyWhileTheCardIsOpen() {
         val backend = FakeAudioFx()

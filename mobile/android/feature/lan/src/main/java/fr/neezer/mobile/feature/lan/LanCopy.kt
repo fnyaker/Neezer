@@ -21,6 +21,12 @@ import uniffi.nz_ffi.LanUrgencyFfi
  * Réglages*).
  */
 
+/** A device's name holds 64 characters (`lib/lan.js#NAME_MAX`). */
+const val DEVICE_NAME_MAX = 64
+
+/** What the rename field keeps of what was typed or pasted: one line, [DEVICE_NAME_MAX] characters. */
+fun deviceNameDraft(typed: String): String = typed.replace('\n', ' ').take(DEVICE_NAME_MAX)
+
 /** The four tolerated qualities, in the note's own order (`lan.tolerated`). */
 val TOLERATED_CHOICES: List<Pair<String, String>> = listOf(
     "FLAC" to "FLAC",

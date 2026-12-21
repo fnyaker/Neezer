@@ -330,14 +330,9 @@ export const actions = [
       await openPlaylist(page, base, ids.small);
     },
     async run({ page, ids }) {
-      // The Library's mount sends `GET /me/favorites` and `GET /upload/usage`
-      // in the same tick (Library.svelte:421-425), and which reaches the
-      // server first is a race (1 run in 4 had them the other way round).
-      // Their order means nothing, but a contract is a sequence: the
-      // favourites read is held in the browser until the usage read has been
-      // answered (the usual order), so every run records the same list. Both
-      // are still sent and recorded, with their real headers.
-      await holdUntil(page, "/api/me/favorites", answered(page, "GET", "/api/upload/usage"));
+      // The Library this lands on reads only the leaf it shows (lot 4,
+      // library/open-*): its mount no longer races `/me/favorites` against
+      // `/upload/usage`, so nothing has to be held to pin their order.
       await playlistActions(page).click();
       await menuItem(page, "Supprimer la playlist").click();
       const gone = answered(page, "DELETE", `/playlist/${ids.small}`);

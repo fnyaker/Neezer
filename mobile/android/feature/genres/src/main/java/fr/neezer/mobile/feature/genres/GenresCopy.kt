@@ -42,6 +42,24 @@ internal object GenresCopy {
     fun countLabel(count: Int, one: String, many: String) =
         "$count ${if (count > 1) many else one}"
 
+    /** The « × » of a search field (`type="search"` on the web). */
+    const val CLEAR_SEARCH = "Effacer la recherche"
+
+    /** A genre's name holds 48 characters, as `GenreTree.svelte`'s `maxlength="48"`. */
+    const val TAG_NAME_MAX = 48
+
+    /** What a name field keeps of what was typed or pasted: one line, [TAG_NAME_MAX] characters. */
+    fun tagName(typed: String): String = typed.replace('\n', ' ').take(TAG_NAME_MAX)
+
+    /**
+     * Whether « Enregistrer » on a rename has anything to send: a name that only
+     * gained spaces is the same genre, and asks nothing of the server.
+     */
+    fun renamed(old: String, typed: String): Boolean {
+        val next = typed.trim()
+        return next.isNotEmpty() && next != old.trim()
+    }
+
     // -- la bibliothèque -----------------------------------------------------
     const val LIBRARY_TITLE = "Votre vocabulaire"
     const val NEW_TAG = "Nouveau genre"

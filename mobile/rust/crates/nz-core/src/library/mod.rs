@@ -1150,12 +1150,17 @@ impl Core {
     /// into its cache first: a `content://` address is not a path); the server
     /// imports it on the spot as one of « Mes fichiers ». One file per call, so
     /// the screen counts « 2 / 5 » and a failure costs one file. Sent on the
-    /// Bulk lane: it yields to what is playing (rule 1).
+    /// Bulk lane: it yields to what is playing (rule 1) — on the DEVICE. The
+    /// server is not told « background » (`Api::upload_file_asked`): it would
+    /// answer « busy » once the bytes had crossed the link, and the file would
+    /// fail. The SPA sends each file the same way (`Library.svelte#onFiles`).
     pub async fn upload_file(&self, path: &str, name: &str) -> Result<UploadOutcome, CoreError> {
         let api = self.api()?;
         let api = Arc::new(api.with_tag(TAG_LIBRARY));
         let before = traffic(&api);
-        let answer = api.upload_file(std::path::Path::new(path), name).await;
+        let answer = api
+            .upload_file_asked(std::path::Path::new(path), name)
+            .await;
         note_traffic(self, &api, before);
         let body = answer?;
         // « Mes fichiers » and the quota changed: the copies on disk are stale.

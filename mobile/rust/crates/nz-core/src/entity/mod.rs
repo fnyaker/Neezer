@@ -429,6 +429,13 @@ impl Core {
         wire::album(id, &store::read(self, store::ALBUM, id)?).ok()
     }
 
+    /// The album page's body as this device last kept it — disk only, for the
+    /// page's « Télécharger » (`offline::sets::resolve_shown`): the titles the
+    /// screen shows, never asked for again.
+    pub(crate) fn album_page_copy(&self, id: &str) -> Option<String> {
+        store::read(self, store::ALBUM, id)
+    }
+
     /// `GET /api/album/<id>` — ONE request; kept for the next visit.
     pub async fn album(&self, id: &str) -> Result<AlbumData, CoreError> {
         let api = self.api()?.with_tag(TAG_ENTITY);

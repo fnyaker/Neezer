@@ -157,11 +157,12 @@ data class FolderOptionView(val id: String, val title: String, val count: Int)
  * [LibraryService] and [LibraryPlayer] — `LibraryModelTest` proves each one on the
  * JVM with a fake: no JNA, no `.so`, no device.
  *
- * - **One leaf is ONE request.** The SPA loads the favourites, the playlists, the
- *   local files and the upload usage together on mount, whatever leaf is open;
- *   the phone opens one leaf and pays only for it (8 000 favourites: 1 request
- *   cold, 0 before a warm open paints, then one background refresh — the SPA's
- *   own `loadMyFavorites`).
+ * - **One leaf is ONE request.** The SPA used to load the favourites, the
+ *   playlists and the upload usage together on mount, whatever leaf was open;
+ *   both apps now read what the opened leaf shows and nothing else (lot 4,
+ *   contracts `library/open-*`, `nz-core/tests/wire_library.rs`): 8 000
+ *   favourites cost 1 request cold, 0 before a warm open paints, then one
+ *   background refresh — the SPA's own `loadMyFavorites`.
  * - **The copy paints, the request replaces it** (`screenFlow`): a dead link keeps
  *   the copy and the screen says « Hors ligne · version mémorisée »; with nothing,
  *   the cause and « Réessayer ».

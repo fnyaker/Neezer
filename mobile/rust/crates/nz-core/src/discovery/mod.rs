@@ -620,6 +620,9 @@ struct Session {
     /// a group expanded reads memory, not the whole file again — and still
     /// answers when the disk copy is gone (MOBILERS02-O1).
     releases: Option<ReleasesData>,
+    /// When that feed was last READ from the server (`Releases.svelte`'s
+    /// `feedAt`): younger than [`FEED_FRESH_SECS`], a visit asks nothing.
+    releases_at: Option<Instant>,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Session>> {
@@ -644,6 +647,18 @@ pub(crate) fn age_recap_years(core: &Core) {
     }
 }
 
+/// Test hook: makes the session's feed older than its five minutes.
+#[cfg(test)]
+pub(crate) fn age_releases(core: &Core) {
+    let key = session_key(core);
+    let mut sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(session) = sessions.get_mut(&key)
+        && let Some(at) = &mut session.releases_at
+    {
+        *at = Instant::now() - Duration::from_secs(FEED_FRESH_SECS + 1);
+    }
+}
+
 impl Core {
     // -- Nouveautés ---------------------------------------------------------
 
@@ -664,6 +679,17 @@ impl Core {
         Some(feed)
     }
 
+    /// The feed the session read less than [`FEED_FRESH_SECS`] ago.
+    fn fresh_releases(&self) -> Option<ReleasesData> {
+        let key = session_key(self);
+        let sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
+        let session = sessions.get(&key)?;
+        session
+            .releases_at
+            .filter(|at| at.elapsed() < Duration::from_secs(FEED_FRESH_SECS))
+            .and(session.releases.clone())
+    }
+
     /// Keeps `feed` as the one the screen holds (see [`Session::releases`]).
     fn hold_releases(&self, feed: &ReleasesData) {
         let key = session_key(self);
@@ -682,7 +708,15 @@ impl Core {
     /// The snapshot is written with the badge CLEARED once it has been marked
     /// seen, so a later back navigation does not announce the same releases
     /// twice, while the answer returned here still carries this visit's count.
+    ///
+    /// A feed read less than [`FEED_FRESH_SECS`] ago is the answer, with NO
+    /// request (`Releases.svelte#onMount`: the module's feed younger than
+    /// `FEED_FRESH_MS`); its badge is already cleared. Contracts
+    /// `search/releases-reopen` and `search/release-shelf`: 0 requests.
     pub async fn releases(&self) -> Result<ReleasesData, CoreError> {
+        if let Some(feed) = self.fresh_releases() {
+            return Ok(feed);
+        }
         let api = wire::tagged(self)?;
         let before = wire::totals(&api);
         let answer = async {
@@ -699,6 +733,12 @@ impl Core {
             let mut kept = data.clone();
             kept.unseen = 0;
             self.hold_releases(&kept);
+            sessions()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .entry(session_key(self))
+                .or_default()
+                .releases_at = Some(Instant::now());
             if let Err(cause) = wire::write_snapshot(self, "releases", &kept) {
                 tracing::debug!(%cause, "the releases feed was not kept");
             }
@@ -846,8 +886,9 @@ impl Core {
         answer
     }
 
-    /// The kept years while younger than `recapyears.js`'s TTL.
-    fn fresh_recap_years(&self) -> Option<RecapYearsData> {
+    /// The kept years while younger than `recapyears.js`'s TTL (the home's card
+    /// reads the same memo: one `/years` per ten minutes, whatever the screen).
+    pub(crate) fn fresh_recap_years(&self) -> Option<RecapYearsData> {
         let key = session_key(self);
         let sessions = sessions().lock().unwrap_or_else(|err| err.into_inner());
         sessions
@@ -859,7 +900,10 @@ impl Core {
 
     /// `GET /api/recap/years` on `api`, kept for the TTL. The caller books the
     /// traffic (one booking per call, so a concurrent read is not counted twice).
-    async fn fetch_recap_years_on(&self, api: &Api) -> Result<RecapYearsData, CoreError> {
+    pub(crate) async fn fetch_recap_years_on(
+        &self,
+        api: &Api,
+    ) -> Result<RecapYearsData, CoreError> {
         let key = session_key(self);
         let years = wire::fetch_recap_years(api).await?;
         let data = RecapYearsData::from_answer(&years);
@@ -2445,6 +2489,8 @@ mod lot_tests {
     async fn a_dead_link_opens_no_socket_and_the_feed_still_paints() {
         let (server, _dir, core) = testing::configured().await;
         core.releases().await.expect("one good visit");
+        // Past the feed's five minutes: the visit would ask.
+        super::age_releases(&core);
         server.forget();
         let before = server.accepted();
         core.set_network(NetworkState::None);
@@ -2456,6 +2502,24 @@ mod lot_tests {
         assert_eq!(server.accepted(), before, "not one socket was opened");
         assert_eq!(server.count(), 0);
         assert!(core.cached_releases().is_some(), "the copy is what is kept");
+    }
+
+    /// `Releases.svelte#onMount`: a visit within `FEED_FRESH_MS` (5 min) of the
+    /// last read is the feed in memory, 0 requests; past it, `GET` again (the
+    /// badge was cleared, so no `POST /releases/seen`). The phone asked on
+    /// every visit (contract `search/releases-reopen`).
+    #[tokio::test]
+    async fn a_second_visit_within_five_minutes_asks_nothing() {
+        let (server, _dir, core) = testing::configured().await;
+        core.releases().await.expect("one good visit");
+        server.forget();
+        let again = core.releases().await.expect("the feed in memory");
+        assert_eq!(server.count(), 0, "a fresh feed costs nothing");
+        assert_eq!(again.unseen, 0, "the badge was cleared on the first visit");
+        assert!(!again.tracks.is_empty());
+        super::age_releases(&core);
+        core.releases().await.expect("a stale feed is read again");
+        assert!(server.count() >= 1, "past five minutes the server is asked");
     }
 
     /// A shelf page and a group's titles come from the feed the first screen

@@ -701,6 +701,38 @@ def seed_member_playlist(app, role="editor"):
         return {"id": str(pl.id), "owner": "proprio", "role": role}
 
 
+# -- library wire contracts --
+def seed_history_events(app, count):
+    """``count`` listens of ``bench`` on a FIXED clock (one a minute from
+    2025-06-01 12:00), cycled over the first 12 titles, one skip in five: the
+    Historique's pages (``--history-events``). Fixed, so a page's cursor
+    (``before``, ``before_id``) is the same value in every run and a wire
+    contract can hold it."""
+    import datetime as _dt
+
+    from neezer.db import ListenEvent, Track, User, db
+
+    with app.app_context():
+        admin = User.get(name="bench")
+        played = list(Track.select().order_by(Track.id).limit(12))
+        start = _dt.datetime(2025, 6, 1, 12, 0)
+        rows = [
+            {
+                "user": admin.id,
+                "track": played[i % len(played)].id,
+                "at": start + _dt.timedelta(minutes=i),
+                "listened": 187,
+                "outcome": -1 if i % 5 == 0 else 1,
+                "source": "bench",
+            }
+            for i in range(count)
+        ]
+        with db.atomic():
+            for i in range(0, len(rows), 150):
+                ListenEvent.insert_many(rows[i : i + 150]).execute()
+# -- end of library flags --
+
+
 # -- the track menu's wire contracts (docs/parity/06-track-actions.md) --------
 
 
@@ -1466,6 +1498,17 @@ def main():
         "« Ajouter aux favoris » (trackmenu.js#buildEntityMenu); no provider is called",
     )
     # -- end of the track menu's flags --
+    # -- library wire contracts --
+    ap.add_argument(
+        "--history-events",
+        type=int,
+        default=0,
+        metavar="N",
+        help="seed N listens of 'bench' over the 12 seeded titles, one a minute from "
+        "2025-06-01 12:00, one skip in five (docs/parity/02-library-offline.md A9-A11): more than one "
+        "page of Historique (50), so « Charger plus » and the filters have rows to ask for",
+    )
+    # -- end of library flags --
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
@@ -1614,6 +1657,8 @@ def main():
     if args.lost_upload or args.deezer_playlist:
         print("seeding the track menu's targets…", file=sys.stderr)
         seed_track_actions(app, ids, args.lost_upload, args.deezer_playlist)
+    if args.history_events:
+        seed_history_events(app, args.history_events)
     # Each request opens its own connection (web.py), as the server does.
     from neezer.db import close_connection
 

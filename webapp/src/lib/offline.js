@@ -656,13 +656,47 @@ function shown(owner, id, size) {
   downloadsSize.update((n) => n + size);
 }
 
-// Download `track` to the device at `quality` (e.g. "FLAC", "OPUS_320").
-// Returns true on success. Idempotent: a track already stored is skipped.
-export async function downloadTrack(track, quality, onProgress = null) {
+// What a device download tells the SERVER (CLAUDE.md rule 1): nobody is
+// listening to these bytes. `X-NS-Background` keeps it to the server's
+// background share and off its « someone is listening » mark
+// (`web.py#note_listening`), so library work and the person's own plays never
+// queue behind it; `X-NS-Download` says it is a title the person asked to KEEP,
+// which a background prefetch is not (`webui/youtube.py#stream_cold`). The
+// native app has sent both since its first downloader (nz-api `Lane::Bulk`).
+// Before, a download was a foreground stream: four of them in parallel took
+// four request threads that a tapped track then waited behind.
+export const DOWNLOAD_HEADERS = Object.freeze({ "X-NS-Background": "1", "X-NS-Download": "1" });
+
+// A background request for a title the server has not archived yet is answered
+// `503 + Retry-After: 30` (the archive is queued, nothing is held), and a busy
+// server answers `503 + Retry-After: 5`: « later », never a verdict. The wait is
+// the server's own `Retry-After`, doubled per attempt, capped at 10 min; the
+// 8th « later » is a failure with its cause (~36 min of trying, never a storm,
+// rule 3). The same policy as the native queue (nz-offline `RetryPolicy`).
+export const DEFER_FLOOR_MS = 1000;
+export const DEFER_CAP_MS = 600_000;
+export const DEFER_ATTEMPTS = 8;
+
+/** The wait after « later » number `attempt` (1-based), in ms. */
+export function deferDelay(attempt, retryAfterS) {
+  const asked = Math.max(DEFER_FLOOR_MS, (Number(retryAfterS) || 0) * 1000);
+  return Math.min(DEFER_CAP_MS, asked * 2 ** Math.min(16, Math.max(0, attempt - 1)));
+}
+
+/** Whether a refused stream means « ask again later » (and how soon). */
+function laterOf(e) {
+  const status = e && e.status;
+  if ((status === 503 || status === 409) && e.retryAfter) return e.retryAfter;
+  return null;
+}
+
+// ONE attempt at a title: `{ ok: true }`, `{ ok: false, cause }` or
+// `{ later: seconds, cause }` (the server asked to come back).
+export async function downloadOnce(track, quality, onProgress = null) {
   const id = trackKey(track);
   const owner = activeOwner();
-  if (!owner) return false;
-  if (isDownloaded(id) || get(downloading).has(id)) return true;
+  if (!owner) return { ok: false, cause: "no account" };
+  if (isDownloaded(id) || get(downloading).has(id)) return { ok: true };
   setDownloading(id, true);
   const t0 = Date.now();
   logInfo("download", `start ${id} "${track.title || ""}" q=${quality || "default"}`);
@@ -687,11 +721,13 @@ export async function downloadTrack(track, quality, onProgress = null) {
       });
       await done(t);
       shown(owner, id, size);
-      await cacheCover(track.album?.cover, trackRef(track));
+      await cacheCover(track.album?.cover, trackRef(track), true);
       logInfo("download", `ok ${id} ${(size / 1048576).toFixed(1)} MB in ${Date.now() - t0}ms (app storage)`);
-      return true;
+      return { ok: true };
     }
-    const { blob } = await fetchYielding(api.streamUrl(trackRef(track), quality), onProgress);
+    const { blob } = await fetchYielding(api.streamUrl(trackRef(track), quality), onProgress, {
+      headers: DOWNLOAD_HEADERS,
+    });
     // An empty body is not a download: it would be listed, and never play.
     if (!blob.size) throw new Error("empty body");
 
@@ -716,18 +752,39 @@ export async function downloadTrack(track, quality, onProgress = null) {
     await done(t);
 
     shown(owner, id, blob.size);
-    // Also cache the archived cover so the pochette shows offline.
-    await cacheCover(track.album?.cover, trackRef(track));
+    // Also cache the archived cover so the pochette shows offline — in the
+    // background too: it belongs to the download, not to a screen.
+    await cacheCover(track.album?.cover, trackRef(track), true);
     logInfo("download", `ok ${id} ${(blob.size / 1048576).toFixed(1)} MB in ${Date.now() - t0}ms`);
-    return true;
+    return { ok: true };
   } catch (e) {
+    const cause = e && e.name === "QuotaExceededError" ? "device storage full" : String((e && e.message) || e);
+    const later = laterOf(e);
+    if (later) {
+      logInfo("download", `later ${id} after ${Date.now() - t0}ms: ${cause} (Retry-After ${later} s)`);
+      return { later, cause };
+    }
     // This is the line that was missing: a download that fails only ever
     // surfaced as a toast, so nothing about WHY reached the log.
-    logInfo("download", `FAILED ${id} after ${Date.now() - t0}ms: ${e && e.name === "QuotaExceededError" ? "device storage full" : String(e && e.message || e)}`,
-            null, { important: true });
-    return false;
+    logInfo("download", `FAILED ${id} after ${Date.now() - t0}ms: ${cause}`, null, { important: true });
+    return { ok: false, cause };
   } finally {
     setDownloading(id, false);
+  }
+}
+
+// Download `track` to the device at `quality` (e.g. "FLAC", "OPUS_320").
+// Returns true on success. Idempotent: a track already stored is skipped. A
+// « later » answer is waited out here (`deferDelay`), at most DEFER_ATTEMPTS
+// times; a SET does better and asks the next titles meanwhile
+// (`actions.js#downloadTracks`).
+export async function downloadTrack(track, quality, onProgress = null, opts = {}) {
+  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  for (let attempt = 1; ; attempt++) {
+    const r = await downloadOnce(track, quality, onProgress);
+    if (!r.later) return !!r.ok;
+    if (attempt >= DEFER_ATTEMPTS) return false;
+    await sleep(deferDelay(attempt, r.later));
   }
 }
 

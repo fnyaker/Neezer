@@ -134,6 +134,13 @@ class HomeModelTest {
             return listOf(HomeFixtures.row("Nouveau", 0))
         }
 
+        val levelReads = mutableListOf<Double>()
+
+        override suspend fun suggestionsAt(level: Double): List<TrackRow> {
+            levelReads += level
+            return listOf(HomeFixtures.row("Au niveau", 0))
+        }
+
         var recent: List<uniffi.nz_ffi.RecentAlbumData> = emptyList()
         var recentCalls = 0
 
@@ -549,5 +556,65 @@ class HomeModelTest {
         // for ONCE (a second call would be the eighth request of a cold home).
         assertEquals(1, service.styleCalls)
         assertEquals(1, model.state.value.styles.size)
+    }
+
+    /**
+     * `discovery.js#settle`: a level chosen on the home also reads « Pour toi »
+     * again at it (`GET /recommend?d=<lv>`, no seed), and the rows are replaced.
+     * The phone kept the old level's rows until the next home open.
+     */
+    @Test
+    fun aLevelChosenReadsPourToiAgainAtIt() {
+        val harness = Harness()
+        val model = harness.loaded()
+        model.chooseDiscovery(0.625)
+        assertEquals(listOf(0.625), harness.service.levelReads)
+        assertEquals(1, harness.service.levelSaves)
+        assertEquals("Au niveau", model.state.value.data!!.reco.single().title)
+        assertEquals("no seeded « Autres suggestions »", 0, harness.service.suggestionCalls)
+    }
+
+    /** The panel's stops save the web's values: 0, then the middle of each band. */
+    @Test
+    fun theTuneStopsSaveTheWebsLevels() {
+        assertEquals(0.0, HomeModel.tuneLevel(0, 0.0), 0.0)
+        assertEquals(0.375, HomeModel.tuneLevel(1, 0.25), 0.0)
+        assertEquals(0.625, HomeModel.tuneLevel(2, 0.5), 0.0)
+        assertEquals(0.875, HomeModel.tuneLevel(3, 0.75), 0.0)
+    }
+
+    /**
+     * The chips ask beside the sections, as the SPA's `StylePicker` mounts first:
+     * a home whose sections all fail still has its genres asked, once.
+     */
+    @Test
+    fun theStyleChipsAreAskedEvenWhenTheHomeFails() {
+        val service = FakeService(cached = null, fresh = { throw RuntimeException("Le serveur ne répond pas") })
+        val harness = Harness(service)
+        harness.loaded()
+        assertEquals(1, service.styleCalls)
+    }
+
+    /**
+     * The page shown again re-reads its sections like the web's second mount
+     * (`loadAll`), with no skeleton and no disk read; the chips are not asked
+     * again; a failure keeps the page, flagged.
+     */
+    @Test
+    fun aHomeShownAgainReadsItsSectionsWithoutASkeleton() {
+        val service = FakeService()
+        val harness = Harness(service)
+        val model = harness.loaded()
+        assertEquals(1, service.freshCalls)
+        model.revisit()
+        assertEquals("the sections again", 2, service.freshCalls)
+        assertEquals("no disk read, no skeleton", 1, service.cachedCalls)
+        assertEquals("the chips are the session's", 1, service.styleCalls)
+        assertTrue(model.state.value.screen is fr.neezer.mobile.bridge.ScreenState.Ready)
+
+        service.fresh = { throw RuntimeException("Le serveur ne répond pas") }
+        model.revisit()
+        val screen = model.state.value.screen as fr.neezer.mobile.bridge.ScreenState.Ready
+        assertTrue("the page stays, said to be the kept copy", screen.stale)
     }
 }

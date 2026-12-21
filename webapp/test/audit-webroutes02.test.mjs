@@ -205,7 +205,8 @@ test("library: a failed « Indisponibles » or « Téléchargés » read is a fa
   assert.match(fn(src, "loadOffline"), /catch/);
   assert.match(src, /<LoadFailed error=\{offlineError\}[^>]*on:retry=\{retryOffline\}/);
   // the uploads list is asked when its leaf opens, not on every open of the library
-  const mount = /onMount\(\(\) => \{\n    loadMyFavorites\(\);[\s\S]*?\}\);/.exec(src)[0];
-  assert.doesNotMatch(mount, /loadLocal\(\)/);
+  // (lot 4: the mount reads the playlists' store only; every leaf reads its own)
+  const mount = /onMount\(\(\) => \{\n    userPlaylists\(\);[\s\S]*?\}\);/.exec(src)[0];
+  assert.doesNotMatch(mount, /loadLocal\(\)|loadMyFavorites\(\)|loadUsage\(\)/);
   assert.match(src, /if \(tab === "local" && !localAsked\) loadLocal\(\);/);
 });

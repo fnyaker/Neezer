@@ -1,0 +1,26 @@
+{
+  "action": "library/open-albums",
+  "web": "webapp/src/routes/Library.svelte:334 loadAlbums",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/me/albums",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

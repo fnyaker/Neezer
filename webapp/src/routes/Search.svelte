@@ -363,7 +363,12 @@
     clearTimeout(timer);
     clearTimeout(trTimer);
     const term = q.trim();
-    if (scope !== "podcasts" || $isAdmin) run(term);
+    // The answer on screen IS this term's: Enter closes the keyboard and keeps
+    // the term, it does not ask the same list again (rule 3, same result
+    // cheaper; the phone's own rule — contract `search/enter-again`). A term
+    // still settling, in flight or failed is asked at once, as before.
+    const answeredHere = !!term && resultsFor === term && !loading && !loadError;
+    if ((scope !== "podcasts" || $isAdmin) && !answeredHere) run(term);
     runYoutube();
     if (scope === "podcasts") runTranscriptSearch(term, true);
     noteSearch(term);

@@ -80,9 +80,18 @@ pub const RECENT_MAX: usize = 5;
 /// `Search.svelte#TOP_TRACKS`: ten titles is the most that still reads as a
 /// shortlist on a phone; the rest is one tap away on the Titres tab.
 pub const TOP_TRACKS: usize = 10;
-/// The shortest term either search asks for (`Search.svelte`'s transcript gate
-/// and the phone's own debounce: "2 caractères minimum").
-pub const MIN_TERM: usize = 2;
+/// The shortest term the library search asks for: ONE character, the SPA's
+/// own (`Search.svelte#run` refuses only an empty term, so « n » is
+/// `GET /api/search?q=n`). Contract `search/one-letter`; the phone used to
+/// refuse under two characters (no request where the web sent one).
+pub const MIN_TERM: usize = 1;
+/// The shortest term the transcripts are searched for and a term is
+/// remembered for: two characters (`Search.svelte#runTranscriptSearch`,
+/// `#noteSearch`).
+pub const MIN_TRANSCRIPT_TERM: usize = 2;
+/// The car mode's search (native only, no web twin): two characters, as it
+/// always was — three letters already find their artist there.
+pub const MIN_CAR_TERM: usize = 2;
 
 /// Which branch of the screen a read is for. `Search.svelte` has two scopes
 /// ("Ma bibliothèque", "Podcasts") and the podcasts scope has two tabs
@@ -338,6 +347,16 @@ impl RadioPlan {
     }
 }
 
+/// The shortest term a scope's read asks for: one character for the library
+/// and the shows (`Search.svelte#run`), two for the transcripts
+/// (`#runTranscriptSearch`).
+pub fn min_term(scope: Scope) -> usize {
+    match scope {
+        Scope::Podcasts => MIN_TRANSCRIPT_TERM,
+        Scope::Library | Scope::Shows => MIN_TERM,
+    }
+}
+
 impl Core {
     /// The answer this device kept for `term` — disk only, no request.
     ///
@@ -350,7 +369,7 @@ impl Core {
     /// file, never a request).
     pub fn cached_search(&self, term: &str, scope: Scope, fallback: bool) -> Option<SearchData> {
         let term = term.trim();
-        if term.len() < MIN_TERM {
+        if term.chars().count() < min_term(scope) {
             return None;
         }
         wire::read_snapshot(self, term, scope).map(|stored| self.build(&stored, fallback))
@@ -372,7 +391,7 @@ impl Core {
         // A pasted playlist link is an IMPORT, not a query: the SPA answers
         // nothing at all for one (`Search.svelte#run`), so no request is spent on
         // a search that cannot answer.
-        if term.len() < MIN_TERM || link::playlist_link(term).is_some() {
+        if term.chars().count() < min_term(scope) || link::playlist_link(term).is_some() {
             return Ok(self.empty(term, scope));
         }
         let api = self.api()?;
@@ -413,7 +432,7 @@ impl Core {
     /// error, and the ordinary screen's kept order is never touched.
     pub async fn search_car(&self, term: &str) -> Result<SearchData, CoreError> {
         let term = term.trim();
-        if term.len() < MIN_TERM || link::playlist_link(term).is_some() {
+        if term.chars().count() < MIN_CAR_TERM || link::playlist_link(term).is_some() {
             return Ok(self.empty(term, Scope::Library));
         }
         let kept = || wire::read_car_snapshot(self, term).map(|kept| self.build(&kept, false));
@@ -455,7 +474,7 @@ impl Core {
     /// first, so the woven list is never half a list.
     pub async fn youtube_hits(&self, term: &str) -> Result<SearchData, CoreError> {
         let term = term.trim();
-        if term.len() < MIN_TERM {
+        if term.is_empty() {
             return Ok(self.empty(term, Scope::Library));
         }
         if wire::read_snapshot(self, term, Scope::Library).is_none() {
@@ -512,7 +531,7 @@ impl Core {
             term: term.to_owned(),
             ..WideYoutube::default()
         };
-        if term.len() < MIN_TERM {
+        if term.is_empty() {
             return answer;
         }
         let api = match self.api() {
@@ -589,7 +608,7 @@ impl Core {
     /// which is the SPA's own behaviour for a stale screen.
     pub async fn search_as_radio(&self, term: &str) -> Result<RadioPlan, CoreError> {
         let term = term.trim();
-        if term.len() < MIN_TERM {
+        if term.is_empty() {
             return Ok(RadioPlan::default());
         }
         if wire::read_snapshot(self, term, Scope::Library).is_none() {
@@ -646,7 +665,7 @@ impl Core {
     /// (`Search.svelte#noteSearch`).
     pub fn note_search(&self, term: &str) {
         let term = term.trim();
-        if term.chars().count() < MIN_TERM || link::playlist_link(term).is_some() {
+        if term.chars().count() < MIN_TRANSCRIPT_TERM || link::playlist_link(term).is_some() {
             return;
         }
         let mut terms = self.recent_searches();
@@ -1753,10 +1772,12 @@ mod lot_tests {
         assert_eq!(offline.failure, Some(YoutubeFailure::Offline));
         assert_eq!(server.accepted(), before, "not one socket");
 
-        let short = core.youtube_wide("d", true).await;
+        // `Search.svelte#runWide` refuses only an empty term (one letter is
+        // a search since the library's minimum is the web's one character).
+        let short = core.youtube_wide(" ", true).await;
         assert_eq!(
             short.failure, None,
-            "too short: nothing asked, nothing failed"
+            "an empty term: nothing asked, nothing failed"
         );
     }
 

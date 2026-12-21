@@ -897,6 +897,24 @@ impl Api {
         self.upload_form("/upload", "files", path, file_name).await
     }
 
+    /// [`Api::upload_file`] for a file the PERSON picked (« Importer des
+    /// fichiers audio »): the same `Bulk` lane on the device (a second of
+    /// quiet, one in flight: the send yields to what is playing, rule 1), but
+    /// no `X-NS-Background` to the server. A background request over the
+    /// server's share is refused « busy » (`webui/__init__.py`,
+    /// `_admit_by_priority`, 503) — for an upload, AFTER its bytes crossed the
+    /// link, and an upload is never replayed: the person's file failed for a
+    /// busy server. The SPA sends its uploads the same way (`Library.svelte`,
+    /// `onFiles`). `download_asked_to`'s rule, for the other direction.
+    pub async fn upload_file_asked(
+        &self,
+        path: &Path,
+        file_name: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        self.upload_form_with("/upload", "files", path, file_name, false)
+            .await
+    }
+
     /// ONE file streamed from disk as a one-part `multipart/form-data` body,
     /// `fd.append(field, file)` POSTed to `route` — what [`Api::upload_file`]
     /// does for `/upload`, for every route that takes a browser's `FormData`
@@ -914,6 +932,19 @@ impl Api {
         path: &Path,
         file_name: &str,
     ) -> Result<serde_json::Value, ApiError> {
+        self.upload_form_with(route, field, path, file_name, true)
+            .await
+    }
+
+    /// [`Api::upload_form`], saying `X-NS-Background` to the server or not.
+    async fn upload_form_with(
+        &self,
+        route: &str,
+        field: &str,
+        path: &Path,
+        file_name: &str,
+        background: bool,
+    ) -> Result<serde_json::Value, ApiError> {
         let boundary = format!(
             "neezer-{:016x}{:016x}",
             self.jitter(),
@@ -927,6 +958,7 @@ impl Api {
             field,
             file_name,
             boundary: &boundary,
+            background,
         };
         let result = self.upload_through(path, &wrapper, &form).await;
         let _ = tokio::fs::remove_file(&wrapper).await;
@@ -944,6 +976,7 @@ impl Api {
             field,
             file_name,
             boundary,
+            background,
         } = *form;
         let local = |error: std::io::Error| {
             ApiError::Invalid(format!("fichier illisible ({file_name}) : {error}"))
@@ -966,7 +999,7 @@ impl Api {
 
         let guard = self.gates.acquire(Lane::Bulk).await;
         let url = self.hop(self.endpoint(route))?;
-        let request = self
+        let mut request = self
             .http
             .request(Method::POST, url)
             .header(reqwest::header::ACCEPT, Want::Json.accept())
@@ -974,10 +1007,11 @@ impl Api {
                 reqwest::header::CONTENT_TYPE,
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .header(reqwest::header::CONTENT_LENGTH, length)
-            .header(BACKGROUND_HEADER, "1")
-            .timeout(deadline)
-            .body(reqwest::Body::from(file));
+            .header(reqwest::header::CONTENT_LENGTH, length);
+        if background {
+            request = request.header(BACKGROUND_HEADER, "1");
+        }
+        let request = request.timeout(deadline).body(reqwest::Body::from(file));
         self.stats.request(&self.tag, length);
         let mark = self.pin.as_ref().map(|pin| pin.mark());
         let response = send_off_caller(request)
@@ -2432,6 +2466,8 @@ struct Form<'a> {
     field: &'a str,
     file_name: &'a str,
     boundary: &'a str,
+    /// `X-NS-Background` on the request (see [`Api::upload_file_asked`]).
+    background: bool,
 }
 
 /// The bytes around the file of a one-part `multipart/form-data` body, as a

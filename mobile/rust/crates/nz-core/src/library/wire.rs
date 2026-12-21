@@ -130,25 +130,30 @@ pub(super) fn history_path(
     before_id: Option<i64>,
     limit: u32,
 ) -> String {
-    let mut path = format!("/history?limit={limit}");
-    if let Some(outcome) = outcome.filter(|value| !value.is_empty()) {
-        path.push_str("&outcome=");
-        path.push_str(&enc(outcome));
-    }
+    // The SPA's own order (`api.js#history`, one `URLSearchParams`): the
+    // cursor, the page size, the filter, then `summary`. The server reads them
+    // by name; the order is kept so the two apps' requests read the same in a
+    // log (docs/parity/02-library-offline.md A10).
+    let mut params: Vec<String> = Vec::new();
     // Both halves of the cursor travel together or not at all: one without the
     // other is a `400` on the server, and a half cursor would restart the list.
-    if let (Some(before), Some(id)) = (before, before_id) {
-        path.push_str("&before=");
-        path.push_str(&enc(before));
-        path.push_str("&before_id=");
-        path.push_str(&id.to_string());
-        // « Charger plus » (`api.js#history`, `summary: false`): the 30-day
-        // summary does not depend on the cursor, the first page already shows
-        // it and a later page's is thrown away, so the server is not asked to
-        // count the month again for every page.
-        path.push_str("&summary=0");
+    let cursor = before.zip(before_id);
+    if let Some((before, id)) = cursor {
+        params.push(format!("before={}", enc(before)));
+        params.push(format!("before_id={id}"));
     }
-    path
+    params.push(format!("limit={limit}"));
+    if let Some(outcome) = outcome.filter(|value| !value.is_empty()) {
+        params.push(format!("outcome={}", enc(outcome)));
+    }
+    // « Charger plus » (`api.js#history`, `summary: false`): the 30-day
+    // summary does not depend on the cursor, the first page already shows it
+    // and a later page's is thrown away, so the server is not asked to count
+    // the month again for every page.
+    if cursor.is_some() {
+        params.push("summary=0".to_owned());
+    }
+    format!("/history?{}", params.join("&"))
 }
 
 /// `GET /api/history?…` — the caller's own listens, newest first, with the
@@ -631,7 +636,7 @@ mod tests {
         );
         assert_eq!(
             history_path(Some(""), Some("2026-11-17T20:58:00"), Some(8), 50),
-            "/history?limit=50&before=2026-11-17T20%3A58%3A00&before_id=8&summary=0",
+            "/history?before=2026-11-17T20%3A58%3A00&before_id=8&limit=50&summary=0",
             "a filter of \"\" is no filter, the timestamp is encoded, and a later page skips the summary"
         );
         assert_eq!(
