@@ -1,0 +1,35 @@
+{
+  "action": "search/releases-open",
+  "web": "webapp/src/routes/Releases.svelte:277 onMount → loadReleasesFeed",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/releases",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "POST",
+      "p": "/api/releases/seen",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

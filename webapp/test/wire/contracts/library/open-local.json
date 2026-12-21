@@ -1,0 +1,33 @@
+{
+  "action": "library/open-local",
+  "web": "webapp/src/routes/Library.svelte:470 loadLocal → loadUsage",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/me/local",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/upload/usage",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -66,6 +66,11 @@
   function playAllTracks() {
     if (allTracks?.length) player.playQueue(allTracks, 0, { kind: "artist", id });
   }
+  // « Mélanger »: the album page's shuffle on the artist's whole list — the
+  // rows the tab already holds, no request.
+  function shuffleAllTracks() {
+    if (allTracks?.length) player.shufflePlay(allTracks, { kind: "artist", id });
+  }
 
   // Sequence guard: a delayed earlier response (network / offline retries)
   // must not overwrite the page after a quick navigation to another artist.
@@ -249,6 +254,7 @@
       {:else}
         <div class="bar">
           <button class="btn btn-primary" on:click={playAllTracks}><Icon name="play" size={15} /> Tout lire</button>
+          <button class="btn btn-ghost" on:click={shuffleAllTracks}><Icon name="shuffle" size={16} /> Mélanger</button>
           <span class="count label-mono">{allTracks.length} titres</span>
         </div>
         <TrackList tracks={allTracks} context={{ kind: "artist", id }} numbered />

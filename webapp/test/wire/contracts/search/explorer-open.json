@@ -1,0 +1,26 @@
+{
+  "action": "search/explorer-open",
+  "web": "webapp/src/components/ExplorerStyles.svelte:341 loadStyles (Search.svelte's landing)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/explorer/styles",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

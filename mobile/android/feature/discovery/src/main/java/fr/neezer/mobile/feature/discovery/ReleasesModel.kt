@@ -86,7 +86,6 @@ class ReleasesModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var loading: Job? = null
-    private var seenSent = false
 
     /** Reads the feed: the device's copy, then the server's own answer. */
     fun load() {
@@ -185,20 +184,6 @@ class ReleasesModel(
                 return@launch
             }
             player.playList(withContext(io) { rows.all() }, start, CONTEXT_ALBUM, group.release.key)
-        }
-    }
-
-    /**
-     * Opening a shelf marks the feed seen — the SPA's own rule: the DISPLAYED
-     * count stays this visit's, the kept feed is cleared so a later back
-     * navigation does not announce the same releases twice.
-     */
-    fun seenOnShelf() {
-        if (seenSent || _state.value.data?.unseen == 0u) return
-        seenSent = true
-        scope.launch {
-            runCatching { withContext(io) { service.releasesSeen() } }
-                .onFailure { toast("Impossible de marquer les sorties comme vues : ${NzErrors.text(it)}") }
         }
     }
 

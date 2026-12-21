@@ -16,7 +16,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import fr.neezer.mobile.bridge.LoadWhenShown
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.EmptyState
@@ -72,7 +71,14 @@ fun HomeEntry(
     // SB2 : la page reste composée quand la personne change d'onglet, donc le
     // chargement est piloté par la visibilité (`LoadWhenShown`), pas par la
     // composition.
-    LoadWhenShown(visible, model) { model.load() }
+    //
+    // Each time it is shown again, the web's `onMount → loadAll`: the four
+    // sections are read again (`revisit`), the session's memos cost nothing.
+    val shownOnce = remember(model) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    LaunchedEffect(model, visible) {
+        if (!visible) return@LaunchedEffect
+        if (shownOnce.getAndSet(true)) model.revisit() else model.load()
+    }
 
     val state by model.state.collectAsState()
     // The player's steering moved the Flow (energy, genres, discovery): the

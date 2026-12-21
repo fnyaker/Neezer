@@ -50,6 +50,7 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzGlyph
+import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzRadius
 import fr.neezer.mobile.designsystem.NzSpacing
 import fr.neezer.mobile.designsystem.NzSwitch
@@ -146,6 +147,11 @@ fun SetupEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
                         label = "Port (facultatif)",
                         placeholder = "4533",
                         keyboard = KeyboardType.Number,
+                        // The last field: the keyboard's « OK » is « Vérifier le
+                        // serveur » (a `<form>`'s Entrée on the web's login); the
+                        // model asks nothing for an empty address or a probe in flight.
+                        imeAction = ImeAction.Done,
+                        onImeAction = { setup.check() },
                     )
                     Row(
                         Modifier.fillMaxWidth(),
@@ -434,6 +440,7 @@ private fun NzField(
         unfocusedLabelColor = Sillon.colors.dim,
         cursorColor = Sillon.colors.ac,
     )
+    var shown by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -450,10 +457,26 @@ private fun NzField(
         placeholder = { Text(placeholder, style = Sillon.type.bodySmall) },
         singleLine = true,
         textStyle = Sillon.type.body,
-        visualTransformation = if (secret) {
+        visualTransformation = if (secret && !shown) {
             PasswordVisualTransformation()
         } else {
             VisualTransformation.None
+        },
+        // « Afficher le mot de passe », the invitation page's eye (`Invite.svelte`'s
+        // `.reveal`, `InviteScreen`'s `NzGlyph.Eye`): a long password typed on a
+        // phone keyboard is checked before « Se connecter ».
+        trailingIcon = if (secret) {
+            {
+                NzIconButton(
+                    glyph = NzGlyph.Eye,
+                    contentDescription = revealLabel(shown),
+                    onClick = { shown = !shown },
+                    size = 17.dp,
+                    selected = shown,
+                )
+            }
+        } else {
+            null
         },
         keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = imeAction),
         keyboardActions = if (onImeAction == null) {
@@ -468,6 +491,10 @@ private fun NzField(
         shape = RoundedCornerShape(NzRadius.field),
     )
 }
+
+/** The eye's accessible name, as the web's `lib/reveal.js` writes it. */
+internal fun revealLabel(shown: Boolean): String =
+    if (shown) "Masquer le mot de passe" else "Afficher le mot de passe"
 
 /**
  * The Deezer login as a door any screen opens (`lib/nativeDeezer.js` on the web):

@@ -247,16 +247,18 @@ class ReleasesModelTest {
         assertEquals(1, player.played[2].start)
     }
 
-    /** Opening a shelf posts the badge ONCE, whatever the person does after. */
+    /**
+     * The badge is the visit's READ's business (`core.releases()` posts
+     * `/releases/seen` once when the feed carries one, `loadReleasesFeed`): the
+     * screen itself never posts it, so opening a shelf costs nothing (contract
+     * `search/release-shelf`: 0 requests; the phone posted it a second time).
+     */
     @Test
-    fun openingAShelfMarksTheFeedSeenOnce() = runTest {
+    fun theScreenNeverPostsTheBadgeItself() = runTest {
         val (model, service, _) = harness()
         model.load()
         advanceUntilIdle()
-        model.seenOnShelf()
-        model.seenOnShelf()
-        advanceUntilIdle()
-        assertEquals(1, service.seenPosts)
+        assertEquals(0, service.seenPosts)
     }
 
     /** An empty feed is the page's own "Rien de neuf", not a failure. */

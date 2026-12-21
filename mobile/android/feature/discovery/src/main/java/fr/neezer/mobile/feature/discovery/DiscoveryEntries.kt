@@ -52,10 +52,10 @@ fun ReleasesEntry(nav: NzNavigator, modifier: Modifier = Modifier) {
             toggleGroup = model::toggleGroup,
             favoriteGroup = model::favoriteGroup,
             toggleAll = model::toggleAll,
-            openShelf = { kind ->
-                model.seenOnShelf()
-                nav.go(AppLink.ReleaseShelf(shelfKindOrFirst(kind)))
-            },
+            // No `POST /releases/seen` here: the visit's own read already sent
+            // it when the feed carried a badge (`loadReleasesFeed`), and the
+            // web's shelf asks nothing (contract `search/release-shelf`).
+            openShelf = { kind -> nav.go(AppLink.ReleaseShelf(shelfKindOrFirst(kind))) },
             playGroupAt = model::playGroupAt,
             retry = model::retry,
             openRelease = { release -> nav.go(AppLink.Album(release.key)) },

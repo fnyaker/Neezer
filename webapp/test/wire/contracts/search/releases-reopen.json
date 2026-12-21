@@ -1,0 +1,18 @@
+{
+  "action": "search/releases-reopen",
+  "web": "webapp/src/routes/Releases.svelte:277 onMount (feed younger than FEED_FRESH_MS)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": []
+}

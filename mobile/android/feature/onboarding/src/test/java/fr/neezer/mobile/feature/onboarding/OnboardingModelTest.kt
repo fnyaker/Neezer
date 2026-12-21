@@ -346,6 +346,8 @@ class OnboardingModelTest {
         runCurrent()
         model.gotoAccountForStart()
         model.link("deezer", "un-arl")
+        // The keyboard's « OK » then the button still under the finger: ONE link.
+        model.link("deezer", "un-arl")
         runCurrent()
         assertEquals(listOf("link:deezer"), service.calls.filter { it == "link:deezer" })
         assertTrue(model.state.value.accountNotice!!.contains("démarré sur le serveur"))
@@ -365,7 +367,10 @@ class OnboardingModelTest {
         runCurrent()
         model.gotoAccountForStart()
         model.startImport("https://open.spotify.com/playlist/x")
+        // The keyboard's « OK » then « Importer »: ONE import started.
+        model.startImport("https://open.spotify.com/playlist/x")
         runCurrent()
+        assertEquals(1, service.calls.count { it == "startImport" })
         assertEquals(ImportState.READING, model.state.value.importJob!!.state)
         advanceTimeBy(1_501)
         runCurrent()

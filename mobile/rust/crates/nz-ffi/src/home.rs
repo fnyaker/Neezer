@@ -560,6 +560,16 @@ impl Screens {
             .map(rows_of)
             .map_err(NzError::from)
     }
+
+    /// « Pour toi » at the level just chosen: `/recommend?d=<level>`, no seed
+    /// (`Home.svelte`'s `onDiscoverySettled(lv => loadReco(lv))`).
+    pub async fn suggestions_at(&self, level: f64) -> Result<Vec<TrackRow>, NzError> {
+        self.core()
+            .suggestions_at(level)
+            .await
+            .map(rows_of)
+            .map_err(NzError::from)
+    }
 }
 
 #[cfg(test)]

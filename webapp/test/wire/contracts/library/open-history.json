@@ -1,0 +1,30 @@
+{
+  "action": "library/open-history",
+  "web": "webapp/src/routes/History.svelte:227 loadFirst",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/history",
+      "q": {
+        "limit": [
+          "50"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

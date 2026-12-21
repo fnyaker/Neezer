@@ -37,7 +37,8 @@
     playlistsError,
   } from "../lib/actions.js";
   import { listDownloads } from "../lib/offline.js";
-  import { api } from "../lib/api.js";
+  import { api, failureCause } from "../lib/api.js";
+  import { whenClear } from "../lib/netyield.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import { animate, fadeIn, DUR, EASE_CSS } from "../lib/motion.js";
   import { bytes as fmtBytes, isLocalId } from "../lib/format.js";
@@ -419,11 +420,18 @@
   let fileInput;
   let uploading = false;
 
+  // The library reads what the OPENED leaf shows, nothing else (the owner's
+  // rule, docs/parity/02-library-offline.md A1): `/me/favorites` costs the
+  // server two live Deezer round-trips and was read on every mount, on every
+  // leaf, with `/upload/usage` beside it — on a slow mobile link, the price of
+  // opening « Albums ». The favourites are the Titres leaf's (the header counts
+  // them once they are known), the quota bar is « Mes fichiers »'s. The list of
+  // playlists stays: it is the sidebar's store, 0 requests once filled.
+  // The native app has read one leaf per open since its first library (MB8).
   onMount(() => {
-    loadMyFavorites();
     userPlaylists();
-    loadUsage();
   });
+  $: if (tab === "favorites") loadMyFavorites();
 
   // Downloaded tracks come straight from IndexedDB, so this tab works offline.
   // Refreshed whenever the downloaded set changes (add / remove / evict), but
@@ -465,7 +473,9 @@
   // library.
   let localAsked = false;
   $: if (tab === "local" && !localAsked) loadLocal();
-  async function loadLocal() {
+  // The list, THEN its quota bar (the same order as after an upload, and the
+  // phone's): one leaf, one screenful of requests, never two racing.
+  async function loadLocal(freshUsage = false) {
     localAsked = true;
     localError = null;
     try {
@@ -473,29 +483,59 @@
     } catch (e) {
       if (local === null) localError = e;
     }
+    await loadUsage(freshUsage);
   }
   function retryLocal() {
     local = null;
     loadLocal();
   }
 
+  // « Importer des fichiers audio »: ONE file per request, one after the
+  // other, each started once the player lets go of the link (lib/netyield.js,
+  // CLAUDE.md rule 1: a send of minutes is background work). All the files in
+  // one multipart POST was one request of the whole selection's size: on a slow
+  // mobile link it starved the playing track for minutes, a failure lost every
+  // file, and a refusal said nothing of which. Per file, the button counts
+  // « 2 / 5 » and a failure names its file and its cause — the phone's own
+  // import (`LibraryImports.upload`). No `X-NS-Background`: the server would
+  // answer a background request « busy » AFTER its bytes crossed the link
+  // (`webui/__init__.py#_admit_by_priority`), and an upload is never replayed.
+  let uploadDone = 0;
+  let uploadTotal = 0;
   async function onFiles(e) {
     const files = [...(e.target.files || [])];
     e.target.value = ""; // allow re-selecting the same files later
     if (!files.length) return;
     uploading = true;
+    uploadDone = 0;
+    uploadTotal = files.length;
+    let count = 0;
+    let quota = false;
+    const skipped = [];
+    const failed = [];
     try {
-      const r = await api.upload(files);
-      if (r.count) toasts.push(`${r.count} fichier(s) importé(s)`);
-      if (r.quota_exceeded)
+      for (const file of files) {
+        await whenClear();
+        try {
+          const r = await api.upload([file]);
+          count += r.count || 0;
+          quota = quota || !!r.quota_exceeded;
+          if (r.skipped && r.skipped.length) skipped.push(...r.skipped);
+        } catch (err) {
+          failed.push(`${file.name} : ${err?.status === 413 ? err.message : failureCause(err)}`);
+        }
+        uploadDone++;
+      }
+      if (count) toasts.push(`${count} fichier(s) importé(s)`);
+      if (quota)
         toasts.push("Quota d'upload atteint : certains fichiers ont été refusés.", "error");
-      else if (r.skipped && r.skipped.length)
-        toasts.push(`${r.skipped.length} ignoré(s) (format non géré)`, "error");
-      await loadLocal();
-      await loadUsage(true);
-      choose("local");
-    } catch (e) {
-      toasts.push(e?.status === 413 ? e.message : "Échec de l'import", "error");
+      else if (skipped.length)
+        toasts.push(`${skipped.length} ignoré(s) (format non géré)`, "error");
+      for (const line of failed) toasts.push(`Échec de l'import de ${line}`, "error", 6000);
+      if (count) {
+        await loadLocal(true);
+        choose("local");
+      }
     } finally {
       uploading = false;
     }
@@ -648,6 +688,9 @@
     <button class="btn btn-icon add" on:click={addMenu} disabled={uploading || $syncing} aria-label="Ajouter à la bibliothèque">
       {#if uploading || $syncing}<span class="spin" data-motion="status"><Icon name="refresh" size={20} /></span>{:else}<Icon name="plus" size={20} />{/if}
     </button>
+    {#if uploading && uploadTotal > 1}
+      <span class="upload-count label-mono" role="status" aria-live="polite" in:fadeIn>{uploadDone} / {uploadTotal}</span>
+    {/if}
     {/if}
   </span>
   <input
@@ -660,7 +703,7 @@
   />
 </div>
 
-{#if usage && !usage.unlimited && usage.quota}
+{#if tab === "local" && usage && !usage.unlimited && usage.quota}
   <div class="quota">
     <div class="quota-bar"><span style={`transform:scaleX(${usagePct / 100})`} class:warn={usagePct > 90}></span></div>
     <span class="muted quota-txt label-mono">{fmtBytes(usage.used)} / {fmtBytes(usage.quota)} d'espace d'upload utilisé</span>
@@ -1103,6 +1146,12 @@
   .add .spin {
     display: grid;
     animation: spin 1s linear infinite;
+  }
+  .upload-count {
+    color: var(--dim);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    min-width: 4ch;
   }
   .quota {
     margin-top: 14px;

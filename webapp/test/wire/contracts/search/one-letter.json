@@ -1,0 +1,30 @@
+{
+  "action": "search/one-letter",
+  "web": "webapp/src/routes/Search.svelte:427 onInput → run (any non-empty term)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/search",
+      "q": {
+        "q": [
+          "n"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

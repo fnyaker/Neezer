@@ -65,6 +65,13 @@ interface HomeService {
     /** "Autres suggestions": `/recommend` again, new seed. */
     suspend fun moreSuggestions(): List<TrackRow>
 
+    /**
+     * « Pour toi » at a level just chosen: `/recommend?d=<level>`, no seed
+     * (`Home.svelte`'s `onDiscoverySettled`). A default so a fake that does
+     * not care still compiles.
+     */
+    suspend fun suggestionsAt(level: Double): List<TrackRow> = emptyList()
+
     /** « Écoutés récemment » as the device knows it now: no request. */
     fun recentAlbums(): List<RecentAlbumData> = emptyList()
 
@@ -107,6 +114,8 @@ class NzHomeService(private val screens: Screens) : HomeService {
     override suspend fun moodTracks(id: String): List<TrackRow> = screens.moodTracks(id)
 
     override suspend fun moreSuggestions(): List<TrackRow> = screens.moreSuggestions()
+
+    override suspend fun suggestionsAt(level: Double): List<TrackRow> = screens.suggestionsAt(level)
 
     override fun recentAlbums(): List<RecentAlbumData> = screens.recentAlbums()
 

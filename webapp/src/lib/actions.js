@@ -21,7 +21,8 @@ import {
   openFolders,
   notices,
 } from "./stores.js";
-import { downloadTrack, removeTrack, isDownloaded } from "./offline.js";
+import { downloadTrack, downloadOnce, deferDelay, DEFER_ATTEMPTS, removeTrack, isDownloaded } from "./offline.js";
+import { primeGains } from "./gaincache.js";
 import { trackEntityRef } from "./entity.js";
 import { reconcileList } from "./reconcile.js";
 import { cacheAge } from "./apicache.js";
@@ -1031,15 +1032,27 @@ export async function undownloadTrack(track) {
   toasts.push("Téléchargement retiré");
 }
 
-// How many track downloads to run in parallel for a whole album/playlist. The
-// server archives each in its own worker (see download_workers), so a few
-// concurrent requests cut the wait dramatically without swamping the device.
-const DL_CONCURRENCY = 4;
+// A whole album/playlist downloads ONE title at a time (rule 1: an offline
+// download is background work, `offline.js#DOWNLOAD_HEADERS`). It used to run
+// four in parallel as foreground streams: four request threads of the server
+// held while a tapped track waited, and four background slots would now be
+// refused « busy » (`webui/__init__.py#_admit_by_priority`, 503 + Retry-After:
+// 5) half the time. One at a time is also what a slow mobile link wants: the
+// first title is on the device after 1/N of the transfer instead of all of them
+// at the very end, and a cut link leaves whole titles, not four partials. The
+// native app's queue is serial for the same reason (nz-api `Lane::Bulk`, one in
+// flight).
+//
+// A title the server answers « later » (not archived yet: its archive is now
+// queued) goes BEHIND the list with its due time, so the next titles are asked
+// meanwhile — the native queue's rule (nz-offline `RetryPolicy`) — and the set
+// waits only when nothing else is left to ask.
+// `gaincache.js`'s own batch bound (the server caps one call too).
+const GAIN_BATCH = 100;
 
-// Download a set of tracks (fail-soft), a few at a time. Local-only and already
-// cached tracks are skipped. Used for whole albums / playlists.
-export async function downloadTracks(tracks, quality = null) {
+export async function downloadTracks(tracks, quality = null, opts = {}) {
   const q = quality || get(downloadQuality);
+  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const list = (tracks || []).filter(
     (t) => t && trackKey(t) && !isDownloaded(trackKey(t))
   );
@@ -1048,20 +1061,33 @@ export async function downloadTracks(tracks, quality = null) {
     return;
   }
   toasts.push(`Téléchargement de ${list.length} titre(s)…`);
-  // Bounded worker pool: DL_CONCURRENCY consumers pull from a shared cursor so
-  // several tracks archive + download at once instead of strictly one by one.
   let ok = 0;
-  let cursor = 0;
-  async function worker() {
-    for (;;) {
-      const i = cursor++;
-      if (i >= list.length) return;
-      if (await downloadTrack(list[i], q)) ok++;
+  const queue = list.map((track) => ({ track, attempts: 0, due: 0, primed: false }));
+  while (queue.length) {
+    // The first title that is due; else wait for the soonest one.
+    const at = queue.findIndex((item) => item.due <= Date.now());
+    if (at < 0) {
+      const soonest = Math.min(...queue.map((item) => item.due));
+      await sleep(Math.max(0, soonest - Date.now()));
+      continue;
+    }
+    // The gains the downloads will be stored with (offline.js#downloadOnce
+    // primes each title's): ONE request for the next GAIN_BATCH titles, not
+    // one per title — a 12-title playlist was 12 `POST /gains` between its
+    // streams.
+    if (!queue[at].primed) {
+      const next = queue.slice(at).filter((item) => !item.primed).slice(0, GAIN_BATCH);
+      next.forEach((item) => (item.primed = true));
+      await primeGains(next.map((item) => item.track)).catch(() => {});
+    }
+    const [item] = queue.splice(at, 1);
+    const r = await downloadOnce(item.track, q);
+    if (r.ok) ok++;
+    else if (r.later && ++item.attempts < DEFER_ATTEMPTS) {
+      item.due = Date.now() + deferDelay(item.attempts, r.later);
+      queue.push(item);
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(DL_CONCURRENCY, list.length) }, worker)
-  );
   toasts.push(
     ok === list.length ? `${ok} titre(s) téléchargé(s)` : `${ok}/${list.length} téléchargé(s)`,
     ok ? "info" : "error"

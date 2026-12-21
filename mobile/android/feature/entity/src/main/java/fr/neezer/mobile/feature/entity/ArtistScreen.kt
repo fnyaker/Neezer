@@ -110,6 +110,8 @@ data class ArtistActions(
     /** « Suivre » / « Ne plus suivre ». */
     val favorite: () -> Unit = {},
     val playAllTracks: () -> Unit = {},
+    /** « Mélanger » under the « Titres » tab: the same list, shuffled once. */
+    val shuffleTracks: () -> Unit = {},
     val playTrack: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
@@ -557,15 +559,19 @@ private fun LazyListScope.artistTracks(
         return
     }
     item(key = "tracks-bar") {
-        Row(
-            modifier = pad.padding(vertical = NzSpacing.s),
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // A wrapping row (`ActionRow`): « Tout lire », « Mélanger » and the count
+        // share one line at 360 dp, and wrap rather than squeeze at 200 %.
+        ActionRow(modifier = pad.padding(vertical = NzSpacing.s)) {
             NzButton(
                 text = "Tout lire",
                 onClick = actions.playAllTracks,
                 glyph = NzGlyph.Play,
+            )
+            NzButton(
+                text = "Mélanger",
+                onClick = actions.shuffleTracks,
+                glyph = NzGlyph.Shuffle,
+                kind = NzButtonKind.Secondary,
             )
             Text(
                 text = titresLabel(count),

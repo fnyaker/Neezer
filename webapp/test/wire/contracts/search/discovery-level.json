@@ -1,0 +1,40 @@
+{
+  "action": "search/discovery-level",
+  "web": "webapp/src/lib/discovery.js:84 settle (PUT) + Home.svelte:224 onDiscoverySettled → loadReco",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "unordered": true,
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/recommend",
+      "q": {
+        "d": [
+          "0.63"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "PUT",
+      "p": "/api/discover/prefs",
+      "q": {},
+      "b": [
+        "level"
+      ],
+      "h": {}
+    }
+  ]
+}

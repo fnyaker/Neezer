@@ -280,6 +280,58 @@ class AdminModelTest {
         assertEquals(null, model.state.links["i-new"])
     }
 
+    /**
+     * `InviteSheet.svelte#requestClose`: the fresh link is shown ONCE, so
+     * « Fermer » before it was copied or shared asks « Fermer sans copier le
+     * lien ? » — « Annuler » keeps it on screen, « Fermer quand même » drops it;
+     * once copied (or shared) « Fermer » closes at once. No request either way.
+     */
+    @Test
+    fun closing_a_fresh_link_before_it_left_asks_first() = runTest {
+        val service = FakeAdminService()
+        val model = model(service)
+        model.open(AdminModel.SECTION_USERS)
+        model.openInvite()
+        model.createInvite("Sacha", AdminCopy.INVITE_DEFAULT_TTL)
+        val url = model.state.issuedUrl
+        assertNotNull(url)
+        service.calls.clear()
+
+        model.requestCloseIssued()
+        assertTrue("it asks", model.state.confirmCloseIssued)
+        assertEquals("the link stays", url, model.state.issuedUrl)
+
+        model.cancelCloseIssued()
+        assertFalse(model.state.confirmCloseIssued)
+        assertEquals(url, model.state.issuedUrl)
+
+        model.markIssuedDelivered()
+        model.requestCloseIssued()
+        assertNull("copied: « Fermer » closes", model.state.issuedUrl)
+        assertNull(model.state.sheet)
+        assertFalse(model.state.issuedDelivered)
+
+        // A second link starts undelivered again, and « Fermer quand même » drops it.
+        model.openInvite()
+        model.createInvite("Lou", AdminCopy.INVITE_DEFAULT_TTL)
+        model.requestCloseIssued()
+        assertTrue(model.state.confirmCloseIssued)
+        model.dismissIssued()
+        assertNull(model.state.issuedUrl)
+        assertFalse(model.state.confirmCloseIssued)
+        assertEquals("asking and closing send nothing", 2, service.calls.size)
+        assertTrue(service.calls.all { it == "createInvite" })
+    }
+
+    @Test
+    fun the_share_sheet_carries_the_web_sentence_then_the_link() {
+        assertEquals("Invitation Neezer", AdminCopy.INVITE_SHARE_TITLE)
+        assertEquals(
+            "Créez votre compte Neezer avec ce lien.\nhttps://neezer.example/invite/abc",
+            AdminCopy.inviteShareBody("https://neezer.example/invite/abc"),
+        )
+    }
+
     /** Sans copie, la cause est nommée et « Réessayer » refait UNE tentative. */
     @Test
     fun without_a_copy_the_cause_is_named_and_retry_asks_again() = runTest {

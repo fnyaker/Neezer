@@ -1,0 +1,47 @@
+{
+  "action": "library/upload",
+  "web": "webapp/src/routes/Library.svelte:507 onFiles (one file per request)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/upload",
+      "q": {},
+      "b": "form",
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/upload",
+      "q": {},
+      "b": "form",
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/local",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/upload/usage",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -3,6 +3,12 @@ package fr.neezer.mobile.feature.admin
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import fr.neezer.mobile.designsystem.NzEase
+import fr.neezer.mobile.designsystem.NzDur
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -757,11 +763,38 @@ private fun InviteSheet(model: AdminModel, state: AdminModel.State, source: Admi
                     text = "Copier le lien",
                     onClick = {
                         copyToClipboard(context, issued)
+                        model.markIssuedDelivered()
                         model.notify("Lien copié")
                     },
                     glyph = NzGlyph.Copy,
                 )
-                NzButton(text = "Fermer", onClick = model::dismissIssued, kind = NzButtonKind.Secondary)
+                // `InviteSheet.svelte#share`: the system share sheet (a message,
+                // a mail…). A share that could not open says so, as the web's
+                // « Le partage a échoué. »
+                NzButton(
+                    text = "Partager",
+                    onClick = {
+                        if (shareInvite(context, issued)) model.markIssuedDelivered() else model.notify("Le partage a échoué.")
+                    },
+                    glyph = NzGlyph.Share,
+                    kind = NzButtonKind.Secondary,
+                )
+                NzButton(text = "Fermer", onClick = model::requestCloseIssued, kind = NzButtonKind.Ghost)
+            }
+            // The link exists in this answer only: closing before it left the
+            // sheet asks first (the web's `confirmClose`).
+            AnimatedVisibility(
+                visible = state.confirmCloseIssued,
+                enter = fadeIn(Sillon.motion.fast()),
+                exit = fadeOut(Sillon.motion.tween(NzDur.Fast, NzEase.Exit)),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                    AdminHint(AdminCopy.CLOSE_UNCOPIED, warn = true)
+                    AdminActions {
+                        NzButton(text = "Annuler", onClick = model::cancelCloseIssued, kind = NzButtonKind.Secondary)
+                        NzButton(text = AdminCopy.CLOSE_ANYWAY, onClick = model::dismissIssued, kind = NzButtonKind.Ghost)
+                    }
+                }
             }
             return@AdminCard
         }
@@ -920,6 +953,27 @@ private fun ConfirmSheet(model: AdminModel, state: AdminModel.State, sheet: Admi
             )
             NzButton(text = "Annuler", onClick = model::closeSheet, kind = NzButtonKind.Secondary)
         }
+    }
+}
+
+/**
+ * The system share sheet on a fresh invitation link (`navigator.share` in
+ * `InviteSheet.svelte`, the same title and sentence). False when no app could
+ * take it.
+ */
+internal fun shareInvite(context: Context, url: String): Boolean {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, AdminCopy.INVITE_SHARE_TITLE)
+        putExtra(Intent.EXTRA_TEXT, AdminCopy.inviteShareBody(url))
+    }
+    return try {
+        context.startActivity(
+            Intent.createChooser(send, AdminCopy.INVITE_SHARE_TITLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        true
+    } catch (_: Exception) {
+        false
     }
 }
 

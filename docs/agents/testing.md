@@ -361,3 +361,11 @@ browser's did. So a parity claim is a CONTRACT:
 - A test under tokio's paused clock that talks to a socket server pauses AFTER the server holds the
   request (`after_receipt`): paused from the start, the idle client jumps to its 30 s deadline
   before the server thread has even accepted, and every test reads « 0 requests ».
+- **`unordered: true` on a contract** (lot z5): a screen that fires several reads in one tick (the
+  home: 7 cold, 4 reopened) logs them in the order their ANSWERS leave the threaded bench server;
+  both halves compare the sorted lines (`sortedLines` in `run.mjs`, `common/mod.rs`). The order
+  between lanes is then NOT proven. A contract that holds a cursor needs a fixed-clock seed
+  (`perf_api.py --history-events N`, listens dated 2025-06-01).
+- **A cold contract clears the browser cache first**: CDP `Network.clearBrowserCache` before
+  recording (`actions/search.mjs`); otherwise every line carries `If-None-Match` from the boot
+  while a fresh device has none (nz-api validators live in memory).

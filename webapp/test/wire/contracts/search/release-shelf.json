@@ -1,0 +1,18 @@
+{
+  "action": "search/release-shelf",
+  "web": "webapp/src/routes/ReleaseShelf.svelte:58 load (feed in memory; ReleaseCard.svelte's door)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": []
+}

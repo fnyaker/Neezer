@@ -135,6 +135,32 @@ class LanModelTest {
         assertTrue("rename:d1:Salon" in port.calls)
     }
 
+    /**
+     * `LanSettings.svelte#saveName`: a name past `NAME_MAX` is CUT and sent (the
+     * native dropped it in silence, the button seemed dead), and an unchanged
+     * name sends nothing at all.
+     */
+    @Test
+    fun a_long_name_is_cut_and_an_unchanged_one_sends_nothing() = runTest {
+        val port = FakeLanPort(devicesValue = listOf(sampleDevice(id = "d1", name = "Salon", current = false)))
+        val model = model(port)
+
+        model.renameDevice("d1", " Salon ")
+        runCurrent()
+        assertTrue("an unchanged name is no request", port.calls.none { it.startsWith("rename:") })
+
+        model.renameDevice("d1", "x".repeat(80))
+        runCurrent()
+        assertEquals(listOf("rename:d1:" + "x".repeat(64)), port.calls.filter { it.startsWith("rename:") })
+        assertEquals(64, model.state.value.devicesSeen.single().name.length)
+    }
+
+    @Test
+    fun the_rename_field_keeps_one_line_of_sixty_four_characters() {
+        assertEquals(64, deviceNameDraft("y".repeat(70)).length)
+        assertEquals("Salon bas", deviceNameDraft("Salon\nbas"))
+    }
+
     @Test
     fun a_refused_rename_puts_the_row_back_with_its_cause() = runTest {
         val port = FakeLanPort(devicesValue = listOf(sampleDevice(id = "d1", name = "Téléphone", current = false)))

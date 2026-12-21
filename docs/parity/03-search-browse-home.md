@@ -11,8 +11,8 @@ fake server (it proves the author's belief, not the server). Real-server tests t
 (genre STUDIO, not browse), `real_head`, `real_nowplaying`, `real_playlists`, `real_podcasts`, `real_replace`;
 `live.rs` (`#[ignore]`, needs `NZ_LIVE_URL`) only checks that each read DECODES (no count, no sequence).
 `common/mod.rs::assert_wire` (compares the native request sequence to `webapp/test/wire/contracts/<c>.json`)
-exists but **`webapp/test/wire/` does not exist in this checkout and no test calls `assert_wire`**.
-=> For this whole area, nothing proves the request SEQUENCE against a real server. Only `live.rs` (shape) and
+is now called by `wire_search.rs` (lot z5), and `webapp/test/wire/` exists (`contracts/search/*.json`, `actions/search.mjs`).
+=> Outside the rows with a lot z5 Status line, nothing proves the request SEQUENCE against a real server. Only `live.rs` (shape) and
 fake-server counts exist.
 
 ---------------------------------------------------------------------------------------------------
@@ -50,6 +50,7 @@ Proven by (all G rows): `nz-api` unit tests only (fake); no real-server test of 
    differs (web: recap,releases,artists,moods,prefs; native: releases,artists,moods,recap,prefs) — concurrent on both, wire
    order not guaranteed on either. Per-section failure model SAME (native: `failures` count, `all_failed`). Retry differs per G1/G2.
 5. Proven by: fake `home/mod.rs::a_cold_home_asks_the_spas_seven_requests…` (COUNT, fake server); `live.rs` "home" (decode only). No real-server sequence test.
+- Status (2026-12-21, lot z5): **SAME** — 7 reads without `If-None-Match` on a cold device (discover/prefs, flow/styles, me/artists, moods, recap/years, `recommend?d=0.35`, releases), the style chips now asked beside the sections even when the home fails. Proven by: contract `search/home-cold` (`unordered`, cold HTTP cache), `wire_search.rs::a_cold_home_sends_what_the_web_sends`; JVM `theStyleChipsAreAskedEvenWhenTheHomeFails`. Residual: the order between lanes is not proven.
 
 ### H2 `GET /discover/prefs` (level + energy adoption)
 1. Web: `lib/discovery.js:44 loadDiscovery()` — guarded by module flag `loaded`: **once per page load** (reset only if it failed). Also called by `FlowPicker.svelte`, `DiscoverySlider.svelte`.
@@ -57,6 +58,7 @@ Proven by (all G rows): `nz-api` unit tests only (fake); no real-server test of 
 3. Native: `home/mod.rs:1071 fetch_prefs_then_reco` runs on **every** `Core::home()` call (every home open and every « Réessayer »).
 4. Status: **DIFFERENT** — extra `GET /discover/prefs` on each home open after the first (web: 0). Failure of prefs does not stop `/recommend` on either side (SAME).
 5. Proven by: fake only (`the_prefs_failing_still_asks_pour_toi…`).
+- Status (2026-12-21, lot z5): **SAME** (H2 + H3 + H4) — a home shown again sends 4 reads, all with `If-None-Match` (me/artists, moods, recommend, releases); prefs, `flow/styles` and `recap/years` are read once per session; no skeleton on a revisit (`HomeModel.revisit()`). Proven by: contract `search/home-reopen` (`unordered`), `wire_search.rs::a_home_shown_again_sends_what_the_web_sends`; lib `a_second_home_asks_the_prefs_and_the_years_once_per_session`; JVM `aHomeShownAgainReadsItsSectionsWithoutASkeleton`. Residual: session memos are statics keyed by data_dir|owner.
 
 ### H3 `GET /recap/years` (seasonal « Ton année » card)
 1. Web: `lib/recapyears.js:31 loadRecapYears()` — kept **10 min** (`TTL`), in-flight shared, skipped entirely when `online` is false; shared with the Récap screen.
@@ -85,6 +87,7 @@ Proven by (all G rows): `nz-api` unit tests only (fake); no real-server test of 
 3. Native: `HomeModel.chooseDiscovery` (HomeModel.kt:261) → `Core::save_discovery_level` (home/mod.rs:574) → `PUT /discover/prefs {level}` **immediately per stop** (the UI is a ladder of 6 stops, no debounce needed) then `reaimIfLive()` → `pressFlow(REAIM)` = `POST /flow/next` n=1.
 4. Status: **DIFFERENT** — (a) native never refetches `/recommend?d=` after the level changes (web does; « Pour toi » stays at the old level until the next home open); (b) retune pick n=1 vs n=2 (see H11); (c) PUT body SAME (`{level}`), method SAME.
 5. Proven by: fake `the_discovery_level_is_one_round_trip_and_reads_back`; none real.
+- Status (2026-12-21, lot z5): **SAME** — `GET /api/recommend?d=0.63` (no seed) then `PUT /api/discover/prefs {level}`; the chips send the web's mid-band levels; ties round up like `toFixed(2)` (`nz-api::to_fixed_2`; Rust `{:.2}` gave 0.62). Proven by: contract `search/discovery-level` (`unordered`), `wire_search.rs::a_discovery_level_sends_what_the_web_sends`; nz-api `a_tie_rounds_up_like_the_web`; JVM `aLevelChosenReadsPourToiAgainAtIt`, `theTuneStopsSaveTheWebsLevels`. Residual: the web's retune `POST /flow/next` while a Flow plays is not contracted.
 
 ### H7 Pick the energy notch (« Libre … Intense »)
 1. Web: `EnergyPicker.svelte:21` → `flow.js:157 setStartEnergy` (localStorage + fire-and-forget PUT).
@@ -102,6 +105,7 @@ Web: `StylePicker.svelte` `setStartStyles` — localStorage only, **0 requests**
 3. Native: `Core::start_flow` (home/mod.rs:653) / `player::start_flow` (player/mod.rs:2766) → `flow_start_body` (home/mod.rs:877) → `flow_body` (:929): `{sid, d, energy, styles, heard:[], more:[], less:[], exclude:[], n: 2}`; one request; queue = the two titles; **no reserve**.
 4. Status: **DIFFERENT** — `n` = 2 (native) vs 3 (web); the third title (reserve used for an instant « suivant » and as fallback when the next pick fails) does not exist natively. Other body keys SAME (`sid` serialised null when empty natively, always a 16-hex string at a start on both).
 5. Proven by: fake `the_flow_start_carries_the_notch_the_level_and_the_styles` (inspects body of a fake); `live.rs::a_flow_against_a_real_server_keeps_playing` (plays, counts nothing).
+- Status (2026-12-21, lot z5): **SAME for the request** — `POST /api/flow/next` body keys `[d,energy,exclude,heard,less,more,n,sid,styles]`, `n=3` (2 queued, the third kept as reserve; More/Reaim ask 2, Less asks 1 and clears the reserve). Proven by: contract `search/flow-start`, `wire_search.rs::the_flow_start_sends_what_the_web_sends`. Residual: nothing in `player/` consumes `take_flow_reserve` yet (H10 refill, player zone).
 
 ### H10 The Flow keeps going (next title chosen while the playing one is the last)
 1. Web: `flow.js:369 tick()` (called by `Player.svelte` ~4×/s while `context.kind==="flow"`, Player.svelte:~3925): as soon as the playing title is the LAST of the queue, one pick (`pickNext`, flow.js:285): `POST /api/flow/next` with `n: 2` (PICK_N), `exclude` = last 400 queue refs, `heard` (≤40 `{id,s}`), `more`/`less` (≤20), `sid`, session `energy`, `d`. One attempt per playing title (+ one more « late » attempt when ≤ 20 s remain). The 2nd answer title becomes the reserve. In background (Android WebView) `prefetchAhead(10)` asks `n = 10 - have`.
@@ -136,6 +140,7 @@ Web `Home.svelte:56-70,108-122` build queues from the already-loaded `/releases`
 
 ### S1 Open Explorer (empty box): « Récents » + style tiles
 Web: `Search.svelte` shows `ExplorerStyles` → `ExplorerStyles.svelte:341 loadStyles` = `GET /api/explorer/styles` (paints localStorage `explorer.styles.v1` first; not apicache). Native: `discovery/mod.rs:993 explorer_styles` → `GET /explorer/styles` (snapshot first). Recents are local (S9). Status **SAME**. Proven by: fake `discovery/testing.rs`; `live.rs` "explorer styles" (decode).
+- Status (2026-12-21, lot z5): **SAME** — first open sends `GET /api/explorer/styles`. Proven by: contract `search/explorer-open`, `wire_search.rs::explorer_opened_sends_what_the_web_sends`. Residual: the web sends one GET on every landing mount, the native 0 on a re-open (audit 13, `ExplorerHoistTest`) — the owner must pick the right one.
 
 ### S2 Type in the box (as-you-type library search, « Rechercher »)
 1. Web: `Search.svelte:427 onInput` → 280 ms debounce → `run(term)` (:544).
@@ -143,6 +148,7 @@ Web: `Search.svelte` shows `ExplorerStyles` → `ExplorerStyles.svelte:341 loadS
 3. Native: `SearchModel.onQuery` (SearchModel.kt:267): `delay(250)` then `Core::search` (search/mod.rs:365) → `api.search` → `GET /search?q=` (nz-api discovery.rs:145); `loadJob.cancel()` cancels the previous coroutine (and drops the in-flight request). Terms `< MIN_TERM = 2` chars → no request; a keystroke that leaves the trimmed term unchanged (trailing space) → no request.
 4. Status: **DIFFERENT** — debounce 250 vs 280 ms; 1-char queries are searched by the web and not natively; native cancels in-flight request on the next key (web lets it finish). Route/params SAME.
 5. Proven by: fake `a_settled_query_costs_the_spas_two_requests…` (COUNT); `live.rs` "search" (decode). None real sequence.
+- Status (2026-12-21, lot z5): **SAME** — debounce 280 ms (`SearchModel.DEBOUNCE_MS`), one `GET /api/search?q=nuit`; a single letter searches library and shows (`MIN_TERM = 1`), passages and the car keep 2. Proven by: contracts `search/type`, `search/one-letter`, `wire_search.rs::a_word_typed_sends_what_the_web_sends`, `one_letter_sends_what_the_web_sends` (the Podcasts scope with "n" sends 0); JVM `theListWaitsTheWebsTwoHundredEightyMilliseconds`, `oneLetterIsASearchLikeTheWeb`. Residual: the native still cancels the in-flight request on the next key.
 
 ### S3 Press Enter / tap a recent term / deep link `#/search/<q>`
 1. Web: `onKey` (Search.svelte:361): clears timers; `run(term)` **always** (even if this term was just answered), `runYoutube()` **immediately**, `noteSearch`, blur. `useRecent` (:181) = `run` + `runYoutube` + `noteSearch`. Deep link `applyParam` (:~395) = `run` + `runYoutube` at once.
@@ -150,6 +156,7 @@ Web: `Search.svelte` shows `ExplorerStyles` → `ExplorerStyles.svelte:341 loadS
 3. Native: `SearchModel.submit()` (SearchModel.kt:300): a term already answered is **not** re-asked (only the fallback if it never answered); otherwise `load(term, askFallbackNow=true)` = `GET /search` first, then, after the list is on screen, `askFallback(wait=false)` = `GET /youtube/search`. Sequential, not parallel.
 4. Status: **DIFFERENT** — web: 2 parallel requests at Enter, repeated on every Enter; native: sequential (fallback waits for the list answer), and no repeat when already answered.
 5. Proven by: fake only.
+- Status (2026-12-21, lot z5): **SAME for `/search`** — Enter on a term already answered sends nothing (the web re-sent it: fixed in `Search.svelte#onKey`, `resultsFor === term && !loading && !loadError`). Proven by: contract `search/enter-again` = [], `wire_search.rs::enter_on_an_answered_term_sends_what_the_web_sends`. Residual: the parallel `GET /youtube/search` at Enter is unproven (the bench has no YouTube fallback).
 
 ### S4 YouTube fallback, automatic (« + YouTube » chip on)
 1. Web: reactive block Search.svelte:~270 arms `setTimeout(runYoutube, YT_DELAY=800)` from the **last keystroke**, independent of `/search` latency; `runYoutube` (:233): `GET /api/youtube/search?q=` via `api.youtubeSearch` = `SLOW_GET` (**120 s deadline**, api.js:666). Gate: source configured as fallback + `access.can("youtube","search")`; term answered once is never re-asked (`ytFor`), failed term not re-armed; a failure is a state with « Réessayer » (`runYoutube(true)`).
@@ -183,6 +190,7 @@ Web: `localStorage search.recent`, 5 terms, case-insensitive dedupe, ≥2 chars,
 2. Native: `Scope::Podcasts` → `fetch_transcripts` (search/wire.rs:187) → `GET /transcripts/search?q=<term>&limit=20` (nz-api podcasts.rs:266); 404 → `Unsupported`. Debounce is the shared 250 ms.
 3. Status: **DIFFERENT** (minor) — debounce 250 vs 300 ms; web additionally runs `/search` for an admin in the same scope (S11). Route/params SAME.
 4. Proven by: fake `the_podcasts_scope_asks_the_transcripts_once`; `live.rs` "memoire" Podcasts search (decode).
+- Status (2026-12-21, lot z5): **SAME** — the passages wait 300 ms (`TRANSCRIPT_DEBOUNCE_MS`). Proven by: JVM `thePassagesWaitTheWebsThreeHundredMilliseconds` only (no wire contract). Residual: the admin `/search` of S11.
 
 ### S11 Podcasts chip → « Émissions » (admin only)
 1. Web: the shows come from the **`/search` answer's `podcasts` field** (`podcasts = $isAdmin ? results.podcasts`, Search.svelte:~690); in podcasts scope an admin's typing still runs `run(term)` = `GET /api/search?q=`.
@@ -206,6 +214,7 @@ Web: none (the server supports `bias=car`, `neezer/webui/__init__.py:2373`, but 
 
 ### S16 Come back to the screen (back navigation) / restored query
 Web: `nav.js rememberScreen/recallScreen` keeps query, tab, results **in memory**; on return it asks only if `resultsFor !== q` (`restoredNeedsSearch`, :~140). Native: `cachedSearch` paints the disk copy then `Core::search` **always** goes to the network (SearchModel.load, :546-558). Status: **DIFFERENT** — 1 extra `GET /search` (+ fallback gate) on each return to a completed search. Proven by: fake only.
+- Status (2026-12-21, lot z5): **SAME** — coming back to a search sends nothing. Proven by: contract `search/return` = [], `wire_search.rs::coming_back_to_a_search_sends_what_the_web_sends`.
 
 ---------------------------------------------------------------------------------------------------
 ## 3. ALBUM / ARTIST (`routes/Album.svelte`, `routes/Artist.svelte` ↔ `nz-core/src/entity` + `AlbumModel.kt`, `ArtistModel.kt`)
@@ -283,11 +292,13 @@ Web: `actions.js:859 startTrackRadio` → `GET /api/radio/track/<ref>` → queue
 2. Native: `Core::releases` (discovery/mod.rs:685) `GET /releases` then `POST /releases/seen` when `unseen>0` (error swallowed); Kotlin `ReleasesModel.load` (ReleasesModel.kt:97) uses `screenFlow`, which **always** runs `fresh`. `FEED_FRESH_SECS` (mod.rs:78) is defined but never read.
 3. Status: **DIFFERENT** — web: 0 requests when the in-memory feed is < 5 min old (e.g. back navigation); native: `GET /releases` on every open. Sequence on a cold open SAME (GET, then POST seen iff unseen).
 4. Proven by: fake `discovery/testing.rs` (count 1+1); `live.rs` "releases" (decode).
+- Status (2026-12-21, lot z5): **SAME** — open = `GET /api/releases` (INM) then `POST /api/releases/seen`; reopened within 5 minutes = 0 (`Session.releases_at`, `FEED_FRESH_SECS`). Proven by: contracts `search/releases-open`, `search/releases-reopen`, `wire_search.rs::the_releases_open_sends_what_the_web_sends`, `the_releases_again_send_what_the_web_sends`; lib `a_second_visit_within_five_minutes_asks_nothing`.
 
 ### N2 Open a release shelf (`#/releases/shelf/<kind>`, « Tes artistes » / « Découverte »)
 1. Web: `ReleaseShelf.svelte:58 load` — **0 requests** when the feed is in memory (`if (!feed) load()`); else `loadReleasesFeed()` (GET + seen).
 2. Native: `ReleasesModel`/shelf model `freshPage()` (ReleasesModel.kt:288) → `service.releases()` on every open (`GET /releases`, + `POST /seen` if unseen) even though the core doc claims "zero requests" (`discovery/mod.rs:28`).
 3. Status: **DIFFERENT** (1 extra GET per shelf open). Proven by: fake counts the doc's claim, not the Kotlin path.
+- Status (2026-12-21, lot z5): **SAME** — the shelf sends 0 (`ReleasesModel.seenOnShelf()` removed; `DiscoveryEntries.openShelf` only navigates). Proven by: contract `search/release-shelf`, `wire_search.rs::a_release_shelf_sends_what_the_web_sends`; JVM `theScreenNeverPostsTheBadgeItself`.
 
 ### N3 Release settings / « Vérifier maintenant » (Réglages)
 Web: `GET /releases/settings`, `PUT /releases/settings`, `POST /releases/check` (api.js:454-457). Native: `release_settings/save_release_settings/check_releases` (discovery/mod.rs:741-785) same three routes. Status: **UNSURE** (routes identical; bodies/response handling not diffed; Réglages area belongs to another inventory).
@@ -310,13 +321,13 @@ Out of this area's screens but triggered silently from the player's analysis pat
 Actions inventoried: **53 action rows** (H1-H14 = 14, S1-S16 = 16, A1-A8 = 8, B1-B6 = 6, R1-R2 = 2, N1-N7 = 7), plus 6 cross-cutting HTTP-client rows (G1-G6, section 0) that apply to all of them.
 
 Counts per status (action rows only):
-- SAME: 28 (H1, H5, H7, H8, H12, H13, H14, S1, S5, S8, S9, S14, A1, A2, A4, A5, A6, A7, A8, B1, B2, B3, B4, B6, R1, N4, N5, N6). Caveats inside the rows: S8 scoring bodies not line-diffed; S9 storage scope; A2 `artist_id` value; N4 « latest » redirect not traced.
-- DIFFERENT: 19 (H2, H3, H4, H6, H9, H10, H11, S2, S3, S4, S7, S10, S11, S13, S16, A3, R2, N1, N2)
+- SAME: 39 (H1, H2, H3, H4, H5, H6, H7, H8, H9, H12, H13, H14, S1, S2, S3, S5, S8, S9, S10, S14, S16, N1, N2, A1, A2, A4, A5, A6, A7, A8, B1, B2, B3, B4, B6, R1, N4, N5, N6). Caveats inside the rows: S8 scoring bodies not line-diffed; S9 storage scope; A2 `artist_id` value; N4 « latest » redirect not traced.
+- DIFFERENT: 8 (H10, H11, S4, S7, S11, S13, A3, R2)
 - MISSING: 1 (S6, YouTube link pasted in the search box)
 - NATIVE-ONLY: 1 (S15, `bias=car`)
 - UNSURE: 4 (S12, B5, N3, N7)
 G rows: G1 DIFFERENT, G2 DIFFERENT, G3 SAME, G4 DIFFERENT (harmless), G5 SAME, G6 n/a.
-Real-server proof of SEQUENCE for this area: **0 rows**. Real-server test touching it at all: `real_dislikes.rs` (N5 only); `live.rs` (shape only, ignored by default).
+Wire-contract proof of SEQUENCE (lot z5, 12 contracts): S1, S2, S3, S16, H1, H2-H4, H6, H9 (request), N1, N2. Real-server test touching it at all: `real_dislikes.rs` (N5 only); `live.rs` (shape only, ignored by default).
 
 ## 8. Top divergences by risk
 

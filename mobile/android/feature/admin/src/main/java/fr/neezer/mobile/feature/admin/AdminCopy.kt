@@ -54,6 +54,17 @@ object AdminCopy {
     )
     val INVITE_DEFAULT_TTL: UInt = 604_800u
 
+    // `InviteSheet.svelte#share` — the system share sheet's three fields.
+    const val INVITE_SHARE_TITLE = "Invitation Neezer"
+    const val INVITE_SHARE_TEXT = "Créez votre compte Neezer avec ce lien."
+
+    /** What the share sheet hands the chosen app: the sentence, then the link on its own line. */
+    fun inviteShareBody(url: String): String = "$INVITE_SHARE_TEXT\n$url"
+
+    // `InviteSheet.svelte`'s `confirmClose`.
+    const val CLOSE_UNCOPIED = "Fermer sans copier le lien ?"
+    const val CLOSE_ANYWAY = "Fermer quand même"
+
     /** Les portées d'un archivage manuel (`Settings.svelte#startBackfill`). */
     val ARCHIVE_SCOPES: List<Pair<String, String>> = listOf(
         // Short on purpose: a pill is ONE line, and at a 200 % font scale the

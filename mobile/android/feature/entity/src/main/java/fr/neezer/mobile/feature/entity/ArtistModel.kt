@@ -337,6 +337,21 @@ class ArtistModel(
         }
     }
 
+    /**
+     * « Mélanger » under the « Titres » tab: every title, shuffled once — the
+     * album page's « Mélanger » (`stores.js#shufflePlay`) on the artist's whole
+     * list. No request: the rows the tab already holds.
+     */
+    fun shuffleAllTracks() {
+        val tap = System.nanoTime()
+        val source = _state.value.trackSource ?: return
+        val id = _state.value.id
+        scope.launch {
+            val rows = withContext(io) { source.allRows() }
+            if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_ARTIST, id, tap)
+        }
+    }
+
     /** A row of the « Titres » tab: the whole list, from there (`TrackList`'s rule). */
     fun playFromTracks(row: TrackRow) {
         val tap = System.nanoTime()

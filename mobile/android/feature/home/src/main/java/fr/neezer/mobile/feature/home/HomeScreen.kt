@@ -549,11 +549,11 @@ private fun TunePanel(state: HomeModel.State, actions: HomeActions) {
                 // step at or under the level, so one chip is lit and it is the one the
                 // sentence describes.
                 val lit = state.litDiscoveryStep
-                for (step in state.discoverySteps) {
+                for ((index, step) in state.discoverySteps.withIndex()) {
                     NzChip(
                         text = step.name,
                         selected = step == lit,
-                        onClick = { actions.discovery(step.value) },
+                        onClick = { actions.discovery(HomeModel.tuneLevel(index, step.value)) },
                         modifier = Modifier.weight(1f),
                     )
                 }

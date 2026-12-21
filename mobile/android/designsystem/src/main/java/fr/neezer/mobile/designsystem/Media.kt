@@ -509,10 +509,17 @@ fun NzExplicitBadge() {
     }
 }
 
-/** `m:ss` — a duration as a row shows it, in the mono face. */
+/**
+ * `m:ss` — a duration as a row shows it, in the mono face; `h:mm:ss` past an
+ * hour, as `format.js#duration` writes it (a long mix or a whole album reads
+ * « 1:32:15 », never a bare « 92:15 »).
+ */
 fun nzDuration(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
-    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = (s % 60).toString().padStart(2, '0')
+    return if (h > 0) "$h:${m.toString().padStart(2, '0')}:$sec" else "$m:$sec"
 }
 
 /** A numbered list's first column: the web's 44 px `--play-col` under a finger. */

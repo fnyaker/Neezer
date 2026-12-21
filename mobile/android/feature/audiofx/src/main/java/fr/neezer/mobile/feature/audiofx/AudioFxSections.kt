@@ -21,9 +21,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -376,6 +383,8 @@ private fun PresetsBlock(model: AudioFxModel, state: FxState) {
                 placeholder = FxCopy.PRESET_PLACEHOLDER,
                 label = FxCopy.PRESET_NAME,
                 modifier = Modifier.weight(1f),
+                // `AudioEffects.svelte#onNameKey`: Entrée enregistre, comme le bouton.
+                onDone = { model.confirmSave() },
             )
             NzButton(FxCopy.SAVE, { model.confirmSave() }, kind = NzButtonKind.Primary, enabled = draftName.isNotBlank())
             NzButton(FxCopy.CANCEL, { model.cancelNaming() }, kind = NzButtonKind.Ghost)
@@ -873,15 +882,26 @@ private fun FxTextField(
     placeholder: String,
     label: String,
     modifier: Modifier = Modifier,
+    onDone: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
+    // The field takes the focus as it opens (`AudioEffects.svelte`'s
+    // `nameInput?.focus()`): « Enregistrer comme… » then typing, no extra tap.
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     androidx.compose.material3.TextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier
             .height(56.dp)
+            .focusRequester(focus)
             .semantics { contentDescription = label },
         singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.Sentences,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
         placeholder = { Text(placeholder, style = Sillon.type.bodySmall) },
         textStyle = Sillon.type.body,
         colors = androidx.compose.material3.TextFieldDefaults.colors(

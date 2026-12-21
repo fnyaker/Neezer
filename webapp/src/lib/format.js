@@ -1,5 +1,7 @@
 export function duration(sec) {
-  sec = Math.floor(sec || 0);
+  // A negative or missing duration (a seek past the start, a row without one)
+  // reads « 0:00 », never « -1:-5 ».
+  sec = Math.max(0, Math.floor(sec || 0));
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;

@@ -139,6 +139,13 @@ class AdminModel(
         val issuedUrl: String? = null,
         val issuedToken: String? = null,
         /**
+         * The fresh link left the sheet — copied or shared (`InviteSheet.svelte`'s
+         * `delivered`). Until then « Fermer » asks first: the link is shown once.
+         */
+        val issuedDelivered: Boolean = false,
+        /** « Fermer sans copier le lien ? » is on screen. */
+        val confirmCloseIssued: Boolean = false,
+        /**
          * The links minted on THIS screen, by invitation id (`AdminUsers.svelte`'s
          * `links`): the server keeps only a hash, so « Copier le lien » exists
          * for those alone, « Lien non disponible » for the others.
@@ -674,7 +681,13 @@ class AdminModel(
     }
 
     fun openInvite(source: AdminInviteRow? = null) {
-        state = state.copy(sheet = Sheet.Invite(source), actionError = null, issuedUrl = null)
+        state = state.copy(
+            sheet = Sheet.Invite(source),
+            actionError = null,
+            issuedUrl = null,
+            issuedDelivered = false,
+            confirmCloseIssued = false,
+        )
     }
 
     /**
@@ -699,6 +712,8 @@ class AdminModel(
                         busy = false,
                         issuedUrl = issued.url,
                         issuedToken = issued.token,
+                        issuedDelivered = false,
+                        confirmCloseIssued = false,
                         links = state.links - (source?.id ?: "") + (issued.invite.id to issued.url),
                         invites = listOf(issued.invite) + invites,
                         invitesLoaded = true,
@@ -714,7 +729,34 @@ class AdminModel(
     }
 
     fun dismissIssued() {
-        state = state.copy(issuedUrl = null, issuedToken = null, sheet = null)
+        state = state.copy(
+            issuedUrl = null,
+            issuedToken = null,
+            sheet = null,
+            issuedDelivered = false,
+            confirmCloseIssued = false,
+        )
+    }
+
+    /** « Copier le lien » or « Partager » on the fresh link: it left the sheet. */
+    fun markIssuedDelivered() {
+        if (state.issuedUrl == null) return
+        state = state.copy(issuedDelivered = true, confirmCloseIssued = false)
+    }
+
+    /**
+     * « Fermer » on the fresh link (`InviteSheet.svelte#requestClose`): it
+     * closes once the link was copied or shared, else it asks « Fermer sans
+     * copier le lien ? » — no request either way.
+     */
+    fun requestCloseIssued() {
+        if (state.issuedUrl == null) return
+        if (state.issuedDelivered) dismissIssued() else state = state.copy(confirmCloseIssued = true)
+    }
+
+    /** « Annuler » under « Fermer sans copier le lien ? »: back to the link. */
+    fun cancelCloseIssued() {
+        state = state.copy(confirmCloseIssued = false)
     }
 
     // --- *Serveur* -----------------------------------------------------------

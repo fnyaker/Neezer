@@ -1,0 +1,18 @@
+{
+  "action": "search/return",
+  "web": "webapp/src/routes/Search.svelte:594 onMount (restoredNeedsSearch)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": []
+}

@@ -31,13 +31,15 @@ enum class SearchTab { All, Tracks, Artists, Albums, Playlists }
  * `SearchModelTest` proves each one on the JVM with a fake, on a VIRTUAL clock.
  *
  * - **One settled query, two requests.** The list is debounced
- *   ([DEBOUNCE_MS], the SPA's 280 ms rounded to the mobile contract's 250) and
+ *   ([DEBOUNCE_MS], the SPA's own 280 ms; the passages [TRANSCRIPT_DEBOUNCE_MS],
+ *   its 300 ms) and
  *   the fallback has its own, longer beat ([YOUTUBE_MS], the SPA's 800): a person
  *   who pauses mid-word pays for one search, not for one search plus one YouTube
  *   query per pause. **A new key cancels the previous request** — the FFI future
  *   is dropped, so one query is in flight at a time.
- * - **Two characters or nothing** ([SearchService.minTerm]), and a pasted
- *   playlist link is an IMPORT offer, never a query (0 requests).
+ * - **One character is a search** ([SearchService.minTerm], the SPA's `run`:
+ *   only an empty term asks nothing; the core keeps the passages' two), and a
+ *   pasted playlist link is an IMPORT offer, never a query (0 requests).
  * - **The kept answer paints first** (`cachedSearch`, disk only): a warm visit
  *   shows what it saw, then the network replaces it; a dead link keeps it with
  *   « Hors ligne · version mémorisée »; with nothing to show, the cause and
@@ -51,8 +53,8 @@ enum class SearchTab { All, Tracks, Artists, Albums, Playlists }
  *   started before a write never paints over it.
  *
  * The numbers the lot is held to: a settled query = 2 requests cold, 0 blocking
- * warm (the kept copy), and « daft punk » typed fast = 2 requests (`onQuery` nine
- * times, one debounce).
+ * warm (the kept copy), « daft punk » typed fast = 2 requests (`onQuery` nine
+ * times, one debounce), and « n » = 1 request (contract `search/one-letter`).
  */
 class SearchModel(
     private val service: SearchService,
@@ -280,7 +282,7 @@ class SearchModel(
         wideJob?.cancel()
         _state.update { it.copy(wide = WideUi.Idle) }
         if (offer != null || term.length < service.minTerm) {
-            // Nothing to search: a link is an import, and a one-letter term names
+            // Nothing to search: a link is an import, and an empty box names
             // nothing (`Search.svelte#run`'s own two guards).
             _state.update {
                 it.copy(
@@ -293,8 +295,9 @@ class SearchModel(
             }
             return
         }
+        val beat = if (_state.value.scope == SearchScope.PODCASTS) TRANSCRIPT_DEBOUNCE_MS else DEBOUNCE_MS
         loadJob = scope.launch {
-            delay(DEBOUNCE_MS)
+            delay(beat)
             load(term, askFallbackNow = false)
         }
     }
@@ -697,8 +700,11 @@ class SearchModel(
     }
 
     companion object {
-        /** `Search.svelte`'s debounce, rounded to this lot's contract (250 ms). */
-        const val DEBOUNCE_MS = 250L
+        /** `Search.svelte#onInput`'s debounce: 280 ms after the last key (was 250). */
+        const val DEBOUNCE_MS = 280L
+
+        /** `Search.svelte`'s passages beat (`trTimer`): 300 ms after the last key. */
+        const val TRANSCRIPT_DEBOUNCE_MS = 300L
 
         /** The SPA's fallback beat: 800 ms after the last keystroke. */
         const val YOUTUBE_MS = 800L

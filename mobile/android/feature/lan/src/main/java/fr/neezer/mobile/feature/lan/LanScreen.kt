@@ -19,6 +19,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import fr.neezer.mobile.designsystem.NzEase
+import fr.neezer.mobile.designsystem.NzDur
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -283,6 +290,7 @@ private fun PeerRow(peer: LanPeerFfi) {
 private fun MyDevicesCard(host: LanModel, devices: ScreenState<List<LanDeviceFfi>>) {
     LanCard(
         title = "Mes appareils",
+        count = (devices as? ScreenState.Ready)?.data?.size,
     ) {
         // The three phases replace in place (M7): the list fades in over 140 ms
         // with 4 dp of rise, and a failure arrives the same way — no pop, no exit.
@@ -317,13 +325,20 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
             Icon(glyph = NzGlyph.User, size = 18.dp, tint = Sillon.colors.dim)
             Column(Modifier.weight(1f)) {
                 if (renaming) {
+                    // The field takes the focus as it opens, and Entrée is
+                    // « Enregistrer » (`LanSettings.svelte`'s rename form).
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
                     LanTextField(
                         value = draft,
-                        onValue = { draft = it },
+                        onValue = { draft = deviceNameDraft(it) },
                         label = "Nom de l'appareil",
+                        modifier = Modifier.focusRequester(focus),
                         onSubmit = {
-                            host.renameDevice(device.id, draft)
-                            renaming = false
+                            if (draft.isNotBlank()) {
+                                host.renameDevice(device.id, draft)
+                                renaming = false
+                            }
                         },
                     )
                 } else {
@@ -345,15 +360,44 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
                     color = Sillon.colors.dim,
                 )
             }
-            if (!device.current) {
-                if (renaming) {
-                    NzButton(text = "OK", onClick = {
+            if (!device.current && !renaming) {
+                NzButton(
+                    text = "Renommer",
+                    onClick = {
+                        draft = device.name
+                        confirming = false
+                        renaming = true
+                    },
+                    kind = NzButtonKind.Ghost,
+                    glyph = NzGlyph.Edit,
+                )
+            }
+        }
+        // The web's pair under the field: « Enregistrer » (greyed while the
+        // name is empty) and « Annuler », which puts the name back unsent.
+        AnimatedVisibility(
+            visible = renaming,
+            enter = fadeIn(Sillon.motion.fast()),
+            exit = fadeOut(Sillon.motion.tween(NzDur.Fast, NzEase.Exit)),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                NzButton(
+                    text = "Enregistrer",
+                    onClick = {
                         host.renameDevice(device.id, draft)
                         renaming = false
-                    }, kind = NzButtonKind.Ghost)
-                } else {
-                    NzButton(text = "Renommer", onClick = { renaming = true }, kind = NzButtonKind.Ghost)
-                }
+                    },
+                    kind = NzButtonKind.Primary,
+                    enabled = draft.isNotBlank(),
+                )
+                NzButton(
+                    text = "Annuler",
+                    onClick = {
+                        draft = device.name
+                        renaming = false
+                    },
+                    kind = NzButtonKind.Ghost,
+                )
             }
         }
         if (confirming) {
@@ -368,8 +412,8 @@ private fun DeviceRow(host: LanModel, device: LanDeviceFfi) {
                 )
                 NzButton(text = "Annuler", onClick = { confirming = false }, kind = NzButtonKind.Ghost)
             }
-        } else if (!device.current) {
-            NzButton(text = "Révoquer", onClick = { confirming = true }, kind = NzButtonKind.Ghost)
+        } else if (!device.current && !renaming) {
+            NzButton(text = "Révoquer", onClick = { confirming = true }, kind = NzButtonKind.Ghost, glyph = NzGlyph.Trash)
         }
     }
 }
@@ -703,10 +747,26 @@ fun isGranted(context: android.content.Context, permission: String): Boolean =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-private fun LanCard(title: String, subtitle: String = "", content: @Composable () -> Unit) {
+private fun LanCard(
+    title: String,
+    subtitle: String = "",
+    /** The muted count beside the title (`.head .count`), once there is one. */
+    count: Int? = null,
+    content: @Composable () -> Unit,
+) {
     NzCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-            Text(text = title, style = Sillon.type.label, color = Sillon.colors.tx)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
+                Text(text = title, style = Sillon.type.label, color = Sillon.colors.tx)
+                // The count arrives with the list: it fades in, the title never moves.
+                AnimatedVisibility(
+                    visible = count != null && count > 0,
+                    enter = fadeIn(Sillon.motion.fast()),
+                    exit = fadeOut(Sillon.motion.tween(NzDur.Fast, NzEase.Exit)),
+                ) {
+                    Text(text = (count ?: 0).toString(), style = Sillon.type.labelMono, color = Sillon.colors.dim)
+                }
+            }
             // A STATE line only (« Actif », the server's refusal) — never an
             // explanation of the card (rule 5).
             if (subtitle.isNotBlank()) {

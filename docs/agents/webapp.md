@@ -1311,3 +1311,15 @@ genre studio) instead of repainting the same screen.
   frozen (`[0, 2.54]` measured): the shared player's seek trusted `seekable` and asked the
   server nothing. `SharedPlaylist.svelte` and `trackshare.py` use `buffered` when the
   duration is infinite (2026-12-21).
+
+## Téléchargements série, Bibliothèque, Entrée (2026-12-21, lots z4 et z5)
+
+- **A web download set is serial and background** (`actions.js#downloadTracks`, `offline.js`): one
+  title at a time with `X-NS-Background: 1` + `X-NS-Download: 1`; a `503/409 + Retry-After` is
+  « later » (wait `max(1 s, Retry-After)·2^(n-1)`, cap 10 min, 8 asks, the title goes to the back
+  of the set). 4 parallel background asks hit the server's « busy » 503; measured: 12 titles =
+  12 requests, gains primed by one `POST /gains` per 100 titles. An upload carries no such header.
+- **`Library.svelte` mount reads only the open leaf**: `userPlaylists()` alone; `/me/favorites` on
+  Titres, `/upload/usage` after `/me/local` on « Mes fichiers » (the quota bar shows only there).
+- **Enter on a term already answered sends nothing** (`Search.svelte#onKey`: `resultsFor === term
+  && !loading && !loadError`); it used to re-send `/search` with `If-None-Match`.

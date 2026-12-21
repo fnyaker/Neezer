@@ -124,6 +124,10 @@ class HomeModel(
     /** Reads the home: the device's copy first, then the SPA's seven requests. */
     fun load() {
         if (loading?.isActive == true) return
+        // The chips' own read, BESIDE the sections (the SPA's `StylePicker`
+        // mounts first and asks even when the rest fails); once per session in
+        // the core (`flow_styles`), so a second home asks nothing.
+        loadStyles()
         loading = scope.launch {
             // The device's own Flow state, before anything: the hero's notches
             // and the chip are the person's on the first frame. Off the main
@@ -134,10 +138,33 @@ class HomeModel(
                 fresh = { withContext(io) { service.home() } },
             ).collect { screen ->
                 _state.update { it.copy(screen = screen) }
-                if (screen is ScreenState.Ready) {
-                    publishFlow()
-                    loadStyles()
-                }
+                if (screen is ScreenState.Ready) publishFlow()
+            }
+        }
+    }
+
+    /**
+     * The page is shown AGAIN (a tab, a back navigation): the web's home mounts
+     * again and `loadAll()` re-reads its four sections — `/releases`,
+     * `/me/artists`, `/moods`, `/recommend` (contract `search/home-reopen`;
+     * `If-None-Match` makes each a `304` when nothing changed). The prefs, the
+     * Récap years and the chips are the session's (the core's memos). What is
+     * on screen stays while the read runs — no skeleton — and stays, flagged,
+     * if it fails. Nothing painted yet: the first [load].
+     */
+    fun revisit() {
+        val shown = _state.value.screen as? ScreenState.Ready<HomeData> ?: return load()
+        if (loading?.isActive == true) return
+        loadStyles()
+        loading = scope.launch {
+            try {
+                val fresh = withContext(io) { service.home() }
+                _state.update { it.copy(screen = ScreenState.Ready(fresh, stale = false)) }
+                publishFlow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(screen = shown.copy(stale = true, refreshing = false)) }
             }
         }
     }
@@ -261,6 +288,11 @@ class HomeModel(
     fun chooseDiscovery(level: Double) {
         val before = _state.value.level
         _state.update { it.copy(flow = it.flow?.copy(level = level), tuneOpen = false) }
+        // « Pour toi » follows the level, in the same tick as the save
+        // (`discovery.js#settle`: the PUT is fire-and-forget, then every
+        // listener — the home's `loadReco(lv)`); the web's contract
+        // `search/discovery-level`. A failure keeps the rows on screen.
+        if (_state.value.data != null) refreshRecoAt(level)
         scope.launch {
             try {
                 withContext(io) { service.setDiscoveryLevel(level) }
@@ -387,6 +419,27 @@ class HomeModel(
         }
     }
 
+    /** The rows of « Pour toi » at [level] (no seed): replaced when they come, kept when not. */
+    private fun refreshRecoAt(level: Double) {
+        recoAt?.cancel()
+        recoAt = scope.launch {
+            val rows = try {
+                withContext(io) { service.suggestionsAt(level) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            _state.update { state ->
+                val data = state.data
+                if (data == null || rows.isEmpty()) state else state.copy(screen = ScreenState.Ready(data.copy(reco = rows), state.stale))
+            }
+        }
+    }
+
+    /** The newest level's « Pour toi » read (a newer stop supersedes it). */
+    private var recoAt: Job? = null
+
     /**
      * A « Mix d'ambiance »: ONE request for its titles, then a FINITE queue —
      * nothing is appended when the last title ends (`playMood`'s `autoplay:
@@ -454,9 +507,10 @@ class HomeModel(
     /**
      * The genre chips: the device's copy paints, then the session's ONE request.
      *
-     * Guarded on a job, not only on the list: the flow hands its cached answer
-     * and then its fresh one, and two launches would each ask `/flow/styles` —
-     * the eighth request of a cold home, for nothing.
+     * Guarded on a job, not only on the list: [load] and the picker can both
+     * ask, and two launches would each ask `/flow/styles` — the eighth request
+     * of a cold home, for nothing. The core keeps the session's answer, so a
+     * later model reads it for 0 requests.
      */
     private fun loadStyles() {
         if (_state.value.styles.isNotEmpty() || stylesJob?.isActive == true) return
@@ -495,6 +549,15 @@ class HomeModel(
 
         /** `discovery.js#DEFAULT_LEVEL`. */
         const val DEFAULT_LEVEL = 0.35
+
+        /**
+         * The level a stop of the hero's discovery panel saves — the web's
+         * `DiscoverySlider.svelte` button: `0` for the first, the MIDDLE of its
+         * band (`from + 0.125`) for the others. The phone sent the band's
+         * start (0.25 for « Voisin », web 0.375), so its « Pour toi » was asked
+         * at another `d` (contract `search/discovery-level`: `d=0.63`).
+         */
+        fun tuneLevel(index: Int, from: Double): Double = if (index == 0) 0.0 else from + 0.125
 
         const val CONTEXT_FLOW = "flow"
         const val CONTEXT_RELEASES = "releases"

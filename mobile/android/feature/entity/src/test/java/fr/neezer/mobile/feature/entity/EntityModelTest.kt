@@ -479,6 +479,18 @@ class EntityModelTest {
 
         model.playAllTracks()
         assertEquals(0, harness.player.plays.last().start)
+
+        // « Mélanger »: the same list, shuffled once, under the artist's context,
+        // and no request (the tab's rows).
+        val s = harness.service
+        fun requests() = s.freshCalls + s.discographyCalls + s.onDeezerCalls + s.trackCalls + s.radioCalls
+        val calls = requests()
+        model.shuffleAllTracks()
+        val shuffled = harness.player.shuffled.single()
+        assertEquals(play.keys.toSet(), shuffled.keys.toSet())
+        assertEquals("artist", shuffled.kind)
+        assertEquals(EntityFixtures.ARTIST_DEEZER, shuffled.id)
+        assertEquals("no request", calls, requests())
     }
 
     @Test
@@ -740,6 +752,10 @@ class EntityModelTest {
     fun aDurationAndACountAreWrittenLikeTheSpa() {
         assertEquals("0:00", minutesSeconds(0))
         assertEquals("6:20", minutesSeconds(380))
+        // Past an hour, `format.js#duration`'s `h:mm:ss` (an 18-title album).
+        assertEquals("1:00:00", minutesSeconds(3600))
+        assertEquals("1:32:05", minutesSeconds(5525))
+        assertEquals("59:59", minutesSeconds(3599))
         assertEquals("1\u202F204", frenchCount(1204))
         assertEquals("43\u202F120", frenchCount(43120))
         assertEquals("999", frenchCount(999))

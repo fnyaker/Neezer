@@ -77,11 +77,6 @@ pub(super) async fn fetch_recommend(
     Ok(api.recommend(level, seed).await?)
 }
 
-/// `GET /api/recap/years` — the years that hold at least one listen.
-pub(super) async fn fetch_recap_years(api: &Api) -> Result<RecapYears, CoreError> {
-    Ok(api.recap_years().await?)
-}
-
 /// `GET /api/flow/styles` — the genres a Flow can be set to.
 pub(super) async fn fetch_styles(api: &Api) -> Result<FlowStyles, CoreError> {
     Ok(api.flow_styles().await?)

@@ -473,8 +473,9 @@ impl Screens {
     }
 }
 
-/// The shortest term a search asks for (`Search.svelte`: two characters), so the
-/// screen's debounce and the core's gate cannot drift apart.
+/// The shortest term the library search asks for (`Search.svelte#run`: one
+/// character), so the screen's debounce and the core's gate cannot drift apart.
+/// The transcripts' own two-character gate is the core's (`min_term`).
 #[uniffi::export]
 pub fn nz_search_min_term() -> u32 {
     core::MIN_TERM as u32
@@ -599,7 +600,7 @@ mod tests {
     /// The two numbers the screen's copy depends on are the core's own.
     #[test]
     fn the_screens_constants_are_the_cores() {
-        assert_eq!(nz_search_min_term(), 2);
+        assert_eq!(nz_search_min_term(), 1);
         assert_eq!(nz_search_top_tracks(), 10);
         assert_eq!(nz_search_min_term() as usize, core::MIN_TERM);
         assert_eq!(nz_search_top_tracks() as usize, core::TOP_TRACKS);
