@@ -228,8 +228,8 @@ pub(super) async fn poll_explorer_discover(
         encode_component(style)
     );
     // ONE attempt, like the page's `requestDiscover("GET")`: the shared GET's
-    // three tries on a 5xx would knock three times on a server that answered
-    // `503` because it is saturated, and hold the panel 1.2 s longer before it
+    // four tries on a 5xx would knock four times on a server that answered
+    // `503` because it is saturated, and hold the panel 2.8 s longer before it
     // can say so. The panel polls again on its own clock (MOBILERS02-03).
     let answer = api
         .send::<serde_json::Value, DiscoverAnswer>(Lane::User, Method::GET, &path, None)

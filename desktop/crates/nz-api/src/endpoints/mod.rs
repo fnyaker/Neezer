@@ -140,6 +140,14 @@ impl Api {
             .map(|_| ())
     }
 
+    /// A mutation with no body at all, whatever the method (the SPA's
+    /// `req(path, { method: "DELETE" })`: no body, no `Content-Type`).
+    pub(crate) async fn send_empty(&self, method: Method, path: &str) -> Result<(), ApiError> {
+        self.send::<(), serde_json::Value>(Lane::User, method, path, None)
+            .await
+            .map(|_| ())
+    }
+
     /// A mutation with no body at all (`POST /api/logout`).
     pub(crate) async fn post_action(&self, path: &str) -> Result<(), ApiError> {
         self.send::<(), serde_json::Value>(Lane::User, Method::POST, path, None)

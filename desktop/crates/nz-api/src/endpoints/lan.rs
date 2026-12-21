@@ -88,12 +88,8 @@ impl Api {
     /// spelling is built here, and nothing from the wire becomes a path (the id
     /// came from the server's own list).
     pub async fn lan_revoke(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/lan/devices/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/lan/devices/{}", encode(id)))
+            .await
     }
 
     /// `PATCH /api/lan/devices/<id>` — rename one device, 1–64 characters
@@ -146,10 +142,9 @@ impl Api {
     /// `DELETE /api/lan/friends/<user_id>` — stop sharing with that friend
     /// (`User`).
     pub async fn lan_remove_friend(&self, user_id: &UserId) -> Result<(), ApiError> {
-        self.send_none(
+        self.send_empty(
             Method::DELETE,
             &format!("/lan/friends/{}", encode(user_id.as_str())),
-            &serde_json::json!({}),
         )
         .await
     }

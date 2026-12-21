@@ -62,11 +62,13 @@ impl Api {
     /// `DELETE /api/playlist/<id>` — delete it, refusing a stale version.
     pub async fn delete_playlist(&self, id: &str, version: Option<u32>) -> Result<(), ApiError> {
         let path = format!("/playlist/{}", encode(id));
-        let body = match version {
-            Some(version) => serde_json::json!({ "version": version }),
-            None => serde_json::json!({}),
-        };
-        self.send_none(Method::DELETE, &path, &body).await
+        match version {
+            Some(version) => {
+                let body = serde_json::json!({ "version": version });
+                self.send_none(Method::DELETE, &path, &body).await
+            }
+            None => self.send_empty(Method::DELETE, &path).await,
+        }
     }
 
     /// `POST /api/playlist-folders` — a new folder, optionally with the
@@ -98,12 +100,8 @@ impl Api {
     /// `DELETE /api/playlist-folders/<id>` — delete a folder (its playlists are
     /// kept).
     pub async fn delete_playlist_folder(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/playlist-folders/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/playlist-folders/{}", encode(id)))
+            .await
     }
 
     /// `PUT /api/playlist-folders/order` — the folders' order, as the person
@@ -284,8 +282,7 @@ impl Api {
     /// `DELETE /api/playlist/<id>/share` — the link stops working.
     pub async fn revoke_playlist_share(&self, id: &str) -> Result<(), ApiError> {
         let path = format!("/playlist/{}/share", encode(id));
-        self.send_none(Method::DELETE, &path, &serde_json::json!({}))
-            .await
+        self.send_empty(Method::DELETE, &path).await
     }
 
     /// `GET /api/shared/playlist/<token>` — the public page. No session is

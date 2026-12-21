@@ -35,8 +35,7 @@ impl Api {
     /// `DELETE /api/me/accounts/<id>` — unlink an account (the archive stays).
     pub async fn unlink_account(&self, id: &str) -> Result<(), ApiError> {
         let path = format!("/me/accounts/{}", encode(id));
-        self.send_none(Method::DELETE, &path, &serde_json::json!({}))
-            .await
+        self.send_empty(Method::DELETE, &path).await
     }
 
     /// `PUT /api/me/accounts/<id>` — what this account imports automatically.

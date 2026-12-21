@@ -261,8 +261,9 @@ The SPA's `lib/api.js#req` is the contract; port it, do not reinvent it:
 
 - Connection failure → `ApiError::Offline`; a cacheable GET returns the cached copy at once and
   revalidates in the background; a GET started while known offline does not retry.
-- A GET started online retries on connection failure and on 502/503/504: 3 tries, backoff
-  `min(400·2^n, 6000) ms + rand(0..250)`. Mutations never retry: the optimistic UI rolls back and a
+- A GET started online retries on connection failure and on 502/503/504: 4 tries (the SPA's
+  `attempt < 3`), backoff `min(400·2^n, 6000) ms + rand(0..250)`, and never after a deadline ran
+  out (a dead link costs one wait, not four). Mutations never retry: the optimistic UI rolls back and a
   toast offers "Réessayer".
 - `X-NS-Error` header → final (`ApiError::Provider { status, code, message, retry_in }`): the server
   already classified a Deezer failure; never re-ask.
@@ -275,8 +276,23 @@ The SPA's `lib/api.js#req` is the contract; port it, do not reinvent it:
   moved, a track that became available, a group that already exists, a finished file asked for a
   `?start=` slice). Only the first is retried as it was; the second is a verdict, and the screen
   re-reads what it was editing.
-- Timeouts: connect 4 s; an API answer 12 s; a stream with no byte for 15 s reconnects (byte range
+- Timeouts, the SPA's (`api.js`, *HOW LONG A REQUEST MAY STAY SILENT*): connect 4 s; a GET's
+  response HEADERS 30 s (`GET_DEADLINE`; 120 s on the SPA's `SLOW_GET` routes: YouTube search and
+  video, `/storage`, the cleanup preview, replacement candidates); a mutation NONE (an import, a
+  sync, an upload may be long, and aborting one does not undo it); a body untimed while bytes come,
+  given up after 30 s of silence (`BODY_STALL`). The old single 12 s on headers AND body cut a
+  4 000-track favourites page on a slow link, and every long POST; it now holds only for a
+  provider's CDN sleeve (`bytes_url`). A stream with no byte for 15 s reconnects (byte range
   when the file is finished, `?start=<s>` otherwise, see *Streams*).
+- **Revalidation, the browser's** (`validators.rs`): the server gives every JSON GET a weak ETag
+  and `private, no-cache` (`neezer/web.py#_validate`), so the browser re-asks with
+  `If-None-Match` and an unchanged list is an empty `304`. `Api::get` and `Api::bytes` do the same:
+  the last validator of a path (per account, 256 paths / 32 MiB, LRU) goes out, and a `304` is the
+  kept body. Kept only for an answer with BOTH an ETag and `no-cache` (a sleeve's `max-age` is
+  never re-asked by a browser). `forget(path)` drops the offline copy but KEEPS the validator, as
+  the browser's HTTP cache keeps it when the SPA drops its own: the read after « créer une
+  playlist » still revalidates and gets the new body as a `200`. Proven by the first wire
+  contract (`playlists/create`), which failed on the missing header before this.
 - A screen that cannot load shows the cause and "Réessayer" (the `LoadFailed.svelte` equivalent),
   never an endless spinner.
 - **The server's own body is never shown to a person.** `SourceError::Provider` keeps `message`
@@ -936,7 +952,7 @@ Waves that can run in parallel (disjoint files):
   Bulk 1 s after it — and a Bulk body is additionally paced by a token bucket at 25 % of the
   playing stream's throughput, floor 64 kB/s. A background request the server refuses
   (`503` + `Retry-After`) repeats ONCE, after exactly that delay; a foreground GET gets the SPA's
-  three tries and `min(400·2ⁿ, 6000) ms + jitter`; a mutation gets none, ever.
+  four tries and `min(400·2ⁿ, 6000) ms + jitter`; a mutation gets none, ever.
 - **Why the quiet clock starts at construction**, not at "no traffic ever": the acceptance test is
   "eight Bulk queued, one User issued → the User goes first", and that must be a fact, not a race.
   An app that only downloads (no tap yet) pays 1 s once, at start; a prefetched next track waits

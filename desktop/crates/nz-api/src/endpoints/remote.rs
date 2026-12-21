@@ -43,12 +43,8 @@ impl Api {
 
     /// `DELETE /api/remote/links/<id>` — cut one link.
     pub async fn remote_revoke(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/remote/links/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/remote/links/{}", encode(id)))
+            .await
     }
 
     /// `DELETE /api/remote/links?device=` — cut every link onto one device.
@@ -57,8 +53,7 @@ impl Api {
             "/remote/links{}",
             query(&[("device", Some(device.to_owned()))])
         );
-        self.send_none(Method::DELETE, &path, &serde_json::json!({}))
-            .await
+        self.send_empty(Method::DELETE, &path).await
     }
 
     /// `POST /api/remote/claim` — this device becomes the controller. The
@@ -87,12 +82,8 @@ impl Api {
 
     /// `DELETE /api/party/<id>` — end it; guests' chunks stop.
     pub async fn party_end(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/party/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/party/{}", encode(id)))
+            .await
     }
 
     /// `POST /api/party/<id>/state` — the host's timeline (clock, position, the

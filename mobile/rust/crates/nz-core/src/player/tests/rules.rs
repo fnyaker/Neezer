@@ -1553,7 +1553,7 @@ fn a_proxys_bad_gateway_is_retried_not_skipped() {
 ///
 /// The measurement behind #518's first question: the native stream has no
 /// first-byte timeout (`nz-api`'s `stream` keeps only the 4 s connect bound;
-/// `ANSWER_TIMEOUT` 12 s and `STALL_TIMEOUT` 15 s are not applied to it), so a
+/// the API deadlines and `STALL_TIMEOUT` 15 s are not applied to it), so a
 /// cold YouTube fetch that answers late still plays, on ONE request — and the
 /// person sees « chargement » the whole time, no fault.
 #[test]

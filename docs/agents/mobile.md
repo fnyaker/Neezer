@@ -468,9 +468,10 @@ shutdown — state is in SQLite (WAL) after every change.
 
 ### Network errors (rule 3)
 
-`nz-api` already ports `lib/api.js#req` (offline, 3 tries with backoff for GETs started online,
-mutations never retried, `X-NS-Error` final, `401` session vs `remote ended`, the two `409`s,
-timeouts 4/12/15 s). The phone adds:
+`nz-api` already ports `lib/api.js#req` (offline, 4 tries with backoff for GETs started online,
+mutations never retried, `X-NS-Error` final, `401` session vs `remote ended`, the two `409`s, the
+SPA's deadlines: connect 4 s, GET headers 30 s / 120 s, mutation none, body stall 30 s, stream 15 s;
+and the browser's `If-None-Match` revalidation, `desktop.md` *Network errors*). The phone adds:
 
 - `ConnectivityManager.registerDefaultNetworkCallback` → `set_network`: `None` flips `nz-api`
   offline AT ONCE (no request waits a timeout to learn it); metered changes the Auto quality ladder's

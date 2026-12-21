@@ -89,10 +89,9 @@ impl Api {
 
     /// `DELETE /api/onboarding/artists/<id>/like` — take one back.
     pub async fn onboarding_unlike(&self, artist: &str) -> Result<(), ApiError> {
-        self.send_none(
+        self.send_empty(
             Method::DELETE,
             &format!("/onboarding/artists/{}/like", encode(artist)),
-            &serde_json::json!({}),
         )
         .await
     }

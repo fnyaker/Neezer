@@ -191,9 +191,9 @@ pub(super) async fn delete_upload(api: &Api, id: &str) -> Result<(), CoreError> 
     // second HTTP client is what the crate exists to prevent (the lane, the
     // session cookie and the "never retried" rule all live there).
     let path = format!("/local/{}", seg(id));
-    let body = serde_json::json!({});
+    // No body, as every DELETE the SPA sends (`api.js#req` adds one only when asked).
     let _: Option<serde_json::Value> = api
-        .send(Lane::User, Method::DELETE, &path, Some(&body))
+        .send::<(), serde_json::Value>(Lane::User, Method::DELETE, &path, None)
         .await?;
     Ok(())
 }
