@@ -554,6 +554,38 @@ class PlaylistModelTest {
         assertEquals(natural, harness.player.queues[1])
     }
 
+    /**
+     * The ⋯'s « Lire ensuite » / « Ajouter à la file »: the WHOLE list in its
+     * natural order (as « Lire »), ONE queue command each, 0 request more than
+     * the page's, and a toast that names the list.
+     */
+    @Test
+    fun the_whole_list_goes_into_the_queue_from_the_menu() = runTest {
+        val harness = harness()
+        val model = harness.model
+        model.start("pl-1")
+        advanceUntilIdle()
+        model.onQuery("titre 1")
+        advanceUntilIdle()
+        harness.service.naturalRows = PlaylistFixtures.tracks(4_000)
+        val requests = harness.service.calls.size
+
+        model.queueAll(next = true)
+        model.queueAll(next = false)
+        advanceUntilIdle()
+
+        assertEquals(listOf(4_000 to "next", 4_000 to "last"), harness.player.played)
+        val natural = PlaylistFixtures.tracks(4_000).map { it.key }
+        assertEquals(natural, harness.player.queues[0])
+        assertEquals(natural, harness.player.queues[1])
+        val title = model.state.value.displayTitle
+        assertEquals(
+            listOf("Lira ensuite « $title »", "« $title » ajouté à la file"),
+            harness.toasts.takeLast(2),
+        )
+        assertEquals("no request but the fresh rows", 0, harness.service.calls.drop(requests).count { it == "playlist" })
+    }
+
     /** « Ajouter des titres » asks MB6's search once per settled term. */
     @Test
     fun the_add_sheet_searches_once_per_settled_term() = runTest {

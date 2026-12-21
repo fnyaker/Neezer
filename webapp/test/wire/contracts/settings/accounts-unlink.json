@@ -1,0 +1,33 @@
+{
+  "action": "settings/accounts-unlink",
+  "web": "webapp/src/components/MyAccounts.svelte:256 unlink → api.unlinkAccount, load()",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/me/accounts/cee3cfab-fdc5-4dc7-aa03-c512f8fcc184",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/accounts",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

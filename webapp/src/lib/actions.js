@@ -1123,6 +1123,28 @@ export async function playEntity(kind, id, context = null) {
   }
 }
 
+// « Lire ensuite » / « Ajouter à la file » of a whole album or playlist from
+// its card menu (Spotify, Apple Music and YouTube Music offer both on a card):
+// the page's own read (`api.album`/`api.playlist`, cached for its next visit),
+// then ONE queue change; what plays keeps playing. The store says « Sera lu
+// ensuite » / « N titres ajoutés à la file ».
+export async function queueEntity(kind, id, next = false) {
+  try {
+    let tracks = [];
+    if (kind === "album") tracks = (await api.album(id)).tracks;
+    else if (kind === "playlist") tracks = (await api.playlist(id)).tracks;
+    if (!tracks?.length) {
+      toasts.push("Rien à lire ici", "error");
+      return;
+    }
+    if (next) player.playNext(tracks);
+    else player.addToQueue(tracks);
+  } catch (e) {
+    const cause = failureCause(e);
+    toasts.push(`Impossible d'ajouter à la file${cause ? ` : ${cause}` : ""}.`, "error");
+  }
+}
+
 // The menu's ITEMS live in lib/trackmenu.js; this file binds them to the
 // operations that own the API and the optimistic stores, and re-exports the
 // builders so every existing import ("../lib/actions.js") keeps working.
@@ -1134,6 +1156,7 @@ const MENUS = createTrackMenus({
   downloadTrackTo,
   undownloadTrack,
   playEntity,
+  queueEntity,
   downloadEntity,
   toggleEntityFavorite,
   movePlaylistTo,

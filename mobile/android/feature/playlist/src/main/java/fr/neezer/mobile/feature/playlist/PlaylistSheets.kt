@@ -97,6 +97,10 @@ data class PlaylistSheetActions(
     /** « Épingler pour la voiture » / « Retirer de la voiture » (`carPin`). */
     val toggleCar: (() -> Unit)? = null,
     val carPinned: Boolean = false,
+    /** « Lire ensuite » — the whole list right after what plays. */
+    val queueNext: (() -> Unit)? = null,
+    /** « Ajouter à la file » — the whole list at the end of the queue. */
+    val queueLast: (() -> Unit)? = null,
 )
 
 /** The ⋯ menu: the acts a playlist is for, never a bare delete icon. */
@@ -104,6 +108,22 @@ data class PlaylistSheetActions(
 fun PlaylistMoreSheet(state: PlaylistModel.State, actions: PlaylistSheetActions) {
     NzSheet(visible = state.more, onDismiss = actions.close) {
         Text("Playlist", style = Sillon.type.titleSmall, color = Sillon.colors.tx)
+        // The queue first, as in Spotify's and Apple Music's playlist menu; only
+        // a list with titles has something to queue.
+        if ((state.rows?.len() ?: 0) > 0) {
+            actions.queueNext?.let { next ->
+                MoreEntry("Lire ensuite", NzGlyph.Next) {
+                    actions.close()
+                    next()
+                }
+            }
+            actions.queueLast?.let { last ->
+                MoreEntry("Ajouter à la file", NzGlyph.Queue) {
+                    actions.close()
+                    last()
+                }
+            }
+        }
         MoreEntry("Exporter", NzGlyph.Archive) {
             actions.close()
             actions.openExport()

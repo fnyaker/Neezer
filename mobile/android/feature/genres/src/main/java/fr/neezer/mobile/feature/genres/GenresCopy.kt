@@ -81,6 +81,8 @@ internal object GenresCopy {
     // -- l'arbre ------------------------------------------------------------
     const val TREE_TITLE = "Arbre des genres"
     const val TREE_SEARCH = "Chercher dans l'arbre"
+    const val TREE_EXPAND_ALL = "Tout ouvrir"
+    const val TREE_COLLAPSE_ALL = "Tout fermer"
     const val TREE_UNDO = "Annuler"
     const val TREE_RESET = "Arbre d'origine"
     const val TREE_RESET_CONFIRM = "Perdre mes rangements ?"
@@ -151,6 +153,9 @@ internal object GenresCopy {
     fun bulkPickTitle(scope: String) = "Donner un genre à $scope"
     fun bulkReviewTitle(tag: String) = "Étiqueter $tag"
     const val BULK_APPLY = "Étiqueter"
+    const val BULK_TICK_ALL = "Tout cocher"
+    const val BULK_UNTICK_ALL = "Tout décocher"
+    const val BULK_ONLY_DISAGREE = "Seulement les désaccords"
     const val BULK_EMPTY = "Aucun titre à étiqueter ici."
     const val BULK_SAME = "déjà ce genre"
     const val BULK_OTHER = "porte un autre genre"

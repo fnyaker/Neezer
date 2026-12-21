@@ -1,0 +1,81 @@
+{
+  "action": "playback/tap",
+  "web": "webapp/src/components/Player.svelte:1225 loadTrackInner (TrackRow « Lire » → stores.js#playQueue)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/analyses",
+    "/api/lyrics/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/stream/89e80170-adc3-5d61-9266-df93e520230f",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/audio/edges/89e80170-adc3-5d61-9266-df93e520230f",
+      "q": {
+        "db": [
+          "-45"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/audio/edges/21408a08-d175-53a4-a02d-733a7bc83812",
+      "q": {
+        "db": [
+          "-45"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/21408a08-d175-53a4-a02d-733a7bc83812/head",
+      "q": {},
+      "b": null,
+      "h": {
+        "X-NS-Background": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/21408a08-d175-53a4-a02d-733a7bc83812",
+      "q": {},
+      "b": null,
+      "h": {
+        "X-NS-Background": "1"
+      }
+    },
+    {
+      "m": "POST",
+      "p": "/api/download",
+      "q": {},
+      "b": [
+        "ids",
+        "why"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "action": "trackactions/replace-upload",
+  "web": "webapp/src/components/ReplaceSheet.svelte:168 onFile → api.upload → replaceWith(imported[0]) → replace.js:73 applyReplacement",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/replace/candidates/b1bfce62-4664-46c2-81a7-a94ca4d2079b",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/upload",
+      "q": {},
+      "b": "form",
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/replace",
+      "q": {},
+      "b": [
+        "from",
+        "to"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/favorite-ids",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/replace/status/58e5616a8b5b4eb3a6ecde2ab79c84d1",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

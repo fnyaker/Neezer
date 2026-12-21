@@ -13,7 +13,6 @@ import uniffi.nz_ffi.MutationReport
 import uniffi.nz_ffi.NzCore
 import uniffi.nz_ffi.OfflineApi
 import uniffi.nz_ffi.offlineAttach
-import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlaylistChoice
 import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
@@ -21,6 +20,7 @@ import uniffi.nz_ffi.ReplaceAnswer
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRef
 import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.UploadReplacement
 
 /**
  * What the track actions ask of the core (lot MB10, `nz-ffi/src/actions.rs`).
@@ -72,6 +72,22 @@ interface TrackActionsService {
 
     /** `GET /api/replace/status/<job>` — the job's progress. */
     suspend fun replaceStatus(job: String): MutationReport
+
+    /**
+     * « Écouter » on a candidate (`replace.js#togglePreview`): `GET
+     * /api/stream/<id>[?q=]` at the quality the person listens at, on the
+     * `User` lane, no `X-NS-Background` — the web's own `Audio` element. The
+     * stream lands in [scratch]; the source is closed by the sheet.
+     */
+    suspend fun openAudition(key: String, quality: String?, scratch: String): PreviewSource
+
+    /**
+     * « Importer mon fichier » (`ReplaceSheet.svelte#onFile`): `POST
+     * /api/upload` (one file, no `X-NS-Background`: `api.upload` sends none),
+     * then the imported row replaces [key] — [replace]'s request, refreshes and
+     * job. A file the server set aside is an `NzException.Invalid`.
+     */
+    suspend fun replaceWithUpload(key: String, path: String, name: String): UploadReplacement
 
     /** `POST /api/tracks/delete` — the bulk deletion of dead titles. */
     suspend fun deleteTracks(keys: List<String>): MutationReport
@@ -141,6 +157,12 @@ class NzTrackActionsService(private val screens: Screens) : TrackActionsService 
         NzLibrary.after(*REWRITTEN) { screens.replace(key, candidate) }
 
     override suspend fun replaceStatus(job: String): MutationReport = ended(screens.replaceStatus(job))
+
+    override suspend fun openAudition(key: String, quality: String?, scratch: String): PreviewSource =
+        NzPreviewSource(screens.openAudition(key, quality, scratch))
+
+    override suspend fun replaceWithUpload(key: String, path: String, name: String): UploadReplacement =
+        NzLibrary.after(*REWRITTEN) { screens.replaceWithUpload(key, path, name) }
 
     override suspend fun deleteTracks(keys: List<String>): MutationReport =
         NzLibrary.after(*REWRITTEN) { screens.deleteTracks(keys) }
@@ -292,26 +314,11 @@ class NzTrackActionPlayer(private val player: PlayerApi) : TrackActionPlayer {
     }
 
     override fun startRadio(row: TrackRow) {
-        // `lib/actions.js#startTrackRadio`: a station seeded on this title, the
-        // SEED FIRST. The title being heard keeps playing and the station
-        // replaces what follows (`StartRadio`, the core's path); any other row
-        // is queued itself with the radio context, so it sounds at once and the
-        // player appends the station behind it — the station's own answer need
-        // not hold the seed, and played from its head it started somebody else.
-        val tap = System.nanoTime().toULong()
-        val playing = runCatching { player.snapshot().current?.id }.getOrNull()
-        if (playing == row.id) {
-            player.command(PlayerCommand.StartRadio(kind = "track", id = row.id), tap)
-        } else {
-            player.command(
-                PlayerCommand.PlayQueue(
-                    tracks = listOf(ref(row)),
-                    start = 0u,
-                    context = PlayContext(kind = "radio", id = "track:${row.id}"),
-                ),
-                tap,
-            )
-        }
+        // `lib/actions.js#startTrackRadio`: the core asks `GET /api/radio/track/<id>`
+        // first and plays the SEED first, the station behind it (`StartTrackRadio`;
+        // the title being heard keeps playing). The wire contract `playback/radio`
+        // pins the order against the SPA's.
+        player.command(PlayerCommand.StartTrackRadio(seed = ref(row)), System.nanoTime().toULong())
     }
 
     override fun skipIfGenerated(row: TrackRow): Boolean {
@@ -381,6 +388,7 @@ fun TrackActionsGlyph(name: String): NzGlyph = when (name) {
     "plus" -> NzGlyph.Plus
     "music" -> NzGlyph.Music
     "refresh" -> NzGlyph.Refresh
+    "check" -> NzGlyph.Check
     "tag" -> NzGlyph.Tag
     "download" -> NzGlyph.Download
     "downloaded" -> NzGlyph.Downloaded
@@ -421,6 +429,7 @@ internal fun menuContext(
     offline: Boolean = false,
     genreTag: Boolean = false,
     markers: Boolean = false,
+    episodeHeard: Boolean? = null,
     loanOwner: String? = fr.neezer.mobile.bridge.NzLoan.owner,
 ): MenuContext = MenuContext(
     surface = surface,
@@ -442,5 +451,6 @@ internal fun menuContext(
     offline = offline,
     genreTag = genreTag,
     markers = markers,
+    episodeHeard = episodeHeard,
     loanOwner = loanOwner,
 )

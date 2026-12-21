@@ -109,6 +109,7 @@ cd webapp && node test/screens/run.mjs --check       # every reference is presen
 python mobile/tools/judge/precheck.py <evidence>     # the judge's countable checks on a mobile-journey-evidence directory: one line per
                                                      # check, `precheck: ok=<n> fail=<n>`, exit 0 whatever the result
 gh run download <run-id> --name mobile-journey-evidence --dir /tmp/judge-<n>   # the artifact the judge reads (14 days)
+ANDROID_SDK_ROOT=<sdk> mobile/tools/kotlin-local.sh          # compile + JVM tests + goldens without the NDK (~10 min; Gradle args as arguments)
 gradle -p mobile/android :feature:nowplaying:recordRoborazziDebug -PskipRust   # re-record the T3 goldens committed under
                                                      # mobile/android/screenshots (verification is `-Proborazzi.test.verify=true`, what the `apk` job runs)
 cd webapp && node test/player/run.mjs                # the sleep timer and the podcast speed on the audio elements the browser really plays (a fake page clock)
@@ -340,7 +341,8 @@ second copy of it.
   Chromium globally (`test/harness.mjs` resolves it through `npm root -g`, so it stays out of the app's
   lockfile) and pip-installs `ci-requirements.txt`, because `test/harness.mjs` starts
   `tools/perf_api.py` on the runner's `python3`. Two benches nothing used to run: the phone
-  Escape-under-a-finger and the 412 px import row had been red for weeks.
+  Escape-under-a-finger and the 412 px import row had been red for weeks. `test/menu/run.mjs` joined
+  them on 2026-12-21 for the same reason (5 red checks, ~2.3 min).
 - `desktop.yaml` — the GPUI workspace in **independent jobs** (`fmt`, `clippy`, `test`, `floor`,
   `build`, `audit`, no `needs` between them): the workflow lasts its LONGEST job, never the sum, so
   work that shares nothing with the suite gets its own job rather than a place at the end of

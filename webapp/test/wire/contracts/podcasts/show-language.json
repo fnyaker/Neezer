@@ -1,0 +1,29 @@
+{
+  "action": "podcasts/show-language",
+  "web": "webapp/src/routes/Show.svelte:220 setShowLanguage",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/podcast/df98dbef-608c-4b9b-a8ef-771b2e07e21c/transcribe",
+      "q": {},
+      "b": [
+        "language"
+      ],
+      "h": {}
+    }
+  ]
+}

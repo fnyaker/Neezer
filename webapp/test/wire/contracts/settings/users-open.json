@@ -1,0 +1,42 @@
+{
+  "action": "settings/users-open",
+  "web": "webapp/src/components/AdminUsers.svelte:192 loadFirst → api.adminUsers, then loadInvites",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/admin/users",
+      "q": {
+        "limit": [
+          "25"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/admin/invites",
+      "q": {
+        "limit": [
+          "200"
+        ],
+        "state": [
+          "pending"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "action": "trackactions/share-clip",
+  "web": "webapp/src/components/ShareSheet.svelte:149 setMode(clip) → loadWave, :916 download → api.shareClipUrl",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/share/waveform/1015e283-00ff-5d55-8dc7-91d2c78960bd",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/share/clip/1015e283-00ff-5d55-8dc7-91d2c78960bd",
+      "q": {
+        "end": [
+          "30.000"
+        ],
+        "fmt": [
+          "mp3"
+        ],
+        "start": [
+          "0.000"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

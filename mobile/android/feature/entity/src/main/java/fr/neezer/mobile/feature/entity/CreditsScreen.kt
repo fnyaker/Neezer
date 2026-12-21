@@ -65,6 +65,8 @@ data class CreditsActions(
     /** A role chip: the list already in hand, narrowed. */
     val role: (String) -> Unit = {},
     val playAll: () -> Unit = {},
+    /** « Mélanger »: the titles shown, shuffled once. */
+    val shuffleAll: () -> Unit = {},
     val playFrom: (TrackRow) -> Unit = {},
     val queueNext: (TrackRow) -> Unit = {},
     val more: (TrackRow) -> Unit = {},
@@ -160,6 +162,7 @@ fun CreditsScreen(
                     count = state.tracks?.len() ?: 0,
                     onRole = actions.role,
                     onPlayAll = actions.playAll,
+                    onShuffle = actions.shuffleAll,
                     modifier = pad.padding(vertical = NzSpacing.s),
                 )
             }

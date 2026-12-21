@@ -1,0 +1,31 @@
+{
+  "action": "podcasts/search-one-letter",
+  "web": "webapp/src/routes/Podcasts.svelte:46 onInput → runSearch (any non-empty term)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/search/podcasts",
+      "q": {
+        "q": [
+          "h"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

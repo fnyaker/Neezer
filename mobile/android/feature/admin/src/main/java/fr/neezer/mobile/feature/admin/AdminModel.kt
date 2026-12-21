@@ -283,7 +283,7 @@ class AdminModel(
     private fun loadUsers() {
         val term = state.term
         load = scope.launch {
-            launch {
+            val accounts = launch {
                 // The account page first: it also brings the count line.
                 screenFlow(
                     cached = { withContext(io) { service.cachedUsers() } },
@@ -291,9 +291,15 @@ class AdminModel(
                 ).collect { screen -> applyUsers(screen, term) }
             }
             launch {
+                // The device's copy paints at once; the server is asked AFTER the
+                // account page answered, as the SPA does (`AdminUsers.svelte#loadFirst`:
+                // `await loadPage()` then `loadInvites()`, docs/parity/07 row 61a).
                 screenFlow(
                     cached = { withContext(io) { service.cachedInvites() } },
-                    fresh = { withContext(io) { service.invites("pending") } },
+                    fresh = {
+                        accounts.join()
+                        withContext(io) { service.invites("pending") }
+                    },
                 ).collect { screen -> applyInvites(screen) }
             }
         }

@@ -88,6 +88,7 @@ fun ArtistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
                 if (role.isEmpty()) model.clearCreditsRole() else model.loadCredits(role)
             },
             playCredits = model::playCredits,
+            shuffleCredits = model::shuffleCredits,
             playFromCredits = { row -> TrackActions.tap(row, nav) { model.playFromCredits(row) } },
             openAlbum = { albumId -> nav.go(AppLink.Album(albumId)) },
             artistMenu = { card ->
@@ -178,6 +179,21 @@ fun AlbumEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             add = { row -> TrackActions.openPicker(row, nav) },
             openArtist = { artistId -> nav.go(AppLink.Artist(artistId)) },
             tagGenre = if (admin) ({ tagging = true }) else null,
+            menu = {
+                state.data?.let { album ->
+                    fr.neezer.mobile.feature.trackactions.EntityActions.open(
+                        fr.neezer.mobile.feature.trackactions.EntityTarget(
+                            kind = "album",
+                            id = album.id,
+                            title = album.title,
+                            cover = album.cover,
+                            deezerId = album.deezerId.ifEmpty { null },
+                            onPage = true,
+                        ),
+                        nav,
+                    )
+                }
+            },
             export = export?.let { host ->
                 { state.data?.let { album -> host.open(ExportTarget.album(album.id, album.title)) } }
             },
@@ -232,6 +248,7 @@ fun CreditsEntry(name: String, nav: NzNavigator, modifier: Modifier = Modifier) 
             retry = model::retry,
             role = model::selectRole,
             playAll = model::playAll,
+            shuffleAll = model::shuffleAll,
             playFrom = { row -> TrackActions.tap(row, nav) { model.playFrom(row) } },
             queueNext = model::queueNext,
             more = { row -> TrackActions.open(row, nav) },

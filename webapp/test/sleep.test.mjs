@@ -141,6 +141,65 @@ test("a minutes timer is not an end-of-track timer", () => {
   }
 });
 
+test("play pressed soon after the timer stopped the music sets the same timer again", () => {
+  clock();
+  try {
+    playing();
+    Z.sleepIn(30);
+    mock.timers.tick(30 * 60_000);
+    assert.equal(get(S.player).playing, false);
+    mock.timers.tick(2 * 60_000);
+    S.player.toggle();
+    assert.equal(get(S.player).playing, true);
+    const t = get(Z.sleepTimer);
+    assert.equal(t?.kind, "minutes", "who presses play half asleep wants it to stop again");
+    assert.equal(t.minutes, 30);
+    assert.equal(t.endsAt, Date.now() + 30 * 60_000, "a full new run, from the play");
+    assert.equal(get(S.toasts).at(-1)?.message, "Minuteur relancé : 30 minutes");
+  } finally {
+    Z.cancelSleep();
+    mock.timers.reset();
+  }
+});
+
+test("play pressed long after the stop is just play, and a re-armed timer is armed once", () => {
+  clock();
+  try {
+    playing();
+    Z.sleepIn(5);
+    mock.timers.tick(5 * 60_000);
+    mock.timers.tick(5 * 60_000 + 1000);
+    S.player.toggle();
+    assert.equal(get(S.player).playing, true);
+    assert.equal(get(Z.sleepTimer), null, "the morning's play is not a bedtime one");
+    S.player.pause();
+    S.player.toggle();
+    assert.equal(get(Z.sleepTimer), null, "the offer was spent by the first play");
+  } finally {
+    Z.cancelSleep();
+    mock.timers.reset();
+  }
+});
+
+test("'end of the track' comes back the same way, and cancelling forgets the offer", () => {
+  playing();
+  Z.sleepAtTrackEnd();
+  Z.finishSleepAtTrackEnd();
+  S.player.toggle();
+  assert.equal(get(Z.sleepTimer)?.kind, "track");
+  assert.equal(get(S.toasts).at(-1)?.message, "Minuteur relancé : fin du titre");
+  Z.finishSleepAtTrackEnd();
+  Z.cancelSleep();
+  S.player.toggle();
+  assert.equal(get(Z.sleepTimer), null, "« Désactiver » after the stop means no timer at the next play");
+});
+
+test("a choice is said the way the menu says it", () => {
+  assert.equal(Z.sleepName(5), "5 minutes");
+  assert.equal(Z.sleepName(60), "1 heure");
+  assert.equal(Z.sleepName(90), "1 h 30");
+});
+
 test("what is left is said the way a person reads a clock", () => {
   const t = (s) => ({ kind: "minutes", minutes: 60, endsAt: 1000 + s * 1000 });
   assert.equal(Z.leftLabel(null), "");

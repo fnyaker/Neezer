@@ -1,0 +1,26 @@
+{
+  "action": "settings/server-rule",
+  "web": "webapp/src/routes/Settings.svelte:602 saveRule → api.setArchiveRules",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/archive/rules",
+      "q": {},
+      "b": [
+        "chapters"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -1393,11 +1393,47 @@ function createPlayer() {
     // continuation: clearing the queue and having a radio refill it five
     // seconds later would be the opposite of what was asked. A new queue
     // (playQueue / shufflePlay) turns it back on.
+    // Returns the toast's « Annuler »: while nothing touched the queue since,
+    // it puts back exactly what was there (rows, the shuffle's original order,
+    // the continuation); once the queue was edited, the cleared rows come back
+    // after it, without duplicates, and the edit stands; another queue since, nothing.
     clearUpcoming() {
+      let before = null;
+      let after = null;
       update((s) => {
         const queue = s.index < 0 ? [] : s.queue.slice(0, s.index + 1);
-        return { ...s, queue, _orig: null, autoplay: false };
+        before = s;
+        after = { ...s, queue, _orig: null, autoplay: false };
+        return after;
       });
+      const gone = before.queue.slice(before.index < 0 ? 0 : before.index + 1);
+      if (!gone.length) return () => {};
+      let used = false;
+      return () => {
+        if (used) return;
+        used = true;
+        const s = get({ subscribe });
+        if (s.queue === after.queue && s.index === after.index) {
+          update((cur) => ({
+            ...cur,
+            queue: before.queue,
+            _orig: before._orig,
+            autoplay: before.autoplay,
+          }));
+          return;
+        }
+        // Another queue since (an album played): the cleared rows belong to
+        // the one that is gone, they are not grafted onto this one.
+        if (s.index < 0 || s.queue[s.index] !== after.queue[after.index]) return;
+        const have = new Set(s.queue.map(trackKey));
+        const back = gone.filter((t) => !have.has(trackKey(t)));
+        update((cur) => ({
+          ...cur,
+          queue: [...cur.queue, ...back],
+          _orig: cur._orig ? [...cur._orig, ...back] : null,
+          autoplay: before.autoplay,
+        }));
+      };
     },
 
     // Line up the next track and stop there: what a sleep timer set to "end of

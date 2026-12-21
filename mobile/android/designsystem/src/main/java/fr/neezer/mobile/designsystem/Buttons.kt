@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -242,6 +243,10 @@ fun NzChip(
     selected: Boolean = false,
     glyph: NzGlyph? = null,
     enabled: Boolean = true,
+    /** A long press (a recent term's « retirer »); `null` keeps the chip a plain tap. */
+    onLongClick: (() -> Unit)? = null,
+    /** What the long press does, for a screen reader. */
+    onLongClickLabel: String? = null,
 ) {
     val colors = Sillon.colors
     val motion = Sillon.motion
@@ -267,12 +272,26 @@ fun NzChip(
         modifier = modifier
             .scale(scale)
             .sizeIn(minHeight = NzMinTouchTarget, minWidth = NzMinTouchTarget)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Tab,
-                onClick = onClick,
+            .then(
+                if (onLongClick == null) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        enabled = enabled,
+                        role = Role.Tab,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier.combinedClickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        enabled = enabled,
+                        role = Role.Tab,
+                        onLongClickLabel = onLongClickLabel,
+                        onLongClick = onLongClick,
+                        onClick = onClick,
+                    )
+                },
             )
             // A choice says it is the chosen one to a screen reader, not only in colour.
             .semantics { this.selected = selected }

@@ -166,11 +166,16 @@ fn a_tag_is_one_write_and_its_removal_is_another() {
     );
 }
 
-/// The tag sheet of one track: one request, and its ranking is kept so the
-/// sheet's search costs nothing after.
+/// The tag sheet of one track (`GenreTagSheet.svelte#load`): the vocabulary
+/// and the track's own read go out TOGETHER on every opening — the fake holds
+/// the status until the track's read arrived, which only concurrent code sends
+/// — and the ranking is kept so the sheet's search costs nothing after.
 #[test]
-fn the_tag_sheet_is_one_request_and_then_local() {
+fn the_tag_sheet_asks_its_two_reads_together_and_then_ranks_locally() {
     let bench = Bench::start("tag-sheet");
+    bench
+        .server
+        .hold_until("/api/genre/status", &["/api/genre/track/1001"]);
     let sheet = bench
         .runtime
         .block_on(bench.studio.track("1001"))
@@ -180,23 +185,77 @@ fn the_tag_sheet_is_one_request_and_then_local() {
         sheet.tag.as_ref().map(|tag| tag.name.as_str()),
         Some("Hardtek")
     );
-    // A sheet opened before the studio ever was: the vocabulary comes with the
-    // status (one request), and the ranking is local afterwards.
     assert_eq!(
-        bench.server.routes(),
+        bench.server.overlapped(),
+        1,
+        "the two were in flight at once"
+    );
+    let mut routes = bench.server.routes();
+    routes.sort();
+    assert_eq!(
+        routes,
         ["GET /api/genre/status", "GET /api/genre/track/1001"]
     );
     let ranked = bench.studio.ranked("1001", "french");
     assert_eq!(ranked.len(), 1);
     assert_eq!(ranked[0].name, "Frenchcore");
     assert_eq!(bench.server.count(), 2);
-    // A second sheet, once the vocabulary is here: ONE request.
+    // A second sheet: the web reads the vocabulary again (2, never 1).
     bench.server.forget();
     bench
         .runtime
         .block_on(bench.studio.track("1002"))
         .expect("the second sheet");
-    assert_eq!(bench.server.count(), 1);
+    assert_eq!(bench.server.count(), 2);
+}
+
+/// A track read that fails is the web's `.catch(() => null)`: the sheet opens
+/// on the vocabulary, with no tag and no ranking of its own — never closed.
+#[test]
+fn a_failing_track_read_still_opens_the_sheet() {
+    let bench = Bench::start("tag-sheet-lenient");
+    bench
+        .server
+        .break_code("/api/genre/track/1001", 500, "boom");
+    let sheet = bench
+        .runtime
+        .block_on(bench.studio.track("1001"))
+        .expect("the sheet opens anyway");
+    assert_eq!(sheet.reference, "1001");
+    assert!(sheet.tag.is_none());
+    assert!(sheet.scores.is_empty());
+    assert!(
+        !bench.studio.ranked("1001", "").is_empty(),
+        "the vocabulary is there to pick from"
+    );
+    // The vocabulary IS the sheet: its failure fails the sheet.
+    bench.server.break_code("/api/genre/status", 500, "boom");
+    assert!(bench.runtime.block_on(bench.studio.track("1002")).is_err());
+}
+
+/// The sheet's chip (`GenreTagSheet.svelte#apply`): the label, then the verdict
+/// re-read for a row UUID (`refreshVerdict`); a provider id names no verdict.
+#[test]
+fn a_tag_from_the_sheet_rereads_the_verdict_of_a_row() {
+    let bench = Bench::start("tag-sheet-verdict");
+    let uuid = "1015e283-00ff-5d55-8dc7-91d2c78960bd";
+    bench
+        .runtime
+        .block_on(bench.studio.label_from_sheet(uuid, Some(4)))
+        .expect("labelled");
+    assert_eq!(
+        bench.server.routes(),
+        [
+            "POST /api/genre/label".to_owned(),
+            format!("GET /api/analysis/{uuid}")
+        ]
+    );
+    bench.server.forget();
+    bench
+        .runtime
+        .block_on(bench.studio.label_from_sheet("1001", None))
+        .expect("removed");
+    assert_eq!(bench.server.routes(), ["POST /api/genre/label"]);
 }
 
 /// The studio outlives the person: another account signing in (or another
@@ -229,10 +288,12 @@ fn another_person_never_sees_the_last_ones_vocabulary() {
         .runtime
         .block_on(bench.studio.track("1002"))
         .expect("the sheet");
+    let mut routes = bench.server.routes();
+    routes.sort();
     assert_eq!(
-        bench.server.routes(),
+        routes,
         ["GET /api/genre/status", "GET /api/genre/track/1002"],
-        "the new person's vocabulary is read before the sheet ranks it"
+        "the new person's vocabulary is read with the sheet"
     );
 }
 

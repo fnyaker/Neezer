@@ -1,6 +1,6 @@
 # 07 — Réglages, compte, session, onboarding, invitations, admin, LAN (web ↔ native BACKEND parity)
 
-Read-only inventory. Repo: /home/user/Neezer (HEAD as checked out). Paths are relative to the repo root.
+Read-only inventory (§« Status after lot z7 »: lot z7 status lines, 17 contracts `settings/*`). Repo: /home/user/Neezer (HEAD as checked out). Paths are relative to the repo root.
 Web client core = `webapp/src/lib/api.js` `req()`; native client core = `desktop/crates/nz-api/src/client.rs` (+ `endpoints/*.rs`), reached through `mobile/rust/crates/nz-core` and `nz-ffi`, driven by Kotlin models in `mobile/android/feature/*`.
 
 Legend. Status: SAME / DIFFERENT / MISSING / NATIVE-ONLY. "Proven by": what exists under `mobile/rust/crates/nz-core/tests/`.
@@ -420,15 +420,50 @@ So every "Proven by" below is "none (real server)" plus the fake-server unit tes
 ### 85. Identité LAN d'un appareil — inscription, roster, révocation à la déconnexion
 - Web: none (the SPA is not a node). Native: `POST /lan/enroll` (Bulk), `GET /lan/roster` + `If-None-Match` (Bulk), `GET /lan/status` (Prefetch), `DELETE /lan/devices/self` on logout. Status: NATIVE-ONLY.
 
+## Status after lot z7 (2026-12-21)
+
+Lines follow the rows of the sections above (kept here, not inside them). Contracts are
+`webapp/test/wire/contracts/settings/<id>.json` (17, recorded from the real SPA, all 17 identical to the web without `--update`);
+native halves are `mobile/rust/crates/nz-core/tests/wire_settings.rs` (17 tests, real `perf_api.py --serve` bench). 6 of them failed on the old core, each by an extra read-back GET.
+
+- Rows 16, 17, 19, 27 — Status (2026-12-21, lot z7): **SAME** — 5 reads in one tick for an admin (Kotlin fires `admin()` at once when `sessionAdmin`; `deezerStatus` runs alongside `/settings`, cancelled if `/settings` fails with no copy). Proven by: contract `settings/sources-open` (unordered), `wire_settings.rs::opening_sources_sends_what_the_web_sends` (passes on the old core too: the order fix is Kotlin only, no JVM test, `AppAdmin.service()` is null there).
+- Row 18 — Status (2026-12-21, lot z7): **SAME** (was DIFFERENT) — `PUT /sources` answers `sources_payload()` with `admin` (`sourcesapi.py`), so the core adopts it and no longer re-reads `GET /sources`. Proven by: unit `settings/mod.rs::a_saved_order_is_the_servers_answer`. No contract: the bench has no configured source (the web's switch and arrows are disabled).
+- Row 20 — Status (2026-12-21, lot z7): **SAME** — one `PUT /me/accounts/default {account}`, its answer decoded as the list. Proven by: contract `settings/accounts-default`, `wire_settings.rs::choosing_no_default_sends_what_the_web_sends` (old core: PUT + GET).
+- Row 21 — Status (2026-12-21, lot z7): **SAME** — one `PUT {auto}`, the answer's `{account}` row merged into the kept list (`adopt_account`; GET only without a kept list or for an unknown row). Proven by: contract `settings/accounts-auto`, `one_auto_switch_sends_what_the_web_sends` (old core: +GET).
+- Row 22 — Status (2026-12-21, lot z7): **SAME** — `POST …/import {}` (`importNow` passes `emptyList()`), then ONE `GET /me/accounts` 1.5 s later (`pollImports(force = true)`, even when the answer shows the import over). Proven by: contract `settings/accounts-import`, `importing_now_sends_what_the_web_sends` (old core: 3 requests); JVM `an_import_is_followed_once_even_when_it_ended_at_once`.
+- Row 23 — Status (2026-12-21, lot z7): **SAME** — body `mode:"arl"` for a pasted ARL (was `null`). No contract: linking needs Deezer.
+- Row 24 — Status (2026-12-21, lot z7): **SAME** — Proven by: contract `settings/accounts-unlink`, `unlinking_sends_what_the_web_sends`.
+- Rows 29, 30, 31 — Status (2026-12-21, lot z7): **SAME** — Proven by: contracts `settings/group-create`, `settings/group-member`, `settings/group-delete`; `a_new_group_sends_what_the_web_sends`, `a_member_chip_sends_what_the_web_sends`, `deleting_a_group_sends_what_the_web_sends`.
+- Row 4 — Status (2026-12-21, lot z7): **SAME** (no LAN identity enrolled: one body-less `POST /logout`; the conditional `DELETE /lan/devices/self` of an enrolled phone is unchanged, zone 8). Proven by: contract `settings/logout`, `signing_out_sends_what_the_web_sends`.
+- Rows 38, 42 — Status (2026-12-21, lot z7): opening Compte (`GET /services`, `GET /track-shares`) and the Spotify app (PUT then `GET /services`) are **SAME**. Proven by: contracts `settings/account-open`, `settings/spotify-app`; `opening_the_account_sends_what_the_web_sends`, `the_spotify_app_sends_what_the_web_sends`. Row 38's foreground re-read stays DIFFERENT.
+- Row 36 — Status (2026-12-21, lot z7): **SAME** — one `POST /settings`, its answer `{ok, upload_quota_gb, public_download, deezer}` adopted (`settings::wire` and `admin::wire` `save_server_settings`). Proven by: contract `settings/server-quota`, `the_upload_quota_sends_what_the_web_sends` (old core: +GET).
+- Row 35 — Status (2026-12-21, lot z7): **SAME** in the core (`clear_deezer_arl` goes through `save_server_settings`, no `GET /settings`); not contracted.
+- Row 53 — Status (2026-12-21, lot z7): **SAME** — one `POST /archive/rules`, the answer's `rules` merged into the kept `ArchiveRules` (vocabulary kept). Proven by: contract `settings/server-rule`, `one_archive_rule_sends_what_the_web_sends` (old core: +GET).
+- Row 58 — Status (2026-12-21, lot z7): **SAME** — one `PUT /transcribe/settings`, the answer (`_settings_payload()`) adopted. Proven by: contract `settings/transcribe-save`, `one_transcription_field_sends_what_the_web_sends` (old core: +GET).
+- Row 61a — Status (2026-12-21, lot z7): **DIFFERENT** — order fixed (`GET /admin/users?limit=25`, then `GET /admin/invites?state=pending&limit=200`; the fresh invitations read waits for the page, the cached copy still paints at once, `AdminModel.loadUsers`, no JVM test); the 60 s TTL skip is still missing. Proven by: contract `settings/users-open`, `opening_users_sends_what_the_web_sends`.
+- Rows 62, 63 — Status (2026-12-21, lot z7): **SAME** — Proven by: contracts `settings/user-disable`, `settings/invite-create`; `disabling_an_account_sends_what_the_web_sends`, `a_new_invitation_sends_what_the_web_sends`.
+- Row 67 — Status (2026-12-21, lot z7): **DIFFERENT** (narrowed) — `GET /onboarding` first, `/onboarding/artists` only on the artists step (serial, step-gated; `gotoArtists()` reloads when the list is empty); the `?limit=&after=` param order is not re-checked. Proven by: unit `onboarding/mod.rs::the_artists_step_costs_two_requests_cold_and_none_warm` (asserts the order), JVM `back_to_artists_from_an_account_visit_reads_the_list`. No contract: a bench person in onboarding needs a redeemed invite and a new boot.
+
+Still open (precise change):
+- Rows 2, 3, 13 — MISSING/DIFFERENT: session revalidation and the Deezer health watch are app-shell work (the phone's `sources-open` therefore does one `GET /deezer/status` before the mark, to carry the `If-None-Match` the web's watch gives).
+- Rows 33, 34 — DIFFERENT: FFI `save_deezer_arl` (`nz-ffi/src/settings.rs`) still re-reads `GET /settings`; the bench cannot verify an ARL.
+- Row 40 — DIFFERENT: YouTube connect makes one extra `GET /me/accounts`; needs ytmusic to contract.
+- Rows 48, 49 — DIFFERENT, forbidden zone: `nz-core/src/discovery/wire.rs` `save_release_settings` and `check_releases` must adopt the PUT/POST answer and drop the immediate GET (web: 2 s, then one GET).
+- Row 50 — DIFFERENT: Serveur open sends 4 reads that belong to other pages (plan, analysis, similar, automatch).
+- Row 57 — DIFFERENT: the immediate read after a POST.
+- Rows 68, 73–75, 79 — DIFFERENT: no onboarding contracts; the account options (row 75) cost an extra request.
+- Rows 14, 80–84 — LAN, zone 8.
+
 ---------------------------------------------------------------------------------------------------
 ## Counts
 
-86 rows (61 split into 61a/61b). Tally by row number:
-- SAME 33: 1, 5, 15, 17, 25-30, 32, 37, 39, 42, 45, 46, 47, 51, 52, 61b, 62-65, 69-72, 76-78, 83 (51/52 only on the happy path; 47 UNSURE on "follow a running check").
-- DIFFERENT 42: all the other numbered rows not listed under another status.
+86 rows (61 split into 61a/61b). Tally by row number, after lot z7 (by the latest Status lines, §« Status after lot z7 »):
+- SAME 47: 1, 4, 5, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25-31, 32, 35, 36, 37, 39, 42, 45, 46, 47, 51, 52, 53, 58, 61b, 62-65, 69-72, 76-78, 83 (51/52 only on the happy path; 47 UNSURE on "follow a running check"; 4 only without a LAN identity; 16/17/19/27 Kotlin order not JVM-tested; 18, 23, 35 not contracted).
+- DIFFERENT 28: all the other numbered rows not listed under another status (61a and 67 narrowed, still open).
 - MISSING 4: 3, 9 (n/a by design), 12 (n/a, no requests), 13.
 - NATIVE-ONLY 6: 6, 7, 8, 11, 59, 85.
 - UNSURE 1: 43.
+(Before lot z7: SAME 33, DIFFERENT 42.)
 Transport table G1-G9 is separate (G1, G2, G4-G7 DIFFERENT; G3, G8, G9 SAME).
 
 ## Top divergences by risk

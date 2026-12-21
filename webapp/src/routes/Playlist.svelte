@@ -917,6 +917,14 @@
   $: menuItems = (myEntry, canManage, role, $isAdmin, data?.playlist ? playlistMenu() : []);
   function playlistMenu() {
     const items = [];
+    // The whole list into the queue, what plays untouched — first in the ⋯,
+    // as in Spotify's and Apple Music's playlist menu. The page holds the
+    // titles: 0 request.
+    if (data.tracks?.length)
+      items.push(
+        { label: "Lire ensuite", icon: "next", action: () => player.playNext(data.tracks) },
+        { label: "Ajouter à la file", icon: "queue", action: () => player.addToQueue(data.tracks) }
+      );
     if (CAN_KEEP)
       items.push({
         label: "Exporter",
@@ -989,7 +997,13 @@
           </div>
         {:else}
           <span class="kind">{facts}</span>
-          <h1>{data.playlist.title}</h1>
+          {#if canManage}
+            <!-- The name of a list the person manages renames it (Spotify's « Modifier les
+                 infos » opens on the title too); a reader gets plain text. -->
+            <h1><button class="title-edit" on:click={openMeta} title="Renommer">{data.playlist.title}</button></h1>
+          {:else}
+            <h1>{data.playlist.title}</h1>
+          {/if}
           {#if data.playlist.description}<p class="desc muted">{data.playlist.description}</p>{/if}
           {#if memberCount > 1}
             <button
@@ -1235,6 +1249,20 @@
     line-height: 0.95;
     letter-spacing: -0.04em;
     overflow-wrap: anywhere;
+  }
+  .title-edit {
+    all: inherit;
+    display: inline;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: background-color var(--dur-fast) var(--ease-standard);
+  }
+  .title-edit:hover {
+    background-color: color-mix(in srgb, var(--tx) 6%, transparent);
+  }
+  .title-edit:focus-visible {
+    outline: 2px solid var(--ac-text);
+    outline-offset: 4px;
   }
   .desc {
     margin: 0;

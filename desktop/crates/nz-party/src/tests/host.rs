@@ -309,8 +309,22 @@ fn an_empty_queue_is_announced_once() {
         local_ms: local,
         offset_ms: 5_000.0,
     });
-    // Nothing was ever published: there is no "the room stopped" to say.
-    assert!(decision.publish.is_none());
+    // Nothing was ever published: the room is told nothing plays, once — the
+    // SPA's first look (`host.js#measure`, `{track: null, playing: false}`,
+    // the `party/start` wire contract).
+    let first = decision.publish.expect("a party that never spoke says so");
+    assert!(first.track.is_none() && !first.playing);
+    let decision = decide(Tick {
+        snapshot: None,
+        line: &mut line,
+        gaps: &Gaps::default(),
+        probe: None,
+        believed: Some(&first),
+        since_sent: Duration::MAX,
+        local_ms: local,
+        offset_ms: 5_000.0,
+    });
+    assert!(decision.publish.is_none(), "and then nothing");
     let believed = Some(PartyPublish {
         track: Some(PartyTrack::default()),
         playing: true,
@@ -389,4 +403,15 @@ fn two_plans_are_the_same_plan_only_when_every_field_is() {
     moved.at = 196.0;
     assert_ne!(next_key(Some(&one)), next_key(Some(&moved)));
     assert_eq!(next_key(None), "");
+}
+
+/// `hostrules.js#publishRetryDelay`, number for number: a refused line is said
+/// again after 0.5, 1, 2, 4, then 5 s — never at every look (four a second).
+#[test]
+fn a_refused_line_is_said_again_after_the_spas_delays() {
+    let delays: Vec<u64> = (1..=8)
+        .map(|fails| publish_retry_delay(fails).as_millis() as u64)
+        .collect();
+    assert_eq!(delays, [500, 1000, 2000, 4000, 5000, 5000, 5000, 5000]);
+    assert_eq!(publish_retry_delay(0).as_millis(), 500, "a first failure");
 }

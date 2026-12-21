@@ -1,0 +1,31 @@
+{
+  "action": "podcasts/show-transcribe-on",
+  "web": "webapp/src/routes/Show.svelte:176 toggleShowTranscribe (on)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/podcast/6336c96f-1bdd-4011-bd19-96510ebb2da1/transcribe",
+      "q": {},
+      "b": [
+        "auto",
+        "backlog",
+        "language"
+      ],
+      "h": {}
+    }
+  ]
+}

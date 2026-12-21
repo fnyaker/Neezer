@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -711,6 +712,34 @@ private fun TreeTab(model: GenresModel, state: GenresModel.State) {
                 onQuery = { model.setTreeQuery(it) },
                 hint = GenresCopy.TREE_SEARCH,
             )
+            // « Tout ouvrir » / « Tout fermer » (`GenreTree.svelte`): zero requests. A
+            // search shows the tree open, so they step aside while one is typed — a
+            // fade in a slot that stays, never a row that comes and goes.
+            val folding = state.treeQuery.isEmpty() && tree.data != null
+            val foldAlpha by animateFloatAsState(
+                targetValue = if (folding) 1f else 0f,
+                animationSpec = Sillon.motion.fast(),
+                label = "tree-fold",
+            )
+            Row(
+                modifier = Modifier.alpha(foldAlpha),
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+            ) {
+                NzButton(
+                    text = GenresCopy.TREE_EXPAND_ALL,
+                    onClick = { model.expandAllRows() },
+                    kind = NzButtonKind.Ghost,
+                    glyph = NzGlyph.ChevronDown,
+                    enabled = folding,
+                )
+                NzButton(
+                    text = GenresCopy.TREE_COLLAPSE_ALL,
+                    onClick = { model.collapseAllRows() },
+                    kind = NzButtonKind.Ghost,
+                    glyph = NzGlyph.ChevronUp,
+                    enabled = folding,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                 NzButton(
                     text = GenresCopy.TREE_UNDO,
@@ -1493,8 +1522,42 @@ private fun androidx.compose.foundation.lazy.LazyListScope.bulkReview(model: Gen
             color = Sillon.colors.dim,
         )
     }
-    items(preview.rows, key = { it.reference }) { row ->
-        BulkRow(row, ticked = row.same || row.reference in state.bulkTicked) { model.toggleBulk(row.reference) }
+    item(key = "tools") {
+        // `GenreBulkSheet.svelte`'s `.tools`: tick or untick every title the sheet
+        // may change (never one already wearing the genre), and show only the
+        // disagreements — all three local, zero requests.
+        val counts = preview.counts
+        androidx.compose.foundation.layout.FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+        ) {
+            NzButton(
+                text = GenresCopy.BULK_TICK_ALL,
+                onClick = { model.setAllBulk(true) },
+                kind = NzButtonKind.Ghost,
+                enabled = !state.bulkApplying,
+            )
+            NzButton(
+                text = GenresCopy.BULK_UNTICK_ALL,
+                onClick = { model.setAllBulk(false) },
+                kind = NzButtonKind.Ghost,
+                enabled = !state.bulkApplying,
+            )
+            if (counts.otherTag + counts.model > 0u) {
+                NzChip(
+                    text = GenresCopy.BULK_ONLY_DISAGREE,
+                    onClick = { model.setBulkOnlyDisagree(!state.bulkOnlyDisagree) },
+                    selected = state.bulkOnlyDisagree,
+                )
+            }
+        }
+    }
+    val rows = if (state.bulkOnlyDisagree) preview.rows.filter { it.disagree.isNotEmpty() } else preview.rows
+    items(rows, key = { it.reference }) { row ->
+        val specs = Sillon.motion.itemSpecs()
+        Box(Modifier.animateItem(specs.fadeIn, specs.placement, specs.fadeOut)) {
+            BulkRow(row, ticked = row.same || row.reference in state.bulkTicked) { model.toggleBulk(row.reference) }
+        }
     }
     item(key = "apply") {
         NzButton(

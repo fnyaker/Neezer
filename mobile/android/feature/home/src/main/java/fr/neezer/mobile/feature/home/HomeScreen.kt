@@ -1,5 +1,10 @@
 package fr.neezer.mobile.feature.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,16 +15,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -33,23 +38,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalConfiguration
 import fr.neezer.mobile.designsystem.Avatar
 import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.EmptyState
@@ -60,6 +66,8 @@ import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
 import fr.neezer.mobile.designsystem.NzCard
 import fr.neezer.mobile.designsystem.NzChip
+import fr.neezer.mobile.designsystem.NzDur
+import fr.neezer.mobile.designsystem.NzEase
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
@@ -680,31 +688,60 @@ private fun StylePicker(state: HomeModel.State, actions: HomeActions) {
                 )
             }
         }
-        if (state.chosen.isNotEmpty()) {
+        // « Flow autour de » comes and goes with the first style picked and the last
+        // one removed: a fade with the row opening (closing) under it, never a
+        // jump. While it closes it keeps drawing the last styles it had.
+        val motion = Sillon.motion
+        val lastChosen = remember { mutableListOf<String>() }
+        if (state.chosen.isNotEmpty() && lastChosen != state.chosen) {
+            lastChosen.clear()
+            lastChosen.addAll(state.chosen)
+        }
+        val grow = motion.tween<IntSize>(if (motion.moves) NzDur.Base else 0)
+        AnimatedVisibility(
+            visible = state.chosen.isNotEmpty(),
+            enter = fadeIn(motion.fast()) + expandVertically(grow, expandFrom = Alignment.Top),
+            exit = fadeOut(motion.tween(NzDur.Fast, NzEase.Exit)) + shrinkVertically(grow, shrinkTowards = Alignment.Top),
+        ) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
             ) {
-                Text("Flow autour de", style = Sillon.type.bodySmall, color = colors.dim)
-                for (name in state.chosen) {
-                    Row(
-                        Modifier
-                            .sizeIn(minHeight = 36.dp)
+                Text(
+                    "Flow autour de",
+                    style = Sillon.type.bodySmall,
+                    color = colors.dim,
+                    modifier = Modifier.padding(end = NzSpacing.xxs),
+                )
+                for (name in state.chosen.ifEmpty { lastChosen }) {
+                    // The pill keeps its 36 dp look; its TARGET is the app's minimum
+                    // (a 36 dp hit area missed on a phone held in one hand).
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minHeight = NzMinTouchTarget, minWidth = NzMinTouchTarget)
                             .clip(RoundedCornerShape(NzRadius.chip))
-                            .background(colors.s2)
-                            .clickable(role = Role.Button) { actions.pickStyle(name) }
-                            .padding(horizontal = NzSpacing.s),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
+                            .clickable(role = Role.Button) { actions.pickStyle(name) },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(name, style = Sillon.type.labelSmall, color = colors.tx)
-                        Icon(
-                            glyph = NzGlyph.Close,
-                            size = 11.dp,
-                            tint = colors.dim,
-                            contentDescription = "Retirer $name",
-                        )
+                        Row(
+                            Modifier
+                                .padding(horizontal = NzSpacing.xxs)
+                                .sizeIn(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(NzRadius.chip))
+                                .background(colors.s2)
+                                .padding(horizontal = NzSpacing.s),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(NzSpacing.xxs),
+                        ) {
+                            Text(name, style = Sillon.type.labelSmall, color = colors.tx)
+                            Icon(
+                                glyph = NzGlyph.Close,
+                                size = 11.dp,
+                                tint = colors.dim,
+                                contentDescription = "Retirer $name",
+                            )
+                        }
                     }
                 }
             }

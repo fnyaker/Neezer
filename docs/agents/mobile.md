@@ -617,6 +617,34 @@ two library leaves had no search or sort at all.
   pager; a screen lot still has no business there).
 - Long lists: `LazyColumn` over a `ListHandle` (`items(count = len, key = …)`, pages of 64 rows
   fetched as they near the viewport), never a `List` of 4 000 records.
+- Re-tapping the tab already shown brings its page to the top: `NzTabReselect` (designsystem
+  `TabReselect.kt`; the web's `lib/retap.js`). A tab page wires its list with ONE
+  `NzScrollTopOnReselect(tab, state)` next to its state; before, `onPick` animated the pager to the
+  page it was on, so the tap did nothing (`ShellTabsTest.reTappingTheShownTabAsksItsPageBackToTheTop`).
+- A per-item « forget » with « Annuler » takes the previous list from the core
+  (`search::forget_search` returns it) and puts it back with ONE write (`keep_recent_searches`), so
+  the term returns to its own place, never re-inserted at the head (web `lib/recents.js`, same rule).
+- The collapsed player card (`MiniGesture.kt`, web `lib/minigesture.js`): ONE gesture per
+  dominant axis after the slop — tap or up = full screen, left = next, right = the title BEFORE
+  (unconditionally, as the cover strip: `previousTitle`, never « Précédent »'s 3 s restart), as
+  Spotify, YouTube Music and Apple Music do. The artist's name there is plain text, never a link
+  (owner's rule). No double tap: it would delay every single tap. A drag consumes past the slop
+  (native) / swallows the synthesized click (web), so a swipe never ends as a tap. Bench
+  `webapp/test/mini/run.mjs` (5/16 red on the old card).
+- An entity's own page reuses its card's menu with `EntityTarget.onPage`: only the verbs the page
+  has no button for (an album band's long press: « Lire ensuite », « Ajouter à la file »), never
+  « Ouvrir » to where you already are; an empty entry list opens no sheet (`AlbumBandMenuTest`).
+- **What UniFFI writes in Kotlin**: enum variants are SCREAMING_CASE (`Quality.OPUS320`, never `Opus320`), and every
+  object already has a `close()`; exporting a Rust method of that name is « Conflicting overloads » (run 50860705962:
+  five jobs red at once). `mobile/tools/kotlin-local.sh` shows both in 4 min, before CI does in 15.
+- The episode-position mirror (`podcast.progress` in kv) is read-modify-write: it has ONE writer,
+  the player worker. « Marquer comme écouté » goes through `Job::MarkEpisode`
+  (`Player::mark_episode`), never a second writer from the screens; same body as the web's
+  `POST /api/podcast/progress` (contract `podcasts/mark-heard`).
+- "The whole list" pages through the handle: `window` is clamped to 128 rows (`MAX_WINDOW`,
+  `lists.rs`), so one window over a box set silently drops its tail. « Lire ensuite » on an album
+  card first queued only 128 of 300; `EntityActions.readAllRows` reads 128 + 128 + 44 and stops on
+  a short page.
 - French copy, glyphs through the design system's `Icon` (no emoji), Sillon tokens only (no literal
   colour), motion from the design system's tokens with the eco/reduced guard ([transitions.md](transitions.md));
   a screen names a **state**, never a duration — `designsystem/Transition.kt` (`NzSwap`, `NzAppear`,
@@ -10568,7 +10596,7 @@ Inventaire des gestes des lignes et cartes du web (`webapp/src`) face au natif. 
 | Artiste(s) du lecteur plein écran, un par crédit | `MobileNowPlaying.svelte:1232` | partiel (un seul `artistId`) → ajouté | `PlayerSheet` TrackLine |
 | Titre du lecteur → album | `MobileNowPlaying.svelte:1231` | présent | `PlayerSheet` |
 | Artiste de l'en-tête des paroles | `MobileNowPlaying.svelte:1392` | ajouté | `LyricsSheet` |
-| Artiste du mini-lecteur | `PlayerBar.svelte:123` (texte simple) | ajouté (écart voulu : demande du propriétaire) | `NowPlaying` mini |
+| Artiste du mini-lecteur | `PlayerBar.svelte` (texte simple) | texte simple, un tap ouvre le lecteur plein écran (demande du propriétaire, 2026-12-21 ; l'artiste s'ouvre depuis le plein écran) | `NowPlaying` mini |
 | Ouvrir une page depuis le lecteur plein écran le ferme | `ArtistLine` `navigate` | ajouté (`AppGraph.go`) | tout lien sauf `AppLink.Track` |
 | Appui long sur une ligne de titre = menu | `TrackRow.svelte:284` | présent | Bibliothèque, Entité, Playlist, Recherche, Historique, Indisponibles, File |
 | Appui long sur une ligne à « ⋯ » (`TrackRowView`) | `TrackRow.svelte:284` | ajouté | Accueil, À propos, tablettes |
@@ -11042,3 +11070,61 @@ Flow start `n=3` (reserve in `take_flow_reserve`, not consumed by `player/` yet)
   a 65-character name so « OK » seemed dead; now the first 64 are sent; an unchanged name sends 0.
 - **Shared formatters equal `format.js` byte for byte**: `nzDuration` wrote « 92:15 » where the
   web writes « 1:32:15 »; `DurationTest` and `format-duration.test.mjs` hold the same cases.
+
+## Lot 2b — actions sur un titre, la fin (2026-12-21)
+
+Rows 16, 17, 20, 26, 27, 28 of `docs/parity/06` are SAME on the wire (8 new `wire_trackactions.rs`
+tests, 18 in all; 7 contracts `trackactions/*`); row 35 SAME by reading, no contract.
+
+- **A file the person asked for crosses on the device's lane, never with `X-NS-Background`**
+  (`download_asked_to`, `upload_file_asked`): the server refuses an over-share background request
+  « busy » after the body crossed the link. A SAVE stays on `Bulk`: a `User`-lane download holds back
+  every Prefetch and Bulk request for its whole body (`lanes.rs`).
+- **A preview streams the title once** (`actions/audition.rs`, a `MediaDataSource` over
+  `ShareAudition.readAt`) and stops at the clip's end; a seek past the bytes re-asks with `Range`.
+  Before: one clip transcode per range change; now 1 request per sheet, 2 after a far seek.
+- **Parallel reads are proven with `hold_until`**, never with timings (`genre-tag`: the two reads of
+  the sheet overlap; the web contract's order is stable over 4 runs).
+- Run `clippy --all-targets -D warnings` before handing back: `cargo check` let
+  `items_after_test_module` and `collapsible_if` through.
+
+**Petites features, round 2 (same lot):** genre tree « Tout ouvrir » / « Tout fermer », bulk sheet
+« Tout cocher » / « Tout décocher » / « Seulement les désaccords », credits « Mélanger » (web + natif),
+0 request each. « Tout ouvrir » has no edges in Kotlin (`GenreTree` gives roots and counts): it loops
+on the core's flattening until nothing new appears, one pass per level, capped at 64, and needs its
+own cycle guard (`onItsOwnPath`, the web's `seen`) because `view::walk` has none.
+A genre-tree walk that draws a branch open without the person's path (a search shows every branch
+open) needs a guard against a genre already on its own path: `view::walk` and `GenreTree.svelte`'s
+`rows` overflowed the stack on A ↔ B (`a_cycle_is_drawn_closed_on_its_second_visit`, SIGABRT on the
+old code). The server refuses a cyclic edit (`CycleError`, 409), nothing else does.
+Every leaf of titles offers « Tout lire » AND « Mélanger » on the whole list, never the search's
+projection (Mes fichiers, Téléchargés joined the favourites); a grid leaf that can grow past a screen
+(Albums) gets a folded local search, 0 request (Apple Music, Spotify, YouTube Music libraries do).
+
+## Lot z6 — podcasts (2026-12-21)
+
+Rows of `docs/parity/05` brought to SAME: 12 web contracts `podcasts/*` and 13 native wire tests
+(`nz-core/tests/wire_podcasts.rs`), plus about 12 JVM tests; 3 rows were MISSING and are ported
+(show page follows a transcription every 15 s, server positions pulled once per session, the
+transcript panel follows the voice). Two wire tests failed on the old core (extra markers GET after a
+refused page, extra `GET /api/podcasts` after unsubscribe); the progress test saw a mirror `{}` instead of 600.
+
+- **A chained second read checks the first answer first.** `Core::show` asked the markers after a
+  refused page (1 extra request on a 500); it now asks them only from the page's `show.id`.
+- **Exactly one place re-reads after a write.** The core re-read the list after unsubscribe AND the
+  list refreshed on return: 2 `GET /api/podcasts`, the web sends 1. Core: no re-read; the screen: one.
+- **The player resumes only from its kv mirror (`podcast.progress`)**, so a pull from the server must
+  fold into it (`at_ms >= local.at` wins); before, the mirror stayed `{}` and the server's 600 s was never heard.
+- **Concurrent reads at open need `unordered: true`** (page, settings and markers leave the server in any order).
+- **A failure contract uses a 500, not a 503**: the web retries a GET 4× on 502/503/504, native 3×, so a 503 can never match.
+- **Wirelog faults cannot carry `Retry-After`**: the 429 paths (rows 10, 15, 16, 35, 37) are proven on the JVM only until `tools/wirelog.py` can send it.
+- Still DIFFERENT, forbidden zones: row 19 (`offline/sets.rs`, episodes `limit=100` up front), row 22 (`player/listen.rs`, no ~3 s retry / unload keepalive). Kotlin was not compiled here: CI's mobile job is its first compile.
+
+## Lot z7 — réglages, compte, admin (2026-12-21)
+
+17 contracts `webapp/test/wire/contracts/settings/*.json` (sources-open, accounts-default/auto/import/unlink, group-create/member/delete, account-open, spotify-app, logout, server-quota, server-rule, transcribe-save, users-open, user-disable, invite-create), all identical to the web without `--update`; native half `mobile/rust/crates/nz-core/tests/wire_settings.rs` (17 tests, real bench). 6 failed on the old core, each by ONE extra read-back GET (`/me/accounts` ×3, `/settings`, `/archive/rules`, `/transcribe/settings`); the core now adopts the write's answer. Kotlin: an admin session opens Sources with the 5 reads in one tick, Utilisateurs reads the invitations after the page. Status lines: `docs/parity/07-settings-account.md` §« Status after lot z7 ».
+
+- **Read the route before believing « the answer lacks X ».** Every settings write answers the new state (`/sources` with `admin`, `/settings`, `/me/accounts/default`, `/transcribe/settings`; `/archive/rules` its `rules` only): six read-backs were pure extra requests (old core 2–3 requests where the web sends 1–2).
+- **A job's start is followed by ONE read whatever its answer says** (`pollImports(force = true)`): an import refused at once is only seen by that read.
+- **A store can be loaded by an earlier page** (`/transcribe/settings`): a bench waits on what is painted, not on a request that may never leave.
+- Kotlin of this lot was not compiled here (CI's mobile job is its first compile).

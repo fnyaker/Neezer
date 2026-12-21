@@ -544,7 +544,6 @@ impl Guest {
     /// Ask where the party is (about once a second, four times faster near a
     /// handover), feed the planner, fetch the chunks that are coming.
     async fn poll_loop(&self, api: Arc<Api>, runtime: tokio::runtime::Handle) {
-        let mut failures = 0_u32;
         while !self.stopped() {
             let started = Instant::now();
             let pid = self.pid();
@@ -556,15 +555,19 @@ impl Guest {
                 .expect("party poisoned")
                 .as_ref()
                 .and_then(|clock| clock.quality())
-                .map(|(spread, _)| spread.max(0.0).round() as u32);
+                .map(|(spread, _)| spread.max(0.0));
             let status = view_status(&self.shared.view);
             let mut next = POLL_MS;
-            match api
-                .party_state(&pid, lid.as_deref(), quality, Some(status))
-                .await
-            {
+            // Bounded (`guest.js#POLL_TIMEOUT`, 6 s): a poll that hangs would
+            // hold the loop, and « hors ligne » would never be said.
+            let polled = tokio::time::timeout(
+                Duration::from_millis(OFFLINE_AFTER_MS),
+                api.party_poll(&pid, lid.as_deref(), quality, Some(status)),
+            )
+            .await
+            .unwrap_or(Err(ApiError::Offline));
+            match polled {
                 Ok(state) => {
-                    failures = 0;
                     *self.shared.answered_at.lock().expect("party poisoned") = Some(Instant::now());
                     // A seat the server dropped (a device that went quiet) is
                     // taken again instead of listening on unseen.
@@ -592,7 +595,6 @@ impl Guest {
                     return;
                 }
                 Err(error) => {
-                    failures += 1;
                     let offline = self
                         .shared
                         .answered_at
@@ -603,11 +605,10 @@ impl Guest {
                         self.touch(|view| view.offline = true);
                     }
                     debug!(%error, "interrogation de l'écoute partagée");
-                    // Fail fast, then back off: a poll storm on a flaky link is
-                    // rule 3's own prohibition, and the timeline in hand keeps
-                    // the music going meanwhile.
-                    tokio::time::sleep(backoff(failures)).await;
-                    continue;
+                    // The SPA's cadence (`guest.js#poll`): the next poll a second
+                    // later, one request at a time, each bounded — the timeline
+                    // in hand keeps the music going meanwhile, and a host back
+                    // from a restart is heard within a second, not eight.
                 }
             }
             let elapsed = started.elapsed();
@@ -964,11 +965,6 @@ fn handover_in_ms(state: &PartyState, shared: &Shared) -> Option<f64> {
     let now = local_ms() + clock.offset_ms()?;
     let handover = server_time_at(timeline, next.at) + next.gap * 1000.0;
     Some(handover - now)
-}
-
-/// A poll's backoff: 1, 2, 4, 8 s, capped at 8 (`rule 3`: fail fast, no storm).
-pub fn backoff(failures: u32) -> Duration {
-    Duration::from_millis(1_000 * (1_u64 << failures.min(3)))
 }
 
 /// The route one chunk is fetched from, exactly as the SPA builds it

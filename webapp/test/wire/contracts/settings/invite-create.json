@@ -1,0 +1,26 @@
+{
+  "action": "settings/invite-create",
+  "web": "webapp/src/components/InviteSheet.svelte:69 submit → api.adminInviteCreate",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/admin/invites",
+      "q": {},
+      "b": [
+        "expires_in"
+      ],
+      "h": {}
+    }
+  ]
+}

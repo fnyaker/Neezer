@@ -76,9 +76,12 @@
     );
   }
 
+  // « Vider la file » is one tap with no confirm, so the toast can take it
+  // back: a slip of the thumb on a 4 000-title queue costs nothing.
   function clearAll() {
-    player.clearUpcoming();
-    toasts.push("File vidée");
+    const undo = player.clearUpcoming();
+    if (!undo) return; // a remote control that may not: it has said so
+    toasts.push("File vidée", "info", 2600, { label: "Annuler", run: undo });
     showRest();
   }
 

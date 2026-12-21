@@ -22,6 +22,7 @@ import fr.neezer.mobile.bridge.NzNavigator
 import fr.neezer.mobile.designsystem.NzToasts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.nz_ffi.Normalization
 import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.TrackRow
@@ -52,6 +53,8 @@ object TrackActions {
         val queue: List<String>? = null,
         /** Straight to « Remplacer le titre » (a dead row's badge), no menu first. */
         val replace: Boolean = false,
+        /** Straight to the share sheet (the player's « À propos »), no menu first. */
+        val share: Boolean = false,
     )
 
     private val current = mutableStateOf<Request?>(null)
@@ -122,6 +125,15 @@ object TrackActions {
     }
 
     /**
+     * The player's « À propos » share button: the share sheet at once (the link
+     * first, the file second), and closing it closes everything.
+     */
+    fun openShare(row: TrackRow?, nav: NzNavigator, context: TrackActionsContext = TrackActionsContext()) {
+        if (row == null) return
+        current.value = Request(row, nav, context, share = true)
+    }
+
+    /**
      * A row's tap: a dead title (`isDead`) opens « Remplacer le titre » — it
      * cannot play, and the web's 13 px badge is no target for a finger — and
      * any other runs [play].
@@ -181,6 +193,14 @@ data class TrackActionsContext(
     val offline: Boolean = false,
     val genreTag: Boolean = false,
     val markers: Boolean = false,
+    /** Whether the episode was heard to the end, as the surface shows it. */
+    val episodeHeard: Boolean = false,
+    /**
+     * « Marquer comme écouté » (`true`) / « non écouté »: the surface's own
+     * writer (the show page updates its row at once). The entry exists only
+     * when a surface hands this — one that would not show the change offers none.
+     */
+    val markHeard: ((Boolean) -> Unit)? = null,
     /**
      * « Marquer cette position »: what the surface does with the playhead. The
      * entry exists only when a surface hands this (the show page, while its
@@ -213,6 +233,10 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
     val credits = remember(creditsSheet) { creditsSheet != null }
     val genreSheet = TrackActions.genreSheet
     val genreDoor = remember(genreSheet) { genreSheet != null }
+    // « Écouter » in the replacement sheet: its own player, one per opening.
+    val audition = remember(request) { AndroidClipPreview() }
+    val picked = remember(context) { AndroidPickedFiles(context) }
+    val scratchDir = remember(context) { java.io.File(context.cacheDir, "preview") }
 
     if (service == null) {
         // A process whose core could not be built: no sheet rather than one that
@@ -259,6 +283,8 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                     genreTag = request.context.genreTag || genreDoor,
                     // Offered only with somewhere to put the mark.
                     markers = request.context.markPosition != null,
+                    // Offered only where the change shows (the show page's rows).
+                    episodeHeard = request.context.episodeHeard.takeIf { request.context.markHeard != null },
                 ),
                 scope = scope,
                 creditsDoor = credits,
@@ -268,19 +294,42 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
                 downloads = downloads,
                 initialRow = request.row,
                 markPosition = request.context.markPosition,
+                markHeard = request.context.markHeard,
                 genreDoor = genreDoor,
+                audition = audition,
+                auditionQuality = { auditionQuality() },
+                normalized = {
+                    (TrackActionsPlayerHolder.api()?.audio()?.normalization ?: Normalization.OFF) != Normalization.OFF
+                },
+                auditionScratch = {
+                    scratchDir.mkdirs()
+                    java.io.File(scratchDir, "candidate.part").path
+                },
+                pickedFiles = picked,
             ).also { fresh ->
                 val queue = request.queue
                 when {
                     queue != null -> fresh.openQueueSave(queue)
                     request.picker -> fresh.openPicker()
                     request.replace -> fresh.openReplace()
+                    request.share -> fresh.share()
                 }
             }
         }
     }
     val model = built.value ?: return
     val state by model.state.collectAsState()
+    // The candidate heard never outlives the sheet (a back gesture, a rotation).
+    DisposableEffect(model) {
+        onDispose {
+            model.stopAudition()
+            audition.release()
+        }
+    }
+    val currentModel by rememberUpdatedState(model)
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) currentModel.replaceWithFile(uri.toString())
+    }
 
     val subject = state.credits
     if (creditsSheet != null && subject != null) {
@@ -332,6 +381,15 @@ fun TrackActionsHost(modifier: Modifier = Modifier) {
             onDelete = model::deleteTarget,
             onRetry = model::retryCandidates,
             onDismiss = if (request.replace) model::close else model::backToMenu,
+            onAudition = model::toggleAudition,
+            onImport = {
+                try {
+                    // `accept="audio/*,.mp3,.flac,.m4a,.ogg,.opus,.wav"`.
+                    pickFile.launch(arrayOf("audio/*"))
+                } catch (e: ActivityNotFoundException) {
+                    NzToasts.show("Aucune application ne peut choisir un fichier sur cet appareil.")
+                }
+            },
             modifier = modifier,
         )
     }
@@ -369,6 +427,10 @@ private fun TrackShareHost(
                 if (now != null && (now.id == row.id || now.key == row.id)) player.position().positionS else null
             },
             pauseMain = { TrackActionsPlayerHolder.api()?.command(PlayerCommand.Pause, 0uL) },
+            normalized = {
+                (TrackActionsPlayerHolder.api()?.audio()?.normalization ?: Normalization.OFF) != Normalization.OFF
+            },
+            level = { gain -> previewVolume(gain) },
         )
     }
     // The preview's player never outlives the sheet (a back gesture, a rotation).
@@ -441,4 +503,34 @@ class AndroidSharer(private val context: Context) : TrackActionSharer {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(chooser) }
     }
+}
+
+/**
+ * The `q` a candidate is heard at (`replace.js`: `get(quality)`, the quality
+ * the person listens at): `null` — no `q`, the FLAC — for « FLAC » and for
+ * « Auto », whose rung the web has no counterpart for.
+ */
+internal fun auditionQuality(): String? {
+    val quality = runCatching { TrackActionsPlayerHolder.api()?.audio()?.quality }.getOrNull()
+    return when (quality) {
+        uniffi.nz_ffi.Quality.OPUS320 -> "OPUS_320"
+        uniffi.nz_ffi.Quality.OPUS128 -> "OPUS_128"
+        uniffi.nz_ffi.Quality.OPUS64 -> "OPUS_64"
+        else -> null
+    }
+}
+
+/**
+ * The share preview's volume (`ShareSheet.svelte`: `preview.volume` follows the
+ * player's volume and mute, and the audio graph normalizes it like the player):
+ * the player's own level times `previewLevel` of the title's loudness at the
+ * player's normalization (`loudness.js#normalizationGain`, in the core).
+ */
+internal fun previewVolume(gain: Double?): Float {
+    val player = TrackActionsPlayerHolder.api() ?: return 1f
+    val now = runCatching { player.snapshot() }.getOrNull()
+    val volume = if (now == null) 1f else if (now.muted) 0f else now.volume
+    val normalization = runCatching { player.audio().normalization }.getOrDefault(Normalization.OFF)
+    val factor = runCatching { uniffi.nz_ffi.previewLevel(gain, normalization) }.getOrDefault(1.0)
+    return (volume * factor.toFloat()).coerceIn(0f, 1f)
 }

@@ -1,0 +1,84 @@
+{
+  "action": "remote/lend-cut",
+  "web": "webapp/src/components/RemoteSheet.svelte:118 create (« Créer le lien ») → api.remoteCreate → hoststate.js#startHosting → host.js#publish; RemoteSheet.svelte:97 load on open; RemoteSheet.svelte:168 cutEverything (« Tout couper », « Confirmer ») → host.js#cutAll → api.remoteRevokeDevice",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/remote/host/{id}/poll"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/remote/links",
+      "q": {
+        "device": [
+          "0123456789abcdef01"
+        ]
+      },
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "POST",
+      "p": "/api/remote/links",
+      "q": {},
+      "b": [
+        "device",
+        "device_name",
+        "label",
+        "level",
+        "ttl"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/remote/host/0123456789abcdef01",
+      "q": {},
+      "b": [
+        "ack",
+        "chan",
+        "queue",
+        "qv",
+        "settings",
+        "state",
+        "sv"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/remote/links",
+      "q": {
+        "device": [
+          "0123456789abcdef01"
+        ]
+      },
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "DELETE",
+      "p": "/api/remote/links",
+      "q": {
+        "device": [
+          "0123456789abcdef01"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

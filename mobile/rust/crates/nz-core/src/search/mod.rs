@@ -677,6 +677,34 @@ impl Core {
         }
     }
 
+    /// A long press on ONE recent term forgets that term alone (Google's and
+    /// YouTube Music's history), the others kept in their order. Answers the
+    /// list as it was, for « Annuler » ([`Core::keep_recent_searches`]).
+    pub fn forget_search(&self, term: &str) -> Vec<String> {
+        let before = self.recent_searches();
+        let term = term.trim();
+        let after: Vec<String> = before
+            .iter()
+            .filter(|kept| !kept.eq_ignore_ascii_case(term))
+            .cloned()
+            .collect();
+        if after.len() != before.len()
+            && let Err(cause) = self.cache().kv().set(&self.recent_key(), &after)
+        {
+            tracing::debug!(%cause, "the recent search was not forgotten");
+        }
+        before
+    }
+
+    /// « Annuler » after [`Core::forget_search`]: puts the list back as it was,
+    /// sanitized like any read (five, one casing per term).
+    pub fn keep_recent_searches(&self, terms: Vec<String>) {
+        let terms = sanitize_terms(terms);
+        if let Err(cause) = self.cache().kv().set(&self.recent_key(), &terms) {
+            tracing::debug!(%cause, "the recent searches were not put back");
+        }
+    }
+
     /// « Effacer » — forgets them, one write.
     pub fn clear_recent_searches(&self) {
         if let Err(cause) = self
@@ -1576,6 +1604,29 @@ mod lot_tests {
         );
         core.clear_recent_searches();
         assert!(core.recent_searches().is_empty());
+    }
+
+    /// A long press forgets ONE term (any casing), keeps the others in their
+    /// order, and « Annuler » puts the list back exactly; an unknown term
+    /// writes nothing.
+    #[tokio::test]
+    async fn one_recent_search_is_forgotten_and_put_back() {
+        let (_server, _dir, core) = testing::configured().await;
+        for term in ["Air", "Daft Punk", "Kavinsky", "Justice"] {
+            core.note_search(term);
+        }
+        let before = core.recent_searches();
+        assert_eq!(before, ["Justice", "Kavinsky", "Daft Punk", "Air"]);
+        let answered = core.forget_search(" daft punk ");
+        assert_eq!(answered, before, "the list as it was, for « Annuler »");
+        assert_eq!(core.recent_searches(), ["Justice", "Kavinsky", "Air"]);
+        assert_eq!(
+            core.forget_search("Moderat"),
+            ["Justice", "Kavinsky", "Air"]
+        );
+        assert_eq!(core.recent_searches(), ["Justice", "Kavinsky", "Air"]);
+        core.keep_recent_searches(answered);
+        assert_eq!(core.recent_searches(), before);
     }
 
     /// A pasted playlist link is an import: no search request is spent on it.

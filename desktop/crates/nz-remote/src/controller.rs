@@ -61,6 +61,24 @@ pub const FAST_WINDOW: Duration = Duration::from_millis(3000);
 pub const ACK_WAIT: Duration = Duration::from_millis(2500);
 /// The ceiling of the reconnect backoff (`controller.js#RETRY_MAX_MS`).
 pub const RETRY_MAX: Duration = Duration::from_millis(8000);
+/// Each request of the loop gives up after the SPA's own bound
+/// (`controller.js`: `wire(…, {timeout})`): the state and a command 6 s, the
+/// queue 10 s. Under the client's 30 s GET deadline and its retries, a read that
+/// hung on a dead link held the loop — and « Reconnexion… » — for minutes.
+pub const STATE_TIMEOUT: Duration = Duration::from_millis(6000);
+pub const QUEUE_TIMEOUT: Duration = Duration::from_millis(10_000);
+pub const CMD_TIMEOUT: Duration = Duration::from_millis(6000);
+
+/// `fut`, or [`ApiError::Offline`] once `limit` ran out (the request is dropped,
+/// which is what the SPA's `AbortController` does).
+async fn within<T>(
+    limit: Duration,
+    fut: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    tokio::time::timeout(limit, fut)
+        .await
+        .unwrap_or(Err(ApiError::Offline))
+}
 /// The foreground tick: applies what the owner says and moves the playhead along
 /// the published line between two reads. The SPA's own `TICK_MS` is 250 ms; the
 /// shell already repaints at 4 Hz, so 120 ms keeps the bar and the status fresh
@@ -788,7 +806,7 @@ impl Controller {
         let sv = lock(&self.shared.held_sv).clone();
         let path = format!("/remote/state?sv={}", crate::host::path_segment(&sv));
         let sent = now_ms();
-        let answer = api.get::<Value>(Lane::User, &path).await;
+        let answer = within(STATE_TIMEOUT, api.get::<Value>(Lane::User, &path)).await;
         let received = now_ms();
         match answer {
             Ok(fresh) => {
@@ -802,7 +820,8 @@ impl Controller {
                 if !read.qv.is_empty() && *lock(&self.shared.held_qv) != read.qv {
                     // The queue moved: read it once per version, and only once
                     // (the SPA's `loadQueue`).
-                    match api.get::<Value>(Lane::User, "/remote/queue").await {
+                    match within(QUEUE_TIMEOUT, api.get::<Value>(Lane::User, "/remote/queue")).await
+                    {
                         Ok(queue) => {
                             *lock(&self.shared.queue) = parse_queue(&queue.value);
                             *lock(&self.shared.held_qv) = text(&queue.value, "qv");
@@ -878,14 +897,16 @@ impl Controller {
         let commands: Vec<Command> = lock(&self.shared.outbox).drain(..).collect();
         for command in commands {
             let body = serde_json::to_value(&command).unwrap_or(Value::Null);
-            match api
-                .send::<Value, Value>(
+            match within(
+                CMD_TIMEOUT,
+                api.send::<Value, Value>(
                     Lane::User,
                     reqwest::Method::POST,
                     "/remote/cmd",
                     Some(&body),
-                )
-                .await
+                ),
+            )
+            .await
             {
                 Ok(answer) => {
                     if let Some(seq) =

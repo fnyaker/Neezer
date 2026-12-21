@@ -1,0 +1,32 @@
+{
+  "action": "podcasts/mark-heard",
+  "web": "webapp/src/lib/trackmenu.js buildEpisodeMenu → podcastProgress.js markEpisodeFinished",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/podcast/progress",
+      "q": {},
+      "b": [
+        "duration",
+        "episode_id",
+        "finished",
+        "position"
+      ],
+      "h": {}
+    }
+  ]
+}

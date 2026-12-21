@@ -408,6 +408,17 @@ class ArtistModel(
         }
     }
 
+    /** « Mélanger » on the credits tab: the titles it shows, shuffled once. */
+    fun shuffleCredits() {
+        val tap = System.nanoTime()
+        val source = _state.value.creditsSource ?: return
+        val name = _state.value.data?.name.orEmpty()
+        scope.launch {
+            val rows = withContext(io) { source.allRows() }
+            if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_CREDITS, name, tap)
+        }
+    }
+
     /** A row of the credits list: the list that is shown, from there. */
     fun playFromCredits(row: TrackRow) {
         val tap = System.nanoTime()

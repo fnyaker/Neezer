@@ -1,0 +1,33 @@
+{
+  "action": "settings/accounts-import",
+  "web": "webapp/src/components/MyAccounts.svelte:200 importNow → api.importAccount, schedule(true)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/me/accounts/ec51e423-a36c-4fa0-8dd0-e849c210cdb1/import",
+      "q": {},
+      "b": [],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/accounts",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

@@ -70,11 +70,24 @@ pub(super) async fn save_sources(
     api: &Api,
     change: &serde_json::Value,
 ) -> Result<Sources, CoreError> {
-    api.set_sources(change).await?;
-    // The write's answer carries no `admin`, so the list is read back: the
-    // screen's ranks and places come from the server, never from the request
-    // (rule 6 — a value is read back, not assumed).
-    fetch_sources(api).await
+    // The write's answer IS the new state, `admin` included
+    // (`webui/sourcesapi.py#sources_put` → `sources_payload()`), and the SPA
+    // adopts it (`SourceOrder.svelte#save` → `data = await saveSources(...)`):
+    // ONE request. A read-back used to follow it, on a belief that the answer
+    // lacked `admin` (docs/parity/07 row 18).
+    let answer = api
+        .send::<serde_json::Value, Sources>(
+            nz_api::Lane::User,
+            nz_api::Method::PUT,
+            "/sources",
+            Some(change),
+        )
+        .await?;
+    match answer {
+        Some(sources) => Ok(sources),
+        // An empty answer (none the server sends today) is not a state: read it.
+        None => fetch_sources(api).await,
+    }
 }
 
 /// `GET /api/me/accounts` — the person's own provider accounts.
@@ -96,6 +109,28 @@ pub(super) async fn fetch_services(api: &Api) -> Result<Services, CoreError> {
 /// `403`, which the screen shows as the cause and hides the card behind).
 pub(super) async fn fetch_server_settings(api: &Api) -> Result<ServerSettings, CoreError> {
     Ok(api.get_settings().await?)
+}
+
+/// `POST /api/settings` — the answer IS the settings (`webui/__init__.py#set_settings`
+/// answers `{ok, upload_quota_gb, public_download, deezer}`, the same record as
+/// the read), and the SPA adopts it (`saveQuota`, `applyArl` → `r.deezer`): ONE
+/// request, nothing read back (docs/parity/07 rows 33–36).
+pub(super) async fn save_server_settings(
+    api: &Api,
+    fields: &serde_json::Value,
+) -> Result<ServerSettings, CoreError> {
+    let answer = api
+        .send::<serde_json::Value, ServerSettings>(
+            nz_api::Lane::User,
+            nz_api::Method::POST,
+            "/settings",
+            Some(fields),
+        )
+        .await?;
+    match answer {
+        Some(settings) => Ok(settings),
+        None => fetch_server_settings(api).await,
+    }
 }
 
 /// `GET /api/deezer/status` — is the provider's credential still good?

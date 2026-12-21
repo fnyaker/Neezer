@@ -16,6 +16,10 @@
 //! - **"End of track" is an advance the player refuses**, not a timer: the row
 //!   that is playing is finished, and the next one never starts
 //!   (`finishSleepAtTrackEnd`).
+//! - **A play within [`SLEEP_REARM_MS`] of the stop sets the same timer
+//!   again** (`sleep.js#offerRearm`, Pocket Casts' « Auto Restart Sleep
+//!   Timer »): who presses play half asleep wants it to stop by itself again.
+//!   The first play spends the offer; a later one is just play.
 //!
 //! The timer's own fields are here; the player owns one and gives it the
 //! caller's `now_ms` on every command and on its tick, so nothing in this file
@@ -42,12 +46,41 @@ pub struct SleepState {
 /// The last 15 s of a sleep timer ramp the level down (`sleep.js`'s number).
 pub const SLEEP_FADE_MS: u64 = 15_000;
 
+/// How long after the stop a play still sets the same timer again
+/// (`sleep.js`'s `SLEEP_REARM_MS`).
+pub const SLEEP_REARM_MS: u64 = 5 * 60_000;
+
 /// One running timer. `None` in the player means "no timer".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sleep {
     /// The instant the music stops, for a minutes timer.
     ends_at_ms: Option<u64>,
     end_of_track: bool,
+    /// What the person chose: what a play right after the stop sets again.
+    chosen: SleepTimer,
+}
+
+/// The timer that just stopped the music, waiting for a play to set it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rearm {
+    timer: SleepTimer,
+    stopped_at_ms: u64,
+}
+
+impl Rearm {
+    /// `sleep` stopped the music at `now_ms`.
+    pub fn after(sleep: Sleep, now_ms: u64) -> Rearm {
+        Rearm {
+            timer: sleep.chosen,
+            stopped_at_ms: now_ms,
+        }
+    }
+
+    /// The timer a play at `now_ms` sets again, if it is still soon enough.
+    pub fn take(self, now_ms: u64) -> Option<Sleep> {
+        (now_ms.saturating_sub(self.stopped_at_ms) <= SLEEP_REARM_MS)
+            .then(|| Sleep::new(self.timer, now_ms))
+    }
 }
 
 impl Sleep {
@@ -57,10 +90,12 @@ impl Sleep {
             SleepTimer::Minutes { minutes } => Sleep {
                 ends_at_ms: Some(now_ms.saturating_add(u64::from(minutes) * 60_000)),
                 end_of_track: false,
+                chosen: timer,
             },
             SleepTimer::EndOfTrack => Sleep {
                 ends_at_ms: None,
                 end_of_track: true,
+                chosen: timer,
             },
         }
     }
@@ -72,6 +107,7 @@ impl Sleep {
         Sleep {
             ends_at_ms: Some(ends_at_ms),
             end_of_track: false,
+            chosen: SleepTimer::Minutes { minutes: 1 },
         }
     }
 
@@ -199,5 +235,37 @@ mod tests {
         assert!(sleep.expired(60_000));
         assert_eq!(sleep.fade(60_000), 0.0);
         assert_eq!(sleep.state(60_000).minutes, 0);
+    }
+
+    /// The stop offers the SAME choice again, as a full new run from the play,
+    /// for five minutes; after that a play is just play.
+    #[test]
+    fn a_play_soon_after_the_stop_sets_the_same_timer_again() {
+        let stopped = 10 * 60_000;
+        let thirty = Rearm::after(Sleep::new(SleepTimer::Minutes { minutes: 30 }, 0), stopped);
+        let again = thirty
+            .take(stopped + 2 * 60_000)
+            .expect("two minutes later");
+        assert_eq!(
+            again.state(stopped + 2 * 60_000).minutes,
+            30,
+            "a full new run"
+        );
+        assert!(
+            thirty.take(stopped + SLEEP_REARM_MS).is_some(),
+            "the edge is in"
+        );
+        assert_eq!(
+            thirty.take(stopped + SLEEP_REARM_MS + 1),
+            None,
+            "the morning's play"
+        );
+
+        let track = Rearm::after(Sleep::new(SleepTimer::EndOfTrack, 0), stopped);
+        assert!(
+            track
+                .take(stopped + 1)
+                .is_some_and(|sleep| sleep.at_end_of_track())
+        );
     }
 }

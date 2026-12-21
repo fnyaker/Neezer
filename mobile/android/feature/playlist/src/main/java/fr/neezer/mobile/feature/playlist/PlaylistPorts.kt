@@ -421,6 +421,12 @@ interface PlaylistPlayer {
 
     /** Queues [tracks] shuffled, same context. */
     fun shuffle(tracks: List<TrackRow>, contextKind: String, contextId: String)
+
+    /**
+     * The whole list into the queue, what plays untouched: right after it
+     * ([next], « Lire ensuite ») or at the end (« Ajouter à la file »).
+     */
+    fun queue(tracks: List<TrackRow>, next: Boolean) = Unit
 }
 
 /** A port that does nothing, for a process whose core could not be built. */
@@ -456,6 +462,12 @@ class NZPlaylistPlayer(private val player: PlayerApi) : PlaylistPlayer {
             ),
             0uL,
         )
+    }
+
+    override fun queue(tracks: List<TrackRow>, next: Boolean) {
+        if (tracks.isEmpty()) return
+        val refs = tracks.map(::ref)
+        player.command(if (next) PlayerCommand.PlayNext(tracks = refs) else PlayerCommand.AddToQueue(tracks = refs), 0uL)
     }
 
     private fun ref(row: TrackRow): TrackRef = TrackRef(

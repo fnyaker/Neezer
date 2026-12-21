@@ -1,0 +1,28 @@
+{
+  "action": "party/heartbeat",
+  "web": "webapp/src/lib/party/host.js:525 heartbeat (every HEARTBEAT_MS = 10 s, when 8 s passed without a publish) → api.partyPublish(id, {hb: 1})",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/party/{id}/clock"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/state",
+      "q": {},
+      "b": [
+        "hb"
+      ],
+      "h": {}
+    }
+  ]
+}

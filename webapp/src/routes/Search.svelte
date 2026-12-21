@@ -10,6 +10,8 @@
   import { get } from "svelte/store";
   import { api } from "../lib/api.js";
   import { isAdmin, player, toasts, seekTo, immersiveOpen } from "../lib/stores.js";
+  import { openMenuAt, menuKey, keepNativeMenu } from "../lib/trackmenu.js";
+  import { withoutTerm } from "../lib/recents.js";
   import { rememberScreen, recallScreen } from "../lib/nav.js";
   import Card from "../components/Card.svelte";
   import PodcastCard from "../components/PodcastCard.svelte";
@@ -169,6 +171,30 @@
     } catch {
       /* a convenience */
     }
+  }
+  function writeRecent(list) {
+    recent = list;
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+    } catch {
+      /* a convenience */
+    }
+  }
+  // A right click (a long press in the WebView) on one chip: that term alone
+  // goes, with « Annuler » in the toast — no dialog for a convenience.
+  function forgetRecent(term) {
+    const before = recent;
+    const next = withoutTerm(before, term);
+    if (next.length === before.length) return;
+    writeRecent(next);
+    toasts.push(`« ${term} » retiré des récents`, "info", 2600, {
+      label: "Annuler",
+      run: () => writeRecent(before),
+    });
+  }
+  function recentMenu(e, term) {
+    if (keepNativeMenu(e)) return;
+    openMenuAt(e, [{ label: "Retirer des récents", icon: "close", action: () => forgetRecent(term) }]);
   }
   function clearRecent() {
     recent = [];
@@ -839,7 +865,12 @@
         </div>
         <div class="recent-chips">
           {#each recent as term (term)}
-            <button class="chip" on:click={() => useRecent(term)}>
+            <button
+              class="chip"
+              on:click={() => useRecent(term)}
+              on:contextmenu={(e) => recentMenu(e, term)}
+              on:keydown={(e) => menuKey(e, (ev) => recentMenu(ev, term))}
+            >
               <Icon name="search" size={14} /> {term}
             </button>
           {/each}

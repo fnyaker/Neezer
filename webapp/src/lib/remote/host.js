@@ -212,8 +212,10 @@ async function publish() {
     // The line is dated when the position is READ. Dated after the round trip,
     // it carried the request's latency as if it were playback: past SEEK_JUMP
     // (1.5 s on a bad uplink) the watcher read its own line as a seek and
-    // published again, round after round.
-    const readAt = Date.now();
+    // published again, round after round. And it holds whatever the answer: left
+    // alone by a failure, a real seek stayed a seek on every tick, a request
+    // three times a second on a dead link.
+    line = { p: s.currentTime || 0, at: Date.now(), playing: !!s.playing };
     const status = get(playbackStatus);
     const cur = get(current);
     const payload = {
@@ -242,13 +244,15 @@ async function publish() {
     if (sendSettings) payload.settings = snapshotSettings();
     const { body, headers } = await jsonBody(payload);
     const r = await wire(`/api/remote/host/${deviceId()}`, { method: "POST", body, headers });
-    if (!r.ok) return; // the poll loop owns the backoff; the next change retries
+    if (!r.ok) {
+      lastPublishAt = 0; // the poll loop owns the backoff: its next answer publishes
+      return;
+    }
     if (!r.data || !r.data.active) {
       stopRemoteHost();
       return;
     }
     lastPublishAt = Date.now();
-    line = { p: payload.state.p, at: readAt, playing: payload.state.playing };
     ackSent = applied;
     if (sendQueue) queueDirty = false;
     if (sendSettings) settingsDirty = false;
@@ -334,12 +338,13 @@ async function poll() {
 /** Cut every link onto this device — the owner's button, always within reach. */
 export async function cutAll() {
   const dev = deviceId();
-  try {
-    await api.remoteRevokeDevice(dev);
-  } finally {
-    remoteHost.set({ active: false, controllers: [] });
-    stopRemoteHost();
-  }
+  // The loops stop FIRST, as the native hosts do (`nz_remote::host::cut_all`):
+  // nothing is published or polled on a link that is being cut — a round that
+  // raced the DELETE was a request answered « no link » for nothing. A failed
+  // DELETE still ends the hosting here, as before; the sheet says why.
+  remoteHost.set({ active: false, controllers: [] });
+  stopRemoteHost();
+  await api.remoteRevokeDevice(dev);
 }
 
 // On the page's return to the foreground (and back online), ask at once: a

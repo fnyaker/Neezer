@@ -168,9 +168,13 @@ impl Core {
     /// leaves the list exactly as it was.
     pub async fn subscribe_podcast(&self, url: &str) -> Result<ShowCard, CoreError> {
         let url = url.trim();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
+        // The SPA sends the link AS TYPED once it passes its own test
+        // (`Podcasts.svelte#onSubmit`, `/deezer\.com\/.*(show|episode)\//`):
+        // `deezer.com/show/1` without a scheme is the server's to parse
+        // (`parse_deezer_ref`), and the old core refused it locally.
+        if !is_deezer_show_link(url) {
             return Err(CoreError::Invalid {
-                detail: "Un lien de podcast doit commencer par http:// ou https://".to_owned(),
+                detail: "Ce n'est pas un lien de podcast Deezer".to_owned(),
             });
         }
         let api = self.podcasts_api()?;
@@ -199,12 +203,13 @@ impl Core {
         self.note_podcasts_traffic(&api, before);
         answer?;
         pages::forget(self, id);
-        // One re-read: the server decides whether the row survived (an archived
-        // show stays listed with `subscribed: false`). The unsubscribe HAPPENED:
-        // a re-read that fails says nothing against it.
-        if let Err(cause) = self.podcasts().await {
-            tracing::debug!(%cause, "the list was not re-read after an unsubscribe");
-        }
+        // No re-read HERE: the SPA's `DELETE` is followed by the list's own read
+        // when it mounts (`push("/library/podcasts")` → `Podcasts.svelte#load`),
+        // and the phone's list does the same when it shows again
+        // (`PodcastsModel.refreshStale`, the shelf moved). The core read it too,
+        // so the list was asked twice for one tap (contract
+        // `podcasts/unsubscribe`). The server still decides whether the row
+        // survives (an archived show stays listed with `subscribed: false`).
         Ok(())
     }
 
@@ -223,14 +228,29 @@ impl Core {
     ///
     /// The markers are a nicety: a refusal there never fails the page
     /// (`markers.js#loadShowMarkers` catches and says nothing).
+    ///
+    /// The SPA's order (`Show.svelte#load`): the markers are asked only ONCE
+    /// THE PAGE ANSWERED, and by the ROW's id the answer carries (`r.id || pid`)
+    /// — the page also opens by Deezer's id, which the markers route does not
+    /// take. A refused page is ONE request, not two (contract
+    /// `podcasts/open-show-failed`; the old core sent the markers anyway).
     pub async fn show(&self, id: &str) -> Result<ShowPage, CoreError> {
         let api = self.podcasts_api()?;
         let before = wire::totals(&api);
         let answer = wire::fetch_show(&api, id, EPISODE_PAGE, None).await;
-        let markers = wire::show_markers(&api, id).await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(cause) => {
+                self.note_podcasts_traffic(&api, before);
+                return Err(cause);
+            }
+        };
+        let row = answer.show.id.to_string();
+        let row = if row.is_empty() { id.to_owned() } else { row };
+        let markers = wire::show_markers(&api, &row).await;
         self.note_podcasts_traffic(&api, before);
 
-        let page = build_page(self, &answer?);
+        let page = build_page(self, &answer);
         if let Ok(show_markers) = markers {
             let mut grouped: BTreeMap<String, Vec<Marker>> = BTreeMap::new();
             for (episode, list) in show_markers.markers {
@@ -294,6 +314,26 @@ impl Core {
                 card
             })
             .collect()
+    }
+
+    /// How many of the episodes this device holds for show `id` have a
+    /// transcription in progress (`queued`, `leased`, `running`) — the SPA's
+    /// `hasActiveTranscript(data)`, which decides whether the show page keeps
+    /// its 15 s re-read going. Disk only (the parsed page in memory), 0
+    /// requests.
+    pub fn active_transcripts(&self, id: &str) -> u32 {
+        let Some(page) = pages::read(self, id) else {
+            return 0;
+        };
+        page.episodes
+            .iter()
+            .filter(|episode| {
+                episode
+                    .transcript
+                    .as_ref()
+                    .is_some_and(TranscriptInfo::active)
+            })
+            .count() as u32
     }
 
     /// `GET /api/podcast/<id>?limit=50` WITHOUT the markers — what the archive
@@ -481,7 +521,67 @@ impl Core {
             );
         }
         write_progress(self, &stored);
+        self.fold_into_mirror(&stored.entries);
         Ok(self.positions())
+    }
+
+    /// `initPodcastProgress`'s merge INTO the one map the player resumes from:
+    /// a server position at least as new as this device's (`at >= local.at`)
+    /// replaces it, so an episode started on another device resumes there when
+    /// it is tapped here (`player::listen#resume_point` reads the mirror only;
+    /// the copy alone painted the bar but the player started at 0).
+    ///
+    /// The player writes the same key on pause and every 15 s: a write of its
+    /// own between this read and this write would be lost, so only the entries
+    /// the server wins are touched and the read-modify-write is one call.
+    fn fold_into_mirror(&self, remote: &BTreeMap<String, Position>) {
+        let mut mirror = self.player_mirror();
+        let mut changed = false;
+        for (episode, row) in remote {
+            let newer = match mirror.get(episode) {
+                Some(local) => row.at_ms >= local.at,
+                None => true,
+            };
+            if newer {
+                mirror.insert(
+                    episode.clone(),
+                    EpisodeProgress {
+                        t: f64::from(row.seconds),
+                        d: f64::from(row.duration_s),
+                        at: row.at_ms,
+                        done: row.finished,
+                    },
+                );
+                changed = true;
+            }
+        }
+        if changed && let Err(error) = self.cache().kv().set(KEY_PROGRESS, &mirror) {
+            tracing::debug!(%error, "the server's positions were not folded into the mirror");
+        }
+    }
+
+    /// The pull of `initPodcastProgress`, ONCE per session (the SPA's `synced`
+    /// flag): the first call sends `GET /api/podcast/progress`, every later one
+    /// answers `false` with no request; a failed pull is retried by the next
+    /// call (`synced = false` on an offline boot). `true` when it pulled.
+    pub async fn sync_progress_once(&self) -> bool {
+        let Some(owner) = self.me().map(|me| me.user.id.to_string()) else {
+            return false;
+        };
+        // One session = this core and this account (a sign-in as someone else
+        // pulls again, as the SPA's `onOwnerChange` reloads its map).
+        let key = format!("{:p}/{owner}", std::ptr::from_ref(self));
+        if !synced_sessions().insert(key.clone()) {
+            return false;
+        }
+        match self.progress().await {
+            Ok(_) => true,
+            Err(cause) => {
+                tracing::debug!(%cause, "positions not pulled; the next call retries");
+                synced_sessions().remove(&key);
+                false
+            }
+        }
     }
 
     /// The merged map, disk only: this is what the show page's resume bars and an
@@ -714,6 +814,10 @@ impl Core {
         let page = TranscriptPage::from(&answer?);
         if q.is_none() && page.status == "ready" {
             transcript_cache::write_page(self, &page, now_ms(self));
+        } else if q.is_none() && page.status == "none" {
+            // `loadPage`: the server has no text any more (deleted elsewhere):
+            // the pages kept here are forgotten, never shown as if they were.
+            transcript_cache::forget(self, id);
         }
         Ok(page)
     }
@@ -1284,4 +1388,24 @@ fn now_ms(core: &Core) -> u64 {
 /// windowed handle from them).
 pub fn page_rows(page: &ShowPage) -> Vec<Row> {
     page.rows()
+}
+
+/// The sessions whose positions were pulled (`podcastProgress.js#synced`).
+fn synced_sessions() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static SYNCED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SYNCED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The SPA's `/deezer\.com\/.*(show|episode)\//` (`Podcasts.svelte#onSubmit`):
+/// `deezer.com/`, then anything, then `show/` or `episode/`.
+pub fn is_deezer_show_link(term: &str) -> bool {
+    let Some(at) = term.find("deezer.com/") else {
+        return false;
+    };
+    let rest = &term[at + "deezer.com/".len()..];
+    rest.contains("show/") || rest.contains("episode/")
 }

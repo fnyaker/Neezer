@@ -90,9 +90,16 @@ test("09: a reorder of the queue (player.move) is sent", async () => {
 
 test("09: « Vider la file » (player.clearUpcoming) is sent", async () => {
   sent.length = 0;
-  player.clearUpcoming();
+  const undo = player.clearUpcoming();
   await settle();
   assert.deepEqual(ops(), ["clear"]);
+  // « Annuler » reaches the controlled player too, not only this page's picture.
+  const gone = get(player).queue.length;
+  undo();
+  await settle();
+  assert.deepEqual(ops(), ["clear", "add"]);
+  assert.equal(get(player).queue.length, gone + sent[1].args.tracks.length);
+  assert.ok(sent[1].args.tracks.length > 0, "the rows that were cleared");
 });
 
 test("09: skipNext is the same command as next", () => {

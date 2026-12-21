@@ -33,6 +33,7 @@ import uniffi.nz_ffi.NzException
 import uniffi.nz_ffi.PlaylistChoice
 import uniffi.nz_ffi.ReplaceAnswer
 import uniffi.nz_ffi.TrackRow
+import uniffi.nz_ffi.UploadReplacement
 
 /**
  * The track menu's logic, on the JVM: the menu's own spec (0 requests), the
@@ -57,6 +58,7 @@ private fun menuContextOf(context: TrackActionsContext): MenuContext = menuConte
     offline = context.offline,
     genreTag = context.genreTag,
     markers = context.markPosition != null,
+    episodeHeard = context.episodeHeard.takeIf { context.markHeard != null },
 )
 
 /**
@@ -273,6 +275,27 @@ class TrackActionsModelTest {
             return status(job)
         }
 
+        /** Every « Écouter »: (key, q, scratch). */
+        val auditions = mutableListOf<Triple<String, String?, String>>()
+        val sources = mutableListOf<FakeSource>()
+        var failAudition: Exception? = null
+
+        override suspend fun openAudition(key: String, quality: String?, scratch: String): PreviewSource {
+            auditions += Triple(key, quality, scratch)
+            failAudition?.let { throw it }
+            return FakeSource().also { sources += it }
+        }
+
+        /** Every « Importer mon fichier »: (key, path, name). */
+        val uploads = mutableListOf<Triple<String, String, String>>()
+        var failUpload: Exception? = null
+
+        override suspend fun replaceWithUpload(key: String, path: String, name: String): UploadReplacement {
+            failUpload?.let { throw it }
+            uploads += Triple(key, path, name)
+            return UploadReplacement(title = "Mon titre", report = replace(key, "55555555-5555-4555-8555-555555555555"))
+        }
+
         private suspend fun status(job: String): MutationReport {
             statusGate?.await()
             statusError?.let { throw it }
@@ -401,6 +424,44 @@ class TrackActionsModelTest {
     }
 
     /** One toast, as a test reads it: its sentence, its action, and the action's body. */
+    private class FakeSource : PreviewSource {
+        var closed = 0
+        override fun size(): Long = 1000
+        override fun readAt(position: Long, size: Int): ByteArray = ByteArray(0)
+        override fun close() {
+            closed++
+        }
+    }
+
+    /** « Écouter »'s player: what it was asked to play, and at which level. */
+    private class FakeAudition : ClipPreview {
+        val log = mutableListOf<String>()
+        var starts = true
+        var playing = false
+        override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
+            log += "play from $fromSeconds at ${"%.2f".format(java.util.Locale.ROOT, volume)}"
+            playing = starts
+            return starts
+        }
+        override fun pause() {
+            log += "pause"
+            playing = false
+        }
+        override fun position(): Double? = if (playing) 1.0 else null
+        override fun release() {
+            log += "release"
+            playing = false
+        }
+    }
+
+    private class FakePicked : PickedFiles {
+        val deleted = mutableListOf<String>()
+        override fun copy(document: String): PickedFile = PickedFile("/cache/upload/mon-titre.flac", "mon-titre.flac")
+        override fun delete(path: String) {
+            deleted += path
+        }
+    }
+
     private class ToastLog {
         data class Entry(val text: String, val action: String?, val run: (() -> Unit)?)
 
@@ -437,6 +498,10 @@ class TrackActionsModelTest {
         val closeHost: () -> Unit = {},
         val genreDoor: Boolean = false,
         val io: CoroutineDispatcher = Dispatchers.Unconfined,
+        val audition: ClipPreview = NoClipPreview,
+        val quality: String? = null,
+        val normalized: Boolean = false,
+        val picked: PickedFiles = NoPickedFiles,
     ) {
         val toasts = ToastLog()
         var closed = 0
@@ -473,8 +538,16 @@ class TrackActionsModelTest {
             },
             downloads = downloads,
             markPosition = context.markPosition,
+            markHeard = context.markHeard,
             genreDoor = genreDoor,
             watchBeatMs = 0L,
+            audition = audition,
+            auditionQuality = { quality },
+            normalized = { normalized },
+            auditionScratch = { "/cache/preview/candidate.part" },
+            pickedFiles = picked,
+            // A long beat: a test ends the listen itself.
+            auditionTickMs = 60_000L,
         )
 
         init {
@@ -1153,6 +1226,36 @@ class TrackActionsModelTest {
         assertEquals(false, harness.model.mergedContext().markers)
     }
 
+    // -- « Marquer comme écouté » ----------------------------------------------
+
+    /// The show page hands its writer and the row's state: the core is told
+    /// which verb to offer, the entry runs the writer ONCE with the value to
+    /// write, and the menu closes without a toast of its own (the row repaints).
+    @Test
+    fun marking_an_episode_heard_runs_the_surfaces_writer_once() {
+        val writes = mutableListOf<Boolean>()
+        val harness = Harness(
+            context = TrackActionsContext(episode = true, episodeHeard = false, markHeard = { writes += it }),
+        )
+        assertEquals(false, harness.model.mergedContext().episodeHeard)
+        harness.model.run(MenuAction.MarkHeard(on = true))
+        assertEquals(listOf(true), writes)
+        assertTrue(harness.toasts.entries.isEmpty())
+        assertEquals(1, harness.closed)
+
+        val heard = Harness(
+            context = TrackActionsContext(episode = true, episodeHeard = true, markHeard = { writes += it }),
+        )
+        assertEquals(true, heard.model.mergedContext().episodeHeard)
+    }
+
+    /// A surface that would not show the change hands no writer: neither verb.
+    @Test
+    fun no_writer_means_no_heard_entry() {
+        val harness = Harness(context = TrackActionsContext(episode = true, episodeHeard = true))
+        assertNull(harness.model.mergedContext().episodeHeard)
+    }
+
     // -- « Étiqueter le genre… » ------------------------------------------------
 
     /// With the shell's door, the entry hands THIS row to the genre sheet and the
@@ -1426,5 +1529,137 @@ class TrackActionsModelTest {
         test.testScheduler.advanceTimeBy(120_000)
         test.testScheduler.runCurrent()
         assertEquals(1, service.statuses.size)
+    }
+
+    // -- hearing a candidate, and the person's own file ---------------------------
+
+    /// [17] « Écouter » (`replace.js#togglePreview`): ONE stream of the candidate
+    /// at the quality the person listens at, at `10^(gain/20)` when the player
+    /// normalizes; a second tap stops it and lets the stream go. Old: no button.
+    @Test
+    fun a_candidate_is_heard_at_the_listening_quality_and_level_like_the_web() {
+        val audition = FakeAudition()
+        val harness = Harness(audition = audition, quality = "OPUS_128", normalized = true)
+        harness.model.openReplace()
+        assertTrue(harness.model.state.value.replace!!.canAudition)
+        val candidate = TrackActionsFixtures.candidate(gain = -6.0)
+        harness.model.toggleAudition(candidate)
+        assertEquals(
+            listOf(Triple(candidate.key, "OPUS_128", "/cache/preview/candidate.part")),
+            harness.service.auditions,
+        )
+        assertEquals(listOf("play from 0.0 at 0.50"), audition.log)
+        assertEquals(candidate.key, harness.model.state.value.replace!!.previewing)
+        harness.model.toggleAudition(candidate)
+        assertNull(harness.model.state.value.replace!!.previewing)
+        assertEquals(1, harness.service.sources.single().closed)
+        assertEquals("one stream for one listen", 1, harness.service.auditions.size)
+        assertTrue(harness.toasts.entries.isEmpty())
+    }
+
+    /// The web's `el.volume = 1` unless normalization is on AND the row has a gain.
+    @Test
+    fun a_candidate_is_heard_at_full_level_without_normalization_or_gain() {
+        val audition = FakeAudition()
+        val off = Harness(audition = audition, normalized = false)
+        off.model.openReplace()
+        off.model.toggleAudition(TrackActionsFixtures.candidate(gain = -6.0))
+        val unknown = Harness(audition = audition, normalized = true)
+        unknown.model.openReplace()
+        unknown.model.toggleAudition(TrackActionsFixtures.candidate())
+        assertEquals(listOf(null), off.service.auditions.map { it.second })
+        assertEquals(2, audition.log.count { it == "play from 0.0 at 1.00" })
+    }
+
+    /// ONE audition element: a second candidate stops the first (its stream
+    /// closed), a commit stops what is heard (`applyReplacement` → `stopPreview`).
+    @Test
+    fun one_candidate_is_heard_at_a_time_and_a_commit_stops_it() {
+        val audition = FakeAudition()
+        val harness = Harness(audition = audition)
+        harness.model.openReplace()
+        val first = TrackActionsFixtures.candidate()
+        val second = TrackActionsFixtures.candidate(key = "deezer:9", id = "9", title = "Autre", source = "deezer", local = false)
+        harness.model.toggleAudition(first)
+        harness.model.toggleAudition(second)
+        assertEquals(1, harness.service.sources[0].closed)
+        assertEquals(second.key, harness.model.state.value.replace!!.previewing)
+        harness.model.commitReplace(second)
+        assertEquals(1, harness.service.sources[1].closed)
+        assertFalse(audition.playing)
+    }
+
+    /// The web's `fail`: « Lecture impossible pour ce titre », the row back to
+    /// « Écouter » — whether the stream was refused or the decoder could not start.
+    @Test
+    fun a_candidate_that_cannot_be_heard_says_so() {
+        val audition = FakeAudition()
+        val refused = Harness(audition = audition)
+        refused.service.failAudition = RuntimeException("409")
+        refused.model.openReplace()
+        refused.model.toggleAudition(TrackActionsFixtures.candidate())
+        assertEquals(listOf("Lecture impossible pour ce titre"), refused.toasts.texts())
+        assertNull(refused.model.state.value.replace!!.previewing)
+
+        val mute = FakeAudition().apply { starts = false }
+        val dead = Harness(audition = mute)
+        dead.model.openReplace()
+        dead.model.toggleAudition(TrackActionsFixtures.candidate())
+        assertEquals(listOf("Lecture impossible pour ce titre"), dead.toasts.texts())
+        assertEquals(1, dead.service.sources.single().closed)
+    }
+
+    /// No player in the host: no button, and a stray call sends nothing.
+    @Test
+    fun without_a_player_nothing_is_offered_or_sent() {
+        val harness = Harness()
+        harness.model.openReplace()
+        assertFalse(harness.model.state.value.replace!!.canAudition)
+        assertFalse(harness.model.state.value.replace!!.canImport)
+        harness.model.toggleAudition(TrackActionsFixtures.candidate())
+        harness.model.replaceWithFile("content://x")
+        assertTrue(harness.service.auditions.isEmpty())
+        assertTrue(harness.service.uploads.isEmpty())
+    }
+
+    /// [16] « Importer mon fichier » (`#onFile`): the copy goes up, the imported
+    /// row stands in like a candidate (its job followed), the copy is removed.
+    @Test
+    fun my_own_file_goes_up_then_stands_in_like_the_web() {
+        val picked = FakePicked()
+        val service = FakeService()
+        service.jobsLeft = 1
+        val harness = Harness(service = service, picked = picked)
+        harness.model.openReplace()
+        assertTrue(harness.model.state.value.replace!!.canImport)
+        harness.model.replaceWithFile("content://docs/42")
+        assertEquals(
+            listOf(Triple(TrackActionsFixtures.KEY, "/cache/upload/mon-titre.flac", "mon-titre.flac")),
+            service.uploads,
+        )
+        assertEquals(listOf("/cache/upload/mon-titre.flac"), picked.deleted)
+        assertEquals("Remplacement en cours…", harness.toasts.texts().first())
+        assertEquals(1, harness.closed)
+    }
+
+    /// A file the server set aside says the web's sentence; any other failure
+    /// « Import impossible : … »; the button comes back and the copy is removed.
+    @Test
+    fun a_file_that_cannot_stand_in_says_why() {
+        val picked = FakePicked()
+        val refused = Harness(picked = picked)
+        refused.service.failUpload = NzException.Invalid("Fichier refusé (format non géré ou quota atteint)")
+        refused.model.openReplace()
+        refused.model.replaceWithFile("content://docs/42")
+        assertEquals(listOf("Fichier refusé (format non géré ou quota atteint)"), refused.toasts.texts())
+        assertFalse(refused.model.state.value.replace!!.uploading)
+
+        val cut = Harness(picked = picked)
+        cut.service.failUpload = RuntimeException("réseau coupé")
+        cut.model.openReplace()
+        cut.model.replaceWithFile("content://docs/42")
+        assertEquals(listOf("Import impossible : réseau coupé"), cut.toasts.texts())
+        assertEquals(2, picked.deleted.size)
+        assertEquals(0, cut.closed)
     }
 }

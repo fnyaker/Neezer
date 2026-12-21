@@ -47,6 +47,11 @@
   function playAll() {
     if (shown.length) player.playQueue(shown, 0, { kind: "credits", id: name });
   }
+  // « Mélanger »: the artist page's shuffle on the rows shown (the chosen
+  // role's), already in hand: no request.
+  function shuffleAll() {
+    if (shown.length) player.shufflePlay(shown, { kind: "credits", id: name });
+  }
 </script>
 
 {#if error}
@@ -59,6 +64,7 @@
   <div in:fadeIn>
     <div class="bar">
       <button class="pill" on:click={playAll}><Icon name="play" size={18} /> Tout lire</button>
+      <button class="pill ghost" on:click={shuffleAll}><Icon name="shuffle" size={18} /> Mélanger</button>
       {#if data.roles?.length > 1}
         <div class="chips" role="tablist" aria-label="Rôle">
           <button class="chip" class:on={!role} role="tab" aria-selected={!role} on:click={() => (role = "")}>

@@ -43,6 +43,18 @@ class ClipSelectionTest {
         assertEquals(50.0, drawn.start, 1e-9)
     }
 
+    /** « Fichier complet » has no clip: a drag moves the zoomed window, and the clip stays. */
+    @Test
+    fun aPanMovesTheWindowOnlyAndStopsAtTheEnds() {
+        val zoomed = hour.zoomed(4.0, anchorT = 1800.0, anchorFraction = 0.5)
+        val panned = zoomed.panned(zoomed.viewStart, 100.0)
+        assertEquals("right shows what is before", zoomed.viewStart - 100.0, panned.viewStart, 1e-9)
+        assertEquals(100.0, panned.start, 1e-9)
+        assertEquals(130.0, panned.end, 1e-9)
+        assertEquals(0.0, zoomed.panned(zoomed.viewStart, 9_999.0).viewStart, 1e-9)
+        assertEquals("not zoomed, nothing moves", 0.0, hour.panned(0.0, -500.0).viewStart, 1e-9)
+    }
+
     @Test
     fun aSlideKeepsTheLengthAndStopsAtTheEnds() {
         val moved = hour.slid(100.0, 130.0, 20.0)

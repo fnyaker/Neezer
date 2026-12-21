@@ -63,6 +63,29 @@ class ShowModel(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Where a write runs, so it finishes after the page is left. */
     private val writes: CoroutineScope = NzWrites.scope,
+    /**
+     * `$isAdmin && CAN_ADMIN`: the transcription settings are an
+     * administrator's read (`Show.svelte#onMount`); the app passes the
+     * identity's flag (`ShowEntry`), a non-admin asks nothing (the route is
+     * admin-only: every show open was a 403).
+     */
+    private val admin: Boolean = true,
+    /** The show page's re-read while an episode is transcribed (`TRANSCRIPT_POLL_MS`). */
+    private val showPollMs: Long = SHOW_POLL_MS,
+    /**
+     * Whether this model is a SHOW PAGE (`Show.svelte`, which re-reads itself
+     * while a transcription runs) — not the player's episode panel, which
+     * holds a show model for one episode's card and follows it through the
+     * transcript panel's own poll.
+     */
+    private val watchShow: Boolean = true,
+    /** The session's settings, read once across shows (`lib/transcript.js`'s store). */
+    private val settingsMemo: TranscribeSettingsMemo = TranscribeSettingsMemo.Session,
+    /**
+     * How a `429`'s `Retry-After` is waited out before the ONE retry
+     * (`withRateLimitRetry`); a test passes its own clock.
+     */
+    private val waitRetry: suspend (Int) -> Unit = { seconds -> delay(seconds * 1_000L) },
 ) {
     /** Everything the show page draws. */
     data class State(
@@ -199,6 +222,8 @@ class ShowModel(
     private var searchJob: Job? = null
     private var archiveJob: Job? = null
     private var transcribeWatchJob: Job? = null
+    private var showWatchJob: Job? = null
+    private var settingsJob: Job? = null
     private var stalled = 0
 
     /** The rows the viewport last reported, re-read when a page replaces the list. */
@@ -214,8 +239,12 @@ class ShowModel(
         loadJob?.cancel()
         archiveJob?.cancel()
         transcribeWatchJob?.cancel()
+        showWatchJob?.cancel()
         lastWindow = null
         _state.value = State(id = id, epoch = _state.value.epoch + 1)
+        // `onMount`: the settings beside the page, whatever the page answers
+        // (contract `podcasts/open-show-failed`), once per session.
+        loadTranscribeSettings()
         loadJob = scope.launch {
             screenFlow(
                 cached = { core { cachedShow(id) } },
@@ -322,10 +351,53 @@ class ShowModel(
     /** The SPA's `pollArchive`/`watchTranscript` start: a job still running. */
     private fun startWatching() {
         val state = _state.value
-        if (state.transcribeSettings == null) loadTranscribeSettings()
         if (archiveJob?.isActive != true && state.archiving) {
             archiveJob = scope.launch { pollArchiveLoop() }
         }
+        watchShowTranscripts()
+    }
+
+    /**
+     * `watchTranscript` (`Show.svelte:515`): while an episode of the page is
+     * being transcribed (`queued`, `leased`, `running` — on the device's page or
+     * on a chip the model just set), ONE `GET /api/podcast/<id>?limit=50` every
+     * 15 s (`showStatus`, merged into the held rows), and the chips follow. It
+     * ends when none is active, and with the page. Measured: the phone had no
+     * such re-read, a chip stayed « En attente » until the show was reopened
+     * (contract `podcasts/show-transcript-watch`).
+     */
+    private fun watchShowTranscripts() {
+        if (!watchShow || showWatchJob?.isActive == true) return
+        val id = _state.value.id
+        if (id.isEmpty()) return
+        showWatchJob = scope.launch {
+            while (isActive && _state.value.id == id) {
+                if (!anyActiveTranscript(id)) break
+                delay(showPollMs)
+                if (_state.value.id != id) break
+                // The archive poll re-reads the same page every 6 s meanwhile
+                // (`pollDelay`: one chain, never two).
+                if (archiveJob?.isActive == true) continue
+                val fresh = try {
+                    core { showStatus(id) }
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    null
+                }
+                if (fresh != null && _state.value.id == id) {
+                    _state.update { it.copy(show = fresh, version = it.version + 1) }
+                    refreshRows()
+                }
+            }
+        }
+    }
+
+    /** `hasActiveTranscript(data)`: the held page, or a chip set optimistically. */
+    private suspend fun anyActiveTranscript(id: String): Boolean {
+        val local = _state.value.cards.values.any { it.transcript?.status in ACTIVE }
+        if (local) return true
+        return runCatching { core { activeTranscripts(id) } }.getOrDefault(0) > 0
     }
 
     // -- the windowed list ---------------------------------------------------
@@ -511,14 +583,37 @@ class ShowModel(
 
     // -- the transcription card ---------------------------------------------
 
-    /** `loadTranscribeSettings`: once per show, and « Réessayer » re-probes. */
+    /**
+     * `loadTranscribeSettings` (`lib/transcript.js:330`): an administrator's
+     * read, ONCE per session across shows (a ready answer is kept in
+     * [settingsMemo]; one in flight is not asked twice); « Réessayer » forces
+     * `?probe=1`. A refusal says « unsupported » only on 404/403, as the SPA
+     * decides — the old model asked `OPTIONS /api/transcribe/status` on top
+     * (docs/parity/05-podcasts.md rows 12, 45).
+     */
     fun loadTranscribeSettings(force: Boolean = false) {
+        if (!admin) return
         val state = _state.value
-        if (!force && state.transcribeSettings != null) return
+        if (!force) {
+            if (state.transcribeSettings != null) return
+            settingsMemo.ready()?.let { kept ->
+                _state.update {
+                    it.copy(
+                        transcribeSettings = kept,
+                        transcribeSupported = true,
+                        transcribeFailure = null,
+                        version = it.version + 1,
+                    )
+                }
+                return
+            }
+            if (settingsJob?.isActive == true) return
+        }
         _state.update { it.copy(transcribeFailure = null) }
-        scope.launch {
+        settingsJob = scope.launch {
             try {
                 val settings = core { transcribeSettings(probe = force) }
+                settingsMemo.keep(settings)
                 _state.update {
                     it.copy(
                         transcribeSettings = settings,
@@ -527,16 +622,52 @@ class ShowModel(
                         version = it.version + 1,
                     )
                 }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
             } catch (error: Throwable) {
-                val supported = runCatching { core { transcriptionSupported() } }.getOrNull()
+                // A 404/403 is not a failure to show: the server has no such
+                // route for this person, and the card goes away (rule 7).
+                val refused = refusesTranscription(error)
                 _state.update {
                     it.copy(
-                        transcribeFailure = NzErrors.text(error),
-                        transcribeSupported = supported ?: true,
+                        transcribeFailure = if (refused) null else NzErrors.text(error),
+                        transcribeSupported = !refused,
                         version = it.version + 1,
                     )
                 }
             }
+        }
+    }
+
+    /** The SPA's `supported = !(status === 404 || status === 403)`. */
+    private fun refusesTranscription(error: Throwable): Boolean = when (error) {
+        is uniffi.nz_ffi.NzException.Unsupported -> true
+        is uniffi.nz_ffi.NzException.Server -> error.status.toInt() == 404 || error.status.toInt() == 403
+        else -> false
+    }
+
+    /**
+     * `withRateLimitRetry` (`lib/transcript.js:129`): a `429` that says when
+     * (`Retry-After`, the core's [uniffi.nz_ffi.NzException.NotReady]) is waited
+     * out ONCE, the person told, and the call made again; a second refusal is
+     * the answer. Never a loop.
+     */
+    private suspend fun <T> withRateLimitRetry(onWait: (Int) -> Unit = {}, call: suspend () -> T): T =
+        try {
+            call()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val seconds = (error as? uniffi.nz_ffi.NzException.NotReady)?.retryAfterS?.toInt()
+            if (seconds == null || seconds <= 0) throw error
+            onWait(seconds)
+            waitRetry(seconds)
+            call()
+        }
+
+    private fun tooMany(seconds: Int) {
+        _state.update {
+            it.copy(message = PodcastsCopy.rateLimited(seconds), version = it.version + 1)
         }
     }
 
@@ -564,13 +695,21 @@ class ShowModel(
         }
         writes.launch {
             try {
-                val answer = core {
-                    setShowTranscribe(
-                        state.id,
-                        auto = on,
-                        backlog = if (on) state.backlog else null,
-                        language = null,
-                    )
+                // The SPA's body: on → `{auto, backlog, language}` (the show's
+                // language, else « auto »); off → `{auto: false}`.
+                val language = if (on) show.transcribeLanguage.ifEmpty { "auto" } else null
+                val answer = withRateLimitRetry(onWait = { seconds ->
+                    _state.update { it.copy(show = show) }
+                    tooMany(seconds)
+                }) {
+                    core {
+                        setShowTranscribe(
+                            state.id,
+                            auto = on,
+                            backlog = if (on) state.backlog else null,
+                            language = language,
+                        )
+                    }
                 }
                 val queued = answer.queued.toInt()
                 val skipped = answer.skipped.toInt()
@@ -588,8 +727,10 @@ class ShowModel(
                     )
                 }
                 // The rows' chips reflect the queue: re-read the page so a
-                // « En attente » appears where the server accepted one.
+                // « En attente » appears where the server accepted one, and
+                // follow it (`watchTranscript()` after an `on`).
                 if (on && queued > 0) refreshRows()
+                if (on) watchShowTranscripts()
             } catch (error: Throwable) {
                 _state.update {
                     it.copy(
@@ -642,8 +783,22 @@ class ShowModel(
         _state.update { setTranscript(it, episodeId, QUEUED) }
         writes.launch {
             try {
-                core { startTranscript(episodeId, language = null, force = false) }
-                refreshEpisode(episodeId)
+                withRateLimitRetry(onWait = { seconds ->
+                    _state.update { setTranscript(it, episodeId, before) }
+                    tooMany(seconds)
+                }) {
+                    core { startTranscript(episodeId, language = null, force = false) }
+                }
+                // The chip stays « En attente » (the SPA's `setEpisodeTranscript`):
+                // the device's page still says what it said before the start, so
+                // re-reading it here put the old chip back. The 15 s re-read
+                // brings the server's word.
+                _state.update {
+                    setTranscript(it, episodeId, QUEUED).let { next ->
+                        next.copy(message = PodcastsCopy.ONE_QUEUED, version = next.version + 1)
+                    }
+                }
+                watchShowTranscripts()
             } catch (error: Throwable) {
                 _state.update { setTranscript(it, episodeId, before) }
                 _state.update {
@@ -675,13 +830,16 @@ class ShowModel(
             var cause: String? = null
             for (episode in wanted) {
                 try {
-                    core { startTranscript(episode.id, language = null, force = false) }
+                    withRateLimitRetry(onWait = ::tooMany) {
+                        core { startTranscript(episode.id, language = null, force = false) }
+                    }
                     accepted += 1
                 } catch (error: Throwable) {
                     val already = error is uniffi.nz_ffi.NzException.Conflict &&
                         error.detail.contains("already_running")
                     if (already) {
                         accepted += 1
+                        _state.update { setTranscript(it, episode.id, QUEUED) }
                         continue
                     }
                     skipped += 1
@@ -706,7 +864,7 @@ class ShowModel(
                     version = it.version + 1,
                 )
             }
-            if (accepted > 0) refreshRows()
+            if (accepted > 0) watchShowTranscripts()
         }
     }
 
@@ -715,8 +873,9 @@ class ShowModel(
         writes.launch {
             try {
                 core { stopTranscript(episodeId) }
+                // The SPA's local `stopped`: the device's page still says
+                // `running`, so re-reading it here put the old chip back.
                 _state.update { setTranscript(it, episodeId, STOPPED) }
-                refreshEpisode(episodeId)
             } catch (error: Throwable) {
                 _state.update {
                     it.copy(message = NzErrors.text(error), version = it.version + 1)
@@ -729,8 +888,11 @@ class ShowModel(
     fun restartTranscript(episodeId: String, language: String) {
         writes.launch {
             try {
-                core { startTranscript(episodeId, language, force = true) }
+                withRateLimitRetry(onWait = ::tooMany) {
+                    core { startTranscript(episodeId, language, force = true) }
+                }
                 _state.update { setTranscript(it, episodeId, QUEUED) }
+                watchShowTranscripts()
             } catch (error: Throwable) {
                 _state.update {
                     it.copy(message = NzErrors.text(error), version = it.version + 1)
@@ -1142,11 +1304,47 @@ class ShowModel(
         searchJob?.cancel()
         archiveJob?.cancel()
         transcribeWatchJob?.cancel()
+        showWatchJob?.cancel()
     }
 
     // -- helpers -------------------------------------------------------------
 
     private fun State.cachedChapter(episodeId: String): ChaptersData? = chapters[episodeId]
+
+    /**
+     * « Marquer comme écouté » ([heard]) or « non écouté » from an episode's
+     * menu (`podcastProgress.js#markEpisodeFinished` / `markEpisodeUnplayed`):
+     * the row says « Terminé » (or loses its resume bar) in this frame, and the
+     * player writes its mirror and the server — the position's ONE writer.
+     */
+    fun markHeard(episodeId: String, heard: Boolean) {
+        val card = _state.value.cards.values.firstOrNull { it.id == episodeId } ?: return
+        val duration = card.position?.durationS?.takeIf { it > 0u } ?: card.durationS
+        val position = if (heard) {
+            uniffi.nz_ffi.EpisodePositionData(
+                seconds = duration,
+                durationS = duration,
+                finished = true,
+                fraction = 1.0,
+                remainingS = 0u,
+                pending = false,
+            )
+        } else {
+            null
+        }
+        _state.update { current ->
+            val at = indexOf(current, episodeId)
+            if (at < 0) {
+                current
+            } else {
+                current.copy(
+                    cards = current.cards + (at to card.copy(position = position)),
+                    version = current.version + 1,
+                )
+            }
+        }
+        player.markEpisode(episodeId, heard, duration.toDouble())
+    }
 
     private fun indexOf(state: State, episodeId: String): Int =
         state.cards.entries.firstOrNull { it.value.id == episodeId }?.key ?: -1
@@ -1162,18 +1360,6 @@ class ShowModel(
             val next = HashMap(current.cards)
             cards.forEachIndexed { at, card -> next[at] = card }
             current.copy(cards = next, version = current.version + 1)
-        }
-    }
-
-    private suspend fun refreshEpisode(episodeId: String) {
-        val state = _state.value
-        val index = indexOf(state, episodeId)
-        if (index < 0) return
-        val card = runCatching { core { episodeCards(state.id, index, 1) } }.getOrNull()?.firstOrNull()
-            ?: return
-        _state.update {
-            if (it.epoch != state.epoch || it.id != state.id) return@update it
-            it.copy(cards = it.cards + (index to card), version = it.version + 1)
         }
     }
 
@@ -1202,6 +1388,12 @@ class ShowModel(
     }
 
     companion object {
+        /** `Show.svelte#TRANSCRIPT_POLL_MS`: the page's re-read while a transcription runs. */
+        const val SHOW_POLL_MS = 15_000L
+
+        /** `isActiveStatus`: a transcription the server is still working on. */
+        val ACTIVE = setOf("queued", "leased", "running")
+
         /** The SPA's `runShowSearch` limit. */
         const val SHOW_SEARCH_LIMIT = 50
 

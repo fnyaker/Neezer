@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.podcasts
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -91,6 +92,42 @@ class ShowModelTest {
         assertEquals("one call for the window", 1, service.count("cards:"))
         assertEquals("no request for rows already held", 0, service.count("show:"))
         assertEquals("the end of the list is far away", 0, service.count("showMore"))
+    }
+
+    /**
+     * « Marquer comme écouté » then « non écouté » from an episode's menu: the
+     * row says « Terminé » in the same frame, then loses it, and each is ONE
+     * call to the player (its mirror and the server), with the episode's
+     * length. No request of the screen's own.
+     */
+    @Test
+    fun `an episode is marked heard then unheard from its menu`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = "offset:50"))
+        service.cardsByIndex = (0 until 50).associateWith { index ->
+            episode("ep-%05d".format(index), position = if (index == 3) resumeAt(600) else null)
+        }.toMutableMap()
+        val player = FakePodcastsPlayer()
+        val model = ShowModel(service, player, this, io = testIo(), writes = this)
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 11, scrolling = false)
+        runCurrent()
+        service.calls.clear()
+
+        model.markHeard("ep-00003", heard = true)
+        val heard = model.state.value.cards.values.first { it.id == "ep-00003" }.position
+        assertEquals(true, heard?.finished)
+        assertEquals(3_600u, heard?.seconds)
+        assertEquals(listOf("mark:ep-00003:true:3600.0"), player.commands)
+
+        model.markHeard("ep-00003", heard = false)
+        assertNull(model.state.value.cards.values.first { it.id == "ep-00003" }.position)
+        assertEquals("mark:ep-00003:false:3600.0", player.commands.last())
+        assertEquals("the player writes; the screen asks nothing", 0, service.calls.size)
+
+        model.markHeard("not-on-screen", heard = true)
+        assertEquals("an episode the page does not hold is left alone", 2, player.commands.size)
     }
 
     @Test
@@ -349,17 +386,150 @@ class ShowModelTest {
         assertEquals(0, service.count("show:"))
     }
 
+    /**
+     * The SPA decides from the settings' own refusal (`supported = !(404 ||
+     * 403)`): a 404 hides the card, and nothing more is asked (the old model
+     * probed `OPTIONS /api/transcribe/status` on top, row 45); any other
+     * failure keeps the card and names its cause.
+     */
     @Test
     fun `the transcription card hides itself when the server has no route`() = runTest {
         val service = FakePodcastService()
-        service.transcribeSupportedAnswer = false
-        service.failTranscribeSettings = java.io.IOException("route absente")
+        service.failTranscribeSettings = uniffi.nz_ffi.NzException.Server(404u, "introuvable")
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), this, io = testIo(), writes = this,
+            settingsMemo = TranscribeSettingsMemo { null },
+        )
+        model.load("show-1")
+        runCurrent()
+
+        assertFalse("an older server hides the card (rule 7)", model.state.value.transcribeSupported)
+        assertEquals("no second probe", 0, service.count("transcriptionSupported"))
+
+        val busy = FakePodcastService()
+        busy.failTranscribeSettings = java.io.IOException("délai dépassé")
+        val other = ShowModel(
+            busy, FakePodcastsPlayer(), this, io = testIo(), writes = this,
+            settingsMemo = TranscribeSettingsMemo { null },
+        )
+        other.load("show-1")
+        runCurrent()
+        assertNotNull("the cause is named", other.state.value.transcribeFailure)
+        assertTrue("a failure is not « unsupported »", other.state.value.transcribeSupported)
+    }
+
+    /**
+     * Row 12: the settings are an administrator's read (`$isAdmin && CAN_ADMIN`,
+     * the route answers 403 to anyone else) and are read ONCE per session, not
+     * once per show (`loadTranscribeSettings`'s ready store).
+     */
+    @Test
+    fun `the transcription settings are an admin's read, once per session`() = runTest {
+        val member = FakePodcastService()
+        val plain = ShowModel(member, FakePodcastsPlayer(), this, io = testIo(), writes = this, admin = false)
+        plain.load("show-1")
+        runCurrent()
+        assertEquals("a non-admin asks nothing", 0, member.count("transcribeSettings"))
+
+        val memo = TranscribeSettingsMemo { "admin-1" }
+        val service = FakePodcastService()
+        val first = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this, settingsMemo = memo)
+        first.load("show-1")
+        runCurrent()
+        val second = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this, settingsMemo = memo)
+        second.load("show-2")
+        runCurrent()
+        assertEquals("one read for two shows", 1, service.count("transcribeSettings:false"))
+        assertNotNull("the second show has them", second.state.value.transcribeSettings)
+
+        // « Réessayer » forces the probe.
+        second.loadTranscribeSettings(force = true)
+        runCurrent()
+        assertEquals(1, service.count("transcribeSettings:true"))
+    }
+
+    /** Row 10: on → `{auto, backlog, language}`, the show's own language. */
+    @Test
+    fun `the transcription switch sends the show's language`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
         val model = ShowModel(service, FakePodcastsPlayer(), this, io = testIo(), writes = this)
         model.load("show-1")
         runCurrent()
 
-        assertNotNull("the cause is named", model.state.value.transcribeFailure)
-        assertFalse("an older server hides the card (rule 7)", model.state.value.transcribeSupported)
+        model.toggleShowTranscribe()
+        runCurrent()
+        assertEquals(
+            listOf("setShowTranscribe:auto=true,backlog=all,language=auto"),
+            service.calls.filter { it.startsWith("setShowTranscribe:") },
+        )
+    }
+
+    /**
+     * `withRateLimitRetry`: a 429 that says when is waited out ONCE (told to
+     * the person), then the same start is sent again; the chip stays queued.
+     */
+    @Test
+    fun `a throttled start waits as told and is sent once more`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 1, next = null))
+        service.cardsByIndex = mutableMapOf(0 to episode("ep-0"))
+        service.startFailures = mutableListOf(uniffi.nz_ffi.NzException.NotReady(3u))
+        val waits = mutableListOf<Int>()
+        val model = ShowModel(
+            service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            showPollMs = 1_000_000L,
+            waitRetry = { seconds -> waits += seconds },
+        )
+        model.load("show-1")
+        runCurrent()
+        model.onVisible(0, 0, scrolling = false)
+        runCurrent()
+
+        model.startOne("ep-0")
+        runCurrent()
+        assertEquals("waited exactly what the server said", listOf(3), waits)
+        assertEquals("ONE retry", 2, service.count("startTranscript:ep-0"))
+        assertEquals("queued", model.state.value.cards[0]?.transcript?.status)
+        assertEquals(PodcastsCopy.ONE_QUEUED, model.state.value.message)
+    }
+
+    /**
+     * Row 18 (`watchTranscript`): while an episode of the page is being
+     * transcribed, ONE `showStatus` every 15 s, and it stops once none is.
+     */
+    @Test
+    fun `the show page re-reads itself while an episode is transcribed`() = runTest {
+        val service = FakePodcastService()
+        service.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        service.activeAnswer = 1
+        val model = ShowModel(service, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope)
+        model.load("show-1")
+        runCurrent()
+        assertEquals("nothing before 15 s", 0, service.count("showStatus"))
+        // The re-read will say the job is over: the watch asks once more, then ends.
+        service.activeAnswer = 0
+
+        advanceTimeBy(ShowModel.SHOW_POLL_MS + 1)
+        runCurrent()
+        assertEquals(1, service.count("showStatus:show-1"))
+
+        advanceTimeBy(3 * ShowModel.SHOW_POLL_MS)
+        runCurrent()
+        assertEquals("none active: the watch ended", 1, service.count("showStatus:show-1"))
+
+        val player = FakePodcastService()
+        player.pages = mutableListOf(page("show-1", loaded = 50, next = null))
+        player.activeAnswer = 1
+        val panel = ShowModel(
+            player, FakePodcastsPlayer(), backgroundScope, io = testIo(), writes = backgroundScope,
+            watchShow = false,
+        )
+        panel.load("show-1")
+        runCurrent()
+        advanceTimeBy(2 * ShowModel.SHOW_POLL_MS)
+        runCurrent()
+        assertEquals("the player's panel is not a show page", 0, player.count("showStatus"))
     }
     /**
      * « Se désabonner » (`Show.svelte#unsubscribe`): asked, confirmed, ONE

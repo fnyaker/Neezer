@@ -1,0 +1,33 @@
+{
+  "action": "settings/group-delete",
+  "web": "webapp/src/components/AccessSettings.svelte:88 removeGroup → api.deleteGroup, load()",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/groups/6ea7c4be-ff36-494d-817c-a6f46a7c2a36",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/access",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

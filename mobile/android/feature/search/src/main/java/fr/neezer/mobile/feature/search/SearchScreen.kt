@@ -130,6 +130,8 @@ data class SearchActions(
     val tab: (SearchTab) -> Unit = { _ -> },
     val useRecent: (String) -> Unit = { _ -> },
     val clearRecent: () -> Unit = {},
+    /** A long press on one chip of « Récents »: that term alone is forgotten. */
+    val forgetRecent: (String) -> Unit = { _ -> },
     /** « Lancer la radio » (44 dp, full width under the field on a phone). */
     val launchRadio: () -> Unit = {},
     /** The fallback's own « Réessayer ». */
@@ -431,6 +433,8 @@ fun SearchScreen(
     val source = state.answer?.tracks
     val window = remember(source) { source?.let { ListWindow(it) } }
     val listState = rememberLazyListState()
+    // « Explorer » tapped again: back to the top of the answers or the explorer.
+    fr.neezer.mobile.designsystem.NzScrollTopOnReselect(fr.neezer.mobile.designsystem.NzTabReselect.EXPLORE, listState)
 
     // The viewport, reported as TITLE indices (the page's other blocks are not
     // rows): `ListWindow` then fetches the page under the finger, and one ahead
@@ -795,6 +799,8 @@ private fun Landing(state: SearchModel.State, actions: SearchActions) {
                         text = term,
                         onClick = { actions.useRecent(term) },
                         glyph = NzGlyph.Search,
+                        onLongClick = { actions.forgetRecent(term) },
+                        onLongClickLabel = "Retirer « $term » des recherches récentes",
                     )
                 }
             }

@@ -329,6 +329,11 @@ pub enum PlayerCommand {
         kind: String,
         id: String,
     },
+    /// « Lancer la radio » on a row the screen holds (`actions.js#startTrackRadio`):
+    /// the station first, then the seed plays, the station behind it.
+    StartTrackRadio {
+        seed: TrackRef,
+    },
     StartFlow {
         style: Option<String>,
     },
@@ -622,6 +627,15 @@ impl PlayerApi {
     pub fn trim_memory(&self) {
         if let Some(player) = self.player() {
             player.trim_memory();
+        }
+    }
+
+    /// « Marquer comme écouté » / « non écouté » on an episode (its menu): the
+    /// position mirror at once, then the server (`POST /api/podcast/progress`,
+    /// the web's body), or later when there is no link. Returns at once.
+    pub fn mark_episode(&self, episode_id: String, finished: bool, duration_s: f64) {
+        if let Some(player) = self.player() {
+            player.mark_episode(&episode_id, finished, duration_s);
         }
     }
 
@@ -931,6 +945,9 @@ fn core_command(cmd: PlayerCommand) -> core::Command {
         PlayerCommand::SetVolume { v } => core::Command::SetVolume { v },
         PlayerCommand::ToggleMute => core::Command::ToggleMute,
         PlayerCommand::StartRadio { kind, id } => core::Command::StartRadio { kind, id },
+        PlayerCommand::StartTrackRadio { seed } => core::Command::StartTrackRadio {
+            seed: core_track(seed),
+        },
         PlayerCommand::StartFlow { style } => core::Command::StartFlow { style },
     }
 }
@@ -1531,6 +1548,14 @@ mod tests {
                 kind: "track".into(),
                 id: "r".into(),
             },
+            PlayerCommand::StartTrackRadio {
+                seed: TrackRef {
+                    key: "deezer:r".into(),
+                    id: "r".into(),
+                    title: "Graine".into(),
+                    ..Default::default()
+                },
+            },
             PlayerCommand::StartFlow {
                 style: Some("Rap".into()),
             },
@@ -1563,6 +1588,9 @@ mod tests {
                 core::Command::ClearUpcoming => PlayerCommand::ClearUpcoming,
                 core::Command::SetShuffle { on } => PlayerCommand::SetShuffle { on },
                 core::Command::StartRadio { kind, id } => PlayerCommand::StartRadio { kind, id },
+                core::Command::StartTrackRadio { seed } => PlayerCommand::StartTrackRadio {
+                    seed: track_ref(seed),
+                },
                 core::Command::StartFlow { style } => PlayerCommand::StartFlow { style },
                 core::Command::CycleRepeat => PlayerCommand::CycleRepeat,
                 core::Command::SetVolume { v } => PlayerCommand::SetVolume { v },

@@ -1,0 +1,26 @@
+{
+  "action": "settings/server-quota",
+  "web": "webapp/src/routes/Settings.svelte:699 saveQuota → api.setSettings",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/settings",
+      "q": {},
+      "b": [
+        "upload_quota_gb"
+      ],
+      "h": {}
+    }
+  ]
+}

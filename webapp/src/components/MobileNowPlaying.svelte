@@ -22,8 +22,10 @@
     openMenu,
     offlineCovers,
     openPlaylistPicker,
+    openShare,
   } from "../lib/stores.js";
   import { toggleFavorite, buildTrackMenu } from "../lib/actions.js";
+  import { keepNativeMenu } from "../lib/trackmenu.js";
   import { duration as fmtDuration, hiResCover, resolveCover, cssUrl } from "../lib/format.js";
   import { playbackLabel, playbackBusy } from "../lib/playback.js";
   import { createBackdrop } from "../lib/backdrop.js";
@@ -83,6 +85,14 @@
   function openQueue() {
     showLyrics = false;
     showQueue = true;
+  }
+
+  // A long press (a right click) on the title: what it is — its « À propos »
+  // (credits, the artist, what sounds alike). A tap still opens its album.
+  function titleInfo(e) {
+    if (keepNativeMenu(e) || !moreAvailable) return;
+    e.preventDefault();
+    openMore();
   }
 
   function trackMenu(e) {
@@ -1228,7 +1238,7 @@
              goes at once, the new one fades in where it stands). -->
         {#key trackKey($current)}
           <div class="txt" in:swap>
-            <button class="t" on:click={() => trackEntityRef($current, "album", $current.album) && go("/album/" + trackEntityRef($current, "album", $current.album))}>{$current.title}</button>
+            <button class="t" on:click={() => trackEntityRef($current, "album", $current.album) && go("/album/" + trackEntityRef($current, "album", $current.album))} on:contextmenu={titleInfo}>{$current.title}</button>
             <span class="a" class:status={$playbackLabel}>{#if $playbackLabel}{$playbackLabel}{:else}<ArtistLine track={$current} navigate={go} />{/if}</span>
           </div>
         {/key}
@@ -1350,6 +1360,10 @@
         {:else}
           <div class="under-t">
             <span>À propos de ce titre</span>
+            <!-- What it is, then pass it on: the share sheet from the facts. -->
+            {#if CAN_KEEP}
+              <button class="ic share" on:click={() => openShare($current)} aria-label="Partager ce titre"><Icon name="share" size={20} /></button>
+            {/if}
             <button class="ic" bind:this={closeBtn} on:click={closeMore} aria-label="Fermer"><Icon name="chevronDown" size={22} /></button>
           </div>
         {/if}
@@ -2163,6 +2177,9 @@
     font-size: 1.15rem;
     font-weight: 700;
     color: var(--tx);
+  }
+  .under-t .share {
+    margin-left: auto;
   }
   .under-t.about-h {
     align-items: flex-start;

@@ -77,6 +77,14 @@ interface GenresService {
     suspend fun trackSheet(reference: String): GenreTrackSheet
     suspend fun label(reference: String, tag: Long?)
 
+    /**
+     * The tag sheet's chip (`GenreTagSheet.svelte#apply`): [label], then the
+     * title's verdict re-read (`refreshVerdict`, `GET /api/analysis/<uuid>`,
+     * for a row UUID only) so the player's genre line follows. The studio's
+     * own labelling stays [label] (`Genres.svelte#label`: one write).
+     */
+    suspend fun sheetLabel(reference: String, tag: Long?) = label(reference, tag)
+
     /** `null` = le champ n'a pas changé (un `PATCH` ne porte que ce qui bouge). */
     suspend fun createTag(name: String, color: String?, archetype: String?): GenreStudio
     suspend fun editTag(
@@ -176,6 +184,8 @@ class NzGenresService(private val screens: uniffi.nz_ffi.Screens) : GenresServic
         screens.genreTrackSheet(reference)
 
     override suspend fun label(reference: String, tag: Long?) = screens.genreLabel(reference, tag)
+
+    override suspend fun sheetLabel(reference: String, tag: Long?) = screens.genreSheetLabel(reference, tag)
 
     override suspend fun createTag(
         name: String,

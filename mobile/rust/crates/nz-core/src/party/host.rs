@@ -65,7 +65,8 @@ pub fn track_of(now: &NowPlaying) -> PartyTrack {
 
 /// The next handover, `nz-party`'s `next_plan` arithmetic over the numbers this
 /// player exposes: the row after the playhead, the current track's duration, the
-/// person's crossfade and the gaps this device has learnt.
+/// person's crossfade, the next track's trimmed lead-in and the gaps this
+/// device has learnt.
 ///
 /// The row after the playhead is the SPA's own rule too (`host.js#planNext` reads
 /// the store's next entry, which is the queue's order even under shuffle).
@@ -74,6 +75,7 @@ pub fn next_plan(
     rows: &[Row],
     duration: f64,
     fade: f64,
+    lead_in: f64,
     gaps: &Gaps,
 ) -> Option<PartyNext> {
     let index = index? as usize;
@@ -101,11 +103,11 @@ pub fn next_plan(
             cover: next.cover.clone(),
         }),
         at: (duration - fade).max(0.0),
-        // The next track's trimmed lead-in: MB3b's trim removes silence from the
-        // file it decodes, and its measured bounds are private to the player, so
-        // a guest starts at 0 and the seam crossfade hides the few milliseconds a
-        // trim would have removed (the desktop's `PartyHost` makes the same call).
-        start: 0.0,
+        // The next track's trimmed lead-in (`Player::next_lead_in_s`, the
+        // SPA's `partyPlan` `start`): the guest's copy starts where the host's
+        // trimmed voice will, so the seam lines up instead of the guest playing
+        // the silence the host skips. 0 with the trim off or the bounds unknown.
+        start: lead_in.max(0.0),
         fade,
         gap: gaps.get(fade),
     })
@@ -194,7 +196,14 @@ pub fn snapshot_with(
         // A device-mapping step invalidates the fit (`host.js` restarts its line
         // when its output clock moves).
         generation: channel.output_clock().generation,
-        next: next_plan(state.index, rows, duration, fade, gaps),
+        next: next_plan(
+            state.index,
+            rows,
+            duration,
+            fade,
+            player.next_lead_in_s(),
+            gaps,
+        ),
     })
 }
 
@@ -231,25 +240,37 @@ mod tests {
     fn the_next_handover_starts_where_the_crossfade_does() {
         let rows = vec![row("1", "Un", 300), row("2", "Deux", 200)];
         let gaps = Gaps::default();
-        let cut = next_plan(Some(0), &rows, 300.0, 0.0, &gaps).expect("a cut plan");
+        let cut = next_plan(Some(0), &rows, 300.0, 0.0, 0.0, &gaps).expect("a cut plan");
         assert_eq!(cut.at, 300.0);
         assert_eq!(cut.fade, 0.0);
         assert_eq!(cut.gap, gaps.get(0.0));
         assert_eq!(cut.track.as_ref().map(|t| t.id.as_str()), Some("2"));
         assert_eq!(cut.track.as_ref().map(|t| t.title.as_str()), Some("Deux"));
 
-        let faded = next_plan(Some(0), &rows, 300.0, 4.0, &gaps).expect("a crossfade plan");
+        let faded = next_plan(Some(0), &rows, 300.0, 4.0, 0.0, &gaps).expect("a crossfade plan");
         assert_eq!(faded.at, 296.0);
         assert_eq!(faded.fade, 4.0);
         assert_eq!(faded.gap, gaps.get(4.0));
 
         // The last row has nothing after it, and no playhead has no plan.
-        assert!(next_plan(Some(1), &rows, 200.0, 0.0, &gaps).is_none());
-        assert!(next_plan(None, &rows, 200.0, 0.0, &gaps).is_none());
+        assert!(next_plan(Some(1), &rows, 200.0, 0.0, 0.0, &gaps).is_none());
+        assert!(next_plan(None, &rows, 200.0, 0.0, 0.0, &gaps).is_none());
         // A row the server has no id for is not something a guest can stream.
         let mut anonymous = rows.clone();
         anonymous[1].id.clear();
-        assert!(next_plan(Some(0), &anonymous, 300.0, 0.0, &gaps).is_none());
+        assert!(next_plan(Some(0), &anonymous, 300.0, 0.0, 0.0, &gaps).is_none());
+    }
+
+    /// The guest's copy of the next track starts at the host's trimmed lead-in
+    /// (`Player.svelte#partyPlan`'s `start`), never before 0.
+    #[test]
+    fn the_next_plan_carries_the_trimmed_lead_in() {
+        let rows = vec![row("1", "Un", 300), row("2", "Deux", 200)];
+        let gaps = Gaps::default();
+        let plan = next_plan(Some(0), &rows, 300.0, 0.0, 0.5, &gaps).expect("a plan");
+        assert_eq!(plan.start, 0.5);
+        let plan = next_plan(Some(0), &rows, 300.0, 0.0, -1.0, &gaps).expect("a plan");
+        assert_eq!(plan.start, 0.0);
     }
 
     /// A crossfade longer than half the track is capped, so a 2 s track cannot
@@ -257,7 +278,7 @@ mod tests {
     #[test]
     fn a_crossfade_never_eats_more_than_half_the_track() {
         let rows = vec![row("1", "Court", 2), row("2", "Après", 100)];
-        let plan = next_plan(Some(0), &rows, 2.0, 8.0, &Gaps::default()).expect("a plan");
+        let plan = next_plan(Some(0), &rows, 2.0, 8.0, 0.0, &Gaps::default()).expect("a plan");
         assert_eq!(plan.fade, 1.0);
         assert_eq!(plan.at, 1.0);
     }

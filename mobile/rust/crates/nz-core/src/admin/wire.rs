@@ -162,10 +162,28 @@ pub(super) async fn fetch_rules(api: &Api) -> Result<ArchiveRules, CoreError> {
 }
 
 /// `POST /api/archive/rules` — ONE field at a time (each control is its own
-/// decision, `Settings.svelte#saveRule`), then the server's whole state back.
-pub(super) async fn save_rules(api: &Api, fields: &Value) -> Result<ArchiveRules, CoreError> {
-    api.set_archive_rules(fields).await?;
-    fetch_rules(api).await
+/// decision, `Settings.svelte#saveRule`). The answer is `{ok, rules}`
+/// (`webui/storage.py`): the SPA adopts `r.rules` and keeps the vocabulary it
+/// already read (defaults, events, scopes, orders). So does this, on `kept` —
+/// ONE request; a read only when nothing was kept or the answer has no
+/// `rules` (docs/parity/07 row 53).
+pub(super) async fn save_rules(
+    api: &Api,
+    fields: &Value,
+    kept: Option<ArchiveRules>,
+) -> Result<ArchiveRules, CoreError> {
+    let answer = api.set_archive_rules(fields).await?;
+    let rules = answer
+        .get("rules")
+        .cloned()
+        .and_then(|rules| nz_model::decode::from_value(rules).ok());
+    match (rules, kept) {
+        (Some(rules), Some(mut kept)) => {
+            kept.rules = rules;
+            Ok(kept)
+        }
+        _ => fetch_rules(api).await,
+    }
 }
 
 /// `GET /api/archive/cleanup/preview` — what a cleanup would delete. Deletes
@@ -364,13 +382,19 @@ pub(super) async fn fetch_transcribe(
     Ok(api.transcribe_settings(probe).await?)
 }
 
-/// `PUT /api/transcribe/settings` — ONE field, then the server's whole state.
+/// `PUT /api/transcribe/settings` — ONE field; the answer IS the whole state
+/// (`webui/transcribe.py` answers `_settings_payload()`, the read's own), which
+/// the SPA adopts (`TranscribeSettings.svelte`): ONE request, nothing read
+/// back (docs/parity/07 row 58).
 pub(super) async fn save_transcribe(
     api: &Api,
     fields: &Value,
 ) -> Result<TranscribeSettings, CoreError> {
-    api.save_transcribe_settings(fields).await?;
-    fetch_transcribe(api, false).await
+    let answer = api.save_transcribe_settings(fields).await?;
+    match nz_model::decode::from_value(answer) {
+        Ok(settings) => Ok(settings),
+        Err(_) => fetch_transcribe(api, false).await,
+    }
 }
 
 // --- the server's own settings and the provider's verdict -------------------------
@@ -380,13 +404,26 @@ pub(super) async fn fetch_server_settings(api: &Api) -> Result<ServerSettings, C
     Ok(api.get_settings().await?)
 }
 
-/// `POST /api/settings` — one field, then the server's whole state.
+/// `POST /api/settings` — one field; the answer IS the server's whole state
+/// (`{ok, upload_quota_gb, public_download, deezer}`), which the SPA adopts
+/// (`Settings.svelte#saveQuota`): ONE request, nothing read back
+/// (docs/parity/07 row 36).
 pub(super) async fn save_server_settings(
     api: &Api,
     fields: &Value,
 ) -> Result<ServerSettings, CoreError> {
-    api.set_settings(fields).await?;
-    fetch_server_settings(api).await
+    let answer = api
+        .send::<Value, ServerSettings>(
+            nz_api::Lane::User,
+            nz_api::Method::POST,
+            "/settings",
+            Some(fields),
+        )
+        .await?;
+    match answer {
+        Some(settings) => Ok(settings),
+        None => fetch_server_settings(api).await,
+    }
 }
 
 /// `GET /api/deezer/status[?force=1]` — is the credential still good?

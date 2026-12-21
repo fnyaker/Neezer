@@ -923,6 +923,21 @@ impl Screens {
             .map_err(NzError::from)
     }
 
+    /// The tag sheet's chip (`GenreTagSheet.svelte#apply`): the label, then the
+    /// verdict re-read for a row UUID (`refreshVerdict`), kept on the device so
+    /// the player's genre line adopts it. The studio's own labelling keeps
+    /// `genre_label` (one write, no re-read: `Genres.svelte#label`).
+    pub async fn genre_sheet_label(
+        &self,
+        reference: String,
+        tag: Option<i64>,
+    ) -> Result<(), NzError> {
+        self.studio()
+            .label_from_sheet(&reference, tag)
+            .await
+            .map_err(NzError::from)
+    }
+
     /// `POST /api/genre/tags` — one new tag, then the vocabulary as the server
     /// has it now.
     pub async fn genre_tag_create(

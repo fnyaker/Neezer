@@ -42,6 +42,7 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMotion
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTabBar
+import fr.neezer.mobile.designsystem.NzTabReselect
 import fr.neezer.mobile.designsystem.NzTabItem
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.feature.home.HomeEntry
@@ -63,10 +64,10 @@ import kotlinx.coroutines.launch
  * (`MobileNav.svelte:48`); its enum constant stays [Rechercher] because the
  * route, the tests and the lot notes name it by the screen it opens.
  */
-enum class Tab(val label: String, val glyph: NzGlyph, val page: Int) {
-    Accueil("Accueil", NzGlyph.Home, 0),
-    Rechercher("Explorer", NzGlyph.Compass, 1),
-    Bibliotheque("Biblio", NzGlyph.Library, 2),
+enum class Tab(val label: String, val glyph: NzGlyph, val page: Int, val reselectName: String) {
+    Accueil("Accueil", NzGlyph.Home, 0, NzTabReselect.HOME),
+    Rechercher("Explorer", NzGlyph.Compass, 1, NzTabReselect.EXPLORE),
+    Bibliotheque("Biblio", NzGlyph.Library, 2, NzTabReselect.LIBRARY),
 }
 
 /** « Réglages » is the bar's fifth item and is NOT a page: it is a pushed route. */
@@ -360,6 +361,9 @@ fun TabBarHost(
             when {
                 tab == null -> onOpenSettings()
                 selected !in Tab.entries.indices -> onOpenTab(tab)
+                // The tab already shown, tapped again: its page goes back to its
+                // top (`NzTabReselect`), as every tab bar does.
+                index == selected && pager.currentPage == tab.page -> NzTabReselect.reselect(tab.reselectName)
                 else -> scope.launch { pager.animateScrollToPage(tab.page) }
             }
         },

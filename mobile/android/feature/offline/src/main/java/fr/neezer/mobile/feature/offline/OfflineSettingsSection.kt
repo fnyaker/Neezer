@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.offline
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -667,9 +669,9 @@ internal fun DownloadsPage(model: DownloadsModel, onBack: () -> Unit) {
                 )
 
                 OFFLINE_DOWNLOADS_EMPTY -> EmptyState(
+                    // No help sentence (rule 5): the title says it, the glyph is the
+                    // button the person will look for on a page.
                     title = "Aucun titre téléchargé",
-                    body = "Utilisez le bouton de téléchargement sur un titre, un album ou une " +
-                        "playlist pour les rendre disponibles hors ligne.",
                     glyph = NzGlyph.Download,
                 )
 
@@ -715,8 +717,12 @@ private fun DownloadsList(model: DownloadsModel, state: DownloadsModel.State, ha
             }
     }
 
+    val specs = Sillon.motion.itemSpecs()
     LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
-        items(window.len) { index ->
+        // The title's identity, never the index: a « Retirer » then closes its row
+        // and the rows below MOVE up (`animateItem`), instead of every row under it
+        // being redrawn with its neighbour's title.
+        items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
             val row = window.rowAt(index)
             if (row == null) {
                 SkeletonRow()
@@ -725,6 +731,7 @@ private fun DownloadsList(model: DownloadsModel, state: DownloadsModel.State, ha
                     row = row,
                     fact = facts[row.key],
                     onRemove = { model.removeDownload(row.key) },
+                    modifier = Modifier.animateItem(specs.fadeIn, specs.placement, specs.fadeOut),
                 )
             }
         }
@@ -757,10 +764,18 @@ private fun DownloadRowView(
     row: uniffi.nz_ffi.TrackRow,
     fact: DownloadEntry?,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Sillon.colors
+    // The quality and the size are asked for the rows on screen and land a beat
+    // after the row: they fade in, never pop (rule 5).
+    val factAlpha by animateFloatAsState(
+        targetValue = if (fact != null) 1f else 0f,
+        animationSpec = Sillon.motion.fast(),
+        label = "download-facts",
+    )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(56.dp)
             .semantics {
@@ -794,7 +809,7 @@ private fun DownloadRowView(
             )
         }
         fact?.quality?.takeIf { it.isNotEmpty() }?.let { quality ->
-            QualityBadge(DownloadsModel.qualityLabel(quality))
+            Box(Modifier.alpha(factAlpha)) { QualityBadge(DownloadsModel.qualityLabel(quality)) }
             Spacer(Modifier.width(NzSpacing.s))
         }
         val factBytes = (fact?.bytes ?: 0uL).toLong()
@@ -803,6 +818,7 @@ private fun DownloadRowView(
                 text = DownloadsModel.bytesLabel(factBytes),
                 style = Sillon.type.mono,
                 color = colors.dim,
+                modifier = Modifier.alpha(factAlpha),
             )
             Spacer(Modifier.width(NzSpacing.s))
         }

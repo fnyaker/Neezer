@@ -1,0 +1,76 @@
+{
+  "action": "playback/next",
+  "web": "webapp/src/components/Player.svelte:748 closeListen/flushListen + the prefetch block (PlayerBar « Suivant » → player.skipNext)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/analyses",
+    "/api/lyrics/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/listen",
+      "q": {},
+      "b": [
+        "context",
+        "id",
+        "listened",
+        "next_id",
+        "shuffle"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/audio/edges/7070dae9-78df-59ae-9cb1-c210103d3bf1",
+      "q": {
+        "db": [
+          "-45"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/7070dae9-78df-59ae-9cb1-c210103d3bf1/head",
+      "q": {},
+      "b": null,
+      "h": {
+        "X-NS-Background": "1"
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/7070dae9-78df-59ae-9cb1-c210103d3bf1",
+      "q": {},
+      "b": null,
+      "h": {
+        "X-NS-Background": "1"
+      }
+    },
+    {
+      "m": "POST",
+      "p": "/api/download",
+      "q": {},
+      "b": [
+        "ids",
+        "why"
+      ],
+      "h": {}
+    }
+  ]
+}

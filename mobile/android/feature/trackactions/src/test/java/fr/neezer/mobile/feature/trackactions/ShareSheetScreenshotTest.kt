@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import fr.neezer.mobile.designsystem.NzMotionLevel
@@ -154,6 +155,8 @@ class ShareSheetScreenshotTest {
         render(model)
         rule.composeRule.onNodeWithText("Fichier complet").performClick()
         rule.composeRule.onNodeWithText("Titre complet · 3:01").assertExists()
+        // The whole file has no clip to fit to (the web's `mode === "clip"`).
+        rule.composeRule.onNodeWithContentDescription("Ajuster à la sélection").assertDoesNotExist()
         rule.composeRule.onNodeWithText("Original").assertIsSelected()
         rule.composeRule.onNodeWithText("MP3 320").performClick()
         rule.composeRule.waitForIdle()

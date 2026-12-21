@@ -538,19 +538,27 @@ impl Core {
         wire::read_snapshot(self)
     }
 
-    /// The visit's two reads, CONCURRENTLY: `GET /api/onboarding` and
-    /// `GET /api/onboarding/artists?limit=36`. **Two requests cold, 0 warm.**
-    /// A `404` on `/onboarding` is a server older than the feature (rule 7).
+    /// The visit's reads, in the SPA's order (`Onboarding.svelte#load`): first
+    /// `GET /api/onboarding`, then — only while the person is still on the
+    /// artists step — `GET /api/onboarding/artists?limit=36`. A step already
+    /// `done` or `account` asks for no list (docs/parity/07 row 67: both used to
+    /// leave together, always). **Two requests cold on the artists step, one
+    /// otherwise; 0 for the painted copy.** A `404` on `/onboarding` is a server
+    /// older than the feature (rule 7).
     pub async fn onboarding(&self) -> Result<OnboardingData, CoreError> {
         let api = Arc::new(self.api()?.with_tag(TAG_ONBOARDING));
         let before = wire::totals(&api);
-        let state = wire::fetch_state(&api);
-        let page = wire::fetch_page(&api, None, PAGE_FIRST);
-        let (state, page) = tokio::join!(state, page);
+        let state = wire::fetch_state(&api).await;
+        let page = match &state {
+            Ok(state) if state.step == Step::Artists => {
+                Some(wire::fetch_page(&api, None, PAGE_FIRST).await)
+            }
+            _ => None,
+        };
         wire::note_traffic(self, TAG_ONBOARDING, &api, before);
         let data = OnboardingData {
             state: state?,
-            page: page?,
+            page: page.transpose()?.unwrap_or_default(),
         };
         if let Err(cause) = wire::write_snapshot(self, &data) {
             tracing::debug!(%cause, "the onboarding snapshot was not kept");
@@ -783,12 +791,10 @@ mod lot_tests {
         server.forget();
 
         let data = core.onboarding().await.expect("the artists step");
-        let mut routes = server.routes();
-        routes.sort();
         assert_eq!(
-            routes,
+            server.routes(),
             vec!["GET /api/onboarding", "GET /api/onboarding/artists"],
-            "the state and the first page, and nothing else"
+            "the state, THEN the first page, and nothing else"
         );
         assert_eq!(data.state.step, Step::Artists);
         assert_eq!(data.state.liked, 1);

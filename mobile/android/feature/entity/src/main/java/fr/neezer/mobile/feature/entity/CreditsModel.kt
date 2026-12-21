@@ -261,6 +261,21 @@ class PersonModel(
         }
     }
 
+    /**
+     * « Mélanger »: what is shown (the chosen role's titles), shuffled once — the
+     * artist page's « Mélanger » (`stores.js#shufflePlay`). No request: the rows
+     * the list already holds.
+     */
+    fun shuffleAll() {
+        val tap = System.nanoTime()
+        val source = _state.value.tracks ?: return
+        val name = _state.value.name
+        scope.launch {
+            val rows = withContext(io) { source.allRows() }
+            if (rows.isNotEmpty()) player.playShuffled(rows, CONTEXT_CREDITS, name, tap)
+        }
+    }
+
     /** A row: what is shown, from there. */
     fun playFrom(row: TrackRow) {
         val tap = System.nanoTime()

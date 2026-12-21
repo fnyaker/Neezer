@@ -377,6 +377,26 @@ impl AudioFx {
         (fade.crossfade_s, fade.skip_fade_s)
     }
 
+    /// The silence trim as the card shows it (`fade.trim`, the SPA's default ON,
+    /// and `fade.trimDb`), for the player to PLAY with: `(trim, trim_db)`. The
+    /// card read `kv` and showed « Couper les silences » ON while a player that
+    /// never had the card touched kept its own `trim_silence = false` — so the
+    /// phone never asked `/api/audio/edges/<id>` where the web asks it on every
+    /// title (docs/parity/04-playback.md A9). Same rule as [`Self::stored_fade`].
+    pub(crate) fn stored_trim(kv: &nz_cache::Kv<'_>, audio: &AudioSettings) -> (bool, f32) {
+        let trim = kv.get::<bool>(KEY_TRIM).unwrap_or(true);
+        let trim_db = kv
+            .get::<f64>(KEY_TRIM_DB)
+            .map(|v| v as f32)
+            .unwrap_or(audio.trim_db);
+        let trim_db = if trim_db.is_finite() {
+            trim_db.round().clamp(TRIM_DB_MIN, TRIM_DB_MAX)
+        } else {
+            audio.trim_db
+        };
+        (trim, trim_db)
+    }
+
     /// Write one setting and apply it. The screen answers from what was written.
     pub fn save(&self, settings: FxSettings) -> FxSettings {
         let settings = settings.clamped();

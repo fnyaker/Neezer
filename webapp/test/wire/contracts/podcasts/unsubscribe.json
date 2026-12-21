@@ -1,0 +1,34 @@
+{
+  "action": "podcasts/unsubscribe",
+  "web": "webapp/src/routes/Show.svelte:700 unsubscribe → push('/library/podcasts')",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/podcast/649d0678-ea62-4a78-9ba1-05e0ddc46b60",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/podcasts",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

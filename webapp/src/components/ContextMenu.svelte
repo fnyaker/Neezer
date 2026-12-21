@@ -26,9 +26,9 @@
       });
     }
     // The phone sheet enters on DUR.sheet (280 ms) and leaves on DUR.instant.
-    // M5 wants an exit shorter than its entrance, and `test/menu/run.mjs` — this
-    // lot's own gate, 242 checks — asserts the menu is out of the DOM 180 ms
-    // after Escape. Measured: at the 200 ms token it was still there 16 times
+    // M5 wants an exit shorter than its entrance, and `test/menu/run.mjs` holds
+    // it at 140 ms or less (it used to look for the menu 180 ms after Escape).
+    // Measured then: at the 200 ms token it was still there 16 times
     // out of 16; at 140 ms it missed once (Svelte only starts the real outro on
     // the frame after the dummy); at 90 ms it clears in 105 ms. A dismissal the
     // person asked for has nothing to admire (NN/g: the more frequent, shorter).

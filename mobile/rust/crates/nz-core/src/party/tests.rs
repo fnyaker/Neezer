@@ -526,15 +526,20 @@ fn the_party_costs_the_pages_requests_and_never_more() {
         // The start is ONE request, and then the party's clock probes (the SPA's
         // own `BURST` of twelve, 40 ms apart, then one every two seconds): the
         // line itself needs a track in the player, and that is `host.rs`'s test —
-        // this queue is empty, and a room with nothing playing is told nothing
-        // (`nz-party`'s `decide`: no publish until there is something to say).
+        // this queue is empty, and a room with nothing playing is told so ONCE
+        // when the clock knows the server (the SPA's first look, the
+        // `party/start` wire contract: `{track: null, playing: false}`).
         let routes = server.routes();
         assert_eq!(routes[0], "POST /api/party", "{routes:?}");
         assert!(
-            routes
-                .iter()
-                .all(|route| route == "POST /api/party" || route.ends_with("/clock")),
-            "a start and its clock probes: {routes:?}"
+            routes.iter().all(|route| route == "POST /api/party"
+                || route.ends_with("/clock")
+                || route.ends_with("/state")),
+            "a start, its clock probes and at most its idle line: {routes:?}"
+        );
+        assert!(
+            routes.iter().filter(|route| route.ends_with("/state")).count() <= 1,
+            "{routes:?}"
         );
         let clocks = routes.iter().filter(|route| route.ends_with("/clock")).count();
         let view = party.view();
@@ -551,17 +556,20 @@ fn the_party_costs_the_pages_requests_and_never_more() {
     runtime.block_on(async {
         crate::party::tests::queue_two_tracks(&player);
         server.forget();
-        let line = format!("POST /api/party/{LIVE}/state");
-        assert!(
-            wait_route(&server, &line, Duration::from_secs(20)),
-            "the host publishes its line: {:?}",
-            server.routes()
-        );
-        let hit = server
-            .hits()
-            .into_iter()
-            .find(|hit| hit.route().ends_with("/state"))
-            .expect("the line");
+        // The line that names a track: the idle one (nothing played yet) may
+        // land first when the clock was slow to answer.
+        let named = |server: &PartyServer| {
+            server
+                .hits()
+                .into_iter()
+                .find(|hit| hit.route().ends_with("/state") && hit.body.contains(r#""id":"#))
+        };
+        let start = std::time::Instant::now();
+        while named(&server).is_none() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::yield_now();
+        }
+        let hit = named(&server)
+            .unwrap_or_else(|| panic!("the host publishes its line: {:?}", server.routes()));
         // Which of the two rows it names depends on the player: this core has no
         // stream route, so the fault policy skips past 3000001 within a second or
         // two. What the line must carry is the track the player is ON, with the
@@ -601,17 +609,16 @@ fn the_party_costs_the_pages_requests_and_never_more() {
         println!("MEASURE party end: 1 request (DELETE), phase Idle");
     });
 
-    // --- joining: the peek and the seat, TWO requests, then the phone's own
-    // guest session (the clock, the polls and the scheduler are `nz-party`'s).
+    // --- joining: the seat FIRST, no second read of the card (the SPA's
+    // `joinParty`), then the phone's own guest session (the clock, the polls
+    // and the scheduler are `nz-party`'s).
     runtime.block_on(async {
         server.forget();
         let view = party.join(LIVE, "  Salon  ").await.expect("the seat");
         let routes = server.routes();
-        assert_eq!(routes[0], format!("GET /api/party/{LIVE}"), "{routes:?}");
-        assert!(
-            routes
-                .iter()
-                .any(|route| route == &format!("POST /api/party/{LIVE}/join")),
+        assert_eq!(
+            routes[0],
+            format!("POST /api/party/{LIVE}/join"),
             "{routes:?}"
         );
         let party_requests = routes
@@ -629,7 +636,7 @@ fn the_party_costs_the_pages_requests_and_never_more() {
             "the name is trimmed and kept"
         );
         println!(
-            "MEASURE party join: {party_requests} requests (the card + the seat), phase Joining"
+            "MEASURE party join: {party_requests} requests (the seat, then the polls), phase Joining"
         );
         // MOBILERS04-06: a second « Rejoindre » (a double tap, another party)
         // gives the first seat back BEFORE taking a new one — the SPA leaves

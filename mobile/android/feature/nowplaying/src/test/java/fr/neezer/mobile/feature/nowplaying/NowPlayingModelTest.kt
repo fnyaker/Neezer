@@ -245,6 +245,33 @@ class NowPlayingModelTest {
     }
 
     /**
+     * A timer the person did not set from the moon's menu is the player's
+     * re-arm (play pressed right after the timer stopped the music): it is
+     * said, once. A timer the menu set is not said twice, and a timer that
+     * goes on running is not news.
+     */
+    @Test
+    fun a_timer_set_again_by_the_player_is_said_once() = runTest {
+        val player = FakePlayerPort()
+        val (model, toasts) = model(player, scope = this)
+        model.refresh()
+        model.setSleep(SleepTimer.Minutes(30u))
+        model.onSnapshot(player.snapshot)
+        assertEquals(listOf("Le lecteur s'arrêtera dans 30 minutes"), toasts)
+
+        model.onSnapshot(player.snapshot.copy(sleep = null, state = PlayState.PAUSED))
+        val again = player.snapshot.copy(sleep = uniffi.nz_ffi.SleepState(30u, false))
+        model.onSnapshot(again)
+        model.onSnapshot(again.copy(sleep = uniffi.nz_ffi.SleepState(29u, false)))
+        assertEquals("Minuteur relancé : 30 minutes", toasts.last())
+        assertEquals(2, toasts.size)
+
+        model.onSnapshot(again.copy(sleep = null))
+        model.onSnapshot(again.copy(sleep = uniffi.nz_ffi.SleepState(0u, true)))
+        assertEquals("Minuteur relancé : fin du titre", toasts.last())
+    }
+
+    /**
      * A podcast's rate is remembered for its SHOW and applied through the player;
      * music never keeps one (the snapshot's episode flag is the rule).
      */
@@ -348,6 +375,27 @@ class NowPlayingModelTest {
         assertEquals(0L, model.state.value.queueVersion)
         model.onQueueChanged(7L)
         assertEquals(7L, model.state.value.queueVersion)
+    }
+
+    /**
+     * The mini card's swipe back is the title BEFORE, whatever the position (the
+     * cover strip's rule), never « Précédent »'s restart past 3 s; on the first
+     * title it falls back to that rule.
+     */
+    @Test
+    fun a_swipe_back_plays_the_title_before() = runTest {
+        val player = FakePlayerPort()
+        player.position = PositionInfo(42.0, 180.0, 180.0, true)
+        val (model, _) = model(player, scope = this)
+        model.refresh()
+        model.previousTitle()
+        assertEquals(listOf<PlayerCommand>(PlayerCommand.Jump(0u, "9001")), player.commands)
+
+        player.commands.clear()
+        player.snapshot = FakePlayerPort.snapshot(index = 0u)
+        model.refresh()
+        model.previousTitle()
+        assertEquals(listOf<PlayerCommand>(PlayerCommand.Prev), player.commands)
     }
 
     /** A jump names the row it plays (the key is the queue's own identity). */

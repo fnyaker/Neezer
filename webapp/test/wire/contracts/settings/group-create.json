@@ -1,0 +1,36 @@
+{
+  "action": "settings/group-create",
+  "web": "webapp/src/components/AccessSettings.svelte:59 addGroup → api.createGroup, load()",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/groups",
+      "q": {},
+      "b": [
+        "members",
+        "name"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/access",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

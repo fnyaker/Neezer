@@ -1,0 +1,27 @@
+{
+  "action": "podcasts/open-list",
+  "web": "webapp/src/routes/Podcasts.svelte:34 load → api.podcasts()",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/podcasts",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

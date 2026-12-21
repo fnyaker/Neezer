@@ -553,6 +553,37 @@ class SearchModelTest {
         assertTrue(bench.model.state.value.recent.isEmpty())
     }
 
+    /**
+     * A long press on ONE chip forgets that term alone: the chip goes at once,
+     * the others keep their order, one write; « Annuler » puts the row back in
+     * its order, one write. A chip that is not there writes nothing.
+     */
+    @Test
+    fun oneRecentTermIsForgottenAndPutBack() = bench { bench ->
+        bench.service.recents = mutableListOf("Justice", "Air", "Daft Punk")
+        bench.model.start(null)
+        advanceUntilIdle()
+
+        bench.model.forgetRecent("Air")
+        assertEquals("at once", listOf("Justice", "Daft Punk"), bench.model.state.value.recent)
+        advanceUntilIdle()
+        assertEquals(listOf("forget:Air"), bench.service.recentWrites)
+        assertEquals(listOf("Justice", "Daft Punk"), bench.service.recents)
+
+        bench.model.undoForgetRecent()
+        assertEquals(listOf("Justice", "Air", "Daft Punk"), bench.model.state.value.recent)
+        advanceUntilIdle()
+        assertEquals(listOf("forget:Air", "keep:Justice,Air,Daft Punk"), bench.service.recentWrites)
+        assertEquals(listOf("Justice", "Air", "Daft Punk"), bench.service.recents)
+
+        // Undo once only, and nothing for a term no chip holds.
+        bench.model.undoForgetRecent()
+        bench.model.forgetRecent("Moderat")
+        advanceUntilIdle()
+        assertEquals(2, bench.service.recentWrites.size)
+        assertEquals("no searches were spent", 0, bench.service.searches)
+    }
+
     /** Leaving remembers what was really searched, and only that. */
     @Test
     fun leavingRemembersTheSearchedTerm() = bench { bench ->

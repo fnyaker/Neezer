@@ -29,19 +29,27 @@ class EntityActionsTest {
 
     @Test
     fun theEntriesAreTheWebsInItsOrder() {
-        assertEquals(
-            listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Download, EntityEntry.Favorite),
-            entityEntries(album),
-        )
+        val queue = listOf(EntityEntry.Play, EntityEntry.PlayNext, EntityEntry.AddToQueue, EntityEntry.Open)
+        assertEquals(queue + listOf(EntityEntry.Download, EntityEntry.Favorite), entityEntries(album))
         // A row the library holds has no catalogue id: no star to give it.
-        assertEquals(listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Download), entityEntries(localAlbum))
-        assertEquals(
-            listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Download, EntityEntry.Favorite),
-            entityEntries(playlist),
-        )
-        // An artist has no titles to keep as a set: play, open, follow.
+        assertEquals(queue + EntityEntry.Download, entityEntries(localAlbum))
+        assertEquals(queue + listOf(EntityEntry.Download, EntityEntry.Favorite), entityEntries(playlist))
+        // An artist has no set of titles to queue or keep: play, open, follow.
         assertEquals(listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Follow), entityEntries(artist))
-        assertEquals(listOf(EntityEntry.Play, EntityEntry.Open, EntityEntry.Favorite), entityEntries(album, canDownload = false))
+        assertEquals(queue + EntityEntry.Favorite, entityEntries(album, canDownload = false))
+    }
+
+    /**
+     * The album's own page (a long press on its sleeve): its buttons already
+     * play, download and like it and « Ouvrir » would go nowhere, so only the
+     * two queue verbs remain (`Album.svelte#bandMenu`).
+     */
+    @Test
+    fun onItsOwnPageTheMenuKeepsWhatThePageHasNoButtonFor() {
+        val here = listOf(EntityEntry.PlayNext, EntityEntry.AddToQueue)
+        assertEquals(here, entityEntries(album.copy(onPage = true)))
+        assertEquals(here, entityEntries(localAlbum.copy(onPage = true)))
+        assertEquals(here, entityEntries(playlist.copy(onPage = true)))
     }
 
     @Test
@@ -63,6 +71,43 @@ class EntityActionsTest {
             listOf("« Discovery » ajouté aux téléchargements", "Ajouté à vos favoris", "Artiste suivi"),
             toasts,
         )
+    }
+
+    /// « Lire ensuite » / « Ajouter à la file » of a whole card: ONE queue call
+    /// each, the toast names the set, an empty set says so instead of « ajouté ».
+    @Test
+    fun aCardQueuesItsWholeSetOnceAndSaysSo() {
+        val port = FakePort()
+        val toasts = mutableListOf<String>()
+        val runner = newRunner(port, toasts)
+        runner.run(EntityEntry.PlayNext, album, FakeNav())
+        runner.run(EntityEntry.AddToQueue, playlist, FakeNav())
+        assertEquals(listOf("next album:501", "last playlist:7001"), port.calls)
+        assertEquals(listOf("Lira ensuite « Discovery »", "« French Touch » ajouté à la file"), toasts)
+
+        val empty = mutableListOf<String>()
+        newRunner(FakePort(queued = 0), empty).run(EntityEntry.AddToQueue, album, FakeNav())
+        assertEquals(listOf("Rien à lire ici"), empty)
+
+        val refused = mutableListOf<String>()
+        newRunner(FakePort(fail = true), refused).run(EntityEntry.PlayNext, album, FakeNav())
+        assertEquals(listOf("Impossible d'ajouter à la file : hors ligne"), refused)
+    }
+
+    /// A `ListHandle` window stops at 128 rows: a 300-title box set must be read
+    /// in three pages, or « Ajouter à la file » queued its first 128 only.
+    @Test
+    fun aLongSetIsReadInPagesOfTheHandlesWindow() {
+        val asked = mutableListOf<Pair<Int, Int>>()
+        val rows = readAllRows(300) { start, count ->
+            asked += start to count
+            (start until start + minOf(count, 128)).toList()
+        }
+        assertEquals((0 until 300).toList(), rows)
+        assertEquals(listOf(0 to 128, 128 to 128, 256 to 44), asked)
+        // A list that shrank under the read stops at its short page.
+        assertEquals(listOf(0, 1, 2), readAllRows(300) { start, _ -> if (start == 0) listOf(0, 1, 2) else error("asked again") })
+        assertEquals(emptyList<Int>(), readAllRows<Int>(0) { _, _ -> error("nothing to read") })
     }
 
     @Test
@@ -153,6 +198,9 @@ class EntityActionsTest {
         EntityActions.close()
         EntityActions.open(album.copy(id = ""), FakeNav())
         assertNull(EntityActions.currentRequest())
+        // An artist's own page has no queue verb: nothing to offer, no empty sheet.
+        EntityActions.open(artist.copy(onPage = true), FakeNav())
+        assertNull(EntityActions.currentRequest())
         EntityActions.open(album, FakeNav())
         assertEquals(album, EntityActions.currentRequest()?.target)
         EntityActions.close()
@@ -169,6 +217,8 @@ class EntityActionsTest {
 
     private class FakePort(
         private val fail: Boolean = false,
+        /** What [queue] answers: the titles queued. */
+        private val queued: Int = 12,
         /** A call that waits for the test, so the menu's host can die meanwhile. */
         private val gate: CompletableDeferred<Unit>? = null,
     ) : EntityActionsPort {
@@ -188,6 +238,13 @@ class EntityActionsTest {
             gate?.await()
             if (fail) error("hors ligne")
             calls += "favorite ${target.kind}:${target.id}"
+        }
+
+        override suspend fun queue(target: EntityTarget, next: Boolean): Int {
+            gate?.await()
+            if (fail) error("hors ligne")
+            calls += "${if (next) "next" else "last"} ${target.kind}:${target.id}"
+            return queued
         }
 
         override suspend fun subscribe(target: EntityTarget): String {

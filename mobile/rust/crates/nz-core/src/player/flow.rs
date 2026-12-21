@@ -31,6 +31,11 @@ use super::source::block_on;
 pub const HEARD_MAX: usize = 40;
 /// How many titles a refill asks for.
 pub const FLOW_REFILL_N: u8 = 1;
+/// How many titles of a Flow START are queued (`flow.js#startFlow`:
+/// `tracks.slice(0, 2)`): the first plays, the second preloads. Any title after
+/// them is the RESERVE — held off the queue, queued when a choice fails or the
+/// queue runs out before one lands (`pickNext`'s catch, `nextNow`).
+pub const FLOW_QUEUED: usize = 2;
 /// The "most recent" tail a Flow is told not to repeat (`flow.js#exclude`).
 pub const EXCLUDE_MAX: usize = 400;
 /// How many episodes of a show one `PlayEntity` asks for: a show can hold

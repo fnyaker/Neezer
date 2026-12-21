@@ -104,8 +104,10 @@ jobs:
   rust:
     name: Rust (fmt, clippy, tests)
     runs-on: ubuntu-latest
-    # Bounded in time: measured median 331 s, p90 373 s (6.2 min).
-    timeout-minutes: 15
+    # Bounded in time: 11.5 to 14.7 min on master (2026-12-21), since the wire
+    # contracts replay against a real server (~7 min of it); cut at 15 with every
+    # test green. Work that adds minutes here belongs in a job of its own.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:

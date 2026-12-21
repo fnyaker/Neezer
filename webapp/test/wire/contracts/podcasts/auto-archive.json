@@ -1,0 +1,29 @@
+{
+  "action": "podcasts/auto-archive",
+  "web": "webapp/src/routes/Show.svelte:474 toggleAuto → api.setPodcastAutoArchive",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/podcast/f6006ba9-842c-4ae3-8bbb-981cd89c71ec/auto_archive",
+      "q": {},
+      "b": [
+        "on"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -32,6 +32,10 @@
 //! tap and is ignored; within [`DONE_TAIL_S`] (15 s) of the end the episode is
 //! `finished`, so a completed episode never offers to resume from the credits.
 //!
+//! **A write the server refused** is kept and sent again [`PROGRESS_RETRY`]
+//! (3 s) later, the web's `pushToServer` retry; **the app leaving the
+//! foreground** forces one out at once, the web's `pagehide` (`Player::tick`).
+//!
 //! **Offline, the write goes to `pending_progress`** (`nz-cache`) and is sent on
 //! reconnection, last write wins — the server keeps the authoritative copy, the
 //! phone keeps the instant one. The local mirror is `kv` under
@@ -216,6 +220,11 @@ pub struct Reports {
     flush_failures: u32,
 }
 
+/// How long after a failed position write it is sent again: the web's
+/// `podcastProgress.js#pushToServer`, whose failure leaves the next save 3 s
+/// away instead of a whole `SYNC_MIN_MS`.
+pub const PROGRESS_RETRY: Duration = Duration::from_secs(3);
+
 /// The pause after the n-th failed flush in a row: 2, 4, 8 … capped at 60 s.
 fn flush_backoff(failures: u32) -> Duration {
     let exponent = failures.saturating_sub(1).min(5);
@@ -276,14 +285,46 @@ impl Reports {
 
     /// One episode finished by itself: `finished: true`, kept so the show page
     /// can say "Terminé" and no resume is offered into the credits.
+    ///
+    /// An unknown length (0: a menu's « Marquer comme écouté » on a row that
+    /// did not carry it) keeps the one the mirror already knows.
     pub fn podcast_finished(&mut self, id: &str, d: f64, now_ms: u64) {
+        let mut map = self.map();
+        let d = if d.is_finite() && d > 0.0 {
+            d
+        } else {
+            map.get(id).map(|entry| entry.d).unwrap_or(0.0)
+        };
         let entry = EpisodeProgress {
             t: d,
             d,
             at: now_ms,
             done: true,
         };
+        map.insert(id.to_owned(), entry.clone());
+        self.store(map);
+        self.push(id, &entry);
+    }
+
+    /// « Marquer comme non écouté » (`podcastProgress.js#markEpisodeUnplayed`):
+    /// back to the start on every device. A position of 0, not a deleted row,
+    /// so the newest-wins merge carries it to the others.
+    pub fn podcast_unplayed(&mut self, id: &str, d: f64, now_ms: u64) {
+        if id.is_empty() {
+            return;
+        }
         let mut map = self.map();
+        let d = if d.is_finite() && d > 0.0 {
+            d
+        } else {
+            map.get(id).map(|entry| entry.d).unwrap_or(0.0)
+        };
+        let entry = EpisodeProgress {
+            t: 0.0,
+            d,
+            at: now_ms,
+            done: false,
+        };
         map.insert(id.to_owned(), entry.clone());
         self.store(map);
         self.push(id, &entry);
@@ -416,8 +457,16 @@ impl Reports {
                 }
             }
             Some(Err(error)) => {
-                tracing::debug!(%error, "position refused; kept for the next link");
+                // Kept, and tried again [`PROGRESS_RETRY`] later by the tick's
+                // flush — the web's `lastSync = now - SYNC_MIN_MS + 3000` —
+                // not at the next 1 s tick: a server that just failed is not
+                // asked again at once.
+                tracing::debug!(%error, "position refused; tried again shortly");
                 self.remember_pending(owner, id, &body);
+                let retry = std::time::Instant::now() + PROGRESS_RETRY;
+                if self.flush_after.is_none_or(|at| at < retry) {
+                    self.flush_after = Some(retry);
+                }
             }
             // The player closed under the request: whether the server got it
             // is unknown, so it is kept (resending the same body is harmless).
@@ -570,6 +619,63 @@ mod tests {
             .collect()
     }
 
+    /// An episode's menu (`podcastProgress.js`): « Marquer comme écouté »
+    /// sends `{position: d, duration: d, finished: true}`, « non écouté »
+    /// `{position: 0, duration: d, finished: false}` — ONE push each, the web's
+    /// body — and the mirror says the same at once: no resume offered after
+    /// the first, a fresh start after the second. A menu row without a length
+    /// keeps the one the mirror knew.
+    #[test]
+    fn an_episode_is_marked_heard_then_unheard_with_the_webs_bodies() {
+        use crate::player::tests::{Bench, TempDir, core_for};
+        let dir = TempDir::new("progress-marked");
+        let bench = Bench::start();
+        let core = Arc::new(core_for(&dir, bench.base()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (mut reports, _stop) = reports_for(&core, &runtime);
+
+        reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        reports.podcast_finished("ep-1", 0.0, 2_000);
+        let heard = reports.mirror()["ep-1"].clone();
+        assert!(heard.done);
+        assert_eq!(heard.d, 600.0, "the length the mirror knew");
+        assert_eq!(reports.resume_point("ep-1", 600.0), None);
+
+        reports.podcast_unplayed("ep-1", 0.0, 3_000);
+        let fresh = reports.mirror()["ep-1"].clone();
+        assert!(!fresh.done);
+        assert_eq!(fresh.t, 0.0);
+        assert_eq!(fresh.d, 600.0);
+        assert_eq!(reports.resume_point("ep-1", 600.0), None, "from the start");
+
+        let bodies: Vec<serde_json::Value> = bench
+            .progress()
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("json"))
+            .collect();
+        assert_eq!(bodies.len(), 3, "one push per write: {bodies:?}");
+        assert_eq!(bodies[1]["position"], 600);
+        assert_eq!(bodies[1]["duration"], 600);
+        assert_eq!(bodies[1]["finished"], true);
+        assert_eq!(bodies[2]["episode_id"], "ep-1");
+        assert_eq!(bodies[2]["position"], 0);
+        assert_eq!(bodies[2]["duration"], 600);
+        assert_eq!(bodies[2]["finished"], false);
+        let owner = owner(&core);
+        assert!(
+            core.cache()
+                .pending_progress()
+                .pending(&owner)
+                .unwrap_or_default()
+                .is_empty(),
+            "nothing waits once the server took them"
+        );
+    }
+
     /// MOBILERS04-00: a position the server ACCEPTED leaves `pending_progress`.
     /// It used to be re-written there (an upsert), so the worker's 1 s tick
     /// re-POSTed it forever. Five ticks after one accepted push: still ONE
@@ -705,5 +811,55 @@ mod tests {
             value["next_id"].is_null(),
             "an absent next id is null, never a made-up row: {value}"
         );
+    }
+
+    /// A failed position write is sent again [`PROGRESS_RETRY`] (3 s) later,
+    /// as the web's `pushToServer` does (`lastSync = now - SYNC_MIN_MS +
+    /// 3000`), and once: not at the next 1 s tick, which asked a server that
+    /// had just failed again a second later. Old code: the tick 1 s after the
+    /// failure re-POSTed it (2 attempts at +1 s); new: 1 attempt until +3 s,
+    /// then the retry lands.
+    #[test]
+    fn a_failed_position_is_sent_again_three_seconds_later() {
+        use crate::player::tests::{Bench, TempDir, core_for};
+        let dir = TempDir::new("progress-retry");
+        let bench = Bench::start();
+        let core = Arc::new(core_for(&dir, bench.base()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (mut reports, _stop) = reports_for(&core, &runtime);
+        let attempts = || {
+            bench
+                .recorded()
+                .iter()
+                .filter(|request| {
+                    request.method == "POST" && request.path == "/api/podcast/progress"
+                })
+                .count()
+        };
+
+        bench.fail_progress(1);
+        let failed_at = std::time::Instant::now();
+        reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        assert_eq!(attempts(), 1, "the write is tried once");
+        assert!(bench.progress().is_empty(), "the server refused it");
+
+        for tick in 1..=2u64 {
+            reports.flush_pending_at(failed_at + Duration::from_secs(tick));
+        }
+        let early = attempts();
+        reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_millis(100));
+        reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_secs(1));
+        println!(
+            "MEASURE failed position: {early} attempt(s) by +2 s, {} by +4 s, accepted {:?}",
+            attempts(),
+            episodes_posted(&bench.progress())
+        );
+        assert_eq!(early, 1, "the ticks before 3 s asked the server again");
+        assert_eq!(attempts(), 2, "one retry, once");
+        assert_eq!(episodes_posted(&bench.progress()), vec!["ep-1"]);
     }
 }

@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
@@ -259,6 +261,13 @@ class SettingsModel(
 
     private fun loadSources() {
         job = scope.launch {
+            // The SPA fires the administrator's two reads in the SAME tick as the
+            // three cards' (`Settings.svelte:315`, gated on `$user.admin` from
+            // `/me`): a session already known to be the administrator's does the
+            // same, instead of waiting one round trip for `/access` to say so
+            // (docs/parity/07 row 16, contract `settings/sources-open`).
+            val early = state.sessionAdmin
+            if (early) launch { admin() }
             launch {
                 screenFlow(
                     cached = { withContext(io) { service.cachedSources() } },
@@ -289,7 +298,7 @@ class SettingsModel(
             // this person is an administrator: a member's 403 is not an error to
             // shout about, and it is not a request worth sending either.
             access.join()
-            if (state.access.data?.admin == true) admin()
+            if (!early && state.access.data?.admin == true) admin()
         }
     }
 
@@ -301,7 +310,10 @@ class SettingsModel(
      * stayed wrong here for good. A dead link keeps the copy, flagged
      * [State.serverStale]; with no copy, the cause ([State.serverFailure]).
      */
-    private suspend fun admin() {
+    private suspend fun admin() = coroutineScope {
+        // `refreshDeezerStatus()` leaves with `loadSettings()`, not after it: the
+        // SPA's two reads are independent (Settings.svelte:317-318).
+        val status = async { withContext(io) { runCatching { service.deezerStatus(false) } } }
         if (state.deezer == null) {
             // The answer is read FIRST, then the state is copied as it is NOW. Written
             // `state = state.copy(deezer = withContext(io) { … })`, `state` was read
@@ -329,11 +341,14 @@ class SettingsModel(
                 is ScreenState.Failed -> state = state.copy(serverFailure = screen.cause)
             }
         }.takeWhile { it !is ScreenState.Failed }.collect { }
-        if (settings == null) return
+        if (settings == null) {
+            status.cancel()
+            return@coroutineScope
+        }
         state = state.copy(deezerChecking = true)
-        val status = withContext(io) { runCatching { service.deezerStatus(false) } }
+        val answered = status.await()
         state = state.copy(
-            deezer = status.getOrNull() ?: state.deezer,
+            deezer = answered.getOrNull() ?: state.deezer,
             deezerChecking = false,
         )
     }
@@ -404,10 +419,17 @@ class SettingsModel(
         open(section)
     }
 
+    /**
+     * `MyAccounts.svelte#importNow`: `POST …/import` with `{}` — the server's own
+     * kinds, never the account's whole list (`emptyList()` = no `kinds` key) —
+     * then `schedule(true)`: ONE read 1.5 s later WHATEVER the answer said, since
+     * the import has just started (an import that ended at once, a refused
+     * credential, is only seen by that read). docs/parity/07 row 22.
+     */
     fun importNow(account: AccountData) = serverWrite {
-        val answered = Section(service.importAccount(account.id, account.kinds))
+        val answered = Section(service.importAccount(account.id, emptyList()))
         state = state.copy(accounts = answered)
-        pollImports()
+        pollImports(force = true)
     }
 
     /**
@@ -421,9 +443,9 @@ class SettingsModel(
      * page was reopened: the cause is shown ([State.importsLag]) and the read
      * comes back after a bounded backoff (`pollJob`), until no account runs.
      */
-    private fun pollImports() {
+    private fun pollImports(force: Boolean = false) {
         if (importsPoll?.isActive == true) return
-        if (!importsRunning(state.accounts.data)) return
+        if (!force && !importsRunning(state.accounts.data)) return
         importsPoll = scope.launch {
             pollJob(
                 cadenceMs = IMPORT_POLL_MS,

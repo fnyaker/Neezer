@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -571,6 +573,9 @@ internal fun PlayerHeader(
 }
 
 /** The title, the names, and the heart (MB10's own optimistic `like`/`unlike`). */
+/** What a reader hears on the player's title: a long press opens its « À propos ». */
+internal const val TITLE_INFO_LABEL = "À propos du titre"
+
 @Composable
 private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav: NzNavigator) {
     val colors = Sillon.colors
@@ -587,10 +592,24 @@ private fun TrackLine(state: NowPlayingModel.State, model: NowPlayingModel, nav:
         // A re-emit of the same title plays nothing (M6).
         NzSwap(targetState = now?.key ?: "", modifier = Modifier.weight(1f), label = "player-track") {
             val albumId = now?.albumId
-            val titleDoor = if (albumId != null) {
-                Modifier.clickable(role = Role.Button) { nav.go(uniffi.nz_ffi.AppLink.Album(albumId)) }
-            } else {
-                Modifier
+            // A tap opens the album; a long press, what the title IS — its
+            // « À propos » (credits, the artist, what sounds alike).
+            val titleDoor = when {
+                now == null -> Modifier
+                albumId != null -> Modifier.combinedClickable(
+                    role = Role.Button,
+                    onLongClickLabel = TITLE_INFO_LABEL,
+                    onLongClick = { NowPlayingState.showPane(Pane.About) },
+                    onClick = { nav.go(uniffi.nz_ffi.AppLink.Album(albumId)) },
+                )
+                else -> Modifier.pointerInput(now.key) {
+                    detectTapGestures(onLongPress = { NowPlayingState.showPane(Pane.About) })
+                }.semantics {
+                    onLongClick(label = TITLE_INFO_LABEL) {
+                        NowPlayingState.showPane(Pane.About)
+                        true
+                    }
+                }
             }
             Text(
                 text = now?.title ?: "Rien en lecture",

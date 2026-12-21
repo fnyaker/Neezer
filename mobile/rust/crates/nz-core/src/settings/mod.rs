@@ -166,7 +166,9 @@ impl Core {
     ) -> Result<MyAccounts, CoreError> {
         let api = self.settings_api()?;
         let before = wire::totals(&api);
-        api.link_deezer(arl, mode).await?;
+        // The SPA always names the mode (`MyAccounts.svelte#link(mode = "arl")`):
+        // a pasted ARL is `"arl"`, never `null` (docs/parity/07 row 23).
+        api.link_deezer(arl, Some(mode.unwrap_or("arl"))).await?;
         self.note_settings_traffic(&api, before);
         self.refresh_accounts(&api).await
     }
@@ -189,9 +191,9 @@ impl Core {
     ) -> Result<MyAccounts, CoreError> {
         let api = self.settings_api()?;
         let before = wire::totals(&api);
-        api.set_account_auto(id, &kinds, on).await?;
+        let answer = api.set_account_auto(id, &kinds, on).await;
         self.note_settings_traffic(&api, before);
-        self.refresh_accounts(&api).await
+        self.adopt_account(&api, answer?).await
     }
 
     /// `PUT /api/me/accounts/default` — which account leads. `None` is the
@@ -201,10 +203,22 @@ impl Core {
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let body = serde_json::json!({ "account": id });
-        api.send::<Value, Value>(Lane::User, Method::PUT, "/me/accounts/default", Some(&body))
-            .await?;
+        let answer = api
+            .send::<Value, MyAccounts>(Lane::User, Method::PUT, "/me/accounts/default", Some(&body))
+            .await;
         self.note_settings_traffic(&api, before);
-        self.refresh_accounts(&api).await
+        // The answer IS the list (`my_accounts_payload`), and the SPA adopts it
+        // (`chooseDefault` → `adopt(await api.setDefaultAccount(id))`): nothing
+        // is read back (docs/parity/07 row 20).
+        match answer? {
+            Some(accounts) => {
+                wire::Snapshot::write(self, |snapshot| {
+                    snapshot.accounts = Some(accounts.clone());
+                });
+                Ok(accounts)
+            }
+            None => self.refresh_accounts(&api).await,
+        }
     }
 
     /// `POST /api/me/accounts/<id>/import` — a background job on the server
@@ -216,9 +230,9 @@ impl Core {
     ) -> Result<MyAccounts, CoreError> {
         let api = self.settings_api()?;
         let before = wire::totals(&api);
-        api.import_account(id, kinds.as_deref()).await?;
+        let answer = api.import_account(id, kinds.as_deref()).await;
         self.note_settings_traffic(&api, before);
-        self.refresh_accounts(&api).await
+        self.adopt_account(&api, answer?).await
     }
 
     /// `GET /api/me/accounts/<id>/library/<kind>` — what that account lists,
@@ -361,6 +375,30 @@ impl Core {
     }
 
     /// The accounts after a write, and the device's copy refreshed with them.
+    /// A write that answers `{account}` (`PUT /me/accounts/<id>`,
+    /// `POST …/import`): the row is merged into the list this device last read,
+    /// as the SPA merges it (`Object.assign(live(a), r.account)`), and nothing is
+    /// read back (docs/parity/07 rows 21, 22). With no list kept, or a row the
+    /// list does not hold, the list is read: there is nothing to merge into.
+    async fn adopt_account(&self, api: &Api, answer: Value) -> Result<MyAccounts, CoreError> {
+        let row: Option<nz_model::Account> = answer
+            .get("account")
+            .cloned()
+            .and_then(|row| nz_model::decode::from_value(row).ok());
+        let kept = wire::Snapshot::read(self).accounts;
+        let (Some(row), Some(mut accounts)) = (row, kept) else {
+            return self.refresh_accounts(api).await;
+        };
+        let Some(slot) = accounts.accounts.iter_mut().find(|a| a.id == row.id) else {
+            return self.refresh_accounts(api).await;
+        };
+        *slot = row;
+        wire::Snapshot::write(self, |snapshot| {
+            snapshot.accounts = Some(accounts.clone());
+        });
+        Ok(accounts)
+    }
+
     async fn refresh_accounts(&self, api: &Api) -> Result<MyAccounts, CoreError> {
         let accounts = wire::fetch_accounts(api).await?;
         wire::Snapshot::write(self, |snapshot| {
@@ -605,9 +643,9 @@ impl Core {
     pub async fn save_server_settings(&self, fields: Value) -> Result<ServerSettings, CoreError> {
         let api = self.settings_api()?;
         let before = wire::totals(&api);
-        api.set_settings(&fields).await?;
+        let answer = wire::save_server_settings(&api, &fields).await;
         self.note_settings_traffic(&api, before);
-        let server = wire::fetch_server_settings(&api).await?;
+        let server = answer?;
         wire::Snapshot::write(self, |snapshot| {
             snapshot.server = Some(server.clone());
         });
@@ -1062,10 +1100,11 @@ mod tests {
         assert!(core.cached_settings_sources().is_some());
     }
 
-    /// Rule 6: the order shown after a save is the SERVER's answer, read back —
-    /// never the body we hoped it would take.
+    /// Rule 6: the order shown after a save is the SERVER's answer — the PUT's
+    /// own (`sources_payload()`, `admin` included, as the SPA adopts it), never
+    /// the body we hoped it would take, and never a second read.
     #[tokio::test]
-    async fn a_saved_order_is_read_back_from_the_server() {
+    async fn a_saved_order_is_the_servers_answer() {
         let (server, _dir, core) = testing::configured().await;
         let saved = core
             .save_sources(serde_json::json!({ "order": ["youtube", "deezer"] }))
@@ -1073,8 +1112,8 @@ mod tests {
             .expect("saved");
         assert_eq!(
             server.routes(),
-            vec!["PUT /api/sources", "GET /api/sources"],
-            "the write, then the server's own state"
+            vec!["PUT /api/sources"],
+            "the write, whose answer is the server's own state"
         );
         assert!(
             server

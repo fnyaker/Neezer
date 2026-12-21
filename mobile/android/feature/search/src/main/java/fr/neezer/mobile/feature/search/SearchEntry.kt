@@ -102,6 +102,12 @@ fun SearchEntry(q: String?, nav: NzNavigator, visible: Boolean = true, modifier:
             tab = model::chooseTab,
             useRecent = model::useRecent,
             clearRecent = model::clearRecent,
+            forgetRecent = { term ->
+                model.forgetRecent(term)
+                fr.neezer.mobile.designsystem.NzToasts.show("« $term » retiré des récents", "Annuler") {
+                    model.undoForgetRecent()
+                }
+            },
             launchRadio = model::launchRadio,
             retryFallback = model::retryFallback,
             searchWide = model::searchWide,

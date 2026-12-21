@@ -139,11 +139,20 @@ check(Math.abs((await live()).volume - full) < 1e-6, "the volume is back where t
 check((await title()) === "Episode e1", "the queue did not move");
 check((await live()).t > 0, "the position is kept for the next play", `${(await live()).t.toFixed(1)}s`);
 
-// Resuming plays normally and is not re-stopped by anything left over.
+// Play pressed right after the stop sets the same timer again, and says so
+// (sleep.js#offerRearm); « Désactiver » is the last word: nothing left over
+// stops the music after it.
 await play();
 await page.waitForFunction(() => window.__els.some((e) => e.src && !e.paused));
+await flush();
+check((await page.locator("footer.player .sl .badge").textContent({ timeout: 5000 }).catch(() => "")).trim() === "5 min", "play right after the stop sets the same timer again");
+check((await page.locator(".toasts").textContent()).includes("Minuteur relancé : 5 minutes"), "and says so");
+await page.locator("footer.player .sl .trigger").click();
+await page.locator('.sl [role^="menuitem"]', { hasText: "Désactiver" }).click();
+await flush();
+check((await page.locator("footer.player .sl .badge").count()) === 0, "« Désactiver » spends it");
 await page.clock.fastForward(10 * 60_000);
-check(!(await live()).paused, "nothing is left running after it has fired");
+check(!(await live()).paused, "nothing is left running once it is off");
 
 // "À la fin du titre": the next track is lined up, paused.
 wav = silence(4);

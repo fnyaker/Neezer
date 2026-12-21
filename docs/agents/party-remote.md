@@ -230,6 +230,21 @@ correction rule are the ones above, unchanged:
   screen); the link with « Copier » and the invitation's text are what it has instead.
 - **Expired remote commands are dropped when the channel is touched** (`webui/remote.py`): up to 64
   stayed for ever, each possibly a whole queue. The queue is cleaned outside the module-wide lock.
+- **A body key is a verdict, and a heartbeat is its own wire shape.** The server reads `"track" in body`
+  (even `null`) as a new line, so a heartbeat built as a defaulted struct and serialised whole became an idle
+  publish and guests lost the title after ≤ 10 s of steady playback. `PartyPublish::wire()` sends `{"hb":1}`
+  alone, `{"track":null,"playing":false}` idle, else the 8 keys of `host.js#flush`; contract `party/heartbeat`
+  now shows ONE request `["hb"]` 10.1 s after the mark, and `tests/test_party.py` checks the guests keep the
+  title across heartbeats.
+- **Gate a publish on a shape, and never clear the shape in a reset.** The remote host published on every
+  120 ms tick (5 POSTs in 6.1 s while lent); it now publishes on a change of shape or a seek > 1.5 s behind an
+  80 ms debounce (1 in 6.0 s, the web: 1 in 6.7 s; `lend-cut`). Clearing the shape inside a reset cost 2
+  publishes instead of 1, and a resend after a reset must re-send the queue and settings bodies, not wipe
+  them. The host keeps the last queue body after sending (~1 MB for 4 000 rows).
+- **Wire contracts need comparable bodies and ids.** `sendBeacon` records as `bytes`, so the explicit
+  « Quitter » is a `fetch` keepalive with a JSON `{lid}` (`guest.js#leaveNow`; `pagehide` stays a beacon).
+  `token_urlsafe` party ids defeat the bench's `idShape`: pin them with `tools/perf_api.py --party-ids`
+  (numbered as hex) rather than loosening the normaliser.
 - **One loop per party role, bounded waits** (`lib/party/*`): `soloLoop` keeps a single loop (a
   `visibilitychange` started a second one); the guest poll and the clock probe give up after 5 s / 6 s
   so « hors ligne » shows instead of a frozen loop; a refused publish backs off 0.5 → 5 s (18 POSTs in

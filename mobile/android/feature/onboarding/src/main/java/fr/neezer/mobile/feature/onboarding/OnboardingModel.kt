@@ -962,6 +962,10 @@ class OnboardingModel(
     /** Back to the artists step when the server says it is not finished. */
     fun gotoArtists() {
         _state.update { it.copy(actionError = null, step = OnboardingStep.ARTISTS) }
+        // A visit that opened on the account step read no list (the SPA's
+        // `load()` asks for the artists only on their own step): read it now,
+        // as the SPA's `replace("/onboarding/artists")` reloads the page.
+        if (_state.value.tiles.isEmpty()) start()
     }
 
     fun skip(provider: String) {

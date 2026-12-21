@@ -830,6 +830,34 @@ class LibraryModelTest {
         assertEquals(40, player.plays.single().keys.size)
     }
 
+    /**
+     * « Mélanger » on the downloads leaf: the whole list (not the search), shuffled
+     * once, under the `downloads` context — the leaf's « Tout lire » in another
+     * order, and no request (the rows are the device's).
+     */
+    @Test
+    fun theDownloadsShuffleIsTheWholeListUnderItsContext() {
+        val service = FakeLibrary()
+        service.onDevice = FakeRows(LibraryFixtures.rows(6))
+        val harness = Harness(service = service, leaf = LibraryLeaf.Downloaded).loaded()
+        harness.model.filterLeaf(LibraryLeaf.Downloaded, "sinnerman")
+        assertEquals(3, harness.state.downloadedRows?.len())
+
+        harness.model.shuffleLeaf(LibraryLeaf.Downloaded)
+        val shuffled = harness.player.shuffled.single()
+        assertEquals(listOf("k-0", "k-1", "k-2", "k-3", "k-4", "k-5"), shuffled.keys.sorted())
+        assertEquals("downloads", shuffled.contextKind)
+        assertTrue("nothing played in order", harness.player.plays.isEmpty())
+    }
+
+    /** A leaf with no titles (the artists) shuffles nothing. */
+    @Test
+    fun aLeafWithoutTitlesShufflesNothing() {
+        val harness = Harness(leaf = LibraryLeaf.Artists).loaded()
+        harness.model.shuffleLeaf(LibraryLeaf.Artists)
+        assertTrue(harness.player.shuffled.isEmpty())
+    }
+
     @Test
     fun anUnreadableDeviceStoreNamesItsCauseAndRetries() {
         val service = FakeLibrary()
@@ -969,6 +997,26 @@ class LibraryModelTest {
         harness.model.sortArtists(ArtistSort.Recent)
         assertEquals(listOf("Zazie", "Ascenseur"), harness.state.shownArtists.map { it.name })
         assertEquals("the server's own order is « Les plus écoutés »", 1, service.artistCalls)
+    }
+
+    /** « Rechercher un album » : by title OR artist, accents folded, zero requests. */
+    @Test
+    fun theAlbumsSearchMatchesTitleOrArtistLocally() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Albums)
+        assertEquals(2, harness.state.shownAlbums.size)
+
+        harness.model.filterAlbums("ZEN")
+        assertEquals(listOf("Zen"), harness.state.shownAlbums.map { it.title })
+        harness.model.filterAlbums("ascenseur")
+        assertEquals("the artist matches too", listOf("Le matin"), harness.state.shownAlbums.map { it.title })
+        harness.model.filterAlbums("nothing")
+        assertTrue(harness.state.shownAlbums.isEmpty())
+        assertEquals("the full list is still the count's", 2, harness.state.albumRows.size)
+        harness.model.filterAlbums("  ")
+        assertEquals(2, harness.state.shownAlbums.size)
+        assertEquals("one read, whatever is typed", 1, service.albumCalls)
     }
 
     // -- what a tap does -------------------------------------------------------

@@ -1,0 +1,27 @@
+{
+  "action": "podcasts/transcript-stop",
+  "web": "webapp/src/routes/Show.svelte:301 stopTranscript",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/podcast/episode/07642f9f-d016-4814-8e2f-126d64c9cee1/transcribe/stop",
+      "q": {},
+      "b": [],
+      "h": {}
+    }
+  ]
+}

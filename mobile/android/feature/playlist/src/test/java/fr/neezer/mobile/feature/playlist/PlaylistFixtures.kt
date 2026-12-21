@@ -704,6 +704,11 @@ class FakePlayer : PlaylistPlayer {
         played += tracks.size to "shuffle:$contextId"
         queues += tracks.map { it.key }
     }
+
+    override fun queue(tracks: List<TrackRow>, next: Boolean) {
+        played += tracks.size to (if (next) "next" else "last")
+        queues += tracks.map { it.key }
+    }
 }
 
 /** A sharer that records what left the device. */

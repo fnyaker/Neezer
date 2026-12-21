@@ -90,6 +90,9 @@ fn next_does_not_wait_for_the_listen_report() {
     bench.track("b", &b);
     bench.delay_listen(2_000);
     let (core, player) = core_and_player(&dir, bench.base());
+    // The skip onto a preloaded voice is the subject: it is opened at the
+    // row's start (the shipped player waits for its copy or its time).
+    player.preload_eagerly();
     // The engine's preload alone: the warmer is lot NC1's, measured elsewhere.
     core.cache()
         .kv()
@@ -147,6 +150,11 @@ fn a_spool_that_waits_for_the_decoder_does_not_drop_the_auto_rung() {
     let a = Fixture::Noise45.write(dir.path());
     bench.track("a", &a);
     let (core, player) = core_and_player(&dir, bench.base());
+    // The ladder is Auto's (the default is the web's FLAC).
+    player.set_audio(crate::player::AudioSettings {
+        quality: crate::player::Quality::Auto,
+        ..player.audio()
+    });
     core.cache()
         .kv()
         .set("cache.prefetch", &false)
@@ -206,6 +214,14 @@ fn a_skip_plays_the_preloaded_voice_after_the_ladder_stepped_down() {
     bench.track("b", &b);
     bench.slow("a", 150_000);
     let (core, player) = core_and_player(&dir, bench.base());
+    // The skip onto a preloaded voice is the subject: it is opened at the
+    // row's start (the shipped player waits for its copy or its time).
+    player.preload_eagerly();
+    // The ladder is Auto's (the default is the web's FLAC).
+    player.set_audio(crate::player::AudioSettings {
+        quality: crate::player::Quality::Auto,
+        ..player.audio()
+    });
     core.cache()
         .kv()
         .set("cache.prefetch", &false)
@@ -261,6 +277,9 @@ fn a_tap_while_the_next_row_still_opens_opens_it_once() {
     bench.track("b", &b);
     let gate = bench.hold("b");
     let (core, player) = core_and_player(&dir, bench.base());
+    // The skip onto a preloaded voice is the subject: it is opened at the
+    // row's start (the shipped player waits for its copy or its time).
+    player.preload_eagerly();
     core.cache()
         .kv()
         .set("cache.prefetch", &false)
@@ -444,10 +463,12 @@ fn trimming_memory_drops_the_ram_slot_and_the_skip_still_plays() {
 /// Old code: **6** intermediate `/api/stream` requests, **3 to 6** of the rows
 /// in between heard (two runs: c d h; c d e f g h), « i » audible
 /// **2 820–2 843 ms** after the last tap.
-/// New: **0** requests, **0** rows heard in between (only « b », promoted from
-/// its preload by the first tap), « i » after **1 068 ms** — one 400 ms priming
-/// round trip, then the cold open of a FLAC in a debug build (`/api/stream`
-/// for « i » asked ~413 ms after the tap).
+/// Then (priming in front): **0** requests, « i » after **1 068 ms**. Since
+/// the start asks the bounds and the gains BESIDE the row (the web's order),
+/// nothing blocked the worker any more and every tap opened its row: 6
+/// requests, all of « c »…« h » heard. Now the burst guard
+/// ([`super::super::BURST_SETTLE_S`], 300 ms): **0** requests, **0** rows
+/// heard in between, « i » after the measured figure printed below.
 #[test]
 fn a_burst_of_next_plays_only_the_last_row_asked() {
     let dir = TempDir::new("next-burst");
@@ -460,6 +481,9 @@ fn a_burst_of_next_plays_only_the_last_row_asked() {
         bench.gains(id, Some(-10.0));
     }
     let (core, player) = core_and_player(&dir, bench.base());
+    // The skip onto a preloaded voice is the subject: it is opened at the
+    // row's start (the shipped player waits for its copy or its time).
+    player.preload_eagerly();
     core.cache()
         .kv()
         .set("cache.prefetch", &false)

@@ -122,6 +122,8 @@ object NzBridge {
                 sessionEvents.tryEmit(Session.MeChanged(me))
                 // A person signed in: their hearts. Signed out: the core forgot.
                 if (me != null) NzLikes.refresh(built) else NzLikes.forget()
+                // Their podcast positions, once per session (`initPodcastProgress`).
+                if (me != null) NzPodcastProgress.pull(built)
             }
         })
         // Every heart's one truth: the core's starred set, and its announces.

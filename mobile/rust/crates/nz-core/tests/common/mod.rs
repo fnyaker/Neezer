@@ -224,9 +224,7 @@ impl Bench {
         let counted = |wire: &Wire| {
             let path = token_shaped(&wire.p);
             (path.starts_with("/api/") || path.starts_with("/rest/"))
-                && !ignore
-                    .iter()
-                    .any(|prefix| path.starts_with(prefix.as_str()))
+                && !ignore.iter().any(|rule| ignored(rule, &path))
         };
         let unheaded = |mut wire: Wire| {
             wire.h
@@ -461,6 +459,18 @@ pub fn token_shaped(path: &str) -> String {
         .map(|part| if is_token(part) { "{token}" } else { part })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// One `ignore` rule (`normalize.mjs#ignored`): a prefix of the path as logged,
+/// or of the path with its ids shaped (`/api/party/{id}/clock`); a rule ending
+/// in `$` is one exact path (`/api/party/{id}$`: the guest's poll, not `/join`).
+pub fn ignored(rule: &str, path: &str) -> bool {
+    let shaped: Vec<String> = path.split('/').map(|part| id_shape(part, true)).collect();
+    let shaped = shaped.join("/");
+    match rule.strip_suffix('$') {
+        Some(exact) => path == exact || shaped == exact,
+        None => path.starts_with(rule) || shaped.starts_with(rule),
+    }
 }
 
 /// `{id}` for an id, `{token}` for a capability, the text itself otherwise — the same rule as

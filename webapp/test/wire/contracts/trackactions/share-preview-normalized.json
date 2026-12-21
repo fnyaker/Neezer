@@ -1,0 +1,45 @@
+{
+  "action": "trackactions/share-preview-normalized",
+  "web": "webapp/src/components/ShareSheet.svelte:149 setMode(clip) → ensurePreviewGain → gaincache.js primeGains; :401 togglePreview",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/gains",
+      "q": {},
+      "b": [
+        "ids"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/share/waveform/1015e283-00ff-5d55-8dc7-91d2c78960bd",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/1015e283-00ff-5d55-8dc7-91d2c78960bd",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

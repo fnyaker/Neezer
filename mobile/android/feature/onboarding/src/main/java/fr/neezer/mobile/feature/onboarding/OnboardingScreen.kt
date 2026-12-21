@@ -806,6 +806,9 @@ private fun ProviderCard(
                     onValue = { secret = it },
                     hint = secretHint,
                     masked = true,
+                    // The keyboard's « OK » is the button below (the model holds
+                    // a second tap while the link is on its way).
+                    onDone = { actions.link(key, secret) },
                 )
                 NzButton(
                     text = if (state.linkBusy == key) busyLabel else submitLabel,
@@ -948,6 +951,7 @@ private fun PlaylistCard(
                     value = url,
                     onValue = { url = it },
                     keyboardType = KeyboardType.Uri,
+                    onDone = { actions.startImport(url) },
                 )
                 NzButton(
                     text = if (state.linkBusy == key) "Analyse…" else "Importer",

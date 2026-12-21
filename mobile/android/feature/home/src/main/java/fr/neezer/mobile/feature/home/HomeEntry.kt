@@ -118,7 +118,10 @@ fun HomeEntry(
         activity.reportFullyDrawn()
     }
 
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    val scroll = rememberScrollState()
+    // « Accueil » tapped again: back to the greeting (`lib/retap.js` on the web).
+    fr.neezer.mobile.designsystem.NzScrollTopOnReselect(fr.neezer.mobile.designsystem.NzTabReselect.HOME, scroll)
+    Column(modifier.fillMaxSize().verticalScroll(scroll)) {
         HomeScreen(
             state = state,
             actions = HomeActions(

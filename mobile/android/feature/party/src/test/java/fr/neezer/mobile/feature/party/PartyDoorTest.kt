@@ -44,7 +44,9 @@ class PartyDoorTest {
 
     /** A FakeShare local copy, so this test does not depend on PartyModelTest. */
     private class FakeShare(var canCopy: Boolean = true, var canShare: Boolean = true) : PartyShare {
-        override fun copy(text: String): Boolean = canCopy
+        var copies = 0
+
+        override fun copy(text: String): Boolean = canCopy.also { copies++ }
         override fun share(title: String, text: String, url: String): Boolean = canShare
     }
 
@@ -88,5 +90,34 @@ class PartyDoorTest {
         }
         settle()
         rule.onNodeWithContentDescription(PartyCopy.DOOR).assertDoesNotExist()
+    }
+
+    /**
+     * The address in the host's card copies on a tap, as the SPA's `.link`
+     * button does (`PartySheet.svelte`): before, only « Copier » did, and a tap
+     * on the link itself did nothing.
+     */
+    @Test
+    fun tappingTheLinkCopiesIt() {
+        val share = FakeShare()
+        val model = PartyModel(
+            FakePartyService(),
+            CoroutineScope(Dispatchers.Main),
+            share,
+            errorText = ::testErrorText,
+        )
+        rule.setContent {
+            NzTheme(kind = NzThemeKind.Encre, accent = null, motion = NzMotionLevel.Full) {
+                Box(Modifier.fillMaxSize()) { PartyButton(model = model) }
+            }
+        }
+        settle()
+        rule.onNodeWithContentDescription(PartyCopy.DOOR).performClick()
+        settle()
+        rule.onNodeWithText(PartyCopy.START).performClick()
+        settle()
+        rule.onNodeWithText("neezer.lan/party/p1").performClick()
+        settle()
+        assertTrue("copies: ${share.copies}", share.copies == 1)
     }
 }

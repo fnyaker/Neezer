@@ -65,11 +65,21 @@ data class EntityTarget(
     val deezerId: String? = null,
     val artist: String? = null,
     val artistId: String? = null,
+    /**
+     * Opened from the entity's OWN page (a long press on its sleeve): the page's
+     * buttons already play, download and like it and « Ouvrir » would go nowhere,
+     * so the menu keeps only what the page has no button for — the queue verbs.
+     */
+    val onPage: Boolean = false,
 )
 
 /** One entry of a card's menu (`trackmenu.js#buildEntityMenu`), in its order. */
 enum class EntityEntry(val label: String, val glyph: NzGlyph) {
     Play("Lire", NzGlyph.Play),
+    /** The whole set right after what plays (Apple Music's « Play Next »). */
+    PlayNext("Lire ensuite", NzGlyph.Next),
+    /** The whole set at the end of the queue (Spotify's « Add to queue »). */
+    AddToQueue("Ajouter à la file", NzGlyph.Queue),
     Open("Ouvrir", NzGlyph.Open),
     Download("Télécharger", NzGlyph.Download),
     Favorite("Ajouter aux favoris", NzGlyph.Heart),
@@ -81,7 +91,9 @@ enum class EntityEntry(val label: String, val glyph: NzGlyph) {
 }
 
 /**
- * `buildEntityMenu`'s list: « Lire », « Ouvrir », « Télécharger » for what has
+ * `buildEntityMenu`'s list: « Lire », then « Lire ensuite » and « Ajouter à la
+ * file » for an album or a playlist (the whole set, as Spotify, Apple Music and
+ * YouTube Music offer on a card), « Ouvrir », « Télécharger » for what has
  * titles to keep, « Ajouter aux favoris » for a catalogue album or playlist, and
  * « Suivre » for an artist. The playlist's folder entries are the library's own
  * menu (its cards carry them); a card elsewhere does not know the library's tree.
@@ -98,12 +110,36 @@ fun entityEntries(target: EntityTarget, canDownload: Boolean = true): List<Entit
         }
         return@buildList
     }
-    add(EntityEntry.Play)
-    add(EntityEntry.Open)
     val listed = target.kind == "album" || target.kind == "playlist"
+    if (!target.onPage) add(EntityEntry.Play)
+    if (listed) {
+        add(EntityEntry.PlayNext)
+        add(EntityEntry.AddToQueue)
+    }
+    if (target.onPage) return@buildList
+    add(EntityEntry.Open)
     if (listed && canDownload) add(EntityEntry.Download)
     if (listed && !target.deezerId.isNullOrEmpty()) add(EntityEntry.Favorite)
     if (target.kind == "artist" && target.id.isNotEmpty()) add(EntityEntry.Follow)
+}
+
+/**
+ * Every row of a list of [total], read in pages of [page]: a `ListHandle`
+ * clamps one window to 128 rows (`MAX_WINDOW`), so a box set of 300 titles
+ * asked in one window queued its first 128. Stops at a short page (the list
+ * shrank meanwhile), never loops on an empty one.
+ */
+internal fun <T> readAllRows(total: Int, page: Int = 128, window: (start: Int, count: Int) -> List<T>): List<T> {
+    if (total <= 0 || page <= 0) return emptyList()
+    val out = ArrayList<T>(total)
+    var start = 0
+    while (start < total) {
+        val rows = window(start, minOf(page, total - start))
+        out += rows
+        if (rows.size < minOf(page, total - start)) break
+        start += rows.size
+    }
+    return out
 }
 
 /** A show card names a row of the library (`id` ≠ its Deezer id): nothing to subscribe to. */
@@ -123,6 +159,13 @@ interface EntityActionsPort {
      * catalogue show; answers the library's row id ("" when none came back).
      */
     suspend fun subscribe(target: EntityTarget): String = ""
+
+    /**
+     * « Lire ensuite » ([next]) or « Ajouter à la file » of a whole album or
+     * playlist: its titles read once (the page's own `GET`, kept for its next
+     * visit), then ONE queue command. Answers how many titles were queued.
+     */
+    suspend fun queue(target: EntityTarget, next: Boolean): Int = 0
 }
 
 /** The real one: the app's player, the core's offline store and its favourite write. */
@@ -148,6 +191,40 @@ class NzEntityActionsPort(private val core: NzCore) : EntityActionsPort {
         )
         fr.neezer.mobile.bridge.NzLibrary.favoriteChanged(target.kind)
     }
+
+    override suspend fun queue(target: EntityTarget, next: Boolean): Int {
+        val handle = when (target.kind) {
+            "album" -> core.screens().album(target.id).tracks
+            "playlist" -> core.screens().playlist(target.id).tracks
+            else -> return 0
+        }
+        val tracks = readAllRows(handle.len().toInt()) { start, count ->
+            handle.window(start.toUInt(), count.toUInt())
+        }.map(::queueRef)
+        if (tracks.isEmpty()) return 0
+        val player = TrackActionsPlayerHolder.api() ?: return 0
+        player.command(
+            if (next) PlayerCommand.PlayNext(tracks = tracks) else PlayerCommand.AddToQueue(tracks = tracks),
+            0uL,
+        )
+        return tracks.size
+    }
+
+    /** A page row, as the queue's own reference (the credits travel with it). */
+    private fun queueRef(row: uniffi.nz_ffi.TrackRow): uniffi.nz_ffi.TrackRef = uniffi.nz_ffi.TrackRef(
+        key = row.key,
+        id = row.id,
+        title = row.title,
+        artists = row.artists,
+        album = row.album,
+        albumId = row.albumId,
+        artistId = null,
+        cover = row.cover,
+        durationS = row.durationS,
+        episode = false,
+        liked = row.liked,
+        artistRefs = row.artistRefs,
+    )
 
     override suspend fun subscribe(target: EntityTarget): String =
         fr.neezer.mobile.bridge.NzLibrary.after(fr.neezer.mobile.bridge.NzShelf.Podcasts) {
@@ -175,6 +252,23 @@ class EntityMenuRunner(
     fun run(entry: EntityEntry, target: EntityTarget, nav: NzNavigator) {
         when (entry) {
             EntityEntry.Play -> port.play(target.kind, target.id)
+            EntityEntry.PlayNext, EntityEntry.AddToQueue -> writes.launch {
+                val next = entry == EntityEntry.PlayNext
+                try {
+                    val queued = withContext(io) { port.queue(target, next) }
+                    toast(
+                        when {
+                            queued == 0 -> "Rien à lire ici"
+                            next -> "Lira ensuite « ${target.title} »"
+                            else -> "« ${target.title} » ajouté à la file"
+                        },
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    toast("Impossible d'ajouter à la file : ${NzErrors.text(e)}")
+                }
+            }
             EntityEntry.Open -> entityLink(target)?.let(nav::go)
             EntityEntry.Download -> writes.launch {
                 try {
@@ -233,7 +327,8 @@ object EntityActions {
     fun currentRequest(): Request? = current.value
 
     fun open(target: EntityTarget, nav: NzNavigator) {
-        if (target.id.isEmpty()) return
+        // No id, or nothing to offer (an artist's own page): no empty sheet.
+        if (target.id.isEmpty() || entityEntries(target).isEmpty()) return
         current.value = Request(target, nav)
     }
 

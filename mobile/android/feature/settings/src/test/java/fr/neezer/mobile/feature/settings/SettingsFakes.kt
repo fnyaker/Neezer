@@ -339,9 +339,18 @@ class FakeSettingsService(
         return accounts
     }
 
+    /** The `kinds` of each `importAccount` call (empty = the body `{}`). */
+    val importKinds = mutableListOf<List<String>>()
+
+    /** `false`: the import ends inside its own answer (a refused credential). */
+    var importRuns = true
+
     override suspend fun importAccount(id: String, kinds: List<String>): AccountsData {
         record("importAccount")
-        accounts = accounts.copy(accounts = accounts.accounts.map { it.copy(runningPhase = "import") })
+        importKinds += kinds
+        if (importRuns) {
+            accounts = accounts.copy(accounts = accounts.accounts.map { it.copy(runningPhase = "import") })
+        }
         return accounts
     }
 

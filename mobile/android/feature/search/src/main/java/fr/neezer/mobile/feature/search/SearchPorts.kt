@@ -108,6 +108,12 @@ interface SearchService {
 
     fun clearRecentSearches()
 
+    /** A long press on one recent term: forgets it alone; answers the list as it was. */
+    fun forgetSearch(term: String): List<String> = emptyList()
+
+    /** « Annuler » after [forgetSearch]: the list back as it was. */
+    fun keepRecentSearches(terms: List<String>) = Unit
+
     /** Whether this account can ask the fallback at all (the chip is offered). */
     fun youtubeAvailable(): Boolean
 
@@ -167,6 +173,10 @@ class NzSearchService(private val screens: Screens) : SearchService {
     override fun noteSearch(term: String) = screens.noteSearch(term)
 
     override fun clearRecentSearches() = screens.clearRecentSearches()
+
+    override fun forgetSearch(term: String): List<String> = screens.forgetSearch(term)
+
+    override fun keepRecentSearches(terms: List<String>) = screens.keepRecentSearches(terms)
 
     override fun youtubeAvailable(): Boolean = screens.youtubeAvailable()
 

@@ -23,6 +23,7 @@
   import { initPodcastProgress } from "./lib/podcastProgress.js";
   import { initVersionWatch } from "./lib/appversion.js";
   import { initNav, lastNavWasTraversal } from "./lib/nav.js";
+  import { installRetapTop } from "./lib/retap.js";
   import { isMobile, onMobileChange } from "./lib/viewport.js";
   import { initDeezerHealth } from "./lib/deezerhealth.js";
   import { initVizHost } from "./lib/viz/host.js";
@@ -390,6 +391,7 @@
     initConnectivity();
     initQueueFilter();
     initNav(() => mainEl);
+    installRetapTop(() => mainEl);
     // Is the server serving a newer build than the one we're running? (And, in
     // the Android shell, is there a newer APK?) Both are fire-and-forget and
     // never block the boot.
@@ -508,6 +510,7 @@
   async function bootRemote() {
     initConnectivity();
     initNav(() => mainEl);
+    installRetapTop(() => mainEl);
     initVersionWatch();
     const [ctl, banner] = await Promise.all([
       import("./lib/remote/controller.js"),

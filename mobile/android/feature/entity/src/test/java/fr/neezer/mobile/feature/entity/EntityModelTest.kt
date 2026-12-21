@@ -434,6 +434,15 @@ class EntityModelTest {
 
         model.clearCreditsRole()
         assertEquals("Tout is the list again", 3, model.state.value.creditsSource?.len())
+
+        // « Mélanger »: the tab's titles, shuffled once, no request.
+        model.shuffleCredits()
+        val shuffled = harness.player.shuffled.single()
+        assertEquals(3, shuffled.keys.size)
+        assertEquals("credits", shuffled.kind)
+        assertEquals("the page's artist, as a tapped credits row says it", "Ascenseur", shuffled.id)
+        assertEquals("no request", 1, credits.personCalls)
+        assertEquals("no request", 1, credits.roleCalls)
     }
 
     @Test
@@ -672,6 +681,28 @@ class EntityModelTest {
         assertEquals(3, harness.player.plays.single().keys.size)
         assertEquals("credits", harness.player.plays.single().kind)
         assertEquals("Nina Simone", harness.player.plays.single().id)
+    }
+
+    /**
+     * « Mélanger » on a person's page: the titles SHOWN (the chosen role's),
+     * shuffled once under the credits context, and no request.
+     */
+    @Test
+    fun aPersonPagesShuffleIsTheShownListAndNoRequest() {
+        val service = FakeCredits()
+        val harness = PersonHarness(service)
+        val model = harness.loaded()
+        model.selectRole("composer")
+        val person = service.personCalls
+        val roles = service.roleCalls
+        model.shuffleAll()
+        val shuffled = harness.player.shuffled.single()
+        assertEquals("the role's two titles", 2, shuffled.keys.size)
+        assertEquals("credits", shuffled.kind)
+        assertEquals("Nina Simone", shuffled.id)
+        assertTrue("nothing played in order", harness.player.plays.isEmpty())
+        assertEquals("no request", person, service.personCalls)
+        assertEquals("no request", roles, service.roleCalls)
     }
 
     @Test

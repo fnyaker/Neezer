@@ -1,0 +1,26 @@
+{
+  "action": "party/end",
+  "web": "webapp/src/components/PartySheet.svelte:92 end (« Terminer la party », then « Confirmer ») → host.js:97 endParty → api.partyEnd",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/party/{id}/clock"
+  ],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/party/00000000000000000000000000000001",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

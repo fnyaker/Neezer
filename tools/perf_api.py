@@ -733,6 +733,34 @@ def seed_history_events(app, count):
 # -- end of library flags --
 
 
+# -- party wire contracts --
+def pin_party_ids():
+    """Number the listen party's ids instead of drawing them (``--party-ids``).
+
+    A party id and a listener id are ``secrets.token_urlsafe`` in
+    ``neezer/webui/party.py``: a fresh 22-character word each run, which a wire
+    contract can neither normalise (``normalize.mjs#idShape`` knows hex and
+    numbers) nor name in an ``ignore`` prefix (the clock probes, the guest's
+    poll). Here they are a counter written in hex, the same sequence on every
+    server: the first party of a run is always ``0…01``-shaped, on the web's
+    bench and on the native one alike. The lengths stay those of the real ids'
+    rules (``_PID_RE``: 16-64, a resume needs >= 22; ``_LID_RE``: 8-32)."""
+    import itertools
+    import secrets as _secrets
+    import types
+
+    from neezer.webui import party as _party
+
+    counter = itertools.count(1)
+
+    def numbered(nbytes=16):
+        # 16 bytes -> 32 hex digits for a party, 12 -> 24 for a listener seat.
+        return "%0*x" % (2 * nbytes, next(counter))
+
+    _party.secrets = types.SimpleNamespace(token_urlsafe=numbered, token_hex=_secrets.token_hex)
+# -- end of party flags --
+
+
 # -- the track menu's wire contracts (docs/parity/06-track-actions.md) --------
 
 
@@ -1114,8 +1142,6 @@ def make_archived(app, clusters=40):
     how long the full neighbours rebuild takes."""
     import datetime
 
-    import numpy as np
-
     from neezer import similar
     from neezer.db import Track, TrackAnalysis, now
     from neezer.deezer import embedding as emb
@@ -1123,8 +1149,12 @@ def make_archived(app, clusters=40):
     styles = ["frenchcore", "techno", "house", "trance", "dnb", "hardstyle", "ambient",
               "pop", "rock", "jazz", "hiphop", "dubstep", "psytrance", "uptempo"]
     r = random.Random(11)
-    rs = np.random.RandomState(3)
-    centres = rs.randn(clusters, emb.V2_EMBED_DIM)
+    # Pure Python, not numpy: the server reads vectors back without it
+    # (setup.cfg `embedding`), and the jobs that seed `--archived` for the radio
+    # contract have none (run 50860705962: `No module named 'numpy'`).
+    rs = random.Random(3)
+    width = emb.V2_EMBED_DIM
+    centres = [[rs.gauss(0.0, 1.0) for _ in range(width)] for _ in range(clusters)]
     t0 = time.time()
     with app.app_context():
         base = now()
@@ -1149,9 +1179,9 @@ def make_archived(app, clusters=40):
                                                  "centroid": 1200 + 2500 * loud,
                                                  "fluxPeak": 0.2 + 0.7 * loud,
                                                  "entropy": 0.5 + 0.3 * loud})})
-            vec = centres[c] + rs.randn(emb.V2_EMBED_DIM) * 0.4
+            vec = [x + rs.gauss(0.0, 1.0) * 0.4 for x in centres[c]]
             os.makedirs(os.path.dirname(t.path), exist_ok=True)
-            emb.save_embedding(t, [float(x) for x in vec])
+            emb.save_embedding(t, vec)
         with Track._meta.database.atomic():
             for t, plays, last, created in rows:
                 Track.update(last_modification=1700000000, play_count=plays, last_play=last,
@@ -1509,6 +1539,15 @@ def main():
         "page of Historique (50), so « Charger plus » and the filters have rows to ask for",
     )
     # -- end of library flags --
+    # -- party wire contracts --
+    ap.add_argument(
+        "--party-ids",
+        action="store_true",
+        help="number the listen party's ids (party 0…01, seats after it) instead of drawing "
+        "them, so the web's and the native wire contracts name the same paths "
+        "(docs/parity/08-party-remote-misc.md)",
+    )
+    # -- end of party flags --
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
@@ -1659,6 +1698,8 @@ def main():
         seed_track_actions(app, ids, args.lost_upload, args.deezer_playlist)
     if args.history_events:
         seed_history_events(app, args.history_events)
+    if args.party_ids:
+        pin_party_ids()
     # Each request opens its own connection (web.py), as the server does.
     from neezer.db import close_connection
 

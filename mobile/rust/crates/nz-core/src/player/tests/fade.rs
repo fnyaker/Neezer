@@ -457,7 +457,11 @@ fn clearing_the_upcoming_rows_drops_the_preloaded_voice() {
     assert_eq!(after, None, "the removed row is still queued in the mixer");
     // And the end of the title is the end of the queue, not the removed row.
     let played = pump(&mut sink, 3.0);
-    let (_, high, _) = windows(&played, 440.0, 610.0);
+    // A window that holds the abrupt end of « low » leaks a little energy at
+    // every frequency (measured: 0.027 at 610 Hz beside 0.25 at 440): only a
+    // window of 610 Hz WITHOUT 440 is the removed row heard.
+    let (_, high, both) = windows(&played, 440.0, 610.0);
+    let high = high - both;
     assert_eq!(high, 0, "the removed row played at the end: {high} windows");
     player.shutdown();
 }
@@ -465,10 +469,11 @@ fn clearing_the_upcoming_rows_drops_the_preloaded_voice() {
 /// **« Suivant » onto the preloaded row asks the network nothing.** With the
 /// trim on and the next row's bounds not measured yet (`ready: false`), `load`
 /// primed the row on the `User` lane — one round trip on the phone's link —
-/// before promoting a voice that was already decoded. Old code: 1 request
-/// (`GET /api/audio/edges/high?db=-45`) after the tap; new: 0. The switch
-/// itself lands 2 buffers (20 ms) after the tap on both, on a loopback link
-/// where that round trip costs nothing — on a phone it is the link's RTT.
+/// before promoting a voice that was already decoded. The bench answers the
+/// bounds after 800 ms (a phone's bad link): the switch must not wait for
+/// them. The bounds the web asks again once the row is under way (its extra
+/// rung, `ready: false` being a miss) are asked beside the row, never in front
+/// of it. Old code: the switch waited the round trip; new: 2 buffers (20 ms).
 #[test]
 fn a_manual_next_onto_the_preloaded_row_asks_the_network_nothing() {
     let dir = TempDir::new("fade-next-prime");
@@ -490,6 +495,7 @@ fn a_manual_next_onto_the_preloaded_row_asks_the_network_nothing() {
     );
     let _ = pump_until_audio(&mut sink, &player, 30.0, 0.02);
     wait_preloaded(&player, &mut sink, "high", 5.0);
+    bench.delay_edges(800);
     let before = bench.requests();
     player.command(Command::Next, 2);
     let mut buffers = 0;
@@ -502,15 +508,18 @@ fn a_manual_next_onto_the_preloaded_row_asks_the_network_nothing() {
         .since(before)
         .iter()
         .map(Recorded::line)
-        .filter(|line| line.contains("/api/audio/edges/high") || line.contains("/api/stream/high"))
+        .filter(|line| line.contains("/api/stream/high"))
         .collect();
     println!(
-        "next onto the preloaded row: switched after {buffers} buffers of 10 ms, asked {asked:?}"
+        "next onto the preloaded row: switched after {buffers} buffers of 10 ms, streams {asked:?}"
     );
-    assert!(buffers < 300, "the skip never reached the speaker");
+    assert!(
+        buffers < 20,
+        "« Suivant » waited for the network before promoting the decoded voice: {buffers} buffers"
+    );
     assert!(
         asked.is_empty(),
-        "« Suivant » asked the network before promoting the decoded voice: {asked:?}"
+        "the decoded voice was opened again: {asked:?}"
     );
     player.shutdown();
 }

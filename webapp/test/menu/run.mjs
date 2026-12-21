@@ -27,6 +27,9 @@ const { check, state } = checker();
 
 const MENU = ".menu[role=menu]";
 const ITEMS = `${MENU} [role=menuitem]`;
+// ms: the longest exit the menu has (motion.js: 140 for the desktop popover, 90 for
+// the phone sheet, ContextMenu.svelte).
+const EXIT_MAX = 140;
 const STUB_ARTIST = "Amour 123";
 const STUB_SHOW = "Les Histoires du banc";
 
@@ -45,10 +48,10 @@ const TRACK = [
   "Aller à l'artiste",
   "Aller à l'album",
 ];
-const ENTITY_ALBUM = ["Lire", "Ouvrir", "Télécharger"];
-const ENTITY_PLAYLIST = ["Lire", "Ouvrir", "Télécharger"];
+const ENTITY_ALBUM = ["Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger"];
+const ENTITY_PLAYLIST = ["Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger"];
 const ENTITY_ARTIST = ["Lire", "Ouvrir", "Suivre"];
-const EPISODE = ["Lire ensuite", "Ajouter à la file", "Partager…", "Télécharger", "Ouvrir le podcast"];
+const EPISODE = ["Lire ensuite", "Ajouter à la file", "Marquer comme écouté", "Partager…", "Télécharger", "Ouvrir le podcast"];
 const PODCAST = ["S'abonner et ouvrir", "S'abonner"];
 
 const browser = await chromium.launch();
@@ -162,6 +165,29 @@ async function runView(width, height, phone) {
   });
   await page.waitForTimeout(300);
 
+  // Once the UPCOMING title changes, the player prepares it on timers of its
+  // own (Player.svelte, rule 1b): 3 s later the head and the stream of the next
+  // title, its /api/gains and /api/analyses; 4 s later POST /api/download
+  // {why: "prefetch"}, which Deezer-off answers 503 — and a 5xx makes
+  // lib/deezerhealth.js ask GET /api/deezer/status. quiet()'s 250 ms windows
+  // pass long before those timers fire, so they landed inside whichever menu
+  // was being measured (the queue's two rows, the home's artist). Arm this
+  // BEFORE the action that moves the upcoming title and await it after: it
+  // resolves on the archive prefetch's answer, the last link of that chain,
+  // and quiet() then lets its status check through. Waits on the event, not a
+  // clock; a menu that sends a request still shows up in the count.
+  const upcomingPrepared = () =>
+    page
+      .waitForRequest(
+        (r) => /\/api\/download$/.test(r.url()) && (r.postData() || "").includes("prefetch"),
+        { timeout: 20000 }
+      )
+      .then((r) => r.response())
+      .then(
+        () => quiet(),
+        (e) => check(false, `${tag}: the player prepares the upcoming title (prefetch)`, e.message)
+      );
+
   const goto = async (path, wait) => {
     await page.goto(base + "/app/" + path);
     if (wait) await page.waitForSelector(wait, { timeout: 40000 });
@@ -169,6 +195,25 @@ async function runView(width, height, phone) {
     await quiet();
   };
 
+  // The durations of the animations the menu and its scrim start from now on.
+  // Svelte plays them with element.animate(), which fires no animationstart.
+  const watchExit = () =>
+    page.evaluate(() => {
+      window.__menuExit = [];
+      if (window.__menuExitWatched) return;
+      window.__menuExitWatched = true;
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (frames, options) {
+        const a = animate.call(this, frames, options);
+        if (this.matches(".menu[role=menu], .backdrop")) window.__menuExit.push(a.effect.getComputedTiming().duration);
+        return a;
+      };
+    });
+  const gone = () =>
+    page.waitForSelector(MENU, { state: "detached", timeout: 3000 }).then(
+      () => true,
+      () => false
+    );
   const texts = () => page.$$eval(ITEMS, (els) => els.map((e) => e.textContent.trim()));
   const active = () =>
     page.evaluate(() => {
@@ -240,9 +285,17 @@ async function runView(width, height, phone) {
     check(extra.length === 0, `${tag} ${name}: opening it costs no request`, extra.join(" "));
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `menu-${tag}-${name.replace(/\W+/g, "-")}.png`) });
 
+    await watchExit();
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(180);
-    check((await page.locator(MENU).count()) === 0, `${tag} ${name}: Escape closes it`);
+    // Gone from the DOM once its exit transition ends: waited on, not timed (a
+    // fixed 180 ms failed once in four runs on a loaded machine). The 180 ms
+    // also held the exit SHORT (ContextMenu.svelte#menuMotion: a 200 ms exit
+    // failed it 16 times out of 16), so the transition's own length is asked
+    // instead: the same limit, and a busy machine does not change it.
+    const closed = await gone();
+    const exit = await page.evaluate(() => window.__menuExit);
+    check(exit.length > 0 && Math.max(...exit) <= EXIT_MAX, `${tag} ${name}: its exit is short`, `${exit.join(" ")} ms`);
+    check(closed, `${tag} ${name}: Escape closes it`);
     const back = await page.evaluate((s) => {
       const el = document.querySelector(s);
       const a = document.activeElement;
@@ -269,7 +322,7 @@ async function runView(width, height, phone) {
     const items = await texts();
     check(items[0] === first, `${tag} ${name}: the first item is the expected one`, `${items[0]} / ${first}`);
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(180);
+    await gone();
     const back = await page.evaluate((s) => {
       const el = document.querySelector(s);
       const a = document.activeElement;
@@ -373,6 +426,23 @@ async function runView(width, height, phone) {
   // 6. History: one event row and the summary's top titles. On a phone the
   //    windowed list starts below the summary, so it mounts its rows once the
   //    page is scrolled to it.
+  //    The summary counts the LAST 30 DAYS on the real clock
+  //    (neezer/webui/history.py#_summary), and the --recap seed ends on a fixed
+  //    day of the year (day 316, 12 November): from mid-December to the year's
+  //    end its top titles were empty and the « top titre » menu had nothing to open on. Two
+  //    listens reported now, through the player's own route, give the card a
+  //    title whatever the date (the seed is not idempotent: the phone pass adds
+  //    two more, still the same top title).
+  await page.evaluate(async (tid) => {
+    for (let i = 0; i < 2; i++) {
+      const r = await fetch("/api/listen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: tid, listened: 300 }),
+      });
+      if (!r.ok) throw new Error("listen refused: " + r.status);
+    }
+  }, ids.track);
   await goto("#/library/history", phone ? ".vlist" : ".ev");
   if (phone) {
     await page.locator(".vlist").scrollIntoViewIfNeeded();
@@ -459,6 +529,7 @@ async function runView(width, height, phone) {
     }
   }
   await goto("#/playlist/" + ids.small, "button.play[aria-label='Lire']");
+  const prepared = upcomingPrepared();
   await page.locator("button.play[aria-label='Lire']").first().click();
   await page.waitForTimeout(900);
   if (phone) {
@@ -470,6 +541,7 @@ async function runView(width, height, phone) {
   }
   await page.waitForSelector(".qitem", { timeout: 8000 });
   await page.waitForTimeout(500);
+  await prepared;
   await quiet();
   const queueRow = ".qitem[data-qi='1']";
   await surface({
@@ -526,10 +598,13 @@ async function runView(width, height, phone) {
     await page.waitForTimeout(250);
     const remove = page.locator(`${MENU} [role=menuitem]`, { hasText: "Retirer de la file" }).first();
     if ((await remove.count()) === 0) console.log("menu at action:", await texts());
+    // The removed row was the upcoming title: the player prepares the new one.
+    const preparedAgain = upcomingPrepared();
     await remove.click({ timeout: 5000 });
     await page.waitForTimeout(400);
     const after = await page.$$eval(".qitem .qt", (els) => els.map((e) => e.textContent.trim()));
     check(!after.includes(victim), `${tag} file d'attente: « Retirer de la file » removes that title`, victim);
+    await preparedAgain;
   }
 
   // A phone's full-screen player is a global overlay: close the sheet and the

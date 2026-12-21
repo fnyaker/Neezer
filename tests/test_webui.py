@@ -8515,11 +8515,16 @@ class GenreStudioTestCase(unittest.TestCase):
     # -- the extractor -----------------------------------------------------
 
     def _upload_extractor(self, name="model.onnx", data=b"pretend-onnx"):
-        return self.client.post(
-            "/api/genre/extractor",
-            data={"files": (io.BytesIO(data), name)},
-            content_type="multipart/form-data",
-        )
+        # The bytes are no model: with the `onnxruntime` extra installed they are
+        # rightly refused. What is tested here is the storing, on any machine.
+        with mock.patch(
+            "neezer.deezer.embedding.validate_model", return_value=(True, None)
+        ):
+            return self.client.post(
+                "/api/genre/extractor",
+                data={"files": (io.BytesIO(data), name)},
+                content_type="multipart/form-data",
+            )
 
     def test_extractor_writes_are_the_admin_s_alone(self):
         self._login("bob", "B0bbb")

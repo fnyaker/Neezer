@@ -355,6 +355,48 @@ class PartyTestCase(unittest.TestCase):
         self.assertEqual(s["v"], v)
         self.assertEqual(s["anchor"]["p"], 5)
 
+    def test_the_guests_keep_the_title_across_the_hosts_heartbeats(self):
+        """The heartbeat each client sends, read back as a guest sees it.
+
+        The SPA's (`host.js#heartbeat`, the wire contract `party/heartbeat`) is
+        `{"hb": 1}` alone. The native host used to serialize every field of its
+        publish type with `hb: true`: `"track": null` in the body makes it a
+        timeline, « nothing plays », and every guest lost the title ten seconds
+        into any steady track. That body is pinned here as what it does, so a
+        server change that would hide the client bug (or a client that sends it
+        again) is seen."""
+        pid = self._start()
+        t = self._track(write=False)
+        self.assertEqual(self._publish(pid, t, p=5).status_code, 200)
+        before = self.guest.get(f"/api/party/{pid}").get_json()
+        self.assertEqual(before["track"]["id"], str(t.id))
+        # The web's heartbeat, three times: the title, the line and the version
+        # stay exactly what the host published.
+        for _ in range(3):
+            self.assertEqual(self.host.post(f"/api/party/{pid}/state", json={"hb": 1}).status_code, 200)
+        after = self.guest.get(f"/api/party/{pid}").get_json()
+        self.assertEqual(after["track"], before["track"])
+        self.assertEqual(after["anchor"], before["anchor"])
+        self.assertTrue(after["playing"])
+        self.assertEqual(after["v"], before["v"])
+        # The old native heartbeat (`PartyPublish { hb: true, ..Default }`
+        # serialized field for field): the server reads it as an idle line.
+        old_native = {
+            "track": None,
+            "playing": False,
+            "buf": False,
+            "t": 0.0,
+            "p": 0.0,
+            "xfade": 0.0,
+            "next": None,
+            "norm": "",
+            "hb": True,
+        }
+        self.assertEqual(self.host.post(f"/api/party/{pid}/state", json=old_native).status_code, 200)
+        cleared = self.guest.get(f"/api/party/{pid}").get_json()
+        self.assertIsNone(cleared["track"], "a body naming `track` is a timeline, not a heartbeat")
+        self.assertFalse(cleared["playing"])
+
     # -- listeners & clock ----------------------------------------------------------
 
     def test_listeners_join_report_and_leave(self):

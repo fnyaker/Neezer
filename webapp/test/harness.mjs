@@ -36,7 +36,14 @@ export async function startServer(extra = []) {
   // so a bench never has to replace neezer/webui/dist another agent is using.
   const dist = process.env.DIST ? ["--dist", resolve(process.env.DIST)] : [];
   const srv = spawn(py, [join(repo, "tools/perf_api.py"), "--runs", "1", "--serve", ...dist, ...extra], {
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  // The server's last words, kept (bounded) for the one case they matter: it
+  // died before READY, and « server exited » alone named no cause (run
+  // 50860705963). Drained always, so a chatty server never blocks on a full pipe.
+  let said = "";
+  srv.stderr.on("data", (d) => {
+    said = (said + d).slice(-4000);
   });
   const ready = await new Promise((res, rej) => {
     let buf = "";
@@ -45,7 +52,9 @@ export async function startServer(extra = []) {
       const m = buf.match(/READY (\d+) (.*)\n/);
       if (m) res({ port: +m[1], ids: JSON.parse(m[2]) });
     });
-    srv.on("exit", () => rej(new Error("server exited")));
+    srv.on("exit", (code, signal) =>
+      rej(new Error(`server exited (${signal || code}) before READY:\n${said.trim() || "(nothing on stderr)"}`))
+    );
   });
   // `stop` is fire-and-forget (a `process.on("exit")` handler cannot await) and
   // a promise at the same time, for the callers that want to see the server go.

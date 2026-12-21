@@ -108,14 +108,20 @@
   $: rows = (() => {
     if (!tree) return [];
     const out = [];
-    const walk = (name, depth, path, parent, weight) => {
+    // `above`: the genres over this row. One met again on its own path (a
+    // cycle) is drawn closed, else a search, which shows every branch open,
+    // would recurse without end (the same guard as expandAll's `seen`).
+    const walk = (name, depth, path, parent, weight, above) => {
       if (shown && !shown.has(name)) return;
       const list = kids.get(name) || [];
-      const open = shown ? true : expanded.has(path);
+      const open = !above.has(name) && (shown ? true : expanded.has(path));
       out.push({ key: path, name, depth, parent, weight, count: list.length, open, multi: (parentsOf.get(name) || []).length > 1 });
-      if (open) for (const k of list) walk(k.name, depth + 1, path + "/" + k.name, name, k.weight);
+      if (open) {
+        const next = new Set(above).add(name);
+        for (const k of list) walk(k.name, depth + 1, path + "/" + k.name, name, k.weight, next);
+      }
     };
-    for (const r of tree.roots) walk(r, 0, r, null, 1);
+    for (const r of tree.roots) walk(r, 0, r, null, 1, new Set());
     return out;
   })();
 

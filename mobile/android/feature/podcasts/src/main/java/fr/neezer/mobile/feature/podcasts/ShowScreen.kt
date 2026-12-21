@@ -99,7 +99,9 @@ fun ShowEntry(
     isAdmin: Boolean = androidx.compose.runtime.remember { AppPodcasts.isAdmin() },
 ) {
     val scope = rememberCoroutineScope()
-    val model = remember(service, player, scope) { service?.let { ShowModel(it, player, scope) } }
+    val model = remember(service, player, scope, isAdmin) {
+        service?.let { ShowModel(it, player, scope, admin = isAdmin) }
+    }
     LaunchedEffect(model, id) { model?.load(id) }
     if (model == null) {
         CoreUnavailable(modifier = modifier)
@@ -123,12 +125,10 @@ fun ShowEntry(
         active = sheetOpen && snapshot?.current?.key == state.sheet,
     )
 
-    // The panel's poll: while this episode is being transcribed and the sheet is
-    // open, one `limit=1` read each 10 s (`TranscriptPanel#poll`).
-    LaunchedEffect(state.sheet) {
-        val sheet = state.sheet ?: return@LaunchedEffect
-        model.watchTranscript(sheet)
-    }
+    // The panel's own poll (`TranscriptModel.watch`, `TranscriptPanel#poll`,
+    // 10 s) follows an open episode, and the page's 15 s re-read
+    // (`watchShowTranscripts`) its rows' chips: a second `limit=1` loop here
+    // doubled the panel's requests (docs/parity/05-podcasts.md row 33).
 
     ShowScreen(
         state = state,
@@ -231,6 +231,10 @@ internal fun openEpisodeMenu(card: uniffi.nz_ffi.EpisodeData, nav: NzNavigator, 
             episode = true,
             episodePlaying = playingThis,
             channelId = card.channelId.ifBlank { null },
+            // The row shows « Terminé » or its resume bar, so the verb that
+            // changes it is offered (`buildEpisodeMenu`).
+            episodeHeard = card.position?.finished == true,
+            markHeard = { heard -> model.markHeard(card.id, heard) },
             markPosition = if (playingThis) {
                 { model.addMarker(card.id, player.position()?.positionS ?: 0.0) }
             } else {

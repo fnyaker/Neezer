@@ -1,5 +1,6 @@
 package fr.neezer.mobile.feature.trackactions
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -37,6 +39,7 @@ import fr.neezer.mobile.designsystem.CoverImage
 import fr.neezer.mobile.designsystem.Icon
 import fr.neezer.mobile.designsystem.NzButton
 import fr.neezer.mobile.designsystem.NzButtonKind
+import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
@@ -61,10 +64,12 @@ private const val NARROW_WIDTH = 560
  * choose, and the swap happens EVERYWHERE on the server (one job), so it survives
  * closing the app.
  *
- * What is deliberately not here (each needs a component this lot does not own):
- * the audition (an audio path belongs to the player's lot — a silent button would
- * be a bug), « Importer mon fichier » (MB8's upload flow), and the fallback
- * search's source names (Réglages → Sources is MB16's).
+ * Each candidate can be HEARD first (« Écouter », `replace.js#togglePreview`:
+ * its own stream at the person's quality and loudness, never the app's queue),
+ * and « Importer mon fichier » sends the person's own file and lets it stand in
+ * (`#onFile`). Both buttons exist only where the host gave them a player and a
+ * picker. What is not here: the fallback search's source names (Réglages →
+ * Sources is MB16's).
  */
 @Composable
 fun ReplaceSheet(
@@ -75,6 +80,8 @@ fun ReplaceSheet(
     onDelete: () -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
+    onAudition: (ReplaceCandidate) -> Unit = {},
+    onImport: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val replace = state.replace ?: return
@@ -134,6 +141,12 @@ fun ReplaceSheet(
                                     candidate = candidate,
                                     busy = replace.busy,
                                     onCommit = { onCommit(candidate) },
+                                    playing = replace.previewing == candidate.key,
+                                    onAudition = if (replace.canAudition) {
+                                        { onAudition(candidate) }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
                         }
@@ -157,6 +170,17 @@ fun ReplaceSheet(
                     kind = NzButtonKind.Secondary,
                     glyph = NzGlyph.Search,
                     onClick = onFallbacks,
+                )
+            }
+
+            // The second answer: the person's own file (the footer's first line).
+            if (replace.canImport) {
+                NzButton(
+                    text = if (replace.uploading) "Import…" else "Importer mon fichier",
+                    kind = NzButtonKind.Secondary,
+                    glyph = NzGlyph.Upload,
+                    enabled = !replace.busy && !replace.uploading,
+                    onClick = onImport,
                 )
             }
 
@@ -250,16 +274,35 @@ private fun CandidateRow(
     candidate: ReplaceCandidate,
     busy: Boolean,
     onCommit: () -> Unit,
+    playing: Boolean = false,
+    onAudition: (() -> Unit)? = null,
 ) {
     val colors = Sillon.colors
+    val motion = Sillon.motion
+    // `.cand.playing`: the row heard is marked, and the mark fades in and out.
+    val wash by animateColorAsState(
+        targetValue = if (playing) colors.s2 else Color.Transparent,
+        animationSpec = motion.tween(NzDur.Fast),
+        label = "nz-replace-heard",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(wash, RoundedCornerShape(NzRadius.chip))
             .sizeIn(minHeight = NzMinTouchTarget + 8.dp)
             .padding(horizontal = NzSpacing.xs, vertical = NzSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
     ) {
+        if (onAudition != null) {
+            NzIconButton(
+                glyph = if (playing) NzGlyph.Pause else NzGlyph.Play,
+                contentDescription = if (playing) "Arrêter l'écoute" else "Écouter",
+                onClick = onAudition,
+                size = 16.dp,
+                selected = playing,
+            )
+        }
         CoverImage(url = candidate.cover, sizeDp = 40.dp, seed = candidate.id)
         Column(modifier = Modifier.weight(1f)) {
             Row(

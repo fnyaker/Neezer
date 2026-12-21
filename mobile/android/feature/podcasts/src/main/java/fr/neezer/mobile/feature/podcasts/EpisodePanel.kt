@@ -137,7 +137,15 @@ fun EpisodePanelSheet(
         val model = remember(episode.id, service, scope) {
             service?.let { TranscriptModel(it, scope) }
         }
-        LaunchedEffect(model, episode) { model?.open(episode.id, episode.transcript?.status) }
+        // `initialTarget`: the episode playing opens on the page of its playhead
+        // (`?limit=200&at=<s>`), any other on the first one. Read once, at the
+        // open: the position moving must not reopen the panel.
+        val openAt = if (isCurrent && positionS > 0.0) positionS else null
+        LaunchedEffect(model, episode) { model?.open(episode.id, episode.transcript?.status, openAt) }
+        // While it plays, the page turns with the voice (`pageTurnAt`).
+        LaunchedEffect(model, isCurrent, positionS.toLong()) {
+            if (isCurrent) model?.followVoice(positionS)
+        }
 
         EpisodePanelBody(
             episode = episode,
@@ -763,7 +771,21 @@ class TranscriptModel(
     private var searchJob: Job? = null
 
     /** Opens an episode: the copy first (0 requests), then the page it covers. */
-    fun open(episodeId: String, knownStatus: String?) {
+    fun open(episodeId: String, knownStatus: String?) = open(episodeId, knownStatus, null)
+
+    /**
+     * Opens an episode (`TranscriptPanel#openPanel`): the copy first (0
+     * requests), then, by the status the card carries:
+     *
+     * - `queued`: nothing (the poll follows it);
+     * - `none`: NO request unless this device keeps a copy (then the page
+     *   that copy is, by its offset) — the old model asked the server for a
+     *   page the card already said did not exist;
+     * - otherwise the page that covers [at] (`initialTarget`: the playhead of
+     *   the episode playing, `?limit=200&at=<s>`), else the first one
+     *   (`?offset=0&limit=200`).
+     */
+    fun open(episodeId: String, knownStatus: String?, at: Double?) {
         if (_state.value.episodeId == episodeId) {
             // The show model moved the episode's status (start, stop, delete): the
             // panel follows it instead of keeping the one it opened with.
@@ -773,21 +795,31 @@ class TranscriptModel(
         job?.cancel()
         watchJob?.cancel()
         searchJob?.cancel()
-        _state.value = State(episodeId = episodeId, status = knownStatus ?: "none", loading = true)
+        val known = knownStatus ?: "none"
+        val target = at?.takeIf { it.isFinite() && it > 0.0 }
+        _state.value = State(episodeId = episodeId, status = known, loading = true)
         if (active(_state.value.status)) watch()
         job = scope.launch {
-            val cached = runCatching { service.cachedTranscript(episodeId, pageSize, 0, 0.0) }
+            val cached = runCatching { service.cachedTranscript(episodeId, pageSize, 0, target ?: 0.0) }
                 .getOrNull()
             if (cached != null) {
                 apply(cached, cached = true)
             }
-            if (_state.value.status == "queued") {
+            if (known == "queued") {
                 _state.update { it.copy(loading = false, version = it.version + 1) }
+                return@launch
+            }
+            if (known == "none") {
+                if (cached == null) {
+                    _state.update { it.copy(loading = false, version = it.version + 1) }
+                    return@launch
+                }
+                load(offset = cached.offset.toInt(), at = null, skipCache = true)
                 return@launch
             }
             // The copy was ALREADY applied above: asking for it twice would be
             // two disk reads for one page (`transcriptcache.js` reads it once).
-            load(offset = 0, at = null, skipCache = true)
+            load(offset = 0, at = target, skipCache = true)
         }
     }
 
@@ -807,7 +839,8 @@ class TranscriptModel(
             }
             if (cached != null) apply(cached, cached = true)
             try {
-                val page = service.transcript(episodeId, pageSize, offset, at, null)
+                // `loadPage`: `{limit, at}` OR `{limit, offset}`, never both.
+                val page = service.transcript(episodeId, pageSize, if (at != null) null else offset, at, null)
                 apply(page, cached = false)
             } catch (error: CancellationException) {
                 throw error
@@ -859,7 +892,9 @@ class TranscriptModel(
             delay(searchDelayMs)
             _state.update { it.copy(searching = true, searchFailure = null, version = it.version + 1) }
             try {
-                val page = service.transcript(episodeId, 100, 0, null, term)
+                // `runSearch`: `?limit=100&q=` — no `offset` (the old model sent
+                // `offset=0` beside it).
+                val page = service.transcript(episodeId, 100, null, null, term)
                 if (_state.value.query.trim() != term) return@launch
                 _state.update {
                     it.copy(
@@ -901,6 +936,28 @@ class TranscriptModel(
         }
     }
 
+    /**
+     * `pageTurnAt` (`lib/transcript.js:172`), while the panel follows the
+     * episode playing: once the voice is past the page's last line (its end +
+     * 2 s) with lines after it, or before its first line on a later page, ONE
+     * `GET …/transcript?limit=200&at=<s>` for the page that holds it — once
+     * per page (`turnFrom`), never while a page or a search is loading.
+     */
+    fun followVoice(seconds: Double) {
+        val state = _state.value
+        if (state.loading || state.searching2 || !state.hasText) return
+        val turn = pageTurnAt(state.segments, state.offset, state.total, seconds) ?: run {
+            turnFrom = -1
+            return
+        }
+        if (turnFrom == state.offset) return
+        turnFrom = state.offset
+        load(offset = state.offset, at = turn)
+    }
+
+    /** The page a turn was asked from (`turnFrom`): one request per page left. */
+    private var turnFrom = -1
+
     /** The panel's `poll`: the status only (`limit=1`). */
     fun pollStatus() {
         val episodeId = _state.value.episodeId
@@ -909,9 +966,17 @@ class TranscriptModel(
             val page = runCatching {
                 service.transcript(episodeId, 1, 0, null, null)
             }.getOrNull() ?: return@launch
-            val hadText = _state.value.hasText
+            val before = _state.value
             _state.update { it.copy(status = page.status, version = it.version + 1) }
-            if (page.status == "ready" && !hadText) load(offset = 0, at = null)
+            // `poll`: a job that just finished loads the page the panel is on;
+            // one still running whose text has started (`done_ms`, `total`)
+            // shows its first lines instead of « en cours » alone.
+            val running = page.status == "running" || page.status == "leased"
+            if (page.status == "ready" && before.status != "ready") {
+                load(offset = before.offset, at = null)
+            } else if (running && !before.hasText && (page.doneMs > 0uL || page.total > 0u)) {
+                load(offset = 0, at = null)
+            }
         }
     }
 
@@ -1263,4 +1328,24 @@ internal fun indexAt(segments: List<TranscriptSegmentData>, seconds: Double): In
         if (segment.start <= seconds) found = index
     }
     return found
+}
+
+/**
+ * `pageTurnAt` (`lib/transcript.js:172`), ported: where the panel must turn its
+ * page while listening (the `at` of the request), or `null` to stay.
+ */
+internal fun pageTurnAt(
+    segments: List<TranscriptSegmentData>,
+    offset: Int,
+    total: Int,
+    seconds: Double,
+    slack: Double = 2.0,
+): Double? {
+    if (segments.isEmpty() || !seconds.isFinite()) return null
+    val lastEnd = segments.last().end
+    val firstStart = segments.first().start
+    val from = offset.coerceAtLeast(0)
+    if (seconds > lastEnd + slack && from + segments.size < total) return seconds
+    if (seconds < firstStart - slack && from > 0) return seconds
+    return null
 }

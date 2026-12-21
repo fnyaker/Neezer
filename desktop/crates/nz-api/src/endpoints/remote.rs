@@ -88,12 +88,19 @@ impl Api {
 
     /// `POST /api/party/<id>/state` — the host's timeline (clock, position, the
     /// next handover, the normalisation level), published on the output clock's
-    /// own beat. A heartbeat is the same route with `hb: true` and no track.
+    /// own beat. A heartbeat is the same route with `{"hb": 1}` ALONE: the body
+    /// is [`PartyPublish::wire`], the SPA's own three shapes, because the server
+    /// reads any body naming `track` as a timeline (a heartbeat serialized field
+    /// for field cleared the guests' title).
     ///
     /// The answer is the host's own view (`_host_view`), which is `Party`.
     pub async fn party_publish(&self, id: &str, state: &PartyPublish) -> Result<Party, ApiError> {
-        self.send_json(Method::POST, &format!("/party/{}/state", encode(id)), state)
-            .await
+        self.send_json(
+            Method::POST,
+            &format!("/party/{}/state", encode(id)),
+            &state.wire(),
+        )
+        .await
     }
 
     /// `GET /api/party/<id>` — the timeline a GUEST polls, no session needed
@@ -116,6 +123,31 @@ impl Api {
                 query(&[
                     ("l", listener.map(str::to_owned)),
                     ("q", quality_ms.map(|ms| ms.to_string())),
+                    ("st", state.map(str::to_owned)),
+                ])
+            ),
+        )
+        .await
+    }
+
+    /// [`Api::party_state`] with the sync estimate as the SPA writes it
+    /// (`guest.js#poll`: `spread.toFixed(1)`, `?q=2.4`): the host's list shows
+    /// « ±2.4 ms », and the whole-number form sent « ±2.0 ms » for 2.4.
+    pub async fn party_poll(
+        &self,
+        id: &str,
+        listener: Option<&str>,
+        quality_ms: Option<f64>,
+        state: Option<&str>,
+    ) -> Result<PartyState, ApiError> {
+        let path = format!("/party/{}", encode(id));
+        self.fetch(
+            Lane::User,
+            &format!(
+                "{path}{}",
+                query(&[
+                    ("l", listener.map(str::to_owned)),
+                    ("q", quality_ms.map(|ms| format!("{:.1}", ms.max(0.0)))),
                     ("st", state.map(str::to_owned)),
                 ])
             ),

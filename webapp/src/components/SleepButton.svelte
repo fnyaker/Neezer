@@ -13,6 +13,7 @@
     sleepAtTrackEnd,
     cancelSleep,
     leftLabel,
+    sleepName as name,
   } from "../lib/sleep.js";
   import Icon from "./Icon.svelte";
 
@@ -41,8 +42,6 @@
   onDestroy(() => iv !== null && clearInterval(iv));
 
   $: label = leftLabel($sleepTimer, now);
-
-  const name = (m) => (m < 60 ? `${m} minutes` : m === 60 ? "1 heure" : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`);
 
   function pick(m) {
     sleepIn(m);

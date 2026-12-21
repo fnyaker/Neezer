@@ -31,7 +31,9 @@ fun PlayerEpisodePanel(
     isAdmin: Boolean = remember { AppPodcasts.isAdmin() },
 ) {
     val scope = rememberCoroutineScope()
-    val model = remember(service, player, scope) { service?.let { ShowModel(it, player, scope) } }
+    val model = remember(service, player, scope, isAdmin) {
+        service?.let { ShowModel(it, player, scope, admin = isAdmin, watchShow = false) }
+    }
     val show = channelId?.takeIf { it.isNotBlank() }
     LaunchedEffect(model, show) { if (show != null) model?.load(show) }
     val state = model?.state?.collectAsState()?.value
@@ -39,7 +41,8 @@ fun PlayerEpisodePanel(
     LaunchedEffect(model, episodeId, ready) {
         if (ready) model?.openRequested(episodeId, transcript = false)
     }
-    LaunchedEffect(model, episodeId) { model?.watchTranscript(episodeId) }
+    // The transcript panel's own 10 s poll follows this episode
+    // (`TranscriptModel.watch`): a second loop here doubled it (row 33).
     val snapshot by rememberPlayerState(player, active = true)
     val playingThis = snapshot?.current?.key == episodeId
     val position by rememberPosition(player = player, active = playingThis)

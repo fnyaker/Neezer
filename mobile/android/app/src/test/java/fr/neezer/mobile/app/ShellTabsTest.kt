@@ -324,6 +324,37 @@ class ShellTabsTest {
         rule.onNodeWithContentDescription("Accueil").assertIsSelected()
     }
 
+    /**
+     * The tab already shown, tapped again, names itself to its page
+     * (`NzTabReselect`), which goes back to its top; a tap on another tab only
+     * moves the pager. Before, the re-tap animated the pager to the page it was
+     * on: nothing happened.
+     */
+    @Test
+    fun reTappingTheShownTabAsksItsPageBackToTheTop() {
+        val got = mutableListOf<String>()
+        val listener = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+            fr.neezer.mobile.designsystem.NzTabReselect.reselections.collect { got += it }
+        }
+        try {
+            shell()
+            rule.onNodeWithContentDescription("Accueil").performClick()
+            settle()
+            assertEquals(listOf(fr.neezer.mobile.designsystem.NzTabReselect.HOME), got)
+            rule.onNodeWithContentDescription("Biblio").performClick()
+            settle()
+            assertEquals("a move to another tab is not a re-tap", 1, got.size)
+            rule.onNodeWithContentDescription("Biblio").performClick()
+            settle()
+            assertEquals(
+                listOf(fr.neezer.mobile.designsystem.NzTabReselect.HOME, fr.neezer.mobile.designsystem.NzTabReselect.LIBRARY),
+                got,
+            )
+        } finally {
+            listener.cancel()
+        }
+    }
+
     @Test
     fun settingsIsTheLastItemAndSelectsNoTab() {
         shell()

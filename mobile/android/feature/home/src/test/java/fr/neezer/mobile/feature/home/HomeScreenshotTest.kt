@@ -14,10 +14,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzMotion
@@ -29,6 +33,7 @@ import fr.neezer.mobile.designsystem.inPlaceSpecs
 import fr.neezer.mobile.testkit.ScreenGoldenRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -125,6 +130,22 @@ class HomeGoldenTest {
      * blocs. JH2 a mis la barre du SPA au-dessus du héros : le premier bloc est
      * la barre (`TopBar.svelte` above `HomeHero`), le héros la suit à 32 dp.
      */
+    /**
+     * A chosen style's « × » pill under « Flow autour de » keeps its 36 dp look,
+     * but its TARGET is the app's minimum (48 dp): it was 36 dp before.
+     */
+    @Test
+    fun aChosenStylesRemovePillIsAFullTarget() {
+        render()
+        rule.composeRule.waitForIdle()
+        val pill = rule.composeRule
+            .onNode(hasClickAction() and hasContentDescription("Retirer Techno"))
+            .getUnclippedBoundsInRoot()
+        println("MEASURE pill Techno: ${pill.width.value}x${pill.height.value}dp")
+        assertTrue("height ${pill.height.value}", pill.height.value >= 48f - 0.5f)
+        assertTrue("width ${pill.width.value}", pill.width.value >= 48f - 0.5f)
+    }
+
     @Test
     fun thePageMarginsAndSectionRhythm() {
         render()

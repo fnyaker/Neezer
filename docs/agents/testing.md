@@ -286,6 +286,17 @@ APIC cover, Ogg Opus) — four share tests called `ffprobe` and failed there on 
 dev machine had it. A browser bench may use `ffprobe`: the webapp phone-benches job copies it from
 the same static image.
 
+## A « 0 request » window opens after the player's own timers (2026-12-21)
+
+A change of UPCOMING title arms timers in `Player.svelte`: 3 s later the next title's stream,
+`/api/gains` and `/api/analyses`, 4 s later `POST /api/download {why: "prefetch"}`, whose 503 (Deezer
+off) triggers `GET /api/deezer/status`. A « no request for 250 ms » wait passes before they fire:
+`test/menu/run.mjs` blamed 3-5 of its 32 menus for them, a different set each run. Wait for the
+chain's LAST event (the prefetch's answer, armed before the click), never filter those routes out: a
+menu made to send `/api/gains` must still fail 32 of 32. And a seed dated inside the year leaves a
+« 30 derniers jours » card empty at the year's end: report the listens the check needs, now.
+An exit's length is read off `element.animate()`, not timed (200 ms fails, 90/140 pass, any load).
+
 ## A log that is read in slices keeps its seam (2026-12-20)
 
 A bench that empties its sample log (`read()` = `splice(0)`) and then acts loses any change that
@@ -366,6 +377,10 @@ browser's did. So a parity claim is a CONTRACT:
   both halves compare the sorted lines (`sortedLines` in `run.mjs`, `common/mod.rs`). The order
   between lanes is then NOT proven. A contract that holds a cursor needs a fixed-clock seed
   (`perf_api.py --history-events N`, listens dated 2025-06-01).
+- **A failure contract forces a 500, never a 503** (lot z6): the web retries a GET 4× on 502/503/504 and
+  native 3×, so the two sequences cannot match on a 503 (`podcasts/open-show-failed`).
+- **A fault cannot carry `Retry-After`** (`tools/wirelog.py#Faults` has no header): a 429 retry-once path
+  has no contract and is proven on the JVM only, until the fault rule can send the header.
 - **A cold contract clears the browser cache first**: CDP `Network.clearBrowserCache` before
   recording (`actions/search.mjs`); otherwise every line carries `If-None-Match` from the boot
   while a fresh device has none (nz-api validators live in memory).
