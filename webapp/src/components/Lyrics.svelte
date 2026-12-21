@@ -1,7 +1,7 @@
 <script>
   import { onMount, tick } from "svelte";
   import { trackLyrics, activeLyricIndex } from "../lib/lyrics.js";
-  import { current } from "../lib/stores.js";
+  import { current, player, seekTo } from "../lib/stores.js";
   import { playable } from "../lib/ladder.js";
   import { trackKey } from "../lib/trackkey.js";
   import { followScroll } from "../lib/scroll.js";
@@ -50,15 +50,31 @@
     cardOpen = true;
   }
 
+  // A tap on a synced line plays from it — Spotify's, Apple Music's and
+  // Musixmatch's gesture on the same words. The line lights up at once: the
+  // progress moves with the seek, and the active line is read off it.
+  function jump(line) {
+    if (!ready || !Number.isFinite(line?.time)) return;
+    heldUntil = 0; // the words follow the voice again, from here
+    const t = Math.max(0, line.time / 1000);
+    player.setProgress(t, $player.duration);
+    seekTo.set(t);
+  }
+
   let box;
   let firstFollow = true;
+  // Reading ahead by hand is not fought: the words stay where the finger or the
+  // wheel left them for HAND_MS, then the next line brings them back.
+  const HAND_MS = 5000; // react-lrc's own default
+  let heldUntil = 0;
+  const byHand = () => (heldUntil = performance.now() + HAND_MS);
   // Keep the active synced line in view as playback advances (centred-ish so
   // the upcoming lines are visible below). Jump without animation the first
   // time (on open), then smoothly afterwards — and `scrollBehavior()` (P18) is
   // the one owner of "smooth": reduced motion and eco jump at once.
   $: follow(activeIdx);
   async function follow(i) {
-    if (i < 0 || !box) return;
+    if (i < 0 || !box || performance.now() < heldUntil) return;
     await tick();
     const el = box.querySelector("li.active");
     if (!el) return;
@@ -66,7 +82,7 @@
     firstFollow = false;
   }
   // Reset the "instant first jump" when the track (lyrics) changes.
-  $: lyrics, (firstFollow = true);
+  $: lyrics, ((firstFollow = true), (heldUntil = 0));
   // A view mounted MID-TRACK (the desktop's left column appears when the window
   // grows, the phone's sheet opens late, the queue card switches back to
   // Paroles) already has an active line: scroll to it now instead of waiting
@@ -76,7 +92,7 @@
 </script>
 
 <div class="lyrics-wrap" class:floating in:fadeIn>
-  <div class="lyrics" class:empty-state={!lyrics} bind:this={box}>
+  <div class="lyrics" class:empty-state={!lyrics} bind:this={box} on:wheel|passive={byHand} on:touchmove|passive={byHand}>
     {#if !lyrics}
       <p class="muted empty" role="status">
         {ready ? "Paroles indisponibles pour ce titre." : "Chargement des paroles…"}
@@ -84,7 +100,9 @@
     {:else if lyrics.synced && lyrics.synced.length}
       <ul class="synced">
         {#each lyrics.synced as line, i}
-          <li class:active={i === activeIdx}>{line.text || "• • •"}</li>
+          <li class:active={i === activeIdx}>
+            <button type="button" class="ln" on:click={() => jump(line)}>{line.text || "• • •"}</button>
+          </li>
         {/each}
       </ul>
     {:else}
@@ -155,6 +173,30 @@
   .synced li.active {
     color: var(--ac-text);
     font-size: 1.3rem;
+  }
+  /* The line is a button only to be tapped: it looks like the words. */
+  .ln {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+    text-align: inherit;
+    cursor: pointer;
+  }
+  .ln:focus-visible {
+    outline: 2px solid var(--ac-text);
+    outline-offset: 2px;
+  }
+  @media (hover: hover) {
+    .synced li:not(.active):hover {
+      color: var(--tx);
+    }
   }
   .lyrics > p {
     margin: 28px 8px;

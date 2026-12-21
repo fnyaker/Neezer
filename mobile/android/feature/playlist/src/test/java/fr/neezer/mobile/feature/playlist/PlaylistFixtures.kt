@@ -247,6 +247,10 @@ class FakeRows(
     var all: List<TrackRow> = initial
         private set
     private var filter = ""
+    // As the core keeps them (`lists::reorder`): a view over the list, which
+    // stays until another is asked for. The list itself never changes order.
+    private var by = PlaylistSort.Position
+    private var descending = false
     private var version = 1L
 
     override val handle: ListHandle? = null
@@ -266,12 +270,19 @@ class FakeRows(
         private set
 
     private fun visible(): List<TrackRow> {
-        if (filter.isEmpty()) return all
-        return all.filter { row ->
+        val kept = if (filter.isEmpty()) all else all.filter { row ->
             row.title.contains(filter, ignoreCase = true) ||
                 row.artists.contains(filter, ignoreCase = true) ||
                 row.album.contains(filter, ignoreCase = true)
         }
+        val sorted = when (by) {
+            PlaylistSort.Position, PlaylistSort.Added -> kept
+            PlaylistSort.Title -> kept.sortedBy { it.title }
+            PlaylistSort.Artist -> kept.sortedBy { it.artists }
+            PlaylistSort.Album -> kept.sortedBy { it.album }
+            PlaylistSort.Duration -> kept.sortedBy { it.durationS }
+        }
+        return if (descending) sorted.reversed() else sorted
     }
 
     override fun len(): Int = visible().size
@@ -285,15 +296,8 @@ class FakeRows(
     }
 
     override fun sort(by: PlaylistSort, descending: Boolean): Int {
-        val sorted = when (by) {
-            PlaylistSort.Position -> all
-            PlaylistSort.Title -> all.sortedBy { it.title }
-            PlaylistSort.Artist -> all.sortedBy { it.artists }
-            PlaylistSort.Album -> all.sortedBy { it.album }
-            PlaylistSort.Duration -> all.sortedBy { it.durationS }
-            PlaylistSort.Added -> all
-        }
-        all = if (descending) sorted.reversed() else sorted
+        this.by = by
+        this.descending = descending
         version += 1
         return len()
     }

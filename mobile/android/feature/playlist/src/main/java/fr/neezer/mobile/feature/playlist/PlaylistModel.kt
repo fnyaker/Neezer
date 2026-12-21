@@ -86,6 +86,8 @@ class PlaylistModel(
      * on a plain JVM).
      */
     private val writeScope: CoroutineScope = NzWrites.scope,
+    /** The order each playlist was last read in, on this device. */
+    private val orders: PlaylistOrders = NoPlaylistOrders,
     /** How many times another surface changed playlist `id` ([NzLibrary.playlistVersion]). */
     private val changedElsewhere: (String) -> Long = NzLibrary::playlistVersion,
 ) {
@@ -222,7 +224,9 @@ class PlaylistModel(
     fun start(id: String) {
         if (id.isEmpty()) return
         if (id == _state.value.id && _state.value.page != null) return
-        _state.value = State(id = id)
+        val (sort, descending) = orders.read(id)
+        beforeEdit = null
+        _state.value = State(id = id, sort = sort, descending = descending)
         seenElsewhere = changedElsewhere(id)
         load()
     }
@@ -498,7 +502,15 @@ class PlaylistModel(
                 editing = it.editing && sort == PlaylistSort.Position && it.query.isBlank(),
             )
         }
+        orderChosen()
         applyProjection()
+    }
+
+    /** The person's own choice: kept, and « Terminé » has no older one to go back to. */
+    private fun orderChosen() {
+        beforeEdit = null
+        val state = _state.value
+        orders.save(state.id, state.sort, state.descending)
     }
 
     fun toggleDirection() {
@@ -507,6 +519,7 @@ class PlaylistModel(
         // reversing the view leaves it, and the pending order is sent first.
         _state.update { it.copy(descending = !it.descending, editing = false) }
         if (wasEditing) flushOrder()
+        orderChosen()
         applyProjection()
     }
 
@@ -539,14 +552,43 @@ class PlaylistModel(
         }
     }
 
-    /** « Modifier » / « Terminé » — the drag mode, only in the natural order. */
+    /** The view « Modifier » was pressed on, given back by « Terminé ». */
+    private var beforeEdit: Pair<PlaylistSort, Boolean>? = null
+
+    /**
+     * « Modifier » / « Terminé » — the drag mode, only in the natural order: from
+     * a sorted or a searched view it goes back to that order by itself, and the
+     * handles come once the rows ARE in it (a drag's index names the row the
+     * server has there). « Terminé » gives the sorted view back.
+     */
     fun toggleEdit() {
         val state = _state.value
         if (!state.editable) return
-        val next = !state.editing
-        if (next && !state.manualView) return
-        _state.update { it.copy(editing = next) }
-        if (!next) flushOrder()
+        if (state.editing) {
+            val back = beforeEdit
+            beforeEdit = null
+            _state.update {
+                it.copy(
+                    editing = false,
+                    sort = back?.first ?: it.sort,
+                    descending = back?.second ?: it.descending,
+                )
+            }
+            flushOrder()
+            if (back != null) applyProjection()
+            return
+        }
+        if (state.manualView) {
+            beforeEdit = null
+            _state.update { it.copy(editing = true) }
+            return
+        }
+        beforeEdit = state.sort to state.descending
+        _state.update { it.copy(sort = PlaylistSort.Position, descending = false, query = "") }
+        applyProjection {
+            // Another choice made meanwhile (a sort, a search, another page) wins.
+            _state.update { it.copy(editing = it.id == state.id && it.manualView && it.editable) }
+        }
     }
 
     /** A drag (or an up/down tap): the rows move NOW, the `PUT` waits 400 ms. */
@@ -603,6 +645,8 @@ class PlaylistModel(
                     },
                 )
             }
+            // « Terminé » may have given a sorted view back before the answer.
+            if (!_state.value.manualView) applyProjection()
             if (answer.conflict != null) conflicted(answer.conflict)
         } catch (e: CancellationException) {
             throw e
@@ -1294,7 +1338,7 @@ class PlaylistModel(
         applyProjection()
     }
 
-    private fun applyProjection() {
+    private fun applyProjection(then: () -> Unit = {}) {
         val state = _state.value
         val rows = state.rows ?: return
         val query = state.query.trim()
@@ -1303,11 +1347,14 @@ class PlaylistModel(
         scope.launch {
             withContext(io) {
                 rows.filter(query)
-                // The natural order in the natural direction IS the list: asking
-                // for it would only cost a re-sort of 4 000 rows.
-                if (sort != PlaylistSort.Position || descending) rows.sort(sort, descending)
+                // Always said, the natural order too: the core keeps the last sort
+                // it was given, so skipping it left the rows sorted by title under
+                // « Ordre d'origine » — and the edit mode cut and moved the wrong
+                // ones. It costs nothing (`lists::reorder` sorts nothing for it).
+                rows.sort(sort, descending)
             }
             _state.update { it.copy(wake = it.wake + 1) }
+            then()
         }
     }
 

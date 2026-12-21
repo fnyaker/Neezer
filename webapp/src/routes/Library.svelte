@@ -58,6 +58,7 @@
   import History from "./History.svelte";
   import TrackList from "../components/TrackList.svelte";
   import { SORTS, createProjector } from "../lib/tracklist.js";
+  import { readSort, saveSort } from "../lib/listsort.js";
   import { STEP, nearEnd } from "../lib/grow.js";
 
   // One library, two worlds. The old row of chips mixed music with podcasts
@@ -137,7 +138,7 @@
   // shows up in this tab the moment it exists.
   $: myPlaylists = $playlists;
   let plQuery = saved?.plQuery ?? "";
-  $: rememberScreen({ tab, lastMusic, plQuery, arQuery, arSort, alQuery });
+  $: rememberScreen({ tab, lastMusic, plQuery, arQuery, alQuery });
   $: shownPlaylists = filterPlaylists(myPlaylists, plQuery);
   function filterPlaylists(list, term) {
     if (!list) return null;
@@ -316,12 +317,13 @@
   let artistsError = null;
   let albumsError = null;
   let arQuery = saved?.arQuery ?? "";
-  let arSort = saved?.arSort ?? "plays"; // plays | name | recent
   const AR_SORTS = [
     { id: "plays", label: "Les plus écoutés" },
     { id: "name", label: "A-Z" },
     { id: "recent", label: "Ajoutés récemment" },
   ];
+  let arSort = readSort("artists", AR_SORTS.map((s) => s.id), "plays").sort;
+  $: saveSort("artists", arSort);
   let artistsAsked = false;
   let albumsAsked = false;
   $: if (tab === "artists" && !artistsAsked) loadArtists();
@@ -564,8 +566,8 @@
   // still run on the same index (lib/tracklist.js) — one pass over folded
   // bytes, so a keystroke on 4 000 favourites stays cheap.
   let fQuery = "";
-  let fSort = "default";
-  let fDir = 1;
+  let { sort: fSort, dir: fDir } = readSort("favorites", SORTS.map((s) => s.key));
+  $: saveSort("favorites", fSort, fDir);
   const projectFavorites = createProjector();
   onDestroy(() => projectFavorites.free());
   $: shownFavorites = projectFavorites(favorites || [], fSort, fDir, fQuery);
@@ -1081,7 +1083,7 @@
       <button class="btn btn-ghost" on:click={shuffleOffline}><Icon name="shuffle" size={16} /> Mélanger</button>
       <span class="count-line label-mono">{offline.length} titres · hors-ligne</span>
     </div>
-    <TrackBrowser tracks={offline} context={{ kind: "downloads" }} downloadable={false} />
+    <TrackBrowser tracks={offline} context={{ kind: "downloads" }} downloadable={false} remember="downloads" />
   {/if}
 {:else if tab === "gone"}
   {#if gone === null && !goneError}
@@ -1123,7 +1125,7 @@
       <button class="btn btn-ghost" on:click={shuffleLocal}><Icon name="shuffle" size={16} /> Mélanger</button>
       <span class="count-line label-mono">{local.length} fichiers</span>
     </div>
-    <TrackBrowser tracks={local} context={{ kind: "local" }} downloadable={false} />
+    <TrackBrowser tracks={local} context={{ kind: "local" }} downloadable={false} remember="local" />
   {/if}
 {:else if tab === "history"}
   <History />

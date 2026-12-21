@@ -93,8 +93,8 @@ enum class FavoriteSort(val label: String, val key: SortKey) {
 
 /**
  * The search and the order of a list `Library.svelte` draws through
- * `TrackBrowser` (« Téléchargés », « Mes fichiers »): its own per list, never
- * kept on the device (the web's component state), and [total] the list's length
+ * `TrackBrowser` (« Téléchargés », « Mes fichiers »): its own per list, the
+ * order kept on the device and the search never, and [total] the list's length
  * before the search, which the count line says (`{offline.length} titres`).
  */
 data class TrackTools(
@@ -453,6 +453,11 @@ class LibraryModel(
         State(
             favoriteSort = prefs.favoriteSort,
             favoriteDescending = prefs.favoriteDescending,
+            artistSort = prefs.artistSort,
+            tools = listOf(LibraryLeaf.Local, LibraryLeaf.Downloaded).associateWith { leaf ->
+                val (sort, descending) = prefs.leafSort(leaf)
+                TrackTools(sort = sort, descending = descending)
+            },
         ),
     )
     val state: StateFlow<State> = _state.asStateFlow()
@@ -589,6 +594,7 @@ class LibraryModel(
         if (leaf != LibraryLeaf.Local && leaf != LibraryLeaf.Downloaded) return
         _state.update { it.copy(tools = it.tools + (leaf to it.toolsOf(leaf).copy(sort = sort))) }
         applyLeafTools(leaf, force = true)
+        rememberLeaf(leaf)
     }
 
     /** « Inverser l'ordre » (`TrackBrowser`'s `dir`). */
@@ -599,6 +605,12 @@ class LibraryModel(
             it.copy(tools = it.tools + (leaf to tools.copy(descending = !tools.descending)))
         }
         applyLeafTools(leaf, force = true)
+        rememberLeaf(leaf)
+    }
+
+    private fun rememberLeaf(leaf: LibraryLeaf) {
+        val tools = _state.value.toolsOf(leaf)
+        prefs.saveLeafSort(leaf, tools.sort, tools.descending)
     }
 
     /**
@@ -702,7 +714,10 @@ class LibraryModel(
     /** « Rechercher un album » : zero requests, the grid narrows as one types. */
     fun filterAlbums(query: String) = _state.update { it.copy(albumQuery = query) }
 
-    fun sortArtists(sort: ArtistSort) = _state.update { it.copy(artistSort = sort) }
+    fun sortArtists(sort: ArtistSort) {
+        _state.update { it.copy(artistSort = sort) }
+        prefs.saveArtistSort(sort)
+    }
 
     private fun loadAlbums(force: Boolean = false) {
         if (!force && (albumsJob?.isActive == true || _state.value.albumRows.isNotEmpty())) return

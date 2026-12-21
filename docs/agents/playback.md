@@ -613,3 +613,8 @@ changements manuels » a pause rides the transition gain to 0 over half the skip
 session says paused at once), a play rides it back from 0, a toggle mid-ramp reverses from the current
 value; the volume is never touched; without the setting a pause is what it was. Native numbers and the
 mechanisms: [mobile.md](mobile.md) (*Lecture : l'ordre de la chaîne…*).
+
+## A bench that checks a seek serves byte ranges (2026-12-21)
+
+With `Accept-Ranges: none` the player can only chase the position, and « a tap on a lyric line
+plays from it » fails for a reason that is not the app's (`webapp/test/lyrics/run.mjs`).

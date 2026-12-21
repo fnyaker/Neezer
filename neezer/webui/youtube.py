@@ -22,7 +22,7 @@ import uuid
 
 from flask import current_app, has_request_context, jsonify, request, send_file
 
-from .. import access
+from .. import access, linkimport
 from ..db import Album, Artist, Meta, Track
 from ..deezer import youtube as yt
 from ..ratelimit import WindowLimiter
@@ -285,6 +285,18 @@ def youtube_search():
         return _denied()
     if len(query) > MAX_QUERY:
         return jsonify({"error": "La recherche est trop longue."}), 400
+    if linkimport.parse_page(query) is not None:
+        # Another service's link: a URL's letters match no video. A title's own
+        # words do; the rest is /api/search's to answer (pastedlink).
+        from . import pastedlink
+
+        try:
+            query = pastedlink.words(query, request.webuser)
+        except pastedlink.TooMany as exc:
+            return _too_many(exc.retry_in)
+        if not query:
+            return jsonify({"tracks": [], "wide": True} if wide else {"tracks": []})
+        query = query[:MAX_QUERY]
     ok, retry_in = _search_limiter.allow(str(request.webuser.id))
     if not ok:
         return _too_many(retry_in)

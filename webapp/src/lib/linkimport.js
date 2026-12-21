@@ -37,6 +37,27 @@ export function playlistLink(text) {
   return null;
 }
 
+// One title, artist or show: /api/search answers with that very thing
+// (neezer/linkimport.py#parse_page), so the box needs nothing special for it.
+const PAGES = [
+  { host: /^(www\.)?deezer\.com$/, path: /^\/([a-z]{2}(-[a-z]{2})?\/)?(track|artist|show)\/\d+\/?$/i },
+  { host: /^(open|play)\.spotify\.com$/, path: /^\/(intl-[a-z]{2}(-[a-z]{2})?\/)?track\/[A-Za-z0-9]{22}\/?$/i },
+];
+
+/** Whether `text` holds a link the search answers with one result. */
+export function pageLink(text) {
+  const m = URL_RE.exec(String(text || ""));
+  if (!m) return false;
+  const url = m[0].replace(/[).,;!?»]+$/, "");
+  if (/^spotify:track:[A-Za-z0-9]{22}$/i.test(url)) return true;
+  try {
+    const u = new URL(url);
+    return PAGES.some((p) => p.host.test(u.hostname.toLowerCase()) && p.path.test(u.pathname));
+  } catch {
+    return false;
+  }
+}
+
 /** The screen that imports it. */
 export function importRoute(url) {
   return "#/import/" + encodeURIComponent(url);

@@ -1325,3 +1325,9 @@ genre studio) instead of repainting the same screen.
   Titres, `/upload/usage` after `/me/local` on « Mes fichiers » (the quota bar shows only there).
 - **Enter on a term already answered sends nothing** (`Search.svelte#onKey`: `resultsFor === term
   && !loading && !loadError`); it used to re-send `/search` with `If-None-Match`.
+
+## A `$:` that sets state stands before the `$:` that reads it (2026-12-21)
+
+Svelte does not re-run, in the same pass, a reactive line already passed: a playlist's restored sort
+was set by a later `$:` through a function, so « Modifier » took it for the natural order. Put the
+line that restores state first.

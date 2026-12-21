@@ -1,7 +1,10 @@
 package fr.neezer.mobile.feature.nowplaying
 
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.LoadFailed
@@ -63,6 +67,7 @@ import fr.neezer.mobile.designsystem.Sillon
 fun LyricsSheet(
     lyrics: LyricsModel?,
     state: NowPlayingModel.State,
+    onSeek: ((Double) -> Unit)? = null,
     onClose: () -> Unit,
     onCard: () -> Unit,
 ) {
@@ -101,7 +106,7 @@ fun LyricsSheet(
         }
         val lyricsState by model.state.collectAsState()
         Column(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
-            LyricsView(lyricsState, Modifier.weight(1f))
+            LyricsView(lyricsState, Modifier.weight(1f), onSeek)
             Row(
                 Modifier.fillMaxWidth().padding(top = NzSpacing.s),
                 verticalAlignment = Alignment.CenterVertically,
@@ -137,7 +142,9 @@ fun LyricsSheet(
 }
 
 /**
- * The lines themselves, with the active one on the accent.
+ * The lines themselves, with the active one on the accent. With [onSeek], a tap
+ * on a synced line plays from it (`Lyrics.svelte#jump`: Spotify's, Apple
+ * Music's and Musixmatch's gesture on the same words).
  *
  * Three states, and no fourth: loading (« Chargement des paroles… »), the words,
  * and the reason there are none (`LoadFailed` with « Réessayer » — a failure, and
@@ -145,13 +152,46 @@ fun LyricsSheet(
  * whatever the phase, so the sheet never changes height when the words land.
  */
 @Composable
-internal fun LyricsView(state: LyricsModel.State, modifier: Modifier = Modifier) {
+internal fun LyricsView(
+    state: LyricsModel.State,
+    modifier: Modifier = Modifier,
+    onSeek: ((Double) -> Unit)? = null,
+) {
     // The phase is replaced in place (M7): « Chargement… » goes in the same frame
     // and the words fade in with 4 dp of rise (140 ms) — they used to cut in.
     NzSwap(targetState = lyricsPhase(state), modifier = modifier, label = "lyrics-phase") { phase ->
-        LyricsPhaseBody(phase as LyricsPhase, state, Modifier.fillMaxSize())
+        LyricsPhaseBody(phase as LyricsPhase, state, Modifier.fillMaxSize(), onSeek)
     }
 }
+
+/**
+ * Whether the words follow the voice. Reading ahead by hand is not fought: they
+ * stay where the finger left them for [HAND_MS] (`Lyrics.svelte`'s own rule,
+ * react-lrc's default), then the next line brings them back. A tap on a line
+ * hands them back at once.
+ */
+internal class LyricFollow {
+    private var heldUntilMs = 0L
+
+    fun moved(nowMs: Long) {
+        heldUntilMs = nowMs + HAND_MS
+    }
+
+    fun release() {
+        heldUntilMs = 0L
+    }
+
+    fun follows(nowMs: Long): Boolean = nowMs >= heldUntilMs
+
+    companion object {
+        const val HAND_MS = 5_000L
+    }
+}
+
+/** Where a tap on [line] plays from, in seconds. */
+internal fun lineStartS(line: uniffi.nz_ffi.LyricLine): Double = line.timeMs.toDouble() / 1000.0
+
+internal const val LYRIC_LINE_SEEK_LABEL = "Lire à partir de cette ligne"
 
 /** What the words' view is showing. A new line being sung is NOT a new phase. */
 internal enum class LyricsPhase { Failed, None, Loading, Ready }
@@ -164,7 +204,12 @@ internal fun lyricsPhase(state: LyricsModel.State): LyricsPhase = when {
 }
 
 @Composable
-private fun LyricsPhaseBody(phase: LyricsPhase, state: LyricsModel.State, modifier: Modifier) {
+private fun LyricsPhaseBody(
+    phase: LyricsPhase,
+    state: LyricsModel.State,
+    modifier: Modifier,
+    onSeek: ((Double) -> Unit)?,
+) {
     val colors = Sillon.colors
     when (phase) {
         LyricsPhase.Failed -> {
@@ -198,8 +243,14 @@ private fun LyricsPhaseBody(phase: LyricsPhase, state: LyricsModel.State, modifi
             // instant jump on the first follow and a smooth one after (the SPA's
             // `followScroll` + `scrollBehavior()`).
             var firstFollow by remember { mutableStateOf(true) }
+            val hand = remember(state.key) { LyricFollow() }
+            LaunchedEffect(listState, hand) {
+                listState.interactionSource.interactions.collect {
+                    if (it is DragInteraction) hand.moved(SystemClock.uptimeMillis())
+                }
+            }
             LaunchedEffect(state.activeLine) {
-                if (state.activeLine >= 0) {
+                if (state.activeLine >= 0 && hand.follows(SystemClock.uptimeMillis())) {
                     val target = (state.activeLine - 2).coerceAtLeast(0)
                     if (firstFollow) {
                         firstFollow = false
@@ -227,6 +278,19 @@ private fun LyricsPhaseBody(phase: LyricsPhase, state: LyricsModel.State, modifi
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(NzRadius.field))
+                                .then(
+                                    if (onSeek == null) {
+                                        Modifier
+                                    } else {
+                                        Modifier.clickable(
+                                            role = Role.Button,
+                                            onClickLabel = LYRIC_LINE_SEEK_LABEL,
+                                        ) {
+                                            hand.release()
+                                            onSeek(lineStartS(line))
+                                        }
+                                    },
+                                )
                                 .padding(vertical = NzSpacing.xs, horizontal = NzSpacing.xs),
                         )
                     }

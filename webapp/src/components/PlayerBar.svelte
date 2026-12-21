@@ -33,6 +33,7 @@
   import { REMOTE, atLeast } from "../lib/remote/mode.js";
   import { isMobile, onMobileChange } from "../lib/viewport.js";
   import Cover from "./Cover.svelte";
+  import TimeEnd from "./TimeEnd.svelte";
   import Icon from "./Icon.svelte";
   import ChapterTicks from "./ChapterTicks.svelte";
   import ImmersivePlayer from "./ImmersivePlayer.svelte";
@@ -319,7 +320,7 @@
           <ChapterTicks chapters={chapterList} duration={$player.duration} thumb={13} />
         {/if}
       </div>
-      <span class="time">{fmtDuration($player.duration)}</span>
+      <span class="time"><TimeEnd /></span>
     </div>
   </div>
 

@@ -72,6 +72,7 @@
   import Lyrics from "./Lyrics.svelte";
   import PartyButton from "./PartyButton.svelte";
   import RemoteButton from "./RemoteButton.svelte";
+  import TimeEnd from "./TimeEnd.svelte";
   import Icon from "./Icon.svelte";
   import FlowControls from "./FlowControls.svelte";
   import FlowUpNext from "./FlowUpNext.svelte";
@@ -444,7 +445,7 @@
             <ChapterTicks chapters={chapterList} duration={$player.duration} thumb={13} />
           {/if}
         </div>
-        <span class="time">{fmtDuration($player.duration)}</span>
+        <span class="time"><TimeEnd /></span>
       </div>
 
       <div class="controls">

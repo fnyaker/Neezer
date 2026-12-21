@@ -94,6 +94,13 @@ pub fn parse(raw: &str) -> Option<AppLink> {
         });
     }
 
+    // One title, artist or show of a service: the search answers with it.
+    if is_page_link(raw) {
+        return Some(AppLink::Search {
+            q: Some(raw.to_owned()),
+        });
+    }
+
     // `neezer://album/<id>`: the same route table, without an origin.
     if let Some(rest) = raw.strip_prefix("neezer://") {
         let rest = rest.trim_start_matches('/');
@@ -214,6 +221,35 @@ fn parse_route(route: &str) -> Option<AppLink> {
         _ => return None,
     };
     Some(link)
+}
+
+/// `true` for a link that names ONE thing the server's search answers with
+/// (`neezer/linkimport.py#parse_page`): a Deezer title, artist or show, a Spotify
+/// title. Playlists and albums are imports ([`is_import_link`]).
+pub fn is_page_link(raw: &str) -> bool {
+    let spotify_id = |id: &str| id.len() == 22 && id.chars().all(|c| c.is_ascii_alphanumeric());
+    if let Some(id) = raw.strip_prefix("spotify:track:") {
+        return spotify_id(id);
+    }
+    let Some(url) = Url::parse(raw) else {
+        return false;
+    };
+    let mut segments: Vec<&str> = url
+        .path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    // One locale may lead: `/fr/track/…` on Deezer, `/intl-fr/track/…` on Spotify.
+    if segments.len() == 3 {
+        segments.remove(0);
+    }
+    match (url.hostname(), segments.as_slice()) {
+        ("deezer.com" | "www.deezer.com", ["track" | "artist" | "show", id]) => {
+            id.chars().all(|c| c.is_ascii_digit())
+        }
+        ("open.spotify.com" | "play.spotify.com", ["track", id]) => spotify_id(id),
+        _ => false,
+    }
 }
 
 /// `true` for a URL whose HOST and PATH the import understands
@@ -508,16 +544,32 @@ mod tests {
             }
         }
         let refused = [
-            "https://www.deezer.com/track/123",
             "https://www.deezer.com/user/123",
             "https://deezer.com.evil.example/playlist/1",
             "https://notdeezer.com/playlist/1",
             "https://open.spotify.com/track/abc",
             "https://example.com/playlist/1",
-            "spotify:track:37i9dQZF1DXcBWIGoYBM5M",
+            "https://deezer.com.evil.example/track/1",
+            "https://www.deezer.com/track/abc",
         ];
         for url in refused {
             assert_eq!(parse(url), None, "{url} must not be imported");
+        }
+    }
+
+    /// What « Partager » on a title sends: the search opens on that very title
+    /// (it used to answer that the link was not a YouTube video).
+    #[test]
+    fn a_shared_title_artist_or_show_opens_the_search_on_it() {
+        for url in [
+            "https://www.deezer.com/track/3135556",
+            "https://www.deezer.com/fr/artist/27?utm_source=deezer",
+            "https://deezer.com/show/1235862",
+            "https://open.spotify.com/intl-fr/track/11dFghVXANMlKmJXsNCbNl?si=abc",
+            "spotify:track:37i9dQZF1DXcBWIGoYBM5M",
+        ] {
+            let q = Some(url.to_owned());
+            assert_eq!(parse(url), Some(AppLink::Search { q }), "{url}");
         }
     }
 

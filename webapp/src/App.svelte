@@ -3,10 +3,11 @@
   import { wrap } from "svelte-spa-router/wrap";
   import { onMount, onDestroy } from "svelte";
   import { onboardingTarget, stepFor, stepFromPath } from "./lib/onboarding.js";
-  import { user, authChecked, nowPlayingOpen, player } from "./lib/stores.js";
+  import { get } from "svelte/store";
+  import { user, authChecked, nowPlayingOpen, player, seekTo } from "./lib/stores.js";
   import { api, failureCause } from "./lib/api.js";
   import { toasts } from "./lib/stores.js";
-  import { playerShortcut } from "./lib/shortcuts.js";
+  import { playerShortcut, seekTarget } from "./lib/shortcuts.js";
   import { failureDelay } from "./lib/pollbackoff.js";
   import { chunkError, lazyRoute, retryPlan } from "./lib/lazychunk.js";
   import LoadFailed from "./components/LoadFailed.svelte";
@@ -619,6 +620,15 @@
     // (`preventDefault` from its capture listener) is that screen's.
     const action = playerShortcut(e);
     if (!action) return;
+    if (action === "seekForward" || action === "seekBack") {
+      const { currentTime, duration } = get(player);
+      if (!$current || !(duration > 0)) return;
+      e.preventDefault(); // Shift+arrow would extend a text selection
+      const t = seekTarget(action, currentTime, duration);
+      player.setProgress(t, duration);
+      seekTo.set(t);
+      return;
+    }
     if (action === "toggle") e.preventDefault();
     player[action]();
   }
