@@ -1414,7 +1414,22 @@ impl Api {
         start: Option<f64>,
         from_byte: Option<u64>,
     ) -> Result<StreamResponse, ApiError> {
-        self.open_stream(lane, id, q, start, from_byte, false).await
+        self.open_stream(lane, stream_path(id, q, start), from_byte, false)
+            .await
+    }
+
+    /// `GET /api/stream/<id>/head` — the track's first six seconds, Opus 64, as
+    /// ONE finished file (`webui#stream_head`, the SPA's `api.streamHeadUrl`).
+    ///
+    /// What makes the next tap sound at once on a link that could never deliver
+    /// the whole title (`lib/playcache.js#prefetchHead`): ~48 KB where the FLAC
+    /// is 20–60 MB. The same machinery as [`Api::stream`] — the lane's slot,
+    /// `X-NS-Background` on a background lane, no retry — and the same answer
+    /// type; a title the server has not archived answers `503` + `Retry-After`
+    /// (an `Err` whose [`ApiError::retry_after`] is set), and starts nothing.
+    pub async fn stream_head(&self, lane: Lane, id: &TrackId) -> Result<StreamResponse, ApiError> {
+        self.open_stream(lane, stream_head_path(id), None, false)
+            .await
     }
 
     /// [`Api::stream`] for a title the person asked to KEEP (a download): the
@@ -1430,19 +1445,17 @@ impl Api {
         start: Option<f64>,
         from_byte: Option<u64>,
     ) -> Result<StreamResponse, ApiError> {
-        self.open_stream(lane, id, q, start, from_byte, true).await
+        self.open_stream(lane, stream_path(id, q, start), from_byte, true)
+            .await
     }
 
     async fn open_stream(
         &self,
         lane: Lane,
-        id: &TrackId,
-        q: Quality,
-        start: Option<f64>,
+        path: String,
         from_byte: Option<u64>,
         wanted: bool,
     ) -> Result<StreamResponse, ApiError> {
-        let path = stream_path(id, q, start);
         let guard = self.gates.acquire(lane).await;
         let mut url = self.hop(self.endpoint(&path))?;
         // A stream is a GET with no body, so a `307`/`308` hops without
@@ -2184,6 +2197,12 @@ pub(crate) fn stream_path(id: &TrackId, q: Quality, start: Option<f64>) -> Strin
         path.push_str(&pairs.join("&"));
     }
     path
+}
+
+/// `/stream/<id>/head` — the SPA's `api.streamHeadUrl` (no query: the head is
+/// always Opus 64, whatever quality the title plays at).
+pub(crate) fn stream_head_path(id: &TrackId) -> String {
+    format!("/stream/{}/head", encode(id.as_str()))
 }
 
 /// `encodeURIComponent`, byte for byte: the SPA builds its paths with it, and a

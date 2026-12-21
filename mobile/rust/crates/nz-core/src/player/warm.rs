@@ -29,6 +29,11 @@
 //! - **Only audio is cached**: a body that does not start with `OggS` or `fLaC`
 //!   is dropped (`playcache.js#isOgg`) — the play cache must never hand the
 //!   decoder a page it cannot probe.
+//! - **The NEXT row's HEAD comes first** (`head.rs`, `prefetchHead`): its
+//!   first six seconds, one ~48 KB file, on the same `Prefetch` lane, before
+//!   its whole file — what makes the next tap sound at once where the whole
+//!   file could not arrive. Never for a row on the device, an upload or a
+//!   YouTube hit (`playcache.js#streamable`), and never twice.
 //! - **The NEXT row is also kept in RAM** (`ram.rs`, the person's ask of
 //!   2026-12-04): the body of its fetch is kept while it is written, or, when it
 //!   is already on the device, the file is read once — no new request either
@@ -54,6 +59,9 @@ const BUDGET_SHARE: f64 = 0.75;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub id: String,
+    /// The server can have a head for it: a catalogue title, not an upload,
+    /// an episode or a YouTube hit (`playcache.js#streamable`).
+    pub head: bool,
 }
 
 /// What the warmer is doing, compared by value so the same plan offered again
@@ -279,6 +287,7 @@ struct Job {
     place: usize,
     quality: nz_api::Quality,
     fetch: bool,
+    head: bool,
     mine: u64,
 }
 
@@ -303,9 +312,15 @@ impl Worker {
         };
         state.tried.insert(id.clone());
         state.inflight = Some(id.clone());
+        let head = state
+            .plan
+            .rows
+            .get(place)
+            .is_some_and(|row| row.head && row.id == id);
         Some(Job {
             id,
             place,
+            head,
             quality: state.plan.quality.unwrap_or_default(),
             fetch: state.fetch,
             mine: self.generation.load(Ordering::SeqCst),
@@ -356,6 +371,27 @@ impl Worker {
             if !job.fetch {
                 self.end();
                 return;
+            }
+            // The HEAD first, for the next row only: a finished ~48 KB file is
+            // what the next tap costs, and it arrives long before the whole
+            // file could. Sequential, never beside it: one link, one read.
+            if job.place == 0 && job.head && !super::head::cached(cache, &job.id) {
+                match super::head::fetch(&api, cache, &job.id, nz_api::Lane::Prefetch, &current)
+                    .await
+                {
+                    super::head::Fetched::Kept(bytes) => {
+                        tracing::debug!(id = %job.id, bytes, "next title's head kept on the device");
+                    }
+                    super::head::Fetched::Missed => {}
+                    super::head::Fetched::Offline => {
+                        lock(&self.state).tried.remove(&job.id);
+                        self.end();
+                        return;
+                    }
+                }
+                if !current() {
+                    continue;
+                }
             }
             let lane = if job.place == 0 {
                 nz_api::Lane::Prefetch
@@ -558,7 +594,13 @@ mod tests {
 
     fn plan(ids: &[&str], quality: nz_api::Quality) -> Plan {
         Plan {
-            rows: ids.iter().map(|id| Wanted { id: (*id).into() }).collect(),
+            rows: ids
+                .iter()
+                .map(|id| Wanted {
+                    id: (*id).into(),
+                    head: true,
+                })
+                .collect(),
             quality: Some(quality),
         }
     }

@@ -10797,3 +10797,51 @@ depuis le début, comme avant. Avant, un appui relançait le premier titre et se
 - **Tests** : `nz-core --lib player::tests::rules::the_snapshot_names_the_context_kind_and_id`,
   `PlayAllButtonTest` (décision, appui compté, largeur identique en dp entre « Lire » et « Pause »,
   suffixe gardé, bouton simple sans lecteur), et 4 tests `GenresModelTest` sur « Recharger ».
+
+## Un tap sonne depuis la tête du titre (2026-12-21, port du web)
+
+Même comportement que `playcache.js#prefetchHead` et `Player.svelte#startHeadHandover` (le
+paragraphe « A tap on a track whose head is on the device… » de [playback.md](playback.md)), avec
+les mêmes requêtes. Sur un lien mobile lent, le titre SUIVANT ne peut souvent pas arriver en entier
+avant qu'on le touche (FLAC de 20 à 60 Mo), alors que ses six premières secondes en Opus 64 kb/s
+(~48 Ko, un fichier fini) arrivent en moins d'une seconde.
+
+- **Préchargement** (`player/warm.rs`, `player/head.rs`) : pour la place 0 de la fenêtre seulement
+  (le titre suivant), le warmer demande `GET /api/stream/<id>/head` sur la voie `Prefetch`, donc avec
+  `X-NS-Background: 1` et cédant à la voie `User`, AVANT son fichier entier. Rien n'est demandé pour
+  un titre téléchargé ou déjà en cache, ni pour un local, un YouTube, ou une tête déjà gardée. Un 503
+  (pas encore archivé) ou toute autre erreur est sauté en silence et n'est pas redemandé pour cette
+  fenêtre ; un corps qui n'est pas de l'Ogg n'est jamais gardé (borne 512 Kio). La tête vit dans le
+  play cache sous la clé `head:<id>` en `Opus64`, une clé qui n'est jamais le nom d'une ligne : comme
+  le `HEAD:q:6` du web, elle ne peut pas passer pour le titre entier.
+- **Le tap** (`Player::load_from_head`, `nz_audio::Engine::load_head`) : un tap qui part du silence
+  (autoplay, pas une promotion de la voix déjà prête, rien de mieux sur l'appareil : `load_head`
+  refuse si le titre est en mémoire ou en fichier local) joue la tête comme une voix en mémoire, avec
+  une fin de lecture (`end_s`) à 5,7 s et sans fondu. Le reste s'ouvre aussitôt en tranche directe
+  `?start=5.700` (l'URL exacte du web) sur la voie `User`, sans `/ready` puisqu'une tête prouve que
+  l'archive existe, et se pose comme voix SUIVANTE du mixeur. La passation est donc le passage sans
+  blanc du mixeur à la fin de lecture, à l'échantillon près, sans minuterie de bascule.
+- **Pourquoi ce mécanisme** : le moteur savait déjà jouer une voix en mémoire, couper à une fin de
+  lecture, passer sans blanc à la voix suivante et ouvrir une tranche `?start=`. Une source d'octets
+  qui enchaîne deux Ogg a été écartée : la qualité FLAC du reste, les numéros de piste de symphonia
+  et la publication dans le cache auraient chacun demandé un cas à part.
+- **Toutes les sorties** : pas de reste dans les 8 s (`HANDOVER_WAIT`) → la tête joue jusqu'au bout
+  et `Ended` rouvre le titre au même point (`load_from`, `start=5.700`) ; un seek au-delà de 5,5 s
+  quitte la tête aussitôt (`start=<cible>`) ; un seek dans la tête relit la tête en mémoire, sans
+  requête ; un autre titre annule la tête et son reste. Une entrée de fondu enchaîné ne prend jamais
+  la tête, aucune précharge de voix suivante n'est posée pendant la tête, et la durée affichée reste
+  la vraie (`Started` du reste ne la remplace pas).
+- **Écarts voulus** : pas de tête pour un titre de 6 s ou moins (ou de durée inconnue), ni pour un
+  chargement en pause (rien à faire sonner). Le warmer attend pendant la tête : c'est l'équivalent du
+  `needLink` du web. La précharge de voix du moteur (déjà là avant) apparaît encore sur le fil avant
+  la tête : `[stream (bg), head (bg), stream (bg)]`.
+- **Mesuré** sur le vrai serveur (`nz-core --test real_head`, perf_api `--audio` 45 s, ffmpeg) : tête
+  réelle **48 461 o**, demandée une fois, en arrière-plan, avant le fichier entier du warmer ; titre
+  sur l'appareil 0 requête, place 1 sans tête ; titre non archivé : tête demandée une fois, rien de
+  gardé ; tap à froid depuis le silence : **1** requête `start=5.700`, aucune demande du fichier
+  entier, reste demandé **3–5 ms** après le tap, premier son après **10 ms** d'audio rendu, plus long
+  silence ensuite **0,0 ms**, durée affichée 45 s.
+- **Tests** : `nz-core --lib player::tests::head` (8 : prefetch une fois en arrière-plan, titre sur
+  l'appareil, 503, tap à froid, tête épuisée, seek au-delà, seek dedans, nouveau titre ; 7 échouent
+  sur l'ancien code), `player::head` (2 unitaires), `nz-core --test real_head`, et
+  `nz-api` `the_head_url_matches_api_stream_head_url`.

@@ -19,6 +19,7 @@
 mod audio;
 mod credits;
 mod fade;
+mod head;
 mod offline_only;
 mod preload;
 mod rules;
@@ -90,6 +91,8 @@ pub struct Recorded {
     pub method: String,
     pub path: String,
     pub body: String,
+    /// The request carried `X-NS-Background: 1` (a Prefetch or Bulk lane).
+    pub background: bool,
 }
 
 impl Recorded {
@@ -170,6 +173,13 @@ pub struct BenchState {
     /// not named answers `{"available":true,"reason":null}`, as the server
     /// does for an archived one.
     pub probes: Mutex<HashMap<String, String>>,
+    /// What `GET /api/stream/<id>/head` answers per id (a finished Ogg file);
+    /// a track not named answers `503` + `Retry-After: 30`, the server's « not
+    /// archived yet » (`webui#stream_head`).
+    pub heads: Mutex<HashMap<String, Vec<u8>>>,
+    /// What a `?start=` slice of `id` answers: a body GENERATED from that
+    /// point (no length, `X-NS-Start`), the server's slice of an archive.
+    pub slices: Mutex<HashMap<String, Vec<u8>>>,
 }
 
 /// A door a test opens: the server's answer waits on it.
@@ -267,6 +277,28 @@ impl Bench {
             .lock()
             .unwrap()
             .insert(id.to_owned(), code.to_owned());
+    }
+
+    /// `GET /api/stream/<id>/head` answers `path`'s bytes.
+    pub fn head(&self, id: &str, path: &Path) -> &Self {
+        let bytes = std::fs::read(path).expect("the head's bytes");
+        self.state
+            .heads
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), bytes);
+        self
+    }
+
+    /// A `?start=` slice of `id` answers `path`'s bytes, generated.
+    pub fn slice(&self, id: &str, path: &Path) -> &Self {
+        let bytes = std::fs::read(path).expect("the slice's bytes");
+        self.state
+            .slices
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), bytes);
+        self
     }
 
     /// What `GET /api/track/<id>/probe` answers for `id`.
@@ -459,10 +491,14 @@ fn serve(mut stream: TcpStream, state: &Arc<BenchState>) -> std::io::Result<()> 
     let method = parts.next().unwrap_or_default().to_owned();
     let target = parts.next().unwrap_or_default().to_owned();
     let body_text = String::from_utf8_lossy(&body).into_owned();
+    let background = headers
+        .iter()
+        .any(|(name, value)| name == "x-ns-background" && value == "1");
     state.requests.lock().unwrap().push(Recorded {
         method: method.clone(),
         path: target.clone(),
         body: body_text.clone(),
+        background,
     });
 
     match route(&method, &target, &headers, &body_text, state) {
@@ -744,6 +780,25 @@ fn route(
                 None => json(200, r#"{"ready":false}"#.to_owned()),
             }
         }
+        // `webui#stream_head`: a finished Ogg file, or 503 + Retry-After for a
+        // title not archived (and nothing started).
+        ("GET", path) if path.starts_with("/api/stream/") && path.ends_with("/head") => {
+            let id = path
+                .trim_start_matches("/api/stream/")
+                .trim_end_matches("/head");
+            match state.heads.lock().unwrap().get(id).cloned() {
+                Some(bytes) => Answer::Reply(
+                    200,
+                    "Content-Type: audio/ogg\r\nAccept-Ranges: bytes".to_owned(),
+                    bytes,
+                ),
+                None => Answer::Reply(
+                    503,
+                    "Content-Type: application/json\r\nRetry-After: 30".to_owned(),
+                    br#"{"error":"not archived yet","head":false}"#.to_vec(),
+                ),
+            }
+        }
         ("GET", path) if path.starts_with("/api/stream/") && path.ends_with("/ready") => {
             let id = path
                 .trim_start_matches("/api/stream/")
@@ -823,6 +878,17 @@ fn route(
             let gate = state.holds.lock().unwrap().get(id).cloned();
             if let Some(gate) = gate {
                 gate.wait();
+            }
+            if let Some(start) = param("start")
+                && let Some(slice) = state.slices.lock().unwrap().get(id).cloned()
+            {
+                let start = start.parse::<f64>().unwrap_or(0.0);
+                return Answer::Generated(
+                    format!(
+                        "Content-Type: audio/flac\r\nAccept-Ranges: none\r\nX-NS-Start: {start:.3}"
+                    ),
+                    slice,
+                );
             }
             if state.cold.lock().unwrap().contains(id) {
                 if param("start").is_some() {
@@ -1081,6 +1147,11 @@ pub enum Fixture {
     /// once with `ffmpeg -f lavfi -i "anoisesrc=c=pink:r=6000:a=0.5:d=45" -ac 1
     /// -c:a flac noise45.flac` (lot 6 measures a preload's bytes with it).
     Noise45,
+    /// The HEAD of a title: 6 s of the 440 Hz cosine, Opus 64 in Ogg — what
+    /// `GET /api/stream/<id>/head` serves (69 027 B). Made with `ffmpeg -f lavfi
+    /// -i "aevalsrc=0.5*cos(2*PI*440*t):s=48000:d=6:c=stereo" -c:a libopus -b:a
+    /// 64k -map_metadata -1 -fflags +bitexact -flags:a +bitexact head6.ogg`.
+    Head6,
     /// 3 s at 440 Hz, AAC in an MP4 whose `moov` comes AFTER `mdat` (ffmpeg's
     /// default without `+faststart`, yt-dlp's m4a fixup): 25 633 B. Made with
     /// `ffmpeg -f lavfi -i sine=frequency=440:duration=3 -ac 2 -ar 44100 -c:a
@@ -1101,6 +1172,7 @@ impl Fixture {
             Fixture::Silence8 => include_bytes!("fixtures/silence8.flac"),
             Fixture::Noise45 => include_bytes!("fixtures/noise45.flac"),
             Fixture::ToneM4aMoovLast => include_bytes!("fixtures/tone440_moovlast.m4a"),
+            Fixture::Head6 => include_bytes!("fixtures/head6.ogg"),
         }
     }
 
@@ -1116,6 +1188,7 @@ impl Fixture {
             Fixture::Silence8 => 8,
             Fixture::Noise45 => 45,
             Fixture::ToneM4aMoovLast => 3,
+            Fixture::Head6 => 6,
         }
     }
 
@@ -1133,6 +1206,7 @@ impl Fixture {
             Fixture::Silence8 => "silence8.flac",
             Fixture::Noise45 => "noise45.flac",
             Fixture::ToneM4aMoovLast => "tone440_moovlast.m4a",
+            Fixture::Head6 => "head6.ogg",
         };
         let path = dir.join(name);
         std::fs::write(&path, self.bytes()).expect("the fixture is written");
