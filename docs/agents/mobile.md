@@ -722,6 +722,25 @@ the track menu's add, create-with-titles and the bulk delete sent the row's `<so
 the server reads as a provider reference (`deezer:<row uuid>` names nothing), so titles were silently
 dropped; a request names a title by its bare id (`trackRef`: `t.id || t.deezer_id`,
 `actions/wire.rs#references`). The fake accepted any string and its test asserted the wrong body.
+A row's key depends on its LIST (measured: a favourite is keyed by its bare UUID, a playlist row by
+`<source>:<id>`), so the now-playing sheet's lyrics, genre and similar titles worked from the favourites
+and answered `{"lyrics": null}` from a playlist (`tests/real_nowplaying.rs`). Every request built from a
+key goes through `actions::reference_of`, which strips only the four row sources (`deezer`, `youtube`,
+`upload`, `local`): an episode's queue key `<episode>:<index>` is not a title.
+- A UNIT is part of a contract. Podcast markers are SECONDS on the wire and in the database (the SPA's
+  `markers.js`); both native apps sent and read milliseconds raw, so markers did not travel between the web
+  and a phone (`tests/real_podcasts.rs`, which writes on one side and reads on the other). `nz-model`'s
+  `Marker.position` is milliseconds in memory and converts at serde (`seconds_as_ms`), nowhere else; the
+  rows already written in milliseconds are repaired by the `20261220` migration, and the POST applies the
+  same rule (`_marker_seconds`: past the end of an episode of known length, inside it once divided by
+  1000), because a phone on v1.6.30 or older keeps sending milliseconds after the server is upgraded
+  (rule 7). The migration is in `DATA_MIGRATIONS`: the boot repair must never replay a division. A query parameter is too:
+  the transcript export asked `fmt=` where the route reads `format=` (400).
+
+- The SAME request, not only the same effect. A « Charger plus » of the history sends `summary=0` (the
+  web's `api.js#history`: the 30-day summary does not depend on the cursor), and a friend's LAN scope
+  is a PATCH of the ONE field that changed (`{"all": …}` or `{"playlists": […]}`, `LanScope`'s two
+  `Option`s): sending both rewrote a list another device had just changed.
 
 - A route the phone decodes is proven by a test that starts `tools/perf_api.py` and drives `Core`
   itself (`nz-core/tests/common/mod.rs` → `Bench::start`, `bench.device(user, tag)`), not by a fake.
@@ -833,6 +852,12 @@ callback: one xrun, before the chosen row's first sample, nothing heard. `aa.rs`
 the xruns of that restart out of `underruns()` (logged instead) until the stream has read one whole
 buffer or twice its duration has passed; every later xrun counts as before.
 
+**A stream's FIRST start is a restart from empty too (2026-12-20).** `EntityDeviceTest` went red
+with `underruns=1` and the album's first tap heard (run 50689256166): no « xrun au redémarrage »
+was logged after the tap's flush, so the xrun was counted between the stream's start (29.95) and
+that flush (30.79), while nothing played. `aa.rs` now opens every stream inside the same `Settle`
+window (`settle_window`) as a flushed one.
+
 **A voice waits for its pre-roll before its first sample (2026-12-16).** The same test went red
 once more with `+518 ms sur tone3-1 à 0.00 s : total 1, dont appareil 0` (run 49745596126): a
 MIXER starvation, not a device xrun. The mixer played a voice from its first decoded packet, so a
@@ -848,7 +873,12 @@ measured on a local FLAC (`click_to_first_sample_from_a_local_file_is_under_50_m
 known doors deterministically; the crashes nobody scripted need a crawler, so `mobile/tools/monkey.sh`
 boots through `emu.sh`, installs the universal RELEASE APK, signs it in through `release-signin.sh`,
 and lets **Android Monkey** inject **3 000 seeded events** (`-s 20261125`, `--throttle 250`,
-`--pct-syskeys 0 --pct-appswitch 0 --monitor-native-crashes`) inside `fr.neezer.mobile`. A run is
+`--pct-syskeys 0 --pct-appswitch 0 --pct-anyevent 0 --pct-flip 0 --monitor-native-crashes`) inside
+`fr.neezer.mobile`. `--pct-syskeys 0` alone does NOT keep the crawl in: AOSP's `MonkeySourceRandom`
+draws `--pct-anyevent` keys (13 % of the default mix) from every keycode but POWER/ENDCALL/SLEEP, BACK
+and HOME included, and one BACK on the start screen sends the task home — the 2026-12-20 nightly left
+the app **7 s** into a 3-minute crawl and spent the rest on the launcher (the 12-18 one aborted there
+at event 2985), red with « cause: unknown ». A crawl that leaves now says when. A run is
 red on ANY record the crash buffer attributes to our process (`FATAL EXCEPTION`, `Fatal signal`,
 `UnsatisfiedLinkError`, `dlopen failed`), any `ANR in fr.neezer.mobile`, Monkey's own `// CRASH:` /
 `// NOT RESPONDING:`, a `pidof` that came back empty, or a resumed activity that is not the app — and
@@ -1323,6 +1353,13 @@ the previous process' force-stop (500 ms) ends after it and the library throws �
 running prior to cold start! » on the first iteration (run 50287818427). `mobile/tools/perf-benches.sh`
 re-runs that one test, once, only when it is the sole failure and carries that message; any other
 failure stays red, and the first run's reports are kept beside the second's.
+
+*A runner that dies must leave its cause in the log.* The 12-19 and 12-20 nightlies ended on « The
+runner has received a shutdown signal » 27 and 43 min in, the fifth bench running, the job's 45 min
+not reached and no line saying why (the 12-18 runs that passed took 4.5 and 11 min for that same
+bench). A host killed by memory or disk takes its diagnostics with it, so the bench step prints
+`host: mem_used_mb=… mem_avail_mb=… swap_used_mb=… disk_free_mb=…` and the three biggest processes
+every minute into the step log, which survives the kill. Read those lines before changing anything.
 
 **The nightly gate.** The four *Smoothness* and *Cold start* numbers above are also a regression
 gate: `mobile.yaml`'s `perf` job runs `StartupBenchmark#startupColdWithoutProfile` and

@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use nz_api::{Api, Lane, Method, PodcastAutoArchive};
+use nz_api::{Api, Lane, PodcastAutoArchive};
 use nz_model::{
     EpisodeMarkers, EpisodeTranscript, Marker, PodcastList, PodcastPage, PodcastProgress,
     PodcastSearch, ShowMarkers, TranscribeSettings, TranscribeStatus, TranscriptSearch,
@@ -125,41 +125,19 @@ pub(super) async fn episode_markers(
     Ok(api.episode_markers(episode_id).await?)
 }
 
-/// `POST /api/podcast/episode/<id>/markers` — `position` in MILLISECONDS.
-///
-/// Read through [`Api::send`] rather than `nz-api`'s typed `add_marker`: the
-/// route answers `{"ok": true, "marker": {…}}` (`webui/__init__.py`'s
-/// `add_episode_marker`), and the typed function decodes the whole body as the
-/// marker itself — so every field came back default and a marker could never be
-/// deleted afterwards (its id was empty). The shape below is the server's, and
-/// the sentence is in this lot's section of the note so the shared crate can be
-/// fixed on its own.
+/// `POST /api/podcast/episode/<id>/markers` — through `nz-api`'s typed
+/// `add_marker`, which sends the SECONDS the server stores and reads the marker
+/// out of `{"ok": true, "marker": {…}}`. This used to be a private copy that
+/// sent the screen's milliseconds raw (a 10:00 marker became 166 hours on the
+/// web) because the shared function then decoded the wrong shape; both are
+/// fixed there now, once (2026-12-20).
 pub(super) async fn add_marker(
     api: &Api,
     episode_id: &str,
     position_ms: u32,
     label: Option<&str>,
 ) -> Result<Marker, CoreError> {
-    let body = serde_json::json!({ "position": position_ms, "label": label });
-    let path = format!("/podcast/episode/{}/markers", encode_path(episode_id));
-    let answer: Option<RawMarkerAnswer> = api
-        .send(Lane::User, Method::POST, &path, Some(&body))
-        .await?;
-    let answer = answer.ok_or_else(|| CoreError::Internal {
-        detail: "le serveur n'a pas renvoyé le marqueur créé".to_owned(),
-    })?;
-    Ok(Marker {
-        id: answer.marker.id,
-        episode_id: if answer.marker.episode_id.is_empty() {
-            episode_id.to_owned()
-        } else {
-            answer.marker.episode_id
-        }
-        .into(),
-        position: answer.marker.position,
-        label: answer.marker.label.unwrap_or_default(),
-        created: None,
-    })
+    Ok(api.add_marker(episode_id, position_ms, label).await?)
 }
 
 /// `encodeURIComponent`, byte for byte — the ids this area puts in a path are
@@ -185,25 +163,6 @@ fn encode_path(value: &str) -> String {
         }
     }
     out
-}
-
-/// The route's own answer for a new marker (`{"ok": true, "marker": {…}}`).
-#[derive(Debug, Clone, Deserialize)]
-struct RawMarkerAnswer {
-    #[serde(default)]
-    marker: RawMarker,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct RawMarker {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    episode_id: String,
-    #[serde(default)]
-    position: u32,
-    #[serde(default)]
-    label: Option<String>,
 }
 
 /// `DELETE /api/podcast/marker/<id>`.
@@ -414,7 +373,7 @@ pub(super) async fn transcript_seasons(
     Ok(api.get::<RawSeasons>(Lane::User, &path).await?.value)
 }
 
-/// `GET /api/podcast/<id>/transcripts/export?season=&fmt=` into `destination`,
+/// `GET /api/podcast/<id>/transcripts/export?season=&format=` into `destination`,
 /// on the `Bulk` lane: a ZIP the person keeps, never what they are listening to
 /// (rule 1). The body lands in `<destination>.part` and is renamed whole.
 pub(super) async fn download_transcripts(
@@ -426,7 +385,7 @@ pub(super) async fn download_transcripts(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<u64, CoreError> {
     let path = format!(
-        "/podcast/{}/transcripts/export?season={}&fmt={}",
+        "/podcast/{}/transcripts/export?season={}&format={}",
         encode_path(channel_id),
         encode_path(season),
         encode_path(fmt)

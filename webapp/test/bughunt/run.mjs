@@ -12,7 +12,7 @@
 //
 // Exit 0: no bloquant bug.  Exit 1: at least one bloquant.  Exit 2: tool error
 // (an undeclared route, a missing id, a sound setup failure).
-import { writeFileSync, mkdirSync, rmSync, mkdtempSync } from "node:fs";
+import { writeFileSync, mkdirSync, rmSync, mkdtempSync, existsSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,6 +45,12 @@ const OUT = arg("--out", join(REPO, "webapp/test/bughunt/out"));
 const ONLY = arg("--only", "");
 const MAX_CLICKS = +(arg("--max-clicks", "1200") || 1200);
 const MAX_MINUTES = +(arg("--max-minutes", "25") || 25);
+// One screen may not hold the pass hostage. The longest screen measured is the
+// 4 000-row playlist (150 s locally, 74 elements); twice that is the ceiling.
+// Past it the screen is a FREEZE, reported with the element it was on, and the
+// pass writes its report instead of sitting until the job's own timeout
+// (runs 50471755081 and 50609182450 sat 20 min after screen 21, no report).
+const SCREEN_MAX_SECONDS = +(arg("--screen-max-seconds", "300") || 300);
 const DESKTOP = flag("--desktop");
 const SHOTS = !flag("--no-shots");
 
@@ -119,6 +125,12 @@ try {
     localStorage.setItem("player.repeat", JSON.stringify("all"));
     sessionStorage.removeItem("__inject");
   });
+  // Playwright's own default is 30 s for every locator call without a
+  // `timeout`, and a screen runs a dozen of them per element: an element whose
+  // node vanished after a click cost minutes in silence. 10 s is already a
+  // freeze for a person; navigations keep 30 s (a cold reload of the SPA).
+  context.setDefaultTimeout(10000);
+  context.setDefaultNavigationTimeout(30000);
   page = await context.newPage();
   const events = await installObservation(page);
 
@@ -173,9 +185,11 @@ try {
   const all = SCREENS.map((s) => ({ ...s, concreteHash: idsInto(s, benchIds) }));
   // --only takes the table's own hash (`#/settings/apparence`) OR its concrete
   // form with the bench ids (`#/album/2000000`), which is what a person copies
-  // out of the report.
-  const screens = ONLY ? all.filter((s) => s.hash === ONLY || s.concreteHash === ONLY) : all;
-  if (ONLY && !screens.length) {
+  // out of the report; several, comma-separated, walk in the table's order (a
+  // bug that needs an earlier screen's state is bisected this way).
+  const wanted = ONLY ? ONLY.split(",").map((h) => h.trim()).filter(Boolean) : [];
+  const screens = ONLY ? all.filter((s) => wanted.includes(s.hash) || wanted.includes(s.concreteHash)) : all;
+  if (ONLY && screens.length < wanted.length) {
     console.error(`bughunt: unknown screen ${ONLY}`);
     process.exit(2);
   }
@@ -214,7 +228,38 @@ try {
   for (let i = 0; i < screens.length; i++) {
     const screen = screens[i];
     const s0 = Date.now();
-    const walked = await walkScreen(page, screen, ctx, i + 1);
+    ctx.current = null;
+    const budget = Math.max(30000, Math.min(SCREEN_MAX_SECONDS * 1000, ctx.deadline - Date.now()));
+    let timer;
+    const hung = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), budget);
+    });
+    const walked = await Promise.race([walkScreen(page, screen, ctx, i + 1), hung]);
+    clearTimeout(timer);
+    if (!walked) {
+      const at = ctx.current;
+      const where = at ? `sur ${at.role} « ${at.name} »${at.layer ? " (dans une couche)" : ""} depuis ${Math.round((Date.now() - at.since) / 1000)} s` : "avant le premier élément";
+      const detail = `l'écran n'a pas rendu la main en ${Math.round(budget / 1000)} s, ${where}`;
+      console.error(`bughunt: screen ${String(i + 1).padStart(2, "0")}/${screens.length} ${screen.name} FREEZE — ${detail}`);
+      const shot = join(OUT, "screens", `${String(i + 1).padStart(2, "0")}-${slug(screen.name, 30)}-freeze.png`);
+      mkdirSync(join(OUT, "screens"), { recursive: true });
+      await page.screenshot({ path: shot, timeout: 5000 }).catch(() => {});
+      rows.push({
+        run_id: "",
+        screen: { name: screen.name, path: screen.hash },
+        element: { role: at?.role || "écran", name: at?.name || screen.name, selector: "", via: "aria", signature: slug(`${screen.name} ${at?.name || ""}`, 40), duplicate_of: null },
+        action: "click",
+        outcome: "freeze",
+        detail,
+        ms: Date.now() - s0,
+        evidence: existsSync(shot) ? `screens/${shot.split("/").pop()}` : null,
+        confirm: null,
+      });
+      elementsFound += 1; // the element it froze on was found, and clicked
+      screenRows.push({ name: screen.name, hash: screen.hash, elements: 1, screenshot: null });
+      ctx.stopped = `freeze sur ${screen.hash}`;
+      break;
+    }
     rows.push(...walked.rows);
     elementsFound += walked.elementsFound;
     screenRows.push({ name: screen.name, hash: screen.hash, elements: walked.elementsFound, screenshot: walked.screenshot });
@@ -226,7 +271,8 @@ try {
 
   // --- the owner's scenarios (§8.6), after the pass ------------------------
   const scenarios = [];
-  if (!ONLY) {
+  // A frozen page cannot run them: the report says why the pass stopped.
+  if (!ONLY && !String(ctx.stopped || "").startsWith("freeze")) {
     const burst = await skipBurst(page, { ids: benchIds, base, ctx, queue });
     scenarios.push(...(Array.isArray(burst) ? burst : [burst]));
     scenarios.push(await settingsApply(page, ctx));
@@ -310,7 +356,8 @@ try {
   console.log(summaryLine(report));
   console.log(`bughunt: report ${jsonPath}`);
   if (ctx.reloads) console.log(`bughunt: reloads=${ctx.reloads}`);
-  await browser.close();
+  // A renderer that froze can keep the browser from closing: never wait on it.
+  await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 10000))]);
   finish(bugs.some((b) => b.severity === "bloquant") ? 1 : 0);
 } catch (e) {
   console.error(`bughunt: tool error — ${e && e.stack ? e.stack : e}`);

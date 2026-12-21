@@ -1299,7 +1299,19 @@ jobs:
           echo "$server_out"
           port="$(sed -n 's/^port=\([0-9]*\) .*/\1/p' <<< "$server_out")"
           [[ -n "$port" ]] || { echo "::error::the bench server printed no port"; exit 1; }
-          trap 'NEEZER_PERF_STATE="$work/perf-state" mobile/tools/perf-server.sh stop >/dev/null 2>&1 || true' EXIT
+          # The 12-19 and 12-20 nightlies were killed mid-bench (« The runner has
+          # received a shutdown signal », 27 and 43 min in, the fifth bench
+          # running) with nothing in the log to say why. A runner that dies of
+          # memory or disk takes its own diagnostics with it, so the host's
+          # state is printed into the step log every minute, where it survives.
+          ( while sleep 60; do
+              printf 'host: %s %s %s\n' \
+                "$(free -m | awk '/^Mem:/ {print "mem_used_mb=" $3 " mem_avail_mb=" $7} /^Swap:/ {print "swap_used_mb=" $3}' | tr '\n' ' ')" \
+                "$(df -Pm / | awk 'NR==2 {print "disk_free_mb=" $4}')" \
+                "$(ps -eo rss=,comm= --sort=-rss | head -3 | awk '{printf "%s=%dMB ", $2, $1/1024}')"
+            done ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true; NEEZER_PERF_STATE="$work/perf-state" mobile/tools/perf-server.sh stop >/dev/null 2>&1 || true' EXIT
 
           adb_dev install -r -g mobile/android/app/build/outputs/apk/benchmark/app-universal-benchmark.apk
           adb_dev shell pm clear "$ui_package" >/dev/null

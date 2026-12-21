@@ -36,10 +36,14 @@ class _SlowProvider:
         self.archive_dir = archive_dir
         self.fail_after = fail_after
         self.step = threading.Semaphore(0)
+        # Released each time the producer ASKS for a chunk: the n-th ask means
+        # it is past everything it does after chunk n-1 (its stop check too).
+        self.asks = threading.Semaphore(0)
         self.sent = 0
 
     def iter_decrypted(self, url, used_id):
         for i in range(CHUNKS):
+            self.asks.release()
             if not self.step.acquire(timeout=10):
                 return
             if self.fail_after is not None and i >= self.fail_after:
@@ -79,6 +83,11 @@ class LiveArchiveTimingTestCase(unittest.TestCase):
             first = live.listen()
             provider.step.release()
             self.assertEqual(next(first), CHUNK)
+            # The producer checks « nobody listens » right after writing chunk
+            # 1. Leaving before that check stopped it at 1 chunk, not 2 (red
+            # on run 50680554094, Python 3.10): wait for its ask for chunk 2.
+            self.assertTrue(provider.asks.acquire(timeout=10))
+            self.assertTrue(provider.asks.acquire(timeout=10))
             first.close()  # the only listener leaves
             provider.step.release()  # the next chunk is where the producer stops
             self.assertTrue(in_abort.wait(10))

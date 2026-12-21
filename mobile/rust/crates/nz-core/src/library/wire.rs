@@ -142,6 +142,11 @@ pub(super) fn history_path(
         path.push_str(&enc(before));
         path.push_str("&before_id=");
         path.push_str(&id.to_string());
+        // « Charger plus » (`api.js#history`, `summary: false`): the 30-day
+        // summary does not depend on the cursor, the first page already shows
+        // it and a later page's is thrown away, so the server is not asked to
+        // count the month again for every page.
+        path.push_str("&summary=0");
     }
     path
 }
@@ -626,8 +631,8 @@ mod tests {
         );
         assert_eq!(
             history_path(Some(""), Some("2026-11-17T20:58:00"), Some(8), 50),
-            "/history?limit=50&before=2026-11-17T20%3A58%3A00&before_id=8",
-            "a filter of \"\" is no filter, and the timestamp is encoded"
+            "/history?limit=50&before=2026-11-17T20%3A58%3A00&before_id=8&summary=0",
+            "a filter of \"\" is no filter, the timestamp is encoded, and a later page skips the summary"
         );
         assert_eq!(
             history_path(None, Some("2026-11-17T20:58:00"), None, 50),

@@ -269,6 +269,25 @@ are the supply side of the rule, not a place to look for a released file.
   seconds when repeat-all fades a title into itself (36/37 → 37/37, the product was right).
 
 
+## The runner image is not ours to fail on (2026-12-20)
+
+Every `apt-get update` on a GitHub runner goes through `.github/actions/cached-apt/apt-update.sh`
+(the action itself, and the three release jobs that install their own list). On 2026-12-20
+`packages.microsoft.com`, a source the image ships, answered 403 and the desktop clippy job died
+before any of our packages was asked for. Our packages all come from the Ubuntu archive, so a
+third-party source that fails to fetch is set aside by name (a warning annotation says which) and
+the update runs once more; an Ubuntu archive that fails stays a failure. A new workflow step that
+needs `apt-get` calls the script, never a bare `sudo apt-get update`.
+
+## A log that is read in slices keeps its seam (2026-12-20)
+
+A bench that empties its sample log (`read()` = `splice(0)`) and then acts loses any change that
+happens before the next sample: it belongs to neither slice. `flowfade` counted « 2 moves for 3
+taps (T7→T9) » on CI (run 50687389958) because the first « Suivant » followed the read by a few ms
+and the title changed ~40 ms later, inside the 50 ms sampling gap. The slice after an action starts
+with the last sample of the slice before it. Proved by slowing the sampler to 400 ms: the old count
+fails every time (2 for 3), the new one passes.
+
 ## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)
 
 - **« publish » est le seul job qui écrit une release** (mobile, android, release), après emulator/instrumented ; l'image est poussée sous `ci-<sha>`, smokée amd64 + arm64, puis copiée par manifeste. Tout `path =` de `mobile/rust` doit figurer dans la clé du cache natif (`test_workflows`).
@@ -278,3 +297,12 @@ are the supply side of the rule, not a place to look for a released file.
 - **Compter ce qu'un banc a vérifié** (`state.checked`) et échouer à zéro.
 - **Une sonde qui n'enregistre qu'à la reprise lit 0 quand la reprise ne vient jamais** : replier l'intervalle ouvert à la lecture.
 - **Mesurer les restes temporaires** en lançant le module avec `TMPDIR` sur un dossier vide ; SQLite WAL laisse `-wal`/`-shm` tant que la base n'est pas relâchée.
+
+## A fake server logs a request BEFORE it answers (2026-12-21)
+
+A hand-written HTTP fake that pushes its hit into the log after `write_all` races its own test: the
+client reads the answer, the call returns, and the assertion on `server.routes()` sees the log still
+empty. `party::tests::the_party_costs_the_pages_requests_and_never_more` failed that way in CI (run
+50700675522, `routes = []` right after `party.leave()`'s DELETE) on a commit that touched no Rust.
+Every fake in `nz-core` now logs first (`lan/harness.rs` learned it on 2026-11-25, `party/tests.rs`
+on 2026-12-21). A new fake does the same; never a sleep in the test.

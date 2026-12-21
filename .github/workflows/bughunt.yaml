@@ -36,7 +36,7 @@ jobs:
   web:
     name: Web hunt (SPA + bench server)
     # NOT `ubuntu-latest`: it now resolves to 26.04, and Playwright 1.55 (the
-    # version this harness pins) refuses to install chromium on it —
+    # version this harness pinned then) refused to install chromium on it —
     # "Playwright does not support chromium on ubuntu26.04-x64" (measured on the
     # first real run, 45893297274). 24.04 is the newest LTS it supports.
     runs-on: ubuntu-24.04
@@ -59,10 +59,12 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # The bughunt drives a real Chromium; the version is pinned so two reports
-      # never compare two browsers by accident.
+      # never compare two browsers by accident. 1.63.0 (headless shell 153):
+      # 1.55.0's headless shell 140 hung its renderer on a reload of
+      # #/settings/playback, 4 runs of 4 (docs/agents/bughunt.md).
       - name: Install Playwright
         run: |
-          npm i --no-save playwright@1.55.0
+          npm i --no-save playwright@1.63.0
           npx playwright install --with-deps chromium
 
       # measure.wasm is not committed: the SPA build needs it (webapp.yaml's own

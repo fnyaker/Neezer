@@ -735,9 +735,9 @@ mod tests {
         };
         page.tracks = vec![Row::test_row(0, "A"), Row::test_row(1, "B")];
         page.roles_by_key
-            .insert("test:0".to_owned(), vec!["composer".to_owned()]);
+            .insert("deezer:0".to_owned(), vec!["composer".to_owned()]);
         page.roles_by_key.insert(
-            "test:1".to_owned(),
+            "deezer:1".to_owned(),
             vec!["composer".to_owned(), "author".to_owned()],
         );
         assert_eq!(page.with_role("").len(), 2, "Tout");

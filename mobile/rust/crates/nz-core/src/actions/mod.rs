@@ -218,12 +218,21 @@ fn action_sinks() -> Vec<std::sync::Arc<dyn ActionSink>> {
         .clone()
 }
 
+/// The sources a track row's key is prefixed with (`<source>:<id>`, the
+/// list's source chip). Nothing else is stripped: an episode's queue key is
+/// `<episode>:<index>`, and its index is not a title.
+const ROW_SOURCES: [&str; 4] = ["deezer", "youtube", "upload", "local"];
+
 /// The request reference a row key names: `<source>:<id>` → the id the server
 /// resolves (`trackkey.js#trackRef` — the row's UUID when it has one, else the
-/// provider's id).
+/// provider's id). A key that is already bare (a favourite's row) is itself.
+///
+/// The server never resolves a row key: `deezer:<row uuid>` is read as a
+/// Deezer id and names nothing (lyrics answered `null`, a playlist add dropped
+/// the title). Every request built from a key goes through here.
 pub fn reference_of(key: &str) -> &str {
     match key.split_once(':') {
-        Some((_, id)) if !id.is_empty() => id,
+        Some((source, id)) if !id.is_empty() && ROW_SOURCES.contains(&source) => id,
         _ => key,
     }
 }
@@ -989,7 +998,7 @@ mod tests {
         let listening = std::sync::Arc::new(CountingSink::default());
         subscribe(listening.clone());
 
-        core.set_track_favorite("test:1", true)
+        core.set_track_favorite("deezer:1", true)
             .await
             .expect("a star the server accepted");
 
@@ -1002,7 +1011,7 @@ mod tests {
         assert!(favourites.window(0, 2)[1].liked);
         assert!(queue.window(0, 2)[1].liked);
         assert!(favourites.version() > before);
-        assert!(listening.keys().contains(&"test:1".to_owned()));
+        assert!(listening.keys().contains(&"deezer:1".to_owned()));
         assert!(
             rows_version() > version_before,
             "the counter a screen compares moved"
@@ -1026,7 +1035,7 @@ mod tests {
         let list = registry.open(rows());
 
         let cause = core
-            .set_track_favorite("test:1", true)
+            .set_track_favorite("deezer:1", true)
             .await
             .expect_err("the server refused");
         assert!(matches!(cause, CoreError::Server { status: 500, .. }));
@@ -1044,9 +1053,9 @@ mod tests {
         let list = registry.open(rows());
 
         let (first, second, third) = tokio::join!(
-            core.set_track_favorite("test:1", true),
-            core.set_track_favorite("test:1", false),
-            core.set_track_favorite("test:1", true),
+            core.set_track_favorite("deezer:1", true),
+            core.set_track_favorite("deezer:1", false),
+            core.set_track_favorite("deezer:1", true),
         );
         first.expect("the first tap went through");
         second.expect("the overtaken tap answers without a request");
@@ -1072,20 +1081,20 @@ mod tests {
         let (_server, _dir, core) = testing::configured().await;
         let listening = std::sync::Arc::new(CountingSink::default());
         subscribe(listening.clone());
-        assert!(!core.is_track_liked(&["test:42"]));
+        assert!(!core.is_track_liked(&["deezer:42"]));
 
-        core.set_track_favorite("test:42", true)
+        core.set_track_favorite("deezer:42", true)
             .await
             .expect("a star the server accepted");
-        assert!(core.is_track_liked(&["test:42"]));
+        assert!(core.is_track_liked(&["deezer:42"]));
         // The prefix-less form and the old Deezer number name the same title.
         assert!(core.is_track_liked(&["42"]));
-        assert!(listening.keys().contains(&"test:42".to_owned()));
+        assert!(listening.keys().contains(&"deezer:42".to_owned()));
 
-        core.set_track_favorite("test:42", false)
+        core.set_track_favorite("deezer:42", false)
             .await
             .expect("unstarred");
-        assert!(!core.is_track_liked(&["test:42"]));
+        assert!(!core.is_track_liked(&["deezer:42"]));
     }
 
     /// One tap on a device with no copy of the ids does not make the set
@@ -1093,12 +1102,12 @@ mod tests {
     #[tokio::test]
     async fn one_tap_without_a_copy_leaves_every_other_heart_to_its_row() {
         let (_server, _dir, core) = testing::configured().await;
-        assert_eq!(core.track_liked(&["test:1"]), None);
-        core.set_track_favorite("test:1", true)
+        assert_eq!(core.track_liked(&["deezer:1"]), None);
+        core.set_track_favorite("deezer:1", true)
             .await
             .expect("starred");
-        assert_eq!(core.track_liked(&["test:1"]), Some(true));
-        assert_eq!(core.track_liked(&["test:2"]), None, "still unknown");
+        assert_eq!(core.track_liked(&["deezer:1"]), Some(true));
+        assert_eq!(core.track_liked(&["deezer:2"]), None, "still unknown");
     }
 
     /// The menu of a row read BEFORE its title was liked elsewhere offers
@@ -1133,10 +1142,10 @@ mod tests {
     async fn a_refused_like_puts_the_set_back() {
         let (server, _dir, core) = testing::configured().await;
         server.break_route("/api/favorite", 500);
-        core.set_track_favorite("test:7", true)
+        core.set_track_favorite("deezer:7", true)
             .await
             .expect_err("the server refused");
-        assert!(!core.is_track_liked(&["test:7"]), "rolled back");
+        assert!(!core.is_track_liked(&["deezer:7"]), "rolled back");
     }
 
     /// `/me/favorite-ids` seeds the set; a logout forgets it (the next account's
@@ -1146,18 +1155,18 @@ mod tests {
         let (_server, _dir, core) = testing::configured().await;
         // What `favorite_ids()` does with the answer (its parse is
         // `library`'s own test): the set is REPLACED by the server's word.
-        core.seed_liked(&["test:9".to_owned()]);
-        core.seed_liked(&["test:3".to_owned()]);
-        assert!(!core.is_track_liked(&["test:9"]), "replaced, not merged");
+        core.seed_liked(&["deezer:9".to_owned()]);
+        core.seed_liked(&["deezer:3".to_owned()]);
+        assert!(!core.is_track_liked(&["deezer:9"]), "replaced, not merged");
         assert_eq!(
-            core.track_liked(&["test:5"]),
+            core.track_liked(&["deezer:5"]),
             Some(false),
             "the set is known"
         );
-        assert!(core.is_track_liked(&["test:3"]));
-        assert!(!core.is_track_liked(&["test:4"]));
+        assert!(core.is_track_liked(&["deezer:3"]));
+        assert!(!core.is_track_liked(&["deezer:4"]));
         let _ = core.logout().await;
-        assert!(!core.is_track_liked(&["test:3"]));
+        assert!(!core.is_track_liked(&["deezer:3"]));
     }
 
     /// The heart and the thumb are two flags: disliking a starred title leaves the
@@ -1167,10 +1176,10 @@ mod tests {
         let (server, _dir, core) = testing::configured().await;
         let registry = core.lists();
         let list = registry.open(rows());
-        core.set_track_favorite("test:1", true)
+        core.set_track_favorite("deezer:1", true)
             .await
             .expect("starred");
-        core.set_track_dislike("test:1", true)
+        core.set_track_dislike("deezer:1", true)
             .await
             .expect("disliked");
         let row = list.window(0, 2)[1].clone();
@@ -1187,7 +1196,7 @@ mod tests {
         let list = registry.open(rows());
         core.set_network(NetworkState::None);
         let cause = core
-            .set_track_favorite("test:1", true)
+            .set_track_favorite("deezer:1", true)
             .await
             .expect_err("no link");
         assert!(matches!(cause, CoreError::Offline));

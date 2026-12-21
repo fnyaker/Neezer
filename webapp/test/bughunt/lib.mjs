@@ -645,7 +645,10 @@ export async function fingerprint(page) {
       layers: layers.size,
     };
   });
-  const aria = normalizeAria(await page.locator("body").ariaSnapshot());
+  // A whole-page snapshot is not an action: on the 4 000-row playlist it took
+  // more than the 10 s action ceiling (a tool error, the pass dead), so it
+  // keeps the 30 s it always had.
+  const aria = normalizeAria(await page.locator("body").ariaSnapshot({ timeout: SNAPSHOT_MS }));
   return { ...state, hash: normalizeHash(state.hash), rawHash: state.hash, aria, hashOfAria: ariaHash(aria) };
 }
 
@@ -664,6 +667,10 @@ export async function installObservation(page) {
   };
   page.context().on("page", async (p) => {
     if (p === page) return;
+    if (keepNextTab) {
+      keepNextTab = false;
+      return;
+    }
     events.newPages.push({ at: Date.now() });
     await p.close().catch(() => {});
   });
@@ -702,6 +709,32 @@ export async function installObservation(page) {
     if (r.method() === "GET") return;
     events.writes.push({ at: Date.now(), method: r.method(), url: r.url() });
   });
+  if (process.env.BUGHUNT_TRACE) {
+    // Opened now, while the page still answers: see `frozenStack`.
+    const cdp = await page.context().newCDPSession(page).catch(() => null);
+    if (cdp && (await cdp.send("Debugger.enable").then(() => true, () => false))) page.__bhDebugger = cdp;
+    // The requests in flight and the document's load stages, so a reload that
+    // never commits says what it waits on.
+    if (cdp) {
+      const inflight = new Map();
+      const stages = [];
+      cdp.on("Network.requestWillBeSent", (e) => inflight.set(e.requestId, { url: e.request.url, type: e.type, at: Date.now() }));
+      cdp.on("Network.loadingFinished", (e) => inflight.delete(e.requestId));
+      cdp.on("Network.loadingFailed", (e) => inflight.delete(e.requestId));
+      cdp.on("Page.lifecycleEvent", (e) => {
+        stages.push(`${e.name}@${Date.now() % 100000}`);
+        if (stages.length > 12) stages.shift();
+      });
+      await cdp.send("Network.enable").catch(() => {});
+      await cdp.send("Page.enable").catch(() => {});
+      await cdp.send("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => {});
+      page.__bhNetwork = () => {
+        const now = Date.now();
+        const open = [...inflight.values()].map((r) => `${r.type || "?"} ${r.url.replace(/^https?:\/\/[^/]+/, "").slice(0, 70)} (${Math.round((now - r.at) / 1000)} s)`);
+        return `en vol ${open.length} [${open.slice(0, 10).join(" ; ")}] étapes [${stages.join(" ")}]`;
+      };
+    }
+  }
   page.on("dialog", async (d) => {
     events.dialogs.push({ at: Date.now(), type: d.type(), msg: d.message() });
     await d.dismiss().catch(() => {});
@@ -786,6 +819,167 @@ export async function revealAll(page) {
   await quiet(page, 120, 800);
 }
 
+/**
+ * One element's line. Always for a slow one: the job log only had one line per
+ * SCREEN, so the nightly that sat 20 min on `#/settings/playback` (runs
+ * 50471755081, 50609182450) said nothing about which element it was on.
+ */
+export const SLOW_ELEMENT_MS = 10000;
+/** A whole-page aria snapshot: Playwright's own 30 s, kept on purpose. */
+const SNAPSHOT_MS = 30000;
+/**
+ * `BUGHUNT_TRACE=<regex>`: every step of the click on an element whose name
+ * matches, timestamped — how a minute lost on ONE element is found.
+ */
+const TRACE = process.env.BUGHUNT_TRACE ? new RegExp(process.env.BUGHUNT_TRACE) : null;
+function trace(el, what) {
+  if (TRACE && el && TRACE.test(el.name || "")) console.log(`  trace ${new Date().toISOString()} « ${el.name} » ${what}`);
+}
+/** `promise`, or a rejection naming `what` once `ms` passed: a step that could wait forever. */
+function bounded(promise, ms, what) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} bloqué ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+/**
+ * Why a reload did not finish: does the server still answer the document, does
+ * the page still run a script? Run 50680349210 lost 270 s on « Enregistrer
+ * comme… »: `page.reload()` hit its 30 s, then a bare `count()` never came back,
+ * and the report could only say « freeze » without saying whose.
+ */
+export async function diagnoseStall(page, base) {
+  const t = Date.now();
+  let server;
+  try {
+    const r = await fetch(base + "/app/", { signal: AbortSignal.timeout(5000) });
+    server = `serveur HTTP ${r.status} en ${Date.now() - t} ms`;
+  } catch {
+    server = "serveur muet 5 s";
+  }
+  const alive = await bounded(page.evaluate(() => location.href), 3000, "page").then(
+    () => true,
+    () => false
+  );
+  let stack = "";
+  if (!alive) {
+    stack = await frozenStack(page);
+    if (process.env.BUGHUNT_TRACE) {
+      if (page.__bhNetwork) console.log(`  trace network ${page.__bhNetwork()}`);
+      console.log(`  trace worker ${await workerState(page)}`);
+      if (page.__bhDebugger) {
+        const r = await bounded(
+          page.__bhDebugger.send("Runtime.evaluate", { expression: "document.readyState + ' ' + location.href + ' ' + document.documentElement.outerHTML.length", returnByValue: true }),
+          3000,
+          "cdp"
+        ).then((x) => JSON.stringify(x.result?.value ?? x.exceptionDetails?.text), (e) => String(e.message));
+        console.log(`  trace cdp evaluate ${r}`);
+      }
+      console.log(`  trace fresh tab ${await freshTab(page, base, false)}`);
+      console.log(`  trace fresh tab, worker bypassed ${await freshTab(page, base, true)}`);
+      const t = Date.now();
+      const again = await bounded(page.goto(base + "/app/#/", { waitUntil: "commit" }), 10000, "même onglet").then(
+        () => `rechargé en ${Date.now() - t} ms`,
+        (e) => String(e.message).split("\n")[0].slice(0, 80)
+      );
+      console.log(`  trace same tab, new navigation ${again}`);
+      console.log(`  trace storage ${await storageOf(page, base)}`);
+    }
+  }
+  return { alive, stack, text: `${server}, page ${alive ? "répond" : "figée"}${stack ? ` dans ${stack}` : ""}` };
+}
+
+/** The origin's localStorage, read from a second tab that does not boot the app. */
+/** The origin's service workers, and whether each still runs a script. */
+async function workerState(page) {
+  const workers = page.context().serviceWorkers();
+  const states = await Promise.all(
+    workers.map((w) => bounded(w.evaluate(() => 1), 3000, "worker").then(() => "répond", () => "figé"))
+  );
+  return `${workers.length} service worker(s) [${states.join(", ")}]`;
+}
+
+/** Does a NEW tab load the shell, with or without the service worker? */
+async function freshTab(page, base, bypass) {
+  keepNextTab = true;
+  const tab = await page.context().newPage();
+  const t = Date.now();
+  try {
+    if (bypass) {
+      const cdp = await page.context().newCDPSession(tab);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.setBypassServiceWorker", { bypass: true });
+    }
+    await bounded(tab.goto(base + "/app/#/", { waitUntil: "domcontentloaded" }), 10000, "onglet");
+    return `chargé en ${Date.now() - t} ms`;
+  } catch (e) {
+    return String(e.message || e).split("\n")[0].slice(0, 80);
+  } finally {
+    await bounded(tab.close(), 3000, "fermeture").catch(() => {});
+  }
+}
+
+let keepNextTab = false;
+async function storageOf(page, base) {
+  keepNextTab = true; // not a tab a click opened: `installObservation` leaves it
+  const tab = await page.context().newPage();
+  try {
+    await bounded(tab.goto(base + "/api/me"), 5000, "onglet");
+    return await bounded(tab.evaluate(() => JSON.stringify(Object.fromEntries(Object.entries(localStorage)))), 3000, "stockage");
+  } catch (e) {
+    return String(e.message || e).slice(0, 80);
+  } finally {
+    await tab.close().catch(() => {});
+  }
+}
+
+/**
+ * Where a frozen page is spinning: the debugger pauses it and names the top
+ * frames (Chromium only; empty elsewhere or when the pause does not land).
+ */
+async function frozenStack(page) {
+  // `Debugger.enable` needs the page's main thread, so it never answers once the
+  // page spins (measured: no reply in 6 s): the session is opened at the start
+  // of the pass (`installObservation`, under BUGHUNT_TRACE), and only the pause,
+  // which V8 takes as an interrupt, is sent now.
+  const cdp = page.__bhDebugger;
+  if (!cdp) return "";
+  try {
+    const paused = new Promise((res) => cdp.once("Debugger.paused", res));
+    await bounded(cdp.send("Debugger.pause"), 3000, "pause");
+    const ev = await bounded(paused, 5000, "pause");
+    const frames = (ev.callFrames || []).slice(0, 6).map((f) => {
+      const file = (f.url || "").split("/").pop();
+      return `${f.functionName || "(anonyme)"}@${file}:${f.location.lineNumber + 1}:${f.location.columnNumber + 1}`;
+    });
+    await cdp.send("Debugger.resume").catch(() => {});
+    return frames.join(" < ");
+  } catch {
+    return "";
+  }
+}
+function logElement(mark, row, el, ms) {
+  if (!process.env.BUGHUNT_DEBUG && ms < SLOW_ELEMENT_MS) return;
+  const slow = ms >= SLOW_ELEMENT_MS ? " (lent)" : "";
+  console.log(`  ${mark} ${row.outcome.padEnd(18)} ${String(ms).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}${slow}`);
+}
+
+/**
+ * Reload the document, then land on `url` WITHOUT a new history entry.
+ *
+ * `page.reload()` then `page.goto(sameUrl)` loaded the document a second time
+ * onto a NEW entry with the same hash (measured: history.length 7 → 8, the
+ * page's hooks gone). The next back button only popped that twin: « Retour aux
+ * nouveautés » read as « rien » although it works for a person. A hash that
+ * differs is replaced in place, the way the reload found it.
+ */
+export async function reloadAt(page, url) {
+  await page.reload();
+  if (page.url() === url) return;
+  await page.evaluate((u) => location.replace(u), url).catch(() => {});
+}
+
 /** Open a screen by hash, wait for its marker; reload once if it never paints. */
 export async function openScreen(page, base, screen, ids, timeout = 8000) {
   const hash = screen.concreteHash || idsInto(screen, ids);
@@ -795,8 +989,7 @@ export async function openScreen(page, base, screen, ids, timeout = 8000) {
   }, hash);
   let ok = await page.waitForSelector(screen.ready, { timeout, state: "attached" }).then(() => true).catch(() => false);
   if (!ok) {
-    await page.reload();
-    await page.goto(base + "/app/" + hash);
+    await reloadAt(page, base + "/app/" + hash);
     ok = await page.waitForSelector(screen.ready, { timeout, state: "attached" }).then(() => true).catch(() => false);
   }
   await quiet(page, 200, 1500);
@@ -821,7 +1014,7 @@ function withOccurrences(nodes) {
  * its resolver inputs, its signature and (if suppressed) its duplicate_of.
  */
 export async function enumerate(page, screen) {
-  const snapshot = await page.locator("body").ariaSnapshot();
+  const snapshot = await page.locator("body").ariaSnapshot({ timeout: SNAPSHOT_MS });
   const nodes = parseSnapshot(snapshot).filter((n) => INTERACTIVE_ROLES.has(n.role));
   const withOcc = withOccurrences(nodes);
   const out = [];
@@ -1026,8 +1219,7 @@ async function restore(page, screen, ctx) {
   let ok = await page.waitForSelector(screen.ready, { timeout: 4000, state: "attached" }).then(() => true).catch(() => false);
   if (!ok) {
     ctx.reloads += 1;
-    await page.reload();
-    await page.goto(ctx.base + "/app/" + want);
+    await reloadAt(page, ctx.base + "/app/" + want);
     ok = await page.waitForSelector(screen.ready, { timeout: 8000, state: "attached" }).then(() => true).catch(() => false);
   }
   await quiet(page, 150, 1200);
@@ -1061,7 +1253,9 @@ const ANOMALIES = new Set(["blank", "exception", "freeze", "console-error", "ope
  */
 export async function clickAndObserve(page, el, screen, ctx, { scope = null, index = 0 } = {}) {
   const t0 = Date.now();
+  trace(el, "fingerprint before");
   const before = await fingerprint(page);
+  trace(el, "fingerprinted");
   const mark = {
     pageerrors: ctx.events.pageerrors.length,
     consoleErrors: ctx.events.consoleErrors.length,
@@ -1088,7 +1282,9 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
   let vanished = false;
   for (let attempt = 0; attempt < 2 && !clicked; attempt++) {
     try {
-      const r = await resolve(page, el, scope);
+      trace(el, `attempt ${attempt}: resolve`);
+      const r = await bounded(resolve(page, el, scope), 15000, "recherche de l'élément");
+      trace(el, r ? "resolved" : "not in the tree");
       if (!r) {
         if (attempt === 0) {
           // The screen may have changed under us (a notice dismissed, a list
@@ -1096,6 +1292,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           // more before calling it lost. A panel that survives the hash needs a
           // document reload — the plan's "state not recoverable" case, counted.
           await restore(page, screen, ctx);
+          trace(el, "screen restored");
           if (!(await resolve(page, el, scope))) {
             // The window of a virtual list may have moved: back to the top,
             // where the enumeration was taken, before giving up on the node.
@@ -1109,8 +1306,29 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           }
           if (!(await resolve(page, el, scope))) {
             ctx.reloads += 1;
-            await page.reload();
-            await page.goto(ctx.base + "/app/" + screen.concreteHash);
+            trace(el, "reload");
+            try {
+              await bounded(
+                reloadAt(page, ctx.base + "/app/" + screen.concreteHash),
+                45000,
+                "rechargement"
+              );
+            } catch (e) {
+              const why = await diagnoseStall(page, ctx.base);
+              const what = String(e.message || e).split("\n")[0].slice(0, 80);
+              trace(el, `reload stalled: ${what} — ${why.text}`);
+              if (!why.alive) {
+                // A page that no longer runs a script is a freeze of the app,
+                // named now, not 300 s later by the screen's watchdog.
+                ctx.stopped = `freeze sur ${screen.hash}`;
+                return makeRow(screen, el, "click", "freeze",
+                  `rechargement de l'écran bloqué (${what}) — ${why.text}`, Date.now() - t0);
+              }
+              failure = `rechargement de l'écran bloqué (${what}) — ${why.text}`;
+              vanished = true;
+              break;
+            }
+            trace(el, "reloaded");
             await page.waitForSelector(screen.ready, { timeout: 8000 }).catch(() => {});
             await quiet(page, 200, 1500);
           }
@@ -1135,6 +1353,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
           await page.waitForTimeout(120);
         }
         reach = await reachable(r.loc);
+        trace(el, `reachable try ${tries}: ${reach}`);
       }
       // A hidden quick action (a desktop hover affordance) is unreachable by
       // design: decided in milliseconds, not by a 4 s click timeout.
@@ -1148,7 +1367,10 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
         // the same hostile value on that input (`zzz` made it a false bug).
         const inputType = await r.loc.evaluate((n) => n.getAttribute("type") || "").catch(() => "");
         await r.loc.fill(inputType === "color" ? "#123456" : "zzz", { timeout: 4000 });
-        await page.keyboard.press("Escape");
+        // Escape closes a suggestion popup, but on a `type=search` field the
+        // browser itself clears the value on Escape: the typed `zzz` was gone
+        // before the snapshot, and « Chercher un réglage » read as « rien ».
+        if (inputType !== "search") await page.keyboard.press("Escape");
         action = "type";
       } else if (el.role === "combobox") {
         // The 2nd option: the 1st is usually the current state.
@@ -1175,6 +1397,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
   }
 
   const clickAt = Date.now();
+  trace(el, "clicked");
   if (d) {
     // Reached the confirmation? Wait up to 5 s for a dialog or a layer.
     const confirmDeadline = Date.now() + 5000;
@@ -1321,9 +1544,15 @@ export async function walkLayer(page, screen, ctx, index) {
       continue;
     }
     const started = Date.now();
+    ctx.current = { screen: screen.name, role: el.role, name: el.name, since: started, layer: true };
     const row = await clickAndObserve(page, el, screen, ctx, { scope: layer, index });
     row.inLayer = true;
-    if (process.env.BUGHUNT_DEBUG) console.log(`  L ${row.outcome.padEnd(18)} ${String(Date.now() - started).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}`);
+    if (String(ctx.stopped || "").startsWith("freeze")) {
+      rows.push(row);
+      ctx.clicks += 1;
+      return rows;
+    }
+    logElement("L", row, el, Date.now() - started);
     if (row.outcome === "navigated") {
       rows.push(row);
       ctx.clicks += 1;
@@ -1377,7 +1606,7 @@ export async function walkScreen(page, screen, ctx, index) {
   if (ctx.shots) {
     const dir = join(ctx.dir, "screens");
     mkdirSync(dir, { recursive: true });
-    const aria = await page.locator("body").ariaSnapshot().catch(() => "");
+    const aria = await page.locator("body").ariaSnapshot({ timeout: SNAPSHOT_MS }).catch(() => "");
     if (aria) writeFileSync(join(dir, `${String(index).padStart(2, "0")}-${slug(screen.name, 30)}.aria.yml`), aria);
   }
   const els = await enumerate(page, screen);
@@ -1402,8 +1631,14 @@ export async function walkScreen(page, screen, ctx, index) {
     if (shell) ctx.shellSeen.add(el.signature);
     clickable += 1;
     const started = Date.now();
+    ctx.current = { screen: screen.name, role: el.role, name: el.name, since: started, layer: false };
     const row = await clickAndObserve(page, el, screen, ctx, { index });
-    if (process.env.BUGHUNT_DEBUG) console.log(`  . ${row.outcome.padEnd(18)} ${String(Date.now() - started).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}`);
+    logElement(".", row, el, Date.now() - started);
+    if (String(ctx.stopped || "").startsWith("freeze")) {
+      rows.push(row);
+      ctx.clicks += 1;
+      break;
+    }
     if (row._layerOpened) {
       const layerRows = await walkLayer(page, screen, ctx, index);
       rows.push(...layerRows);

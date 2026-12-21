@@ -867,7 +867,7 @@ impl Core {
         })
     }
 
-    /// `GET /api/podcast/<id>/transcripts/export?season=&fmt=` into
+    /// `GET /api/podcast/<id>/transcripts/export?season=&format=` into
     /// `destination` — one season (or `all`) as a ZIP of text files, on the
     /// `Bulk` lane (rule 1). A format the server does not write, or no season,
     /// is refused here without a request. Answers the bytes written.

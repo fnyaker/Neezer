@@ -203,12 +203,13 @@ class LanModelTest {
 
         model.setFriendAll(alice, true)
         runCurrent()
-        assertTrue("setFriendScope:$alice:true:" in port.calls)
+        // Only the field that changed, as the web's PATCH: `{"all": true}`.
+        assertTrue("setFriendScope:$alice:true:null" in port.calls)
         assertTrue((model.state.value.friends as ScreenState.Ready).data.sharesTo.single().all)
 
         model.toggleFriendPlaylist(alice, "2")
         runCurrent()
-        assertTrue("setFriendScope:$alice:false:2" in port.calls)
+        assertTrue("setFriendScope:$alice:null:2" in port.calls)
         val friend: LanFriendFfi = (model.state.value.friends as ScreenState.Ready).data.sharesTo.single()
         assertFalse(friend.all)
         assertEquals(listOf("2"), friend.playlists.map { it.id })

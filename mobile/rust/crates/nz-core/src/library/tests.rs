@@ -708,7 +708,7 @@ fn a_folder_id_is_a_fresh_uuid_each_time() {
 #[tokio::test]
 async fn a_missing_copy_of_the_hearts_is_looked_for_once() {
     let (server, _dir, core) = configured().await;
-    assert_eq!(core.track_liked(&["test:7"]), None, "no copy, no answer");
+    assert_eq!(core.track_liked(&["deezer:7"]), None, "no copy, no answer");
     store::write(
         &core,
         store::FAVORITE_IDS,
@@ -718,7 +718,7 @@ async fn a_missing_copy_of_the_hearts_is_looked_for_once() {
     .expect("a copy written behind the core");
     for _ in 0..1000 {
         assert_eq!(
-            core.track_liked(&["test:7"]),
+            core.track_liked(&["deezer:7"]),
             None,
             "the miss is remembered"
         );

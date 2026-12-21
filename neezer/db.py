@@ -37,7 +37,7 @@ from .media_types import transcode_mimetype
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "20261207"
+SCHEMA_VERSION = "20261220"
 
 
 def now():
@@ -2231,7 +2231,13 @@ def _record_schema_version(value):
 IDEMPOTENT_SINCE = "20260808"
 # The ones that change data rather than shape run late only when the column they
 # fill was missing too: the database never went through them.
-DATA_MIGRATIONS = {"20261029": ("podcast_channel", "auto_archive")}
+DATA_MIGRATIONS = {
+    "20261029": ("podcast_channel", "auto_archive"),
+    # Markers in milliseconds divided by 1000. Its column is never missing on
+    # its own, so the repair never replays it: a later marker placed past an
+    # episode's (too short) declared duration must not be divided.
+    "20261220": ("podcast_marker", "position"),
+}
 
 
 def _missing_columns():

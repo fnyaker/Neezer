@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use nz_api::{Api, Lane};
 use nz_model::{Track, TrackList};
 
+use crate::actions::reference_of;
 use crate::core::CoreError;
 use crate::lists::Row;
 
@@ -59,12 +60,12 @@ pub(super) fn seg(value: &str) -> String {
 
 /// `GET /api/lyrics/<id>` — the body, kept by the caller.
 pub(super) async fn fetch_lyrics(api: &Api, key: &str) -> Result<String, CoreError> {
-    fetch_text(api, &format!("/lyrics/{}", seg(key))).await
+    fetch_text(api, &format!("/lyrics/{}", seg(reference_of(key)))).await
 }
 
 /// `GET /api/analysis/<id>` — the server's verdict for one title.
 pub(super) async fn fetch_analysis(api: &Api, key: &str) -> Result<String, CoreError> {
-    fetch_text(api, &format!("/analysis/{}", seg(key))).await
+    fetch_text(api, &format!("/analysis/{}", seg(reference_of(key)))).await
 }
 
 /// `neezer/webui/analysis.py#track_analysis`: `{"ready": false}`, or
@@ -102,7 +103,7 @@ pub(super) fn style(body: &str) -> Result<Option<super::TrackStyle>, CoreError> 
 
 /// `GET /api/radio/track/<id>` — a radio seeded from the playing title.
 pub(super) async fn fetch_track_radio(api: &Api, key: &str) -> Result<String, CoreError> {
-    fetch_text(api, &format!("/radio/track/{}", seg(key))).await
+    fetch_text(api, &format!("/radio/track/{}", seg(reference_of(key)))).await
 }
 
 /// The server's own answer shape (`neezer/webui/__init__.py#lyrics`):

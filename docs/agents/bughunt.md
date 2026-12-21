@@ -279,3 +279,80 @@ Eight rules came out of the first passes, each from a measured failure:
    « Importer » (empty import form) as a `bloquant` `nothing`: its clickable node carried
    `enabled="false"`, the walker tapped it anyway. `explore.py#handle` now writes it `unreachable`
    with severity null, as the contract says and the web walker already did.
+
+## A hung screen is a FREEZE in the report, never a cancelled job (2026-12-20)
+
+Every web nightly from 12-13 to 12-20 sat 20 min after screen 21 (Réglages), until the job's
+timeout cancelled it: no report, no element named, one log line per SCREEN. Playwright's library
+default is 30 s for every locator call without its own `timeout`, and a screen runs a dozen per
+element, so an element whose node vanished after a click costs minutes in silence. Now:
+`context.setDefaultTimeout(10000)` (navigations 30 s); any element over 10 s prints its own line
+(`(lent)`); and `run.mjs` races each screen against `--screen-max-seconds` (300 s: twice the 4 000-row
+playlist's 150 s). Past it the pass writes its report with a `bloquant` freeze naming the element it
+was on and a screenshot, skips the scenarios (a frozen page cannot run them), and exits 1. Proved
+with `--only '#/settings/playback' --screen-max-seconds 1`: report in 33 s, « Basses+ » named.
+The two whole-page `ariaSnapshot()` calls keep an explicit 30 s (`SNAPSHOT_MS`): under the 10 s action
+ceiling the 4 000-row playlist's snapshot timed out and killed the pass (exit 2). To see where ONE
+element's minutes go, `BUGHUNT_TRACE=<regex>` timestamps every step of its click (fingerprint,
+resolve, restore, reload, reach, click).
+
+
+## A system dialog over the app's start is answered, not explored (2026-12-20)
+
+The native walker's force-stop kills a playback, and the app then offers the battery exemption
+ONCE (`BatteryExemption`), as the system's own `com.android.settings` screen over its next start.
+Run 50680349210: that screen covered the app for the whole `settings` scenario, every dump read 0
+names of the app, and it FAILed « Réglages » introuvable (hors de l'application). `start_app`
+now declines a dialog of `SYSTEM_DIALOGS` (settings, permission controller) with BACK, twice at
+most, and the report lists it (`dialogues système déclinés`); another app's window is never backed
+out of. `expected-routes.txt` is checked by `tests/test_bughunt_explore.py` (it had kept
+`Podcasts` declared after #489 made it a tab, and `--self-test` exited 2 unnoticed).
+
+The same run's other native `bloquant`s were the walker's: the page title « Lecture & son » (a
+`node`, tapped because it sits in a scroll) matched the verb « Lecture », and the settings search
+field tapped again with the keyboard already up honestly changed nothing. A verb now only makes a
+CONTROL `bloquant` (`node` stays `mineur`), and a second tap on a field that has the keyboard has
+no severity. Its two `freeze`s (opening the full-screen player and the « Ajouter à une playlist »
+sheet, dumps of 5.6 s and 8.8 s against 2–3 s) are kept: the walker cannot tell an animation from a
+stall, so they are read against the perf gate's own numbers, not dismissed.
+
+A reload that does not finish is named, not waited on: the reload has 45 s and the element's
+lookup 15 s (`bounded`), and `diagnoseStall` says whether the server still answers `/app/` and
+whether the page still runs a script. A page that no longer runs is a `freeze` that stops the pass
+at once; a page that runs marks the element `unreachable` with that cause. Run 50680349210 had lost
+270 s there: `page.reload()` hit its 30 s, then a bare `count()` never came back.
+
+Under `BUGHUNT_TRACE` a frozen page also names WHERE it spins: the debugger is attached at the
+start of the pass (`Debugger.enable` needs the page's main thread and never answers once it spins,
+measured: no reply in 6 s), and on a stall `Debugger.pause` lands as a V8 interrupt and gives the
+top frames; the origin's localStorage is read from a second tab on `/api/me`, which does not boot
+the app.
+
+**The 300 s freeze on `#/settings/playback` was Chromium 140's, not the app's (2026-12-20).** The
+reload the walker does when « Enregistrer comme… » has vanished hung the RENDERER: the document
+request stayed in flight (served at once to any other tab), `Runtime.evaluate` over CDP and a new
+navigation in the same tab got no answer, and a debugger pause never landed (native code, not a JS
+loop). Bisected with `--only a,b,c` to `#/import`, `#/settings`, `#/settings/playback` (the player
+left PAUSED by the last click of Réglages): 4/4 hung on Playwright 1.55's headless shell 140
+(build 1187), 0/2 on 1.63's headless shell 153 (build 1243), reload in 100–250 ms; the same steps
+in a plain script never hung either. The workflow's pin moved to 1.63.0. The diagnosis stays
+behind `BUGHUNT_TRACE` (network in flight, load stages, service worker, fresh tabs, CDP evaluate,
+same-tab navigation): it is what told a hung renderer from a stuck server or service worker.
+
+## The walker's own gestures must not fake a « rien » (2026-12-21)
+
+Two `bloquant` rows of the first full pass on Chromium 153 were the walker's, not the app's:
+
+- **Escape clears a `type=search` field.** The walker typed `zzz` and then pressed Escape (to
+  close a suggestion popup). On a search input the browser clears the value on Escape, so the
+  snapshot saw the screen unchanged and « Chercher un réglage » (Réglages) read as « rien ». A
+  search field now keeps its value: no Escape (`clickAndObserve`). Rerun: `state-changed`.
+- **`page.reload()` + `page.goto(sameUrl)` adds a history entry.** It loads the document a second
+  time onto a NEW entry with the same hash (measured: `history.length` 7 → 8, the page's hooks
+  gone). The next in-app back button (`canGoBack()` → `history.back()`) only popped that twin, so
+  « Retour aux nouveautés » read as « rien ». It works for a person: the same clicks made by hand
+  go back. Every reload path goes through `reloadAt(page, url)`, which replaces the hash in place.
+  Rerun of `#/releases/artists`: `navigated`, 0 bloquant.
+
+Rule: before calling a back button or a field broken, replay the gesture by hand in a throwaway
+Playwright script and log `history.length` / `history.state` around it.

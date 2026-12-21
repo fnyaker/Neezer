@@ -360,7 +360,7 @@ private class FakeLan(
     override suspend fun rename(id: String, name: String) = Unit
     override suspend fun friends() = friendsValue
     override suspend fun addFriend(name: String) = Unit
-    override suspend fun setFriendScope(userId: String, all: Boolean, playlists: List<String>) = Unit
+    override suspend fun setFriendScope(userId: String, all: Boolean?, playlists: List<String>?) = Unit
     override suspend fun removeFriend(userId: String) = Unit
     override fun memoryBytes(): Long = 1_024
     override fun isAdmin(): Boolean = false

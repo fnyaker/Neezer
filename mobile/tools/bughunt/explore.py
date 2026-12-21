@@ -62,6 +62,14 @@ from pathlib import Path
 APP = "native"
 PKG = "fr.neezer.mobile"
 SYSTEM_UI = "com.android.systemui"
+# The system's own dialogs an app opens over itself: the battery exemption
+# (`com.android.settings/.fuelgauge.RequestIgnoreBatteryOptimizations`) and the
+# runtime permissions. Never a screen of ours, never a place to explore.
+SYSTEM_DIALOGS = frozenset({
+    "com.android.settings",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+})
 TOOL = "mobile/tools/bughunt/explore.py"
 
 # §4.1, in priority order: the first one that applies wins.
@@ -883,6 +891,7 @@ class Walker:
         self.stopped: str | None = None
         self.current: Screen | None = None
         self.label_collision = 0
+        self.dialogs: list[str] = []
         self.shots = 0
         self.anomalies = 0
         self.capped = 0
@@ -936,10 +945,22 @@ class Walker:
         self.forget()
         self.adb.shell("am", "force-stop", PKG, timeout=15)
         self.adb.shell("am", "start", "-W", "-n", component, timeout=45)
+        answered = 0
         for _ in range(20):
             dump = self.dump()
             if dump.ok and dump.textual >= 3:
                 return True
+            # A system dialog the app itself opened over its own start (the
+            # battery exemption, offered once after a playback the walker's
+            # force-stop killed; a permission) is answered as a person would:
+            # declined with BACK. Measured on run 50680349210: the exemption
+            # screen covered the app for the whole `settings` scenario, every
+            # dump read 0 names of the app, and it FAILed « Réglages »
+            # introuvable (hors de l'application).
+            if dump.ok and answered < 2 and set(dump.foreign) & SYSTEM_DIALOGS:
+                self.adb.key("BACK")
+                self.dialogs.append(",".join(sorted(set(dump.foreign) & SYSTEM_DIALOGS)))
+                answered += 1
         return False
 
     def same_screen(self, dump: Dump, screen: Screen) -> bool:
@@ -1078,6 +1099,7 @@ class Walker:
             if lines:
                 after["anr"] = lines[0].strip()
         confirm = None
+        focused = False
         if regime is not None and regime[0] in ("passe", "jamais"):
             hit = confirm_present(after_dump)
             outcome = "blocked-destructive"
@@ -1102,7 +1124,14 @@ class Walker:
                                               baseline_ms=before_dump.ms)
                 ms = int((time.monotonic() - started) * 1000)
                 after = confirmed
-                if outcome == "nothing":
+                if outcome == "nothing" and wrap.role == "textbox" and before["ime"] \
+                        and confirmed["ime"]:
+                    # The field already had the keyboard: a second tap changes
+                    # nothing, by design. Run 50680349210 listed the settings'
+                    # search field as `bloquant` on the screen its own first
+                    # tap had opened (the keyboard up in both dumps).
+                    detail, focused = "le champ avait déjà le clavier : rien à changer", True
+                elif outcome == "nothing":
                     # The window count is the other half of the verdict: a
                     # `nothing` where no window appeared either is a door that
                     # really did nothing, not a layer the tree cannot see.
@@ -1127,6 +1156,8 @@ class Walker:
                 self.capped += 1
         row = self.row(screen, signature, wrap.word, outcome, detail, ms, evidence,
                        confirm, wrap.label)
+        if focused:
+            row["severity"] = None
         row["reversible"] = bool(regime and regime[1])
         if outcome not in ("exception", "blank", "freeze"):
             self.restore(screen, before, after, outcome)
@@ -1214,7 +1245,12 @@ class Walker:
         elif outcome in ("exception", "blank", "freeze"):
             severity = "bloquant"
         elif outcome == "nothing":
-            severity = "bloquant" if starts_with_verb(name) else "mineur"
+            # A verb names a CONTROL. A plain text the walker taps because it
+            # sits in a list (`node`, no click of its own) is no door that does
+            # nothing: run 50680349210 made the page title « Lecture & son » a
+            # `bloquant` because « Lecture » is the play button's verb.
+            control = not label.startswith("node ")
+            severity = "bloquant" if control and starts_with_verb(name) else "mineur"
         elif outcome == "console-error":
             severity = "sérieux"
         elif outcome == "unreachable":
@@ -1386,18 +1422,48 @@ def open_settings(walker: Walker) -> bool:
     the post-tap dump was readable, so the `settings` and `session` scenarios
     walked the screen they were already on (`controls=0`, « Déconnexion »
     introuvable) instead of failing on the door they never reached.
+
+    Measured on runs 50609182450 and before (2026-12-20): the `settings`
+    scenario failed « Réglages » introuvable every night while the crawler, in
+    the same run, tapped that very tab and reached the page in 2-3 s. It runs on
+    a freshly restarted app right after the burst: the first dumps were of a
+    shell still painting, so the old loop pressed BACK on the HOME (which leaves
+    the app) and spent its three tries on the launcher, and a tap that did land
+    was judged by the very next dump, before the page painted. Now each dump is
+    settled first, a tap is given the measured navigation time, BACK is pressed
+    only inside the app, and an app that was left is started again.
     """
-    for _ in range(3):
-        dump = walker.dump()
+    for _ in range(6):
+        dump = walker.settle(walker.dump())
         if is_settings(dump):
             return True
+        if not dump.ok or not dump.app_wraps:
+            # Not in the app (a BACK on the home, a system dialog): back in.
+            walker.start_app()
+            continue
         door = next((w for w in dump.app_wraps
                      if w.word == "Réglages" and w.n.visible and w.n.clickable), None)
-        if door is not None:
-            walker.adb.tap(*walker.tap_point(door))
+        if door is None:
+            # An inner screen with no tab bar (the full-screen player the burst
+            # leaves open): one step back towards the shell.
+            walker.adb.key("BACK")
             continue
-        walker.adb.key("BACK")
+        walker.adb.tap(*walker.tap_point(door))
+        for _ in range(6):
+            time.sleep(0.8)
+            if is_settings(walker.dump()):
+                return True
     return is_settings(walker.dump())
+
+
+def where_now(walker: Walker) -> str:
+    """The screen a failed door left us on, so a FAIL names it."""
+    dump = walker.dump()
+    if not dump.ok:
+        return "aucun écran lisible"
+    if not dump.app_wraps:
+        return "hors de l'application"
+    return f"sur « {dump.name} »"
 
 
 def is_settings(dump: Dump) -> bool:
@@ -1609,7 +1675,7 @@ def scenario_settings(walker: Walker) -> dict:
     started = time.monotonic()
     mark = crash_mark(adb)
     if not walker.start_app() or not open_settings(walker):
-        result["numbers"] = "« Réglages » introuvable"
+        result["numbers"] = f"« Réglages » introuvable ({where_now(walker)})"
         return result
     root = walker.dump()
     sections = [word.word for word in settings_sections(root)][:4]
@@ -1696,7 +1762,7 @@ def scenario_session(walker: Walker) -> dict:
     started = time.monotonic()
     mark = crash_mark(adb)
     if not walker.start_app() or not open_settings(walker):
-        result["numbers"] = "« Réglages » introuvable"
+        result["numbers"] = f"« Réglages » introuvable ({where_now(walker)})"
         return result
     # « Déconnexion » lives in the « Compte » card (`SourcesSections.kt`,
     # `AccountSection`), behind the « Compte » row of Réglages.
@@ -1903,6 +1969,10 @@ def render_md(run: dict) -> str:
     if run.get("label_collision"):
         lines.append(f"- `libellés partagés={run['label_collision']}` : deux écrans portent le même "
                      "titre, séparés par le hash de leurs textes (§9.5)")
+    if run.get("system_dialogs"):
+        lines.append("- `dialogues système déclinés` : " + ", ".join(
+            f"`{name}`" for name in run["system_dialogs"]) + " (ouverts par l'application "
+            "par-dessus son démarrage, refermés d'un BACK)")
     lines.append("")
     return "\n".join(lines)
 
@@ -2182,6 +2252,7 @@ def main(argv: list[str]) -> int:
             run["scenarios"]["session"] = verdict
         run["seconds"] = run.get("seconds", 0) + int(time.monotonic() - started)
         run["hors_passe"] = read_routes()[1]
+        run["system_dialogs"] = run.get("system_dialogs", []) + list(walker.dialogs)
         save_run(run, out)
         print(f"scenario={args.scenario} verdict={verdict['verdict']} {verdict['numbers']}",
               flush=True)
@@ -2219,6 +2290,7 @@ def main(argv: list[str]) -> int:
     run["stopped"] = walker.stopped
     run["capped"] = walker.capped
     run["label_collision"] = walker.label_collision
+    run["system_dialogs"] = run.get("system_dialogs", []) + list(walker.dialogs)
     run["hors_passe"] = read_routes()[1]
     save_run(run, out)
 
