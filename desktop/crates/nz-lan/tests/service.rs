@@ -1092,6 +1092,54 @@ async fn a_paused_node_closes_everything_and_sends_nothing() {
     b.lan.shutdown();
 }
 
+/// **A sleeping node admits nobody.** Its socket stays bound (a peer's last-known
+/// address must still find it once the app comes back), so a handshake can still
+/// end on it — a peer's dial, or one of its own in flight when the screen went off.
+/// That connection is closed at once with code 0 and nothing of it is synced or
+/// counted. Seen once on CI (run 50727231956): the paused test above got 10
+/// datagrams / 6 286 B out of A after its sleep, from a connection admitted late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sleeping_node_admits_no_connection() {
+    let _one = only_node();
+    let fixture = Fixture::new("asleep-admit");
+    let fake = Fake::start();
+    let a_api = api_for(&fake, &fixture.root.join("a-api"));
+    let b_api = api_for(&fake, &fixture.root.join("b-api"));
+    let a = start_node(&fixture, "a", "PC", &a_api, &[]);
+    let b = start_node(&fixture, "b", "Téléphone", &b_api, &[]);
+    enrolled(&a).await;
+    enrolled(&b).await;
+    a.lan.found(IpAddr::from([127, 0, 0, 1]), b.port());
+    peers_are(&a, 1).await;
+    peers_are(&b, 1).await;
+
+    // Only A goes away; B stays in front of its person.
+    a.lan.set_sleep_grace(Duration::from_millis(0));
+    a.lan.set_active(Activity::Foreground, false);
+    let at_once = Duration::from_secs(5);
+    peers_are_within(&a, 0, at_once).await;
+    peers_are_within(&b, 0, at_once).await;
+
+    // B, awake, finds A again and dials it: the handshake reaches A's socket.
+    let before_a = a.lan.wire();
+    let dials_b = b.lan.wire().dials;
+    let version = *a.lan.events().borrow();
+    b.lan.found(IpAddr::from([127, 0, 0, 1]), a.port());
+    until("B compose A", &b.lan, || b.lan.wire().dials > dials_b).await;
+    // A's answer to that connection is an event: the close (or, before this rule,
+    // the admission that started a sync).
+    until("A répond à la connexion de B", &a.lan, || {
+        *a.lan.events().borrow() > version
+    })
+    .await;
+    assert_eq!(a.peers(), 0, "A endormi n'admet personne");
+    peers_are_within(&b, 0, at_once).await;
+    assert_eq!(a.lan.wire(), before_a, "A n'a rien synchronisé en dormant");
+
+    a.lan.shutdown();
+    b.lan.shutdown();
+}
+
 /// **`enabled = false` stops everything, and the last-known address brings it back
 /// without any announcement** (the reconnect path when multicast is filtered).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

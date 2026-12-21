@@ -1762,6 +1762,19 @@ impl Driver {
 
     /// Records one authenticated connection and starts its two loops.
     fn admit(&mut self, conn: PeerConn, tasks: &mut JoinSet<()>) {
+        if !self.active() || !self.shared.settings_now().enabled {
+            // A handshake that ends AFTER the sleep — a dial already in flight, or a
+            // peer's connection the accept loop took — must not start a sync: the
+            // battery rule is "nothing dialled, announced or synced afterwards". It
+            // closes with code 0 (going away, never a backoff) and is not counted,
+            // like every connection this node never admitted (a refused or failed
+            // handshake): the counted wire is the connections the node HELD. Measured
+            // once on CI (run 50727231956): an admit after the sleep synced 10
+            // datagrams / 6 286 B out of a node whose screen was off.
+            conn.close(0);
+            self.shared.touch();
+            return;
+        }
         let peer = conn.info().device_pub;
         let connection = conn.connection().stable_id();
         self.shared
@@ -1946,6 +1959,9 @@ impl Driver {
     /// Asleep: the connections close, the discovery stops, and nothing is sent
     /// until the app comes back.
     async fn sleep_now(&mut self) {
+        // The last read of what each connection sent: once the map is drained no
+        // tick reads it again, so without this the total would miss up to a second.
+        self.sample_wire();
         let drained: Vec<PeerConn> = {
             let mut conns = self
                 .shared
