@@ -676,22 +676,26 @@ class TrackSharePlayerTestCase(_TrackShareBase):
     handed, the seek slice, the download and its admin switch."""
 
     def _ffprobe(self, data, suffix=".mp3"):
-        import json
+        # mutagen, the server's own tag library, not ffprobe: the image (and its
+        # CI job) ships ffmpeg alone. The answer keeps ffprobe's JSON shape.
+        import io
 
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
-            fh.write(data)
-            name = fh.name
-        try:
-            out = subprocess.run(
-                ["ffprobe", "-v", "0", "-show_streams", "-show_format", "-of", "json", name],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=True,
-            ).stdout
-            return json.loads(out)
-        finally:
-            os.remove(name)
+        from mutagen.mp3 import MP3
+        from mutagen.oggopus import OggOpus
+
+        audio = MP3(io.BytesIO(data)) if suffix == ".mp3" else OggOpus(io.BytesIO(data))
+        codec = "mp3" if suffix == ".mp3" else "opus"
+        streams = [{"codec_type": "audio", "codec_name": codec, "bit_rate": str(audio.info.bitrate or 0)}]
+        tags = {}
+        if codec == "mp3" and audio.tags is not None:
+            for frame, name in (("TIT2", "title"), ("TPE1", "artist"), ("TALB", "album")):
+                if frame in audio.tags:
+                    tags[name] = str(audio.tags[frame].text[0])
+            streams += [
+                {"codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}}
+                for _pic in audio.tags.getall("APIC")
+            ]
+        return {"streams": streams, "format": {"duration": str(audio.info.length), "tags": tags}}
 
     def _audio_attrs(self, page):
         doc = _Markup()
