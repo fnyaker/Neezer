@@ -5265,7 +5265,15 @@ def _deezer_settings() -> dict:
 @admin_required
 def get_settings():
     """Admin-only server settings (upload quota + the Deezer credential state)."""
-    return jsonify({"upload_quota_gb": _quota_gb(), "deezer": _deezer_settings()})
+    from .share import public_download_enabled
+
+    return jsonify(
+        {
+            "upload_quota_gb": _quota_gb(),
+            "public_download": public_download_enabled(),
+            "deezer": _deezer_settings(),
+        }
+    )
 
 
 @webapi.route("/settings", methods=["POST"])
@@ -5285,6 +5293,13 @@ def set_settings():
         if not math.isfinite(v) or v < 0:
             return jsonify({"error": "invalid upload_quota_gb"}), 400
         _set_quota_gb(v)
+
+    if "public_download" in data:
+        if not isinstance(data["public_download"], bool):
+            return jsonify({"error": "invalid public_download"}), 400
+        from .share import set_public_download
+
+        set_public_download(data["public_download"])
 
     if "deezer_arl" in data:
         arl = data.get("deezer_arl")
@@ -5337,8 +5352,15 @@ def set_settings():
                 status.get("account"),
             )
 
+    from .share import public_download_enabled
+
     return jsonify(
-        {"ok": True, "upload_quota_gb": _quota_gb(), "deezer": _deezer_settings()}
+        {
+            "ok": True,
+            "upload_quota_gb": _quota_gb(),
+            "public_download": public_download_enabled(),
+            "deezer": _deezer_settings(),
+        }
     )
 
 

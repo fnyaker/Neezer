@@ -9,7 +9,7 @@ The link is a capability: a copy of the table opens nothing, the token carries
 an HMAC under the app's secret, a revocation is dead on the very next public
 request, a private upload of somebody else is never listed or served, and no
 public route ever reaches the provider. What these tests pin, with numbers:
-the public page's payload is 5 SQL statements for a playlist of any size (the
+the public page's payload is 7 SQL statements for a playlist of any size (the
 rows are read as tuples, credits in one batched query), and a stream answers
 with byte ranges straight from the archived file.
 """
@@ -40,7 +40,7 @@ def _jpeg():
     return buf.getvalue()
 
 
-class PlaylistShareTestCase(unittest.TestCase):
+class _PlaylistShareBase(unittest.TestCase):
     def setUp(self):
         self.__db = tempfile.mkstemp()
         self.__dir = tempfile.mkdtemp()
@@ -66,6 +66,9 @@ class PlaylistShareTestCase(unittest.TestCase):
         from neezer.webui.playlist_share import _stream_limiter
 
         _stream_limiter.clear()
+        from neezer.webui.playlist_share import _download_limiter
+
+        _download_limiter.clear()
 
         self.owner = self.app.test_client()
         self.owner.post("/api/login", json={"username": "alice", "password": "Alic3"})
@@ -159,6 +162,8 @@ class PlaylistShareTestCase(unittest.TestCase):
         """A client with no session at all, as the link's holder."""
         return self.app.test_client()
 
+
+class PlaylistShareTestCase(_PlaylistShareBase):
     # -- the owner's lifecycle --------------------------------------------------
 
     def test_owner_creates_reads_and_revokes_a_link(self):
@@ -300,12 +305,13 @@ class PlaylistShareTestCase(unittest.TestCase):
         self.assertEqual(m["mid"], str(mine.id))  # a local row: its UUID
         self.assertTrue(m["local"])
         self.assertTrue(m["streamable"])
-        # The public page costs 6 statements whatever the playlist holds: the
+        # The public page costs 7 statements whatever the playlist holds: the
         # share row, the owner's disabled flag, the playlist, one tuples SELECT
-        # of the tracks, one batched credits query, and the owner's name.
+        # of the tracks, one batched credits query, the owner's name, and the
+        # admin's « Téléchargement depuis les liens publics » switch (Meta).
         with count_statements() as stmts:
             public.get(f"/api/shared/playlist/{link['token']}")
-        self.assertEqual(sum(stmts.values()), 6, dict(stmts))
+        self.assertEqual(sum(stmts.values()), 7, dict(stmts))
 
     def test_a_tampered_token_is_404(self):
         pl = self._playlist(self.alice)
@@ -488,3 +494,152 @@ class PlaylistShareTestCase(unittest.TestCase):
         self.assertEqual(
             self._public().get(f"/api/shared/playlist/{link['token']}").status_code, 404
         )
+
+
+def _real_flac(path, seconds=2):
+    import subprocess
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=f=440:d={seconds}",
+         "-ar", "44100", "-ac", "2", path],
+        check=True,
+        timeout=60,
+    )
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required for Opus and the download")
+class PlaylistSharePlayerTestCase(_PlaylistShareBase):
+    """The player the public playlist page became (2026-12): each row's
+    loudness, an Opus stream for a phone, the per-title download."""
+
+    def _real_track(self, sng_id, title="Deezer Song"):
+        t = self._deezer_track(sng_id, title, archived=True)
+        _real_flac(t.path)
+        return t
+
+    def _probe(self, data, suffix):
+        # mutagen, the server's own tag library, not ffprobe: the image (and its
+        # CI job) ships ffmpeg alone. The answer keeps ffprobe's JSON shape.
+        import io
+
+        from mutagen.mp3 import MP3
+        from mutagen.oggopus import OggOpus
+
+        audio = MP3(io.BytesIO(data)) if suffix == ".mp3" else OggOpus(io.BytesIO(data))
+        codec = "mp3" if suffix == ".mp3" else "opus"
+        streams = [{"codec_type": "audio", "codec_name": codec, "bit_rate": str(audio.info.bitrate or 0)}]
+        tags = {}
+        if codec == "mp3" and audio.tags is not None:
+            for frame, name in (("TIT2", "title"), ("TPE1", "artist"), ("TALB", "album")):
+                if frame in audio.tags:
+                    tags[name] = str(audio.tags[frame].text[0])
+            streams += [
+                {"codec_type": "video", "codec_name": "mjpeg", "disposition": {"attached_pic": 1}}
+                for _pic in audio.tags.getall("APIC")
+            ]
+        return {"streams": streams, "format": {"duration": str(audio.info.length), "tags": tags}}
+
+    def test_the_payload_hands_each_rows_loudness_and_the_switch(self):
+        a = self._deezer_track("1", "Measured")
+        a.gain = -7.5
+        a.save()
+        b = self._deezer_track("2", "Never measured")
+        pl = self._playlist(self.alice)
+        pl.add(a)
+        pl.add(b)
+        link = self._make_link(self.owner, pl)
+        body = self._public().get(f"/api/shared/playlist/{link['token']}").get_json()
+        self.assertIs(body["download"], True)
+        gains = [row["gain"] for row in body["tracks"]]
+        self.assertEqual(gains, [-7.5, None])  # unknown stays unknown: never normalised
+
+    def test_the_stream_answers_opus_for_a_phone_and_slices_a_seek(self):
+        t = self._real_track("1")
+        pl = self._playlist(self.alice)
+        pl.add(t)
+        link = self._make_link(self.owner, pl)
+        public = self._public()
+        base = f"/api/shared/playlist/{link['token']}/stream/1"
+        r = public.get(base + "?q=OPUS_128")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, "audio/ogg")
+        self.assertTrue(r.data.startswith(b"OggS"))
+        info = self._probe(r.data, ".ogg")
+        self.assertEqual(info["streams"][0]["codec_name"], "opus")
+        r.close()
+        r = public.get(base + "?q=OPUS_128&start=1")
+        self.assertEqual(r.headers.get("X-NS-Start"), "1.000")
+        self.assertAlmostEqual(float(self._probe(r.data, ".ogg")["format"]["duration"]), 1.0, delta=0.15)
+        self.assertEqual(public.get(base + "?q=OPUS_128&start=x").status_code, 400)
+        # An old page (no q) still gets the archived file itself, byte ranges and all.
+        with open(t.path, "rb") as fh:
+            raw = fh.read()
+        r = public.get(base)
+        self.assertEqual(r.get_data(), raw)
+        r.close()
+
+    def test_the_download_is_a_tagged_mp3_of_a_member(self):
+        t = self._real_track("1", "Nuit blanche")
+        self._cover(t)
+        pl = self._playlist(self.alice)
+        pl.add(t)
+        link = self._make_link(self.owner, pl)
+        public = self._public()
+        path = f"/api/shared/playlist/{link['token']}/download/1"
+        with mock.patch(
+            "neezer.deezer.archive.ensure_archived",
+            side_effect=AssertionError("the public download asked a provider"),
+        ):
+            self.assertEqual(public.head(path).status_code, 200)
+            r = public.get(path)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.mimetype, "audio/mpeg")
+        self.assertIn('filename="Deezer Artist - Nuit blanche.mp3"', r.headers["Content-Disposition"])
+        self.assertEqual(r.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
+        info = self._probe(r.data, ".mp3")
+        self.assertEqual(info["streams"][0]["codec_name"], "mp3")
+        tags = {k.lower(): v for k, v in info["format"].get("tags", {}).items()}
+        self.assertEqual(tags.get("title"), "Nuit blanche")
+        self.assertEqual(tags.get("album"), "Deezer Album")
+
+    def test_the_download_serves_only_what_the_link_shows(self):
+        from neezer.webui.playlist_share import _download_limiter
+
+        mine = self._real_track("1")
+        cold = self._deezer_track("2", "Cold", archived=False)
+        outsider = self._real_track("3", "Outsider")
+        theirs = self._local_track("Bob Private", owner=self.bob)
+        pl = self._playlist(self.alice)
+        pl.add(mine)
+        pl.add(cold)
+        pl.add(theirs)
+        link = self._make_link(self.owner, pl)
+        public = self._public()
+        dl = f"/api/shared/playlist/{link['token']}/download/"
+        self.assertEqual(public.get(dl + str(outsider.id)).status_code, 404)  # not a member
+        self.assertEqual(public.get(dl + "3").status_code, 404)
+        self.assertEqual(public.get(dl + str(theirs.id)).status_code, 404)  # another's private upload
+        self.assertEqual(public.get(dl + "..%2F..%2Fetc").status_code, 404)
+        r = public.get(dl + "2")
+        self.assertEqual(r.status_code, 409)  # not on disk: never fetched for a stranger
+        # The switch off: 403 for every member, and the payload says so.
+        with self.app.app_context():
+            from neezer.webui.share import set_public_download
+
+            set_public_download(False)
+        self.assertEqual(public.get(dl + "1").status_code, 403)
+        self.assertIs(public.get(f"/api/shared/playlist/{link['token']}").get_json()["download"], False)
+        with self.app.app_context():
+            set_public_download(True)
+        # The window per (link, address).
+        with mock.patch.object(_download_limiter, "max_requests", 1):
+            self.assertEqual(public.get(dl + "1").status_code, 200)
+            refused = public.get(dl + "1")
+            self.assertEqual(refused.status_code, 429)
+            self.assertGreater(int(refused.headers["Retry-After"]), 0)
+        # A dead link: 404.
+        self.owner.delete(f"/api/playlist/{pl.id}/share")
+        self.assertEqual(public.get(dl + "1").status_code, 404)
+        self.assertEqual(public.head(dl + "1").status_code, 404)

@@ -387,10 +387,28 @@ def listening_for() -> float:
     return float("inf") if _last_listen == 0.0 else time.monotonic() - _last_listen
 
 
-def ionice_idle() -> None:
-    """Best effort: put THIS thread (and the ffmpeg it starts) in the idle I/O
-    class, so the disk serves it only when nobody else wants it. Linux only;
-    anything else, or a refusal, is silently the plain behaviour."""
+def renice_child(pid: int, delta: int = 10) -> None:
+    """Put a CHILD process (an ffmpeg a request thread started) behind
+    everything else: CPU ``nice`` + ``delta`` and the idle I/O class.
+
+    ``renice`` acts on the calling thread, which is right for a worker that
+    owns its thread and wrong for a request thread: gunicorn reuses it, and the
+    next request it served — a person's stream — would inherit the penalty for
+    good. Raising the niceness of one's own child is always allowed; a refusal
+    (another OS, a vanished pid) is the plain behaviour, never an error.
+    """
+    try:
+        os.setpriority(os.PRIO_PROCESS, pid, min(19, os.getpriority(os.PRIO_PROCESS, pid) + delta))
+    except (AttributeError, OSError, PermissionError):
+        pass
+    ionice_idle(pid)
+
+
+def ionice_idle(pid: int = 0) -> None:
+    """Best effort: put THIS thread (and the ffmpeg it starts) — or the process
+    ``pid`` — in the idle I/O class, so the disk serves it only when nobody else
+    wants it. Linux only; anything else, or a refusal, is silently the plain
+    behaviour."""
     try:
         import ctypes
         import platform
@@ -400,7 +418,7 @@ def ionice_idle() -> None:
             return
         libc = ctypes.CDLL(None, use_errno=True)
         # IOPRIO_WHO_PROCESS = 1, pid 0 = the calling thread, class IDLE = 3.
-        libc.syscall(nr, 1, 0, 3 << 13)
+        libc.syscall(nr, 1, int(pid), 3 << 13)
     except Exception:  # pragma: no cover - platform specific
         # nosec B110 - an idle I/O class is a courtesy; a kernel that refuses it
         # (or a platform without the syscall) keeps the plain behaviour.

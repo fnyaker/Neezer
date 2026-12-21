@@ -279,13 +279,15 @@ def _audio_peaks(path, buckets):
     return [round(p / top, 3) for p in peaks]
 
 
-def _clip_generator(path, start, length, codec_args):
+def _clip_generator(path, start, length, codec_args, on_start=None):
     """ffmpeg: cut [start, start+length) out of the archived file, re-encoded.
 
     ``-ss`` before ``-i`` is the fast (demuxer-level) seek; ``-t`` bounds the
     output duration unambiguously. Tags are carried over so the shared file
     still shows its title/artist. ``length=None`` is the whole file: ffmpeg
     stops at the end of the audio, not at the length a catalogue announced.
+    ``on_start(proc)`` sees the process once it runs (the public download
+    renices it there).
 
     Raises ``CutFailed`` when the run did not produce the file (non-zero exit,
     nothing written, or the deadline): the caller publishes through
@@ -303,6 +305,8 @@ def _clip_generator(path, start, length, codec_args):
     proc = subprocess.Popen(  # nosec B603 - "ffmpeg", an argument list, no shell
         cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
     )
+    if on_start is not None:
+        on_start(proc)
     deadline = time.monotonic() + FFMPEG_TIMEOUT
     written = 0
     late = False
@@ -484,3 +488,242 @@ def share_clip(mid):
         download_name=name,
         conditional=True,
     )
+
+
+# -- the download a PUBLIC link offers ---------------------------------------
+#
+# The public track page (``trackshare.py``) and the public playlist page
+# (``playlist_share.py``) can hand their visitor the title as a file. It is the
+# SAME artefact the owner's share sheet makes — ``_clip_generator`` over the
+# archived file, MP3 320, in the transcode cache — tagged from the row (title,
+# artist, album) with the 640 px sleeve as its front cover, and named
+# ``Artiste - Titre.mp3``. What a public route adds:
+#
+# - **only what is already on disk**: no archive, no provider call, no
+#   transcode from anywhere but the archived file (a missing file is a 409);
+# - **the admin's switch** (Réglages → Serveur, ``Meta`` overriding the config
+#   file's ``[webapp] public_download``; absent everywhere = allowed): off, the
+#   pages draw no button and the route answers 403;
+# - **its own window** per (link, client address), on top of the stream's;
+# - **the machine's priority** (CLAUDE.md rule 1): the encode takes one of the
+#   two ffmpeg slots of this module or answers 503 + Retry-After, and the ffmpeg
+#   it starts is reniced and put in the idle I/O class, so a person playing on
+#   the server never waits behind a guest's download. A cold file is sent AS it
+#   is encoded (the browser's download bar moves at once) and lands in the cache
+#   for the next request, which then gets a length and byte ranges.
+
+PUBLIC_DOWNLOAD_META_KEY = "public_download"
+PUBLIC_DOWNLOAD_ACQUIRE = 5  # s a public request waits for an ffmpeg slot
+# The frames only: ffmpeg's mp3 muxer cannot write an ID3v2 tag WITH a picture
+# to a pipe (it seeks back to patch the tag's size, so a piped file carried a
+# zero-length tag — no title, no cover, measured on ffmpeg 6.1), so the tag is
+# built here (``_id3_tag``) and sent first, and ffmpeg writes no tag and no
+# Xing frame (a CBR 320 stream's length reads off its bitrate).
+_PUBLIC_MP3 = [
+    "-c:a", "libmp3lame", "-b:a", "320k",
+    "-id3v2_version", "0", "-write_xing", "0", "-f", "mp3",
+]
+
+
+def _id3_tag(tags, cover_path=None) -> bytes:
+    """An ID3v2.3 tag (UTF-16 text frames, readable by every player and by
+    Windows) naming the title, the artist and the album, with ``cover_path``
+    (a JPEG) as its front cover. b"" if it cannot be built: a file without a tag
+    still plays."""
+    import io
+
+    try:
+        from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1
+
+        tag = ID3()
+        for frame, key in ((TIT2, "title"), (TPE1, "artist"), (TALB, "album")):
+            if tags.get(key):
+                tag.add(frame(encoding=1, text=str(tags[key])))
+        if cover_path:
+            with open(cover_path, "rb") as fh:
+                tag.add(APIC(encoding=1, mime="image/jpeg", type=3, desc="", data=fh.read()))
+        out = io.BytesIO()
+        tag.save(out, v2_version=3, padding=lambda info: 0)
+        return out.getvalue()
+    except Exception:
+        logger.warning("share: ID3 tag failed", exc_info=True)
+        return b""
+
+
+def _tagged(tag, frames):
+    """The tag, then the encoder's frames; ``close()`` is passed on to
+    ``frames`` (a visitor who leaves stops ffmpeg)."""
+    try:
+        if tag:
+            yield tag
+        yield from frames
+    finally:
+        frames.close()
+
+
+def _truthy(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "yes", "true", "on"):
+        return True
+    if text in ("0", "no", "false", "off"):
+        return False
+    return default
+
+
+def public_download_enabled() -> bool:
+    """The admin's switch: the database value wins over the config file, and a
+    server that has neither — every server upgraded from before it — allows."""
+    from ..db import Meta
+
+    row = Meta.get_or_none(Meta.key == PUBLIC_DOWNLOAD_META_KEY)
+    if row is not None:
+        return _truthy(row.value)
+    return _truthy(current_app.config["WEBAPP"].get("public_download"))
+
+
+def set_public_download(on: bool) -> None:
+    from ..db import Meta
+
+    value = "1" if on else "0"
+    if Meta.get_or_none(Meta.key == PUBLIC_DOWNLOAD_META_KEY) is None:
+        Meta.create(key=PUBLIC_DOWNLOAD_META_KEY, value=value)
+    else:
+        Meta.update(value=value).where(Meta.key == PUBLIC_DOWNLOAD_META_KEY).execute()
+
+
+def _public_headers(resp):
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
+def _public_error(status, error, code, retry=None):
+    resp = _public_headers(jsonify({"error": error, "code": code}))
+    resp.status_code = status
+    if retry:
+        resp.headers["Retry-After"] = str(retry)
+    return resp
+
+
+def _attachment(name):
+    """``Content-Disposition`` for a streamed answer (``send_file`` writes its
+    own): RFC 6266 with the RFC 5987 UTF-8 name and an ASCII fallback."""
+    from urllib.parse import quote
+
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", folded) or "audio.mp3"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+class _SlotHold:
+    """One ffmpeg slot held for as long as a streamed body lasts, given back
+    once however the body ends (read to the end, closed by the server when the
+    visitor leaves, or never started)."""
+
+    def __init__(self):
+        self._held = True
+        self._lock = threading.Lock()
+
+    def release(self):
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+        _ffmpeg_slots.release()
+
+    def wrap(self, body):
+        try:
+            yield from body
+        finally:
+            self.release()
+
+
+def public_mp3_key(track) -> str:
+    return f"share-{track.id}-full.public.mp3"
+
+
+def public_track_meta(track):
+    """``(meta, tags)``: the download's name and the tags written into it, from
+    the row (never from a client)."""
+    try:
+        artist = track.artist.name or ""
+    except Exception:
+        artist = ""
+    try:
+        album = track.album.name or ""
+    except Exception:
+        album = ""
+    title = track.title or "Titre"
+    meta = {"key": str(track.id), "title": title, "artist": artist, "duration": track.duration or 0}
+    return meta, {"title": title, "artist": artist, "album": album}
+
+
+def public_download(track, limiter, limiter_key, cover=None):
+    """The public answer for ``track``'s file, every rule of the block above
+    applied. ``cover`` is a JPEG path (the sleeve) or None."""
+    if not public_download_enabled():
+        return _public_error(403, "downloads disabled", "disabled")
+    if request.method != "HEAD":
+        allowed, retry = limiter.allow(limiter_key)
+        if not allowed:
+            return _public_error(429, "too many requests", "rate-limited", retry)
+    if not (track.path and os.path.isfile(track.path)):
+        return _public_error(409, "not archived", "not-archived")
+    meta, tags = public_track_meta(track)
+    name = _nice_filename(meta, "mp3")
+    cache = current_app.transcode_cache
+    key = public_mp3_key(track)
+    if cache.has(key):
+        resp = send_file(
+            cache.get(key),
+            mimetype="audio/mpeg",
+            as_attachment=True,
+            download_name=name,
+            conditional=True,
+        )
+        return _public_headers(resp)
+    if not _ffmpeg_available():
+        return _public_error(503, "transcoder unavailable", "no-transcoder", 60)
+    if request.method == "HEAD":
+        # A page's check before it starts the download: everything above is
+        # what a GET would refuse; nothing is encoded for a HEAD.
+        # An empty iterable, not b"": a ``Content-Length: 0`` would claim the
+        # file itself is empty.
+        resp = current_app.response_class(iter(()), mimetype="audio/mpeg")
+        resp.headers["Content-Disposition"] = _attachment(name)
+        resp.headers["Accept-Ranges"] = "none"
+        return _public_headers(resp)
+    if not _ffmpeg_slots.acquire(timeout=PUBLIC_DOWNLOAD_ACQUIRE):
+        return _public_error(503, "server busy, try again shortly", "busy", 10)
+    hold = _SlotHold()
+    try:
+        from ..deezer import workload
+
+        path = track.path
+
+        def reniced(proc):
+            workload.renice_child(proc.pid)
+
+        tag = _id3_tag(tags, cover)
+        body = cache.set_generated(
+            key,
+            lambda: _tagged(
+                tag, _clip_generator(path, 0, None, _PUBLIC_MP3, on_start=reniced)
+            ),
+        )
+        resp = current_app.response_class(hold.wrap(body), mimetype="audio/mpeg")
+        resp.call_on_close(hold.release)
+    except BaseException:
+        hold.release()
+        raise
+    resp.headers["Content-Disposition"] = _attachment(name)
+    resp.headers["Accept-Ranges"] = "none"
+    resp.headers["X-Accel-Buffering"] = "no"
+    return _public_headers(resp)

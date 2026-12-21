@@ -199,6 +199,9 @@ def _link_payload(row) -> dict:
 # gets the tighter window. Both are per token+client, like the playlist link.
 _page_limiter = _RequestLimiter(max_requests=240, window=600)
 _stream_limiter = _RequestLimiter(max_requests=120, window=600)
+# A download is a whole encode: a few per link and address is what a person
+# keeping a title needs; a script pulling it in a loop is not.
+_download_limiter = _RequestLimiter(max_requests=12, window=600)
 
 
 def _limited(limiter, share):
@@ -216,6 +219,7 @@ def _clear_limiters():
     cases."""
     _page_limiter.clear()
     _stream_limiter.clear()
+    _download_limiter.clear()
 
 
 # -- owner side --------------------------------------------------------------------
@@ -592,11 +596,46 @@ def shared_track_cover(token):
     return resp
 
 
+def opus_answer(track, bitrate, start=None):
+    """The archived file as Opus, the one answer every public player gets: a
+    cached transcode is a real file (length, byte ranges); a cold one is encoded
+    as it is sent and cached for the next request; ``start`` (seconds) answers a
+    seek the cold stream cannot range into by encoding from there — the app's
+    own seek slice (``X-NS-Start``), never a replay from 0."""
+    from . import (
+        _clamped_offset,
+        _mark_generated,
+        _opus_generator,
+        _slice_response,
+        _transcode_key,
+    )
+
+    if start:
+        resp = _slice_response(track.path, _clamped_offset(start, track.duration), bitrate)
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return resp
+    cache = current_app.transcode_cache
+    key = _transcode_key(track, bitrate)
+    if cache.has(key):
+        resp = send_file(cache.get(key), mimetype="audio/ogg", conditional=True)
+        resp.headers["Cache-Control"] = "no-store"
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return resp
+    path = track.path
+    resp = current_app.response_class(
+        cache.set_generated(key, lambda: _opus_generator(path, bitrate)),
+        mimetype="audio/ogg",
+    )
+    _mark_generated(resp)
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
+
+
 @webapi.route("/shared/track/<token>/stream")
 def shared_track_stream(token):
     """The archived audio, transcoded to Opus and nothing else: never the FLAC,
-    never an MP3 straight from Deezer, never a provider call. A cached transcode
-    is a real file (byte ranges, seeking); a cold one is generated as it is sent."""
+    never an MP3 straight from Deezer, never a provider call. ``?start=`` is a
+    seek into a stream that is still being encoded."""
     share = _public_share(token)
     if share is None:
         return _no_store(jsonify({"error": "not found"})), 404
@@ -606,6 +645,11 @@ def shared_track_stream(token):
         resp.status_code = 429
         resp.headers["Retry-After"] = str(retry)
         return resp
+    from . import _start_offset
+
+    start, refused = _start_offset()
+    if refused is not None:
+        return _no_store(refused[0]), refused[1]
     track = _public_track(share)
     if track is None:
         return _no_store(jsonify({"error": "not found"})), 404
@@ -617,25 +661,29 @@ def shared_track_stream(token):
         resp = _no_store(jsonify({"error": "transcoder unavailable"}))
         resp.status_code = 503
         return resp
-
-    from . import _mark_generated, _opus_generator, _transcode_key
-
-    bitrate = _requested_bitrate()
-    cache = current_app.transcode_cache
-    key = _transcode_key(track, bitrate)
     _touch_used(share)
-    if cache.has(key):
-        resp = send_file(cache.get(key), mimetype="audio/ogg", conditional=True)
-        resp.headers["Cache-Control"] = "no-store"
-        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
-        return resp
-    resp = current_app.response_class(
-        cache.set_generated(key, lambda: _opus_generator(track.path, bitrate)),
-        mimetype="audio/ogg",
+    return opus_answer(track, _requested_bitrate(), start)
+
+
+@webapi.route("/shared/track/<token>/download", methods=["GET", "HEAD"])
+def shared_track_download(token):
+    """The title as a tagged MP3 320 (``Artiste - Titre.mp3``), from the archived
+    file only — the rules are ``share.public_download``'s."""
+    from .share import public_download
+
+    share = _public_share(token)
+    if share is None:
+        return _no_store(jsonify({"error": "not found"})), 404
+    track = _public_track(share)
+    if track is None:
+        return _no_store(jsonify({"error": "not found"})), 404
+    _touch_used(share)
+    return public_download(
+        track,
+        _download_limiter,
+        f"t:{share.id}:{request.remote_addr or ''}",
+        cover=_cover_path(track, OG_COVER_WIDTH) if track.path and os.path.isfile(track.path) else None,
     )
-    _mark_generated(resp)
-    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
-    return resp
 
 
 # -- oEmbed ------------------------------------------------------------------------
@@ -793,13 +841,56 @@ def _render(template, /, **values):
 # client-chosen title can never inject markup. No inline script is emitted
 # without the response's own nonce, and no third-party resource is allowed by
 # the CSP.
-_PAGE = string.Template(
+#
+# THE PLAYER (2026-12, the owner relaying a friend who received a link): a
+# person with no account opens this on a phone, on a mobile link, and wants to
+# hear it at a sensible level, set the volume, and keep the file. So the page
+# is the app's minimal player, in one response:
+#
+# - the cover big, on the app's ground — the sleeve blurred, tinted with its
+#   own dominant colour and held to the app's brightness band
+#   (``lib/coverpalette.js#analyse`` and ``lib/color.js#levelFactor``, ported
+#   below and computed HERE once per track, so the colour is in the first paint
+#   and nothing changes when the image lands);
+# - play/pause, a seek bar with its times (a seek the cold, still-encoding
+#   stream cannot range into reloads it at ``?start=``, the app's seek slice),
+#   the volume with mute, the loudness level, and « Télécharger »;
+# - the SAME loudness model as the app (``webapp/src/lib/audio/loudness.js``,
+#   constants pinned by ``tests/test_track_share.py``): a static gain per track
+#   from ``Track.gain``, « Élevée » by default, none when the loudness is
+#   unknown; normalisation and volume are two GainNodes before the brick-wall
+#   limiter (playback.md's chain order), because ``HTMLMediaElement.volume`` is
+#   read-only on iOS (Apple, *iOS-specific considerations*); the graph is built
+#   on the first press of play, inside the gesture an AudioContext needs;
+# - the level, the volume and the mute live in this device's ``localStorage``
+#   (``neezer.public.*``), shared with the public playlist page;
+# - Media Session metadata and actions (lock screen, headset keys), the
+#   keyboard (space/k, arrows, m), discreet transitions on every change of
+#   state, and a failure that says WHY (the page asks its own route with a HEAD)
+#   with « Réessayer ».
+#
+# Still zero audio bytes until play (``preload="none"``, ``data-src``).
+
+#: The loudness model of ``webapp/src/lib/audio/loudness.js``, by value (the
+#: page has no bundler); ``tests/test_track_share.py`` pins the two equal.
+RG_REFERENCE = 18.4
+NORM_OFFSET = {"off": 0, "low": 2, "medium": 5, "high": 8}
+GAIN_MIN_DB = -24
+GAIN_MAX_DB = 12
+NORM_DEFAULT = "high"
+NORM_LABELS = {"off": "Désactivée", "low": "Faible", "medium": "Moyenne", "high": "Élevée"}
+
+_HEAD = (
     "<!doctype html><html lang=fr><head><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1,viewport-fit=cover'>"
-    "<title>$page_title</title>"
+)
+
+_PAGE = string.Template(
+    _HEAD
+    + "<title>$page_title</title>"
     "<meta name=description content='$desc'>"
     "<link rel=canonical href='$page_url'>"
-    "<meta name=theme-color content='#0b0a0e'>"
+    "<meta name=theme-color content='#0c0c0b'>"
     "<meta name=robots content='noindex,nofollow'>"
     "<meta property='og:type' content='music.song'>"
     "<meta property='og:title' content='$og_title'>"
@@ -819,182 +910,379 @@ _PAGE = string.Template(
     "<meta name='twitter:player:height' content='180'>"
     "<link rel=alternate type='application/json+oembed' href='$oembed_url'>"
     "<style>$style</style>"
-    "</head><body class='$body_class'>"
-    "$background"
-    "<main class=card>"
-    "<header class=brand><span class=disc></span><span>Neezer</span>"
-    "<span class=tag>lien privé</span></header>"
-    "$body"
-    "</main>"
+    "</head><body class='$body_class' style='$palette'>"
+    "$background<div class=scrim></div>"
+    "<main class=card>$body</main>"
+    "$icons"
     "<script nonce='$nonce'>$script</script>"
     "</body></html>"
 )
 
 _DEAD_PAGE = string.Template(
-    "<!doctype html><html lang=fr><head><meta charset=utf-8>"
-    "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>Lien expiré · Neezer</title>"
+    _HEAD
+    + "<title>Lien expiré · Neezer</title>"
     "<meta name=robots content='noindex,nofollow'>"
-    "<meta name=theme-color content='#0b0a0e'>"
+    "<meta name=theme-color content='#0c0c0b'>"
     "<meta property='og:title' content='Lien expiré · Neezer'>"
     "<meta property='og:description' content='Ce lien de partage n’est plus valide.'>"
     "<style>$style</style>"
     "</head><body class='dead'>"
     "<main class=card>"
-    "<header class=brand><span class=disc></span><span>Neezer</span></header>"
-    "<div class=deadmsg>"
+    "<span class=brand><span class=disc></span>Neezer</span>"
     "<span class=deadmark></span>"
     "<h1>Ce lien n’est plus valide.</h1>"
-    "<p>Il a été révoqué ou a expiré. Demandez à la personne qui vous l’a envoyé de le recréer.</p>"
-    "</div>"
+    "<p>Révoqué ou expiré.</p>"
     "</main></body></html>"
 )
 
 _STYLE = """
-:root{--bg:#0b0a0e;--s1:#141218;--s2:#1e1b24;--ln:rgba(255,255,255,.12);
---tx:#f4f1f7;--dim:#a8a2b3;--ac:#d2ff3c;--onac:#14130f;--r:22px}
+:root{--bg:#0c0c0b;--s1:#151513;--s2:#1e1e1b;--ln:rgba(241,239,232,.13);--tx:#f1efe8;
+--dim:#a8a59a;--ac:#d2ff3c;--onac:#0c0c0b;--tint:rgba(58,42,85,.7);--lvl:1;
+--e:cubic-bezier(.2,0,0,1);--f:.18s}
 *{box-sizing:border-box}
-html,body{min-height:100%}
-body{margin:0;background:var(--bg);color:var(--tx);
-font:16px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-display:grid;place-items:center;padding:24px 18px;min-height:100dvh}
-.bg{position:fixed;inset:-40px;z-index:0;background-position:center;
-background-size:cover;filter:blur(44px) saturate(1.25);opacity:.32;pointer-events:none}
-.bg:after{content:"";position:absolute;inset:0;background:
-radial-gradient(circle at 50% 30%,transparent,rgba(11,10,14,.55) 55%,var(--bg) 100%)}
-body:not(.hasart) .bg{background:radial-gradient(circle at 30% 20%,#2a2433,#0b0a0e 70%)}
-.card{position:relative;z-index:1;width:min(680px,100%);background:
-color-mix(in srgb,var(--s1) 88%,transparent);border:1px solid var(--ln);
-border-radius:var(--r);padding:22px 22px 26px;
-box-shadow:0 30px 80px rgba(0,0,0,.55);backdrop-filter:blur(18px) saturate(1.2)}
-.brand{display:flex;align-items:center;gap:9px;font-weight:650;font-size:.9rem;
-letter-spacing:.01em;color:var(--dim);margin:0 0 20px}
-.disc{width:20px;height:20px;border-radius:50%;background:var(--ac);
-box-shadow:inset 0 0 0 5px var(--s1),inset 0 0 0 6px var(--ac);position:relative}
-.disc:after{content:"";position:absolute;inset:8px;border-radius:50%;background:var(--s1)}
-.tag{margin-left:auto;font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;
-border:1px solid var(--ln);border-radius:999px;padding:5px 9px;color:var(--dim)}
-.who{display:flex;gap:20px;align-items:center}
-.art{flex:none;width:190px;height:190px;border-radius:16px;overflow:hidden;
-background:linear-gradient(145deg,#2b2536,#141218);box-shadow:0 16px 40px rgba(0,0,0,.45);
-display:grid;place-items:center;position:relative}
-.art img{width:100%;height:100%;object-fit:cover;display:block}
-.art .groove{width:72%;height:72%;border-radius:50%;border:2px solid rgba(255,255,255,.18);
-box-shadow:inset 0 0 0 14px rgba(255,255,255,.04),inset 0 0 0 28px rgba(255,255,255,.03);
-position:relative}
-.art .groove:after{content:"";position:absolute;inset:38%;border-radius:50%;
-background:var(--ac);opacity:.7}
-.meta{min-width:0;flex:1}
-.kicker{margin:0 0 8px;color:var(--ac);font-size:.72rem;letter-spacing:.12em;
-text-transform:uppercase;font-weight:650}
-h1{margin:0;font-size:clamp(1.5rem,4.5vw,2.15rem);line-height:1.08;
-letter-spacing:-.03em;overflow-wrap:anywhere}
-.artist{margin:9px 0 0;font-size:1rem;color:var(--tx)}
-.album{margin:4px 0 0;font-size:.85rem;color:var(--dim);overflow-wrap:anywhere}
-.player{display:flex;align-items:center;gap:15px;margin-top:22px}
-.play{flex:none;width:58px;height:58px;border-radius:50%;border:0;background:var(--ac);
-color:var(--onac);display:grid;place-items:center;cursor:pointer;
-box-shadow:0 8px 24px rgba(210,255,60,.22);transition:transform .15s ease,filter .15s ease}
+html{height:100%;background:var(--bg)}
+body{margin:0;min-height:100%;min-height:100dvh;color:var(--tx);
+font:16px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+display:grid;place-items:center;-webkit-tap-highlight-color:transparent;
+padding:max(28px,env(safe-area-inset-top)) 16px max(28px,env(safe-area-inset-bottom))}
+button,a{font:inherit;color:inherit}
+.bg,.scrim{position:fixed;inset:0;z-index:0;pointer-events:none}
+.bg{overflow:hidden}
+.bg i{position:absolute;inset:0;background:center/cover;
+filter:blur(44px) saturate(1.3) brightness(var(--lvl));transform:scale(1.14);
+animation:in .6s var(--e) backwards}
+.bg:after{content:"";position:absolute;inset:0;
+background:radial-gradient(90% 70% at 50% 0%,var(--tint),transparent)}
+.scrim{background:radial-gradient(125% 100% at 50% 40%,transparent 32%,rgba(12,12,11,.62)),
+linear-gradient(180deg,rgba(12,12,11,.72),rgba(12,12,11,.66) 55%,rgba(12,12,11,.84))}
+@keyframes in{from{opacity:0}}
+@keyframes spin{to{transform:rotate(1turn)}}
+.card{position:relative;z-index:1;width:min(860px,100%);display:grid;
+grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:32px;align-items:center;
+padding:28px;border-radius:30px;background:rgba(24,24,22,.58);
+border:1px solid rgba(241,239,232,.1);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 1px 2px rgba(0,0,0,.26),0 18px 44px rgba(0,0,0,.46);
+-webkit-backdrop-filter:blur(26px) saturate(1.4);backdrop-filter:blur(26px) saturate(1.4);
+animation:in .35s var(--e) backwards}
+.art{position:relative;aspect-ratio:1;border-radius:20px;overflow:hidden;
+background:linear-gradient(145deg,#2a2a26,#151513);box-shadow:0 18px 44px rgba(0,0,0,.5);
+display:grid;place-items:center}
+.art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.groove{width:62%;aspect-ratio:1;border-radius:50%;border:2px solid rgba(255,255,255,.16);
+box-shadow:inset 0 0 0 16px rgba(255,255,255,.035),inset 0 0 0 32px rgba(255,255,255,.025);
+display:grid;place-items:center}
+.groove:after{content:"";width:24%;aspect-ratio:1;border-radius:50%;background:var(--ac);opacity:.75}
+.side{min-width:0}
+.brand{display:inline-flex;align-items:center;gap:9px;font-size:.84rem;font-weight:650;
+color:var(--dim);margin:0 0 18px}
+.disc{width:18px;height:18px;border-radius:50%;border:2px solid var(--ac);display:grid;place-items:center}
+.disc:after{content:"";width:4px;height:4px;border-radius:50%;background:var(--ac)}
+h1{margin:0;font-size:clamp(1.55rem,1rem + 2.6vw,2.5rem);line-height:1.06;
+letter-spacing:-.03em;font-weight:760;overflow-wrap:anywhere}
+h1 a{text-decoration:none}
+.who{margin:10px 0 0;font-size:1.02rem;font-weight:600;overflow-wrap:anywhere}
+.alb{margin:3px 0 0;font-size:.9rem;color:var(--dim);overflow-wrap:anywhere}
+.row1{display:flex;align-items:center;gap:16px;margin-top:26px}
+.play{flex:none;position:relative;width:60px;height:60px;border-radius:50%;border:0;
+background:var(--ac);color:var(--onac);display:grid;place-items:center;cursor:pointer;
+box-shadow:0 10px 26px rgba(210,255,60,.2);transition:transform var(--f) var(--e),filter var(--f)}
 .play:hover{filter:brightness(1.06)}
-.play:active{transform:scale(.96)}
-.play:focus-visible{outline:3px solid var(--tx);outline-offset:3px}
-.play svg{width:24px;height:24px}
-.play .pause{display:none}
-.play[data-playing="1"] .pause{display:block}
-.play[data-playing="1"] .triangle{display:none}
-.trackline{flex:1;min-width:0}
-.times{display:flex;justify-content:space-between;gap:10px;
-font-size:.78rem;color:var(--dim);font-variant-numeric:tabular-nums;margin-bottom:7px}
-.bar{height:4px;border-radius:999px;background:var(--s2);overflow:hidden}
-.fill{display:block;height:100%;width:0;background:var(--ac);border-radius:999px;
-transition:width .2s linear}
-.msg{margin:10px 0 0;font-size:.82rem;color:var(--dim);min-height:1.2em}
-.msg.err{color:#ffb4a8}
-.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;padding-top:18px;
-border-top:1px solid var(--ln)}
-button.ghost{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--ln);
-background:transparent;color:var(--tx);border-radius:999px;padding:9px 14px;
-font:inherit;font-size:.84rem;font-weight:600;cursor:pointer;min-height:40px}
-button.ghost:hover{background:var(--s2)}
-button.ghost:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
-button.ghost svg{width:16px;height:16px}
-a.ghost{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--ln);
-background:transparent;color:var(--tx);border-radius:999px;padding:9px 14px;
-font-size:.84rem;font-weight:600;text-decoration:none;min-height:40px}
-a.ghost:hover{background:var(--s2)}
-.note{margin:16px 0 0;font-size:.76rem;color:var(--dim)}
-body.embed{padding:10px}
-body.embed .card{padding:14px 16px;border-radius:16px}
-body.embed .brand{display:none}
-body.embed .who{gap:13px}
-body.embed .art{width:74px;height:74px;border-radius:10px}
-body.embed .kicker,body.embed .album{display:none}
-body.embed h1{font-size:1.02rem;line-height:1.15}
-body.embed .artist{font-size:.82rem;margin-top:3px}
-body.embed .player{margin-top:12px;gap:11px}
-body.embed .play{width:44px;height:44px}
+.play:active{transform:scale(.95)}
+.play svg{grid-area:1/1;width:24px;height:24px;transition:opacity var(--f),transform var(--f) var(--e)}
+.play .ip{margin-left:3px}
+.play .pz,.play[data-s=on] .ip{opacity:0;transform:scale(.55)}
+.play[data-s=on] .pz{opacity:1;transform:none}
+.play:after{content:"";position:absolute;inset:-6px;border-radius:50%;
+border:2px solid transparent;border-top-color:var(--ac);opacity:0;
+transition:opacity .25s;animation:spin .8s linear infinite}
+.play.busy:after{opacity:1}
+.seekw{flex:1;min-width:0}
+.times{display:flex;justify-content:space-between;margin-top:1px;font-size:.78rem;
+color:var(--dim);font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;display:block;width:100%;
+height:30px;margin:0;background:none;cursor:pointer;--p:0%;touch-action:none}
+input[type=range]:focus{outline:0}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:4px;
+background:linear-gradient(90deg,var(--ac) var(--p),rgba(241,239,232,.17) var(--p))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;
+margin-top:-5px;border-radius:50%;background:var(--tx);border:0;
+box-shadow:0 1px 4px rgba(0,0,0,.45);transition:transform var(--f) var(--e)}
+input[type=range]:active::-webkit-slider-thumb{transform:scale(1.3)}
+input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(210,255,60,.35)}
+input[type=range]::-moz-range-track{height:4px;border-radius:4px;background:rgba(241,239,232,.17)}
+input[type=range]::-moz-range-progress{height:4px;border-radius:4px;background:var(--ac)}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:var(--tx)}
+#vol{--p:100%}
+.row2{display:flex;align-items:center;gap:4px;margin-top:14px}
+.ib,.chip{flex:none;height:44px;border:0;border-radius:999px;cursor:pointer;
+display:inline-flex;align-items:center;justify-content:center;gap:8px;
+background:transparent;transition:background var(--f),color var(--f),opacity var(--f)}
+.ib{width:44px;color:var(--tx)}
+.ib:hover,.chip:hover{background:rgba(241,239,232,.09)}
+.ib svg,.chip svg{width:20px;height:20px;flex:none}
+.ib .vo,.ib[data-m="1"] .vn{display:none}
+.ib[data-m="1"] .vo{display:block}
+#vol{flex:0 1 150px;min-width:64px;margin-right:auto}
+.chip{padding:0 15px;font-size:.86rem;font-weight:620;text-decoration:none;
+border:1px solid var(--ln);background:rgba(241,239,232,.045)}
+.chip.busy{opacity:.6;pointer-events:none}
+.chip .ok{display:none}
+.chip.done .ok{display:block}
+.chip.done .dn{display:none}
+button:focus-visible,a:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.lvl{position:relative;flex:none}
+.menu{position:absolute;right:0;bottom:calc(100% + 8px);z-index:3;min-width:212px;
+padding:6px;border-radius:18px;background:rgba(30,30,27,.94);
+border:1px solid rgba(241,239,232,.12);box-shadow:0 18px 44px rgba(0,0,0,.5);
+-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);
+opacity:0;visibility:hidden;transform:translateY(6px) scale(.98);transform-origin:100% 100%;
+transition:opacity var(--f),transform var(--f) var(--e),visibility 0s var(--f)}
+.menu.open{opacity:1;visibility:visible;transform:none;transition-delay:0s}
+.mh{margin:6px 12px 6px;font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.menu button{display:flex;width:100%;height:44px;align-items:center;justify-content:space-between;
+padding:0 12px;border:0;border-radius:12px;background:none;cursor:pointer;font-size:.92rem;text-align:left}
+.menu button:hover,.menu button:focus-visible{background:rgba(241,239,232,.08);outline:0}
+.menu svg{width:18px;height:18px;color:var(--ac);opacity:0;transition:opacity var(--f)}
+.menu [aria-checked=true] svg{opacity:1}
+.toast{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));
+display:flex;align-items:center;gap:12px;max-width:calc(100% - 24px);
+padding:8px 8px 8px 16px;border-radius:999px;background:rgba(30,30,27,.95);
+border:1px solid rgba(241,239,232,.12);box-shadow:0 12px 32px rgba(0,0,0,.5);
+font-size:.88rem;opacity:0;visibility:hidden;transform:translate(-50%,8px);
+transition:opacity .22s,transform .22s var(--e),visibility 0s .22s}
+.toast.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition-delay:0s}
+.toast button{height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--ac);
+color:var(--onac);font-weight:650;cursor:pointer}
+.toast button[hidden]{display:none}
+.toast:not(:has(button:not([hidden]))){padding-right:16px}
+body.embed{padding:8px;place-items:stretch}
+body.embed .card{grid-template-columns:112px minmax(0,1fr);gap:14px;padding:12px 14px;
+border-radius:20px;align-items:center}
+body.embed{overflow:hidden}
+body.embed .card{max-width:680px;justify-self:center}
+body.embed .art{border-radius:13px;width:auto;margin:0}
+body.embed .brand,body.embed .alb,body.embed .dl,body.embed .chip span{display:none}
+body.embed h1{font-size:1.04rem;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.embed .who{margin-top:2px;font-size:.84rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.embed .row1{margin-top:6px;gap:12px}
+body.embed .play{width:46px;height:46px}
 body.embed .play svg{width:19px;height:19px}
-body.embed .actions,body.embed .note{display:none}
-.dead .card{text-align:center;padding:36px 24px}
-.deadmsg{max-width:360px;margin:0 auto}
-.deadmark{display:block;width:58px;height:58px;margin:0 auto 16px;border-radius:50%;
+body.embed .row2{margin-top:0}
+body.embed .ib,body.embed .chip{height:38px}
+body.embed .ib{width:38px}
+body.embed .chip{width:38px;padding:0}
+body.embed .menu{bottom:calc(100% + 6px);max-height:calc(100vh - 66px);overflow:auto}
+.dead .card,.gone{display:block;max-width:420px;text-align:center;padding:36px 28px}
+.dead p,.gone p{margin:8px 0 0;color:var(--dim)}
+.dead .brand{margin-bottom:26px}
+.deadmark{display:block;width:60px;height:60px;margin:0 auto 18px;border-radius:50%;
 background:var(--s2);border:1px solid var(--ln);position:relative}
-.deadmark:before,.deadmark:after{content:"";position:absolute;left:17px;right:17px;top:28px;
-height:2px;background:var(--dim);transform:rotate(45deg)}
+.deadmark:before,.deadmark:after{content:"";position:absolute;left:18px;right:18px;top:29px;
+height:2px;border-radius:2px;background:var(--dim);transform:rotate(45deg)}
 .deadmark:after{transform:rotate(-45deg)}
-.dead h1{font-size:1.45rem;margin:0 0 8px}
-.dead p{margin:0;color:var(--dim);font-size:.92rem;line-height:1.55}
-@media(max-width:560px){body{padding:14px 12px;align-items:start}
-.card{padding:18px 16px 22px}.who{gap:14px}.art{width:128px;height:128px;border-radius:13px}
-h1{font-size:1.4rem}.play{width:54px;height:54px}.brand{margin-bottom:16px}}
-@media(prefers-reduced-motion:reduce){.fill{transition:none}.play{transition:none}}
+.dead h1,.gone h1{font-size:1.4rem}
+@media(max-width:640px){body{padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
+.card{grid-template-columns:1fr;gap:20px;padding:18px 18px 14px;border-radius:26px}
+.art{border-radius:16px;width:clamp(150px,calc(100vh - 424px),100%);
+width:clamp(150px,calc(100dvh - 424px),100%);margin:0 auto}
+.brand{margin-bottom:12px}.row1{margin-top:18px}
+.row2{gap:8px;margin-top:10px}#vol{flex:1 1 auto;margin-right:4px}}
+@media(max-width:520px){.dl span{display:none}.dl{width:44px;padding:0}}
+@media(pointer:coarse){input[type=range]{height:44px}.times{margin-top:-6px}}
+@media(prefers-reduced-motion:reduce){*,:after{animation:none!important;transition:none!important}}
 """
+
+# The dead page's own sheet: the ground, the card and the mark — not the
+# player's 9 kB it will never draw.
+_DEAD_STYLE = """
+:root{--bg:#0c0c0b;--s2:#1e1e1b;--ln:rgba(241,239,232,.13);--tx:#f1efe8;--dim:#a8a59a;--ac:#d2ff3c}
+*{box-sizing:border-box}
+html{height:100%;background:radial-gradient(90% 70% at 50% 0%,rgba(58,42,85,.5),var(--bg))}
+body{margin:0;min-height:100%;min-height:100dvh;color:var(--tx);display:grid;place-items:center;padding:24px 16px;
+font:16px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+.card{width:min(420px,100%);text-align:center;padding:36px 28px;border-radius:30px;
+background:rgba(24,24,22,.6);border:1px solid rgba(241,239,232,.1);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 18px 44px rgba(0,0,0,.46);animation:in .35s cubic-bezier(.2,0,0,1) backwards}
+.brand{display:inline-flex;align-items:center;gap:9px;font-size:.84rem;font-weight:650;color:var(--dim);margin:0 0 26px}
+.disc{width:18px;height:18px;border-radius:50%;border:2px solid var(--ac);display:grid;place-items:center}
+.disc:after{content:"";width:4px;height:4px;border-radius:50%;background:var(--ac)}
+.deadmark{display:block;width:60px;height:60px;margin:0 auto 18px;border-radius:50%;
+background:var(--s2);border:1px solid var(--ln);position:relative}
+.deadmark:before,.deadmark:after{content:"";position:absolute;left:18px;right:18px;top:29px;
+height:2px;border-radius:2px;background:var(--dim);transform:rotate(45deg)}
+.deadmark:after{transform:rotate(-45deg)}
+h1{margin:0;font-size:1.4rem;line-height:1.15;letter-spacing:-.02em}
+p{margin:8px 0 0;color:var(--dim)}
+@media(prefers-reduced-motion:reduce){.card{animation:none}}
+"""
+
+_ICONS = (
+    "<svg width=0 height=0 style='position:absolute' aria-hidden='true'>"
+    "<symbol id=i-p viewBox='0 0 24 24'><path d='M6 3l14 9-14 9z' fill='currentColor'/></symbol>"
+    "<symbol id=i-z viewBox='0 0 24 24'><rect x='6' y='4' width='4' height='16' rx='1' fill='currentColor'/>"
+    "<rect x='14' y='4' width='4' height='16' rx='1' fill='currentColor'/></symbol>"
+    "<symbol id=i-v viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'"
+    " stroke-linecap='round'><path d='M11 5 6 9H2v6h4l5 4z' fill='currentColor' stroke='none'/>"
+    "<path d='M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14'/></symbol>"
+    "<symbol id=i-m viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'"
+    " stroke-linecap='round'><path d='M11 5 6 9H2v6h4l5 4z' fill='currentColor' stroke='none'/>"
+    "<path d='m22 9-6 6m0-6 6 6'/></symbol>"
+    "<symbol id=i-g viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'"
+    " stroke-linecap='round'><path d='m12 14 4-4M3.3 19a10 10 0 1 1 17.4 0'/></symbol>"
+    "<symbol id=i-d viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2'"
+    " stroke-linecap='round' stroke-linejoin='round'><path d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/>"
+    "<path d='m7 10 5 5 5-5M12 15V3'/></symbol>"
+    "<symbol id=i-c viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.4'"
+    " stroke-linecap='round' stroke-linejoin='round'><path d='M20 6 9 17l-5-5'/></symbol>"
+    "</svg>"
+)
 
 _SCRIPT = """
 (function(){
-var a=document.getElementById('a'),b=document.getElementById('play'),
-f=document.getElementById('fill'),c=document.getElementById('cur'),
-d=document.getElementById('dur'),m=document.getElementById('msg'),
-src=a.getAttribute('data-src'),total=Number(a.getAttribute('data-duration'))||0,
-playing=false,started=false;
-function fmt(s){s=Math.max(0,Math.floor(s||0));var x=Math.floor(s/60),y=s%60;
-return x+':'+(y<10?'0':'')+y}
-function paint(){var t=a.currentTime||0,du=(a.duration&&isFinite(a.duration))?a.duration:total;
-c.textContent=fmt(t);if(du){d.textContent=fmt(du);f.style.width=Math.min(100,(t/du)*100)+'%'}}
-function fail(){playing=false;b.setAttribute('data-playing','0');b.setAttribute('aria-label','Lire');
-m.className='msg err';m.textContent='Lecture impossible pour l\\'instant — réessayez.'}
-function toggle(){if(!src){fail();return}
-if(!started){started=true;a.src=src;a.load()}
-if(playing){a.pause();return}
-m.className='msg';m.textContent='';
-a.play().catch(fail)}
+var d=document,$=function(i){return d.getElementById(i)},a=$('a'),b=$('play'),sk=$('seek'),
+cu=$('cur'),du=$('dur'),mu=$('mute'),vo=$('vol'),nb=$('norm'),nl=$('nl'),me=$('menu'),
+dl=$('dl'),to=$('toast'),tt=$('tt'),rt=$('retry'),
+src=a.getAttribute('data-src'),total=+a.getAttribute('data-duration')||0,
+gv=a.getAttribute('data-gain'),gain=gv===null||gv===''?null:+gv,N=__NORM__,
+P='neezer.public.',started=false,off=0,pend=0,drag=false,ctx=null,ng=null,vg=null,
+AC=window.AudioContext||window.webkitAudioContext,ms=navigator.mediaSession,tmr=0,pos=0;
+function get(k,f){try{var v=localStorage.getItem(P+k);return v===null?f:v}catch(e){return f}}
+function put(k,v){try{localStorage.setItem(P+k,String(v))}catch(e){}}
+var level=get('norm',N.def),vol=+get('volume',1),muted=get('muted','0')==='1';
+if(!(level in N.o))level=N.def;if(!(vol>=0&&vol<=1))vol=1;
+function fmt(s){s=Math.max(0,Math.floor(s||0));var m=Math.floor(s/60),x=s%60,h=Math.floor(m/60);
+return h?h+':'+(m%60<10?'0':'')+m%60+':'+(x<10?'0':'')+x:m+':'+(x<10?'0':'')+x}
+function fill(el){el.style.setProperty('--p',(el.value-el.min)/(el.max-el.min)*100+'%')}
+function ndb(){if(level==='off'||gain===null||!isFinite(gain))return 0;
+return Math.max(N.min,Math.min(N.max,-(gain+N.ref)+N.o[level]))}
+function apply(snap){var n=Math.pow(10,ndb()/20),v=muted?0:vol;
+if(ctx){var t=ctx.currentTime;if(snap){ng.gain.value=n;vg.gain.value=v}else{
+ng.gain.setTargetAtTime(n,t,.01);vg.gain.setTargetAtTime(v,t,.01)}a.volume=1}
+else{try{a.volume=Math.min(1,v*n)}catch(e){}}
+mu.setAttribute('data-m',muted||!vol?'1':'0');mu.setAttribute('aria-label',muted?'Rétablir le son':'Couper le son');
+vo.value=Math.round((muted?0:vol)*100);fill(vo);nl.textContent=N.l[level];
+nb.setAttribute('aria-label','Normalisation : '+N.l[level]);
+var it=me.querySelectorAll('button');for(var i=0;i<it.length;i++)
+it[i].setAttribute('aria-checked',it[i].getAttribute('data-l')===level?'true':'false')}
+function graph(){if(ctx||!AC)return;try{var c=new AC(),s=c.createMediaElementSource(a),
+g1=c.createGain(),g2=c.createGain(),l=c.createDynamicsCompressor();
+l.threshold.value=-.5;l.knee.value=0;l.ratio.value=20;l.attack.value=.002;l.release.value=.06;
+s.connect(g1);g1.connect(g2);g2.connect(l);l.connect(c.destination);ctx=c;ng=g1;vg=g2;apply(true)}
+catch(e){ctx=null}}
+function wake(){if(ctx&&ctx.state!=='running'){try{ctx.resume()}catch(e){}}}
+function now(){return started?off+(a.currentTime||0):pend}
+function paint(){var t=now();if(!drag){cu.textContent=fmt(t);
+sk.value=total?Math.min(1000,Math.round(1000*t/total)):0;fill(sk)}
+if(ms&&ms.setPositionState&&total&&Date.now()-pos>900){pos=Date.now();
+try{ms.setPositionState({duration:total,position:Math.min(t,total),playbackRate:1})}catch(e){}}}
+function busy(on){b.classList.toggle('busy',!!on)}
+function state(){var on=started&&!a.paused;b.setAttribute('data-s',on?'on':'off');
+b.setAttribute('aria-label',on?'Mettre en pause':'Lire');if(ms)ms.playbackState=on?'playing':'paused'}
+function say(text,retry){clearTimeout(tmr);tt.textContent=text;rt.hidden=!retry;to.classList.add('on');
+if(!retry)tmr=setTimeout(hush,4200)}
+function hush(){to.classList.remove('on')}
+function why(r){var s=r.status,w=+r.headers.get('Retry-After')||0;
+if(s===404)return['Ce lien n’est plus valide.',0];
+if(s===403)return['Le téléchargement est désactivé sur ce serveur.',0];
+if(s===409)return['Ce titre n’est plus sur le serveur.',0];
+if(s===429)return['Trop de demandes depuis cette connexion. Réessayez dans '+Math.max(1,Math.ceil(w/60))+' min.',1];
+if(s===503)return['Le serveur est occupé. Réessayez dans un instant.',1];
+if(r.ok)return['Ce navigateur ne sait pas lire ce titre. Téléchargez-le pour l’écouter.',0];
+return['Lecture impossible pour l’instant.',1]}
+function ask(url,then){if(!window.fetch){then(['Lecture impossible pour l’instant.',1]);return}
+fetch(url,{method:'HEAD',cache:'no-store'}).then(function(r){then(r.ok?null:why(r),r)},
+function(){then(['Pas de connexion au serveur.',1])})}
+function fail(){if(!started)return;busy(false);started=false;pend=now();state();
+ask(a.currentSrc||src,function(w,r){if(!w)w=r?why(r):['Lecture impossible pour l’instant.',1];say(w[0],w[1])})}
+function load(at){started=true;off=at>.5?at:0;a.src=src+(off?'?start='+off.toFixed(2):'');a.load()}
+function toggle(){if(!src)return;graph();wake();if(started&&!a.paused){a.pause();return}
+hush();if(!started)load(pend);busy(true);var p=a.play();if(p&&p.catch)p.catch(function(e){
+if(e&&e.name==='NotAllowedError'){busy(false);state()}})}
+function seekable(r){for(var i=0;i<a.seekable.length;i++)if(a.seekable.start(i)<=r&&r<=a.seekable.end(i))return true;return false}
+function seek(T){T=Math.max(0,total?Math.min(T,total-.25):T);if(!started){pend=T;paint();return}
+var r=T-off,go=!a.paused;if(r>=0&&seekable(r))a.currentTime=r;else{load(T);if(go){busy(true);a.play().catch(function(){})}}paint()}
 b.addEventListener('click',toggle);
-a.addEventListener('play',function(){playing=true;b.setAttribute('data-playing','1');
-b.setAttribute('aria-label','Mettre en pause');paint()});
-a.addEventListener('pause',function(){playing=false;b.setAttribute('data-playing','0');
-b.setAttribute('aria-label','Lire')});
+a.addEventListener('playing',function(){busy(false);state()});
+a.addEventListener('play',function(){wake();state()});
+a.addEventListener('pause',function(){busy(false);state()});
+a.addEventListener('waiting',function(){busy(true)});
 a.addEventListener('timeupdate',paint);
-a.addEventListener('loadedmetadata',paint);
-a.addEventListener('ended',function(){playing=false;b.setAttribute('data-playing','0');
-b.setAttribute('aria-label','Lire');a.currentTime=0;paint()});
+a.addEventListener('ended',function(){started=false;pend=0;off=0;busy(false);state();paint()});
 a.addEventListener('error',fail);
-var copy=document.getElementById('copy');
-if(copy){copy.addEventListener('click',function(){
-var done=function(){copy.textContent='Lien copié';setTimeout(function(){
-copy.textContent='Copier le lien'},1800)};
-if(navigator.clipboard&&navigator.clipboard.writeText){
-navigator.clipboard.writeText(location.href).then(done,function(){})}else{done()}})}
-paint();
+sk.addEventListener('input',function(){drag=true;fill(sk);cu.textContent=fmt(sk.value*total/1000)});
+sk.addEventListener('change',function(){drag=false;seek(sk.value*total/1000)});
+vo.addEventListener('input',function(){vol=vo.value/100;muted=false;apply()});
+vo.addEventListener('change',function(){put('volume',vol);put('muted',0)});
+mu.addEventListener('click',function(){if(!vol){vol=.5;muted=false}else muted=!muted;
+apply();put('muted',muted?1:0);put('volume',vol)});
+function menu(open){me.classList.toggle('open',open);nb.setAttribute('aria-expanded',open?'true':'false');
+if(open){var c=me.querySelector('[aria-checked=true]');if(c)c.focus()}}
+nb.addEventListener('click',function(e){e.stopPropagation();menu(!me.classList.contains('open'))});
+me.addEventListener('click',function(e){var t=e.target.closest('button');if(!t)return;
+level=t.getAttribute('data-l');put('norm',level);apply();menu(false);nb.focus()});
+d.addEventListener('click',function(e){if(!me.contains(e.target))menu(false)});
+me.addEventListener('keydown',function(e){var it=[].slice.call(me.querySelectorAll('button')),
+i=it.indexOf(d.activeElement);if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();
+it[(i+(e.key==='ArrowDown'?1:it.length-1))%it.length].focus()}});
+rt.addEventListener('click',function(){hush();toggle()});
+if(dl)dl.addEventListener('click',function(e){if(dl.getAttribute('data-go')){dl.removeAttribute('data-go');return}
+e.preventDefault();dl.classList.add('busy');ask(dl.href,function(w){dl.classList.remove('busy');
+if(w){say(w[0],0);return}dl.setAttribute('data-go','1');dl.click();dl.classList.add('done');
+setTimeout(function(){dl.classList.remove('done')},2600)})});
+d.addEventListener('keydown',function(e){if(e.ctrlKey||e.metaKey||e.altKey)return;
+var g=e.target.tagName,k=e.key,rng=g==='INPUT';
+if(k==='Escape'){menu(false);return}
+if((k===' '||k==='k')&&g!=='BUTTON'&&g!=='A'){e.preventDefault();toggle()}
+else if(!rng&&(k==='ArrowLeft'||k==='ArrowRight')&&!me.classList.contains('open')){e.preventDefault();seek(now()+(k==='ArrowLeft'?-5:5))}
+else if(!rng&&(k==='ArrowUp'||k==='ArrowDown')&&!me.classList.contains('open')){e.preventDefault();
+vol=Math.max(0,Math.min(1,Math.round(vol*20+(k==='ArrowUp'?1:-1))/20));muted=false;apply();put('volume',vol)}
+else if(k==='m'){mu.click()}});
+d.addEventListener('visibilitychange',function(){if(!d.hidden&&started&&!a.paused)wake()});
+if(ms){try{ms.metadata=new MediaMetadata({title:a.getAttribute('data-title')||'',
+artist:a.getAttribute('data-artist')||'',album:a.getAttribute('data-album')||'',
+artwork:a.getAttribute('data-cover')?[{src:a.getAttribute('data-cover'),sizes:'400x400',type:'image/jpeg'}]:[]})}catch(e){}
+var H={play:toggle,pause:toggle,seekto:function(e){seek(e.seekTime)},
+seekbackward:function(e){seek(now()-(e.seekOffset||10))},seekforward:function(e){seek(now()+(e.seekOffset||10))}};
+for(var h in H){try{ms.setActionHandler(h,H[h])}catch(e){}}}
+apply(true);paint();
 })();
 """
+
+
+def _norm_json():
+    """The loudness model, as the literal the page's script reads."""
+    import json
+
+    return json.dumps(
+        {
+            "ref": RG_REFERENCE,
+            "o": NORM_OFFSET,
+            "min": GAIN_MIN_DB,
+            "max": GAIN_MAX_DB,
+            "def": NORM_DEFAULT,
+            "l": NORM_LABELS,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+# One line each: every line of the sheet and of the script ends where a join
+# is safe (a declaration's ``;``/``}``, a list's ``,``), so the page is not
+# paying for its own indentation.
+_STYLE = _STYLE.replace("\n", "")
+_DEAD_STYLE = _DEAD_STYLE.replace("\n", "")
+_SCRIPT = _SCRIPT.replace("\n", "").replace("__NORM__", _norm_json())
 
 
 _ART = string.Template(
     "<img src='$src' alt='' width='$w' height='$h' decoding='async' fetchpriority='high'>"
 )
 _GROOVE = "<span class=groove aria-hidden='true'></span>"
-_ARTIST_LINE = string.Template("<p class=artist>$artist</p>")
-_ALBUM_LINE = string.Template("<p class=album>$album</p>")
+_ARTIST_LINE = string.Template("<p class=who>$artist</p>")
+_ALBUM_LINE = string.Template("<p class=alb>$album</p>")
+_EMBED_TITLE = string.Template("<a href='$href' target=_blank rel=noopener>$title</a>")
 _IMAGE_TAGS = string.Template(
     "<meta property='og:image' content='$src'>"
     "<meta property='og:image:secure_url' content='$src'>"
@@ -1010,73 +1298,210 @@ _AUDIO_TAGS = string.Template(
     "<meta property='og:audio:secure_url' content='$src'>"
 )
 _BACKGROUND = string.Template(
-    "<div class=bg style=\"background-image:url('$src')\"></div>"
+    "<div class=bg aria-hidden='true'><i style=\"background-image:url('$src')\"></i></div>"
 )
 _NO_STREAM = (
-    "<div class=deadmsg><h1>Ce titre n’est pas disponible pour l’instant.</h1>"
-    "<p>Demandez à la personne qui vous l’a envoyé de recréer le lien.</p></div>"
+    "<div class=gone><span class=deadmark></span>"
+    "<h1>Ce titre n’est pas disponible pour l’instant.</h1></div>"
+)
+_DOWNLOAD = string.Template(
+    "<a id=dl class='chip dl' href='$href' download aria-label='Télécharger'>"
+    "<svg class=dn><use href='#i-d'/></svg><svg class=ok><use href='#i-c'/></svg>"
+    "<span>Télécharger</span></a>"
+)
+_LEVEL_ITEM = string.Template(
+    "<button type=button role=menuitemradio data-l='$level' aria-checked='$checked'>"
+    "$label<svg><use href='#i-c'/></svg></button>"
 )
 
 # The card: every value it shows is a ``$name`` filled by ``_render``, and the
 # markup itself carries no value. Newlines are kept out of it — a test asserts
 # the exact byte budget and the page stays one cheap response.
 _BODY = string.Template(
-    "<div class=who><div class=art>$art</div><div class=meta>"
-    "<p class=kicker>Titre partagé</p><h1>$title</h1>$artist$album"
-    "<div class=player>"
-    "<button id=play class=play type=button aria-label='Lire'>"
-    "<svg class=triangle viewBox='0 0 24 24' aria-hidden='true'>"
-    "<path d='M8 5v14l11-7z' fill='currentColor'/></svg>"
-    "<svg class=pause viewBox='0 0 24 24' aria-hidden='true'>"
-    "<rect x='7' y='5' width='4' height='14' rx='1' fill='currentColor'/>"
-    "<rect x='14' y='5' width='4' height='14' rx='1' fill='currentColor'/></svg>"
-    "</button>"
-    "<div class=trackline><div class=times><span id=cur>0:00</span>"
-    "<span id=dur>$duration</span></div>"
-    "<div class=bar><span id=fill class=fill></span></div>"
-    "<p id=msg class=msg role=status></p></div>"
-    "</div></div></div>"
-    "<div class=actions>"
-    "<button id=copy class=ghost type=button>"
-    "<svg viewBox='0 0 24 24' aria-hidden='true' fill='none'"
-    " stroke='currentColor' stroke-width='2' stroke-linecap='round'"
-    " stroke-linejoin='round'><rect x='9' y='9' width='12' height='12'"
-    " rx='2'/><path d='M5 15V5a2 2 0 0 1 2-2h10'/></svg>"
-    "Copier le lien</button>"
+    "<div class=art>$art</div>"
+    "<div class=side>"
+    "<span class=brand><span class=disc></span>Neezer</span>"
+    "<h1>$title</h1>$artist$album"
+    "<div class=row1>"
+    "<button id=play class=play type=button aria-label='Lire' data-s=off>"
+    "<svg class=ip aria-hidden='true'><use href='#i-p'/></svg>"
+    "<svg class=pz aria-hidden='true'><use href='#i-z'/></svg></button>"
+    "<div class=seekw>"
+    "<input id=seek type=range min=0 max=1000 step=1 value=0 aria-label='Position'>"
+    "<div class=times><span id=cur>0:00</span><span id=dur>$duration</span></div>"
+    "</div></div>"
+    "<div class=row2>"
+    "<button id=mute class=ib type=button aria-label='Couper le son' data-m=0>"
+    "<svg class=vn aria-hidden='true'><use href='#i-v'/></svg>"
+    "<svg class=vo aria-hidden='true'><use href='#i-m'/></svg></button>"
+    "<input id=vol type=range min=0 max=100 step=1 value=100 aria-label='Volume'>"
+    "<div class=lvl>"
+    "<button id=norm class=chip type=button aria-haspopup=menu aria-expanded=false"
+    " aria-controls=menu aria-label='Normalisation : $level_label'>"
+    "<svg aria-hidden='true'><use href='#i-g'/></svg><span id=nl>$level_label</span></button>"
+    "<div id=menu class=menu role=menu aria-label='Normalisation'>"
+    "<p class=mh aria-hidden='true'>Normalisation</p>$levels</div>"
     "</div>"
-    "<p class=note>Écoute libre, sans compte. Le lien est privé et révocable&nbsp;:"
-    " celui qui le détient peut écouter ce titre.</p>"
-    "<audio id=a preload=none data-src='$stream' data-duration='$seconds'></audio>"
+    "$download"
+    "</div></div>"
+    "<div id=toast class=toast role=status aria-live=polite><span id=tt></span>"
+    "<button id=retry type=button hidden>Réessayer</button></div>"
+    "<audio id=a preload=none data-src='$stream' data-duration='$seconds' data-gain='$gain'"
+    " data-title='$title' data-artist='$artist_name' data-album='$album_name'"
+    " data-cover='$cover'></audio>"
 )
 
 
-def _page_body(track, share):
+def _gain_value(track):
+    """``Track.gain`` as the page's attribute: the loudness in dB, or an empty
+    string when it was never measured (the page then normalises nothing)."""
+    try:
+        value = float(track.gain)
+    except (TypeError, ValueError):
+        return ""
+    import math
+
+    return f"{value:.2f}" if math.isfinite(value) else ""
+
+
+def _page_body(track, share, embed=False):
+    from .share import public_download_enabled
+
     token = token_for(share.id)
-    stream = _absolute(
-        f"{request.script_root.rstrip('/')}/api/shared/track/{token}/stream"
-    )
-    cover = _absolute(
-        f"{request.script_root.rstrip('/')}/api/shared/track/{token}/cover"
-        f"?w={PAGE_COVER_WIDTH}"
-    )
+    base = f"{request.script_root.rstrip('/')}/api/shared/track/{token}"
+    cover = f"{base}/cover?w={PAGE_COVER_WIDTH}"
     title = _track_title(track)
     artist = _artist_name(track)
     album = _album_name(track)
+    has_cover = _cover_available(track)
     art = (
         _render(_ART, src=cover, w=PAGE_COVER_WIDTH, h=PAGE_COVER_WIDTH)
-        if _cover_available(track)
+        if has_cover
         else _GROOVE
+    )
+    label = NORM_LABELS[NORM_DEFAULT]
+    levels = _Markup(
+        "".join(
+            _render(
+                _LEVEL_ITEM,
+                level=level,
+                checked="true" if level == NORM_DEFAULT else "false",
+                label=NORM_LABELS[level],
+            )
+            for level in NORM_OFFSET
+        )
+    )
+    download = (
+        _render(_DOWNLOAD, href=f"{base}/download")
+        if (not embed and public_download_enabled())
+        else ""
+    )
+    shown_title = (
+        _render(_EMBED_TITLE, href=_share_path(share.id), title=title) if embed else title
     )
     return _render(
         _BODY,
         art=art,
-        title=title,
+        title=shown_title,
         artist=_render(_ARTIST_LINE, artist=artist) if artist else "",
         album=_render(_ALBUM_LINE, album=album) if album else "",
         duration=_mmss(track.duration),
-        stream=stream,
+        stream=f"{base}/stream",
         seconds=int(track.duration or 0),
+        gain=_gain_value(track),
+        level_label=label,
+        levels=levels,
+        download=download,
+        artist_name=artist,
+        album_name=album,
+        cover=cover if has_cover else "",
     )
+
+
+# -- the sleeve's colours (lib/coverpalette.js#analyse, lib/color.js) -------------
+
+_PALETTE_SIZE = 64
+_ALPHA_MIN = 200
+LEVEL_LOW, LEVEL_HIGH, LEVEL_MIN, LEVEL_MAX = 64, 120, 0.65, 1.5
+
+
+def _level_factor(rgb):
+    """``lib/color.js#levelFactor``: a white sleeve is pulled down so the ground
+    never becomes a wash, a black one lifted so it is not a hole."""
+    lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    if not lum > 0:
+        return LEVEL_MAX
+    if lum < LEVEL_LOW:
+        return min(LEVEL_MAX, max(1.0, LEVEL_LOW / lum))
+    if lum > LEVEL_HIGH:
+        return min(1.0, max(LEVEL_MIN, LEVEL_HIGH / lum))
+    return 1.0
+
+
+def analyse_palette(pixels):
+    """``lib/coverpalette.js#analyse``'s ``dominant`` and ``average`` for an
+    iterable of (r, g, b) pixels: the 4-bit histogram's most present bucket
+    (its own mean, so the quantisation groups and never decides the colour),
+    and the mean of every pixel. None for an empty image."""
+    hist = {}
+    tr = tg = tb = n = 0
+    for px in pixels:
+        if len(px) > 3 and px[3] < _ALPHA_MIN:
+            continue
+        r, g, b = px[0], px[1], px[2]
+        tr += r
+        tg += g
+        tb += b
+        n += 1
+        key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+        acc = hist.get(key)
+        if acc is None:
+            hist[key] = [r, g, b, 1]
+        else:
+            acc[0] += r
+            acc[1] += g
+            acc[2] += b
+            acc[3] += 1
+    if not n:
+        return None
+    best = max(hist.values(), key=lambda acc: acc[3])
+    dominant = tuple(round(best[i] / best[3]) for i in range(3))
+    average = (round(tr / n), round(tg / n), round(tb / n))
+    return {"dominant": dominant, "average": average, "level": _level_factor(average)}
+
+
+def _palette_style(track):
+    """The ground's two inputs as inline CSS custom properties — the sleeve's
+    dominant colour (``--tint``) and its level (``--lvl``) — computed once per
+    track from the page's own cover and cached, or "" with no art."""
+    if not _cover_available(track):
+        return ""
+    cache = current_app.cache
+    key = f"trackshare-palette-{track.id}"
+    if cache.has(key):
+        try:
+            return cache.get_value(key).decode()
+        except Exception:  # an unreadable entry is recomputed below
+            logger.debug("palette cache entry unreadable for %s", track.id, exc_info=True)
+    path = _cover_path(track, PAGE_COVER_WIDTH)
+    if not path:
+        return ""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            small = image.convert("RGB").resize((_PALETTE_SIZE, _PALETTE_SIZE), Image.BILINEAR)
+            pixels = getattr(small, "get_flattened_data", None) or small.getdata
+            found = analyse_palette(pixels())
+    except Exception:
+        logger.debug("share: palette failed for %s", track.id, exc_info=True)
+        return ""
+    if not found:
+        return ""
+    r, g, b = found["dominant"]
+    style = f"--tint:rgba({r},{g},{b},.55);--lvl:{found['level']:.2f}"
+    cache.set(key, style.encode())
+    return style
 
 
 def track_page(token):
@@ -1084,13 +1509,13 @@ def track_page(token):
     expired token gets the SAME calm page and status — no oracle."""
     share = _public_share(token)
     if share is None:
-        resp = make_response(_render(_DEAD_PAGE, style=_Markup(_STYLE)))
+        resp = make_response(_render(_DEAD_PAGE, style=_Markup(_DEAD_STYLE)))
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
         return _public_headers(resp, nonce=None, embed=False), 404
 
     allowed, retry = _page_limiter.allow(f"{share.id}:{request.remote_addr or ''}")
     if not allowed:
-        resp = make_response(_render(_DEAD_PAGE, style=_Markup(_STYLE)))
+        resp = make_response(_render(_DEAD_PAGE, style=_Markup(_DEAD_STYLE)))
         resp.status_code = 429
         resp.headers["Retry-After"] = str(retry)
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
@@ -1098,7 +1523,7 @@ def track_page(token):
 
     track = _public_track(share)
     if track is None:
-        resp = make_response(_render(_DEAD_PAGE, style=_Markup(_STYLE)))
+        resp = make_response(_render(_DEAD_PAGE, style=_Markup(_DEAD_STYLE)))
         resp.headers["Content-Type"] = "text/html; charset=utf-8"
         return _public_headers(resp, nonce=None, embed=False), 404
 
@@ -1131,11 +1556,19 @@ def track_page(token):
     streamable = bool(track.path and os.path.isfile(track.path))
     audio_tags = _render(_AUDIO_TAGS, src=stream_url) if streamable else ""
     oembed_url = _absolute(f"{request.script_root.rstrip('/')}/api/oembed") + "?url=" + quote(page_url, safe="")
-    background = (
-        _render(_BACKGROUND, src=cover) if has_cover else "<div class=bg></div>"
+    # The ground is the page's OWN cover (the same URL as the art: one image
+    # request), not the 640 px preview card.
+    page_cover = (
+        f"{request.script_root.rstrip('/')}/api/shared/track/{token_url}/cover"
+        f"?w={PAGE_COVER_WIDTH}"
     )
-    body_class = "embed" if embed else ("hasart" if has_cover else "")
-    body = _page_body(track, share) if streamable else _NO_STREAM
+    background = _render(_BACKGROUND, src=page_cover) if has_cover else ""
+    if not streamable:
+        body_class = "dead"
+    else:
+        body_class = "embed" if embed else ("hasart" if has_cover else "")
+    body = _page_body(track, share, embed=embed) if streamable else _Markup(_NO_STREAM)
+    palette = _palette_style(track) if has_cover else ""
     page = _render(
         _PAGE,
         page_title=f"{og_title} · Neezer",
@@ -1150,8 +1583,10 @@ def track_page(token):
         oembed_url=oembed_url,
         style=_Markup(_STYLE),
         body_class=body_class,
+        palette=palette,
         background=background,
         body=body,
+        icons=_Markup(_ICONS if streamable else ""),
         nonce=nonce,
         script=_Markup(_SCRIPT),
     )
@@ -1176,7 +1611,9 @@ def _public_headers(resp, *, nonce, embed):
         "style-src 'unsafe-inline'; "
         "img-src 'self' data:; "
         "media-src 'self'; "
-        "connect-src 'none'; "
+        # 'self' only: the page asks its own stream/download routes WHY a play
+        # or a download failed (a HEAD), never another origin.
+        "connect-src 'self'; "
         "object-src 'none'; "
         "base-uri 'none'; "
         "form-action 'none'; "

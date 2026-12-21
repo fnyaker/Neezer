@@ -238,8 +238,19 @@ jobs:
           id="$(docker create "$ref")"
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           docker cp "$id:/ffmpeg" "$RUNNER_TEMP/ffmpeg/ffmpeg"
+          # The shared-link benches check the downloaded MP3 with ffprobe (the
+          # image itself leaves it out: the server never calls it).
+          docker cp "$id:/ffprobe" "$RUNNER_TEMP/ffmpeg/ffprobe"
           docker rm "$id" >/dev/null
           "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n1
           echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
       - name: Flow and album with the crossfade (fast and slow link, heads)
         run: node test/flowfade/run.mjs
+      # The anonymous players of a shared link, with real audio: 0 audio byte
+      # before play, the loudness level heard at « Élevée », the volume, a
+      # tagged MP3 320 download, Opus (and the archived file for a browser
+      # without Opus), phone and desktop layouts.
+      - name: Shared track link (page, player, loudness, download)
+        run: node test/share/run.mjs
+      - name: Shared playlist link (queue, loudness, download, no Opus)
+        run: node test/sharedplaylist/run.mjs

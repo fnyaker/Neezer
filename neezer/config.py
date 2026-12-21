@@ -64,6 +64,11 @@ class DefaultConfig:
         # from the web UI, and that runtime value (stored in the DB) wins. 0
         # disables the per-user quota.
         "upload_quota_gb": 5,
+        # Whether a public link (a track's /t/…, a playlist's /pl/…) offers its
+        # titles as a file to keep (MP3 320, from the archived file only). An
+        # admin can change it live from Réglages → Serveur, and that value
+        # (stored in the DB) wins.
+        "public_download": True,
         # Number of trusted reverse proxies in front of the app. 0 = none (the
         # app is reached directly); when > 0, X-Forwarded-* headers from that
         # many hops are trusted (ProxyFix). NEVER set this unless a proxy you

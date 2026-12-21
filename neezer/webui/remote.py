@@ -182,6 +182,7 @@ POLICY = {
     "shared_playlist": "queue",
     "shared_playlist_cover": "queue",
     "shared_playlist_stream": "queue",
+    "shared_playlist_download": "queue",
     # a public TRACK link: making and cutting it is the owner's own hand; the
     # public page/stream/cover/oEmbed carry their own capability and no session.
     "track_share": NEVER,
@@ -191,6 +192,7 @@ POLICY = {
     "track_share_delete": NEVER,
     "shared_track_cover": "queue",
     "shared_track_stream": "queue",
+    "shared_track_download": "queue",
     "oembed": "read",
     # reading the library
     "search": "read",

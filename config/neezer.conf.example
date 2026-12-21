@@ -24,6 +24,9 @@ transcode_cache_size = 2048
 ; Only the initial default — an admin can change it live from the web UI, and
 ; that value is stored in the DB and wins. 0 disables the quota.
 upload_quota_gb = 5
+; Public links offer « Télécharger » (MP3 320 of the archived file). Only the
+; initial default — Réglages → Serveur changes it live, and the DB value wins.
+public_download = on
 log_level = INFO
 log_rotate = no
 

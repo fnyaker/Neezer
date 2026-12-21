@@ -1217,6 +1217,20 @@ def main():
         "disk with real byte ranges",
     )
     ap.add_argument(
+        "--audio-gain",
+        type=float,
+        default=None,
+        metavar="DB",
+        help="the ReplayGain-style gain (dB) stored on the --audio tracks, so a bench "
+        "can read the loudness the public pages apply (default: unmeasured, null)",
+    )
+    ap.add_argument(
+        "--share-playlist",
+        action="store_true",
+        help="with --audio: a playlist of the 12 archived tracks then 8 unarchived ones, "
+        "its id in ids[\"share\"][\"playlist\"], for the public playlist page benches",
+    )
+    ap.add_argument(
         "--audio-all",
         action="store_true",
         help="point EVERY track at one silent WAV, so a client can DOWNLOAD a whole "
@@ -1398,7 +1412,10 @@ def main():
                 ).execute()
             # A browser bench needs to FIND one of those titles in the UI; the
             # generated names repeat, so it gets the first one's exact facts.
-            first = Track[dzids.track_uuid(ids["ids"][0])]
+            archived = [dzids.track_uuid(sng) for sng in ids["ids"]]
+            if args.audio_gain is not None:
+                Track.update(gain=args.audio_gain).where(Track.id.in_(archived)).execute()
+            first = Track[archived[0]]
             ids["share"] = {
                 "ref": str(first.deezer_id),
                 "id": str(first.id),
@@ -1406,6 +1423,20 @@ def main():
                 "artist": first.artist.name,
                 "duration": first.duration,
             }
+            if args.share_playlist:
+                from neezer.db import Playlist, PlaylistTrack, User
+
+                others = list(
+                    Track.select(Track.id)
+                    .where(Track.id.not_in(archived), Track.deezer_id.is_null(False))
+                    .limit(8)
+                )
+                pl = Playlist.create(user=User.get(name="bench"), name="Nuits d’été")
+                members = archived + [t.id for t in others]
+                PlaylistTrack.insert_many(
+                    [{"playlist": pl.id, "track": t, "index": k} for k, t in enumerate(members)]
+                ).execute()
+                ids["share"]["playlist"] = str(pl.id)
     if args.audio_all:
         from neezer.db import Track
 

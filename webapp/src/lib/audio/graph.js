@@ -107,6 +107,7 @@ import {
 } from "../stores.js";
 import { directOutput } from "./output.js";
 import { CENTRE_EPS, clampBalance, panSettings } from "./pan.js";
+import { NORM_OFFSET, makeLimiter, normalizationGain } from "./loudness.js";
 
 let ctx = null;
 // How many contexts this page has built: a new number is a fresh context.
@@ -231,39 +232,14 @@ const fx = {
   balance: 0,
 };
 
-// IMPORTANT: Deezer's GAIN is the track's *loudness*, NOT the gain to apply.
-// The ReplayGain adjustment that normalizes it to Deezer's reference is
-// -(GAIN + 18.4) — the exact transform deemix uses for its ReplayGain tags.
-// null when unknown → that track isn't normalized (we never invent a gain).
-const RG_REFERENCE = 18.4; // Deezer's reference loudness offset (dB)
-
-// Volume normalization is STATIC: we take the track's ReplayGain adjustment and
-// apply it as a fixed gain for the whole track — no compression, nothing moving
-// during playback. The level shifts the overall target loudness; "off" disables
-// it entirely.
-//
-// The offsets are deliberately hot: the ReplayGain adjustment turns LOUD tracks
-// DOWN (their adjustment is negative) and quiet tracks up from an already-low
-// peak, so raising the target reference does NOT push peaks toward clipping —
-// and the brick-wall limiter at the end of the chain catches whatever transient
-// slips through. That lets us land noticeably louder without saturation:
-//   low ≈ -16 LUFS · medium ≈ -13 LUFS · high ≈ -10 LUFS (Spotify-loud).
-const NORM_OFFSET = { off: 0, low: 2, medium: 5, high: 8 }; // dB
-const GAIN_MIN_DB = -24;
-const GAIN_MAX_DB = 12;
-
-const dbToGain = (db) => Math.pow(10, db / 20);
+// The loudness model (Deezer's GAIN → a STATIC ReplayGain adjustment, the
+// level's offset, the -24..+12 dB clamp) lives in ./loudness.js, shared with the
+// public pages; see the reasoning there. null loudness → not normalized.
 
 // The linear gain to apply for a track's ReplayGain at the current level. 1.0
 // (0 dB, no change) when normalization is off or the track's gain is unknown.
 function normLinearFor(gainDb) {
-  if (fx.norm === "off" || gainDb == null) return 1;
-  const replayGain = -(gainDb + RG_REFERENCE); // Deezer loudness → RG adjust
-  const db = Math.max(
-    GAIN_MIN_DB,
-    Math.min(GAIN_MAX_DB, replayGain + (NORM_OFFSET[fx.norm] || 0))
-  );
-  return dbToGain(db);
+  return normalizationGain(gainDb, fx.norm);
 }
 
 function effectsOn() {
@@ -464,20 +440,8 @@ export function setParam(param, v, t) {
   setAt(param, v, t);
 }
 
-// The brick-wall safety limiter: threshold just below 0 dBFS, high ratio, fast
-// attack. It only nips the rare peak the stages before it let through, so it
-// stays essentially inaudible while still guaranteeing nothing saturates.
-// Transparent below threshold, so it never touches normal, already-normalized
-// audio.
-function makeLimiter(c) {
-  const l = c.createDynamicsCompressor();
-  l.threshold.value = -0.5;
-  l.knee.value = 0;
-  l.ratio.value = 20;
-  l.attack.value = 0.002;
-  l.release.value = 0.06;
-  return l;
-}
+// The brick-wall safety limiter (./loudness.js#makeLimiter): it only nips the
+// rare peak the stages before it let through, transparent below threshold.
 
 // Build the shared graph once. Returns false if Web Audio is unavailable.
 function ensureGraph() {
