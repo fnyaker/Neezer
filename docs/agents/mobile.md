@@ -10574,3 +10574,13 @@ appelant). `SearchModel.start` lit maintenant le statut hors de la file des term
 en échec compte « rien de prêt » (pas de nouvel essai) ; une portée restée sur « Podcasts » repart sur
 la bibliothèque. La puce n'apparaît qu'avec la réponse (jamais offerte puis retirée).
 `SearchModelTest.podcastsAreOfferedLikeTheWeb` : 1 lecture pour un membre, 0 pour un admin.
+
+## Partager un extrait d'épisode : les marqueurs sur la frise (2026-12-21)
+
+`ShareSheet.svelte` lit les marqueurs de l'épisode à l'ouverture de sa feuille
+(`GET /api/podcast/episode/<id>/markers`, une fois) et les dessine en petits signets en haut de la forme
+d'onde de « Extrait ». Le natif avait le port (`podcastLoadEpisodeMarkers`) sans appelant. La feuille
+native fait maintenant la même lecture, pour un épisode seulement (un titre n'en coûte aucune). Un échec
+laisse la frise nue, sans toast (`markers.js` : « markers are a nicety »). Les signets ont la forme du
+web (8 × 9 px, encoche à 6 px), à l'encre pour se lire sur les barres d'accent. Un épisode coûte 2
+lectures à l'ouverture (frise + marqueurs), comme le web (`ShareSheetModelTest`).

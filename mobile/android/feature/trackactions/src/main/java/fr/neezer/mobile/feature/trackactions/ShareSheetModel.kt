@@ -38,6 +38,12 @@ interface SharePort {
 
     /** `GET /api/share/clip/<id>?start=&end=&fmt=` into [path] (`User` lane for a preview). */
     suspend fun downloadClip(key: String, start: Double, end: Double, fmt: String, path: String, preview: Boolean): Long
+
+    /**
+     * `GET /api/podcast/episode/<id>/markers`: the episode's markers, in seconds,
+     * ticked along the top of « Extrait » (`ShareSheet.svelte#loadEpisodeMarkers`).
+     */
+    suspend fun episodeMarkers(episodeId: String): List<Double>
 }
 
 class NzSharePort(private val screens: Screens) : SharePort {
@@ -55,6 +61,8 @@ class NzSharePort(private val screens: Screens) : SharePort {
         path: String,
         preview: Boolean,
     ): Long = screens.downloadShareClip(key, start, end, fmt, path, preview).toLong()
+    override suspend fun episodeMarkers(episodeId: String): List<Double> =
+        screens.podcastLoadEpisodeMarkers(episodeId).map { it.positionMs.toDouble() / 1000.0 }
 }
 
 /**
@@ -109,6 +117,8 @@ class ShareSheetModel(
         /** The clip is being cut for the preview. */
         val previewLoading: Boolean = false,
         val format: Format,
+        /** A podcast episode's markers (seconds): ticks along the top of the timeline. */
+        val markers: List<Double> = emptyList(),
     )
 
     /** One « Format » choice: what the server is asked for (`null`: the archive). */
@@ -172,7 +182,29 @@ class ShareSheetModel(
     private var previewed: Pair<Double, Double>? = null
 
     init {
-        if (podcast) loadWave() else loadLink()
+        if (podcast) {
+            loadWave()
+            loadMarkers()
+        } else {
+            loadLink()
+        }
+    }
+
+    /**
+     * One read when an episode's sheet opens, the web's. Markers are a nicety: a
+     * failure leaves the timeline as it is, without a word (`markers.js`).
+     */
+    private fun loadMarkers() {
+        scope.launch {
+            val marks = try {
+                withContext(io) { port.episodeMarkers(row.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            _state.update { it.copy(clip = it.clip.copy(markers = marks.filter { m -> m.isFinite() && m >= 0 })) }
+        }
     }
 
     fun setMode(mode: Mode) {
