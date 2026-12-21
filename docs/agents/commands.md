@@ -372,7 +372,8 @@ second copy of it.
   instrumented`) all start from it AT ONCE; `emulator` (`--phase smoke`: the release APK's walk and
   journey) follows `apk`. Before: one 22.6 min `apk` (one Gradle invocation, 18 min) then a 17.4 min
   `emulator`, **40 min** (run 46404401412). Every Gradle call goes through `mobile/tools/ci-gradle.sh`
-  (the `429` retry, `-Xmx6g -XX:+UseParallelGC` on CI only), and the JVM job keeps Robolectric's
+  (the `429` retry: three tries, 120 s then 300 s apart, because three tries 60 s apart all met one
+  rate-limit window on run 50732290457; `-Xmx6g -XX:+UseParallelGC` on CI only), and the JVM job keeps Robolectric's
   android-all jars in `actions/cache` (`~/.m2/repository/org/robolectric`). Measured on the first run
   of the graph (46411999134): **20.4 min** end to end, `native` 4.0, `apk` 5.3, `lint` 4.2, `jvm` 11.6
   (its last ~4 min one module's classes in one JVM → two test JVMs per module on CI,

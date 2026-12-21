@@ -7,7 +7,8 @@
 # - A runner shares its IP with the fleet, and Maven Central answers
 #   `429 Too Many Requests` to a cold Robolectric runtime download (measured
 #   twice on 2026-11-24, `nativeruntime-dist-compat`). That is not a red test:
-#   the SAME invocation is retried, at most three times, only when the log
+#   the SAME invocation is tried at most three times (120 s, then 300 s
+#   apart), only when the log
 #   carries that 429 AS A RESOLUTION FAILURE and no test, lint or compile
 #   failure — a flaky test that happened to share a log with a resolved 429 must
 #   stay red, not be re-run until it passes.
@@ -35,6 +36,11 @@ while true; do
         || grep -qE "There were failing tests|Compilation error|^e: |Lint found|Execution failed for task '[^']*(test|Test|lint|Lint|compile|Compile)" "$log"; then
         exit 1
     fi
-    echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/3 in 60 s"
-    sleep 60
+    # A growing wait: three tries 60 s apart all met the same rate-limit window
+    # (run 50732290457, 2026-12-21: three 429s on the plugin jars, about 3 min
+    # apart). 120 s then 300 s cost at most ~5 min more than before, inside the
+    # `apk` job's 45 min (p90 24.9).
+    wait=$((attempts == 1 ? 120 : 300))
+    echo "::warning::Maven Central rate-limited a dependency download; retry $attempts/2 in $wait s"
+    sleep "$wait"
 done
