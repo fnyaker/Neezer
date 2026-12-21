@@ -273,7 +273,11 @@
   }
 
   function seekable(r) {
-    const s = audio.seekable;
+    // A stream still being encoded has no length: Chrome reports it seekable
+    // from 0 to Infinity, and setting `currentTime` past what arrived stalls
+    // the element for good (measured: readyState 1, nothing more downloaded).
+    // Then only the bytes already here can be seeked in place.
+    const s = Number.isFinite(audio.duration) ? audio.seekable : audio.buffered;
     for (let i = 0; i < s.length; i++) if (s.start(i) <= r && r <= s.end(i)) return true;
     return false;
   }

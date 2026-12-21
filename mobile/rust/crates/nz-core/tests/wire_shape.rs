@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Wire, id_shape};
+use common::{Wire, id_shape, token_shaped};
 
 #[test]
 fn wire_normalisation_matches_the_web() {
@@ -16,6 +16,10 @@ fn wire_normalisation_matches_the_web() {
         ("playlists", "playlists"),
         ("deadbeefdeadbeef", "deadbeefdeadbeef"),
         ("", ""),
+        // A public link's capability (playlist_share.py#_TOKEN_RE).
+        ("BJCLrwAFYqQGqHgK.uDPjv6VmANCGIR7c78NKu5wk", "{token}"),
+        ("BJCLrwAFYqQGqHgK.short", "BJCLrwAFYqQGqHgK.short"),
+        ("tone.flac", "tone.flac"),
     ] {
         assert_eq!(id_shape(input, true), shape, "{input}");
     }
@@ -39,4 +43,10 @@ fn wire_normalisation_matches_the_web() {
     let bare: Wire = serde_json::from_str(r#"{"m":"GET","p":"/api/me","q":{},"b":null,"h":{}}"#)
         .expect("a bare line");
     assert_eq!(bare.normalized(), "GET /api/me? body=null headers={}");
+    assert_eq!(
+        token_shaped(
+            "/api/shared/playlist/BJCLrwAFYqQGqHgK.uDPjv6VmANCGIR7c78NKu5wk/cover/3000000"
+        ),
+        "/api/shared/playlist/{token}/cover/3000000"
+    );
 }

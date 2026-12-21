@@ -876,6 +876,27 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
   seed. A contract can be EMPTY (`members-open`: 0 requests), and `assert_wire` still waits for
   1.5 s of quiet to prove nothing left.
 
+### A shared link plays in the main player, its token never leaves the core (2026-12-21, row 45)
+
+- **One player, a fenced queue.** A shared page's titles play in the app's own `Player`
+  (one engine, one Media3 session, one audio focus) under ids `shared_<mid>`: the prefix
+  makes each row a stranger to the play cache, downloads, heads, likes, spools and the
+  LAN; the context is `shared-<fnv1a64(token)>`; no cover (a `CoverArt.uri` crosses
+  Binder); the queue is never persisted; listens are not reported. `player/public.rs`.
+- **The page's own chain.** While a shared row plays, `apply_audio` uses the page's
+  `PublicChoices` (level « Élevée » by default, volume, mute; kv `public.choices`) and
+  nothing of the person's EQ, speed or crossfade: −6.2 dB of gain → −4.2 dB, measured
+  −3.92 dB (the limiter's +0.285 dB make-up — assert with that tolerance).
+- **A capability never lands in a contract or a log.** The wire normaliser shapes a token
+  (16–128 of `[A-Za-z0-9_.-]`) as `{token}` on both halves; `nz-api::loggable()` redacts
+  `/shared/<kind>/<token>` (the existing retry and cache-decode debug lines logged it).
+- **A seek test needs bytes the read-ahead does not hold.** The engine's 2 MiB is about
+  131 s of Opus 128 pink noise; a seek to 165 s of a 180 s title always re-asks with
+  `&start=`. A pure tone compresses too well to prove it.
+- **`#[uniffi::export]` refuses a qualified self type** (`impl crate::player::PlayerApi`):
+  import it and write `impl PlayerApi`. A `Player` test is a sync `#[test]` with its own
+  runtime: dropping the Player's runtime inside `#[tokio::test]` panics.
+
 ### A job's first read waits a beat; a contract logs keys, not values (2026-12-21, lot 2a)
 
 - **A server job is first read one beat (1 s) AFTER its write** (`lib/jobpoll.js`

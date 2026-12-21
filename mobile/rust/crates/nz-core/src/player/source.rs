@@ -116,6 +116,76 @@ impl ServerOpener {
     pub fn shutdown(&self) {
         let _ = self.gone.send(true);
     }
+
+    /// A body the decoder reads, measured like every other stream (the
+    /// ladder, the Bulk cap, the snapshot's `streaming`).
+    fn measured(
+        &self,
+        response: StreamResponse,
+        gone: watch::Receiver<bool>,
+        api: &Arc<Api>,
+    ) -> Box<dyn ByteStream> {
+        // A network body is being read from here on: the snapshot says so,
+        // and the Bulk lane learns this stream's own speed.
+        self.streaming.fetch_add(1, Ordering::SeqCst);
+        let length = response.content_length;
+        Box::new(MeasuredStream {
+            response,
+            runtime: self.runtime.clone(),
+            gone,
+            pending: Vec::new(),
+            done: false,
+            ladder: Arc::clone(&self.ladder),
+            rate: Arc::clone(&self.rate),
+            streaming: Arc::clone(&self.streaming),
+            api: Some(Arc::clone(api)),
+            bytes: 0,
+            waited: Duration::ZERO,
+            length,
+            done_once: false,
+        })
+    }
+
+    /// `GET /api/shared/playlist/<token>/stream/<mid>?q=OPUS_128[&start=]`:
+    /// a title of a playlist shared by link, at the public page's quality
+    /// (`SharedPlaylist.svelte#streamUrl`), on the lane the engine asked —
+    /// the person tapped it, so it is theirs (`User`). The token is never
+    /// logged: `nz-api` logs no path.
+    pub(crate) fn open_shared(
+        &self,
+        token: &str,
+        mid: &str,
+        start: Option<f64>,
+        from_byte: Option<u64>,
+        lane: nz_audio::Lane,
+    ) -> Result<Box<dyn ByteStream>, SharedOpen> {
+        let api = self.api().map_err(|cause| match cause {
+            SourceError::Offline => SharedOpen::Refused(ApiError::Offline),
+            other => SharedOpen::Closed(other),
+        })?;
+        let mut gone = self.gone.subscribe();
+        let answer = block_on(
+            &self.runtime,
+            &mut gone,
+            api.shared_stream(api_lane(lane), token, mid, start, from_byte),
+        )
+        .ok_or_else(|| SharedOpen::Closed(closed()))?;
+        match answer {
+            Ok(response) => {
+                self.failures.clear(mid);
+                Ok(self.measured(response, gone, &api))
+            }
+            Err(error) => Err(SharedOpen::Refused(error)),
+        }
+    }
+}
+
+/// Why a shared title did not open: the player closing or no client at all
+/// (already the engine's cause), or the server's answer, which the public
+/// page words itself (`public::failure_text`).
+pub(crate) enum SharedOpen {
+    Closed(SourceError),
+    Refused(ApiError),
 }
 
 impl StreamOpener for ServerOpener {
@@ -146,24 +216,8 @@ impl StreamOpener for ServerOpener {
             Ok(response) => {
                 // A network body is being read from here on: the snapshot says
                 // so, and the Bulk lane learns this stream's own speed.
-                self.streaming.fetch_add(1, Ordering::SeqCst);
                 self.failures.clear(id);
-                let length = response.content_length;
-                Ok(Box::new(MeasuredStream {
-                    response,
-                    runtime: self.runtime.clone(),
-                    gone,
-                    pending: Vec::new(),
-                    done: false,
-                    ladder: Arc::clone(&self.ladder),
-                    rate: Arc::clone(&self.rate),
-                    streaming: Arc::clone(&self.streaming),
-                    api: Some(Arc::clone(&api)),
-                    bytes: 0,
-                    waited: Duration::ZERO,
-                    length,
-                    done_once: false,
-                }))
+                Ok(self.measured(response, gone, &api))
             }
             Err(error) => {
                 let cause = source_error(error);

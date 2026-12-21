@@ -23,6 +23,7 @@ mod head;
 mod offline_only;
 mod preload;
 mod rules;
+mod shared;
 mod skip;
 mod sync;
 mod viz;
@@ -826,6 +827,42 @@ fn route(
                     200,
                     r#"{"ready":false,"cached":false,"offset":false,"streaming":true}"#.to_owned(),
                 )
+            }
+        }
+        // A playlist shared by link (`playlist_share.py#shared_stream`): the
+        // capability's stream of a title by its `mid`. A refusal set with
+        // `Bench::refuse(mid, "<status>")` answers that bare status (and
+        // `Retry-After: 125` for a 429), as the public limiter and the route do.
+        ("GET", path) if path.starts_with("/api/shared/playlist/") && path.contains("/stream/") => {
+            let Some((_, mid)) = path.rsplit_once("/stream/") else {
+                return json(404, r#"{"error":"not found"}"#.to_owned());
+            };
+            let refused = state.refused.lock().unwrap().get(mid).cloned();
+            if let Some(code) = refused {
+                let status = code.parse::<u16>().unwrap_or(503);
+                let extra = if status == 429 {
+                    "\r\nRetry-After: 125"
+                } else {
+                    ""
+                };
+                return Answer::Reply(
+                    status,
+                    format!("Content-Type: application/json{extra}"),
+                    br#"{"error":"refused"}"#.to_vec(),
+                );
+            }
+            let served = {
+                let tracks = state.tracks.lock().unwrap();
+                tracks.get(mid).map(|track| Served {
+                    id: track.id.clone(),
+                    bytes: track.bytes.clone(),
+                    edges: track.edges,
+                    throttle: track.throttle,
+                })
+            };
+            match served {
+                Some(served) => stream_body(&served, headers, param("start"), state),
+                None => json(404, r#"{"error":"not found"}"#.to_owned()),
             }
         }
         ("GET", path) if path.starts_with("/api/stream/") => {

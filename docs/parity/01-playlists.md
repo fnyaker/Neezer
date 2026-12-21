@@ -212,7 +212,7 @@ Row format: **Action** — W entry | W requests | N function/requests | **Status
 **45. Shared page: « Lire » / « Mélanger » / next / prev / seek**
 - W: `<audio src=/api/shared/playlist/<token>/stream/<mid>>` queue of the streamable rows, shuffle via random sort, auto-advance, prev/next, seek, volume.
 - N: `SharedPlaylistScreen.kt` hands each row's `/api/shared/playlist/<token>/stream/<mid>` to the platform viewer (`openSharedStream`); **no queue, no play-all, no shuffle, no auto-advance**.
-- Status: **MISSING** (Tout lire / Mélanger of the shared page). Proven: none.
+- Status (2026-12-21, row 45 lot): **SAME** — the native page plays in the app's ONE main player (notification, lock screen, auto-advance, prev/next/seek): « Lire », « Mélanger », a tap, the page's own volume, mute and normalisation (« Élevée » by default, `loudness.js`'s gain to the decimal: −6.2 → −4.2 dB, measured −3.92 dB with the limiter's +0.285 dB make-up), « Télécharger » per title (`HEAD` then `GET …/download/<mid>` into a SAF document), the web's `failureText` sentences with « Réessayer ». The token lives in Rust memory only (`shared_<mid>` queue ids, context `shared-<fnv1a64>`, no cover over Binder, never persisted; `nz-api` logs redact `/shared/<kind>/<token>`). Proven by: contracts `webapp/test/wire/contracts/shared/{play-all,next,seek,download}` = `nz-core/tests/wire_shared.rs` (5 tests; the old screen's `ACTION_VIEW` URL had no `?q=OPUS_128`); unit `player/public.rs` (8), `player/tests/shared.rs` (4); JVM `SharedModelTest` (10). Web fix found on the way: a seek on a live Opus stream asked nothing (`seekable` = `[0, ∞]` while `buffered` stays frozen) — `SharedPlaylist.svelte` and `trackshare.py` now read `seekable` only for a finite duration.
 
 ### F. Import from a link
 
@@ -263,9 +263,9 @@ Actions inventoried: **51 entries** (rows numbered 1-55; 7/8, 11/12 and 38-40 ar
 
 | Status | Count | Rows |
 |---|---|---|
-| SAME | 45 | 2, 3, 4, 5, 6, 7/8, 9, 10, 11/12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38-40, 41, 42, 44, 46, 47, 48, 49, 50, 51, 52, 53, 55 |
+| SAME | 46 | 2, 3, 4, 5, 6, 7/8, 9, 10, 11/12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38-40, 41, 42, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 55 |
 | DIFFERENT | 2 | 1, 54 (other areas: lot 4) |
-| MISSING | 1 | 45 |
+| MISSING | 0 | — |
 | NATIVE-ONLY | 3 | 27, 36, 43 |
 | UNSURE (flagged inside rows, not a status of their own) | 2 | 3 (does the Library re-read after navigation?), 54 (offline lane) |
 

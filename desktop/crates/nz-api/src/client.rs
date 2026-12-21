@@ -62,6 +62,14 @@ pub use nz_model::{Quality, StreamReady, TrackId};
 /// (`Streams`: the stream's own 15 s watchdog, reused for every other file).
 pub const STALL_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// What a `HEAD` answered ([`Api::head`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadAnswer {
+    pub status: u16,
+    /// `Retry-After`, in seconds, when the server sent one (a `429`).
+    pub retry_after: Option<u32>,
+}
+
 /// One file the API served, written where the caller asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadReport {
@@ -685,7 +693,7 @@ impl Api {
             Err(err) => {
                 // Rule 7: an older copy of a payload this build reads
                 // differently is dropped, not served, and never panics.
-                tracing::debug!(path, error = %err, "a cached answer no longer decodes; dropped");
+                tracing::debug!(path = %loggable(path), error = %err, "a cached answer no longer decodes; dropped");
                 self.cache.delete(owner, path);
                 None
             }
@@ -1598,6 +1606,73 @@ impl Api {
             .await
     }
 
+    /// `GET /api/shared/playlist/<token>/stream/<mid>?q=OPUS_128[&start=]` — a
+    /// title of a playlist shared BY LINK, as the public page streams it
+    /// (`routes/SharedPlaylist.svelte#streamUrl`): the token is the capability,
+    /// the route needs no session, and it serves the ARCHIVED file transcoded
+    /// to Opus 128 and nothing else. The same machinery as [`Api::stream`] —
+    /// the lane's slot, no retry, the answer typed for the engine.
+    pub async fn shared_stream(
+        &self,
+        lane: Lane,
+        token: &str,
+        mid: &str,
+        start: Option<f64>,
+        from_byte: Option<u64>,
+    ) -> Result<StreamResponse, ApiError> {
+        self.open_stream(
+            lane,
+            shared_stream_path(token, mid, start),
+            from_byte,
+            false,
+        )
+        .await
+    }
+
+    /// `HEAD <path>` — what a route WOULD answer, once, with no retry: the
+    /// status and its `Retry-After`. The public page asks this before a
+    /// download (`publicchain.js#probe`), so a refusal is said in words
+    /// instead of an anchor that saves an error page. Any status is an
+    /// answer here (never an `Err`); only a link that did not answer is.
+    pub async fn head(&self, lane: Lane, path: &str) -> Result<HeadAnswer, ApiError> {
+        let guard = self.gates.acquire(lane).await;
+        let mut url = self.hop(self.endpoint(path))?;
+        for hop in 0..=MAX_REDIRECTS {
+            let mut request = self
+                .http
+                .request(Method::HEAD, url.clone())
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                .header(reqwest::header::ACCEPT, "*/*");
+            if guard.lane().is_background() {
+                request = request.header(BACKGROUND_HEADER, "1");
+            }
+            self.stats.request(&self.tag, 0);
+            let mark = self.pin.as_ref().map(|pin| pin.mark());
+            let response = send_off_caller(request)
+                .await
+                .map_err(|failure| self.send_failure(failure, mark))?;
+            self.note_reachable();
+            let status = response.status().as_u16();
+            let headers = response.headers().clone();
+            if let Some(next) = self.redirect(status, &headers, &url)? {
+                if hop == MAX_REDIRECTS {
+                    break;
+                }
+                url = self.hop(next)?;
+                continue;
+            }
+            let retry_after = header_text(&headers, RETRY_AFTER.as_str())
+                .and_then(|value| value.parse::<u32>().ok());
+            return Ok(HeadAnswer {
+                status,
+                retry_after,
+            });
+        }
+        Err(ApiError::Invalid(format!(
+            "trop de redirections ({MAX_REDIRECTS} au plus)"
+        )))
+    }
+
     /// [`Api::stream`] for a title the person asked to KEEP (a download): the
     /// same lane and the same throttle, plus [`DOWNLOAD_HEADER`] so the server
     /// archives a source it does not hold yet at bulk priority and answers
@@ -1773,7 +1848,7 @@ impl Api {
                     };
                     tracing::debug!(
                         lane = lane.as_str(),
-                        path,
+                        path = %loggable(path),
                         status = err_status(&err),
                         wait_ms = delay.as_millis() as u64,
                         "retrying"
@@ -2419,6 +2494,48 @@ pub(crate) fn stream_path(id: &TrackId, q: Quality, start: Option<f64>) -> Strin
     path
 }
 
+/// The quality every public page streams at (`SharedPlaylist.svelte#QUALITY`):
+/// the phone-on-a-train compromise, whatever the listener's own settings.
+pub const SHARED_QUALITY: &str = "OPUS_128";
+
+/// `SharedPlaylist.svelte#streamUrl`, byte for byte: `?q=OPUS_128`, and
+/// `&start=<s>` with two decimals for a seek past half a second (the page's own
+/// threshold, not the library's 50 ms).
+pub fn shared_stream_path(token: &str, mid: &str, start: Option<f64>) -> String {
+    let mut path = format!(
+        "/shared/playlist/{}/stream/{}?q={SHARED_QUALITY}",
+        encode(token),
+        encode(mid)
+    );
+    if let Some(seconds) = start.filter(|seconds| *seconds > 0.5) {
+        path.push_str(&format!("&start={seconds:.2}"));
+    }
+    path
+}
+
+/// A path as a log line may carry it: the capability of a public route
+/// (`/shared/<kind>/<token>/…`) is a credential whoever reads the log could
+/// open, so it is written `{token}`.
+pub(crate) fn loggable(path: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = path.strip_prefix("/shared/") else {
+        return std::borrow::Cow::Borrowed(path);
+    };
+    let Some((kind, after)) = rest.split_once('/') else {
+        return std::borrow::Cow::Borrowed(path);
+    };
+    let tail = after.find(['/', '?']).map_or("", |at| &after[at..]);
+    std::borrow::Cow::Owned(format!("/shared/{kind}/{{token}}{tail}"))
+}
+
+/// `SharedPlaylist.svelte#downloadUrl`: one title as a tagged MP3.
+pub fn shared_download_path(token: &str, mid: &str) -> String {
+    format!(
+        "/shared/playlist/{}/download/{}",
+        encode(token),
+        encode(mid)
+    )
+}
+
 /// `/stream/<id>/head` — the SPA's `api.streamHeadUrl` (no query: the head is
 /// always Opus 64, whatever quality the title plays at).
 pub(crate) fn stream_head_path(id: &TrackId) -> String {
@@ -2452,6 +2569,26 @@ pub(crate) fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link's token is a credential: no debug line writes it.
+    #[test]
+    fn a_logged_path_never_carries_a_links_token() {
+        let token = "AbCdEf0123456789xyz";
+        assert_eq!(
+            loggable(&shared_stream_path(token, "3000000", Some(164.96))),
+            "/shared/playlist/{token}/stream/3000000?q=OPUS_128&start=164.96"
+        );
+        assert_eq!(
+            loggable(&format!("/shared/playlist/{token}")),
+            "/shared/playlist/{token}"
+        );
+        assert_eq!(
+            loggable(&shared_download_path(token, "7")),
+            "/shared/playlist/{token}/download/7"
+        );
+        assert_eq!(loggable("/playlists/pl-1"), "/playlists/pl-1");
+        assert_eq!(loggable("/shared/"), "/shared/");
+    }
 
     /// **The connection is opened off the thread that polls the request.**
     ///

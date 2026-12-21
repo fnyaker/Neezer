@@ -3,12 +3,18 @@
 // (mobile/rust/crates/nz-core/tests/common/mod.rs, `Wire::normalized`,
 // `id_shape`). Change one, change both: wire.test.mjs pins the shared cases.
 
-/** `{id}` for an id, the text otherwise. A UUID or a long hex is an id
+/** A public link's capability (`playlist_share.py#_TOKEN_RE`: the share id, a
+ *  dot, its 24-character MAC): minted per run, and never written to a contract
+ *  as it is (`contractLine`). */
+const TOKEN = /^[A-Za-z0-9_-]{16,24}\.[A-Za-z0-9_-]{24}$/;
+
+/** `{id}` for an id, `{token}` for a link's capability, the text otherwise. A UUID or a long hex is an id
  *  anywhere; a number of 3+ digits only in the PATH (`/api/album/1234`): in
  *  the query a number is a limit, an offset or a position, and two clients
  *  that page differently must not compare equal. */
 export function idShape(part, inPath = true) {
   const s = String(part);
+  if (TOKEN.test(s)) return "{token}";
   const hex = s.length >= 16 && /^[0-9a-fA-F-]+$/.test(s) && /[0-9]/.test(s);
   const number = inPath && s.length >= 3 && /^[0-9]+$/.test(s);
   return hex || number ? "{id}" : s;
@@ -16,8 +22,17 @@ export function idShape(part, inPath = true) {
 
 /** Only what a client asks of the API counts: the SPA's own files do not. */
 export function counted(line, ignore = []) {
-  const p = line.p || "";
+  const p = tokenShaped(line.p || "");
   return (p.startsWith("/api/") || p.startsWith("/rest/")) && !ignore.some((prefix) => p.startsWith(prefix));
+}
+
+/** The path with each capability as `{token}`: what a contract stores, and what
+ *  an `ignore` prefix is matched against (`/api/shared/playlist/{token}/cover/`). */
+export function tokenShaped(p) {
+  return p
+    .split("/")
+    .map((part) => (TOKEN.test(part) ? "{token}" : part))
+    .join("/");
 }
 
 /** One line, as the native assertion prints it (the status is the server's, left out). */
@@ -37,6 +52,15 @@ function sortKeys(object) {
 
 /** What a contract keeps of a line: no status, nothing else the server chose. */
 export function contractLine(line) {
-  const out = { m: line.m, p: line.p, q: line.q || {}, b: line.b ?? null, h: line.h || {} };
+  const p = tokenShaped(line.p || "");
+  const out = { m: line.m, p, q: line.q || {}, b: line.b ?? null, h: line.h || {} };
   return out;
+}
+
+/** The line without the headers a contract leaves loose (`loose` in an action):
+ *  their value is the client's transport, not the action. */
+export function unheaded(line, loose = []) {
+  if (!loose.length || !line.h) return line;
+  const h = Object.fromEntries(Object.entries(line.h).filter(([key]) => !loose.includes(key)));
+  return { ...line, h };
 }

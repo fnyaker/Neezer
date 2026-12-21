@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const { idShape, counted, normalized } = await import("./wire/normalize.mjs");
+const { idShape, counted, normalized, contractLine, unheaded } = await import("./wire/normalize.mjs");
 
 export const SHAPES = [
   ["0b3f0c1e-5a7d-4c2b-9d61-1f2e3a4b5c6d", "{id}"],
@@ -16,6 +16,10 @@ export const SHAPES = [
   ["playlists", "playlists"],
   ["deadbeefdeadbeef", "deadbeefdeadbeef"],
   ["", ""],
+  // A public link's capability (playlist_share.py#_TOKEN_RE): minted per run.
+  ["BJCLrwAFYqQGqHgK.uDPjv6VmANCGIR7c78NKu5wk", "{token}"],
+  ["BJCLrwAFYqQGqHgK.short", "BJCLrwAFYqQGqHgK.short"],
+  ["tone.flac", "tone.flac"],
 ];
 
 // In the query, a number is a limit or an offset: compared as itself.
@@ -34,6 +38,17 @@ test("only API requests count, minus the contract's ignored prefixes", () => {
   assert.equal(counted({ p: "/rest/ping.view" }), true);
   assert.equal(counted({ p: "/app/assets/index.js" }), false);
   assert.equal(counted({ p: "/api/deezer/health" }, ["/api/deezer/health"]), false);
+  // An ignored prefix names a capability by its shape.
+  const cover = "/api/shared/playlist/BJCLrwAFYqQGqHgK.uDPjv6VmANCGIR7c78NKu5wk/cover/3000000";
+  assert.equal(counted({ p: cover }, ["/api/shared/playlist/{token}/cover/"]), false);
+  assert.equal(counted({ p: cover.replace("/cover/", "/stream/") }, ["/api/shared/playlist/{token}/cover/"]), true);
+});
+
+test("a contract never stores a capability, and a loose header is dropped", () => {
+  const line = { m: "GET", p: "/api/shared/playlist/BJCLrwAFYqQGqHgK.uDPjv6VmANCGIR7c78NKu5wk/stream/3000000", h: { Range: "bytes=0-" } };
+  assert.equal(contractLine(line).p, "/api/shared/playlist/{token}/stream/3000000");
+  assert.deepEqual(unheaded(line, ["Range"]).h, {});
+  assert.deepEqual(unheaded(line).h, { Range: "bytes=0-" });
 });
 
 test("one line prints exactly as the native assertion prints it", () => {

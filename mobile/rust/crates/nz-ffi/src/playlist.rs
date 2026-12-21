@@ -36,6 +36,7 @@ use nz_core::playlist as core;
 use crate::core::Screens;
 use crate::errors::NzError;
 use crate::lists::{ListHandle, TrackRow};
+use crate::player::PlayerApi;
 
 /// Who the caller is on this playlist (`role_for` on the wire).
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,6 +509,15 @@ pub struct PlaylistSharedRow {
     pub streamable: bool,
     /// `/api/shared/playlist/<token>/stream/<mid>`, built once.
     pub stream_path: Option<String>,
+    /// The title's measured loudness (dB), `None` when unknown: what the
+    /// page's normalisation reads (`loudness.js`).
+    #[uniffi(default)]
+    pub gain: Option<f64>,
+    /// The id this row has in the player's queue while the page plays (the
+    /// `key` a queue row and the snapshot carry), `None` for a row with no
+    /// `mid`: what the page compares to highlight the title being heard.
+    #[uniffi(default)]
+    pub queue_key: Option<String>,
 }
 
 /// What the public page draws (`routes/SharedPlaylist.svelte`).
@@ -521,12 +531,147 @@ pub struct PlaylistSharedData {
     pub token: String,
     /// How many rows a player may queue (the archived ones).
     pub playable: u32,
+    /// Whether the admin lets the page offer « Télécharger » per title.
+    #[uniffi(default)]
+    pub download: bool,
+    /// The player's context id while this page plays (`shared-<hash>`, never
+    /// the token): what « Lire » compares with the snapshot's `context_id`.
+    #[uniffi(default)]
+    pub context_id: String,
+}
+
+impl PlaylistSharedData {
+    /// Back to the core's page (the player queues from it): only what a row
+    /// plays with travels, the rest of a row is the screen's.
+    fn into_core(self) -> core::SharedData {
+        core::SharedData {
+            header: core::SharedHeader {
+                title: self.header.title,
+                description: self.header.description,
+                cover: self.header.cover,
+                nb_tracks: self.header.nb_tracks,
+                owner: self.header.owner,
+            },
+            rows: self
+                .rows
+                .into_iter()
+                .map(|row| core::SharedRow {
+                    row: nz_core::lists::Row::from(row.row),
+                    mid: row.mid,
+                    streamable: row.streamable,
+                    stream_path: row.stream_path,
+                    gain: row.gain,
+                })
+                .collect(),
+            token: self.token,
+            download: self.download,
+        }
+    }
+}
+
+/// The page's own listening choices (`publicchain.js#loadChoices`): its
+/// normalisation level (« Élevée » by default), its volume (`0..=1`) and mute,
+/// kept on this device apart from the person's.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct SharedChoices {
+    pub level: crate::player::Normalization,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+/// Why a public route refused, in the page's words (`failureText`), and
+/// whether « Réessayer » can help.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SharedFailure {
+    pub text: String,
+    pub retry: bool,
+}
+
+impl From<nz_core::player::public::PublicFailure> for SharedFailure {
+    fn from(failure: nz_core::player::public::PublicFailure) -> Self {
+        SharedFailure {
+            text: failure.text,
+            retry: failure.retry,
+        }
+    }
+}
+
+/// One « Télécharger » of a public page: the bytes written, or why not. A
+/// refusal is an ANSWER here, never an exception: the page says it in words.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SharedSaved {
+    pub bytes: u64,
+    pub failure: Option<SharedFailure>,
+}
+
+/// The shared page, played by the app's ONE player (`nz_core::player::public`):
+/// the queue, the MediaSession and the notification are the player's, the
+/// link's token stays in Rust's memory.
+#[uniffi::export]
+impl PlayerApi {
+    /// « Lire » (`shuffle = false`, `start = None`), « Mélanger »
+    /// (`shuffle = true`) or a tap on row `start` of `page.rows`. `false` when
+    /// nothing could play (no archived title, a link no server mints).
+    pub fn play_shared(
+        &self,
+        page: PlaylistSharedData,
+        start: Option<u32>,
+        shuffle: bool,
+        tap_ns: u64,
+    ) -> bool {
+        let Some(player) = self.player() else {
+            return false;
+        };
+        player.play_shared(
+            &page.into_core(),
+            start.map(|at| at as usize),
+            shuffle,
+            tap_ns,
+        )
+    }
+
+    /// Why the shared title stopped, `None` while nothing failed.
+    pub fn shared_failure(&self) -> Option<SharedFailure> {
+        self.player()?.shared_failure().map(SharedFailure::from)
+    }
+
+    /// « Réessayer »: the title opens again where it stopped, and plays.
+    pub fn retry_shared(&self, tap_ns: u64) {
+        if let Some(player) = self.player() {
+            player.retry_shared(tap_ns);
+        }
+    }
+
+    /// The page's level, volume and mute.
+    pub fn shared_choices(&self) -> SharedChoices {
+        let choices = self
+            .player()
+            .map(|player| player.shared_choices())
+            .unwrap_or_default();
+        SharedChoices {
+            level: crate::player::normalization_of(choices.level),
+            volume: choices.volume,
+            muted: choices.muted,
+        }
+    }
+
+    /// Sets them: heard at once while a shared title plays, kept on the device.
+    pub fn set_shared_choices(&self, choices: SharedChoices) {
+        if let Some(player) = self.player() {
+            player.set_shared_choices(nz_core::player::public::PublicChoices {
+                level: crate::player::core_normalization(choices.level),
+                volume: choices.volume,
+                muted: choices.muted,
+            });
+        }
+    }
 }
 
 impl PlaylistSharedData {
     fn from_core(core: &Arc<core_type::Core>, data: core::SharedData) -> PlaylistSharedData {
         let _ = core;
         let playable = data.playable().len() as u32;
+        let context_id = data.context_id();
         PlaylistSharedData {
             header: PlaylistSharedHeader {
                 title: data.header.title,
@@ -540,11 +685,15 @@ impl PlaylistSharedData {
                 .into_iter()
                 .map(|row| PlaylistSharedRow {
                     row: TrackRow::from(row.row),
+                    queue_key: row.mid.as_deref().map(nz_core::player::public::queue_id),
                     mid: row.mid,
                     streamable: row.streamable,
                     stream_path: row.stream_path,
+                    gain: row.gain,
                 })
                 .collect(),
+            context_id,
+            download: data.download,
             token: data.token,
             playable,
         }
@@ -1008,6 +1157,33 @@ impl Screens {
             .map(|page| PlaylistSharedData::from_core(self.core(), page))
     }
 
+    /// « Télécharger » one title of a public page into `destination` (the
+    /// app's own cache file; the screen hands it to the Downloads folder):
+    /// `HEAD` first, so a refusal is said in the page's words, then the
+    /// tagged MP3 on the `Bulk` lane (rule 1: it yields to what plays).
+    pub async fn shared_download(
+        &self,
+        token: String,
+        mid: String,
+        destination: String,
+    ) -> SharedSaved {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        match self
+            .core()
+            .shared_download(&token, &mid, std::path::PathBuf::from(destination), cancel)
+            .await
+        {
+            Ok(bytes) => SharedSaved {
+                bytes,
+                failure: None,
+            },
+            Err(failure) => SharedSaved {
+                bytes: 0,
+                failure: Some(failure.into()),
+            },
+        }
+    }
+
     /// The counted bytes the open playlists hold in memory (worker rule 4:
     /// counted bytes, never a process RSS). A diagnostic figure, not a decision.
     pub fn playlist_memory_bytes(&self) -> u64 {
@@ -1054,6 +1230,67 @@ impl From<core::MembersWrite> for PlaylistMembersWrite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A public page crosses back to the core whole: the gain the page's
+    /// normalisation reads, whether « Télécharger » is offered, the token the
+    /// opener holds. The context id names the page, never the token.
+    #[test]
+    fn a_shared_page_crosses_back_with_its_gains_and_its_link() {
+        let token = "AbCdEf0123456789xyz".to_string();
+        let page = PlaylistSharedData {
+            header: PlaylistSharedHeader {
+                title: "Nuits d'été".into(),
+                description: String::new(),
+                cover: None,
+                nb_tracks: 2,
+                owner: "bench".into(),
+            },
+            rows: vec![
+                PlaylistSharedRow {
+                    row: TrackRow::test_row(0, "Un"),
+                    mid: Some("3000000".into()),
+                    streamable: true,
+                    stream_path: None,
+                    gain: Some(-6.2),
+                    queue_key: Some(nz_core::player::public::queue_id("3000000")),
+                },
+                PlaylistSharedRow {
+                    row: TrackRow::test_row(1, "Deux"),
+                    mid: Some("3000001".into()),
+                    streamable: false,
+                    stream_path: None,
+                    gain: None,
+                    queue_key: None,
+                },
+            ],
+            token: token.clone(),
+            playable: 1,
+            download: true,
+            context_id: String::new(),
+        };
+        let core = page.into_core();
+        assert_eq!(core.token, token);
+        assert!(core.download);
+        assert_eq!(
+            core.rows.iter().map(|row| row.gain).collect::<Vec<_>>(),
+            vec![Some(-6.2), None]
+        );
+        assert_eq!(core.playable().len(), 1);
+        let context = core.context_id();
+        assert!(context.starts_with("shared-"), "{context}");
+        assert!(!context.contains(&token));
+        assert_eq!(
+            nz_core::player::public::queue_id("3000000"),
+            "shared_3000000"
+        );
+
+        let failure = SharedFailure::from(nz_core::player::public::PublicFailure {
+            text: "Ce lien n’est plus valide.".into(),
+            retry: false,
+        });
+        assert_eq!(failure.text, "Ce lien n’est plus valide.");
+        assert!(!failure.retry);
+    }
 
     /// Every role and every conflict scope crosses both ways: a screen never maps
     /// a string, and a new core variant is a compile error here.

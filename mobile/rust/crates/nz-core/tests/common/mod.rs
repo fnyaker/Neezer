@@ -207,20 +207,33 @@ impl Bench {
             .unwrap_or_else(|error| panic!("{} is not JSON: {error}", path.display()));
         let expected: Vec<Wire> = serde_json::from_value(parsed["requests"].clone())
             .unwrap_or_else(|error| panic!("{}: requests: {error}", path.display()));
-        let ignore: Vec<String> = parsed["ignore"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .filter_map(|prefix| prefix.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let strings = |key: &str| -> Vec<String> {
+            parsed[key]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let ignore = strings("ignore");
+        // `run.mjs`'s `loose`: headers whose value is the client's transport
+        // (an audio element's `Range`), dropped from both halves.
+        let loose = strings("loose");
         let counted = |wire: &Wire| {
-            (wire.p.starts_with("/api/") || wire.p.starts_with("/rest/"))
+            let path = token_shaped(&wire.p);
+            (path.starts_with("/api/") || path.starts_with("/rest/"))
                 && !ignore
                     .iter()
-                    .any(|prefix| wire.p.starts_with(prefix.as_str()))
+                    .any(|prefix| path.starts_with(prefix.as_str()))
         };
+        let unheaded = |mut wire: Wire| {
+            wire.h
+                .retain(|key, _| !loose.iter().any(|name| name == key));
+            wire
+        };
+        let expected: Vec<Wire> = expected.into_iter().map(unheaded).collect();
         // The web's half ends once the page went QUIET (`run.mjs`, `QUIET_MS`):
         // the same here, so a request the core sends late (a refresh, a
         // re-read) is in the recording instead of after it. Lines are counted
@@ -233,6 +246,7 @@ impl Bench {
                 .wire_since(mark, 0)
                 .into_iter()
                 .filter(counted)
+                .map(unheaded)
                 .collect();
             if got.len() != seen {
                 seen = got.len();
@@ -418,10 +432,38 @@ impl Wire {
     }
 }
 
-/// `{id}` for an id, the text itself otherwise — the same rule as
+/// A public link's capability (`playlist_share.py#_TOKEN_RE`: the share id of
+/// 16–24 URL-safe characters, a dot, its 24-character MAC) — `normalize.mjs`'s
+/// `TOKEN`. Minted per run, so compared by shape.
+pub fn is_token(part: &str) -> bool {
+    let safe = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    };
+    match part.split_once('.') {
+        Some((id, mac)) => {
+            (16..=24).contains(&id.len()) && mac.len() == 24 && safe(id) && safe(mac)
+        }
+        None => false,
+    }
+}
+
+/// The path with each capability as `{token}` (`normalize.mjs#tokenShaped`):
+/// what a contract stores and what an `ignore` prefix is matched against.
+pub fn token_shaped(path: &str) -> String {
+    path.split('/')
+        .map(|part| if is_token(part) { "{token}" } else { part })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `{id}` for an id, `{token}` for a capability, the text itself otherwise — the same rule as
 /// `webapp/test/wire/normalize.mjs`: a UUID or a long hex anywhere, a number of
 /// 3+ digits only in the path (in the query it is a limit or an offset).
 pub fn id_shape(part: &str, in_path: bool) -> String {
+    if is_token(part) {
+        return "{token}".to_owned();
+    }
     let hex = part.len() >= 16
         && part.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
         && part.chars().any(|c| c.is_ascii_digit());
