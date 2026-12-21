@@ -691,6 +691,9 @@ pub(super) async fn revoke_share(core: &Core, id: &str) -> Result<(), Failure> {
 struct SharedSnapshot {
     header: SharedHeader,
     rows: Vec<StoredSharedRow>,
+    /// Added with the native player (a copy kept before it reads `false`).
+    #[serde(default)]
+    download: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -698,6 +701,8 @@ struct StoredSharedRow {
     row: StoredRow,
     mid: Option<String>,
     streamable: bool,
+    #[serde(default)]
+    gain: Option<f64>,
 }
 
 /// A [`Row`] on disk: the same fields, because `lists::Row` is the core's own
@@ -790,6 +795,7 @@ fn shared_of(page: SharedPlaylist, token: &str) -> SharedData {
                     .mid
                     .as_deref()
                     .map(|mid| shared_stream_path(token, mid)),
+                gain: shared.track.gain.filter(|gain| gain.is_finite()),
             }
         })
         .collect();
@@ -797,6 +803,7 @@ fn shared_of(page: SharedPlaylist, token: &str) -> SharedData {
         header,
         rows,
         token: token.to_owned(),
+        download: page.download,
     }
 }
 
@@ -824,12 +831,14 @@ pub(super) fn cached_shared(core: &Core, token: &str) -> Option<SharedData> {
             stream_path: row.mid.as_deref().map(|mid| shared_stream_path(token, mid)),
             mid: row.mid,
             streamable: row.streamable,
+            gain: row.gain,
         })
         .collect();
     Some(SharedData {
         header: snapshot.header,
         rows,
         token: token.to_owned(),
+        download: snapshot.download,
     })
 }
 
@@ -855,8 +864,10 @@ fn write_shared(core: &Core, data: &SharedData) {
                 row: StoredRow::from(&row.row),
                 mid: row.mid.clone(),
                 streamable: row.streamable,
+                gain: row.gain,
             })
             .collect(),
+        download: data.download,
     };
     let Ok(body) = serde_json::to_vec(&snapshot) else {
         return;
@@ -1136,6 +1147,56 @@ pub(super) async fn download_export(
     })
     .await?;
     Ok(bytes)
+}
+
+/// « Télécharger » on a public page (`SharedPlaylist.svelte#download`): the
+/// page first asks `HEAD …/download/<mid>` so a refusal is said in words
+/// (`publicchain.js#probe`: 403 off, 409 not archived, 429 limited), then
+/// `GET` writes the tagged MP3 into `destination`.
+///
+/// The HEAD is the person's (`User`, no `X-NS-Background`); the body runs on
+/// `Bulk` like an export, so on the device it yields to what plays (rule 1),
+/// and sends no background header, like the page's `<a download>`. The token
+/// is in the path only, never in a log line or a file name.
+pub(super) async fn download_shared(
+    core: &Core,
+    token: &str,
+    mid: &str,
+    destination: PathBuf,
+    cancel: Arc<AtomicBool>,
+) -> Result<u64, crate::player::public::PublicFailure> {
+    use crate::player::public::{failure_text, status_of, valid_token};
+    if !valid_token(token) || mid.is_empty() {
+        return Err(failure_text(404, None));
+    }
+    let refused = |error: &ApiError| {
+        let (status, retry_after) = status_of(error);
+        failure_text(status, retry_after)
+    };
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| failure_text(500, None))?;
+    }
+    let (api, before) = client(core).map_err(|failure| match failure.cause {
+        CoreError::Offline => failure_text(0, None),
+        _ => failure_text(500, None),
+    })?;
+    let path = nz_api::shared_download_path(token, mid);
+    let answer = async {
+        let head = api.head(Lane::User, &path).await.map_err(|e| refused(&e))?;
+        if !(200..300).contains(&head.status) {
+            return Err(failure_text(head.status, head.retry_after));
+        }
+        api.download_asked_to(Lane::Bulk, &path, &destination, |_done, _total| {}, &cancel)
+            .await
+            .map(|report| report.bytes)
+            .map_err(|e| refused(&e))
+    }
+    .await;
+    note_traffic(core, &api, before);
+    if answer.is_err() {
+        let _ = std::fs::remove_file(&destination);
+    }
+    answer
 }
 
 // -- import --------------------------------------------------------------------

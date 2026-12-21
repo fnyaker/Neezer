@@ -1199,7 +1199,7 @@ function load(at){started=true;off=at>.5?at:0;a.src=src+(off?'?start='+off.toFix
 function toggle(){if(!src)return;graph();wake();if(started&&!a.paused){a.pause();return}
 hush();if(!started)load(pend);busy(true);var p=a.play();if(p&&p.catch)p.catch(function(e){
 if(e&&e.name==='NotAllowedError'){busy(false);state()}})}
-function seekable(r){for(var i=0;i<a.seekable.length;i++)if(a.seekable.start(i)<=r&&r<=a.seekable.end(i))return true;return false}
+function seekable(r){var s=isFinite(a.duration)?a.seekable:a.buffered;for(var i=0;i<s.length;i++)if(s.start(i)<=r&&r<=s.end(i))return true;return false}
 function seek(T){T=Math.max(0,total?Math.min(T,total-.25):T);if(!started){pend=T;paint();return}
 var r=T-off,go=!a.paused;if(r>=0&&seekable(r))a.currentTime=r;else{load(T);if(go){busy(true);a.play().catch(function(){})}}paint()}
 b.addEventListener('click',toggle);

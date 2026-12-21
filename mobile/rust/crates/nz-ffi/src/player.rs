@@ -1074,7 +1074,7 @@ fn core_quality(quality: Quality) -> core::Quality {
     }
 }
 
-fn normalization_of(level: core::Normalization) -> Normalization {
+pub(crate) fn normalization_of(level: core::Normalization) -> Normalization {
     match level {
         core::Normalization::Off => Normalization::Off,
         core::Normalization::Low => Normalization::Low,
@@ -1083,7 +1083,7 @@ fn normalization_of(level: core::Normalization) -> Normalization {
     }
 }
 
-fn core_normalization(level: Normalization) -> core::Normalization {
+pub(crate) fn core_normalization(level: Normalization) -> core::Normalization {
     match level {
         Normalization::Off => core::Normalization::Off,
         Normalization::Low => core::Normalization::Low,

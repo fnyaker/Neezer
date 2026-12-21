@@ -235,6 +235,10 @@ pub struct SharedPlaylist {
     pub playlist: SharedPlaylistHeader,
     #[serde(default)]
     pub tracks: Vec<SharedTrack>,
+    /// Whether the page may offer « Télécharger » (the admin's switch, 2026-12):
+    /// absent from an older server, which offers none.
+    #[serde(default)]
+    pub download: bool,
 }
 
 /// One row of a shared playlist.

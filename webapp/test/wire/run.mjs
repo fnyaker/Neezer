@@ -12,12 +12,16 @@
 // seed (`Bench::assert_wire`). When one side changes, one of the two goes red.
 //
 // Each action lives in test/wire/actions/<area>.mjs:
-//   export const actions = [{ name, web, ignore?, server?, setup?(ctx), run(ctx) }]
+//   export const actions = [{ name, web, ignore?, loose?, server?, setup?(ctx), run(ctx) }]
 // `ctx` is { page, base, ids, fault(rule) }: `fault` arms one test-only failure
 // of the server (tools/wirelog.py#Faults), for the contracts of a failed write.
 // `web` is the file:line of the SPA entry point the action exercises; `run`
 // drives the REAL UI (a click, a typed name), never a hand-made fetch, and
-// `setup` brings the page to where the action starts. After `run`, the page is
+// `setup` brings the page to where the action starts. `loose` names headers
+// whose value a contract does not compare (an audio element's `Range`, which a
+// browser adds to every media request and a native engine sends only to
+// resume): they are dropped from both halves, here and in `Bench::assert_wire`.
+// After `run`, the page is
 // let go quiet (`quiet()` below: no request of the page in flight for QUIET_MS)
 // and the lines the server logged since the action began are the recording.
 //
@@ -30,7 +34,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadPlaywright, startServer, login, installSessionPrefix } from "../harness.mjs";
-import { counted, contractLine, normalized } from "./normalize.mjs";
+import { counted, contractLine, normalized, unheaded } from "./normalize.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const update = process.argv.includes("--update");
@@ -188,7 +192,8 @@ for (const action of actions) {
     await quiet();
     const got = readLog(log)
       .slice(mark)
-      .filter((line) => counted(line, action.ignore || []));
+      .filter((line) => counted(line, action.ignore || []))
+      .map((line) => unheaded(line, action.loose || []));
     const file = join(here, "contracts", `${action.id}.json`);
     if (update) {
       mkdirSync(dirname(file), { recursive: true });
@@ -197,6 +202,7 @@ for (const action of actions) {
         web: action.web,
         seed: SEED,
         ignore: action.ignore || [],
+        ...(action.loose ? { loose: action.loose } : {}),
         requests: got.map(contractLine),
       };
       writeFileSync(file, JSON.stringify(contract, null, 2) + "\n");

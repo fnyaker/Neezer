@@ -5,6 +5,7 @@ import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.asRowSource
 import uniffi.nz_ffi.ArchiveLot
 import uniffi.nz_ffi.ListHandle
+import uniffi.nz_ffi.Normalization
 import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlaylistConflict
 import uniffi.nz_ffi.PlaylistData
@@ -26,6 +27,9 @@ import uniffi.nz_ffi.PlayerApi
 import uniffi.nz_ffi.PlayerCommand
 import uniffi.nz_ffi.Screens
 import uniffi.nz_ffi.SearchScope
+import uniffi.nz_ffi.SharedChoices
+import uniffi.nz_ffi.SharedFailure
+import uniffi.nz_ffi.SharedSaved
 import uniffi.nz_ffi.SortKey as FfiSortKey
 import uniffi.nz_ffi.TrackRef
 import uniffi.nz_ffi.TrackRow
@@ -251,6 +255,15 @@ interface PlaylistService : ExportService {
     fun cachedSharedPlaylist(token: String): PlaylistSharedData?
 
     /**
+     * « Télécharger » one title of a public page into [path] (an app-private
+     * file): the core asks `HEAD` first, then the tagged MP3 on the `Bulk` lane.
+     * A refusal is an ANSWER ([SharedSaved.failure], the page's own sentence),
+     * never an exception.
+     */
+    suspend fun sharedDownload(token: String, mid: String, path: String): SharedSaved =
+        SharedSaved(bytes = 0uL, failure = SharedFailure("Téléchargement impossible pour l’instant.", true))
+
+    /**
      * The ids « Télécharger la liste » archives for an open playlist: its WHOLE
      * list (the web sends `data.tracks`, never the filtered view), Deezer titles
      * only — **0 requests**, the core's memory.
@@ -385,6 +398,9 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
     override fun cachedSharedPlaylist(token: String): PlaylistSharedData? =
         screens.cachedSharedPlaylist(token)
 
+    override suspend fun sharedDownload(token: String, mid: String, path: String): SharedSaved =
+        screens.sharedDownload(token, mid, path)
+
     override fun archiveRefs(id: String): List<String> = screens.playlistArchiveRefs(id)
 
     override fun archiveRefsOf(rows: List<TrackRow>): List<String> = screens.archiveRefs(rows)
@@ -458,6 +474,72 @@ class NZPlaylistPlayer(private val player: PlayerApi) : PlaylistPlayer {
         // the artist tapped in « A, B », as this list did.
         artistRefs = row.artistRefs,
     )
+}
+
+/**
+ * What a public page asks of the app's ONE player (`nz_core::player::public`):
+ * its queue, the MediaSession and the notification are the player's, and the
+ * link's token stays in Rust's memory. A seam so a JVM test asserts the call a
+ * press makes with a fake.
+ */
+interface SharedPlayback {
+    /** « Lire » (`start = null`), « Mélanger » or a tap on row [start] of [page]. */
+    fun play(page: PlaylistSharedData, start: Int?, shuffle: Boolean): Boolean
+
+    /** Pause or resume what plays (`Pause` when the person wants sound, else `Play`). */
+    fun toggle(playing: Boolean)
+
+    /** Jumps to a row of the queue already playing, found by its key. */
+    fun jump(index: Int, key: String)
+
+    /** « Réessayer »: the title opens again where it stopped, and plays. */
+    fun retry()
+
+    /** Why the shared title stopped, `null` while nothing failed. */
+    fun failure(): SharedFailure?
+
+    fun choices(): SharedChoices
+
+    fun setChoices(choices: SharedChoices)
+}
+
+/** A playback port that does nothing, for a process whose core could not be built. */
+object NoSharedPlayback : SharedPlayback {
+    override fun play(page: PlaylistSharedData, start: Int?, shuffle: Boolean): Boolean = false
+    override fun toggle(playing: Boolean) = Unit
+    override fun jump(index: Int, key: String) = Unit
+    override fun retry() = Unit
+    override fun failure(): SharedFailure? = null
+    override fun choices(): SharedChoices = SharedChoices(level = Normalization.HIGH, volume = 1f, muted = false)
+    override fun setChoices(choices: SharedChoices) = Unit
+}
+
+/** The real port, the player asked of the core for every call. */
+class NZSharedPlayback(private val player: () -> PlayerApi?) : SharedPlayback {
+    private fun tap(): ULong = System.nanoTime().toULong()
+
+    override fun play(page: PlaylistSharedData, start: Int?, shuffle: Boolean): Boolean =
+        player()?.playShared(page, start?.coerceAtLeast(0)?.toUInt(), shuffle, tap()) ?: false
+
+    override fun toggle(playing: Boolean) {
+        player()?.command(if (playing) PlayerCommand.Pause else PlayerCommand.Play, tap())
+    }
+
+    override fun jump(index: Int, key: String) {
+        player()?.command(PlayerCommand.Jump(index = index.coerceAtLeast(0).toUInt(), key = key), tap())
+    }
+
+    override fun retry() {
+        player()?.retryShared(tap())
+    }
+
+    override fun failure(): SharedFailure? = player()?.sharedFailure()
+
+    override fun choices(): SharedChoices = player()?.sharedChoices() ?: NoSharedPlayback.choices()
+
+    override fun setChoices(choices: SharedChoices) {
+        player()?.setSharedChoices(choices)
+    }
 }
 
 /** The app's player, asked of the core for every command. */

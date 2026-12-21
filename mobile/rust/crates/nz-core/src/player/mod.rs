@@ -54,6 +54,7 @@ mod flow;
 mod head;
 mod listen;
 mod persist;
+pub mod public;
 mod quality;
 mod ram;
 mod sleep;
@@ -678,6 +679,13 @@ pub struct Player {
     /// the worker may still be finishing its own save, and an older document
     /// written last would be what the next launch restores.
     persisting: Mutex<()>,
+    /// The playlist shared by link the queue may hold (`public.rs`): its
+    /// capability, in memory only, read by the opener in front of the LAN.
+    public: public::PublicSlot,
+    /// The engine holds the PUBLIC chain right now (the page's level, volume
+    /// and mute, nothing of the person's effects): a change of row that
+    /// crosses the boundary re-applies the settings, any other costs nothing.
+    public_chain: AtomicBool,
 }
 
 /// The row whose HEAD is playing (`Player::load`, `head.rs`), and the rung its
@@ -713,6 +721,9 @@ struct Machine {
     /// "paused", and a STALL (the retry budget spent) goes back to Paused with
     /// its cause kept.
     retrying: bool,
+    /// What the person chose on a shared page (`public.rs`): the level,
+    /// volume and mute a shared row plays with, never the library's.
+    choices: public::PublicChoices,
 }
 
 impl Machine {
@@ -731,14 +742,30 @@ impl Machine {
             pending_load: None,
             pending_start: 0.0,
             retrying: false,
+            choices: public::PublicChoices::default(),
         }
+    }
+
+    /// The row being heard is a shared link's.
+    fn public_now(&self) -> bool {
+        self.state.current().is_some_and(public::is_public)
+    }
+
+    /// The mute the engine holds: a shared row's is in its volume.
+    fn muted(&self) -> bool {
+        !self.public_now() && self.state.muted()
     }
 
     /// The gain the person's volume is multiplied by: the duck ramp and the
     /// sleep fade, exactly as `Player.svelte` multiplies `sleepFade` into the
     /// element's volume.
     fn volume(&self, now_ms: u64) -> f32 {
-        let base = self.state.volume() as f32;
+        // A shared row plays at the page's own volume (`publicchain.js#apply`).
+        let base = if self.public_now() {
+            self.choices.volume_gain()
+        } else {
+            self.state.volume() as f32
+        };
         let ducked = if self.ducked { DUCK_GAIN } else { 1.0 };
         let sleep = self.sleep.map(|sleep| sleep.fade(now_ms)).unwrap_or(1.0);
         (base * ducked * sleep).clamp(0.0, 1.0)
@@ -804,6 +831,18 @@ impl Machine {
                 }
             }
             Command::CycleRepeat => self.effects(nz_player::Command::cycle_repeat(), now),
+            // While a shared row plays, the volume the bar, the notification
+            // and the car move is the page's (one volume, not two that fight).
+            Command::SetVolume { v } if self.public_now() => {
+                self.choices = self.choices.with_volume(v);
+                self.bump();
+                Action::Choices(self.choices)
+            }
+            Command::ToggleMute if self.public_now() => {
+                self.choices = self.choices.toggled_mute();
+                self.bump();
+                Action::Choices(self.choices)
+            }
             Command::SetVolume { v } => {
                 self.effects(nz_player::Command::set_volume(f64::from(v)), now)
             }
@@ -925,6 +964,8 @@ enum Action {
     Flow {
         style: Option<String>,
     },
+    /// A shared page's choices moved: written to `kv` off the caller.
+    Choices(public::PublicChoices),
 }
 
 /// One piece of work for the player's own thread.
@@ -1040,6 +1081,10 @@ impl Player {
         // (docs/agents/lan-nodes.md, *Mobile FFI*).
         let source =
             crate::lan::PlayerSource::new(Arc::clone(&opener) as Arc<dyn nz_audio::StreamOpener>);
+        // A shared link's titles go to their capability URL, in FRONT of the
+        // LAN peer and the device's copies, which serve the library only.
+        let public: public::PublicSlot = Arc::default();
+        let source = public::PublicOpener::new(Arc::clone(&public), Arc::clone(&opener), source);
         let (swept, swept_bytes) = sweep_orphan_spools(&core.cache().audio_dir());
         if swept > 0 {
             tracing::info!(files = swept, bytes = swept_bytes, "orphan spools removed");
@@ -1075,7 +1120,8 @@ impl Player {
                 .unwrap_or(0x5DEE_CE66_D1CE_1234),
         );
         let queue_version = 1;
-        let machine = Machine::new(state, audio);
+        let mut machine = Machine::new(state, audio);
+        machine.choices = public::PublicChoices::load(&core.cache().kv());
         let (jobs, jobs_rx) = std::sync::mpsc::channel();
         let warm_jobs = Mutex::new(jobs.clone());
 
@@ -1130,6 +1176,8 @@ impl Player {
             },
             ram,
             listens: Arc::clone(&listens),
+            public,
+            public_chain: AtomicBool::new(false),
         });
 
         // The settings the engine starts with, applied once so a restored
@@ -1378,8 +1426,17 @@ impl Player {
             len: machine.state.len() as u32,
             shuffle: machine.state.shuffle(),
             repeat: machine.state.repeat(),
-            volume: machine.state.volume() as f32,
-            muted: machine.state.muted(),
+            // A shared row plays at the page's volume: the bar shows that one.
+            volume: if machine.public_now() {
+                machine.choices.volume
+            } else {
+                machine.state.volume() as f32
+            },
+            muted: if machine.public_now() {
+                machine.choices.muted
+            } else {
+                machine.state.muted()
+            },
             streaming: self.streaming.load(Ordering::SeqCst) > 0,
             sleep: machine.sleep.map(|sleep| sleep.state(now)),
             error: machine.error.clone(),
@@ -1454,6 +1511,150 @@ impl Player {
         Store::new(self.core.cache()).save_audio(&settings);
         self.apply_audio();
         let _ = self.jobs.send(Job::Audio);
+        self.emit_change();
+    }
+
+    // -- a playlist shared by link (`public.rs`) ----------------------------
+
+    /// « Lire », « Mélanger » or a tap on a row of a public page
+    /// (`SharedPlaylist.svelte#playAll`, `#shufflePlay`, `#toggleRow`): the
+    /// page's streamable rows become the queue, in its order or shuffled from
+    /// the first, starting at `start` (an index into `data.rows`; a row that
+    /// cannot play starts the first one that can). The link's token is held
+    /// in memory for the opener, never in the queue.
+    ///
+    /// `false` when nothing can play (no archived row, a token no server
+    /// mints): nothing changed.
+    pub fn play_shared(
+        &self,
+        data: &crate::playlist::SharedData,
+        start: Option<usize>,
+        shuffle: bool,
+        tap_ns: u64,
+    ) -> bool {
+        if !public::valid_token(&data.token) {
+            return false;
+        }
+        let mut gains = HashMap::new();
+        let mut tracks = Vec::new();
+        let mut at = 0u32;
+        for (index, row) in data.rows.iter().enumerate() {
+            let Some(mid) = row
+                .mid
+                .as_deref()
+                .filter(|mid| row.streamable && playable(mid))
+            else {
+                continue;
+            };
+            if start == Some(index) {
+                at = tracks.len() as u32;
+            }
+            gains.insert(mid.to_owned(), row.gain.filter(|gain| gain.is_finite()));
+            let id = public::queue_id(mid);
+            tracks.push(TrackRef {
+                key: id.clone(),
+                id,
+                title: row.row.title.clone(),
+                artists: row.row.artists.clone(),
+                album: row.row.album.clone(),
+                // No album page and no sleeve URL in the queue: both would be
+                // the library's (or carry the link to the notification).
+                album_id: None,
+                artist_id: None,
+                cover: None,
+                duration_s: row.row.duration_s,
+                episode: false,
+                liked: false,
+                artist_refs: Vec::new(),
+                source: Some(public::SOURCE.to_owned()),
+            });
+        }
+        if tracks.is_empty() {
+            return false;
+        }
+        let context = data.context_id();
+        *public::write(&self.public) = Some(public::Public {
+            token: data.token.clone(),
+            context: context.clone(),
+            gains,
+            failure: None,
+        });
+        let context = Some(Context {
+            kind: public::KIND.to_owned(),
+            id: Some(context),
+            title: Some(data.header.title.clone()).filter(|title| !title.is_empty()),
+        });
+        let cmd = if shuffle {
+            Command::ShufflePlay { tracks, context }
+        } else {
+            Command::PlayQueue {
+                tracks,
+                start: at,
+                context,
+            }
+        };
+        self.command(cmd, tap_ns);
+        true
+    }
+
+    /// The context id the page's rows play under (what its « Lire » compares
+    /// with the snapshot's `context_id`).
+    pub fn shared_context(&self) -> Option<String> {
+        public::read(&self.public)
+            .as_ref()
+            .map(|public| public.context.clone())
+    }
+
+    /// Why the shared title stopped, in the page's words, and whether
+    /// « Réessayer » can help; `None` while nothing failed.
+    pub fn shared_failure(&self) -> Option<public::PublicFailure> {
+        public::read(&self.public)
+            .as_ref()
+            .and_then(|public| public.failure.clone())
+    }
+
+    /// « Réessayer » (`SharedPlaylist.svelte#retryPlay`): the title opens
+    /// again where it stopped, and plays.
+    pub fn retry_shared(&self, tap_ns: u64) {
+        if let Some(public) = public::write(&self.public).as_mut() {
+            public.failure = None;
+        }
+        let at = self.position().position_s;
+        self.command(Command::Play, tap_ns);
+        self.command(Command::Seek { s: at }, tap_ns);
+    }
+
+    /// The page's level, volume and mute (`publicchain.js#loadChoices`).
+    pub fn shared_choices(&self) -> public::PublicChoices {
+        self.lock().choices
+    }
+
+    /// Sets them: heard at once when a shared row plays (two atomic stores
+    /// for the volume, one for the level), written to `kv` by the worker.
+    pub fn set_shared_choices(&self, choices: public::PublicChoices) {
+        let choices = public::PublicChoices {
+            level: choices.level,
+            volume: if choices.volume.is_finite() {
+                choices.volume.clamp(0.0, 1.0)
+            } else {
+                1.0
+            },
+            muted: choices.muted,
+        };
+        let now = self.now_ms();
+        let public = {
+            let mut machine = self.lock();
+            if machine.choices == choices {
+                return;
+            }
+            machine.choices = choices;
+            machine.bump();
+            machine.public_now()
+        };
+        let _ = self.jobs.send(Job::Act(Action::Choices(choices), now, 0));
+        if public {
+            self.apply_audio();
+        }
         self.emit_change();
     }
 
@@ -1805,6 +2006,10 @@ impl Player {
                 self.start_flow(&style, now, work);
                 self.offer_work(work);
             }
+            Job::Act(Action::Choices(choices), _, _) => {
+                choices.save(&self.core.cache().kv());
+                self.emit_change();
+            }
             Job::Engine(event) => {
                 self.engine_event(event, work);
                 self.offer_work(work);
@@ -1916,6 +2121,16 @@ impl Player {
                     {
                         continue;
                     }
+                    // A shared link's title is not the person's listening: the
+                    // page reports nothing (it has no session), and neither
+                    // does the app — no history, no taste, no Flow.
+                    if public::mid_of(&id).is_some()
+                        || context
+                            .as_ref()
+                            .is_some_and(|context| context.kind == public::KIND)
+                    {
+                        continue;
+                    }
                     let payload = nz_model::ListenPayload {
                         id: nz_model::TrackId::new(id.clone()),
                         listened: listened_s,
@@ -1996,6 +2211,13 @@ impl Player {
         // The generation this open was asked under: a newer command that opens
         // a row abandons its priming and its open (latest wins).
         let at = *self.load_gen.borrow();
+        // Crossing the boundary between the person's music and a shared page
+        // swaps the chain (`public.rs`): the page's level and volume, or the
+        // person's effects back. Same side: nothing to do.
+        let shared = public::is_public(entry);
+        if shared != self.public_chain.load(Ordering::SeqCst) {
+            self.apply_audio();
+        }
         // A seek inside the row that is already playing is the ENGINE's plan (a
         // byte range on a finished file, `?start=` on a generated one, or an
         // explicit defer — `lib/audio/seekplan.js`), never a restart at 0.
@@ -2156,6 +2378,7 @@ impl Player {
             // (nothing is heard; the stream opens as before), never a resume
             // past the start, never a crossfade's incoming (those are preloads).
             let headed = !promoted
+                && !shared
                 && autoplay
                 && start
                 && self.load_from_head(entry, &reference, audio_quality);
@@ -2255,7 +2478,7 @@ impl Player {
                     .iter()
                     .skip(index as usize + 1)
                     .take(crate::settings::PREFETCH_MAX as usize)
-                    .filter(|entry| !entry.is_podcast())
+                    .filter(|entry| !entry.is_podcast() && !public::is_public(entry))
                     .filter_map(|entry| {
                         let head = !entry.is_local() && !entry.is_youtube();
                         entry.reference().map(|id| warm::Wanted {
@@ -2397,6 +2620,13 @@ impl Player {
             self.drop_next_voice();
             return;
         };
+        // A shared page plays ONE title at a time, as its single `<audio>`
+        // does: the next one is asked when it is reached, never alongside.
+        let current_shared = self.lock().public_now();
+        if public::is_public(entry) || current_shared {
+            self.drop_next_voice();
+            return;
+        }
         let Some(reference) = entry.reference().map(str::to_owned) else {
             return;
         };
@@ -2439,6 +2669,20 @@ impl Player {
         work.meta.entry(reference.clone()).or_default().duration_s =
             (entry.duration > 0).then(|| f64::from(entry.duration));
         work.meta.entry(reference.clone()).or_default().podcast = entry.is_podcast();
+
+        // A shared title asks nothing: its loudness came with the page (the
+        // payload's `gain`, `loudness.js`'s input), and the library's gain and
+        // silence routes are not this link's to open. No trim, as on the page.
+        if let Some(mid) = public::mid_of(&reference) {
+            let loudness = public::read(&self.public)
+                .as_ref()
+                .and_then(|public| public.gains.get(mid).copied().flatten())
+                .map(|gain| gain as f32);
+            let meta = work.meta.entry(reference).or_default();
+            meta.loudness = loudness;
+            meta.edges = None;
+            return;
+        }
 
         let Ok(api) = self.core.api() else {
             return;
@@ -2998,7 +3242,12 @@ impl Player {
                 // A finished body is a complete track: publish it into the play
                 // cache so a replay reads it from disk (`lib/playcache.js`).
                 let heard = self.engine.current_id().as_deref() == Some(id.as_str());
-                publish_spool(self.core.cache(), &id, api_quality(quality), &path, bytes);
+                // A shared title is not the person's to keep: its finished
+                // spool answers this row's own seeks (as the page's buffered
+                // bytes do) and is swept at the next start, never published.
+                if public::mid_of(&id).is_none() {
+                    publish_spool(self.core.cache(), &id, api_quality(quality), &path, bytes);
+                }
                 // The PRELOADED next row completes too: only the row being heard
                 // owns the progress bar's buffered mark.
                 if heard {
@@ -3081,7 +3330,7 @@ impl Player {
                 machine.state.next_entry().cloned()
             }
         };
-        if let Some(entry) = started {
+        if let Some(entry) = started.filter(|entry| !public::is_public(entry)) {
             self.core.note_recent(&entry);
         }
         let pending = {
@@ -3168,6 +3417,10 @@ impl Player {
             // A late failure for a row that is no longer current: the person's
             // own click, not a verdict (`decode::fail`'s rule).
             tracing::debug!(id = %id, "a failure for a row that is no longer playing");
+            return;
+        }
+        if public::mid_of(&id).is_some() {
+            self.public_stall(&id, cause.as_ref(), now, work);
             return;
         }
         // A copy in the PLAY CACHE that cannot be read (a file cut by a full
@@ -3298,6 +3551,52 @@ impl Player {
         }
     }
 
+    /// A shared title failed: the page's behaviour (`SharedPlaylist.svelte`'s
+    /// `onAudioError`), not the library's fault policy. The title stops where
+    /// it was, the cause is said in the page's words with « Réessayer » when
+    /// a retry can help, and nothing else is asked — no retry ladder, no
+    /// skip, no probe (the library's routes are not this link's).
+    fn public_stall(
+        &self,
+        id: &str,
+        cause: Option<&nz_audio::SourceError>,
+        now: u64,
+        work: &mut Work,
+    ) {
+        let failure = {
+            let mut slot = public::write(&self.public);
+            let failure = slot
+                .as_mut()
+                .and_then(|public| public.failure.clone())
+                .unwrap_or_else(|| match cause {
+                    // The opener's own refusal, already worded; else the link.
+                    Some(nz_audio::SourceError::Offline) => public::failure_text(0, None),
+                    _ => public::failure_text(500, None),
+                });
+            if let Some(public) = slot.as_mut() {
+                public.failure = Some(failure.clone());
+            }
+            failure
+        };
+        tracing::debug!(id = %id, retry = failure.retry, "a shared title stopped");
+        work.retry_at = None;
+        work.retrying = None;
+        self.publish_fault(failure.text.clone());
+        let effects = {
+            let mut machine = self.lock();
+            if machine.pending_load.as_deref() == Some(id) {
+                machine.pending_load = None;
+            }
+            machine.retrying = false;
+            machine.error = Some(failure.text.clone());
+            machine.fault = Some(failure.text);
+            machine.bump();
+            machine.state.apply(nz_player::Command::pause(), now)
+        };
+        self.perform(effects, now, Some(work));
+        self.emit_change();
+    }
+
     /// The housekeeping tick: the sleep timer, an episode's position, a link
     /// that came back, a promised retry, the queue's own write.
     fn tick(&self, now: u64, work: &mut Work) {
@@ -3365,7 +3664,10 @@ impl Player {
     /// `X-NS-Error`, which the web asks for only because `<audio>` cannot read
     /// it.
     fn probe_once(&self, id: &str, cause: &nz_audio::SourceError, work: &mut Work) {
-        if work.probed.as_deref() == Some(id) || fault::refused(Some(cause)) {
+        if work.probed.as_deref() == Some(id)
+            || fault::refused(Some(cause))
+            || public::mid_of(id).is_some()
+        {
             return;
         }
         let podcast = {
@@ -3435,7 +3737,7 @@ impl Player {
             machine
                 .state
                 .next_entry()
-                .filter(|entry| !entry.is_podcast())
+                .filter(|entry| !entry.is_podcast() && !public::is_public(entry))
                 .and_then(|entry| entry.reference().map(str::to_owned))
         };
         let Some(next) = next else {
@@ -3567,6 +3869,16 @@ impl Player {
         work.persist_at = self.now_ms();
         let record = {
             let mut machine = self.lock();
+            // A shared page's queue is never written: its rows mean nothing
+            // without the link, and the link stays in memory. The person's
+            // own queue — the last one written — is what a restart brings back.
+            if machine
+                .state
+                .context()
+                .is_some_and(|context| context.kind == public::KIND)
+            {
+                return;
+            }
             if let Some(current) = machine.state.current() {
                 let machine_row = current.reference().map(str::to_owned);
                 let at = if engine_row.is_some() && engine_row == machine_row {
@@ -3611,6 +3923,16 @@ impl Player {
     /// the play cache ONE query, whatever the queue's length (4 000 rows).
     fn offline_queue(&self, cmd: Command) -> Result<Command, String> {
         if !matches!(cmd, Command::PlayQueue { .. } | Command::ShufflePlay { .. }) {
+            return Ok(cmd);
+        }
+        // A shared page is never on the device: offline, its first open says
+        // so (« Pas de connexion au serveur. ») instead of a filter that keeps
+        // nothing.
+        if let Command::PlayQueue { context, .. } | Command::ShufflePlay { context, .. } = &cmd
+            && context
+                .as_ref()
+                .is_some_and(|context| context.kind == public::KIND)
+        {
             return Ok(cmd);
         }
         if self.core.network().is_online() {
@@ -3771,15 +4093,27 @@ impl Player {
     /// Applies the machine's audio settings to the engine. Idempotent, and cheap
     /// enough to call on every change.
     fn apply_audio(&self) {
-        let (audio, volume, muted) = {
+        let (mut audio, volume, muted, public, level) = {
             let now = self.now_ms();
             let machine = self.lock();
             (
                 machine.audio.clone(),
                 machine.volume(now),
-                machine.state.muted(),
+                machine.muted(),
+                machine.public_now(),
+                machine.choices.level,
             )
         };
+        self.public_chain.store(public, Ordering::SeqCst);
+        if public {
+            // The page's chain (`publicchain.js`): its normalisation, its
+            // volume, the limiter — none of the person's own effects.
+            audio = AudioSettings {
+                normalization: level,
+                skip_fade_s: 0.0,
+                ..AudioSettings::default()
+            };
+        }
         self.engine.set_normalization(audio.normalization.audio());
         for (band, db) in audio.eq_db.iter().enumerate() {
             self.engine.set_eq(band, *db);
@@ -3805,7 +4139,7 @@ impl Player {
         let (volume, muted) = {
             let now = self.now_ms();
             let machine = self.lock();
-            (machine.volume(now), machine.state.muted())
+            (machine.volume(now), machine.muted())
         };
         self.engine.set_volume(volume);
         self.engine.set_mute(muted);

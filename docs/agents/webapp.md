@@ -1305,3 +1305,9 @@ keeps its width and its row never shifts. Rerun of the four screens: 0 bloquant;
 
 A manual « Recharger » that finds the same empty list says so (« Toujours rien à étiqueter » in the
 genre studio) instead of repainting the same screen.
+
+- **A seek on a live stream reads `seekable` only for a finite duration.** On a streamed
+  Opus answer the browser reports `seekable` = `[0, Infinity]` while `buffered` stays
+  frozen (`[0, 2.54]` measured): the shared player's seek trusted `seekable` and asked the
+  server nothing. `SharedPlaylist.svelte` and `trackshare.py` use `buffered` when the
+  duration is infinite (2026-12-21).

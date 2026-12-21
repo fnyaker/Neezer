@@ -47,6 +47,10 @@ data class ListPlayback(
     /** A row is current (`index >= 0` on the web): an emptied queue is no list. */
     val hasCurrent: Boolean,
     val playing: Boolean,
+    /** The queue key of the row being heard: what a list highlights (a shared page's row). */
+    val currentKey: String? = null,
+    /** The cause the player stopped on, when it stopped on one (`snapshot.error`). */
+    val error: String? = null,
 )
 
 /** What a tap on a list's « Lire » does. */
@@ -83,6 +87,8 @@ fun listPlaybackOf(snapshot: PlayerSnapshot): ListPlayback = ListPlayback(
     id = snapshot.contextId,
     hasCurrent = snapshot.index != null,
     playing = snapshot.state == PlayState.PLAYING || snapshot.state == PlayState.BUFFERING,
+    currentKey = snapshot.current?.key,
+    error = snapshot.error,
 )
 
 /**

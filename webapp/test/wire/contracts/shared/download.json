@@ -1,0 +1,36 @@
+{
+  "action": "shared/download",
+  "web": "webapp/src/routes/SharedPlaylist.svelte:398 download (a row's « Télécharger ») → probe (HEAD) → the anchor's GET",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/shared/playlist/{token}/cover/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "requests": [
+    {
+      "m": "HEAD",
+      "p": "/api/shared/playlist/{token}/download/3000003",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/shared/playlist/{token}/download/3000003",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

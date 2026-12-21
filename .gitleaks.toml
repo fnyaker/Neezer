@@ -11,6 +11,8 @@ id = "generic-api-key"
 # 0123456789abcdef×2: the sequential placeholder the Last.fm key tests send
 # (tests/test_open_artists.py) to a fake HTTP session; never a real key.
 # genre.measure.verdicts.v1: a localStorage key NAME (webapp/src/lib/genre/measure.js).
+# AbCdEf0123456789xyz: the shared-link token of the nz-api `loggable` and nz-ffi shared-page
+# unit tests, a made-up string of the token SHAPE, handed to no server (they prove a token is redacted).
 description = "Test fixtures and published test vectors, not credentials"
 regexTarget = "match"
-regexes = ['''Quiet9-Meadow''', '''4e5a4c430156475aa75463474c''', '''0123456789abcdef0123456789abcdef''', '''genre\.measure\.verdicts\.v1''']
+regexes = ['''Quiet9-Meadow''', '''4e5a4c430156475aa75463474c''', '''0123456789abcdef0123456789abcdef''', '''genre\.measure\.verdicts\.v1''', '''AbCdEf0123456789xyz''']

@@ -226,10 +226,14 @@ object PlaylistFixtures {
                 mid = "t$number",
                 streamable = number < 3,
                 streamPath = "/api/shared/playlist/tok/stream/t$number",
+                gain = -6.2,
+                queueKey = "shared_t$number",
             )
         },
         token = "tok",
         playable = 3u,
+        download = true,
+        contextId = "shared-00000000000000ab",
     )
 }
 
@@ -619,14 +623,35 @@ class FakePlaylistService(
         return importSaveAnswer ?: importStatus.copy(state = "saved", playlistId = "pl-importee")
     }
 
+    /** What `sharedPlaylist` answers: the fixture's public page by default. */
+    var sharedPage: PlaylistSharedData = PlaylistFixtures.shared()
+
     override suspend fun sharedPlaylist(token: String): PlaylistSharedData {
         note("shared")
-        return PlaylistFixtures.shared()
+        return sharedPage
     }
 
     override fun cachedSharedPlaylist(token: String): PlaylistSharedData? {
         note("cachedShared")
         return null
+    }
+
+    /** What `sharedDownload` answers: the bytes written, or the page's refusal. */
+    var sharedSaved: uniffi.nz_ffi.SharedSaved = uniffi.nz_ffi.SharedSaved(bytes = 3_601_396uL, failure = null)
+
+    /** Thrown by `sharedDownload` instead of answering. */
+    var sharedDownloadFailure: Exception? = null
+
+    /** Every `(token, mid, path)` a download was asked with, in order. */
+    val sharedDownloads = mutableListOf<Triple<String, String, String>>()
+
+    override suspend fun sharedDownload(token: String, mid: String, path: String): uniffi.nz_ffi.SharedSaved {
+        note("sharedDownload")
+        sharedDownloads += Triple(token, mid, path)
+        sharedDownloadFailure?.let { throw it }
+        // The core writes the file it was given (and nothing on a refusal).
+        if (sharedSaved.failure == null) java.io.File(path).writeBytes(ByteArray(16))
+        return sharedSaved
     }
 
     /** What `archiveRefs` answers: the page's own Deezer titles by default. */

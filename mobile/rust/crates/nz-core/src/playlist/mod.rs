@@ -517,7 +517,7 @@ pub struct SharedHeader {
 /// One row of a public page. Its `mid` is the id the capability stream takes,
 /// and `streamable` says whether the file is on disk NOW — an unarchived title
 /// is listed and not playable, never a `409` on a tap.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SharedRow {
     pub row: Row,
     pub mid: Option<String>,
@@ -525,6 +525,10 @@ pub struct SharedRow {
     /// The capability URL this row streams from (`/api/shared/playlist/<token>/
     /// stream/<mid>`), built once so a screen never assembles one.
     pub stream_path: Option<String>,
+    /// The title's measured loudness (`Track.gain`, dB), `None` when unknown:
+    /// what the public page's normalisation reads (`loudness.js`), never
+    /// invented.
+    pub gain: Option<f64>,
 }
 
 /// What the public page draws (`routes/SharedPlaylist.svelte`).
@@ -534,12 +538,22 @@ pub struct SharedData {
     pub rows: Vec<SharedRow>,
     /// The token the page was opened with — the stream's capability.
     pub token: String,
+    /// Whether the admin lets the page offer « Télécharger » (the payload's
+    /// `download`; `false` from an older server).
+    pub download: bool,
 }
 
 impl SharedData {
     /// The rows a player may queue: the archived ones only.
     pub fn playable(&self) -> Vec<&SharedRow> {
         self.rows.iter().filter(|row| row.streamable).collect()
+    }
+
+    /// The id the player's context carries while this page plays: a hash of
+    /// the token, never the token (a context is shown, published to a remote
+    /// and compared by every list header).
+    pub fn context_id(&self) -> String {
+        crate::player::public::context_id(&self.token)
     }
 }
 
@@ -2207,6 +2221,20 @@ impl Core {
     /// The public page this device kept, and nothing else: **0 requests**.
     pub fn cached_shared_playlist(&self, token: &str) -> Option<SharedData> {
         wire::cached_shared(self, token)
+    }
+
+    /// « Télécharger » one title of a public page: `HEAD` (a refusal said in
+    /// the page's words), then the tagged MP3 written to `destination` on the
+    /// `Bulk` lane. Answers the bytes written, or why not and whether
+    /// « Réessayer » can help (`publicchain.js#failureText`).
+    pub async fn shared_download(
+        &self,
+        token: &str,
+        mid: &str,
+        destination: std::path::PathBuf,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<u64, crate::player::public::PublicFailure> {
+        wire::download_shared(self, token, mid, destination, cancel).await
     }
 }
 

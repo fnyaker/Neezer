@@ -1,0 +1,33 @@
+{
+  "action": "shared/next",
+  "web": "webapp/src/routes/SharedPlaylist.svelte:249 next (« Titre suivant ») → playSeq(pos + 1)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/shared/playlist/{token}/cover/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/shared/playlist/{token}/stream/3000001",
+      "q": {
+        "q": [
+          "OPUS_128"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}
