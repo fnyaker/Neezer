@@ -283,7 +283,20 @@ pub(super) fn candidate(value: &serde_json::Value) -> Option<super::ReplaceCandi
             .clone()
             .unwrap_or_else(|| if track.local { "local" } else { "deezer" }.to_owned()),
         local: track.local,
+        gain: track.gain.filter(|gain| gain.is_finite()),
     })
+}
+
+/// `POST /api/upload`'s first imported row, named as `/api/replace` takes it
+/// (`ReplaceSheet.svelte#onFile`: `r.imported[0]`, `trackRef`). `None` when
+/// the server imported nothing (`count` 0: a format it does not read, the
+/// quota).
+pub(super) fn imported(body: &serde_json::Value) -> Option<super::ReplaceCandidate> {
+    if body.get("count").and_then(serde_json::Value::as_u64) == Some(0) {
+        return None;
+    }
+    let first = body.get("imported")?.as_array()?.first()?;
+    candidate(first)
 }
 
 /// The display line the SPA's `format.js#artistLine` builds, already joined.

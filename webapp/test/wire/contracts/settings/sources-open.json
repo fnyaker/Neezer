@@ -1,0 +1,55 @@
+{
+  "action": "settings/sources-open",
+  "web": "webapp/src/routes/Settings.svelte:315 (tab sources) + SourceOrder.svelte:25, MyAccounts.svelte:89, AccessSettings.svelte:29",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "unordered": true,
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/access",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/deezer/status",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/accounts",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/settings",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/sources",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

@@ -493,6 +493,31 @@ async fn subscribing_returns_the_page_it_just_read() {
         core.subscribe_podcast("pas un lien").await,
         Err(CoreError::Invalid { .. })
     ));
+    // A Deezer link without its scheme is sent as typed, as the SPA sends it
+    // (the server parses `deezer.com/show/1`); the old core refused it.
+    core.subscribe_podcast("deezer.com/show/9400003")
+        .await
+        .expect("a link without https:// is the server's to read");
+}
+
+/// `Podcasts.svelte#onSubmit`'s test, the core's own copy.
+#[test]
+fn a_deezer_show_link_is_the_webs() {
+    for yes in [
+        "https://www.deezer.com/show/9400001",
+        "deezer.com/show/1",
+        "https://www.deezer.com/fr/episode/123",
+    ] {
+        assert!(super::is_deezer_show_link(yes), "{yes}");
+    }
+    for no in [
+        "pas un lien",
+        "https://www.deezer.com/album/1",
+        "deezer.com",
+        "show/1",
+    ] {
+        assert!(!super::is_deezer_show_link(no), "{no}");
+    }
 }
 
 /// The archive switch moves at once, says how many episodes it queued, and goes

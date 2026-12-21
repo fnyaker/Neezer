@@ -93,6 +93,22 @@ class TrackActionsModel(
     private val genreDoor: Boolean = false,
     /** The pause between two reads of a server job (a test asks for 0). */
     private val watchBeatMs: Long = WATCH_BEAT_MS,
+    /**
+     * « Écouter »'s own player (`replace.js`'s dedicated `Audio` element): never
+     * the app's queue, so a candidate heard neither hijacks nor is hijacked by
+     * what is playing. [NoClipPreview] (a test, a host without it) hides the button.
+     */
+    private val audition: ClipPreview = NoClipPreview,
+    /** The `q` the person listens at (`get(quality)`); `null` is the FLAC, no `q`. */
+    private val auditionQuality: () -> String? = { null },
+    /** Whether the player normalizes (`get(normalization) !== "off"`). */
+    private val normalized: () -> Boolean = { false },
+    /** Where a candidate's stream lands: app-private, replaced by the next one. */
+    private val auditionScratch: () -> String = { "" },
+    /** « Importer mon fichier »: the picked document as an app-private file. */
+    private val pickedFiles: PickedFiles = NoPickedFiles,
+    /** How often a candidate heard is checked for its end (`ended`). */
+    private val auditionTickMs: Long = AUDITION_TICK_MS,
 ) {
     /** Which sheet the one host is drawing. */
     enum class Sheet { Menu, Picker, Replace, Share }
@@ -167,6 +183,14 @@ class TrackActionsModel(
         val busy: Boolean = false,
         /** "Supprimer ce titre" asks once before it deletes. */
         val confirming: Boolean = false,
+        /** The candidate heard (`previewing`, its key), or `null`. */
+        val previewing: String? = null,
+        /** « Import… »: the person's own file is going up. */
+        val uploading: Boolean = false,
+        /** Whether « Écouter » exists (a player to hear it with). */
+        val canAudition: Boolean = false,
+        /** Whether « Importer mon fichier » exists (a picker to choose it with). */
+        val canImport: Boolean = false,
     )
 
     data class State(
@@ -284,6 +308,7 @@ class TrackActionsModel(
     fun close() {
         pickerJob?.cancel()
         replaceJob?.cancel()
+        stopAudition()
         _state.update { it.copy(closed = true) }
         closeHost()
     }
@@ -715,7 +740,8 @@ class TrackActionsModel(
 
     /** Opens the sheet and reads its candidates (ONE request). */
     fun openReplace() {
-        _state.update { it.copy(sheet = Sheet.Replace, replace = Replace()) }
+        val replace = Replace(canAudition = audition !== NoClipPreview, canImport = pickedFiles !== NoPickedFiles)
+        _state.update { it.copy(sheet = Sheet.Replace, replace = replace) }
         loadCandidates("", false)
     }
 
@@ -809,21 +835,13 @@ class TrackActionsModel(
         val current = _state.value.replace ?: return
         if (current.busy) return
         val row = _state.value.row
-        _state.update { it.copy(replace = current.copy(busy = true)) }
+        // `applyReplacement` → `stopPreview()`: the candidate heard stops first.
+        stopAudition()
+        _state.update { it.copy(replace = it.replace?.copy(busy = true)) }
         writes.launch {
             try {
                 val report = withContext(io) { service.replace(row.key, candidate.id) }
-                val job = report.job
-                if (job == null) {
-                    toast("« ${candidate.title} » remplace « ${row.title} »", null, null)
-                    close()
-                    return@launch
-                }
-                // The rewrite touched playlists the person cannot see from here
-                // yet: say it started, then what it changed (rule 2).
-                toast("Remplacement en cours…", null, null)
-                watchJob(job, "Le remplacement a échoué côté serveur", service::replaceStatus)
-                close()
+                replaced(report, candidate.title, row)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -833,6 +851,158 @@ class TrackActionsModel(
                 }
             }
         }
+    }
+
+    /** A replacement the server accepted: said, then its job followed. */
+    private fun replaced(report: MutationReport, title: String, row: TrackRow) {
+        val job = report.job
+        if (job == null) {
+            toast("« $title » remplace « ${row.title} »", null, null)
+            close()
+            return
+        }
+        // The rewrite touched playlists the person cannot see from here
+        // yet: say it started, then what it changed (rule 2).
+        toast("Remplacement en cours…", null, null)
+        watchJob(job, "Le remplacement a échoué côté serveur", service::replaceStatus)
+        close()
+    }
+
+    // -- hearing a candidate --------------------------------------------------
+
+    private var auditionJob: Job? = null
+    private var auditionSource: PreviewSource? = null
+    private var auditionGeneration = 0
+
+    /**
+     * « Écouter » / « Arrêter l'écoute » (`replace.js#togglePreview`, PORTED):
+     * the candidate's `GET /api/stream/<id>[?q=]` at the quality the person
+     * listens at, at the level the player would give it — `10^(gain/20)`, at
+     * most 1, when normalization is on and the row carries its gain — so a
+     * candidate does not win by merely sounding louder. One candidate at a
+     * time: a second one stops the first, a second tap stops it.
+     */
+    fun toggleAudition(candidate: ReplaceCandidate) {
+        val current = _state.value.replace ?: return
+        if (!current.canAudition) return
+        if (current.previewing == candidate.key) {
+            stopAudition()
+            return
+        }
+        stopAudition()
+        _state.update { it.copy(replace = it.replace?.copy(previewing = candidate.key)) }
+        val generation = ++auditionGeneration
+        auditionJob = scope.launch {
+            try {
+                // The settings are read off the main thread (synchronous FFI).
+                var level = 1f
+                val source = withContext(io) {
+                    level = auditionLevel(candidate.gain)
+                    service.openAudition(candidate.key, auditionQuality(), auditionScratch())
+                }
+                if (generation != auditionGeneration) {
+                    runCatching { source.close() }
+                    return@launch
+                }
+                auditionSource = source
+                val started = try {
+                    withContext(io) { audition.play(source, 0.0, level) }
+                } catch (e: CancellationException) {
+                    // `play` blocks while the decoder opens, and the player it
+                    // starts is only reachable once it returns: stop it here.
+                    runCatching { audition.pause() }
+                    throw e
+                }
+                if (generation != auditionGeneration) {
+                    runCatching { audition.pause() }
+                    return@launch
+                }
+                if (!started) {
+                    cannotHear(generation)
+                    return@launch
+                }
+                // `ended`: the element went quiet by itself (the title's end, or
+                // a stream the core gave up on).
+                while (generation == auditionGeneration) {
+                    kotlinx.coroutines.delay(auditionTickMs)
+                    if (audition.position() == null) break
+                }
+                if (generation == auditionGeneration) stopAudition()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                cannotHear(generation)
+            }
+        }
+    }
+
+    /** The web's `fail`: said, and the row back to « Écouter ». */
+    private fun cannotHear(generation: Int) {
+        if (generation != auditionGeneration) return
+        toast("Lecture impossible pour ce titre", null, null)
+        stopAudition()
+    }
+
+    /** `stopPreview()`: the player, the stream and the scratch file let go. */
+    fun stopAudition() {
+        auditionGeneration++
+        auditionJob?.cancel()
+        auditionJob = null
+        val source = auditionSource
+        auditionSource = null
+        if (source != null || _state.value.replace?.previewing != null) {
+            runCatching { audition.pause() }
+            runCatching { audition.release() }
+        }
+        source?.let { runCatching { it.close() } }
+        if (_state.value.replace?.previewing != null) {
+            _state.update { it.copy(replace = it.replace?.copy(previewing = null)) }
+        }
+    }
+
+    /** `el.volume`: 1, or `10^(gain/20)` in 0..1 when the player normalizes. */
+    private fun auditionLevel(gain: Double?): Float {
+        if (gain == null || !gain.isFinite() || !normalized()) return 1f
+        return Math.pow(10.0, gain / 20.0).coerceIn(0.0, 1.0).toFloat()
+    }
+
+    // -- the person's own file ------------------------------------------------
+
+    /**
+     * « Importer mon fichier » (`ReplaceSheet.svelte#onFile`, PORTED): the
+     * picked document copied to an app-private file, `POST /api/upload`, then
+     * the imported row replaces the title exactly like a candidate (its toast,
+     * its job). A file the server set aside says « Fichier refusé (format non
+     * géré ou quota atteint) »; any other failure « Import impossible : … ».
+     * It runs on [writes]: the upload outlives a sheet swiped away.
+     */
+    fun replaceWithFile(document: String) {
+        val current = _state.value.replace ?: return
+        if (current.busy || current.uploading || !current.canImport) return
+        val row = _state.value.row
+        stopAudition()
+        _state.update { it.copy(replace = it.replace?.copy(uploading = true)) }
+        writes.launch {
+            var copy: PickedFile? = null
+            try {
+                val picked = withContext(io) { pickedFiles.copy(document) }
+                copy = picked
+                val done = withContext(io) { service.replaceWithUpload(row.key, picked.path, picked.name) }
+                replaced(done.report, done.title, row)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { state -> state.copy(replace = state.replace?.copy(uploading = false)) }
+                toast(importCause(e), null, null)
+            } finally {
+                copy?.let { picked -> runCatching { pickedFiles.delete(picked.path) } }
+            }
+        }
+    }
+
+    private fun importCause(cause: Exception): String = when (cause) {
+        is NzException.Invalid -> cause.detail.ifBlank { "Fichier refusé (format non géré ou quota atteint)" }
+        else -> "Import impossible : ${causeText(cause)}"
     }
 
     /**
@@ -893,6 +1063,7 @@ class TrackActionsModel(
     }
 
     fun backToMenu() {
+        stopAudition()
         _state.update { it.copy(sheet = Sheet.Menu, picker = null, replace = null) }
     }
 
@@ -999,5 +1170,7 @@ class TrackActionsModel(
         const val WATCH_BEAT_MS = 1000L
         /** `followJobToEnd`'s `maxDelay`: 15 s. */
         const val WATCH_MAX_WAIT_MS = 15_000L
+        /** How often a candidate heard is checked for its end. */
+        const val AUDITION_TICK_MS = 500L
     }
 }

@@ -150,6 +150,16 @@ export function markEpisodeFinished(id, d = 0) {
   pushToServer(id, map[id], true);
 }
 
+// « Marquer comme non écouté »: back to the start, on every device. A position
+// of 0 (not a deleted row) so the newest-wins merge carries it to the others.
+export function markEpisodeUnplayed(id, d = 0) {
+  id = String(id);
+  if (!id) return;
+  map = { ...map, [id]: { t: 0, d: d || map[id]?.d || 0, at: Date.now(), done: false } };
+  persist();
+  pushToServer(id, map[id], true);
+}
+
 export function clearEpisodeProgress(id) {
   id = String(id);
   if (!(id in map)) return;

@@ -707,6 +707,13 @@ impl Screens {
             .collect()
     }
 
+    /// How many held episodes of show `id` are being transcribed (`queued`,
+    /// `leased`, `running`): whether the show page keeps its 15 s re-read
+    /// (`Show.svelte#hasActiveTranscript`). **No request.**
+    pub fn podcast_active_transcripts(&self, id: String) -> u32 {
+        self.core().active_transcripts(&id)
+    }
+
     /// `POST /api/podcast/<id>/auto_archive` — archive this show's new episodes
     /// and queue the ones it lists. Optimistic: a refusal puts the switch back.
     pub async fn podcast_auto_archive(
@@ -755,6 +762,15 @@ impl Screens {
     pub async fn podcast_progress(&self) -> Result<Vec<EpisodePositionEntry>, NzError> {
         let positions = self.core().progress().await.map_err(NzError::from)?;
         Ok(entries(positions))
+    }
+
+    /// The session's ONE pull of the server's positions (`initPodcastProgress`,
+    /// called by the shell once a person is signed in): the first call of a
+    /// session sends `GET /api/podcast/progress` and folds the newer positions
+    /// into the player's map, every later one sends nothing; a failed pull is
+    /// retried by the next call. `true` when it pulled.
+    pub async fn podcast_sync_progress_once(&self) -> bool {
+        self.core().sync_progress_once().await
     }
 
     /// The merged positions, disk only: an episode resumes at its position with

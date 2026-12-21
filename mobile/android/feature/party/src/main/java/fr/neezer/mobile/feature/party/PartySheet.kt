@@ -1,6 +1,7 @@
 package fr.neezer.mobile.feature.party
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.CoverImage
@@ -187,12 +189,21 @@ private fun HostBody(model: PartyModel, data: PartyStateData?) {
             val column = @Composable {
                 Column(verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                     Text(PartyCopy.LINK_LABEL, style = Sillon.type.labelSmall, color = colors.dim)
+                    // The address itself copies, as the SPA's `.link` button does:
+                    // the finger goes to the link before it looks for « Copier ».
                     Text(
                         text = link.removePrefix("https://").removePrefix("http://"),
                         style = Sillon.type.mono,
                         color = colors.tx,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(NzRadius.field))
+                            .clickable(
+                                enabled = link.isNotEmpty(),
+                                role = Role.Button,
+                                onClickLabel = PartyCopy.COPY_LINK,
+                            ) { model.copyLink() },
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
                         NzButton(

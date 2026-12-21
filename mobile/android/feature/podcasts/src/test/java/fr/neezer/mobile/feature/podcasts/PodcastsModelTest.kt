@@ -80,9 +80,20 @@ class PodcastsModelTest {
         runCurrent()
         service.calls.clear()
 
+        // One letter IS a search, as on the web (contract
+        // `podcasts/search-one-letter`): the phone waited for two.
         model.setQuery("h")
         runCurrent()
-        assertEquals("one character asks nothing", 0, service.count("search"))
+        assertEquals("inside the debounce", 0, service.count("search"))
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals("one letter is asked, like the web", 1, service.count("search:h"))
+        service.calls.clear()
+
+        model.setQuery("")
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals("an empty field asks nothing", 0, service.count("search"))
 
         model.setQuery("his")
         model.setQuery("hist")
@@ -126,6 +137,10 @@ class PodcastsModelTest {
         assertEquals("Podcast ajouté", model.state.value.message)
         assertEquals("show-1", model.state.value.openShow)
         assertEquals("", model.state.value.query)
+        // The SPA reads nothing after `POST /api/podcasts` but the show it opens:
+        // the phone re-read the whole list at once (docs/parity/05-podcasts.md
+        // rows 3, 4). The grid re-reads when it shows again (`refreshStale`).
+        assertEquals("the list is not re-read by the subscribe", 1, service.count("shows"))
     }
 
     @Test

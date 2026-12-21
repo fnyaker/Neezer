@@ -165,6 +165,8 @@ class GenresModel(
         /** Le filtre de l'étape « choisir un genre ». */
         val bulkQuery: String = "",
         val bulkApplying: Boolean = false,
+        /** « Seulement les désaccords » : la liste ne montre que les titres en désaccord. */
+        val bulkOnlyDisagree: Boolean = false,
         // -- « Partager le modèle » (le modèle comme fichier) ----------------
         /** L'aperçu du fichier choisi ; `null` = les deux boutons « Exporter » / « Importer un fichier ». */
         val sharePreview: GenreSharePreview? = null,
@@ -542,9 +544,57 @@ class GenresModel(
 
     /** Ouvre ou ferme une branche : ZÉRO requête, le noyau re-aplatit. */
     fun toggleRow(key: String) {
+        expanding?.cancel()
         val expanded = state.treeExpanded.toMutableSet()
         if (!expanded.add(key)) expanded.remove(key)
         state = state.copy(treeExpanded = expanded)
+        rebuildTree()
+    }
+
+    /**
+     * « Tout ouvrir » (`GenreTree.svelte#expandAll`) : chaque branche ouverte, à
+     * chaque place où elle se trouve. ZÉRO requête : le noyau aplatit, on ouvre
+     * les branches qu'il vient de montrer, et on recommence jusqu'à ce que rien
+     * de nouveau n'apparaisse (une passe par niveau). Une branche déjà sur son
+     * propre chemin (un cycle) reste fermée, comme le `seen` du web.
+     */
+    fun expandAllRows() {
+        if (state.tree.data == null || expanding?.isActive == true) return
+        val start = state.treeExpanded
+        expanding = scope.launch {
+            // Off the main thread: a 1 000-node tree is a few passes of 1 000 rows
+            // across the FFI, and the tap must answer at once (rule 4).
+            val expanded = withContext(io) { allBranches(start) }
+            state = state.copy(treeExpanded = expanded)
+            rebuildTree()
+        }
+    }
+
+    private var expanding: Job? = null
+
+    private fun allBranches(start: Set<String>): Set<String> {
+        val expanded = start.toMutableSet()
+        var passes = 0
+        var grew = true
+        while (grew && passes < MAX_TREE_DEPTH) {
+            passes += 1
+            grew = false
+            val flat = runCatching { service.treeList(expanded.toList(), "") }.getOrNull() ?: break
+            for (row in flat.window(0, flat.len())) {
+                if (row.durationS == 0u || row.key in expanded) continue
+                if (onItsOwnPath(row.key, row.id)) continue
+                expanded += row.key
+                grew = true
+            }
+        }
+        return expanded
+    }
+
+    /** « Tout fermer » : les racines seules, comme l'arbre s'ouvre (zéro requête). */
+    fun collapseAllRows() {
+        val roots = state.tree.data?.roots ?: return
+        expanding?.cancel()
+        state = state.copy(treeExpanded = roots.toSet())
         rebuildTree()
     }
 
@@ -932,7 +982,7 @@ class GenresModel(
         state = state.copy(sheetTagId = tagId)
         scope.launch {
             try {
-                withContext(io) { service.label(reference, tagId) }
+                withContext(io) { service.sheetLabel(reference, tagId) }
                 state = state.copy(
                     sheetTagId = tagId,
                     sheetRanked = runCatching { service.ranked(reference, state.sheetQuery) }
@@ -1041,6 +1091,7 @@ class GenresModel(
                 state = state.copy(
                     bulk = Section(data = preview),
                     bulkTicked = preview.rows.filter { it.disagree.isEmpty() && !it.same }.map { it.reference }.toSet(),
+                    bulkOnlyDisagree = false,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -1062,6 +1113,23 @@ class GenresModel(
         state = state.copy(bulkTicked = ticked)
     }
 
+    /**
+     * « Tout cocher » / « Tout décocher » (`GenreBulkSheet.svelte#setAll`) : chaque
+     * titre de l'aperçu, sauf ceux qui portent déjà le genre. ZÉRO requête.
+     */
+    fun setAllBulk(on: Boolean) {
+        val preview = state.bulk.data ?: return
+        if (state.bulkApplying) return
+        state = state.copy(
+            bulkTicked = if (on) preview.rows.filter { !it.same }.map { it.reference }.toSet() else emptySet(),
+        )
+    }
+
+    /** « Seulement les désaccords » : un filtre de la liste, les cases restent cochées. */
+    fun setBulkOnlyDisagree(on: Boolean) {
+        state = state.copy(bulkOnlyDisagree = on)
+    }
+
     /** Un clic, une écriture : les titres cochés, et rien d'autre. */
     fun applyBulk() {
         val sheet = state.sheet as? Sheet.Bulk ?: return
@@ -1075,6 +1143,7 @@ class GenresModel(
                 state = state.copy(
                     bulkApplying = false,
                     sheet = null,
+                    bulkOnlyDisagree = false,
                     actionError = null,
                 )
                 toast(
@@ -1097,7 +1166,13 @@ class GenresModel(
     }
 
     fun closeBulk() {
-        state = state.copy(sheet = null, bulk = Section(), bulkTicked = emptySet(), bulkQuery = "")
+        state = state.copy(
+            sheet = null,
+            bulk = Section(),
+            bulkTicked = emptySet(),
+            bulkQuery = "",
+            bulkOnlyDisagree = false,
+        )
         onSheetDone?.invoke()
     }
 
@@ -1411,5 +1486,19 @@ class GenresModel(
 
         /** `health.js#MIN_EXAMPLES` : sous cinq titres un genre n'est pas apprenable. */
         const val MIN_EXAMPLES = 5
+
+        /** Au plus autant de passes de « Tout ouvrir » que de niveaux (une borne, pas un réglage). */
+        const val MAX_TREE_DEPTH = 64
+
+        /**
+         * `true` quand le genre [name] est déjà plus haut sur le chemin [key]
+         * (`A/B/A`) : l'ouvrir referait la même branche sans fin.
+         */
+        internal fun onItsOwnPath(key: String, name: String): Boolean {
+            val above = key.removeSuffix("/$name")
+            if (above == key) return false
+            return above == name || above.startsWith("$name/") || above.endsWith("/$name") ||
+                above.contains("/$name/")
+        }
     }
 }

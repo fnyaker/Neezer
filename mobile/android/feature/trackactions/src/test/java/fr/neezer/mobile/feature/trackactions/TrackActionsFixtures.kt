@@ -126,6 +126,7 @@ object TrackActionsFixtures {
         title: String = "Ouverture",
         source: String = "local",
         local: Boolean = true,
+        gain: Double? = null,
     ): ReplaceCandidate = ReplaceCandidate(
         key = key,
         id = id,
@@ -136,6 +137,7 @@ object TrackActionsFixtures {
         cover = null,
         source = source,
         local = local,
+        gain = gain,
     )
 
     /** What a screen says when a write was refused: the core's own French copy. */

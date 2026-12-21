@@ -38,6 +38,7 @@
   import EnrichBackfill from "../components/EnrichBackfill.svelte";
   import CreditsBackfill from "../components/CreditsBackfill.svelte";
   import Cover from "../components/Cover.svelte";
+  import VirtualList from "../components/VirtualList.svelte";
   import AudioEffects from "../components/AudioEffects.svelte";
   import VisualizerSettings from "../components/VisualizerSettings.svelte";
   import AppearanceSettings from "../components/AppearanceSettings.svelte";
@@ -753,6 +754,19 @@
   }
 </script>
 
+{#snippet dlRow(m)}
+  <div class="row">
+    <div class="thumb"><Cover src={m.track?.album?.cover} alt={m.track?.title} size={40} kind="track" fallbackId={trackRef(m.track)} /></div>
+    <div class="meta">
+      <div class="t">{m.track?.title}</div>
+      <div class="a muted">{artistLine(m.track)}</div>
+    </div>
+    <span class="q-badge">{qualityLabel(m.quality)}</span>
+    <span class="sz muted">{fmtBytes(m.size)}</span>
+    <button class="rm" on:click={() => remove(m.id, m.track?.title)} aria-label="Retirer"><Icon name="trash" size={17} /></button>
+  </div>
+{/snippet}
+
 {#if sub === "downloads"}
   <div class="head sub-head">
     <button class="back" on:click={() => (sub = null)} aria-label="Retour aux réglages">
@@ -771,19 +785,18 @@
       {/if}
     </div>
 
+    <!-- 4 000 downloads must not be 4 000 mounted rows (rule 4): above 60 the
+         shared VirtualList keeps only what is on screen, like the Organiser. -->
     <div class="list">
+      {#if items.length > 60}
+        <VirtualList {items} estimateHeight={52} key={(m) => String(m.id)} let:item>
+          {@render dlRow(item)}
+        </VirtualList>
+      {:else}
         {#each items as m (m.id)}
-          <div class="row">
-            <div class="thumb"><Cover src={m.track?.album?.cover} alt={m.track?.title} size={40} kind="track" fallbackId={trackRef(m.track)} /></div>
-            <div class="meta">
-              <div class="t">{m.track?.title}</div>
-              <div class="a muted">{artistLine(m.track)}</div>
-            </div>
-            <span class="q-badge">{qualityLabel(m.quality)}</span>
-            <span class="sz muted">{fmtBytes(m.size)}</span>
-            <button class="rm" on:click={() => remove(m.id, m.track?.title)} aria-label="Retirer"><Icon name="trash" size={17} /></button>
-          </div>
-      {/each}
+          {@render dlRow(m)}
+        {/each}
+      {/if}
     </div>
   </section>
 {:else}

@@ -114,6 +114,12 @@ object PodcastsCopy {
         if (count > 1) "$count épisodes en file de transcription"
         else "$count épisode en file de transcription"
 
+    /** `startOne`'s toast (`Show.svelte:243`). */
+    const val ONE_QUEUED = "Épisode en file de transcription."
+
+    /** `withRateLimitRetry`'s `onWait` (`Show.svelte:187`): the ONE retry is announced. */
+    fun rateLimited(seconds: Int): String = "Trop de demandes. Nouvelle tentative dans $seconds s."
+
     /** « 1 ignoré : L'épisode dépasse la durée maximale de transcription. » */
     fun transcribeSkipped(count: Int, cause: String?): String {
         val head = if (count > 1) "$count ignorés" else "$count ignoré"

@@ -576,6 +576,7 @@ pub fn tree_rows(tree: &GenreTree, expanded: &BTreeSet<String>, query: &str) -> 
     };
     let roots = roots_of(tree);
     let mut out = Vec::new();
+    let mut trail = Vec::new();
     for root in roots {
         walk(
             &root,
@@ -588,6 +589,7 @@ pub fn tree_rows(tree: &GenreTree, expanded: &BTreeSet<String>, query: &str) -> 
             &nodes,
             expanded,
             matches.as_ref(),
+            &mut trail,
             &mut out,
         );
     }
@@ -648,6 +650,7 @@ fn walk(
     nodes: &BTreeMap<&str, &GenreNode>,
     expanded: &BTreeSet<String>,
     matches: Option<&BTreeSet<String>>,
+    trail: &mut Vec<String>,
     out: &mut Vec<TreeRowView>,
 ) {
     if let Some(keep) = matches
@@ -656,10 +659,16 @@ fn walk(
         return;
     }
     let kids = children.get(name).map(Vec::as_slice).unwrap_or_default();
-    let open = match matches {
-        Some(_) => true,
-        None => expanded.contains(path),
-    };
+    // A genre already above itself on this path (a cycle, A under B under A) is
+    // drawn once more, CLOSED: a search shows every branch open, so without this
+    // the walk would recurse until the stack ran out (`GenreTree.svelte`'s
+    // `seen`). Closed, its children are on screen already, one level up.
+    let cycle = trail.iter().any(|above| above == name);
+    let open = !cycle
+        && match matches {
+            Some(_) => true,
+            None => expanded.contains(path),
+        };
     let node = nodes.get(name);
     out.push(TreeRowView {
         key: path.to_owned(),
@@ -676,6 +685,7 @@ fn walk(
     if !open {
         return;
     }
+    trail.push(name.to_owned());
     for edge in kids {
         let child_path = format!("{path}/{}", edge.child);
         walk(
@@ -689,9 +699,11 @@ fn walk(
             nodes,
             expanded,
             matches,
+            trail,
             out,
         );
     }
+    trail.pop();
 }
 
 // --- the bulk sheet --------------------------------------------------------------
@@ -1190,6 +1202,37 @@ mod tests {
         assert_eq!(rows[3].depth, 2);
         assert!(rows[3].multi_parent, "Hardtek sits under two parents");
         assert_eq!(rows[1].parent.as_deref(), Some("Hardcore"));
+    }
+
+    /// A cycle (A under B under A) never recurses without end: a search shows
+    /// every branch open, and the genre met again on its own path is drawn
+    /// once more, closed. Red on the old code (stack overflow).
+    #[test]
+    fn a_cycle_is_drawn_closed_on_its_second_visit() {
+        let tree = GenreTree {
+            nodes: vec![node("Root", None), node("A", None), node("B", None)],
+            edges: vec![
+                edge("A", "Root", 1.0),
+                edge("B", "A", 1.0),
+                edge("A", "B", 1.0),
+            ],
+            roots: vec!["Root".into()],
+            version: "v1".into(),
+            default: true,
+            can_undo: false,
+        };
+        let rows = tree_rows(&tree, &BTreeSet::new(), "b");
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["Root", "Root/A", "Root/A/B", "Root/A/B/A"]);
+        assert!(!rows[3].open, "the second A is closed");
+        // A person's own open paths cannot reopen it either.
+        let expanded: BTreeSet<String> = ["Root", "Root/A", "Root/A/B", "Root/A/B/A"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let rows = tree_rows(&tree, &expanded, "");
+        assert_eq!(rows.len(), 4);
+        assert!(!rows[3].open);
     }
 
     /// A closed root draws one row and nothing under it: the studio's first

@@ -14,6 +14,19 @@
 // then run.mjs lets the page go quiet (1.5 s): the debounced
 // `GET /me/playlists` 600 ms after a write is waited for by name.
 
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// A real audio file the person picks for « Importer mon fichier » (row 16): 3 s
+// of a tone, tagged, as FLAC — what `/api/upload` imports on the spot. The
+// native half makes the same file (wire_trackactions.rs#own_file).
+const ownDir = mkdtempSync(join(tmpdir(), "nz-wire-own-"));
+const OWN_FILE = join(ownDir, "mon-titre.flac");
+execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+  "-metadata", "title=Mon titre", "-metadata", "artist=Moi", OWN_FILE]);
+
 /** The request the action ends on: an event, never a sleep. */
 const answered = (page, method, path) =>
   page.waitForResponse(
@@ -51,6 +64,38 @@ async function openReplace(page) {
   await read;
   return page.locator(".sheet").filter({ has: page.getByRole("heading", { name: "Remplacer le titre" }) });
 }
+
+
+/** ⋯ → « Partager… » on the first row: the sheet opens on « Lien » and reads
+ *  the live link (`ShareSheet.svelte#loadLink`, one GET). */
+async function openShare(page) {
+  await firstRowMenu(page);
+  const read = answered(page, "GET", /^\/api\/track\/[^/]+\/share$/);
+  await menuItem(page, "Partager…").click();
+  await read;
+  return page.getByRole("dialog", { name: "Partager" });
+}
+
+/** A tab of the share sheet that draws the timeline: its one waveform read. */
+async function shareTab(page, sheet, name) {
+  const wave = answered(page, "GET", /^\/api\/share\/waveform\//);
+  await sheet.getByRole("tab", { name }).click();
+  await wave;
+}
+
+/** « Télécharger » (`ShareSheet.svelte#download`, an `<a download>`): the file
+ *  the browser saved, to its last byte. */
+async function saveFile(page, sheet) {
+  const [file] = await Promise.all([
+    page.waitForEvent("download", { timeout: 60000 }),
+    sheet.getByRole("button", { name: "Télécharger", exact: true }).click(),
+  ]);
+  await file.path();
+}
+
+// Every title archived (one silent WAV, 60 s), so the share routes answer
+// bytes; the share contracts are about the sheet, not the player.
+const archivedAll = ["--audio-all", "--audio-all-seconds", "60"];
 
 export const actions = [
   {
@@ -260,6 +305,160 @@ export const actions = [
       await menuItem(page, "Ajouter aux favoris").click();
       await sent;
       await page.getByText("Ajouté à vos favoris").waitFor();
+    },
+  },
+  {
+    // [28] « Partager… » → « Fichier complet » (the tab draws the timeline:
+    // one waveform read) → « Télécharger »: the archive as it is, through an
+    // `<a download>` — no `fmt`, and no `X-NS-Background` (a file the person
+    // asked for, not background work).
+    name: "share-file",
+    web: "webapp/src/components/ShareSheet.svelte:149 setMode(full) → loadWave, :916 download → api.shareFileUrl",
+    server: archivedAll,
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      await openShare(page);
+    },
+    async run({ page }) {
+      const sheet = page.getByRole("dialog", { name: "Partager" });
+      await shareTab(page, sheet, "Fichier complet");
+      await saveFile(page, sheet);
+    },
+  },
+  {
+    // [27] « Partager… » → « Extrait » (one waveform read) → « Télécharger »:
+    // the default selection (nothing plays: 0 → 30 s), MP3, through an
+    // `<a download>`, no `X-NS-Background`.
+    name: "share-clip",
+    web: "webapp/src/components/ShareSheet.svelte:149 setMode(clip) → loadWave, :916 download → api.shareClipUrl",
+    server: archivedAll,
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      await openShare(page);
+    },
+    async run({ page }) {
+      const sheet = page.getByRole("dialog", { name: "Partager" });
+      await shareTab(page, sheet, "Extrait");
+      await saveFile(page, sheet);
+    },
+  },
+  {
+    // [26] « Extrait » → « Pré-écoute »: the sheet's own element on the
+    // archived file, `GET /api/stream/<ref>` (no `q`: the stream as it is,
+    // its byte ranges make a seek instant), never a cut clip. Normalization
+    // is off by default (`fx.normalize`), so no `/gains`. The `Range` a media
+    // element adds is the browser's transport (`loose`).
+    name: "share-preview",
+    web: "webapp/src/components/ShareSheet.svelte:401 togglePreview → ensurePreview → api.streamUrl(ref)",
+    server: archivedAll,
+    ignore: ["/api/cover/"],
+    loose: ["Range"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      const sheet = await openShare(page);
+      await shareTab(page, sheet, "Extrait");
+    },
+    async run({ page }) {
+      const sheet = page.getByRole("dialog", { name: "Partager" });
+      const stream = answered(page, "GET", /^\/api\/stream\//);
+      await sheet.getByRole("button", { name: "Pré-écoute" }).click();
+      await stream;
+      await sheet.locator(".wave-tools").getByRole("button", { name: "Pré-écoute" }).click();
+    },
+  },
+  {
+    // [26] The same, with normalization on (Réglages → « Normale »): the tab
+    // that draws the timeline also learns the title's loudness when the row
+    // has none (`ensurePreviewGain` → `primeGains`: ONE `POST /gains`), then
+    // « Pré-écoute » streams the file as above.
+    name: "share-preview-normalized",
+    web: "webapp/src/components/ShareSheet.svelte:149 setMode(clip) → ensurePreviewGain → gaincache.js primeGains; :401 togglePreview",
+    server: archivedAll,
+    ignore: ["/api/cover/"],
+    loose: ["Range"],
+    async setup({ page, base, ids }) {
+      await page.evaluate(() => localStorage.setItem("fx.normalize", JSON.stringify("medium")));
+      await page.reload();
+      await openPlaylist(page, base, ids.small);
+      await openShare(page);
+    },
+    async run({ page }) {
+      const sheet = page.getByRole("dialog", { name: "Partager" });
+      const gains = answered(page, "POST", "/api/gains");
+      await shareTab(page, sheet, "Extrait");
+      await gains;
+      const stream = answered(page, "GET", /^\/api\/stream\//);
+      await sheet.getByRole("button", { name: "Pré-écoute" }).click();
+      await stream;
+      await sheet.locator(".wave-tools").getByRole("button", { name: "Pré-écoute" }).click();
+    },
+  },
+  {
+    // [20] ⋯ → « Étiqueter le genre… »: the vocabulary and this title's own tag
+    // read TOGETHER (`Promise.all`, a failing track read is `null`), then the
+    // first chip: `POST /genre/label {track, tag}`, and the verdict re-read so
+    // the player adopts the label now (`refreshVerdict`).
+    name: "genre-tag",
+    web: "webapp/src/components/GenreTagSheet.svelte:66 load (Promise.all) + :117 apply → :146 refreshVerdict",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+    },
+    async run({ page }) {
+      await firstRowMenu(page);
+      const status = answered(page, "GET", "/api/genre/status");
+      const own = answered(page, "GET", /^\/api\/genre\/track\//);
+      await menuItem(page, "Étiqueter le genre…").click();
+      await Promise.all([status, own]);
+      const sheet = page.locator(".sheet").filter({ has: page.getByRole("heading", { name: "Donner un genre" }) });
+      const verdict = answered(page, "GET", /^\/api\/analysis\//);
+      await sheet.locator("button.chip").first().click();
+      await verdict;
+    },
+  },
+  {
+    // [16] ⋯ → « Remplacer le titre… » → « Importer mon fichier » (a file
+    // picked): `api.upload` (multipart, no `X-NS-Background`), then
+    // `replaceWith(r.imported[0])` — the replacement of row 15 by the
+    // imported row's uuid, its refreshes and its job.
+    name: "replace-upload",
+    web: "webapp/src/components/ReplaceSheet.svelte:168 onFile → api.upload → replaceWith(imported[0]) → replace.js:73 applyReplacement",
+    server: ["--lost-upload"],
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+    },
+    async run({ page }) {
+      const sheet = await openReplace(page);
+      const sent = answered(page, "POST", "/api/replace");
+      const status = answered(page, "GET", /^\/api\/replace\/status\//);
+      await sheet.locator('input[type="file"]').setInputFiles(OWN_FILE);
+      await sent;
+      await status;
+    },
+  },
+  {
+    // [17] ⋯ → « Remplacer le titre… » → a candidate's « Écouter »: its own
+    // element on `GET /api/stream/<ref>` at the quality the person listens at
+    // (`quality`, FLAC by default: no `q`), its volume from the row's gain —
+    // no `/gains`. Then « Arrêter l'écoute ».
+    name: "replace-audition",
+    web: "webapp/src/lib/replace.js:44 togglePreview → api.streamUrl(trackRef(track), get(quality))",
+    server: ["--lost-upload", ...archivedAll],
+    ignore: ["/api/cover/"],
+    loose: ["Range"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      await openReplace(page);
+    },
+    async run({ page }) {
+      const sheet = page.locator(".sheet").filter({ has: page.getByRole("heading", { name: "Remplacer le titre" }) });
+      const stream = answered(page, "GET", /^\/api\/stream\//);
+      await sheet.getByRole("button", { name: "Écouter" }).first().click();
+      await stream;
+      await sheet.getByRole("button", { name: "Arrêter l'écoute" }).first().click();
     },
   },
 ];

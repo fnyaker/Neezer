@@ -1,0 +1,26 @@
+{
+  "action": "settings/user-disable",
+  "web": "webapp/src/components/AdminUsers.svelte:569 askDisable → confirm → api.adminUserPatch",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PATCH",
+      "p": "/api/admin/users/9166c13b-7463-4b1d-b241-249d24d0b48b",
+      "q": {},
+      "b": [
+        "disabled"
+      ],
+      "h": {}
+    }
+  ]
+}

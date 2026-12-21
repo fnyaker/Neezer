@@ -22,6 +22,8 @@ object PartyCopy {
     const val CLOSE = "Fermer"
     const val SHARE = "Partager"
     const val COPY = "Copier"
+    /** What a tap on the address does (its accessibility action). */
+    const val COPY_LINK = "Copier le lien"
     const val END = "Terminer la soirée"
     const val END_CONFIRM = "Confirmer : tout le monde est déconnecté"
 

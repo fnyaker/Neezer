@@ -46,7 +46,7 @@
   import { onMount } from "svelte";
   import { startStyles, setStartStyles, STYLES_MAX } from "../lib/flow.js";
   import { STYLE_FALLBACK } from "../lib/sillon.js";
-  import { fadeIn } from "../lib/motion.js";
+  import { collapse, fadeIn } from "../lib/motion.js";
   import Icon from "./Icon.svelte";
 
   let rows = [];
@@ -150,7 +150,9 @@
       </div>
     {/if}
     {#if $startStyles.length}
-      <p class="chosen">
+      <!-- Comes and goes with the first style picked and the last removed:
+           `collapse` (M10, a small block), never a jump of the page below. -->
+      <p class="chosen" transition:collapse>
         <span class="chosen-label">Flow autour de</span>
         {#each $startStyles as s}
           <button type="button" class="tag" on:click={() => pick(s)} title="Retirer {s}">
@@ -245,6 +247,18 @@
   }
   .tag:hover {
     border-color: var(--dim);
+  }
+  /* The pill keeps its 28 px look; on a finger its TARGET reaches 44 px
+     (rule 5): an invisible band above and below, inside the row's own gap. */
+  @media (pointer: coarse) {
+    .tag {
+      position: relative;
+    }
+    .tag::before {
+      content: "";
+      position: absolute;
+      inset: -8px 0;
+    }
   }
   /* app.css already neutralises .btn/.chip/.card/.pill under reduced motion:
      a change of colour is feedback, not a fade, and the OS asked for stillness

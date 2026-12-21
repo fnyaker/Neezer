@@ -68,6 +68,12 @@ interface PodcastService {
     /** The episodes `start..start+count` of the loaded page. No request. */
     suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData>
 
+    /**
+     * How many held episodes of the show are being transcribed — whether the
+     * page keeps its 15 s re-read (`hasActiveTranscript`). No request.
+     */
+    suspend fun activeTranscripts(id: String): Int = 0
+
     suspend fun autoArchive(id: String, on: Boolean): ShowArchiveData
 
     suspend fun setShowTranscribe(
@@ -160,6 +166,9 @@ class NzPodcastService(private val screens: Screens) : PodcastService {
 
     override suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData> =
         screens.podcastEpisodeCards(id, start.coerceAtLeast(0).c, count.coerceAtLeast(0).c)
+
+    override suspend fun activeTranscripts(id: String): Int =
+        screens.podcastActiveTranscripts(id).toInt()
 
     override suspend fun autoArchive(id: String, on: Boolean): ShowArchiveData =
         screens.podcastAutoArchive(id, on)
@@ -354,4 +363,32 @@ object AppPodcasts {
      */
     fun isAdmin(): Boolean =
         runCatching { NzBridge.core?.settings()?.identity()?.admin == true }.getOrDefault(false)
+}
+
+/**
+ * The transcription settings of the SESSION (`lib/transcript.js`'s
+ * `transcribeSettings` store): a ready answer is kept across shows, so the
+ * second show opened asks nothing (`state === "ready"` short-circuits), and a
+ * failed one is asked again by the next open. Keyed by the signed-in account,
+ * so another person never reads the last one's.
+ */
+class TranscribeSettingsMemo(private val account: () -> String?) {
+    @Volatile private var kept: Pair<String?, TranscribeSettingsData>? = null
+
+    /** The settings this account read in this session, or `null`. */
+    fun ready(): TranscribeSettingsData? {
+        val held = kept ?: return null
+        return if (held.first == account()) held.second else null
+    }
+
+    fun keep(settings: TranscribeSettingsData) {
+        kept = account() to settings
+    }
+
+    companion object {
+        /** The process's one memo, keyed by the identity the core holds. */
+        val Session = TranscribeSettingsMemo {
+            runCatching { NzBridge.core?.settings()?.identity()?.id }.getOrNull()
+        }
+    }
 }

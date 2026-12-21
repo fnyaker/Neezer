@@ -511,7 +511,8 @@ impl Core {
             })?;
         let api = self.admin_api()?;
         let before = wire::totals(&api);
-        let answer = wire::save_rules(&api, &serde_json::json!({ field: value })).await;
+        let kept = wire::Snapshot::read(self).rules;
+        let answer = wire::save_rules(&api, &serde_json::json!({ field: value }), kept).await;
         self.note_admin_traffic(&api, before);
         let rules = answer?;
         wire::Snapshot::write(self, |snapshot| {

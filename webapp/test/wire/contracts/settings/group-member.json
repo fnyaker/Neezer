@@ -1,0 +1,26 @@
+{
+  "action": "settings/group-member",
+  "web": "webapp/src/components/AccessSettings.svelte:74 toggleMember → api.updateGroup",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/groups/5e8767fa-5d44-4cec-a7c9-565305045205",
+      "q": {},
+      "b": [
+        "members"
+      ],
+      "h": {}
+    }
+  ]
+}

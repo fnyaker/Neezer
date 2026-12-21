@@ -30,6 +30,7 @@ import {
 } from "./stores.js";
 import { isDownloaded } from "./offline.js";
 import { addMarkerAt } from "./markers.js";
+import { getEpisodeProgress, markEpisodeFinished, markEpisodeUnplayed } from "./podcastProgress.js";
 import { credits } from "./format.js";
 import { entityRef, trackEntityRef } from "./entity.js";
 import { trackKey, trackRef } from "./trackkey.js";
@@ -113,6 +114,17 @@ export function createTrackMenus(ops) {
         icon: "bookmarkPlus",
         action: () => addMarkerAt(ep, get(player).currentTime),
       });
+    }
+    // Every podcast app's long-press verb (Apple Podcasts, Pocket Casts, Overcast):
+    // settle an episode heard elsewhere, or start one over, from wherever it shows.
+    const key = trackKey(ep);
+    if (key) {
+      const d = Number(ep.duration) || 0;
+      items.push(
+        getEpisodeProgress(key)?.done
+          ? { label: "Marquer comme non écouté", icon: "refresh", action: () => markEpisodeUnplayed(key, d) }
+          : { label: "Marquer comme écouté", icon: "check", action: () => markEpisodeFinished(key, d) }
+      );
     }
     items.push(
       { label: "Partager…", icon: "share", action: () => openShare(ep) },
@@ -287,10 +299,15 @@ export function createTrackMenus(ops) {
   function buildEntityMenu(kind, item, nav) {
     const route = "/" + kind + "/";
     const routeId = entityRef(item);
-    const items = [
-      { label: "Lire", icon: "play", action: () => ops.playEntity(kind, routeId) },
-      { label: "Ouvrir", icon: "open", action: () => nav(route + routeId) },
-    ];
+    const items = [{ label: "Lire", icon: "play", action: () => ops.playEntity(kind, routeId) }];
+    // The whole set into the queue, what plays untouched — a card's two queue
+    // verbs in Spotify, Apple Music and YouTube Music. An artist has no set.
+    if ((kind === "album" || kind === "playlist") && ops.queueEntity)
+      items.push(
+        { label: "Lire ensuite", icon: "next", action: () => ops.queueEntity(kind, routeId, true) },
+        { label: "Ajouter à la file", icon: "queue", action: () => ops.queueEntity(kind, routeId, false) }
+      );
+    items.push({ label: "Ouvrir", icon: "open", action: () => nav(route + routeId) });
     if (kind === "playlist" && CAN_KEEP) {
       const mine = (get(playlists) || []).find((p) => String(p.id) === String(item.id));
       if (mine) {

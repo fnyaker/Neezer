@@ -1223,6 +1223,26 @@ class PlaylistModel(
         }
     }
 
+    /**
+     * « Lire ensuite » / « Ajouter à la file » of the whole list from its ⋯
+     * (Spotify's and Apple Music's playlist menu): the same fresh rows as
+     * « Lire », ONE queue command, 0 request; what plays keeps playing.
+     */
+    fun queueAll(next: Boolean) {
+        val state = _state.value
+        val shown = state.rows ?: return
+        val title = state.displayTitle
+        scope.launch {
+            val page = withContext(io) { pageRows(service.rows(state.id) ?: shown) }
+            if (page.isEmpty()) {
+                toast("Rien à lire ici", null)
+                return@launch
+            }
+            player.queue(page, next)
+            toast(if (next) "Lira ensuite « $title »" else "« $title » ajouté à la file", null)
+        }
+    }
+
     /** The rows of the whole list, in pages: 4 000 rows cross 64 at a time. */
     private fun pageRows(rows: PlaylistRows): List<TrackRow> {
         val out = ArrayList<TrackRow>(rows.len())

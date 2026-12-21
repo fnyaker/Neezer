@@ -34,14 +34,33 @@ interface SharePort {
      */
     suspend fun revoke(key: String)
 
-    /** `GET /api/share/file/<id>?fmt=` into [path], on the `Bulk` lane. */
+    /**
+     * `GET /api/share/file/<id>?fmt=` into [path]: the `Bulk` lane on the
+     * device, no `X-NS-Background` to the server (the SPA's `<a download>`).
+     */
     suspend fun downloadFile(key: String, fmt: String?, path: String): Long
 
     /** `GET /api/share/waveform/<id>`: « Extrait »'s peaks and duration. */
     suspend fun waveform(key: String): ShareWaveformData
 
-    /** `GET /api/share/clip/<id>?start=&end=&fmt=` into [path] (`User` lane for a preview). */
+    /**
+     * `GET /api/share/clip/<id>?start=&end=&fmt=` into [path], saved or sent
+     * (`preview` = false; the sheet hears the title through [openAudition]).
+     */
     suspend fun downloadClip(key: String, start: Double, end: Double, fmt: String, path: String, preview: Boolean): Long
+
+    /**
+     * « Pré-écoute » (`ShareSheet.svelte#ensurePreview`): the title streamed for
+     * the sheet's own player — `GET /api/stream/<id>`, no `q` (the archive as it
+     * is), kept for the sheet's life in [scratch].
+     */
+    suspend fun openAudition(key: String, scratch: String): PreviewSource
+
+    /**
+     * The title's loudness for the preview (`ensurePreviewGain` → `primeGains`):
+     * ONE `POST /api/gains` the first time this process asks, 0 after.
+     */
+    suspend fun previewGain(key: String): Double?
 
     /**
      * `GET /api/podcast/episode/<id>/markers`: the episode's markers, in seconds,
@@ -67,6 +86,9 @@ class NzSharePort(private val screens: Screens) : SharePort {
     ): Long = screens.downloadShareClip(key, start, end, fmt, path, preview).toLong()
     override suspend fun episodeMarkers(episodeId: String): List<Double> =
         screens.podcastLoadEpisodeMarkers(episodeId).map { it.positionMs.toDouble() / 1000.0 }
+    override suspend fun openAudition(key: String, scratch: String): PreviewSource =
+        NzPreviewSource(screens.openAudition(key, null, scratch))
+    override suspend fun previewGain(key: String): Double? = screens.previewGain(key)
 }
 
 /**
@@ -79,7 +101,10 @@ class NzSharePort(private val screens: Screens) : SharePort {
  *   system's sheet; « Révoquer ce lien » asks first, then one `DELETE`.
  * - **Extrait**: the clip cut on a zoomable waveform ([ClipSelection]), heard
  *   before it is sent ([ClipPreview]) and saved or handed over like the file.
- *   The timeline costs one request, asked only when the tab opens.
+ *   The timeline costs one request, asked only when a tab that draws it opens
+ *   (« Extrait » or « Fichier complet », the web's two). The preview streams the
+ *   TITLE once (`GET /api/stream/<id>`, as the web's own element does) and
+ *   plays the clip from it: moving the edges re-reads nothing.
  * - **Fichier complet**: the archive as it is (« Original », FLAC, or a
  *   podcast's « MP3 d'origine ») or a transcode (MP3 320, AAC), saved where the
  *   person chooses or handed to another app — through [ShareFileJobs], which the
@@ -106,6 +131,13 @@ class ShareSheetModel(
     private val pauseMain: () -> Unit = {},
     /** How often the preview's position is read while it plays. */
     private val previewTickMs: Long = 50,
+    /** Normalization is on (Réglages): the preview learns the title's loudness. */
+    private val normalized: () -> Boolean = { false },
+    /**
+     * The preview's volume for a loudness (`null`: unknown): the player's own
+     * level, mute and normalization (`setPreviewGain`, `preview.volume`).
+     */
+    private val level: (Double?) -> Float = { 1f },
 ) {
     enum class Mode { Link, Clip, Full }
 
@@ -118,7 +150,7 @@ class ShareSheetModel(
         /** The preview's playhead (seconds), what « Début » / « Fin » snap to. */
         val cursor: Double? = null,
         val previewing: Boolean = false,
-        /** The clip is being cut for the preview. */
+        /** The preview's stream is opening. */
         val previewLoading: Boolean = false,
         val format: Format,
         /** A podcast episode's markers (seconds): ticks along the top of the timeline. */
@@ -182,17 +214,53 @@ class ShareSheetModel(
     private var previewJob: Job? = null
     private var waveAsked = false
 
-    /** The range the preview file holds, so a second play costs nothing. */
-    private var previewed: Pair<Double, Double>? = null
+    /** The title's stream, opened by the first preview and kept for the sheet's life. */
+    private var source: PreviewSource? = null
+
+    /** The title's loudness, once learned (`null`: unknown or not asked). */
+    @Volatile
+    private var gain: Double? = null
+    private var gainAsked = false
+
+    /** Where the playing preview stops (`previewStopAt`): the clip's end, none for the whole file. */
+    @Volatile
+    private var stopAt: Double? = null
 
     init {
         if (podcast) {
+            ensureGain()
             loadWave()
             loadMarkers()
         } else {
             loadLink()
         }
     }
+
+    /**
+     * `ShareSheet.svelte#ensurePreviewGain`: with normalization on, the title's
+     * loudness, asked once when a tab that previews opens (the row carries none
+     * natively, so the core's kept answer is the web's `knownGain`). A failure
+     * is the web's `catch {}`: not normalized this time.
+     */
+    private fun ensureGain() {
+        if (gainAsked || !runCatching(normalized).getOrDefault(false)) return
+        gainAsked = true
+        scope.launch {
+            val learned = try {
+                withContext(io) { port.previewGain(row.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                gainAsked = false
+                return@launch
+            }
+            gain = learned
+            // A preview may already be audible: it follows the new level.
+            if (learned != null) runCatching { preview.setVolume(volume()) }
+        }
+    }
+
+    private fun volume(): Float = runCatching { level(gain) }.getOrDefault(1f).coerceIn(0f, 1f)
 
     /**
      * One read when an episode's sheet opens, the web's. Markers are a nicety: a
@@ -211,11 +279,19 @@ class ShareSheetModel(
         }
     }
 
+    /**
+     * `ShareSheet.svelte#setMode`: « Lien » stops the preview; « Extrait » and
+     * « Fichier complet » both draw the timeline and preview the title, so both
+     * learn its loudness and read the timeline (once each).
+     */
     fun setMode(mode: Mode) {
         if (mode == Mode.Link && podcast) return
-        if (mode != Mode.Clip) stopPreview()
+        if (mode == Mode.Link) stopPreview()
         _state.update { it.copy(mode = mode, confirmRevoke = false) }
-        if (mode == Mode.Clip) loadWave()
+        if (mode != Mode.Link) {
+            ensureGain()
+            loadWave()
+        }
     }
 
     fun setFormat(format: Format) {
@@ -227,6 +303,8 @@ class ShareSheetModel(
         waveJob?.cancel()
         stopPreview()
         runCatching { preview.release() }
+        source?.let { runCatching { it.close() } }
+        source = null
         _state.update { it.copy(closed = true) }
     }
 
@@ -266,16 +344,17 @@ class ShareSheetModel(
         }
     }
 
-    /** A drag, a pinch, a zoom button: the new selection or view. */
+    /**
+     * A drag, a pinch, a zoom button: the new selection or view. A playing
+     * preview goes on — it streams the whole title — and stops at the clip's
+     * NEW end.
+     */
     fun setSelection(selection: ClipSelection) {
-        val before = _state.value.clip.selection
-        val rangeMoved = selection.start != before.start || selection.end != before.end
-        // The preview file holds the OLD range: it stops rather than play a lie.
-        if (rangeMoved) stopPreview()
         _state.update { it.copy(clip = it.clip.copy(selection = selection)) }
+        if (stopAt != null && _state.value.mode == Mode.Clip) stopAt = selection.end
     }
 
-    /** A tap on the timeline: the preview's playhead moves there. */
+    /** A tap on the timeline: the preview's playhead moves there (`seekPreview`). */
     fun setCursor(t: Double) {
         val clip = _state.value.clip
         val at = t.coerceIn(0.0, clip.selection.duration)
@@ -298,56 +377,63 @@ class ShareSheetModel(
     }
 
     /**
-     * « Pré-écoute »: the clip itself, cut once by the server (the `User` lane:
-     * it is what the person just pressed) and played by the sheet's own player,
-     * from the playhead when it sits inside the clip. The app's player pauses
-     * first: never two streams at once.
+     * « Pré-écoute » (`ShareSheet.svelte#togglePreview`): the title's own
+     * stream — opened by the first press, kept for the sheet's life — played by
+     * the sheet's own player. In « Extrait » it starts at the playhead when the
+     * playhead sits inside the clip, else at the clip's start, and stops at the
+     * clip's end; in « Fichier complet » it plays on from the playhead. The
+     * app's player pauses first: never two streams at once.
      */
     @Volatile
     private var previewGeneration = 0
 
     fun togglePreview() {
-        val clip = _state.value.clip
+        val state = _state.value
+        val clip = state.clip
         if (clip.previewing || clip.previewLoading) {
             stopPreview()
             return
         }
         val selection = clip.selection
         if (selection.duration <= 0) return
-        val range = selection.start to selection.end
         val cursor = clip.cursor
-        val from = if (cursor != null && cursor >= selection.start && cursor < selection.end - 0.25) {
-            cursor - selection.start
-        } else {
-            0.0
+        val inClip = state.mode == Mode.Clip
+        val from = when {
+            !inClip -> cursor?.takeIf { it < selection.duration } ?: 0.0
+            cursor != null && cursor >= selection.start - 0.25 && cursor < selection.end -> cursor
+            else -> selection.start
         }
+        stopAt = if (inClip) selection.end else null
         runCatching(pauseMain)
-        // Loading from the first instant, cached range or not: the guard above is
-        // what makes a second tap a STOP rather than a second concurrent play
-        // (audit MOBILEKT09-04).
-        _state.update { it.copy(clip = it.clip.copy(previewLoading = true)) }
+        // Loading from the first instant: the guard above is what makes a second
+        // tap a STOP rather than a second concurrent play (audit MOBILEKT09-04).
+        _state.update { it.copy(clip = it.clip.copy(previewLoading = true, cursor = from)) }
         // A stop can land before `previewJob` is even assigned (a dispatcher that
         // runs the launch in place): the generation tells it apart from the job.
         val generation = ++previewGeneration
         previewJob = scope.launch {
             try {
-                val path = withContext(io) { files.previewFile() }
-                if (previewed != range) {
-                    withContext(io) { port.downloadClip(row.id, range.first, range.second, "mp3", path, true) }
-                    previewed = range
+                val stream = source ?: withContext(io) {
+                    port.openAudition(row.id, files.previewFile())
+                }.also { opened ->
+                    if (_state.value.closed) {
+                        runCatching { opened.close() }
+                        return@launch
+                    }
+                    source = opened
                 }
                 val started = try {
-                    withContext(io) { preview.play(path, from) }
+                    withContext(io) { preview.play(stream, from, volume()) }
                 } catch (e: CancellationException) {
                     // `play` blocks (prepare, then start) and the player it creates is
                     // only reachable AFTER it returns: a stop or a close that came
-                    // meanwhile paused nothing. The clip is playing now — stop it.
+                    // meanwhile paused nothing. The title is playing now — stop it.
                     runCatching { preview.pause() }
                     if (_state.value.closed) runCatching { preview.release() }
                     throw e
                 }
                 if (generation != previewGeneration) {
-                    // Stopped while `play` was still opening: the clip it started is
+                    // Stopped while `play` was still opening: what it started is
                     // playing, and nobody else can reach it — pause it here.
                     runCatching { preview.pause() }
                     if (_state.value.closed) runCatching { preview.release() }
@@ -355,21 +441,27 @@ class ShareSheetModel(
                 }
                 if (!started) {
                     _state.update { it.copy(clip = it.clip.copy(previewLoading = false)) }
-                    toast("La pré-écoute n'a pas pu démarrer.")
+                    toast("Pré-écoute impossible : le fichier n'a pas pu être lu")
                     return@launch
                 }
                 _state.update { it.copy(clip = it.clip.copy(previewLoading = false, previewing = true)) }
                 while (true) {
                     kotlinx.coroutines.delay(previewTickMs)
                     val at = preview.position() ?: break
-                    _state.update { it.copy(clip = it.clip.copy(cursor = range.first + at)) }
+                    val end = stopAt
+                    if (end != null && at >= end) {
+                        runCatching { preview.pause() }
+                        _state.update { it.copy(clip = it.clip.copy(cursor = end)) }
+                        break
+                    }
+                    _state.update { it.copy(clip = it.clip.copy(cursor = at)) }
                 }
-                // The clip played to its end.
-                _state.update { it.copy(clip = it.clip.copy(previewing = false, cursor = range.second)) }
+                // It played to the clip's end, or the title's.
+                stopAt = null
+                _state.update { it.copy(clip = it.clip.copy(previewing = false)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                previewed = null
                 _state.update { it.copy(clip = it.clip.copy(previewLoading = false, previewing = false)) }
                 toast("Pré-écoute impossible : ${fileFailure(e)}")
             }
@@ -377,6 +469,7 @@ class ShareSheetModel(
     }
 
     private fun stopPreview() {
+        stopAt = null
         previewGeneration++
         previewJob?.cancel()
         previewJob = null

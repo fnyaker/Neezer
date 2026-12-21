@@ -12,7 +12,9 @@
   import { trackKey, trackRef } from "../lib/trackkey.js";
   import { push } from "svelte-spa-router";
   import { onMount } from "svelte";
-  import { fadeIn, swap } from "../lib/motion.js";
+  import { fadeIn, swap, motionLevel } from "../lib/motion.js";
+  import { tracker, settle, eventTime } from "../lib/gesture.js";
+  import { MINI, miniAxis, miniRelease, miniFollow, miniFade } from "../lib/minigesture.js";
   import {
     player,
     current,
@@ -76,6 +78,130 @@
     if ($current) immersiveOpen.set(true);
   }
 
+  // -- the phone card's swipes (lib/minigesture.js) ---------------------------
+  // Up opens the full-screen player, left is « Suivant », right « Précédent » —
+  // the SAME store commands as the buttons, so the priority and preload rules
+  // are theirs. A tap is never touched: nothing here runs before the browser's
+  // own click, and a finger that stays inside the slop decides nothing. Once a
+  // gesture has an axis it owns the finger; the click a drag may synthesise is
+  // swallowed so it can neither open the player nor hit a button.
+  let slideX = 0; // the sleeve and the names' follow, px
+  let held = false; // a finger holds a claimed gesture (the press scale lets go)
+  /** @type {null | {id: number, x0: number, y0: number, axis: "x" | "y" | null, dir: number, dirY: number, base: number}} */
+  let grip = null;
+  let swallowUntil = 0;
+  const vx = tracker();
+  const vy = tracker();
+  let cancelSlide = null;
+
+  function slideBack(v, damping = 0.85) {
+    cancelSlide?.();
+    if (slideX === 0) return;
+    const end = () => {
+      cancelSlide = null;
+    };
+    cancelSlide = settle({
+      from: slideX,
+      to: 0,
+      velocity: v * 1000,
+      response: 0.3,
+      damping,
+      reduce: $motionLevel !== "full",
+      apply: (x) => (slideX = x),
+      done: end,
+      cancelled: end,
+    });
+  }
+
+  function onCardDown(e) {
+    // A new finger: whatever a previous drag would have synthesised is past, and
+    // this press's own click must land (a tap on play right after a swipe).
+    swallowUntil = 0;
+    if (!mobile || !$current || grip || !e.isPrimary) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    // A finger landing mid-settle takes the content where the spring had it.
+    cancelSlide?.();
+    grip = { id: e.pointerId, x0: e.clientX, y0: e.clientY, axis: null, dir: 0, dirY: 0, base: slideX };
+    const t = eventTime(e);
+    vx.reset();
+    vy.reset();
+    vx.sample(e.clientX, t);
+    vy.sample(e.clientY, t);
+  }
+
+  function onCardMove(e) {
+    const g = grip;
+    if (!g || e.pointerId !== g.id) return;
+    const t = eventTime(e);
+    vx.sample(e.clientX, t);
+    vy.sample(e.clientY, t);
+    const dx = e.clientX - g.x0;
+    const dy = e.clientY - g.y0;
+    if (!g.axis) {
+      g.axis = miniAxis(dx, dy);
+      if (!g.axis) return;
+      g.dir = Math.sign(dx);
+      g.dirY = Math.sign(dy);
+      held = true;
+      // A mouse has no implicit capture: keep its moves once the card owns them.
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* the pointer already left: the next up still ends the gesture */
+      }
+    }
+    if (g.axis === "x") slideX = miniFollow(g.base + dx - g.dir * MINI.SLOP);
+  }
+
+  function onCardUp(e) {
+    const g = grip;
+    if (!g || e.pointerId !== g.id) return;
+    grip = null;
+    if (!g.axis) return; // a tap: the browser's click does the rest, at once
+    held = false;
+    swallowUntil = performance.now() + 600;
+    const v = { x: vx.velocity(), y: vy.velocity() };
+    const act = miniRelease({
+      axis: g.axis,
+      pastX: e.clientX - g.x0 - g.dir * MINI.SLOP,
+      pastY: e.clientY - g.y0 - g.dirY * MINI.SLOP,
+      vx: v.x,
+      vy: v.y,
+    });
+    if (act === "open") openFull();
+    else if (act === "next" || act === "prev") {
+      if (act === "next") player.skipNext();
+      // The title BEFORE, unconditionally, as the cover strip's swipe does
+      // (MobileNowPlaying#onSettled): the « Précédent » button's restart past
+      // 3 s would slide the card back onto the same title.
+      else if ($player.index > 0) player.jump($player.index - 1);
+      else player.prev();
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        /* no haptics here — the title still changed */
+      }
+    }
+    if (g.axis === "x") slideBack(v.x);
+  }
+
+  // A cancel is never a decision (S8): the content goes back, nothing else.
+  function onCardCancel(e) {
+    const g = grip;
+    if (!g || e.pointerId !== g.id) return;
+    grip = null;
+    held = false;
+    if (g.axis) swallowUntil = performance.now() + 600;
+    slideBack(0, 1);
+  }
+
+  function swallowDragClick(e) {
+    if (performance.now() > swallowUntil) return;
+    swallowUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
   // Through `seekTo`, like every other view: the engine chases it on a live
   // stream (performSeek), a remote control sends it to the player it drives.
   function seek(e) {
@@ -103,26 +229,41 @@
 
 <!-- The phone card's whole surface opens the player; `.now` remains the
      keyboard and screen-reader control (this handler only widens the target). -->
-<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-<footer class="player" class:empty={!$current} on:click={cardTap}>
+<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions a11y_no_noninteractive_element_interactions -->
+<footer
+  class="player"
+  class:empty={!$current}
+  class:held
+  on:click|capture={swallowDragClick}
+  on:click={cardTap}
+  on:pointerdown={onCardDown}
+  on:pointermove={onCardMove}
+  on:pointerup={onCardUp}
+  on:pointercancel={onCardCancel}
+>
   <!-- now playing (left / tap to open the immersive view) -->
   <div class="left">
     <button class="now" on:click={openFull} disabled={!$current} aria-label="Ouvrir le lecteur plein écran">
       {#if $current}
-        <Cover src={$current.album?.cover} alt={$current.title} size={mobile ? 44 : 56} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
-        <!-- P15: the bar leaves its empty state with a fade (its own intro, so
-             only the FIRST play animates, not every track). P12: inside it, the
-             title/artist block swaps on the track's STRING key (P7's rule). -->
-        <span class="info" in:fadeIn>
-          {#key trackKey($current)}
-            <span class="txt" in:swap>
-              <span class="t">{$current.title}</span>
-              <!-- While the player is working toward playback, the subtitle line says
-                   WHAT is happening (Chargement…, Nouvel essai…) instead of the artist,
-                   so silence under a "playing" icon is never unexplained. -->
-              <span class="a" class:status={$playbackLabel}>{$playbackLabel || artistLine($current)}</span>
-            </span>
-          {/key}
+        <!-- The sleeve and the names: on a phone they follow a sideways swipe
+             (`--mx`, written by the gesture only; a layout box on desktop). -->
+        <span class="slide" style={slideX ? `--mx:${slideX.toFixed(1)}px; --mo:${miniFade(slideX).toFixed(3)}` : undefined}>
+          <Cover src={$current.album?.cover} alt={$current.title} size={mobile ? 44 : 56} kind={$current.podcast ? "podcast" : "album"} fallbackId={trackRef($current)} eager />
+          <!-- P15: the bar leaves its empty state with a fade (its own intro, so
+               only the FIRST play animates, not every track). P12: inside it, the
+               title/artist block swaps on the track's STRING key (P7's rule). -->
+          <span class="info" in:fadeIn>
+            {#key trackKey($current)}
+              <span class="txt" in:swap>
+                <span class="t">{$current.title}</span>
+                <!-- While the player is working toward playback, the subtitle line says
+                     WHAT is happening (Chargement…, Nouvel essai…) instead of the artist,
+                     so silence under a "playing" icon is never unexplained. The
+                     names are plain words: on the card they open the player. -->
+                <span class="a" class:status={$playbackLabel}>{$playbackLabel || artistLine($current)}</span>
+              </span>
+            {/key}
+          </span>
         </span>
       {:else}
         <span class="ph">Rien en lecture</span>
@@ -272,6 +413,11 @@
     text-align: left;
     color: var(--tx);
     border-radius: 10px;
+  }
+  /* A layout box only off the phone: the sleeve and the names stay `.now`'s
+     own flex items. */
+  .slide {
+    display: contents;
   }
   .now:hover .t {
     text-decoration: underline;
@@ -660,6 +806,28 @@
       gap: 10px;
       padding: 2px 0;
       border-radius: 12px;
+    }
+    /* The card owns its finger: no browser pan or zoom reads a swipe on it
+       (lib/minigesture.js decides; a tap stays the browser's click). */
+    .player {
+      touch-action: none;
+    }
+    .now {
+      overflow: hidden; /* the follow never slides under the transport */
+    }
+    .player.held .now {
+      transform: none; /* a claimed swipe lets go of the press scale */
+    }
+    .slide {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 0;
+      transform: translateX(var(--mx, 0px));
+      opacity: var(--mo, 1);
+      /* The finger and the spring write every frame (gesture.js#settle). */
+      transition: none;
     }
     .now .info {
       gap: 1px;

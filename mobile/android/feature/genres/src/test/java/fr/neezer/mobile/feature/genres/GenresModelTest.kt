@@ -185,6 +185,64 @@ class GenresModelTest {
         assertNotNull(model.state.treeRows)
     }
 
+    /**
+     * « Tout ouvrir » ouvre chaque branche à chaque niveau, « Tout fermer » revient
+     * aux racines : ZÉRO requête (`GenreTree.svelte#expandAll`).
+     */
+    @Test
+    fun expandAllOpensEveryBranchAndCollapseAllKeepsTheRoots() = runTest {
+        val service = FakeGenresService()
+        service.treeEdges = mapOf(
+            "Hardcore" to listOf("Frenchcore", "Gabber", "Hardtek"),
+            "Gabber" to listOf("Early"),
+            "Early" to listOf("Mainstream"),
+            "Hardhouse" to listOf("Hard dance"),
+        )
+        val model = model(service, this)
+        model.open()
+        model.selectTab(GenresCopy.TAB_TREE)
+        advanceUntilIdle()
+        // The tree opens with its roots open: 2 roots, 3 under Hardcore, 1 under Hardhouse.
+        assertEquals(6, model.state.treeRows?.len())
+        service.calls.clear()
+        model.expandAllRows()
+        advanceUntilIdle()
+        assertTrue("« Tout ouvrir » must ask nothing: ${service.calls}", service.calls.isEmpty())
+        assertEquals(
+            setOf("Hardcore", "Hardhouse", "Hardcore/Gabber", "Hardcore/Gabber/Early"),
+            model.state.treeExpanded,
+        )
+        // Hardcore, Frenchcore, Gabber, Early, Mainstream, Hardtek, Hardhouse, Hard dance.
+        assertEquals(8, model.state.treeRows?.len())
+        model.collapseAllRows()
+        advanceUntilIdle()
+        assertTrue(service.calls.isEmpty())
+        assertEquals(setOf("Hardcore", "Hardhouse"), model.state.treeExpanded)
+        assertEquals(6, model.state.treeRows?.len())
+    }
+
+    /** Un cycle (A sous B sous A) ne fait pas tourner « Tout ouvrir » sans fin. */
+    @Test
+    fun expandAllStopsAtACycle() = runTest {
+        val service = FakeGenresService()
+        service.tree = service.tree.copy(roots = listOf("A"))
+        service.treeEdges = mapOf("A" to listOf("B"), "B" to listOf("A"))
+        val model = model(service, this)
+        model.open()
+        model.selectTab(GenresCopy.TAB_TREE)
+        advanceUntilIdle()
+        model.expandAllRows()
+        advanceUntilIdle()
+        assertEquals(setOf("A", "A/B"), model.state.treeExpanded)
+        // A, B, then A again under B, shown but closed.
+        assertEquals(3, model.state.treeRows?.len())
+        assertTrue(service.treeLists < 10)
+        assertTrue(GenresModel.onItsOwnPath("A/B/A", "A"))
+        assertTrue(GenresModel.onItsOwnPath("X/A/B/A", "A"))
+        assertTrue(!GenresModel.onItsOwnPath("A/B", "B"))
+        assertTrue(!GenresModel.onItsOwnPath("A", "A"))
+    }
+
     /** Une écriture d'arbre peint la réponse du serveur, jamais une supposition. */
     @Test
     fun aTreeWritePaintsTheServersAnswer() = runTest {
@@ -303,6 +361,44 @@ class GenresModelTest {
         assertNull(model.state.sheet)
     }
 
+    /**
+     * « Tout cocher » coche chaque titre que le lot peut changer, jamais celui qui
+     * porte déjà le genre ; « Tout décocher » vide ; zéro requête
+     * (`GenreBulkSheet.svelte#setAll`).
+     */
+    @Test
+    fun tickAllSkipsTheTitlesAlreadyWearingTheGenre() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.openBulk(tag = "Frenchcore", scopeLabel = "l'album", tracks = listOf("2001", "2002", "2003"))
+        advanceUntilIdle()
+        service.calls.clear()
+        model.setAllBulk(true)
+        assertEquals(setOf("2002", "2003"), model.state.bulkTicked)
+        model.setAllBulk(false)
+        assertEquals(emptySet<String>(), model.state.bulkTicked)
+        model.setAllBulk(true)
+        model.setBulkOnlyDisagree(true)
+        assertTrue(model.state.bulkOnlyDisagree)
+        // The filter hides rows, it never unticks them: both still go.
+        model.applyBulk()
+        advanceUntilIdle()
+        assertEquals("the ticks cost nothing, the apply one write", 1, service.calls.count { it == "POST /genre/bulk" })
+        assertEquals("POST /genre/bulk", service.calls.first())
+        assertEquals(listOf(listOf("2002", "2003") to "Frenchcore"), service.applied)
+        assertTrue("closing resets the filter", !model.state.bulkOnlyDisagree)
+    }
+
+    /** Avant l'aperçu, « Tout cocher » ne coche rien (aucune ligne à cocher). */
+    @Test
+    fun tickAllBeforeThePreviewDoesNothing() = runTest {
+        val service = FakeGenresService()
+        val model = model(service, this)
+        model.setAllBulk(true)
+        assertEquals(emptySet<String>(), model.state.bulkTicked)
+        assertTrue(service.calls.isEmpty())
+    }
+
     /** Règle 1 : l'écran transmet le drapeau au noyau, tel quel. */
     @Test
     fun theYieldingFlagReachesTheCore() = runTest {
@@ -404,6 +500,35 @@ class GenresModelTest {
         assertEquals("« Premier titre » étiqueté ${other.name}", toasts.last())
         assertEquals(1, done)
         assertEquals(null, model.state.sheet)
+    }
+
+    /**
+     * [20] A row UUID's chip re-reads its verdict (`GenreTagSheet.svelte#apply`
+     * → `refreshVerdict`): the write, then `GET /analysis/<uuid>`, through the
+     * sheet's own port. Old: the studio's `label`, no re-read.
+     */
+    @Test
+    fun aRowsChipRereadsItsVerdictLikeTheWeb() = runTest {
+        val service = FakeGenresService()
+        service.seedRanking()
+        val model = GenresModel(
+            service = service,
+            scope = this,
+            io = UnconfinedTestDispatcher(testScheduler),
+            toast = {},
+            onSheetDone = {},
+        )
+        val row = "55555555-5555-4555-8555-555555555555"
+        model.openSheet(row, "Mon titre")
+        advanceUntilIdle()
+        val first = model.state.sheetRanked.first()
+        model.sheetLabel(first.id.toLong())
+        advanceUntilIdle()
+        assertEquals(
+            listOf("GET /genre/track/$row", "POST /genre/label", "GET /analysis/$row"),
+            service.calls,
+        )
+        assertEquals(listOf(row to first.id.toLong()), service.labels)
     }
 
     /**

@@ -5,7 +5,9 @@
 //! (`docs/agents/desktop.md`, *Streams*; `docs/agents/mobile.md`, *MB3b*):
 //!
 //! - **The setting** is one of five: `Auto`, Opus 320, Opus 128, Opus 64, FLAC.
-//!   `Auto` is the default, and it is the ONLY one that moves.
+//!   `FLAC` is the default, the web player's own (`stores.js#quality`): a fresh
+//!   phone asks `/api/stream/<id>` with no `q`, exactly as the SPA does
+//!   (docs/parity/04-playback.md A1/A2). `Auto` is the ONLY one that moves.
 //! - **The ladder** starts at 320 and steps down per measured stream
 //!   throughput — an EWMA over the last three streams: **≥ 600 kB/s → 320,
 //!   ≥ 200 → 128, below → 64** — and a metered network caps it at
@@ -27,14 +29,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The quality the person asked for. `Auto` follows the measured ladder.
+/// The quality the person asked for. `Auto` follows the measured ladder;
+/// `Flac`, the default, is the web's (`stores.js#quality` = `"FLAC"`, which
+/// `api.js#streamUrl` sends as no `q` at all).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Quality {
-    #[default]
     Auto,
     Opus320,
     Opus128,
     Opus64,
+    #[default]
     Flac,
 }
 
@@ -204,10 +208,13 @@ pub struct AudioSettings {
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
-            quality: Quality::Auto,
+            // The web's defaults (`stores.js`): FLAC (no `q` on the wire) and
+            // the silence trim ON (`fade.trim`), so a fresh phone sends what a
+            // fresh browser sends for the same tap.
+            quality: Quality::Flac,
             crossfade_s: 0.0,
             skip_fade_s: default_skip_fade_s(),
-            trim_silence: false,
+            trim_silence: true,
             trim_db: default_trim_db(),
             normalization: Normalization::Off,
             eq_db: vec![0.0; BANDS],
@@ -450,7 +457,12 @@ mod tests {
     /// can only LOWER the ask (a Wi-Fi ceiling never raises a 64).
     #[test]
     fn auto_follows_the_ladder_and_a_ceiling_only_lowers() {
-        let mut settings = AudioSettings::default();
+        // The default is the web's FLAC; the ladder is Auto's.
+        assert_eq!(AudioSettings::default().quality, Quality::Flac);
+        let mut settings = AudioSettings {
+            quality: Quality::Auto,
+            ..AudioSettings::default()
+        };
         let mut ladder = Ladder::new();
         assert_eq!(
             settings.effective(ladder.bytes_per_s(), false),

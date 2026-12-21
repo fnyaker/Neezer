@@ -127,7 +127,7 @@ fun ShareSheet(
                     when (state.mode) {
                         ShareSheetModel.Mode.Link -> LinkPane(state, actions)
                         ShareSheetModel.Mode.Clip -> ClipPane(model, state.clip, actions, wide)
-                        ShareSheetModel.Mode.Full -> FullPane(model, state, actions)
+                        ShareSheetModel.Mode.Full -> FullPane(model, state, actions, wide)
                     }
                 }
             }
@@ -331,12 +331,20 @@ private fun LinkPane(state: ShareSheetModel.State, actions: ShareSheetActions) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FullPane(model: ShareSheetModel, state: ShareSheetModel.State, actions: ShareSheetActions) {
+private fun FullPane(
+    model: ShareSheetModel,
+    state: ShareSheetModel.State,
+    actions: ShareSheetActions,
+    wide: Boolean,
+) {
     val colors = Sillon.colors
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
+        // The web's « Fichier complet » draws the timeline too, and previews the
+        // whole title from the playhead.
+        WaveCard(clip = state.clip, actions = actions, wide = wide)
         val what = if (state.podcast) "Épisode complet" else "Titre complet"
         val length = model.row.durationS.toInt()
         Text(

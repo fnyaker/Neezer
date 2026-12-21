@@ -1,0 +1,26 @@
+{
+  "action": "settings/accounts-auto",
+  "web": "webapp/src/components/MyAccounts.svelte:184 toggleAuto → api.setAccountAuto",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/me/accounts/937fe40e-1d31-406d-848a-29d1bc74c429",
+      "q": {},
+      "b": [
+        "auto"
+      ],
+      "h": {}
+    }
+  ]
+}

@@ -366,6 +366,10 @@ browser's did. So a parity claim is a CONTRACT:
   both halves compare the sorted lines (`sortedLines` in `run.mjs`, `common/mod.rs`). The order
   between lanes is then NOT proven. A contract that holds a cursor needs a fixed-clock seed
   (`perf_api.py --history-events N`, listens dated 2025-06-01).
+- **A failure contract forces a 500, never a 503** (lot z6): the web retries a GET 4× on 502/503/504 and
+  native 3×, so the two sequences cannot match on a 503 (`podcasts/open-show-failed`).
+- **A fault cannot carry `Retry-After`** (`tools/wirelog.py#Faults` has no header): a 429 retry-once path
+  has no contract and is proven on the JVM only, until the fault rule can send the header.
 - **A cold contract clears the browser cache first**: CDP `Network.clearBrowserCache` before
   recording (`actions/search.mjs`); otherwise every line carries `If-None-Match` from the boot
   while a fresh device has none (nz-api validators live in memory).

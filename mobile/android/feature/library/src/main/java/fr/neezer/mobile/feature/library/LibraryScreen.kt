@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.drawBehind
@@ -61,9 +62,11 @@ import fr.neezer.mobile.designsystem.NzIconButton
 import fr.neezer.mobile.designsystem.NzItemSpecs
 import fr.neezer.mobile.designsystem.NzPaneEnter
 import fr.neezer.mobile.designsystem.NzRadius
+import fr.neezer.mobile.designsystem.NzScrollTopOnReselect
 import fr.neezer.mobile.designsystem.NzSheet
 import fr.neezer.mobile.designsystem.NzSkeletonKind
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzTabReselect
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.Skeleton
 import fr.neezer.mobile.designsystem.nzPaneEnter
@@ -98,6 +101,8 @@ class LibraryActions(
     val reverseLeaf: (LibraryLeaf) -> Unit = {},
     val playLeaf: (LibraryLeaf) -> Unit = {},
     val shuffleFavorites: () -> Unit = {},
+    /** « Mélanger » on the files and downloads leaves: the whole list, shuffled once. */
+    val shuffleLeaf: (LibraryLeaf) -> Unit = {},
     /** « Exporter » of the favourites: the export sheet on `favorites:me` (`Library.svelte`). */
     val openExport: () -> Unit = {},
     val playFrom: (TrackRow) -> Unit = {},
@@ -108,6 +113,7 @@ class LibraryActions(
     /** The heart of a row: like / unlike in one tap (`TrackRow.svelte`'s `.fav`). */
     val like: ((TrackRow) -> Unit)? = null,
     val filterArtists: (String) -> Unit = {},
+    val filterAlbums: (String) -> Unit = {},
     val sortArtists: (ArtistSort) -> Unit = {},
     val openArtist: (String) -> Unit = {},
     val openAlbum: (String) -> Unit = {},
@@ -192,6 +198,8 @@ fun LibraryScreen(
 ) {
     val colors = Sillon.colors
     val listState = rememberLazyListState()
+    // Biblio tapped again while shown: back to the top (`NzTabReselect`, the web's `lib/retap.js`).
+    NzScrollTopOnReselect(NzTabReselect.LIBRARY, listState)
     var sectionMenu by remember { mutableStateOf<SectionView?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     var newPlaylistSheet by remember { mutableStateOf(false) }
@@ -222,12 +230,14 @@ fun LibraryScreen(
     val downloadedWindow = if (downloadedRows != null) windowFor(downloadedRows) else null
     val unavailableRows = state.unavailableRows
     val unavailableWindow = if (unavailableRows != null) windowFor(unavailableRows) else null
+    val dislikeRows = state.dislikeRows
+    val dislikeWindow = if (dislikeRows != null) windowFor(dislikeRows) else null
     val listWindow: ListWindow? = when (state.leaf) {
         LibraryLeaf.Favorites -> favoritesWindow
         LibraryLeaf.Local -> localWindow
         LibraryLeaf.Downloaded -> downloadedWindow
         LibraryLeaf.Unavailable -> unavailableWindow
-        LibraryLeaf.Dislikes -> null // a short card, drawn whole (`DislikedSection`)
+        LibraryLeaf.Dislikes -> dislikeWindow
         else -> null
     }
     if (listWindow != null) {
@@ -702,8 +712,19 @@ private fun LeafTools(
                         )
                     }
                 }
+                // The web's `.count` (« 12 artistes »): the followed list, not the search.
+                if (state.artistRows.isNotEmpty()) MonoLine(plural(state.artistRows.size, "artiste", "artistes"))
             }
-            LibraryLeaf.Albums -> Unit
+            LibraryLeaf.Albums -> if (state.albumRows.isNotEmpty()) {
+                // `Library.svelte`'s albums `.tools`: the search and the count.
+                NzSearchField(
+                    value = state.albumQuery,
+                    onValueChange = actions.filterAlbums,
+                    placeholder = "Rechercher un album…",
+                    label = "Rechercher un album",
+                )
+                MonoLine(plural(state.albumRows.size, "album", "albums"))
+            }
             LibraryLeaf.Playlists -> {
                 if (!state.organizing) {
                     NzSearchField(
@@ -720,14 +741,23 @@ private fun LeafTools(
                 // the search's (`{local.length} fichiers`).
                 val count = state.totalOf(LibraryLeaf.Local)
                 if (count > 0) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // « Tout lire », « Mélanger » and the count wrap, as the
+                    // favourites' row does: three items do not fit 320 dp on one line.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         NzPlayAllButton(
                             context = ListContext(LibraryModel.CONTEXT_LOCAL, LibraryModel.CONTEXT_LOCAL),
                             onPlay = { actions.playLeaf(LibraryLeaf.Local) },
                             label = "Tout lire",
+                        )
+                        NzButton(
+                            text = "Mélanger",
+                            onClick = { actions.shuffleLeaf(LibraryLeaf.Local) },
+                            glyph = NzGlyph.Shuffle,
+                            kind = NzButtonKind.Ghost,
                         )
                         MonoLine(plural(count, "fichier", "fichiers"))
                     }
@@ -738,14 +768,23 @@ private fun LeafTools(
             LibraryLeaf.Downloaded -> {
                 val count = state.totalOf(LibraryLeaf.Downloaded)
                 if (count > 0) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // « Tout lire », « Mélanger » and the count wrap, as the
+                    // favourites' row does: three items do not fit 320 dp on one line.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         NzPlayAllButton(
                             context = ListContext(LibraryModel.CONTEXT_DOWNLOADS, LibraryModel.CONTEXT_DOWNLOADS),
                             onPlay = { actions.playLeaf(LibraryLeaf.Downloaded) },
                             label = "Tout lire",
+                        )
+                        NzButton(
+                            text = "Mélanger",
+                            onClick = { actions.shuffleLeaf(LibraryLeaf.Downloaded) },
+                            glyph = NzGlyph.Shuffle,
+                            kind = NzButtonKind.Ghost,
                         )
                         MonoLine("${plural(count, "titre", "titres")} · hors-ligne")
                     }
@@ -874,7 +913,7 @@ private fun LazyListScope.leaf(
         LibraryLeaf.Albums -> {
             val failure = state.failure
             val loaded = state.albums is ScreenState.Ready
-            val albums = state.albumRows
+            val albums = state.shownAlbums
             when {
                 failure != null && !loaded -> item(key = "fail") {
                     LoadFailed(
@@ -886,6 +925,14 @@ private fun LazyListScope.leaf(
                 }
                 !loaded -> item(key = "skeleton") {
                     Skeleton(kind = NzSkeletonKind.Shelf, modifier = side)
+                }
+                albums.isEmpty() && state.albumQuery.isNotBlank() -> item(key = "none") {
+                    Text(
+                        text = "Aucun album ne correspond à « ${state.albumQuery} ».",
+                        style = Sillon.type.bodySmall,
+                        color = Sillon.colors.dim,
+                        modifier = side,
+                    )
                 }
                 albums.isEmpty() -> item(key = "empty") {
                     EmptyState(
@@ -1074,15 +1121,14 @@ private fun LazyListScope.leaf(
                         modifier = side,
                     )
                 }
-                else -> item(key = "dislikes") {
-                    DislikedSection(
-                        rows = rows,
-                        busy = state.busy != null,
-                        onRemove = actions.removeDislike,
-                        onMore = actions.more,
-                        modifier = Modifier.nzPaneEnter(pane),
-                    )
-                }
+                window != null -> dislikedRows(
+                    window = window,
+                    busy = state.busy != null,
+                    onRemove = actions.removeDislike,
+                    onMore = actions.more,
+                    pane = pane,
+                    specs = specs,
+                )
             }
         }
         LibraryLeaf.History -> Unit
@@ -1323,9 +1369,9 @@ private fun <T> LazyListScope.gridItems(
 /**
  * « Je n'aime pas » (`DislikedTracks.svelte`) as its own card.
  *
- * The SPA draws it in Réglages → Découverte; the phone's library keeps it as a
- * leaf, and MB16's Réglages can place this very composable without a second copy.
- * The list is short by nature, so it is drawn whole rather than windowed.
+ * The SPA draws it in Réglages → Découverte; the phone's library draws it as a
+ * windowed leaf ([dislikedRows]), and MB16's Réglages can place this card, which
+ * draws every row: use it only where the list is known to be short.
  */
 @Composable
 fun DislikedSection(
@@ -1335,9 +1381,8 @@ fun DislikedSection(
     onMore: (TrackRow) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = Sillon.colors
     val window = windowFor(rows)
-    // Nothing else reports a viewport for this short card (no `ReportWindow`): the
+    // Nothing else reports a viewport for this card (no `ReportWindow`): the
     // window loads its pages here, or every row stays « not loaded » and is skipped.
     LaunchedEffect(window) {
         window.onVisible(0, (window.len - 1).coerceAtLeast(0), false)
@@ -1350,48 +1395,103 @@ fun DislikedSection(
     ) {
         for (index in 0 until window.len) {
             val row = window.rowAt(index) ?: continue
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(vertical = NzSpacing.xxs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
-            ) {
-                fr.neezer.mobile.designsystem.CoverImage(
-                    url = row.cover,
-                    sizeDp = 44.dp,
-                    seed = row.id,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = row.title,
-                        style = Sillon.type.body,
-                        color = colors.tx,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = row.artists,
-                        style = Sillon.type.bodySmall,
-                        color = colors.dim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                NzButton(
-                    text = "Retirer",
-                    onClick = { onRemove(row) },
-                    kind = NzButtonKind.Ghost,
-                    enabled = !busy,
-                )
-                NzIconButton(
-                    glyph = NzGlyph.More,
-                    contentDescription = "Plus d'actions pour ${row.title}",
-                    onClick = { onMore(row) },
-                )
-            }
+            DislikedRow(row = row, busy = busy, onRemove = onRemove, onMore = onMore)
         }
+    }
+}
+
+/**
+ * The library's « Je n'aime pas » leaf, one lazy item per title: a person who
+ * dismissed a thousand titles composes the dozen on screen, not a thousand in
+ * one item (rule 4). The leaf's `ReportWindow` loads the pages the viewport
+ * shows, as on the favourites; a row not loaded yet is a skeleton row.
+ */
+internal fun LazyListScope.dislikedRows(
+    window: ListWindow,
+    busy: Boolean,
+    onRemove: (TrackRow) -> Unit,
+    onMore: (TrackRow) -> Unit,
+    pane: NzPaneEnter,
+    specs: NzItemSpecs,
+) {
+    val enter = Modifier.nzPaneEnter(pane)
+    items(window.len, key = { index -> window.rowAt(index)?.key ?: "pending-$index" }) { index ->
+        val row = window.rowAt(index)
+        if (row == null) {
+            SkeletonRow(modifier = enter)
+        } else {
+            DislikedRow(
+                row = row,
+                busy = busy,
+                onRemove = onRemove,
+                onMore = onMore,
+                modifier = enter
+                    .animateItem(specs.fadeIn, specs.placement, specs.fadeOut)
+                    .padding(horizontal = NzSpacing.pageX),
+            )
+        }
+    }
+}
+
+/** One title of « Je n'aime pas »: sleeve, title, artist, « Retirer » and « ⋯ ». */
+@Composable
+private fun DislikedRow(
+    row: TrackRow,
+    busy: Boolean,
+    onRemove: (TrackRow) -> Unit,
+    onMore: (TrackRow) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Sillon.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            // The Réglages copy's gesture (`SettingsSections.DislikeRow`): the list
+            // plays nothing, so a tap AND a long press open the title's menu, where
+            // « Retirer de « Je n'aime pas » » and « Aller à l'artiste » are; a row
+            // that ignores a tap reads as dead.
+            .combinedClickable(
+                role = Role.Button,
+                onClick = { onMore(row) },
+                onLongClick = { onMore(row) },
+                onLongClickLabel = "Plus d'actions pour ${row.title}",
+            )
+            .padding(vertical = NzSpacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        fr.neezer.mobile.designsystem.CoverImage(
+            url = row.cover,
+            sizeDp = 44.dp,
+            seed = row.id,
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = row.title,
+                style = Sillon.type.body,
+                color = colors.tx,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // Each name opens ITS artist, as on every other title row.
+            fr.neezer.mobile.designsystem.NzArtistLine(
+                row = row,
+                style = Sillon.type.bodySmall,
+                color = colors.dim,
+            )
+        }
+        NzButton(
+            text = "Retirer",
+            onClick = { onRemove(row) },
+            kind = NzButtonKind.Ghost,
+            enabled = !busy,
+        )
+        NzIconButton(
+            glyph = NzGlyph.More,
+            contentDescription = "Plus d'actions pour ${row.title}",
+            onClick = { onMore(row) },
+        )
     }
 }
 

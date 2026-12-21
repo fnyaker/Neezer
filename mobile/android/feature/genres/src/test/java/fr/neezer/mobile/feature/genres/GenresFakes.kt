@@ -195,6 +195,12 @@ class FakeGenresService(
         labels += reference to tag
     }
 
+    /** The sheet's chip: the same write, then the verdict re-read of a row UUID. */
+    override suspend fun sheetLabel(reference: String, tag: Long?) {
+        label(reference, tag)
+        if (UUID_SHAPE.matches(reference)) calls += "GET /analysis/$reference"
+    }
+
     override suspend fun createTag(name: String, color: String?, archetype: String?): GenreStudio {
         calls += "POST /genre/tags"
         fail("tag")
@@ -236,8 +242,28 @@ class FakeGenresService(
         return tree
     }
 
-    override fun treeList(expanded: List<String>, query: String): TreeRows =
-        FakeTreeRows(treeRows)
+    override fun treeList(expanded: List<String>, query: String): TreeRows {
+        treeLists += 1
+        lastExpanded = expanded.toSet()
+        val edges = treeEdges ?: return FakeTreeRows(treeRows)
+        // The nucleus's flattening (`view::tree_rows`), for the tests that need
+        // rows to follow `expanded`: a closed row hides its children.
+        val out = mutableListOf<TrackRow>()
+        fun walk(name: String, parent: String?, path: String, depth: UInt) {
+            val kids = edges[name].orEmpty()
+            val open = path in expanded
+            out += treeRow(name, parent, depth, kids.size.toUInt(), open, kids.isNotEmpty())
+                .copy(key = path)
+            if (open) for (kid in kids) walk(kid, name, "$path/$kid", depth + 1u)
+        }
+        for (root in tree.roots) walk(root, null, root, 0u)
+        return FakeTreeRows(out)
+    }
+
+    /** Parent → enfants : quand il est posé, [treeList] suit `expanded` comme le noyau. */
+    var treeEdges: Map<String, List<String>>? = null
+    var treeLists = 0
+    var lastExpanded: Set<String> = emptySet()
 
     override suspend fun treeAdd(child: String, parent: String, weight: Double): GenreTree {
         calls += "POST /genre/tree/edge"
@@ -829,3 +855,5 @@ class FakeGenreFiles(
         discardedDocuments += ref
     }
 }
+
+private val UUID_SHAPE = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")

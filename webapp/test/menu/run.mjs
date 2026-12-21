@@ -45,10 +45,10 @@ const TRACK = [
   "Aller à l'artiste",
   "Aller à l'album",
 ];
-const ENTITY_ALBUM = ["Lire", "Ouvrir", "Télécharger"];
-const ENTITY_PLAYLIST = ["Lire", "Ouvrir", "Télécharger"];
+const ENTITY_ALBUM = ["Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger"];
+const ENTITY_PLAYLIST = ["Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger"];
 const ENTITY_ARTIST = ["Lire", "Ouvrir", "Suivre"];
-const EPISODE = ["Lire ensuite", "Ajouter à la file", "Partager…", "Télécharger", "Ouvrir le podcast"];
+const EPISODE = ["Lire ensuite", "Ajouter à la file", "Marquer comme écouté", "Partager…", "Télécharger", "Ouvrir le podcast"];
 const PODCAST = ["S'abonner et ouvrir", "S'abonner"];
 
 const browser = await chromium.launch();

@@ -205,7 +205,9 @@ impl<'a> Store<'a> {
             "OPUS_320" => Quality::Opus320,
             "OPUS_256" | "OPUS_192" | "OPUS_128" => Quality::Opus128,
             "OPUS_64" => Quality::Opus64,
-            _ => Quality::Auto,
+            "AUTO" => Quality::Auto,
+            // Nothing chosen: the web's own default (`stores.js#quality`).
+            _ => Quality::Flac,
         };
         AudioSettings {
             quality,
@@ -377,19 +379,25 @@ mod tests {
             .expect("stored");
         assert_eq!(store.load_audio().quality, Quality::Opus128);
 
-        // A word no rung matches is `Auto`, never a failure to launch.
+        // A word no rung matches is the web's default, FLAC (`stores.js#quality`),
+        // never a failure to launch; the native `AUTO` the card wrote stays Auto.
         core.cache()
             .kv()
             .set("player.quality", &serde_json::json!("MP3"))
+            .expect("stored");
+        assert_eq!(store.load_audio().quality, Quality::Flac);
+        core.cache()
+            .kv()
+            .set("player.quality", &serde_json::json!("AUTO"))
             .expect("stored");
         assert_eq!(store.load_audio().quality, Quality::Auto);
 
         // Once the player saved its own settings, they WIN: the migration never
         // overwrites a real choice made after the upgrade.
         store.save_audio(&AudioSettings {
-            quality: Quality::Flac,
+            quality: Quality::Opus320,
             ..AudioSettings::default()
         });
-        assert_eq!(store.load_audio().quality, Quality::Flac);
+        assert_eq!(store.load_audio().quality, Quality::Opus320);
     }
 }

@@ -28,12 +28,15 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `NC player/mod.rs#load` l.1984 → `prime` l.2432: BLOCKING before open: POST `/gains` (current + 7, `PRIME_WINDOW=8`, User lane, when normalization≠off, always asked, gain in lists ignored `Entry.gain=None`, memory only), GET `/audio/edges/<id>?db=` (User lane for current, Prefetch for next) when trim on; then `source.rs#ServerOpener::open` l.122 → `GET /api/stream/<ref>?q=OPUS_320` (Auto default, `quality.rs`; ≥600 kB/s→320, ≥200→128, else 64).
 - **Status**: DIFFERENT. (1) default quality: web FLAC (no `q`), native Auto → `q=OPUS_320`; (2) native blocks the stream open on gains+edges round trips, web does not; (3) native asks gains for ids web already has cached/in lists, no persistence; (4) no initial `Range: bytes=0-`.
 - **Proven by**: none for the sequence. `real_head.rs` covers only the head path (A3).
+- Status (2026-12-21, lot 3): **SAME** — `GET /api/stream/<id>` with no `q` (FLAC), then the bounds of current + next `?db=-45` beside the start, the next's head/whole [bg], `POST /download`. Proven by: contract `playback/tap`, `wire_playback.rs::a_tap_sends_what_the_web_sends` (first sound 31–41 ms after the tap, 1 request before it; old code 90 ms, the preload stream sent before the tapped one, `q=OPUS_320` on every stream). Residual: no initial `Range`.
+- Burst guard (lot 3): `BURST_SETTLE_S` = 0.3 — a manual start of a different title within 300 ms of the previous one waits up to 300 ms, and a newer tap cancels it; a lone tap or the first of a burst never waits (Android `ViewConfiguration.getDoubleTapTimeout`, 300 ms). Proven by: in-crate `skip::a_burst_of_next_plays_only_the_last_row_asked` (0 titles fetched or heard in between, last title audible 715 ms after the last tap; was 1 068 ms, and 2 820 ms on the reported bug).
 
 ### A2. Quality / format choice
 - **Web**: `lib/stores.js#quality` default `"FLAC"`; options FLAC/OPUS_320/256/192/128/64, no Auto. `q` query as above (FLAC omitted).
 - **Native**: `quality.rs` Auto default; AUD `source.rs` maps Flac → no `q`, `OPUS_320/128/64`; no 256/192; metered cap; EWMA of 3 streams. `promotable/effective_quality/quality_locked` l.3834–3880.
 - **Status**: DIFFERENT (Auto = NATIVE-ONLY ladder; 256/192 MISSING natively).
 - **Proven by**: none against web.
+- Status (lot 3): **SAME** default (FLAC, no `q`: `Quality::default()` and `AudioSettings::default()` are FLAC with trim on; a stored "AUTO" is kept, other unknown values migrate to Flac). Auto stays a NATIVE-ONLY choice; the metered cap (Opus128) stays native-only; 256/192 MISSING.
 
 ### A3. Head (first 6 s) fast start + handover
 - **Web**: only in browser (not on the native-element WebView). `startHeadHandover` l.1038: `GET /stream/<id>/head` (bg header via `fetchYielding` from `prefetchHead` playcache l.206, OggS check) done earlier; on tap plays blob, opens rest on idle element `GET /api/stream/<ref>?start=5.700`, non-bg, 8 s abandon; `finishHead` l.1155 at the handover → `?start=6.000`.
@@ -76,12 +79,14 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `prime` (A1): current User lane, next Prefetch lane (adds `X-NS-Background:1`); memory only.
 - **Status**: DIFFERENT (timing blocking, bg header on next, cache).
 - **Proven by**: none.
+- Status (lot 3): **SAME** timing and lane (after the start, User lane, no bg header, not waited for; contracts `playback/tap`, `playback/next`). Residual: no cross-launch cache (the web keeps `localStorage audio.edges.v3`).
 
 ### A10. Gains / ReplayGain
 - **Web**: `maybePrimeGains` window 9 ids (`GAIN_WINDOW=8`), POST `/gains` `{ids}` only unknown ids, IndexedDB (7 d null TTL), `track.gain` in lists = zero request.
 - **Native**: `prime` window current+7, POST `/gains`, always asked, no persistence; `track_gains` ENT l.112.
 - **Status**: DIFFERENT.
 - **Proven by**: none.
+- Status (lot 3): **DIFFERENT (narrower)** — gains asked async (`Job::Gains`, 2 s late grace `GAIN_LATE_GRACE_S`), only the unknown ids of the moved window (`regain_window`). Residual: no disk cache, the list rows' `track.gain` unused. Proven by: in-crate audio/rules tests.
 
 ### A11. Analysis verdict (genre/tempo)
 - **Web**: VERDICT rung `primeAnalyses` (`lib/analysis.js` l.295): `POST /analyses {ids}`, poll delays [1500,3000,6000,12000,25000], TTL 24 h, MISS 5 min, REASK 10 min, generation check `trackAnalyses([])` after 30 s. `GET /analysis/<id>` only for GenreTagSheet.
@@ -111,22 +116,26 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Web**: `runPrefetch` waits for `playable` (re-poll 2 s) then `prefetchHead(upcoming[0])` (browser only): `GET /stream/<id>/head` + `X-NS-Background:1`, `fetchYielding` (Range resume ×3, waits 1/3/8 s, 256 KiB earned).
 - **Native**: `head.rs`/`warm.rs` row 0 on Prefetch lane, head before whole file.
 - **Status**: SAME. **Proven by**: `real_head.rs` (SEQUENCE+flags).
+- Status (lot 3): **SAME** — contracts `playback/tap`, `playback/next`.
 
 ### A16. Next-track whole-file prefetch
 - **Web**: `PREFETCH_DELAY=3000`, `prefetchTrack`/`fetchPrefetch` (`PREFETCH_ATTEMPTS=4`, 503 → wait `Retry-After` clamp 2–30 s, 5 s default), `X-NS-Background:1`; budget 0.75× cache; afterwards `cacheCover` (bg) + `primeGain` + `primeAnalyses([id])`; yields by Range resume.
 - **Native**: `warm.rs` `START_DELAY 3 s` after playable, `ATTEMPTS 4`, Retry-After clamp 2–30, `BUDGET 0.75`; row 0 Prefetch lane, later rows Bulk lane; no cover/gain/analysis after; yields by abort+restart (no Range resume).
 - **Status**: DIFFERENT in detail (post-prefetch extras absent, resume mechanism, delay anchor), same core.
 - **Proven by**: `real_head.rs` partially (next-row-not-on-device); in-crate preload/warm tests (COUNT).
+- Status (lot 3): **SAME** — contracts `playback/tap`, `playback/next`.
 
 ### A17. Archive-ahead `POST /download {ids:[next], why:"prefetch"}`
 - **Web**: `ARCHIVE_DELAY=4000` (Player ~3965–4040), regardless of `prefetchEnabled`.
 - **Native**: `arm_archive` l.3432 / `archive_next` l.3457: 4000 ms, online, not downloaded, once per next row.
 - **Status**: SAME. **Proven by**: rules.rs `the_next_row_is_archived_once_four_seconds_after_it_became_next` (l.2438, asserts body); `real_replace.rs` (1 request, COUNT).
+- Status (lot 3): **SAME** — `POST /download` after 4 s, inside both contracts.
 
 ### A18. Early voice preload of next row (gapless)
 - **Web**: crossfade incoming element loads ≈ fade+4 s before the end (`maybeCrossfade` l.2771, `XFADE_PRELOAD=4`, `armCrossfade` l.2797, `resolveSource head:false`): plain `GET /api/stream/<ref>` non-bg.
 - **Native**: AUD `engine.rs#preload_next` l.818 at row START, Prefetch lane (bg header), 512 KiB cap.
 - **Status**: NATIVE-ONLY early request (and bg header) — different from web timing. **Proven by**: `real_head.rs` (no extra request for a next row already on device), in-crate preload.rs.
+- Status (lot 3): **SAME** — no early network voice: the next voice opens from the warm on-device copy, or `PRELOAD_LEAD_S` (20 s) + the crossfade before the end. Proven by: contract `playback/next` (« Suivant » onto a preloaded title sounds 170–218 µs after the tap, 0 stream requests); in-crate `preload::the_next_voice_waits_for_the_end_of_the_row_or_its_copy`.
 
 ### A19. Crossfade / skip-crossfade
 - **Web**: `armCrossfade` l.2797, `startSkipCrossfade` l.2927, `onEnded` l.3696; same stream URL grammar.
@@ -143,6 +152,7 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `perform` NC l.1893 ReportListen; ListenOutbox `listen.rs`: sent after next row sounds or 3 s `LISTEN_DEFER`, one attempt, 0-s listens of rows that never sounded dropped; payload `{id, listened, next_id, context{kind,id,title,artist:None}, shuffle}`; API `send_none` POST.
 - **Status**: DIFFERENT (minor: zero-listen rule, context shape, timing, no keepalive equivalent).
 - **Proven by**: in-crate listen tests (COUNT/body), none vs web.
+- Status (lot 3): **SAME** keys `{context,id,listened,next_id,shuffle}` (contract `playback/next`). Residual: the values (0 s rule, context object).
 
 ### A22. Scrobble / now-playing / server queue sync
 - Neither side sends any. Queue persistence: web `localStorage player.session`; native local DB every 5 s (`persist_when` l.3554, `PERSIST_EVERY_MS 5000`, `persist.rs`).
@@ -153,6 +163,7 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Native**: `report_progress` NC l.3514 every 15 s playing, forced on pause/quit; `listen.rs` push via `block_on` (blocks the worker); offline → `pending_progress`, flush backoff 2·2^n s cap 60 s, batches of 25.
 - **Status**: SAME route/body/thresholds; DIFFERENT in blocking behaviour and offline queue.
 - **Proven by**: none for requests.
+- Status (lot 3): a failed position write is re-sent after 3 s and leaving the foreground forces one write (see 05 row 22). Verdict stays **DIFFERENT** (blocking `block_on`, offline queue).
 
 ### A24. Autoplay top-up
 - **Web**: `ensureUpcoming` l.3912: when `index >= queue.length-3`, min gap 5 s, "exhausted" memo, autoplay setting; `POST /radio/next` `{seed, recent, skipped, exclude}` (`nextBatch` l.3874).
@@ -176,18 +187,18 @@ Columns: **Web** (entry, requests, ladder, cache) · **Native** (fn, requests) �
 - **Status**: DIFFERENT (mechanism). **Proven by**: `real_head.rs` for background-yield only.
 
 ## 2. Counts
-Actions inventoried: **27**.
-SAME: 7 (A3, A15, A17, A22, A26, A13*, A6*) — * route/conditions same, trigger UNSURE/differs.
-DIFFERENT: 16 (A1, A2, A4, A5, A7, A8, A9, A10, A11, A12, A16, A21, A23, A24, A25, A27).
+Actions inventoried: **27**. Recounted after lot 3 (2026-12-21) from the Status lines.
+SAME: 13 (A1, A2, A3, A6*, A9, A13*, A15, A16, A17, A18, A21, A22, A26) — * route/conditions same, trigger UNSURE/differs.
+DIFFERENT: 11 (A4, A5, A7, A8, A10, A11, A12, A23, A24, A25, A27).
 MISSING: 2 (A20, A14 artist-about).
-NATIVE-ONLY: 1 (A18).
+NATIVE-ONLY: 0.
 UNSURE: 1 (A19).
-(A2 also carries NATIVE-ONLY Auto and MISSING 256/192.)
+(Before lot 3: SAME 7, DIFFERENT 16, MISSING 2, NATIVE-ONLY 1, UNSURE 1. A2 still carries the NATIVE-ONLY Auto choice and MISSING 256/192.)
 
 ## 3. Top divergences by risk
-1. Default quality: native Auto sends `?q=OPUS_320`/128/64 where web sends no `q` (FLAC). Different bytes, archive/transcode path.
+1. ~~Default quality~~ **FIXED lot 3** (FLAC, no `q`). Was: native Auto sends `?q=OPUS_320`/128/64 where web sends no `q` (FLAC). Different bytes, archive/transcode path.
 2. Generic errors: native retries 3× with a 12 s answer timeout (also on POST) and skips 4xx at once without probing; web retries 4× with a 30 s deadline, no POST timeout, and probes in parallel. A 404 never marks a track unavailable natively.
-3. Track start blocks on POST `/gains` + GET `/audio/edges` (User lane) natively, non-blocking on web; gains never cached.
+3. ~~Track start blocks on POST `/gains` + GET `/audio/edges` (User lane) natively, non-blocking on web; gains never cached.~~ **FIXED lot 3** (bounds beside the start, gains async; gains still not cached).
 4. Restore-on-launch opens a stream while paused natively; web sends nothing (`preload="none"`).
 5. Seek chase: `/ready` handling (no 409/400/5xx cases, no 600 ms start) differs; `/analysis` vs `/analyses`, lyrics trigger, autoplay top-up threshold (last row vs last 3), early voice preload of next row (bg header) round off the list.
 No automated test compares a native request trace to the web's; "Proven by" above is limited to head/probe/archive counts.

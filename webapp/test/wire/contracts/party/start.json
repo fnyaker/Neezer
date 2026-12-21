@@ -1,0 +1,36 @@
+{
+  "action": "party/start",
+  "web": "webapp/src/components/PartySheet.svelte:79 start (« Démarrer la party ») → host.js:66 startParty → api.partyStart; host.js#measure, nothing playing → flush {track: null, playing: false}",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/party/{id}/clock"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/party",
+      "q": {},
+      "b": [],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/state",
+      "q": {},
+      "b": [
+        "playing",
+        "track"
+      ],
+      "h": {}
+    }
+  ]
+}

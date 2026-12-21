@@ -334,12 +334,13 @@ async function poll() {
 /** Cut every link onto this device — the owner's button, always within reach. */
 export async function cutAll() {
   const dev = deviceId();
-  try {
-    await api.remoteRevokeDevice(dev);
-  } finally {
-    remoteHost.set({ active: false, controllers: [] });
-    stopRemoteHost();
-  }
+  // The loops stop FIRST, as the native hosts do (`nz_remote::host::cut_all`):
+  // nothing is published or polled on a link that is being cut — a round that
+  // raced the DELETE was a request answered « no link » for nothing. A failed
+  // DELETE still ends the hosting here, as before; the sheet says why.
+  remoteHost.set({ active: false, controllers: [] });
+  stopRemoteHost();
+  await api.remoteRevokeDevice(dev);
 }
 
 // On the page's return to the foreground (and back online), ask at once: a

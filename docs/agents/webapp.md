@@ -383,7 +383,9 @@ the sleeve ≤ 330 px and a right panel with **File d'attente / Paroles / À pro
 play, + playlist and ×. §8 playlist modal: 440 px, 60 % veil, `role="dialog"`, × and Échap; a track
 mode with checkboxes that apply at once and a toast, a *new playlist* mode and a *save the queue*
 mode; toast = a `--tx` pill 2.4 s above the player, `role="status"`. §9 mobile ≤ 640 px: a 64 px
-bottom tab bar (Accueil, Explorer, Biblio, Réglages), a 64 px floating mini-player above it, and a
+bottom tab bar (Accueil, Explorer, Biblio, Réglages), a 64 px floating mini-player above it (a tap
+or a swipe up opens the full screen, left = next, right = the title before, `lib/minigesture.js`;
+its artist is plain text; [mobile.md](mobile.md) has the rule), and a
 thumb-centred full screen (≥ 44 px controls). §10 accessibility: real `<button>`/`<a>`, `aria-label`
 on every icon-only control, 44 px touch targets, a visible `--ac-text` focus ring, `aria-pressed` on
 the modal's checkboxes, and no information carried by colour alone.

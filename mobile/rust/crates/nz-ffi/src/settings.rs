@@ -1130,9 +1130,9 @@ mod tests {
         assert_eq!(data.cache_limit, 1024 * 1024 * 1024);
         assert!(data.prefetch);
         assert_eq!(data.prefetch_count, 1);
-        // The player's own default, not the SPA's `FLAC`: the card reads the
-        // player (`player.audio`), and a fresh device plays `Auto` (one truth).
-        assert_eq!(data.quality, "AUTO");
+        // The player's own default, which is the SPA's `FLAC`: the card reads
+        // the player (`player.audio`), and a fresh device plays FLAC (one truth).
+        assert_eq!(data.quality, "FLAC");
     }
 
     /// A source crosses with the server's own words: its place, its rank, why it

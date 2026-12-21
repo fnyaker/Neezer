@@ -328,7 +328,7 @@ impl From<core::PlaylistChoice> for PlaylistChoice {
 }
 
 /// One stand-in the replacement sheet offers.
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct ReplaceCandidate {
     pub key: String,
     /// What `/api/replace` names it by.
@@ -342,6 +342,9 @@ pub struct ReplaceCandidate {
     pub source: String,
     /// A file already on this server.
     pub local: bool,
+    /// ReplayGain in dB when measured: « Écouter » plays at the player's level.
+    #[uniffi(default = None)]
+    pub gain: Option<f64>,
 }
 
 impl From<core::ReplaceCandidate> for ReplaceCandidate {
@@ -356,13 +359,14 @@ impl From<core::ReplaceCandidate> for ReplaceCandidate {
             cover: candidate.cover,
             source: candidate.source,
             local: candidate.local,
+            gain: candidate.gain,
         }
     }
 }
 
 /// The replacement sheet's answer: the matches, and where the fallback answered
 /// on its own.
-#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct ReplaceAnswer {
     /// The query the server actually searched.
     pub query: String,
@@ -465,6 +469,19 @@ pub fn subscribe_track_actions(listener: Box<dyn ActionsListener>) {
     core::subscribe(std::sync::Arc::new(ActionsSink(std::sync::Arc::from(
         listener,
     ))));
+}
+
+/// The share preview's normalization, as a linear factor for its own
+/// decoder's volume: `loudness.js#normalizationGain` of the title's loudness at
+/// the player's level (`ShareSheet.svelte#setPreviewGain` — the preview goes
+/// through the same chain as the player). 1 when the level is off or the
+/// loudness unknown: a gain is never invented.
+#[uniffi::export]
+pub fn preview_level(gain: Option<f64>, normalization: crate::player::Normalization) -> f64 {
+    nz_core::player::public::normalization_gain(
+        gain,
+        crate::player::core_normalization(normalization),
+    )
 }
 
 /// The counter `ActionsListener::on_rows_changed` carries: compare two readings.
@@ -795,6 +812,89 @@ impl Screens {
             .await
             .map_err(NzError::from)
     }
+
+    /// « Pré-écoute » / « Écouter »: the title streamed for the sheet's own
+    /// decoder (`GET /api/stream/<id>[?q=]`, re-asked from a byte only for a
+    /// far seek). `quality` is the `q=` the web sends (`None`: the archive as
+    /// it is); `scratch` is a file in the app's cache, kept for the sheet's
+    /// life and removed with the handle.
+    pub async fn open_audition(
+        &self,
+        key: String,
+        quality: Option<String>,
+        scratch: String,
+    ) -> Result<std::sync::Arc<ShareAudition>, NzError> {
+        let audition = self
+            .core()
+            .open_audition(&key, quality.as_deref(), std::path::PathBuf::from(scratch))
+            .await
+            .map_err(NzError::from)?;
+        Ok(std::sync::Arc::new(ShareAudition { inner: audition }))
+    }
+
+    /// The share preview's loudness (`ensurePreviewGain`): ONE `POST /gains`
+    /// the first time this process asks for the title, 0 after. Ask only with
+    /// normalization on.
+    pub async fn preview_gain(&self, key: String) -> Result<Option<f64>, NzError> {
+        self.core().preview_gain(&key).await.map_err(NzError::from)
+    }
+
+    /// « Importer mon fichier » (`ReplaceSheet.svelte#onFile`): the picked file
+    /// up (`POST /upload`), then the imported row replaces `key` (`POST
+    /// /replace`, the refreshes, the job to follow with `replace_status`).
+    pub async fn replace_with_upload(
+        &self,
+        key: String,
+        path: String,
+        name: String,
+    ) -> Result<UploadReplacement, NzError> {
+        self.core()
+            .replace_with_upload(&key, &path, &name)
+            .await
+            .map(|done| UploadReplacement {
+                title: done.title,
+                report: done.report.into(),
+            })
+            .map_err(NzError::from)
+    }
+}
+
+/// What « Importer mon fichier » did: the imported row's title and the
+/// replacement's report (its job is read with `replace_status`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct UploadReplacement {
+    pub title: String,
+    pub report: MutationReport,
+}
+
+/// One title streamed for a sheet's own decoder (Android's `MediaDataSource`
+/// reads through it). Every read BLOCKS until its bytes arrived: call it from
+/// the decoder's thread, never the main one.
+#[derive(uniffi::Object)]
+pub struct ShareAudition {
+    inner: core::Audition,
+}
+
+#[uniffi::export]
+impl ShareAudition {
+    /// The file's length in bytes, `-1` while the server generates it.
+    pub fn size(&self) -> i64 {
+        self.inner
+            .size()
+            .map_or(-1, |size| i64::try_from(size).unwrap_or(i64::MAX))
+    }
+
+    /// Up to `len` bytes at `position`; empty at the end of the file.
+    pub fn read_at(&self, position: u64, len: u32) -> Result<Vec<u8>, NzError> {
+        self.inner
+            .read_at(position, len as usize)
+            .map_err(NzError::from)
+    }
+
+    /// Stops the request; the handle answers nothing more.
+    pub fn close(&self) {
+        self.inner.close();
+    }
 }
 
 /// « Extrait »'s timeline (`GET /api/share/waveform/<id>`).
@@ -1092,6 +1192,18 @@ mod tests {
         assert_eq!((crossed.done, crossed.total), (3, 3));
     }
 
+    /// The preview's level is the player's: a known loudness at « Normale »
+    /// (offset 5 dB, reference 18.4) moves it, an unknown one or « Désactivée »
+    /// leaves it alone.
+    #[test]
+    fn the_preview_is_levelled_like_the_player() {
+        use crate::player::Normalization;
+        let quiet = preview_level(Some(-12.0), Normalization::Medium);
+        assert!((quiet - 10f64.powf((-(-12.0 + 18.4) + 5.0) / 20.0)).abs() < 1e-12);
+        assert_eq!(preview_level(None, Normalization::High), 1.0);
+        assert_eq!(preview_level(Some(-12.0), Normalization::Off), 1.0);
+    }
+
     /// The replacement answer crosses with the source mark the sheet draws.
     #[test]
     fn the_replacement_answer_crosses_with_its_source_mark() {
@@ -1108,6 +1220,7 @@ mod tests {
                 cover: None,
                 source: "local".to_owned(),
                 local: true,
+                gain: Some(-7.5),
             }],
             fallback_auto: Some("youtube".to_owned()),
         };
@@ -1115,6 +1228,11 @@ mod tests {
         assert_eq!(crossed.query, "Ascenseur Ouverture");
         assert!(crossed.candidates[0].local);
         assert_eq!(crossed.candidates[0].source, "local");
+        assert_eq!(
+            crossed.candidates[0].gain,
+            Some(-7.5),
+            "the level « Écouter » plays at"
+        );
         assert_eq!(crossed.fallback_auto.as_deref(), Some("youtube"));
     }
 

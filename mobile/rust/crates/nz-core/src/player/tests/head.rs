@@ -122,13 +122,17 @@ fn the_next_rows_head_is_asked_once_in_the_background_before_its_whole_file() {
         wire.iter().all(|r| r.background),
         "nothing for the next row is the person's lane: {wire:?}"
     );
+    // The warmer's whole file ONLY: the engine's voice for the next row is
+    // built from that copy (`Job::Warmed`), never opened beside it at the start
+    // of the row playing — the web asks nothing else for the next title
+    // (docs/parity/04-playback.md A16/A18; the old core asked it twice).
     assert_eq!(
         wholes.len(),
-        2,
-        "the engine's voice preload and the warmer's whole file: {wire:?}"
+        1,
+        "the warmer's whole file, and no voice preload beside it: {wire:?}"
     );
     assert!(
-        heads[0] < wholes[1],
+        heads[0] < wholes[0],
         "the head comes before the warmer's whole file: {wire:?}"
     );
     assert!(

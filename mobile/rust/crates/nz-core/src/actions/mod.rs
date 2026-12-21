@@ -46,6 +46,7 @@
 //! one request for both screens), so it is booked under `TAG_LIBRARY`: 1 cold,
 //! 0 once either screen read it.
 
+mod audition;
 mod lanes;
 mod menu;
 mod shares;
@@ -63,6 +64,7 @@ use nz_model::ArtistHint;
 use lanes::Flag;
 pub(crate) use lanes::WriteLanes;
 
+pub use audition::{Audition, READ_AHEAD_BYTES, READ_TIMEOUT, SEEK_SLACK_BYTES};
 pub use menu::{
     DL_QUALITIES, LastPlaylist, MenuAction, MenuContext, MenuEntry, MenuItem, MenuPerson, Surface,
     build,
@@ -71,6 +73,17 @@ pub use shares::{SharedLink, TrackShareView, expiry_label, last_listen_label, li
 
 use crate::core::{Core, CoreError};
 use crate::lists::Row;
+
+/// How many titles' loudness [`Core::preview_gain`] keeps per process.
+const KNOWN_GAINS_MAX: usize = 512;
+
+/// The loudness learned for the previews, per server, account and title.
+fn known_gains() -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<f64>>> {
+    static KNOWN: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Option<f64>>>,
+    > = std::sync::OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
 
 /// The tag every request of this area is counted under (`NzCore::stats`).
 pub const TAG_ACTIONS: &str = "actions";
@@ -95,8 +108,16 @@ pub struct PlaylistChoice {
     pub version: u32,
 }
 
+/// What « Importer mon fichier » did: the imported row's title (the toast's
+/// « « titre » remplace … ») and the replacement's own report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploadReplacement {
+    pub title: String,
+    pub report: MutationReport,
+}
+
 /// One stand-in the replacement sheet offers.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReplaceCandidate {
     /// The row key a like or a patch would use (`<source>:<id>`).
     pub key: String,
@@ -113,11 +134,14 @@ pub struct ReplaceCandidate {
     pub source: String,
     /// A file already on this server: it can never go away again.
     pub local: bool,
+    /// ReplayGain in dB when the server measured it: « Écouter » plays the
+    /// candidate at the player's level (`replace.js#togglePreview`).
+    pub gain: Option<f64>,
 }
 
 /// `GET /api/replace/candidates/<id>`: the matches, and where the fallback
 /// answered on its own.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReplaceAnswer {
     /// The query the server actually searched (the sheet's box is pre-filled with
     /// it).
@@ -753,8 +777,13 @@ impl Core {
     }
 
     /// « Fichier complet » (`ShareSheet.svelte#download`/`#share`): `GET
-    /// /api/share/file/<id>?fmt=` into `destination`, on the `Bulk` lane — a
-    /// file to save or send is never what the person is listening to (rule 1).
+    /// /api/share/file/<id>?fmt=` into `destination`. On the device it rides the
+    /// `Bulk` lane — a file to save or send yields to what plays (rule 1), and a
+    /// `User` download would hold back every preload for its whole body
+    /// (`Gates::acquire`: Prefetch and Bulk wait for `user == 0`). To the SERVER
+    /// it is what the person asked for: no `X-NS-Background`, like the SPA's
+    /// `<a download>` ([`nz_api::Api::download_asked_to`]; the header would hold
+    /// one of the server's background slots for the whole file).
     /// `fmt` is `None` for the archive as it is (FLAC, or a podcast's MP3), or
     /// one of the server's formats. Answers the bytes written.
     pub async fn download_share_file(
@@ -784,7 +813,7 @@ impl Core {
         let cancel = std::sync::atomic::AtomicBool::new(false);
         self.spend(|api| async move {
             let report = api
-                .download_to(
+                .download_asked_to(
                     nz_api::Lane::Bulk,
                     &path,
                     &destination,
@@ -825,8 +854,11 @@ impl Core {
 
     /// « Extrait » (`ShareSheet.svelte#shareClipUrl`): `GET
     /// /api/share/clip/<id>?start=&end=&fmt=` into `destination`. Saved or sent,
-    /// it rides the `Bulk` lane (rule 1); a PREVIEW is what the person just
-    /// pressed, so it takes the `User` lane. The range is checked here as the
+    /// it rides the `Bulk` lane on the device (rule 1) without telling the
+    /// server it is background work (the SPA's `<a download>`, as
+    /// [`Core::download_share_file`]). `preview` (`User` lane) is the old
+    /// sheet's cut-to-hear, kept for an older app: the sheet now hears the
+    /// title through [`Core::open_audition`], as the web does. The range is checked here as the
     /// server checks it (`0 ≤ start < end`, at most [`CLIP_MAX_SECONDS`]): a
     /// refused range sends nothing.
     pub async fn download_share_clip(
@@ -862,19 +894,116 @@ impl Core {
             "/share/clip/{}?start={start:.3}&end={end:.3}&fmt={fmt}",
             wire::seg(reference_of(key))
         );
-        let lane = if preview {
-            nz_api::Lane::User
-        } else {
-            nz_api::Lane::Bulk
-        };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         self.spend(|api| async move {
-            let report = api
-                .download_to(lane, &path, &destination, |_done, _total| {}, &cancel)
-                .await?;
+            // Neither says « background » to the server: the SPA's
+            // `<a download>` sends no header.
+            let report = if preview {
+                api.download_asked_to(
+                    nz_api::Lane::User,
+                    &path,
+                    &destination,
+                    |_done, _total| {},
+                    &cancel,
+                )
+                .await?
+            } else {
+                api.download_asked_to(
+                    nz_api::Lane::Bulk,
+                    &path,
+                    &destination,
+                    |_done, _total| {},
+                    &cancel,
+                )
+                .await?
+            };
             Ok(report.bytes)
         })
         .await
+    }
+
+    /// « Pré-écoute » (`ShareSheet.svelte#ensurePreview`) and the replacement
+    /// sheet's « Écouter » (`replace.js#togglePreview`): the title streamed
+    /// for the sheet's own decoder — `GET /api/stream/<id>[?q=]` from the
+    /// top, re-asked from a byte only for a seek far from what arrived
+    /// ([`Audition`]). `quality` is the `q=` value the web sends (`None`: the
+    /// archive as it is — the share sheet always, the replacement sheet at
+    /// the web's default FLAC). `scratch` holds what arrived for the life of
+    /// the sheet.
+    pub async fn open_audition(
+        &self,
+        key: &str,
+        quality: Option<&str>,
+        scratch: std::path::PathBuf,
+    ) -> Result<Audition, CoreError> {
+        let api = self.api()?.with_tag(TAG_ACTIONS);
+        let quality = quality.map(str::trim).filter(|q| !q.is_empty());
+        Audition::open(api, reference_of(key), quality, scratch).await
+    }
+
+    /// The loudness the share sheet's preview is normalized by
+    /// (`ShareSheet.svelte#ensurePreviewGain`): the title's gain, learned
+    /// once per process — ONE `POST /api/gains {ids:[id]}` the first time
+    /// (`gaincache.js#primeGains`), 0 after; a `null` answer is an answer
+    /// and is kept too. The caller asks only when normalization is on and
+    /// the row carries no gain (the web's two guards). A failure is the
+    /// web's `catch {}`: not normalized this time, asked again next time.
+    pub async fn preview_gain(&self, key: &str) -> Result<Option<f64>, CoreError> {
+        let reference = reference_of(key).to_owned();
+        let memo_key = format!(
+            "{}|{}|{reference}",
+            self.origin()
+                .map(|o| o.as_str().to_owned())
+                .unwrap_or_default(),
+            self.me().map(|me| me.user.name.clone()).unwrap_or_default()
+        );
+        if let Some(known) = known_gains()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&memo_key)
+        {
+            return Ok(*known);
+        }
+        let asked = reference.clone();
+        let answer = self
+            .spend(|api| async move { Ok(api.track_gains([asked]).await?) })
+            .await?;
+        let gain = answer.gains.get(&reference).copied().flatten();
+        let mut memo = known_gains().lock().unwrap_or_else(|e| e.into_inner());
+        if memo.len() >= KNOWN_GAINS_MAX {
+            memo.clear();
+        }
+        memo.insert(memo_key, gain);
+        Ok(gain)
+    }
+
+    /// « Importer mon fichier » in the replacement sheet
+    /// (`ReplaceSheet.svelte#onFile`): the file the person picked goes up
+    /// (`POST /api/upload`, one file, no `X-NS-Background` — `api.upload`
+    /// sends none), and the row the server imported stands in for `key`
+    /// (`replaceWith(r.imported[0])`: [`Core::replace`] by that row's uuid,
+    /// its refreshes, its job). `path` is a file on this device (the picker's
+    /// `content://` copied first). A file the server set aside (a format it
+    /// does not read, the quota) replaces nothing and says so.
+    pub async fn replace_with_upload(
+        &self,
+        key: &str,
+        path: &str,
+        name: &str,
+    ) -> Result<UploadReplacement, CoreError> {
+        let file = std::path::PathBuf::from(path);
+        let name = name.to_owned();
+        let body = self
+            .spend(|api| async move { Ok(api.upload_file_asked(&file, &name).await?) })
+            .await?;
+        let added = wire::imported(&body).ok_or_else(|| CoreError::Invalid {
+            detail: "Fichier refusé (format non géré ou quota atteint)".to_owned(),
+        })?;
+        let report = self.replace(key, &added.id).await?;
+        Ok(UploadReplacement {
+            title: added.title,
+            report,
+        })
     }
 
     fn share_origin(&self) -> Result<String, CoreError> {

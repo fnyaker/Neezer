@@ -23,7 +23,28 @@ export function idShape(part, inPath = true) {
 /** Only what a client asks of the API counts: the SPA's own files do not. */
 export function counted(line, ignore = []) {
   const p = tokenShaped(line.p || "");
-  return (p.startsWith("/api/") || p.startsWith("/rest/")) && !ignore.some((prefix) => p.startsWith(prefix));
+  const shaped = idShaped(p);
+  return (p.startsWith("/api/") || p.startsWith("/rest/")) && !ignore.some((rule) => ignored(rule, p, shaped));
+}
+
+/** The path with every id as `{id}` too (`idShape`, in the path). */
+export function idShaped(p) {
+  return p
+    .split("/")
+    .map((part) => idShape(part, true))
+    .join("/");
+}
+
+/** One `ignore` rule: a prefix of the path as logged (`/api/cover/`), or of the
+ *  path with its ids shaped (`/api/party/{id}/clock`: a party minted per run);
+ *  a rule ending in `$` is ONE exact path (`/api/party/{id}$`: a guest's poll,
+ *  not its `/join` beneath it). Mirrored by `Bench::assert_wire`. */
+function ignored(rule, p, shaped) {
+  if (rule.endsWith("$")) {
+    const exact = rule.slice(0, -1);
+    return p === exact || shaped === exact;
+  }
+  return p.startsWith(rule) || shaped.startsWith(rule);
 }
 
 /** The path with each capability as `{token}`: what a contract stores, and what

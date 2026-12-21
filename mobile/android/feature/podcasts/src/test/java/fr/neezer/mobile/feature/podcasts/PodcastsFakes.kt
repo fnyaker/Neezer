@@ -64,6 +64,12 @@ class FakePodcastService(
     var positionsAnswer: List<EpisodePositionEntry> = emptyList()
     var markersByEpisode: MutableMap<String, MutableList<EpisodeMarkerData>> = mutableMapOf()
     var localSearchAnswer: List<TranscriptSegmentData> = emptyList()
+    /** The page this device keeps for an episode (`cachedTranscript`), `null` by default. */
+    var cachedTranscriptAnswer: TranscriptPageData? = null
+    /** What `activeTranscripts` answers: held episodes being transcribed. */
+    var activeAnswer: Int = 0
+    /** Failures `startTranscript` throws, in order, before it accepts. */
+    var startFailures: MutableList<Throwable> = mutableListOf()
 
     override suspend fun cachedShows(): List<ShowData>? {
         calls += "cachedShows"
@@ -114,6 +120,11 @@ class FakePodcastService(
     override suspend fun showStatus(id: String): ShowData {
         calls += "showStatus:$id"
         return statusAnswer ?: shows.first()
+    }
+
+    override suspend fun activeTranscripts(id: String): Int {
+        calls += "activeTranscripts:$id"
+        return activeAnswer
     }
 
     override suspend fun episodeCards(id: String, start: Int, count: Int): List<EpisodeData> {
@@ -207,7 +218,7 @@ class FakePodcastService(
         at: Double?,
     ): TranscriptPageData? {
         calls += "cachedTranscript:$episodeId:$offset"
-        return null
+        return cachedTranscriptAnswer
     }
 
     override suspend fun transcript(
@@ -217,7 +228,7 @@ class FakePodcastService(
         at: Double?,
         q: String?,
     ): TranscriptPageData {
-        calls += "transcript:$episodeId:${offset ?: -1}:${q ?: ""}"
+        calls += "transcript:$episodeId:${offset ?: -1}:${q ?: ""}|at=${at ?: "-"}"
         failTranscript?.let { throw it }
         return transcripts[episodeId] ?: transcriptPage(episodeId, offset ?: 0, limit)
     }
@@ -272,6 +283,7 @@ class FakePodcastService(
 
     override suspend fun startTranscript(episodeId: String, language: String?, force: Boolean) {
         calls += "startTranscript:$episodeId:$force"
+        if (startFailures.isNotEmpty()) throw startFailures.removeAt(0)
     }
 
     override suspend fun stopTranscript(episodeId: String) {

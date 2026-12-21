@@ -164,6 +164,8 @@ fun PlaylistEntry(id: String, nav: NzNavigator, modifier: Modifier = Modifier) {
             null
         },
         carPinned = folderState?.pinned == true,
+        queueNext = { model.queueAll(next = true) },
+        queueLast = { model.queueAll(next = false) },
     )
 
     PlaylistScreen(

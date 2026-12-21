@@ -5,6 +5,7 @@
   import { api } from "../lib/api.js";
   import { player, toasts, isAdmin, openExport, openGenreBulk } from "../lib/stores.js";
   import { toggleEntityFavorite, entityMeta, downloadTracks } from "../lib/actions.js";
+  import { openMenuAt, keepNativeMenu } from "../lib/trackmenu.js";
   import { duration as fmtDuration } from "../lib/format.js";
   import Cover from "../components/Cover.svelte";
   import TrackList from "../components/TrackList.svelte";
@@ -99,6 +100,18 @@
     }
   }
 
+  // A right click (a long press on a phone) on the band: the whole record into
+  // the queue without leaving its page, as Spotify's header and Apple Music's
+  // artwork offer. Only the verbs the page has no button for, and the titles in
+  // hand — no request. The artist link keeps the browser's own menu.
+  function bandMenu(e) {
+    if (keepNativeMenu(e) || e.target.closest?.("button, a") || !data?.tracks?.length) return;
+    openMenuAt(e, [
+      { label: "Lire ensuite", icon: "next", action: () => player.playNext(data.tracks) },
+      { label: "Ajouter à la file", icon: "queue", action: () => player.addToQueue(data.tracks) },
+    ]);
+  }
+
   $: total = (data?.tracks || []).reduce((s, t) => s + (t.duration || 0), 0);
   $: facts = data?.album
     ? [
@@ -121,7 +134,7 @@
   <div in:fadeIn>
     <!-- §6: the same band as the artist and playlist pages — `--s2`, a
          hairline, a 200 px sleeve and the title at 72. -->
-    <header class="banner gh">
+    <header class="banner gh" on:contextmenu={bandMenu}>
       <div class="art"><Cover src={data.album.cover} alt={data.album.title} kind="album" eager /></div>
       <div class="meta">
         <span class="kind">{facts}</span>

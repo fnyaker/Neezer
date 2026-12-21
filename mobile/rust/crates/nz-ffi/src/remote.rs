@@ -638,6 +638,9 @@ fn player_command(command: core_player::Command) -> PlayerCommand {
         core_player::Command::SetVolume { v } => PlayerCommand::SetVolume { v },
         core_player::Command::ToggleMute => PlayerCommand::ToggleMute,
         core_player::Command::StartRadio { kind, id } => PlayerCommand::StartRadio { kind, id },
+        core_player::Command::StartTrackRadio { seed } => PlayerCommand::StartTrackRadio {
+            seed: track_ref(seed),
+        },
         core_player::Command::StartFlow { style } => PlayerCommand::StartFlow { style },
     }
 }

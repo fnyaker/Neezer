@@ -87,6 +87,9 @@ import uniffi.nz_ffi.TrackRow
  */
 const val PLAYLIST_MARKER = "Fiche playlist"
 
+/** What a reader hears on the name of a list the person manages: a tap renames it. */
+internal const val PLAYLIST_RENAME_LABEL = "Renommer"
+
 /**
  * One playlist, drawn (lot MB9): the band, the actions, the windowed tracklist,
  * the suggestions at the bottom.
@@ -266,12 +269,23 @@ private fun Band(state: PlaylistModel.State, actions: PlaylistActions) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                // The name of a list the person may manage is the way to rename it (Spotify's
+                // « Modifier les infos » opens on the title too); anyone else reads plain text.
                 Text(
                     text = state.displayTitle,
                     style = Sillon.type.displaySmall,
                     color = colors.tx,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (state.canManage) {
+                        Modifier.clickable(
+                            onClickLabel = PLAYLIST_RENAME_LABEL,
+                            role = Role.Button,
+                            onClick = actions.openMeta,
+                        )
+                    } else {
+                        Modifier
+                    },
                 )
             }
         }

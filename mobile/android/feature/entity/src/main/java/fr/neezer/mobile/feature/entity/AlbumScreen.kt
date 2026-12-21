@@ -2,6 +2,7 @@ package fr.neezer.mobile.feature.entity
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.text.font.FontWeight
@@ -23,7 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -85,6 +88,12 @@ data class AlbumActions(
     val openArtist: (String) -> Unit = {},
     /** « Donner un genre à l'album » — an administrator's only (`$isAdmin`). */
     val tagGenre: (() -> Unit)? = null,
+    /**
+     * A long press on the sleeve or the title: the album's menu without what the
+     * page already shows (« Lire ensuite », « Ajouter à la file »), as Apple Music's
+     * artwork long press and Spotify's right click on the header do.
+     */
+    val menu: (() -> Unit)? = null,
     /** « Exporter »: the export sheet on `album:<id>` (`Album.svelte`'s `openExport`). */
     val export: (() -> Unit)? = null,
 )
@@ -242,6 +251,27 @@ fun AlbumScreen(
     }
 }
 
+/** What a reader hears on the sleeve and the title: a long press opens the album's menu. */
+internal const val ALBUM_MENU_LABEL = "Options de l'album"
+
+/**
+ * A long press, and nothing on a plain tap: the sleeve and the title stay still
+ * under a finger that only scrolls, and TalkBack offers the same menu as an action.
+ */
+private fun albumLongPress(menu: (() -> Unit)?): Modifier =
+    if (menu == null) {
+        Modifier
+    } else {
+        Modifier
+            .pointerInput(menu) { detectTapGestures(onLongPress = { menu() }) }
+            .semantics {
+                onLongClick(label = ALBUM_MENU_LABEL) {
+                    menu()
+                    true
+                }
+            }
+    }
+
 /** The band (sleeve, facts, title, the artist link), then the actions under it. */
 @Composable
 private fun AlbumBand(
@@ -267,7 +297,8 @@ private fun AlbumBand(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
         ) {
-            CoverImage(url = page.cover, sizeDp = 96.dp, seed = page.id)
+            val held = albumLongPress(actions.menu)
+            CoverImage(url = page.cover, sizeDp = 96.dp, seed = page.id, modifier = held)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
@@ -278,6 +309,7 @@ private fun AlbumBand(
                     color = colors.tx,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = held,
                 )
                 if (page.artistName.isNotBlank()) {
                     Text(

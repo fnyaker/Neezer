@@ -83,6 +83,13 @@ pub const TICK: Duration = Duration::from_millis(120);
 pub const IDLE_TICK: Duration = Duration::from_millis(2000);
 /// A position this far from the published line is a seek, not progress.
 pub const SEEK_JUMP_S: f64 = 1.5;
+/// A change is published this long after it (`host.js#publishSoon(80)`), so a
+/// burst of them — a skip moves the row, the title and the duration — is one.
+pub const PUBLISH_SOON: Duration = Duration::from_millis(80);
+/// The command poll gives up after this (`host.js#poll`: `timeout: 6000`)…
+pub const POLL_TIMEOUT: Duration = Duration::from_millis(6000);
+/// …and a publish after this (`lib/remote/wire.js`'s default, 8 s).
+pub const PUBLISH_TIMEOUT: Duration = Duration::from_millis(8000);
 /// The backoff ceiling of the poll loop (`host.js#RETRY_MAX`).
 pub const RETRY_MAX: Duration = Duration::from_millis(15_000);
 /// Where this device's own id lives (`device.js`'s `remote.device`).
@@ -719,6 +726,68 @@ struct Shared {
     fingerprint: Mutex<u64>,
     /// When the state was last published (the heartbeat).
     published_at: Mutex<Option<std::time::Instant>>,
+    /// The SHAPE last handed over ([`shape_of`]): a publish is due when it
+    /// changes, not on every tick.
+    shape: Mutex<String>,
+    /// The position line last published `(p, playing, at)`: plain progress
+    /// follows from it, and only a jump off it (a seek) is news.
+    line: Mutex<Option<(f64, bool, std::time::Instant)>>,
+    /// Wakes the network task for a publish that is due now, instead of at the
+    /// next poll (`host.js#publishSoon`: 80 ms, not a poll period later).
+    wake: tokio::sync::Notify,
+}
+
+/// What makes a state NEWS (`host.js#watch`'s `key`): the row, the title, the
+/// transport, the duration to a tenth, the volume, mute, shuffle, repeat — and
+/// the player's status and fault, which the SPA watches as stores of their own.
+/// The position is not in it: guests of a line extrapolate.
+pub fn shape_of(published: &Published) -> String {
+    let track = published
+        .track
+        .as_ref()
+        .and_then(|track| track.get("id"))
+        .map(|id| match id {
+            Value::String(id) => id.clone(),
+            other => other.to_string(),
+        })
+        .unwrap_or_default();
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        published.index,
+        track,
+        published.playing,
+        (published.duration * 10.0).round() as i64,
+        published.volume,
+        published.muted,
+        published.shuffle,
+        published.repeat,
+        published.status,
+        published.fault.as_ref().map_or(0, |fault| fault.n),
+    )
+}
+
+/// Whether a state handed over by the tick must be published (`host.js#watch`):
+/// its shape changed, or — same shape, playing — its position left the line last
+/// published by more than [`SEEK_JUMP_S`].
+pub fn is_news(
+    published: &Published,
+    shape: &str,
+    line: Option<(f64, bool, std::time::Instant)>,
+) -> bool {
+    if shape_of(published) != shape {
+        return true;
+    }
+    match line {
+        Some((p, playing, at)) if published.playing => {
+            let expected = p + if playing {
+                at.elapsed().as_secs_f64()
+            } else {
+                0.0
+            };
+            (published.p - expected).abs() > SEEK_JUMP_S
+        }
+        _ => false,
+    }
 }
 
 /// One payload waiting to be sent (`host.js`'s `queueDirty` / `settingsDirty`).
@@ -789,9 +858,24 @@ impl RemoteHost {
 
     /// Hand the player state to the wire: the foreground tick calls this, so the
     /// network task always publishes something recent.
+    ///
+    /// A publish is due only when the state is NEWS ([`is_news`], the SPA's
+    /// rule): the tick hands a state over every 120 ms, and marking each one due
+    /// published on every poll — a POST every 0.7-1.5 s while lent, where the SPA
+    /// sends one per change plus a heartbeat every 15 s.
     pub fn publish_state(&self, published: Published) {
+        let news = {
+            let shape = lock(&self.shared.shape);
+            is_news(&published, &shape, *lock(&self.shared.line))
+        };
+        if news {
+            *lock(&self.shared.shape) = shape_of(&published);
+        }
         *lock(&self.shared.view) = Some(published);
-        *lock(&self.shared.publish_due) = true;
+        if news {
+            *lock(&self.shared.publish_due) = true;
+            self.shared.wake.notify_one();
+        }
     }
 
     /// Whether the store says this device has been lent before (`remote.hosted`).
@@ -903,7 +987,12 @@ impl RemoteHost {
                 break;
             };
             let started = std::time::Instant::now();
-            let polled = match api.get::<Value>(Lane::User, &path).await {
+            // Bounded like the SPA's (`host.js#poll`, 6 s): a poll that hung on a
+            // dead link held the loop under the client's 30 s deadline.
+            let answer = tokio::time::timeout(POLL_TIMEOUT, api.get::<Value>(Lane::User, &path))
+                .await
+                .unwrap_or(Err(ApiError::Offline));
+            let polled = match answer {
                 Ok(fresh) => {
                     failures = 0;
                     let mut guard = lock(&self.shared.session);
@@ -933,16 +1022,13 @@ impl RemoteHost {
                 break;
             }
             if polled.reset {
-                // The channel was rebuilt: everything goes again, and the rows
-                // this device already sent are forgotten with it.
-                if let Some(session) = lock(&self.shared.session).as_mut() {
-                    session.bump_queue();
-                    session.bump_settings();
-                }
-                *lock(&self.shared.queue) = Push::default();
-                *lock(&self.shared.settings) = Push::default();
-                *lock(&self.shared.fingerprint) = 0;
-                *lock(&self.shared.publish_due) = true;
+                // The channel was rebuilt (or this is the first look): the
+                // state, the queue and the settings all go again
+                // (`host.js#poll`: `queueDirty = settingsDirty = true`). Their
+                // bodies are kept for exactly this: wiping them, as this did,
+                // sent the first publish with neither — the controller of a
+                // fresh loan saw an empty queue until the queue next changed.
+                self.resend_all();
             }
             let mut fresh = polled.needs_state;
             for command in polled.commands {
@@ -973,7 +1059,27 @@ impl RemoteHost {
                 self.publish(&api).await;
             }
             let period = if driving { FAST_POLL } else { SLOW_POLL };
-            tokio::time::sleep(period.saturating_sub(started.elapsed())).await;
+            // Until the next poll, a change is published when it happens (80 ms
+            // later, so a burst of them goes as one), not a poll period late.
+            let next = started + period;
+            loop {
+                let left = next.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() || self.stopped() {
+                    break;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(left) => break,
+                    () = self.shared.wake.notified() => {
+                        tokio::time::sleep(PUBLISH_SOON).await;
+                        if self.stopped() {
+                            break;
+                        }
+                        if self.take_publish_due() {
+                            self.publish(&api).await;
+                        }
+                    }
+                }
+            }
         }
         *lock(&self.shared.looping) = false;
     }
@@ -988,6 +1094,10 @@ impl RemoteHost {
 
     /// Publish the state, and the queue/settings when they are due.
     async fn publish(&self, api: &Api) {
+        // What is read here is the latest state: a change handed over before
+        // this instant goes out with it, so its due mark is spent too (the SPA's
+        // one `publishSoon` timer for a poll's reset and the first look).
+        *lock(&self.shared.publish_due) = false;
         let Some(view) = lock(&self.shared.view).clone() else {
             // Nothing has been handed over yet (the first tick has not run):
             // the next poll asks again.
@@ -1017,10 +1127,13 @@ impl RemoteHost {
             ),
             None => return,
         };
-        match api
-            .send::<Value, Value>(Lane::User, reqwest::Method::POST, &path, Some(&body))
-            .await
-        {
+        let sent = tokio::time::timeout(
+            PUBLISH_TIMEOUT,
+            api.send::<Value, Value>(Lane::User, reqwest::Method::POST, &path, Some(&body)),
+        )
+        .await
+        .unwrap_or(Err(ApiError::Offline));
+        match sent {
             Ok(answer) => {
                 let answer = answer.unwrap_or(Value::Null);
                 if !answer
@@ -1032,6 +1145,7 @@ impl RemoteHost {
                     return;
                 }
                 *lock(&self.shared.published_at) = Some(std::time::Instant::now());
+                *lock(&self.shared.line) = Some((view.p, view.playing, std::time::Instant::now()));
                 let republish = match lock(&self.shared.session).as_mut() {
                     Some(session) => session.absorb_publish(&answer),
                     None => false,
@@ -1039,23 +1153,19 @@ impl RemoteHost {
                 if queue.is_some() {
                     let mut push = lock(&self.shared.queue);
                     if push.version == sent_queue {
+                        // Sent; the rows are KEPT for a channel that loses them.
                         push.sent = sent_queue;
-                        push.body = None;
                     }
                 }
                 if settings.is_some() {
                     let mut push = lock(&self.shared.settings);
                     if push.version == sent_settings {
                         push.sent = sent_settings;
-                        push.body = None;
                     }
                 }
                 if republish {
                     // A channel that lost what this page sent asks for it again.
-                    *lock(&self.shared.fingerprint) = 0;
-                    *lock(&self.shared.queue) = Push::default();
-                    *lock(&self.shared.settings) = Push::default();
-                    *lock(&self.shared.publish_due) = true;
+                    self.resend_all();
                 }
             }
             Err(error) => {
@@ -1064,6 +1174,26 @@ impl RemoteHost {
                 *lock(&self.shared.publish_due) = true;
             }
         }
+    }
+
+    /// Everything goes out again on the next publish, under new versions: the
+    /// state, the queue rows and the settings last handed over.
+    fn resend_all(&self) {
+        let (qv, sv) = match lock(&self.shared.session).as_mut() {
+            Some(session) => (session.bump_queue(), session.bump_settings()),
+            None => (String::new(), String::new()),
+        };
+        for (push, version) in [(&self.shared.queue, qv), (&self.shared.settings, sv)] {
+            let mut push = lock(push);
+            if push.body.is_some() {
+                push.version = version;
+                push.sent.clear();
+            }
+        }
+        // The state goes with them because the publish is due; its shape is
+        // left as it is, or the very next tick would read it as news and send
+        // the same state a second time.
+        *lock(&self.shared.publish_due) = true;
     }
 
     fn stop_with(&self, error: Option<String>) {
@@ -1128,6 +1258,9 @@ impl RemoteHost {
                 body: Some(Value::Array(rows)),
                 sent: String::new(),
             };
+            // A new queue is news (`host.js`: the key carries `qv`).
+            *lock(&self.shared.publish_due) = true;
+            self.shared.wake.notify_one();
         }
         fingerprint
     }
@@ -2317,5 +2450,67 @@ mod tests {
                 "la session du contrôleur est terminée : {ended:?}"
             );
         });
+    }
+
+    /// The SPA publishes on a change of SHAPE or a seek, never on progress
+    /// (`host.js#watch`). The phone's tick hands a state over every 120 ms and
+    /// each one used to be marked due: a POST on every poll while lent.
+    #[test]
+    fn only_a_change_or_a_seek_is_news() {
+        let state = Published {
+            index: 2,
+            playing: true,
+            p: 30.0,
+            duration: 200.0,
+            volume: 0.8,
+            repeat: "off".to_owned(),
+            status: "playing".to_owned(),
+            track: Some(json!({"id": "3000001", "title": "T"})),
+            ..Published::default()
+        };
+        let shape = shape_of(&state);
+        let line = Some((30.0, true, std::time::Instant::now()));
+        assert!(is_news(&state, "", None), "the first state goes out");
+        let mut ticked = state.clone();
+        ticked.p = 30.3;
+        assert!(
+            !is_news(&ticked, &shape, line),
+            "plain progress follows from the line"
+        );
+        let mut seeked = state.clone();
+        seeked.p = 90.0;
+        assert!(is_news(&seeked, &shape, line), "a seek is news");
+        for change in [
+            Published {
+                playing: false,
+                status: "paused".to_owned(),
+                ..state.clone()
+            },
+            Published {
+                index: 3,
+                track: Some(json!({"id": "3000002"})),
+                ..state.clone()
+            },
+            Published {
+                volume: 0.5,
+                ..state.clone()
+            },
+            Published {
+                fault: Some(Fault {
+                    n: 1,
+                    text: "Titre indisponible".to_owned(),
+                }),
+                ..state.clone()
+            },
+        ] {
+            assert!(is_news(&change, &shape, line), "{change:?}");
+        }
+        let mut paused = state.clone();
+        paused.playing = false;
+        paused.p = 500.0;
+        assert!(
+            !is_news(&paused, &shape_of(&paused), line),
+            "a paused position is not compared with a line"
+        );
     }
 }

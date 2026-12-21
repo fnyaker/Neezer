@@ -733,6 +733,34 @@ def seed_history_events(app, count):
 # -- end of library flags --
 
 
+# -- party wire contracts --
+def pin_party_ids():
+    """Number the listen party's ids instead of drawing them (``--party-ids``).
+
+    A party id and a listener id are ``secrets.token_urlsafe`` in
+    ``neezer/webui/party.py``: a fresh 22-character word each run, which a wire
+    contract can neither normalise (``normalize.mjs#idShape`` knows hex and
+    numbers) nor name in an ``ignore`` prefix (the clock probes, the guest's
+    poll). Here they are a counter written in hex, the same sequence on every
+    server: the first party of a run is always ``0…01``-shaped, on the web's
+    bench and on the native one alike. The lengths stay those of the real ids'
+    rules (``_PID_RE``: 16-64, a resume needs >= 22; ``_LID_RE``: 8-32)."""
+    import itertools
+    import secrets as _secrets
+    import types
+
+    from neezer.webui import party as _party
+
+    counter = itertools.count(1)
+
+    def numbered(nbytes=16):
+        # 16 bytes -> 32 hex digits for a party, 12 -> 24 for a listener seat.
+        return "%0*x" % (2 * nbytes, next(counter))
+
+    _party.secrets = types.SimpleNamespace(token_urlsafe=numbered, token_hex=_secrets.token_hex)
+# -- end of party flags --
+
+
 # -- the track menu's wire contracts (docs/parity/06-track-actions.md) --------
 
 
@@ -1509,6 +1537,15 @@ def main():
         "page of Historique (50), so « Charger plus » and the filters have rows to ask for",
     )
     # -- end of library flags --
+    # -- party wire contracts --
+    ap.add_argument(
+        "--party-ids",
+        action="store_true",
+        help="number the listen party's ids (party 0…01, seats after it) instead of drawing "
+        "them, so the web's and the native wire contracts name the same paths "
+        "(docs/parity/08-party-remote-misc.md)",
+    )
+    # -- end of party flags --
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
@@ -1659,6 +1696,8 @@ def main():
         seed_track_actions(app, ids, args.lost_upload, args.deezer_playlist)
     if args.history_events:
         seed_history_events(app, args.history_events)
+    if args.party_ids:
+        pin_party_ids()
     # Each request opens its own connection (web.py), as the server does.
     from neezer.db import close_connection
 

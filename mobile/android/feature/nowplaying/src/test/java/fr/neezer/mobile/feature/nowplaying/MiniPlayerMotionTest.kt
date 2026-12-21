@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import fr.neezer.mobile.designsystem.LocalNzCoverLoader
+import fr.neezer.mobile.designsystem.LocalNzTrackDoors
+import fr.neezer.mobile.designsystem.NzTrackDoors
 import fr.neezer.mobile.designsystem.NzCoverLoader
 import fr.neezer.mobile.designsystem.NzMotionLevel
 import fr.neezer.mobile.designsystem.NzTheme
@@ -167,6 +170,75 @@ class MiniPlayerMotionTest {
         }
         settle()
         assertEquals("a 50 dp pull up opens the player", 1, opened)
+    }
+
+    /**
+     * The owner's rule, repeated: on the COLLAPSED card a tap on the artist's
+     * name opens the full-screen player, never the artist's page. The shell's
+     * doors are installed, so a linked name WOULD open the artist (the old
+     * `NzArtistLine` did: `artists == ["42"]`, `opened == 0`).
+     */
+    @Test
+    fun aTapOnTheArtistsNameOpensThePlayerNeverTheArtist() {
+        reset(playing())
+        var opened = 0
+        val artists = mutableListOf<String>()
+        rule.setContent(fontScale = 1f) {
+            CompositionLocalProvider(LocalNzTrackDoors provides NzTrackDoors(openArtist = { artists += it.id })) {
+                NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Off) { MiniPlayer(onClick = { opened++ }) }
+            }
+        }
+        // On the drawn name itself (its first letters), not the card's centre.
+        rule.composeRule.onNodeWithText("Fauve", useUnmergedTree = true)
+            .performTouchInput { click(Offset(3f, centerY)) }
+        rule.composeRule.waitForIdle()
+        assertEquals("the name is part of the card's one door", 1, opened)
+        assertEquals("the collapsed card never opens an artist", emptyList<String>(), artists)
+    }
+
+    /**
+     * A sideways swipe moves the sleeve and the names WITH the finger (1:1 under
+     * the commit distance), never opens the player, and springs back to rest.
+     */
+    @Test
+    fun aSidewaysSwipeFollowsTheFingerAndNeverOpensThePlayer() {
+        reset(playing())
+        var opened = 0
+        rule.setContent(fontScale = 1f) {
+            NzTheme(kind = NzThemeKind.Encre, motion = NzMotionLevel.Full) { MiniPlayer(onClick = { opened++ }) }
+        }
+        val cover = rule.composeRule.onNodeWithTag(MINI_COVER_TAG, useUnmergedTree = true)
+        val rest = cover.getUnclippedBoundsInRoot().left.value
+        val card = rule.composeRule.onNodeWithContentDescription("Ouvrir le lecteur plein écran")
+        rule.composeRule.mainClock.autoAdvance = false
+        card.performTouchInput {
+            down(center)
+            advanceEventTime(16)
+            moveBy(Offset(-(viewConfiguration.touchSlop + 1f), 0f))
+            advanceEventTime(16)
+            moveBy(Offset(-30.dp.toPx(), 0f))
+        }
+        // A hundredth of a pixel: the smallest move that makes the tree current
+        // after a move block (SwipeRowTest's measured trick).
+        card.performTouchInput {
+            advanceEventTime(1)
+            moveBy(Offset(-0.01f, 0f))
+        }
+        rule.composeRule.mainClock.advanceTimeByFrame()
+        rule.composeRule.waitForIdle()
+        val held = cover.getUnclippedBoundsInRoot().left.value
+        println("MEASURE mini follow: 30 dp of finger -> ${"%.1f".format(rest - held)} dp of sleeve")
+        assertEquals("the sleeve follows the finger 1:1", 30f, rest - held, 3f)
+        card.performTouchInput { up() }
+        rule.composeRule.mainClock.autoAdvance = true
+        settle()
+        assertEquals("a sideways swipe never opens the player", 0, opened)
+        assertEquals(
+            "the sleeve springs back to rest",
+            rest,
+            cover.getUnclippedBoundsInRoot().left.value,
+            0.5f,
+        )
     }
 
     /** The drag's end runs in a coroutine: let the test clock reach it. */

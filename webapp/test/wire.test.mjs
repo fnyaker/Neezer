@@ -42,6 +42,12 @@ test("only API requests count, minus the contract's ignored prefixes", () => {
   const cover = "/api/shared/playlist/BJCLrwAFYqQGqHgK.uDPjv6VmANCGIR7c78NKu5wk/cover/3000000";
   assert.equal(counted({ p: cover }, ["/api/shared/playlist/{token}/cover/"]), false);
   assert.equal(counted({ p: cover.replace("/cover/", "/stream/") }, ["/api/shared/playlist/{token}/cover/"]), true);
+  // A rule names an id by its shape too, and `$` holds it to one exact path.
+  const party = "/api/party/00000000000000000000000000000001";
+  assert.equal(counted({ p: `${party}/clock` }, ["/api/party/{id}/clock"]), false);
+  assert.equal(counted({ p: party }, ["/api/party/{id}$"]), false);
+  assert.equal(counted({ p: `${party}/join` }, ["/api/party/{id}$"]), true);
+  assert.equal(counted({ p: `${party}/join` }, ["/api/party/{id}/clock"]), true);
 });
 
 test("a contract never stores a capability, and a loose header is dropped", () => {

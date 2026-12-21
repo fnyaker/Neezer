@@ -236,6 +236,30 @@ press (0.1-0.2 s over the link), with or without the fade; on a fast link 0.13 s
 the requests; what it got wrong was what was heard (see the transition gain above). No debounce: the
 first press of a burst is still the one that plays at once.
 
+**Native: the start never waits for gains or bounds, and that is exactly why a burst needs its own guard**
+(`nz-core/src/player`, wire-checked against the web in `nz-core/tests/wire_playback.rs`). A tap sends
+`GET /api/stream/<id>` with no `q` (FLAC, the web's default) at once; the bounds of the current and the next title
+(`?db=-45`) follow beside it, current first, and the gains are asked async (`Job::Gains`, `GAIN_LATE_GRACE_S` 2 s
+late grace, only the unknown ids of the moved window). Why: the old start blocked on those round trips and sent the
+preload stream before the tapped one. Number: first sound **31–41 ms** after the tap with **1** request before it,
+against 90 ms. The round trips were also the only thing that absorbed a burst of taps, so any « don't wait »
+change needs a burst test: `BURST_SETTLE_S` = 0.3 s makes a manual start of a different title within 300 ms of the
+previous one wait up to 300 ms, a newer tap cancelling it; a lone tap or the first of a burst never waits (Android's
+double-tap timeout). `skip::a_burst_of_next_plays_only_the_last_row_asked`: **0** titles fetched or heard in
+between, the last one audible **715 ms** after the last tap (was 1 068 ms; 2 820 ms on the
+reported bug); without the guard, 8 taps 120 ms apart opened and played **6** titles in between.
+
+**Native: the next voice opens from the warm copy, or `PRELOAD_LEAD_S` (20 s) + the crossfade before the end —
+never at the start of the current title.** Why: the web's incoming element loads about fade + 4 s before the end; an
+early network voice was a full stream request competing with the tapped one. Number: « Suivant » onto a preloaded
+title sounds **170–218 µs** after the tap with **0** stream requests (`playback/next`);
+`preload::the_next_voice_waits_for_the_end_of_the_row_or_its_copy`.
+
+**Benching the web player.** Its audio elements are not in the DOM: wait on `window.__nsAudioPath()`. A long FLAC
+keeps the media request open, so the page never goes quiet: serve a 40 s file. The server log's order is the order
+of the answers, not of the requests. In a Rust test, build `tokio::time::sleep` inside the runtime
+(`async { sleep(..).await }`), or the worker thread panics.
+
 **Crossfade + silence trimming** (`components/Player.svelte`, `lib/edges.js`,
 `neezer/webui/edges.py`). Two ideas that need each other: masters carry a beat of digital silence
 at each end, and a crossfade that ignores them fades one track's silence into another's — the gap it

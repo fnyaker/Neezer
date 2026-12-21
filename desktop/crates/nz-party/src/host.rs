@@ -447,7 +447,10 @@ pub fn decide(tick: Tick<'_>) -> Decision {
     let _ = gaps;
     let Some(snapshot) = snapshot else {
         // Nothing in the queue at all: the room is told once, and then nothing.
-        let already_idle = believed.is_none_or(|publish| publish.track.is_none());
+        // A party that never published tells it too, like the SPA's first look
+        // (`host.js#measure`: no track → `{track: null, playing: false}` unless
+        // that is already what guests hold).
+        let already_idle = believed.is_some_and(|publish| publish.track.is_none());
         if already_idle {
             return Decision::default();
         }
@@ -854,13 +857,23 @@ impl Host {
     /// and take the id back if the server forgot it.
     async fn publish_loop(&self, api: Arc<Api>) {
         let mut last_sent = Instant::now();
+        // A line that never arrived, and when to say it again (`host.js#flush`:
+        // `s.retry` after `publishRetryDelay(fails)`). A newer line replaces it.
+        let mut retry: Option<(Instant, PartyPublish)> = None;
+        let mut fails: u32 = 0;
         while !self.stopped() {
             let id = self.id();
             if id.is_empty() {
                 break;
             }
             let body = match self.take_due() {
-                Some(publish) => publish,
+                Some(publish) => {
+                    retry = None;
+                    publish
+                }
+                None if retry.as_ref().is_some_and(|(at, _)| Instant::now() >= *at) => {
+                    retry.take().map(|(_, publish)| publish).unwrap_or_default()
+                }
                 None if last_sent.elapsed() >= HEARTBEAT => PartyPublish {
                     hb: true,
                     ..PartyPublish::default()
@@ -872,6 +885,9 @@ impl Host {
             };
             let answer: Result<Party, ApiError> = api.party_publish(&id, &body).await;
             last_sent = Instant::now();
+            if answer.is_ok() {
+                fails = 0;
+            }
             match answer {
                 Ok(party) => {
                     let listeners = listeners_of(&party);
@@ -896,10 +912,17 @@ impl Host {
                     self.recover(&api, &id).await;
                 }
                 Err(error) => {
-                    // It never arrived: the guests still hold the previous line,
-                    // and the next tick publishes again.
+                    // It never arrived: the guests still hold the previous line.
+                    // A heartbeat carries no state and waits for the next one; a
+                    // line is said again after a delay that doubles with each
+                    // failure in a row (0.5, 1, 2, 4, then 5 s), never at every
+                    // look. Before, it was believed sent and never resent: a
+                    // pause lost on a bad link left the room playing.
                     debug!(%error, "publication de l'écoute partagée");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if !body.hb {
+                        fails = fails.saturating_add(1);
+                        retry = Some((Instant::now() + publish_retry_delay(fails), body));
+                    }
                 }
             }
         }
@@ -1011,6 +1034,14 @@ impl Host {
         }
         decision.quick
     }
+}
+
+/// How long a refused line waits before it is said again, after `fails`
+/// failures in a row: `hostrules.js#publishRetryDelay`, 250 ms doubled per
+/// failure from the first (0.5 s), at most 5 s.
+pub fn publish_retry_delay(fails: u32) -> Duration {
+    let n = fails.clamp(1, 6);
+    Duration::from_millis((250u64 << n).min(5_000))
 }
 
 fn listeners_of(party: &Party) -> Vec<Listener> {

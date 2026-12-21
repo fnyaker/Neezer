@@ -81,73 +81,9 @@ internal fun ClipPane(
     actions: ShareSheetActions,
     wide: Boolean,
 ) {
-    val colors = Sillon.colors
     val selection = clip.selection
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.s1, RoundedCornerShape(14.dp))
-                .border(1.dp, colors.s2, RoundedCornerShape(14.dp))
-                .padding(NzSpacing.m),
-            verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
-        ) {
-            Box {
-                Timeline(clip = clip, onSelection = actions.setSelection, onCursor = actions.setCursor)
-                when {
-                    clip.waveLoading -> WaveNote("Analyse de l'audio…")
-                    clip.waveError -> WaveNote("Forme d'onde indisponible.")
-                }
-            }
-            Overview(clip = clip, onSelection = actions.setSelection)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                NzIconButton(
-                    glyph = if (clip.previewing) NzGlyph.Pause else NzGlyph.Play,
-                    contentDescription = if (clip.previewing) "Arrêter la pré-écoute" else "Pré-écoute",
-                    onClick = actions.togglePreview,
-                    enabled = selection.duration > 0 && !clip.previewLoading,
-                    size = 18.dp,
-                )
-                Text(
-                    nzDuration((clip.cursor ?: selection.start).roundToInt()),
-                    style = Sillon.type.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = colors.dim,
-                )
-                Spacer(Modifier.weight(1f))
-                NzIconButton(
-                    glyph = NzGlyph.ZoomOut,
-                    contentDescription = "Zoom arrière",
-                    onClick = { actions.setSelection(selection.zoomedOut()) },
-                    enabled = selection.canZoomOut,
-                    size = 18.dp,
-                )
-                NzIconButton(
-                    glyph = NzGlyph.ZoomIn,
-                    contentDescription = "Zoom avant",
-                    onClick = { actions.setSelection(selection.zoomedIn()) },
-                    enabled = selection.canZoomIn,
-                    size = 18.dp,
-                )
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minHeight = NzMinTouchTarget)
-                        .clickable(role = Role.Button) { actions.setSelection(selection.fitted()) }
-                        .semantics { contentDescription = "Ajuster à la sélection" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    // The web's words where they fit; a phone's row holds « Ajuster ».
-                    Text(
-                        if (wide) "Ajuster à la sélection" else "Ajuster",
-                        style = Sillon.type.labelSmall,
-                        color = colors.dim,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .border(1.dp, colors.s2, RoundedCornerShape(NzRadius.pill))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
+        WaveCard(clip = clip, actions = actions, wide = wide)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -168,6 +104,82 @@ internal fun ClipPane(
                     text = format.label,
                     onClick = { actions.setClipFormat(format) },
                     selected = format == clip.format,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The timeline card both previewing tabs draw (`ShareSheet.svelte`'s
+ * `.wave-wrap` and `.wave-tools`, shown for « Extrait » AND « Fichier
+ * complet »): the waveform, the overview strip, « Pré-écoute », the playhead's
+ * time, zoom and « Ajuster à la sélection ».
+ */
+@Composable
+internal fun WaveCard(clip: ShareSheetModel.Clip, actions: ShareSheetActions, wide: Boolean) {
+    val colors = Sillon.colors
+    val selection = clip.selection
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.s1, RoundedCornerShape(14.dp))
+            .border(1.dp, colors.s2, RoundedCornerShape(14.dp))
+            .padding(NzSpacing.m),
+        verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
+    ) {
+        Box {
+            Timeline(clip = clip, onSelection = actions.setSelection, onCursor = actions.setCursor)
+            when {
+                clip.waveLoading -> WaveNote("Analyse de l'audio…")
+                clip.waveError -> WaveNote("Forme d'onde indisponible.")
+            }
+        }
+        Overview(clip = clip, onSelection = actions.setSelection)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NzIconButton(
+                glyph = if (clip.previewing) NzGlyph.Pause else NzGlyph.Play,
+                contentDescription = if (clip.previewing) "Arrêter la pré-écoute" else "Pré-écoute",
+                onClick = actions.togglePreview,
+                enabled = selection.duration > 0 && !clip.previewLoading,
+                size = 18.dp,
+            )
+            Text(
+                nzDuration((clip.cursor ?: selection.start).roundToInt()),
+                style = Sillon.type.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = colors.dim,
+            )
+            Spacer(Modifier.weight(1f))
+            NzIconButton(
+                glyph = NzGlyph.ZoomOut,
+                contentDescription = "Zoom arrière",
+                onClick = { actions.setSelection(selection.zoomedOut()) },
+                enabled = selection.canZoomOut,
+                size = 18.dp,
+            )
+            NzIconButton(
+                glyph = NzGlyph.ZoomIn,
+                contentDescription = "Zoom avant",
+                onClick = { actions.setSelection(selection.zoomedIn()) },
+                enabled = selection.canZoomIn,
+                size = 18.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .sizeIn(minHeight = NzMinTouchTarget)
+                    .clickable(role = Role.Button) { actions.setSelection(selection.fitted()) }
+                    .semantics { contentDescription = "Ajuster à la sélection" },
+                contentAlignment = Alignment.Center,
+            ) {
+                // The web's words where they fit; a phone's row holds « Ajuster ».
+                Text(
+                    if (wide) "Ajuster à la sélection" else "Ajuster",
+                    style = Sillon.type.labelSmall,
+                    color = colors.dim,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .border(1.dp, colors.s2, RoundedCornerShape(NzRadius.pill))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }

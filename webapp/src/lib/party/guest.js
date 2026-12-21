@@ -354,10 +354,31 @@ export function joinParty(pid, name) {
   const onHide = () => leaveBeacon();
   window.addEventListener("pagehide", onHide);
 
+  // The page is going away: only a beacon is sure to leave (it posts
+  // text/plain; the server reads the id either way).
   function leaveBeacon() {
     if (!lid) return;
     try {
       navigator.sendBeacon(`${base}/leave`, JSON.stringify({ lid }));
+      sessionStorage.removeItem(seatKey);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // « Quitter », with the page staying: the route's own JSON body, the request
+  // every other client sends (the native apps' `POST /leave {lid}`, the wire
+  // contract `party/join-leave`). `keepalive` lets it finish if the tab closes
+  // right after the tap.
+  function leaveNow() {
+    if (!lid) return;
+    try {
+      fetch(`${base}/leave`, {
+        method: "POST",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lid }),
+      }).catch(() => {});
       sessionStorage.removeItem(seatKey);
     } catch {
       /* ignore */
@@ -404,7 +425,7 @@ export function joinParty(pid, name) {
       patch({ latency });
     },
     leave() {
-      leaveBeacon();
+      leaveNow();
       end("left");
     },
   };

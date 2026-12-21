@@ -144,7 +144,9 @@ impl Default for LocalSettings {
             viz_beat: true,
             viz_scope_orientation: "horizontal".to_owned(),
             viz_scope_colour: "duo".to_owned(),
-            quality: "AUTO".to_owned(),
+            // The player's own default (`AudioSettings::default`), the SPA's
+            // `stores.js#quality`.
+            quality: "FLAC".to_owned(),
             download_quality: "OPUS_320".to_owned(),
             offline_only: true,
             cache_limit: 1024 * 1024 * 1024,
@@ -536,7 +538,7 @@ mod tests {
         let settings = core.local_settings();
         assert_eq!(settings.theme, DEFAULT_THEME);
         assert_eq!(
-            settings.quality, "AUTO",
+            settings.quality, "FLAC",
             "the player's own default, since the card now reads the PLAYER"
         );
     }
@@ -572,8 +574,8 @@ mod tests {
         let core = dir.core();
         assert_eq!(
             core.local_settings().quality,
-            "AUTO",
-            "a fresh device: the player starts on Auto"
+            "FLAC",
+            "a fresh device: the player starts on FLAC, as the web does"
         );
 
         core.cache()

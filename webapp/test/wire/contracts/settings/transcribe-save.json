@@ -1,0 +1,26 @@
+{
+  "action": "settings/transcribe-save",
+  "web": "webapp/src/components/TranscribeSettings.svelte:228 save(max_minutes) → api.saveTranscribeSettings",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "PUT",
+      "p": "/api/transcribe/settings",
+      "q": {},
+      "b": [
+        "max_minutes"
+      ],
+      "h": {}
+    }
+  ]
+}

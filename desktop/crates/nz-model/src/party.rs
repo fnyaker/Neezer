@@ -207,6 +207,28 @@ pub struct PartyPublish {
     pub hb: bool,
 }
 
+impl PartyPublish {
+    /// The body as the SPA sends it, key for key — what goes on the wire.
+    ///
+    /// - a heartbeat is `{"hb": 1}` ALONE (`host.js#heartbeat`). The server takes
+    ///   any body that carries `track` as a timeline (`party.py#party_publish`:
+    ///   `body.get("hb") and "track" not in body`), so the derived form —
+    ///   `{"track": null, "playing": false, …, "hb": true}` — was read as
+    ///   « nothing plays » and cleared the title on every guest's screen ten
+    ///   seconds into any steady track;
+    /// - nothing playing is `{"track": null, "playing": false}` (`host.js#flush`);
+    /// - a timeline is the eight keys of `host.js#flush`.
+    pub fn wire(&self) -> serde_json::Value {
+        if self.hb {
+            return serde_json::json!({ "hb": 1 });
+        }
+        if self.track.is_none() {
+            return serde_json::json!({ "track": null, "playing": false });
+        }
+        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +331,48 @@ mod tests {
         assert_eq!(party.listeners[0].st.as_deref(), Some("sync"));
         assert_eq!(party.listeners[0].q, Some(12.4));
         assert_eq!(party.now, 1_794_835_151_000.0);
+    }
+
+    /// The three bodies a host sends, as the SPA sends them. The heartbeat is
+    /// the bug this pins: the derived form carried `"track": null`, which the
+    /// server reads as « nothing plays ».
+    #[test]
+    fn a_heartbeat_is_hb_alone_and_an_idle_line_two_keys() {
+        let beat = PartyPublish {
+            hb: true,
+            ..PartyPublish::default()
+        };
+        assert_eq!(beat.wire(), serde_json::json!({ "hb": 1 }));
+        assert!(
+            beat.wire().get("track").is_none(),
+            "a heartbeat that names `track` is a timeline to the server"
+        );
+        let idle = PartyPublish::default();
+        assert_eq!(
+            idle.wire(),
+            serde_json::json!({ "track": null, "playing": false })
+        );
+        let line = PartyPublish {
+            track: Some(PartyTrack {
+                id: "3000001".to_owned(),
+                ..PartyTrack::default()
+            }),
+            playing: true,
+            norm: "off".to_owned(),
+            ..PartyPublish::default()
+        };
+        let mut keys: Vec<String> = line
+            .wire()
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["buf", "next", "norm", "p", "playing", "t", "track", "xfade"],
+            "host.js#flush's eight keys"
+        );
     }
 }

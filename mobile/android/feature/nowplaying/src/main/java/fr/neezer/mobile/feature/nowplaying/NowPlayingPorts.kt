@@ -83,10 +83,12 @@ object NoPlayerPort : PlayerPort {
 
     override fun queueSource(): NzRowSource? = null
 
+    // The core's own defaults, which are the web's (`stores.js`): FLAC, the
+    // silence trim on.
     override fun audio(): AudioSettings = AudioSettings(
-        quality = uniffi.nz_ffi.Quality.AUTO,
+        quality = uniffi.nz_ffi.Quality.FLAC,
         crossfadeS = 0f,
-        trimSilence = false,
+        trimSilence = true,
         normalization = uniffi.nz_ffi.Normalization.OFF,
         eqDb = List(10) { 0f },
         eqPreset = null,

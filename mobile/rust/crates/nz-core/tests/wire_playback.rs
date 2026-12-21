@@ -1,0 +1,391 @@
+//! **The library player: the phone sends what the web sends.** Each test runs
+//! what the native screens do for one action (the playlist page's
+//! `NZPlaylistPlayer.play` → `PlayerCommand.PlayQueue`, the bar's « Suivant »,
+//! the core's `StartRadio`) against the real server, and asserts the server's
+//! own log of the requests equals the web player's recording of the same
+//! action (`webapp/test/wire/contracts/playback/*.json`, made by `run.mjs` from
+//! `components/Player.svelte`, actions in `webapp/test/wire/actions/playback.mjs`).
+//! Inventory: `docs/parity/04-playback.md` (the row numbers below) and
+//! `docs/parity/06-track-actions.md` row 31.
+//!
+//! The seed is the recorder's: `--audio <40 s of pink noise>` archives the
+//! first twelve titles as that real FLAC (listed 177 s each), `--audio-gain
+//! -6.2` gives them a known loudness, `--share-playlist` makes « Nuits d'été »,
+//! a playlist of bench's own whose first twelve rows play for real. The
+//! settings are the defaults of a fresh phone, which are the web's: FLAC (no
+//! `q`), the silence trim on at -45 dB, normalisation off, no crossfade.
+//!
+//! Every test starts where the recorder starts (`run.mjs`): signed in, the
+//! starred ids read, the list of playlists read and its offline warm over, then
+//! « Nuits d'été »'s page open. The engine is pulled as a device's callback
+//! pulls it (10 ms buffers in real time); every wait is on an event — the
+//! player's own clock, a request the server logged.
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{Bench, Wire};
+use nz_core::core::Core;
+use nz_core::player::{Command, Context, Player, TrackRef};
+
+/// The same audio `playback.mjs` generates: 40 s of pink noise, mono 22 kHz —
+/// short enough that the browser's `<audio>` takes the whole FLAC in at once
+/// (a 180 s one kept its request open for the whole recording), long enough
+/// that no action reaches its end.
+fn noise() -> PathBuf {
+    let ffmpeg = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    assert!(
+        ffmpeg,
+        "ffmpeg is not on PATH: the server cannot measure or serve a title"
+    );
+    let dir = std::env::temp_dir().join(format!("nz-wire-playback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a dir for the noise");
+    let flac = dir.join("noise.flac");
+    if !flac.exists() {
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("anoisesrc=d=40:c=pink:r=22050:a=0.3")
+            .args(["-ac", "1"])
+            .arg(&flac)
+            .status()
+            .expect("run ffmpeg");
+        assert!(made.success(), "ffmpeg could not make the noise");
+    }
+    flac
+}
+
+fn bench(extra: &[&str]) -> Bench {
+    let flac = noise().display().to_string();
+    let mut args = vec![
+        "--audio",
+        flac.as_str(),
+        "--audio-gain",
+        "-6.2",
+        "--share-playlist",
+    ];
+    args.extend_from_slice(extra);
+    Bench::start(&args)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("a runtime")
+}
+
+fn share_playlist(bench: &Bench) -> String {
+    bench.ids["share"]["playlist"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no playlist of archived titles in the seed: {}", bench.ids))
+        .to_owned()
+}
+
+/// The recorder's state before an action, « Nuits d'été »'s page open
+/// (`PlaylistModel.load`: the copy, then `GET /api/playlist/<id>`).
+async fn on_the_page(bench: &Bench) -> (Arc<Core>, PathBuf, nz_core::playlist::Data) {
+    let (core, dir) = bench.device("bench", "phone").await;
+    // `NzLikes.refresh` (NzLikes.kt): the starred ids, once a session exists.
+    core.favorite_ids().await.expect("the starred ids");
+    let from = bench.wire_mark();
+    let tree = core
+        .library_playlists()
+        .await
+        .expect("the list of playlists");
+    let ids: Vec<String> = tree.playlists.iter().map(|card| card.id.clone()).collect();
+    bench.wait_warm(from, &ids);
+    core.playlists_settled().await;
+    let id = share_playlist(bench);
+    let _ = core.cached_playlist(&id);
+    let page = core.playlist(&id).await.expect("the playlist page");
+    assert!(page.rows.len() >= 12, "the twelve archived titles first");
+    (Arc::new(core), dir, page)
+}
+
+/// `PlaylistPorts.kt`'s `NZPlaylistPlayer.ref`: a screen row as the queue's.
+fn track_ref(row: &nz_core::lists::Row) -> TrackRef {
+    TrackRef {
+        key: row.key.clone(),
+        id: row.id.clone(),
+        title: row.title.clone(),
+        artists: row.artists.clone(),
+        album: row.album.clone(),
+        album_id: row.album_id.clone(),
+        artist_id: None,
+        cover: row.cover.clone(),
+        duration_s: row.duration_s,
+        episode: false,
+        liked: row.liked,
+        artist_refs: row.artist_refs.clone(),
+        source: None,
+    }
+}
+
+/// A tap on row `start` of the page (`NZPlaylistPlayer.play`).
+fn play_page(player: &Player, bench: &Bench, page: &nz_core::playlist::Data, start: u32) {
+    player.command(
+        Command::PlayQueue {
+            tracks: page.rows.iter().map(track_ref).collect(),
+            start,
+            context: Some(Context {
+                kind: "playlist".to_owned(),
+                id: Some(share_playlist(bench)),
+                title: None,
+            }),
+        },
+        1,
+    );
+}
+
+/// Renders 10 ms buffers in real time until `done()` holds.
+fn pump_until(
+    sink: &mut nz_audio::ExternalSink,
+    seconds: f64,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs_f64(seconds);
+    let mut next = Instant::now();
+    let mut buffer = vec![0.0f32; 480 * 2];
+    while !done() {
+        assert!(Instant::now() < deadline, "never happened: {what}");
+        sink.render(&mut buffer);
+        next += Duration::from_millis(10);
+        if let Some(wait) = next.checked_duration_since(Instant::now()) {
+            thread::sleep(wait);
+        } else {
+            next = Instant::now();
+        }
+    }
+}
+
+/// The row at `index` is the one playing and its clock is past `s`.
+fn sounding(player: &Player, index: u32, s: f64) -> bool {
+    let snapshot = player.snapshot();
+    let position = player.position();
+    snapshot.index == Some(index) && position.playing && position.position_s > s
+}
+
+/// The server logged `method path…` since `mark` (an event, never a sleep).
+fn logged(bench: &Bench, mark: usize, method: &str, prefix: &str) -> bool {
+    bench
+        .wire_since(mark, 0)
+        .iter()
+        .any(|wire| wire.m == method && wire.p.starts_with(prefix))
+}
+
+/// The requests as a reader checks them: covers left out, the background flag
+/// spelled.
+fn lines(wires: &[Wire]) -> Vec<String> {
+    wires
+        .iter()
+        .filter(|wire| !wire.p.starts_with("/api/cover/"))
+        .map(|wire| {
+            let bg = if wire.h.contains_key("X-NS-Background") {
+                " [bg]"
+            } else {
+                ""
+            };
+            let query: Vec<String> = wire
+                .q
+                .iter()
+                .map(|(key, values)| format!("{key}={}", values.join(",")))
+                .collect();
+            format!("{} {}?{}{bg}", wire.m, wire.p, query.join("&"))
+        })
+        .collect()
+}
+
+fn cleanup(dir: PathBuf) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// [A1, A2, A9, A15, A16, A17] A cold tap on the first title
+/// (`Player.svelte:1225` `loadTrackInner`): the stream with NO `q` (the web's
+/// FLAC) and nothing in front of it, then — once it sounds — the silence
+/// bounds of this title and of the next (the extra rung, plain requests), the
+/// next title's head and whole file in the background 3 s later (the warm),
+/// and its archive ask 4 s after it became next. No voice is opened for the
+/// next title at the start of this one: its copy on the device will be it.
+///
+/// Old core: `?q=OPUS_320` on both streams, the next title's stream opened
+/// (background) BEFORE the tapped one, and no `/audio/edges` at all — the
+/// player kept its own `trim_silence = false` while the card showed ON.
+// A plain test: the player owns a runtime, which may not be dropped inside
+// another one's context; the core's own calls run on a runtime of the test.
+#[test]
+fn a_tap_sends_what_the_web_sends() {
+    let bench = bench(&[]);
+    let runtime = runtime();
+    let (core, dir, page) = runtime.block_on(on_the_page(&bench));
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let audio = player.audio();
+    let mark = bench.wire_mark();
+
+    let tapped = Instant::now();
+    play_page(&player, &bench, &page, 0);
+    let mut first_sound = None;
+    let mut before_sound = 0;
+    pump_until(&mut sink, 60.0, "the first title sounds", || {
+        let heard = sounding(&player, 0, 0.0);
+        if heard && first_sound.is_none() {
+            first_sound = Some(tapped.elapsed());
+            before_sound = lines(&bench.wire_since(mark, 0)).len();
+        }
+        sounding(&player, 0, 0.3)
+    });
+    pump_until(&mut sink, 30.0, "the next title's archive ask", || {
+        logged(&bench, mark, "POST", "/api/download")
+    });
+    let sent = bench.wire_since(mark, 0);
+    println!(
+        "MEASURE tap: first sound {first_sound:?} after the tap, {before_sound} request(s) before it"
+    );
+    println!("MEASURE tap: {:#?}", lines(&sent));
+    bench.assert_wire(mark, "playback/tap");
+    assert_eq!(
+        audio.quality,
+        nz_core::player::Quality::Flac,
+        "the web's default"
+    );
+    assert!(audio.trim_silence, "the web's default (`fade.trim`)");
+    assert_eq!(
+        before_sound, 1,
+        "only the tapped title's stream goes before its first sound"
+    );
+    // The value a contract cannot hold: the ids. The tapped title, then its next.
+    let first = &page.rows[0].id;
+    let second = &page.rows[1].id;
+    let streams: Vec<String> = sent
+        .iter()
+        .filter(|wire| wire.m == "GET" && wire.p.starts_with("/api/stream/"))
+        .map(|wire| wire.p.clone())
+        .collect();
+    assert_eq!(
+        streams,
+        vec![
+            format!("/api/stream/{first}"),
+            format!("/api/stream/{second}/head"),
+            format!("/api/stream/{second}"),
+        ]
+    );
+    player.shutdown();
+    cleanup(dir);
+}
+
+/// [A21, A9, A16, A17] « Suivant » once the first title has played a while and
+/// the next one is on the device (`Player.svelte:748` `flushListen` and the
+/// prefetch block): NO stream (the copy the warm kept plays), the first title's
+/// listen, the bounds of the title after (the new current's are known), its
+/// head and whole file in the background, its archive ask.
+#[test]
+fn next_sends_what_the_web_sends() {
+    let bench = bench(&[]);
+    let runtime = runtime();
+    let (core, dir, page) = runtime.block_on(on_the_page(&bench));
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let from = bench.wire_mark();
+    play_page(&player, &bench, &page, 0);
+    pump_until(&mut sink, 60.0, "the first title sounds", || {
+        sounding(&player, 0, 0.3)
+    });
+    pump_until(&mut sink, 30.0, "the next title's archive ask", || {
+        logged(&bench, from, "POST", "/api/download")
+    });
+    // `run.mjs` waits for the page to go quiet between setup and run.
+    let mut seen = bench.wire_since(from, 0).len();
+    let mut since = Instant::now();
+    pump_until(&mut sink, 30.0, "quiet", || {
+        let now = bench.wire_since(from, 0).len();
+        if now != seen {
+            seen = now;
+            since = Instant::now();
+        }
+        since.elapsed() >= common::WIRE_QUIET
+    });
+    let mark = bench.wire_mark();
+
+    let tapped = Instant::now();
+    player.command(Command::Next, 2);
+    let mut first_sound = None;
+    pump_until(&mut sink, 60.0, "the second title sounds", || {
+        let heard = sounding(&player, 1, 0.0);
+        if heard && first_sound.is_none() {
+            first_sound = Some(tapped.elapsed());
+        }
+        sounding(&player, 1, 0.3)
+    });
+    pump_until(&mut sink, 30.0, "the listen and the archive ask", || {
+        logged(&bench, mark, "POST", "/api/listen") && logged(&bench, mark, "POST", "/api/download")
+    });
+    let sent = bench.wire_since(mark, 0);
+    println!("MEASURE next: first sound {first_sound:?} after the tap");
+    println!("MEASURE next: {:#?}", lines(&sent));
+    bench.assert_wire(mark, "playback/next");
+    let third = &page.rows[2].id;
+    assert!(
+        sent.iter()
+            .any(|wire| wire.p == format!("/api/audio/edges/{third}")),
+        "the bounds asked are the title after the new current"
+    );
+    player.shutdown();
+    cleanup(dir);
+}
+
+/// [06-track-actions 31] « Lancer la radio » on a title, nothing playing
+/// (`actions.js:870` `startTrackRadio`): the station is asked FIRST and nothing
+/// plays until it answers; then the seed sounds, first of the new queue
+/// (`Command::StartTrackRadio`, the row travelling with it: the station's answer
+/// never holds its own seed). `--archived` gives the library the vectors a
+/// station is drawn from (the bounds are `tap`'s, left out of this contract).
+///
+/// Old core: `StartRadio` on a row not playing played the station's FIRST
+/// title, not the seed (an empty queue holds no seed to put first), with
+/// `?q=OPUS_320` and the next one's voice opened at once; the menu's own path
+/// (`TrackActionsPorts.startRadio`, a one-row `PlayQueue`) streamed the seed
+/// BEFORE asking the station.
+#[test]
+fn a_radio_from_a_title_sends_what_the_web_sends() {
+    let bench = bench(&["--archived"]);
+    let runtime = runtime();
+    let (core, dir, page) = runtime.block_on(on_the_page(&bench));
+    let player = Player::open(Arc::clone(&core)).expect("the player");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let seed = page.rows[0].id.clone();
+    let mark = bench.wire_mark();
+
+    player.command(
+        Command::StartTrackRadio {
+            seed: track_ref(&page.rows[0]),
+        },
+        1,
+    );
+    pump_until(&mut sink, 60.0, "the seed sounds", || {
+        sounding(&player, 0, 0.3)
+    });
+    let sent = bench.wire_since(mark, 0);
+    println!("MEASURE radio: {:#?}", lines(&sent));
+    bench.assert_wire(mark, "playback/radio");
+    let snapshot = player.snapshot();
+    assert_eq!(snapshot.context_kind.as_deref(), Some("radio"));
+    assert!(snapshot.len > 1, "the seed, then the station");
+    assert_eq!(
+        sent.iter()
+            .find(|wire| wire.p.starts_with("/api/stream/"))
+            .map(|wire| wire.p.clone()),
+        Some(format!("/api/stream/{seed}")),
+        "the seed is what sounds"
+    );
+    player.shutdown();
+    cleanup(dir);
+}

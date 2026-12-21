@@ -107,6 +107,22 @@ pub const READ_AHEAD_OFF_BYTES: u64 = 32 * 1024 * 1024;
 /// How many titles ahead the gains and the silence bounds are primed
 /// (`Player.svelte`'s `GAIN_WINDOW`).
 pub const PRIME_WINDOW: usize = 8;
+/// How long after a row starts a loudness learned late may still be applied to
+/// it (`Player.svelte#GAIN_LATE_GRACE`, 2 s): inside it the level landing reads
+/// as part of the start, past it it would be an audible jump.
+pub const GAIN_LATE_GRACE_S: f64 = 2.0;
+/// How long before the end of the row being heard the NEXT row's voice is
+/// opened from the network when the warm has not put it on the device yet: the
+/// web's crossfade preload starts `fade + 4 s` before the end
+/// (`Player.svelte#XFADE_PRELOAD`); a phone's link gets more room. A title
+/// shorter than this has its next voice opened at once, as before.
+pub const PRELOAD_LEAD_S: f64 = 20.0;
+/// A manual open that follows another one within this is a burst of
+/// « Suivant »: it waits this long, abandoned by the next tap, so the rows
+/// flown over are never fetched nor heard. Android's own media-button handling
+/// reads two presses inside `ViewConfiguration.getDoubleTapTimeout()` (300 ms)
+/// as one gesture; a lone tap never waits.
+pub const BURST_SETTLE_S: f64 = 0.3;
 /// The gain a ducked player drops to (audio focus said "can duck").
 pub const DUCK_GAIN: f32 = 0.2;
 /// The housekeeping tick, when nothing else is due.
@@ -549,6 +565,14 @@ pub enum Command {
         kind: String,
         id: String,
     },
+    /// « Lancer la radio » on a title the screen holds
+    /// (`actions.js#startTrackRadio`): `GET /api/radio/track/<id>` FIRST,
+    /// nothing plays until it answers, then the seed and what sounds like it.
+    /// The row travels with the command because the station's answer never
+    /// holds its own seed, and a queue that does not hold it cannot play it.
+    StartTrackRadio {
+        seed: TrackRef,
+    },
     StartFlow {
         style: Option<String>,
     },
@@ -651,6 +675,10 @@ pub struct Player {
     /// finger left it, then forward again a second later — on the screen, the
     /// notification and the car alike.
     target: AtomicU64,
+    /// Tests of the preloaded voice's own mechanics (a skip onto it, its cap,
+    /// the gapless seam) open it at the row's start, as before
+    /// [`PRELOAD_LEAD_S`]; the shipped player never sets it.
+    preload_eager: AtomicBool,
     playing: AtomicBool,
     rebuffers: AtomicU64,
     /// The last route the platform named (MB12's verdict reads it).
@@ -902,6 +930,14 @@ impl Machine {
                 return Action::PlayEntity { kind, id, shuffle };
             }
             Command::StartRadio { kind, id } => return Action::Radio { kind, id },
+            Command::StartTrackRadio { seed } => match seed.entry() {
+                Some(seed) => {
+                    return Action::TrackRadio {
+                        seed: Box::new(seed),
+                    };
+                }
+                None => return Action::Effects(Vec::new()),
+            },
             Command::StartFlow { style } => return Action::Flow { style },
         };
         if touch {
@@ -961,6 +997,10 @@ enum Action {
         kind: String,
         id: String,
     },
+    TrackRadio {
+        /// Boxed: a whole row would make every job as big as itself.
+        seed: Box<Entry>,
+    },
     Flow {
         style: Option<String>,
     },
@@ -986,6 +1026,18 @@ enum Job {
     Sleep,
     /// `GET /api/track/<id>/probe` answered for this row (`probe_once`).
     Probed(String, nz_model::TrackProbe),
+    /// `GET /api/audio/edges/<id>?db=` answered (or failed: `None` and not
+    /// `answered`) for this row and threshold — the extra rung's ask.
+    Edges {
+        key: (String, i32),
+        edges: Option<nz_audio::Edges>,
+    },
+    /// `POST /api/gains` answered for these rows (`None` = it failed: nothing
+    /// was measured, the next load asks again).
+    Gains {
+        ids: Vec<String>,
+        gains: Option<Vec<(String, Option<f32>)>>,
+    },
     Shutdown,
 }
 
@@ -1001,6 +1053,23 @@ struct Work {
     loudness: HashMap<String, Option<f32>>,
     edges: HashMap<(String, i32), nz_audio::Edges>,
     edges_pending: std::collections::HashSet<(String, i32)>,
+    /// The rows whose loudness a `POST /api/gains` in flight will answer: the
+    /// tap's window is asked BESIDE its stream (`Player.svelte#maybePrimeGains`),
+    /// never in front of it, and a preload never asks it twice.
+    gains_pending: std::collections::HashSet<String>,
+    /// The NEXT row whose voice waits for its time: a title not on the device
+    /// is opened [`PRELOAD_LEAD_S`] (plus the crossfade) before the end of the
+    /// row being heard, or as soon as the warm put it on the device — never at
+    /// the start of the row, where the web asks nothing for it but its head
+    /// and whole file 3 s later (`Player.svelte`'s prefetch block).
+    preload_due: Option<String>,
+    /// The row the person's last command started, and when (the burst guard,
+    /// [`BURST_SETTLE_S`]).
+    last_manual_open: Option<(String, Instant)>,
+    /// The Flow's reserve (`flow.js`'s `reserve`), for the session it belongs
+    /// to: the title of a start past [`flow::FLOW_QUEUED`], or the second of a
+    /// refill. Never queued until a refill fails or answers nothing.
+    flow_reserve: Option<(String, Entry)>,
     /// When the current row may be retried, in milliseconds.
     /// The row and position of the last CUT voice (`nz-audio`'s early-drain
     /// rule): a retry cut again at the same spot means the audio really ends
@@ -1015,6 +1084,9 @@ struct Work {
     /// The row a fault is retrying.
     retrying: Option<String>,
     progress_at: u64,
+    /// Whether the app was in the foreground at the last tick: leaving it is
+    /// the web's `pagehide`, which forces the episode's position out.
+    foreground: bool,
     persist_at: u64,
     /// What the last queue document was written for: the machine's version,
     /// the index and the position in whole seconds. The periodic save writes
@@ -1103,9 +1175,21 @@ impl Player {
         // migration from the web app fills): the engine plays with the same.
         let (crossfade_s, skip_fade_s) =
             crate::audiofx::AudioFx::stored_fade(&core.cache().kv(), &audio);
-        if (crossfade_s, skip_fade_s) != (audio.crossfade_s, audio.skip_fade_s) {
+        // The silence trim likewise (`fade.trim`, ON by the web's default): the
+        // card showed it ON while the engine played without it.
+        let (trim, trim_db) = crate::audiofx::AudioFx::stored_trim(&core.cache().kv(), &audio);
+        if (crossfade_s, skip_fade_s, trim, trim_db)
+            != (
+                audio.crossfade_s,
+                audio.skip_fade_s,
+                audio.trim_silence,
+                audio.trim_db,
+            )
+        {
             audio.crossfade_s = crossfade_s;
             audio.skip_fade_s = skip_fade_s;
+            audio.trim_silence = trim;
+            audio.trim_db = trim_db;
             audio = audio.clamped();
             store.save_audio(&audio);
         }
@@ -1153,6 +1237,7 @@ impl Player {
             duration: AtomicU64::new(0),
             buffered: AtomicU64::new(0),
             target: AtomicU64::new(NO_TARGET),
+            preload_eager: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             rebuffers: AtomicU64::new(0),
             route: Mutex::new(AudioRoute::default()),
@@ -1199,11 +1284,16 @@ impl Player {
                 loudness: HashMap::new(),
                 edges: HashMap::new(),
                 edges_pending: std::collections::HashSet::new(),
+                gains_pending: std::collections::HashSet::new(),
+                preload_due: None,
+                last_manual_open: None,
+                flow_reserve: None,
                 retry_at: None,
                 cut_at: None,
                 sounded: std::collections::VecDeque::new(),
                 retrying: None,
                 progress_at: 0,
+                foreground: false,
                 persist_at: 0,
                 persisted: None,
                 heard: Vec::new(),
@@ -1381,6 +1471,12 @@ impl Player {
 
     /// How many locks the last `command()` took. The acceptance holds it to 1:
     /// the caller of a transport command waits for nothing else.
+    /// See `preload_eager`: tests of the preloaded voice itself.
+    #[cfg(test)]
+    pub(crate) fn preload_eagerly(&self) {
+        self.preload_eager.store(true, Ordering::SeqCst);
+    }
+
     pub fn last_command_locks(&self) -> u64 {
         self.last_command_locks.load(Ordering::SeqCst)
     }
@@ -1490,6 +1586,28 @@ impl Player {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .push(sink);
+    }
+
+    /// Where the NEXT row's audio starts once its leading silence is trimmed,
+    /// in seconds: the listen party's `next.start` (`Player.svelte#partyPlan`:
+    /// the bounds' start when it is past 0.25 s, else 0). 0 with the trim off,
+    /// no next row, or bounds not known yet. A lock and a map read.
+    pub fn next_lead_in_s(&self) -> f64 {
+        let next = {
+            let machine = self.lock();
+            if !machine.audio.trim_silence {
+                return 0.0;
+            }
+            machine
+                .state
+                .next_entry()
+                .filter(|entry| !entry.is_podcast())
+                .and_then(|entry| entry.reference().map(str::to_owned))
+        };
+        next.and_then(|id| self.engine.track_meta(&id).edges)
+            .map(|edges| edges.start)
+            .filter(|start| *start > 0.25)
+            .unwrap_or(0.0)
     }
 
     pub fn audio(&self) -> AudioSettings {
@@ -1866,11 +1984,16 @@ impl Player {
             loudness: HashMap::new(),
             edges: HashMap::new(),
             edges_pending: std::collections::HashSet::new(),
+            gains_pending: std::collections::HashSet::new(),
+            preload_due: None,
+            last_manual_open: None,
+            flow_reserve: None,
             retry_at: None,
             cut_at: None,
             sounded: std::collections::VecDeque::new(),
             retrying: None,
             progress_at: 0,
+            foreground: false,
             persist_at: 0,
             persisted: None,
             heard: Vec::new(),
@@ -2002,6 +2125,10 @@ impl Player {
                 self.start_radio(&kind, &id, now, work);
                 self.offer_work(work);
             }
+            Job::Act(Action::TrackRadio { seed }, now, _) => {
+                self.start_track_radio(*seed, now, work);
+                self.offer_work(work);
+            }
             Job::Act(Action::Flow { style }, now, _) => {
                 self.start_flow(&style, now, work);
                 self.offer_work(work);
@@ -2027,6 +2154,8 @@ impl Player {
                 }
             }
             Job::Warmed(id) => self.preload_from_disk(&id, work),
+            Job::Edges { key, edges } => self.edges_answered(key, edges, work),
+            Job::Gains { ids, gains } => self.gains_answered(ids, gains, work),
             Job::Probed(id, probe) => {
                 let now = self.now_ms();
                 self.probed(id, probe, now, work);
@@ -2360,6 +2489,33 @@ impl Player {
                 self.drop_voices(soften);
             }
             let promoted = promoted || adopted;
+            // A burst of « Suivant »: a row asked within [`BURST_SETTLE_S`] of
+            // the previous manual open waits that long before it is opened, and
+            // a newer tap in between abandons it — the rows flown over are
+            // neither fetched nor heard. A lone tap (or the first of a burst)
+            // opens at once.
+            if manual
+                && autoplay
+                && start
+                && let Some(work) = work.as_deref_mut()
+            {
+                let burst = work.last_manual_open.as_ref().is_some_and(|(row, last)| {
+                    row != &reference && last.elapsed().as_secs_f64() < BURST_SETTLE_S
+                });
+                work.last_manual_open = Some((reference.clone(), Instant::now()));
+                if !promoted
+                    && burst
+                    && self
+                        .block_on_latest(at, async {
+                            // Built inside the runtime: a timer needs its driver.
+                            tokio::time::sleep(Duration::from_secs_f64(BURST_SETTLE_S)).await;
+                        })
+                        .is_none()
+                {
+                    tracing::debug!(id = %reference, "flown over by a burst: not opened");
+                    return;
+                }
+            }
             if !promoted && let Some(work) = work.as_deref_mut() {
                 work.gen_at = at;
                 self.prime(entry, work, true);
@@ -2630,6 +2786,21 @@ impl Player {
         let Some(reference) = entry.reference().map(str::to_owned) else {
             return;
         };
+        // Not on the device and not due yet: the web asks nothing for the next
+        // title at the start of this one but its head and whole file, 3 s
+        // later (the warm, `warm.rs`). The voice is opened from that copy
+        // ([`Job::Warmed`] → `preload_from_disk`), or from the network
+        // [`PRELOAD_LEAD_S`] before the end ([`Player::tick`]). A voice queued
+        // for another row would be handed over to: it goes.
+        if !self.preload_is_due(&reference) {
+            work.preload_due = Some(reference.clone());
+            let other = |held: Option<String>| held.is_some_and(|held| held != reference);
+            if other(self.engine.preloaded_id()) || other(self.engine.preloading_id()) {
+                self.drop_next_voice();
+            }
+            return;
+        }
+        work.preload_due = None;
         let at = *self.load_gen.borrow();
         work.gen_at = at;
         self.prime(entry, work, false);
@@ -2644,21 +2815,73 @@ impl Player {
             .preload_next(&reference, to_audio_quality(self.effective_quality()));
     }
 
+    /// Whether the next row's voice may be opened now: its file is on the device
+    /// (a download, the play cache, the RAM slot: no request), the row being
+    /// heard has no known length, or it ends within [`PRELOAD_LEAD_S`] plus the
+    /// crossfade.
+    fn preload_is_due(&self, reference: &str) -> bool {
+        use nz_audio::StreamOpener as _;
+        let quality = to_audio_quality(self.effective_quality());
+        if self.opener.local(reference, quality).is_some()
+            || self.opener.memory(reference, quality).is_some()
+        {
+            return true;
+        }
+        let (duration, current, crossfade) = {
+            let machine = self.lock();
+            let current = machine.state.current();
+            (
+                current
+                    .map(|entry| f64::from(entry.duration))
+                    .unwrap_or(0.0),
+                current
+                    .and_then(|entry| entry.reference())
+                    .map(str::to_owned),
+                f64::from(machine.audio.crossfade_s),
+            )
+        };
+        if duration <= 0.0 || current.is_none() {
+            return true;
+        }
+        if self.preload_eager.load(Ordering::SeqCst) {
+            return true;
+        }
+        // The engine's clock and the file's own length once it is THIS row's (a
+        // load just asked still reads the row left behind): until then, its
+        // start and its listed length.
+        let mut duration = duration;
+        let position = if self.engine.current_id() == current {
+            let position = self.position();
+            if position.duration_s > 0.0 {
+                duration = position.duration_s;
+            }
+            position.position_s
+        } else {
+            match self.target.load(Ordering::SeqCst) {
+                NO_TARGET => 0.0,
+                bits => f64::from_bits(bits).clamp(0.0, duration),
+            }
+        };
+        duration - position <= PRELOAD_LEAD_S + crossfade
+    }
+
     /// Asks the server for what it knows about a row before it plays.
     ///
-    /// **Only what the settings need**, and on the lane the row deserves (rule 1):
+    /// **Only what the settings need, and never in front of the tap** (rule 1,
+    /// and the web's own order — docs/parity/04-playback.md A1, A9, A10):
     ///
-    /// - the row being LOADED (the action just taken) asks on `User`, and only
-    ///   for what changes the sound: its silence bounds when the trim is on, its
-    ///   loudness when normalisation is on. With both off — the defaults — the
-    ///   first play makes NO extra request and starts at once;
-    /// - the NEXT row (a prefetch) asks the same two things on `Prefetch`, which
-    ///   `nz-api` holds back until no `User` request has been in flight for
-    ///   250 ms, so its own bounds never queue in front of the track being heard.
+    /// - the row being LOADED (the action just taken) waits for NOTHING: its
+    ///   loudness, when normalisation is on, is asked beside its stream for the
+    ///   window not known yet ([`Job::Gains`]); its silence bounds are read from
+    ///   what is known and asked once the audio is under way
+    ///   ([`Player::extra_rung`]);
+    /// - the NEXT row's voice (a preload, which is not the tap) is built once
+    ///   both are in: asked here when they are not, as plain requests — the web
+    ///   sends them with no background flag.
     ///
     /// The loudness is asked once for the whole window (`lib/gaincache.js`'s
-    /// batching: one request for the playing row and the seven after it), so a
-    /// queue that plays on asks nothing per track.
+    /// batching: the playing row and the seven after it, the ids not known), so
+    /// a queue that plays on asks nothing per track.
     fn prime(&self, entry: &Entry, work: &mut Work, current: bool) {
         let Some(reference) = entry.reference().map(str::to_owned) else {
             return;
@@ -2698,14 +2921,18 @@ impl Player {
         // The bounds are kept per threshold, as `knownEdges(key, threshold)` keys
         // them: a moved slider asks again instead of reusing the old cut.
         let edges_key = (reference.clone(), trim_db.round() as i32);
-        let lane = if current {
-            nz_api::Lane::User
-        } else {
-            nz_api::Lane::Prefetch
-        };
 
-        // The loudness: the playing row and the window after it, one request.
-        if normalization != Normalization::Off && !work.loudness.contains_key(&reference) {
+        // The loudness: the playing row and the window after it, one request
+        // for the ids not known yet (`gaincache.js#primeGains`). For the row
+        // being LOADED it goes BESIDE the stream, never in front of it
+        // (`Player.svelte#maybePrimeGains`, `ensureGain`): an answer that lands
+        // before the voice is built is in it, a later one within
+        // [`GAIN_LATE_GRACE_S`] of the start is applied live, after that the
+        // row plays as it began and the value is kept for its next play.
+        if normalization != Normalization::Off
+            && !work.loudness.contains_key(&reference)
+            && !work.gains_pending.contains(&reference)
+        {
             let ids: Vec<String> = {
                 let machine = self.lock();
                 let index = machine.state.index().max(0) as usize;
@@ -2716,9 +2943,15 @@ impl Player {
                     .skip(index)
                     .take(PRIME_WINDOW)
                     .filter_map(|row| row.reference().map(str::to_owned))
+                    .filter(|id| public::mid_of(id).is_none())
+                    .filter(|id| {
+                        !work.loudness.contains_key(id) && !work.gains_pending.contains(id)
+                    })
                     .collect()
             };
-            if !ids.is_empty() {
+            if current && !ids.is_empty() {
+                self.ask_gains(&api, ids, work);
+            } else if !ids.is_empty() {
                 let answer = self.block_on_latest(work.gen_at, api.track_gains(ids.clone()));
                 // Only an ANSWER is a measurement: a row it names with `null`,
                 // or does not name, is measured as absent. A failed request
@@ -2738,15 +2971,22 @@ impl Player {
         let loudness = work.loudness.get(&reference).copied().flatten();
         work.meta.entry(reference.clone()).or_default().loudness = loudness;
 
-        // The silence bounds, once each: a voice built before they land plays
-        // the silence the trim exists to remove (D6's own measured rule).
+        // The silence bounds, once each. The row being LOADED never waits for
+        // them: the web reads them from what it already knows
+        // (`Player.svelte#edgesFor`, `knownEdges`) and asks the server on the
+        // EXTRA rung, once the audio is under way ([`Player::extra_rung`]) — a
+        // track is trimmed from the play after the one that measured it. The
+        // NEXT row's voice is built once they are in (D6's measured rule: a
+        // voice built before they land plays the silence the trim removes),
+        // asked like the web, with no background flag.
         if trim
+            && !current
             && !work.edges.contains_key(&edges_key)
             && work.edges_pending.insert(edges_key.clone())
         {
             let answer = self.block_on_latest(
                 work.gen_at,
-                api.audio_edges_on(lane, &reference, f64::from(edges_key.1)),
+                api.audio_edges_on(nz_api::Lane::User, &reference, f64::from(edges_key.1)),
             );
             work.edges_pending.remove(&edges_key);
             if let Some(Ok(edges)) = answer
@@ -2770,6 +3010,196 @@ impl Player {
             .copied()
             .and_then(|edges| edges.accepted(Some(f64::from(entry.duration))));
         work.meta.entry(reference).or_default().edges = edges;
+    }
+
+    /// The web's EXTRA rung (`Player.svelte#loadTrackInner`, `whenReady(TIER.EXTRA)`
+    /// → `primeEdgesAround`): once the row being heard has its voice, the silence
+    /// bounds of that row and of the next one, when the trim is on and they are
+    /// not known — two plain `GET /api/audio/edges/<id>?db=`, the current row's
+    /// first, off the worker. The current row's answer moves where it ends (the
+    /// engine trims a playing voice's end live); the next row's is what its voice
+    /// is built with. Podcasts and shared titles are never trimmed.
+    fn extra_rung(&self, work: &mut Work) {
+        self.regain_window(work);
+        let (trim, trim_db, rows) = {
+            let machine = self.lock();
+            let rows: Vec<String> = [machine.state.current(), machine.state.next_entry()]
+                .into_iter()
+                .flatten()
+                .filter(|entry| !entry.is_podcast() && !public::is_public(entry))
+                .filter_map(|entry| entry.reference().map(str::to_owned))
+                .collect();
+            (machine.audio.trim_silence, machine.audio.trim_db, rows)
+        };
+        if !trim || !self.core.network().is_online() {
+            return;
+        }
+        let db = trim_db.round() as i32;
+        let keys: Vec<(String, i32)> = rows
+            .into_iter()
+            .map(|id| (id, db))
+            .filter(|key| !work.edges.contains_key(key))
+            .filter(|key| work.edges_pending.insert(key.clone()))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let Ok(api) = self.core.api() else {
+            for key in &keys {
+                work.edges_pending.remove(key);
+            }
+            return;
+        };
+        let jobs = self.jobs.clone();
+        self.runtime_handle().spawn(async move {
+            // One after the other, the current row first: two small answers,
+            // and the order the web's two calls leave in.
+            for key in keys {
+                let edges = api
+                    .audio_edges_on(nz_api::Lane::User, &key.0, f64::from(key.1))
+                    .await
+                    .ok()
+                    .and_then(|edges| {
+                        match (edges.ready, edges.start, edges.end, edges.duration) {
+                            (true, Some(start), Some(end), Some(duration)) => {
+                                Some(nz_audio::Edges {
+                                    start,
+                                    end,
+                                    duration,
+                                })
+                            }
+                            _ => None,
+                        }
+                    });
+                if jobs.send(Job::Edges { key, edges }).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// `POST /api/gains {ids}` beside whatever plays, the answer back as
+    /// [`Job::Gains`]; the ids are pending until it lands.
+    fn ask_gains(&self, api: &Arc<nz_api::Api>, ids: Vec<String>, work: &mut Work) {
+        work.gains_pending.extend(ids.iter().cloned());
+        let jobs = self.jobs.clone();
+        let api = Arc::clone(api);
+        self.runtime_handle().spawn(async move {
+            let gains = api.track_gains(ids.clone()).await.ok().map(|gains| {
+                gains
+                    .gains
+                    .into_iter()
+                    .map(|(id, gain)| (id, gain.map(|value| value as f32)))
+                    .collect()
+            });
+            let _ = jobs.send(Job::Gains { ids, gains });
+        });
+    }
+
+    /// The window's loudness when the row being heard changed and some of it is
+    /// not known (`Player.svelte#maybePrimeGains`, reactive on the index): a
+    /// row that began from its preloaded voice primed nothing at its load, and
+    /// a failed ask is asked again here.
+    fn regain_window(&self, work: &mut Work) {
+        let (normalization, ids) = {
+            let machine = self.lock();
+            let index = machine.state.index().max(0) as usize;
+            let ids: Vec<String> = machine
+                .state
+                .queue()
+                .iter()
+                .skip(index)
+                .take(PRIME_WINDOW)
+                .filter(|entry| !public::is_public(entry))
+                .filter_map(|row| row.reference().map(str::to_owned))
+                .filter(|id| !work.loudness.contains_key(id) && !work.gains_pending.contains(id))
+                .collect();
+            (machine.audio.normalization, ids)
+        };
+        if normalization == Normalization::Off || ids.is_empty() {
+            return;
+        }
+        if let Ok(api) = self.core.api() {
+            self.ask_gains(&api, ids, work);
+        }
+    }
+
+    /// An extra-rung answer: kept for every later play of the row, and handed to
+    /// the engine — the row being heard ends where its audio ends.
+    fn edges_answered(&self, key: (String, i32), edges: Option<nz_audio::Edges>, work: &mut Work) {
+        work.edges_pending.remove(&key);
+        let Some(edges) = edges else {
+            // Not archived yet (`ready: false`) or the request failed: a MISS,
+            // asked again at the row's next play (`edges.js#primeEdges`).
+            return;
+        };
+        work.edges.insert(key.clone(), edges);
+        // The row heard (its end is trimmed live) or the next one (its lead-in
+        // is what the party announces, [`Player::next_lead_in_s`]).
+        let (row, trim_db) = {
+            let machine = self.lock();
+            let row = [machine.state.current(), machine.state.next_entry()]
+                .into_iter()
+                .flatten()
+                .find(|entry| entry.reference() == Some(key.0.as_str()))
+                .cloned();
+            (row, machine.audio.trim_db.round() as i32)
+        };
+        if trim_db != key.1 {
+            return;
+        }
+        let accepted = edges.accepted(
+            row.as_ref()
+                .map(|entry| f64::from(entry.duration))
+                .filter(|duration| *duration > 0.0),
+        );
+        let meta = work.meta.entry(key.0.clone()).or_default();
+        meta.edges = accepted;
+        let meta = *meta;
+        if row.is_some() {
+            self.engine.set_track_meta(&key.0, meta);
+        }
+    }
+
+    /// The window's loudness answered ([`Job::Gains`]). A row it names with
+    /// `null`, or does not name, is measured as absent; a failure measured
+    /// nothing. The row being heard takes its level only in its first
+    /// [`GAIN_LATE_GRACE_S`] (`Player.svelte#ensureGain`): later, a jump in the
+    /// middle of a song is worse than one title un-normalised.
+    fn gains_answered(
+        &self,
+        ids: Vec<String>,
+        gains: Option<Vec<(String, Option<f32>)>>,
+        work: &mut Work,
+    ) {
+        for id in &ids {
+            work.gains_pending.remove(id);
+        }
+        let Some(gains) = gains else {
+            return;
+        };
+        for id in &ids {
+            work.loudness.entry(id.clone()).or_insert(None);
+        }
+        for (id, gain) in gains {
+            work.loudness.insert(id, gain);
+        }
+        for id in &ids {
+            let loudness = work.loudness.get(id).copied().flatten();
+            if let Some(meta) = work.meta.get_mut(id) {
+                meta.loudness = loudness;
+                let meta = *meta;
+                self.engine.set_track_meta(id, meta);
+            }
+        }
+        let current = self.engine.current_id();
+        if let Some(current) = current.filter(|current| ids.contains(current)) {
+            let position = self.position();
+            if position.position_s <= GAIN_LATE_GRACE_S {
+                let loudness = work.loudness.get(&current).copied().flatten();
+                self.engine.set_current_loudness(&current, loudness);
+            }
+        }
     }
 
     /// A Flow or a radio queue ran out: ask for the next title, once.
@@ -2870,6 +3300,28 @@ impl Player {
                     None => Ok(Vec::new()),
                 }
             }
+        };
+        // The Flow's refill: the first title is queued, a second one is the new
+        // reserve (`pickNext`); a refill that failed or answered nothing queues
+        // the reserve instead, so the music goes on (`pickNext`'s catch,
+        // `nextNow`).
+        let answer = if context.kind == "flow" {
+            match answer {
+                Ok(mut rows) if !rows.is_empty() => {
+                    if rows.len() > 1
+                        && let Some(sid) = context.id.clone()
+                    {
+                        work.flow_reserve = rows.drain(1..).next().map(|row| (sid, row));
+                    }
+                    Ok(rows)
+                }
+                other => match self.take_flow_reserve(context.id.as_deref(), work) {
+                    Some(reserve) => Ok(vec![reserve]),
+                    None => other,
+                },
+            }
+        } else {
+            answer
         };
         match answer {
             Ok(rows) if !rows.is_empty() => {
@@ -3002,6 +3454,51 @@ impl Player {
         }
     }
 
+    /// [`Command::StartTrackRadio`]: the web's `startTrackRadio`. The seed being
+    /// heard goes on and the station replaces what follows (the native
+    /// « Radio » of the player, [`Player::start_radio`]); any other seed waits
+    /// for the station, then plays first, the station behind it, minus the
+    /// seed. An empty answer and a failure are said, never a silent tap.
+    fn start_track_radio(&self, seed: Entry, now: u64, work: &mut Work) {
+        let Some(reference) = seed.reference().map(str::to_owned) else {
+            return;
+        };
+        let current_is_seed = {
+            let machine = self.lock();
+            machine.state.current().and_then(|entry| entry.reference()) == Some(reference.as_str())
+        };
+        if current_is_seed {
+            self.start_radio("track", &reference, now, work);
+            return;
+        }
+        let Ok(api) = self.core.api() else {
+            self.publish_fault("Hors ligne : la radio ne peut pas démarrer".to_owned());
+            return;
+        };
+        let mut gone = self.opener.gone();
+        let runtime = self.runtime_handle();
+        let answer = {
+            let mut filler = Filler::new(api, &runtime, &mut gone);
+            filler.radio("track", &reference)
+        };
+        match answer {
+            Ok(mut rows) if !rows.is_empty() => {
+                rows.retain(|row| {
+                    row.reference() != Some(reference.as_str()) && row.key() != seed.key()
+                });
+                rows.insert(0, seed);
+                let context = Context {
+                    kind: "radio".to_owned(),
+                    id: Some(format!("track:{reference}")),
+                    title: None,
+                };
+                self.play_rows(rows, 0, Some(context), now, work);
+            }
+            Ok(_) => self.publish_fault("Rien à proposer pour cette radio".to_owned()),
+            Err(cause) => self.publish_fault(cause),
+        }
+    }
+
     fn start_flow(&self, style: &Option<String>, now: u64, work: &mut Work) {
         let Ok(api) = self.core.api() else {
             self.publish_fault("Hors ligne : le Flow ne peut pas démarrer".to_owned());
@@ -3017,7 +3514,13 @@ impl Player {
             filler.flow(&body)
         };
         match answer {
-            Ok(rows) if !rows.is_empty() => {
+            Ok(mut rows) if !rows.is_empty() => {
+                // `flow.js#startFlow`: two queued, the third (when the start
+                // asked for one) held as the reserve.
+                let reserve = (rows.len() > flow::FLOW_QUEUED)
+                    .then(|| rows.split_off(flow::FLOW_QUEUED))
+                    .and_then(|rest| rest.into_iter().next());
+                work.flow_reserve = reserve.map(|row| (session.sid.clone(), row));
                 let context = Context {
                     kind: "flow".to_owned(),
                     id: Some(session.sid),
@@ -3028,6 +3531,37 @@ impl Player {
             Ok(_) => self.publish_fault("Rien à proposer pour l'instant".to_owned()),
             Err(cause) => self.publish_fault(cause),
         }
+    }
+
+    /// The Flow's reserve for session `sid`, taken (`flow.js`: `reserve = null`
+    /// as it is queued). The player's own, from [`Player::start_flow`]; a Flow
+    /// the HOME started (`Core::start_flow`, its cards played by the screen)
+    /// keeps its reserve in the home's session, read when this holds none
+    /// ([`Core::take_flow_reserve`]: taken once, by that session only).
+    fn take_flow_reserve(&self, sid: Option<&str>, work: &mut Work) -> Option<Entry> {
+        match &work.flow_reserve {
+            Some((held, _)) if Some(held.as_str()) == sid => {
+                return work.flow_reserve.take().map(|(_, row)| row);
+            }
+            _ => {}
+        }
+        let card = self.core.take_flow_reserve(sid?)?;
+        TrackRef {
+            key: card.key,
+            id: card.id,
+            title: card.title,
+            artists: card.artists,
+            album: card.album,
+            album_id: card.album_id,
+            artist_id: card.artist_refs.first().map(|credit| credit.id.clone()),
+            cover: card.cover,
+            duration_s: card.duration_s,
+            episode: false,
+            liked: false,
+            artist_refs: card.artist_refs,
+            source: (card.source == "youtube").then_some(card.source),
+        }
+        .entry()
     }
 
     /// Drops the voices of the row (or queue) a command just left, and every
@@ -3354,6 +3888,9 @@ impl Player {
                 };
                 self.perform_advance(effects, id, now, work);
             } else {
+                // The audio is under way: the extra rung's bounds, then the
+                // next row's voice (when it is due).
+                self.extra_rung(work);
                 self.ensure_preload(work);
             }
             self.emit_change();
@@ -3366,6 +3903,9 @@ impl Player {
             Self::end_for_sleep(&mut machine, now).unwrap_or_else(|| machine.state.track_ended(now))
         };
         self.perform_advance(effects, id, now, work);
+        // A gapless handover is the new row's start too (`onEnded` →
+        // `loadTrack`, whose ladder reaches the extra rung).
+        self.extra_rung(work);
     }
 
     /// Carries out an advance the ENGINE made: the `Load` for the row it is
@@ -3640,9 +4180,31 @@ impl Player {
             work.archive_at = None;
             self.archive_next(&id);
         }
+        // The next row's voice, once it is due ([`Player::preload`]).
+        if let Some(due) = work.preload_due.clone() {
+            let next = {
+                let machine = self.lock();
+                machine.state.next_entry().cloned()
+            };
+            match next {
+                Some(next) if next.reference() == Some(due.as_str()) => {
+                    if self.preload_is_due(&due) {
+                        self.preload(Some(&next), work);
+                    }
+                }
+                _ => work.preload_due = None,
+            }
+        }
         // An episode's position while it plays (a pause and a quit write it
-        // through their own paths).
-        self.report_progress(now, work, false);
+        // through their own paths). The app leaving the foreground is the
+        // web's `pagehide` (`Player.svelte#onPageHide` →
+        // `savePodcastProgress(true)`): the last moment Android surely runs
+        // this process, so the position goes out at once, whatever the 15 s
+        // throttle says.
+        let foreground = self.core.is_foreground();
+        let left = work.foreground && !foreground;
+        work.foreground = foreground;
+        self.report_progress(now, work, left);
         // A link that came back: the positions the phone could not send.
         if self.core.network().is_online() && !work.reports.mirror().is_empty() {
             work.reports.flush_pending();

@@ -133,6 +133,12 @@ fn the_crossfade_is_equal_power() {
 /// The trim: a file with 0.5 s of silence at each end is played from 0.5 s, and
 /// the trailing 3 s of silence is never heard — the engine stops at the bound
 /// the server measured, `±10 ms` (`docs/agents/desktop.md`, D6).
+///
+/// The web's order (`Player.svelte#edgesFor`, `primeEdgesAround`): the first
+/// play of a title never waits for its bounds — they are asked once its audio
+/// is under way, and its END is cut live — so the head is trimmed from the
+/// play after the one that measured it. The tap's own start costs no round
+/// trip (docs/parity/04-playback.md A9).
 #[test]
 fn the_silence_bounds_are_trimmed_at_both_edges() {
     let dir = TempDir::new("trim");
@@ -149,15 +155,41 @@ fn the_silence_bounds_are_trimmed_at_both_edges() {
     audio.trim_silence = true;
     player.set_audio(audio);
 
-    player.command(
-        Command::PlayQueue {
-            tracks: vec![track_ref_of("padded", 5)],
-            start: 0,
-            context: None,
-        },
+    let play = |sink: &mut nz_audio::ExternalSink, tap: u64| {
+        player.command(
+            Command::PlayQueue {
+                tracks: vec![track_ref_of("padded", 5)],
+                start: 0,
+                context: None,
+            },
+            tap,
+        );
+        let _ = pump_until_audio(sink, &player, 30.0, 0.01);
+    };
+    let edges_asked = || {
+        bench
+            .recorded()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/api/audio/edges/"))
+            .count()
+    };
+    // First contact: it sounds without them, then they are asked, once.
+    play(&mut sink, 1);
+    for _ in 0..200 {
+        if edges_asked() >= 1 {
+            break;
+        }
+        let _ = pump(&mut sink, 0.05);
+    }
+    assert_eq!(
+        edges_asked(),
         1,
+        "the bounds are asked once the audio is under way"
     );
-    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.01);
+    let _ = pump(&mut sink, 0.3);
+    // The next play knows them.
+    play(&mut sink, 2);
+    assert_eq!(edges_asked(), 1, "bounds known are never asked again");
     // The first 100 ms of what reaches the speakers must already be the tone:
     // the 0.5 s of head silence was skipped, not played.
     let head = pump(&mut sink, 0.1);
@@ -759,6 +791,14 @@ fn the_silence_bounds_are_asked_at_the_chosen_threshold() {
             .collect()
     };
     play(&mut sink);
+    // Asked once the audio is under way (the web's extra rung), never in front
+    // of it: wait on the request itself.
+    for _ in 0..200 {
+        if !edges_asked().is_empty() {
+            break;
+        }
+        let _ = pump(&mut sink, 0.05);
+    }
     assert_eq!(edges_asked(), vec!["-60".to_owned()]);
 
     // Out of the slider's range is clamped to its end, never sent as typed.
@@ -776,5 +816,75 @@ fn the_silence_bounds_are_asked_at_the_chosen_threshold() {
         let _ = pump(&mut sink, 0.05);
     }
     assert_eq!(edges_asked(), vec!["-60".to_owned(), "-70".to_owned()]);
+    player.shutdown();
+}
+
+/// The listen party's `next.start` (`Player.svelte#partyPlan`): the NEXT row's
+/// trimmed lead-in, read from the bounds the player asked beside the row being
+/// heard. A lead-in of 0.25 s or less is 0, as the web rounds it; the trim off
+/// announces 0. Old code: nothing exposed it (`nz-core/party` sent 0).
+#[test]
+fn the_next_rows_lead_in_is_exposed_for_the_party() {
+    let dir = TempDir::new("lead-in");
+    let bench = Bench::start();
+    let tone = Fixture::Tone440.write(dir.path());
+    let padded = Fixture::Padded.write(dir.path());
+    bench.track("a", &tone);
+    bench.track("b", &padded);
+    bench.track("c", &padded);
+    bench.edges("b", 0.5, 2.5, 5.5);
+    bench.edges("c", 0.2, 2.5, 5.5);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    let mut audio = player.audio();
+    audio.trim_silence = true;
+    player.set_audio(audio);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![
+                track_ref_of("a", 3),
+                track_ref_of("b", 5),
+                track_ref_of("c", 5),
+            ],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.01);
+    let mut waited = 0;
+    while player.next_lead_in_s() == 0.0 && waited < 300 {
+        let _ = pump(&mut sink, 0.01);
+        waited += 1;
+    }
+    let lead_in = player.next_lead_in_s();
+    println!(
+        "MEASURE lead-in of the next row: {lead_in} s, known {} ms after the first sound",
+        waited * 10
+    );
+    assert!(
+        (lead_in - 0.5).abs() < 1e-6,
+        "the next row's lead-in: {lead_in}"
+    );
+    let mut audio = player.audio();
+    audio.trim_silence = false;
+    player.set_audio(audio.clone());
+    assert_eq!(player.next_lead_in_s(), 0.0, "no trim, no lead-in");
+    audio.trim_silence = true;
+    player.set_audio(audio);
+    // « b » next to « c », whose 0.2 s lead-in the web rounds to 0.
+    player.command(Command::Next, 2);
+    let mut waited = 0;
+    while !bench
+        .recorded()
+        .iter()
+        .any(|r| r.path.starts_with("/api/audio/edges/c"))
+        && waited < 300
+    {
+        let _ = pump(&mut sink, 0.01);
+        waited += 1;
+    }
+    let _ = pump(&mut sink, 0.2);
+    assert_eq!(player.next_lead_in_s(), 0.0, "a lead-in under 0.25 s is 0");
     player.shutdown();
 }

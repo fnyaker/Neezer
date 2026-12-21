@@ -90,6 +90,22 @@ class ShareSheetModelTest {
             return 7
         }
 
+        var failAudition: Exception? = null
+        val auditions = mutableListOf<FakeSource>()
+
+        override suspend fun openAudition(key: String, scratch: String): PreviewSource {
+            calls += "STREAM $key $scratch"
+            failAudition?.let { throw it }
+            return FakeSource().also { auditions += it }
+        }
+
+        var gainAnswer: Double? = -9.0
+
+        override suspend fun previewGain(key: String): Double? {
+            calls += "GAIN $key"
+            return gainAnswer
+        }
+
         companion object {
             fun sample(token: String) = TrackShareData(
                 id = "share-$token",
@@ -97,6 +113,15 @@ class ShareSheetModelTest {
                 expiry = "Sans expiration",
                 listened = "Pas encore écouté",
             )
+        }
+    }
+
+    class FakeSource : PreviewSource {
+        var closed = 0
+        override fun size(): Long = 1000
+        override fun readAt(position: Long, size: Int): ByteArray = ByteArray(0)
+        override fun close() {
+            closed++
         }
     }
 
@@ -118,7 +143,7 @@ class ShareSheetModelTest {
             log += "send $path $mime"
             return sendable
         }
-        override fun previewFile(): String = "/cache/preview/clip.mp3"
+        override fun previewFile(): String = "/cache/preview/audition.part"
     }
 
     /** The preview's player, scripted: positions it reports, then the end. */
@@ -127,9 +152,12 @@ class ShareSheetModelTest {
         var starts = true
         val positions = ArrayDeque<Double>()
         var released = 0
-        override fun play(path: String, fromSeconds: Double): Boolean {
-            log += "play $path from ${"%.1f".format(java.util.Locale.ROOT, fromSeconds)}"
+        override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
+            log += "play from ${"%.1f".format(java.util.Locale.ROOT, fromSeconds)} at ${"%.2f".format(java.util.Locale.ROOT, volume)}"
             return starts
+        }
+        override fun setVolume(volume: Float) {
+            log += "volume ${"%.2f".format(java.util.Locale.ROOT, volume)}"
         }
         override fun pause() {
             log += "pause"
@@ -149,7 +177,9 @@ class ShareSheetModelTest {
         playhead: Double? = null,
         duration: UInt = 181u,
         tickMs: Long = 0,
+        normalized: Boolean = false,
     ) {
+        val levels = mutableListOf<Double?>()
         var paused = 0
         val toasts = mutableListOf<String>()
         val copied = mutableListOf<String>()
@@ -175,6 +205,8 @@ class ShareSheetModelTest {
             playhead = { playhead },
             pauseMain = { paused++ },
             previewTickMs = tickMs,
+            normalized = { normalized },
+            level = { gain -> levels += gain; if (gain == null) 1f else 0.5f },
         )
     }
 
@@ -316,7 +348,7 @@ class ShareSheetModelTest {
     }
 
     @Test
-    fun aClipIsSavedAndSentUnderItsRangeOnTheBulkLane() {
+    fun aClipIsSavedAndSentUnderItsRangeAsTheFileItIs() {
         val harness = Harness()
         harness.model.setMode(ShareSheetModel.Mode.Clip)
         harness.model.setSelection(harness.model.state.value.clip.selection.withEnd(95.0).withStart(62.0))
@@ -335,61 +367,107 @@ class ShareSheetModelTest {
         assertTrue(harness.fs.log.contains("send /cache/shared/titles/Ascenseur - Sinnerman (1m02s-1m35s).flac audio/flac"))
     }
 
+    /**
+     * Row 26: the preview streams the TITLE (`GET /api/stream/<id>`, the web's
+     * own element), never a server-cut clip — opened by the first press, kept
+     * for the sheet's life: a second listen, a moved playhead or a new range
+     * open nothing more.
+     */
     @Test
-    fun thePreviewPausesTheAppCutsTheClipOnceAndFollowsItsPlayhead() {
+    fun thePreviewStreamsTheTitleOnceAndFollowsItsPlayhead() {
         val preview = FakePreview().apply { positions.addAll(listOf(1.0, 2.5)) }
         val harness = Harness(preview = preview)
         harness.model.setMode(ShareSheetModel.Mode.Clip)
         harness.model.togglePreview()
         assertEquals("the app's player paused first", 1, harness.paused)
         assertEquals(
-            listOf("CLIP ${TrackActionsFixtures.ID} 0.0-30.0 mp3 user /cache/preview/clip.mp3"),
-            harness.port.clips,
+            listOf("STREAM ${TrackActionsFixtures.ID} /cache/preview/audition.part"),
+            harness.port.calls.filter { it.startsWith("STREAM") },
         )
-        assertTrue(preview.log.contains("play /cache/preview/clip.mp3 from 0.0"))
-        // It played to its end: the playhead rests on the clip's end.
+        assertTrue("never a cut clip", harness.port.clips.isEmpty())
+        assertTrue(preview.log.contains("play from 0.0 at 1.00"))
         val clip = harness.model.state.value.clip
         assertFalse(clip.previewing)
-        assertEquals(30.0, clip.cursor!!, 1e-9)
+        assertEquals("the playhead stays where the title stopped", 2.5, clip.cursor!!, 1e-9)
 
-        // The same range again: no second cut. From a playhead inside the clip.
+        // From a playhead inside the clip; then a new range: the same stream.
         harness.model.setCursor(10.0)
         harness.model.togglePreview()
-        assertEquals("the preview file is reused", 1, harness.port.clips.size)
-        assertTrue(preview.log.contains("play /cache/preview/clip.mp3 from 10.0"))
-
-        // A new range: a new cut.
+        assertTrue(preview.log.contains("play from 10.0 at 1.00"))
         harness.model.setSelection(clip.selection.withEnd(40.0))
         harness.model.togglePreview()
-        assertEquals(2, harness.port.clips.size)
+        assertEquals("one stream for the sheet", 1, harness.port.auditions.size)
         harness.model.close()
         assertEquals(1, preview.released)
+        assertEquals("the stream stops with the sheet", 1, harness.port.auditions[0].closed)
+    }
+
+    /** `previewStopAt`: « Extrait » stops at the clip's end; « Fichier complet » plays on. */
+    @Test
+    fun theClipStopsAtItsEndAndTheWholeFilePlaysOn() {
+        val preview = FakePreview().apply { positions.addAll(listOf(12.0, 29.9, 30.1, 31.0)) }
+        val harness = Harness(preview = preview)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.togglePreview()
+        assertEquals("paused at the clip's end", "pause", preview.log.last())
+        assertEquals(30.0, harness.model.state.value.clip.cursor!!, 1e-9)
+        assertEquals("31.0 was never read", 1, preview.positions.size)
+
+        val whole = FakePreview().apply { positions.addAll(listOf(29.9, 30.1, 31.0)) }
+        val full = Harness(preview = whole)
+        full.model.setMode(ShareSheetModel.Mode.Full)
+        full.model.togglePreview()
+        assertTrue(whole.log.contains("play from 0.0 at 1.00"))
+        assertEquals("the whole title plays past 30 s", 31.0, full.model.state.value.clip.cursor!!, 1e-9)
     }
 
     @Test
-    fun aPreviewThatCannotStartOrBeCutSaysSo() {
+    fun aPreviewThatCannotStartOrOpenSaysSo() {
         val silent = Harness(preview = FakePreview().apply { starts = false })
         silent.model.setMode(ShareSheetModel.Mode.Clip)
         silent.model.togglePreview()
-        assertEquals("La pré-écoute n'a pas pu démarrer.", silent.toasts.last())
+        assertEquals("Pré-écoute impossible : le fichier n'a pas pu être lu", silent.toasts.last())
         assertFalse(silent.model.state.value.clip.previewLoading)
 
         val refused = Harness()
-        refused.port.failClip = NzException.Server(409u, "not archived")
+        refused.port.failAudition = NzException.Server(409u, "not archived")
         refused.model.setMode(ShareSheetModel.Mode.Clip)
         refused.model.togglePreview()
         assertEquals(
             "Pré-écoute impossible : Ce titre n'est pas encore archivé : lancez-le une fois, puis réessayez.",
             refused.toasts.last(),
         )
-        // The failed cut is not remembered: the next press asks again.
-        refused.port.failClip = null
+        // A failed opening is not kept: the next press asks again.
+        refused.port.failAudition = null
         refused.model.togglePreview()
-        assertEquals(2, refused.port.clips.size)
+        assertEquals(2, refused.port.calls.count { it.startsWith("STREAM") })
+    }
+
+    /**
+     * `ensurePreviewGain`: with normalization on, the first tab that previews asks
+     * the title's loudness ONCE, before its timeline (the web's order), and the
+     * preview plays at the level it gives. Off (the web's default): never asked.
+     */
+    @Test
+    fun aNormalizedPreviewLearnsItsLoudnessOnceWithTheTimeline() {
+        val harness = Harness(normalized = true)
+        harness.model.setMode(ShareSheetModel.Mode.Clip)
+        harness.model.setMode(ShareSheetModel.Mode.Full)
+        assertEquals(
+            listOf("GET ${TrackActionsFixtures.ID}", "GAIN ${TrackActionsFixtures.ID}", "WAVE ${TrackActionsFixtures.ID}"),
+            harness.port.calls,
+        )
+        harness.model.togglePreview()
+        assertTrue(harness.preview.log.toString(), harness.preview.log.contains("play from 0.0 at 0.50"))
+        assertEquals(-9.0, harness.levels.last()!!, 1e-9)
+
+        val off = Harness()
+        off.model.setMode(ShareSheetModel.Mode.Clip)
+        assertTrue(off.port.calls.none { it.startsWith("GAIN") })
     }
 
     @Test
-    fun movingTheRangeStopsAPlayingPreview() {
+    fun movingTheRangeKeepsAPlayingPreviewAndMovesItsEnd() {
         // A preview that never ends; the next position read is a minute away.
         val live = object : FakePreview() {
             override fun position(): Double? = 1.0
@@ -398,21 +476,31 @@ class ShareSheetModelTest {
         harness.model.setMode(ShareSheetModel.Mode.Clip)
         harness.model.togglePreview()
         assertTrue(harness.model.state.value.clip.previewing)
-        // A view change (zoom) leaves it playing; a range change stops it.
+        // The stream holds the whole title: a zoom or a new range leaves it playing.
         harness.model.setSelection(harness.model.state.value.clip.selection.zoomedIn())
+        harness.model.setSelection(harness.model.state.value.clip.selection.withEnd(20.0))
         assertTrue(harness.model.state.value.clip.previewing)
         assertFalse(live.log.contains("pause"))
-        harness.model.setSelection(harness.model.state.value.clip.selection.withEnd(20.0))
+        // A press while it plays stops it; « Lien » too.
+        harness.model.togglePreview()
         assertFalse(harness.model.state.value.clip.previewing)
-        assertTrue(live.log.contains("pause"))
-        // A press while it plays stops it too.
         harness.model.togglePreview()
         assertTrue(harness.model.state.value.clip.previewing)
-        harness.model.togglePreview()
+        harness.model.setMode(ShareSheetModel.Mode.Link)
         assertFalse(harness.model.state.value.clip.previewing)
         harness.model.close()
     }
 
+    /** Rows 27/28: the file tab reads the timeline too (the web's tab draws it). */
+    @Test
+    fun theFileTabReadsTheTimelineLikeTheWeb() {
+        val harness = Harness()
+        harness.model.setMode(ShareSheetModel.Mode.Full)
+        assertEquals(
+            listOf("GET ${TrackActionsFixtures.ID}", "WAVE ${TrackActionsFixtures.ID}"),
+            harness.port.calls,
+        )
+    }
 
     /**
      * MOBILEKT09-04: a stop that comes while `play` is still blocked reached a player
@@ -422,10 +510,10 @@ class ShareSheetModelTest {
     fun aStopDuringPlayLeavesNothingPlaying() {
         lateinit var harness: Harness
         val preview = object : FakePreview() {
-            override fun play(path: String, fromSeconds: Double): Boolean {
+            override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
                 // The person leaves « Extrait »: stopPreview pauses a player that is not there.
                 harness.model.setMode(ShareSheetModel.Mode.Link)
-                return super.play(path, fromSeconds)
+                return super.play(source, fromSeconds, volume)
             }
         }
         harness = Harness(preview = preview)
@@ -443,9 +531,9 @@ class ShareSheetModelTest {
         lateinit var harness: Harness
         var taps = 0
         val preview = object : FakePreview() {
-            override fun play(path: String, fromSeconds: Double): Boolean {
+            override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean {
                 if (taps++ == 0) harness.model.togglePreview()
-                return super.play(path, fromSeconds)
+                return super.play(source, fromSeconds, volume)
             }
         }
         harness = Harness(preview = preview)

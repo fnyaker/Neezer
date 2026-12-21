@@ -83,7 +83,7 @@ class SearchCardsTest {
         }
         val c = rule.composeRule
         c.onNodeWithContentDescription(ENTITY_MENU_MARKER).assertExists()
-        val order = listOf("Lire", "Ouvrir", "Télécharger", "Ajouter aux favoris")
+        val order = listOf("Lire", "Lire ensuite", "Ajouter à la file", "Ouvrir", "Télécharger", "Ajouter aux favoris")
             .map { c.onNodeWithText(it).fetchSemanticsNode().boundsInRoot.top }
         assertEquals(order.sorted(), order)
         rule.capture("carte-menu-album-360dp-f1.0.png")

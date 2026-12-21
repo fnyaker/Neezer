@@ -1,0 +1,40 @@
+{
+  "action": "party/join-leave",
+  "web": "webapp/src/routes/Party.svelte:98 join (« Rejoindre l'écoute ») → guest.js:73 joinParty → takeSeat POST /join {name}; Party.svelte:107 leave (« Quitter ») → guest.js#leaveBeacon sendBeacon /leave",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/party/{id}/clock",
+    "/api/party/{id}$",
+    "/api/party/{id}/chunk/",
+    "/api/party/{id}/cover/"
+  ],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/join",
+      "q": {},
+      "b": [
+        "name"
+      ],
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/party/00000000000000000000000000000001/leave",
+      "q": {},
+      "b": [
+        "lid"
+      ],
+      "h": {}
+    }
+  ]
+}

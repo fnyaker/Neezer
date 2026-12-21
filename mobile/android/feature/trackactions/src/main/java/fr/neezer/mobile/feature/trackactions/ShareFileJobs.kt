@@ -39,7 +39,10 @@ interface ShareFileSystem {
     /** Hands [path] to the system's share sheet; `false` when nothing could take it. */
     fun send(path: String, mime: String, title: String): Boolean
 
-    /** The one file the clip preview plays (`cache/preview/clip.mp3`, overwritten). */
+    /**
+     * Where a preview keeps what its stream brought (`cache/preview/audition.part`,
+     * replaced by the next one and removed with it).
+     */
     fun previewFile(): String
 }
 
@@ -65,7 +68,7 @@ class ShareFileJobs(
     private val _state = MutableStateFlow<Running?>(null)
     val state: StateFlow<Running?> = _state.asStateFlow()
 
-    /** The preview's file: app-private, overwritten by the next preview. */
+    /** The preview's scratch file: app-private, replaced by the next preview. */
     fun previewFile(): String = fs.previewFile()
 
     /** [fetch]es the file, then copies it into [destination] (a SAF document). */
@@ -164,7 +167,7 @@ class AndroidShareFileSystem(context: Context) : ShareFileSystem {
     override fun previewFile(): String {
         val dir = File(app.cacheDir, "preview")
         dir.mkdirs()
-        return File(dir, "clip.mp3").path
+        return File(dir, "audition.part").path
     }
 
     override fun send(path: String, mime: String, title: String): Boolean {
@@ -196,25 +199,59 @@ object ShareFiles {
 }
 
 /**
- * The clip preview's own player: a local file (the clip the server cut), never
- * the app's queue. `MediaPlayer` because the file is on disk and short — no
- * session, no notification, no focus fight with the app's engine (which the
- * sheet pauses before it plays).
+ * A title streamed for a sheet's own decoder (`nz-core`'s `Audition`, over
+ * `GET /api/stream/<id>[?q=]`): what the web's dedicated `Audio` element reads.
+ * [readAt] BLOCKS until its bytes arrived — the decoder's own thread calls it.
+ */
+interface PreviewSource {
+    /** The file's length, `-1` while the server generates it. */
+    fun size(): Long
+
+    /** Up to [size] bytes at [position]; empty at the end of the file. */
+    fun readAt(position: Long, size: Int): ByteArray
+
+    /** Stops the request; nothing more is read. */
+    fun close()
+}
+
+/** [PreviewSource] over the core's `ShareAudition`. */
+class NzPreviewSource(private val audition: uniffi.nz_ffi.ShareAudition) : PreviewSource {
+    override fun size(): Long = audition.size()
+    override fun readAt(position: Long, size: Int): ByteArray =
+        audition.readAt(position.coerceAtLeast(0).toULong(), size.coerceAtLeast(0).toUInt())
+    override fun close() = audition.close()
+}
+
+/**
+ * A preview's own player — never the app's queue: the web gives the share
+ * sheet's « Pré-écoute » and the replacement sheet's « Écouter » their own
+ * `Audio` element. `MediaPlayer` reads the title through a [PreviewSource]
+ * (a `MediaDataSource`): the server's stream as it arrives, a seek re-asked
+ * from its byte only when it lands where nothing arrived yet. No session, no
+ * notification, no focus fight with the app's engine (the sheet pauses it).
  */
 interface ClipPreview {
-    /** Plays [path] from [fromSeconds]; `false` when it could not start. */
-    fun play(path: String, fromSeconds: Double): Boolean
+    /**
+     * Plays [source] from [fromSeconds] (into the TITLE) at [volume] (0..1,
+     * the player's level and the title's normalization); `false` when it
+     * could not start. Blocks while the decoder opens: call it off the main
+     * thread.
+     */
+    fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean
+
+    /** The loudness landed while it plays (`setPreviewGain(g, false)`). */
+    fun setVolume(volume: Float) {}
 
     fun pause()
 
-    /** Seconds into the file while it plays; `null` once it stopped or ended. */
+    /** Seconds into the title while it plays; `null` once it stopped or ended. */
     fun position(): Double?
 
     fun release()
 }
 
 object NoClipPreview : ClipPreview {
-    override fun play(path: String, fromSeconds: Double): Boolean = false
+    override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean = false
     override fun pause() = Unit
     override fun position(): Double? = null
     override fun release() = Unit
@@ -223,7 +260,7 @@ object NoClipPreview : ClipPreview {
 class AndroidClipPreview : ClipPreview {
     private var player: android.media.MediaPlayer? = null
 
-    override fun play(path: String, fromSeconds: Double): Boolean = runCatching {
+    override fun play(source: PreviewSource, fromSeconds: Double, volume: Float): Boolean = runCatching {
         release()
         val media = android.media.MediaPlayer()
         media.setAudioAttributes(
@@ -232,7 +269,9 @@ class AndroidClipPreview : ClipPreview {
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build(),
         )
-        media.setDataSource(path)
+        media.setDataSource(StreamedSource(source))
+        val level = volume.coerceIn(0f, 1f)
+        media.setVolume(level, level)
         media.prepare()
         if (fromSeconds > 0) media.seekTo((fromSeconds * 1000).toInt())
         media.start()
@@ -241,6 +280,11 @@ class AndroidClipPreview : ClipPreview {
     }.getOrElse {
         release()
         false
+    }
+
+    override fun setVolume(volume: Float) {
+        val level = volume.coerceIn(0f, 1f)
+        runCatching { player?.setVolume(level, level) }
     }
 
     override fun pause() {
@@ -256,4 +300,25 @@ class AndroidClipPreview : ClipPreview {
         runCatching { player?.release() }
         player = null
     }
+}
+
+/**
+ * `MediaDataSource` over a [PreviewSource]. `-1` is the end of the file, and a
+ * failed read (a dead link, said by the core after its own timeout) ends it
+ * too: `MediaPlayer` then stops, and the sheet says the preview stopped.
+ */
+private class StreamedSource(private val source: PreviewSource) : android.media.MediaDataSource() {
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (size <= 0) return 0
+        val bytes = runCatching { source.readAt(position, size) }.getOrNull() ?: return -1
+        if (bytes.isEmpty()) return -1
+        val n = minOf(bytes.size, size)
+        System.arraycopy(bytes, 0, buffer, offset, n)
+        return n
+    }
+
+    override fun getSize(): Long = source.size()
+
+    // The sheet owns the source: it closes it once, with the sheet.
+    override fun close() = Unit
 }

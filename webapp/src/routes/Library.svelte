@@ -137,7 +137,7 @@
   // shows up in this tab the moment it exists.
   $: myPlaylists = $playlists;
   let plQuery = saved?.plQuery ?? "";
-  $: rememberScreen({ tab, lastMusic, plQuery, arQuery, arSort });
+  $: rememberScreen({ tab, lastMusic, plQuery, arQuery, arSort, alQuery });
   $: shownPlaylists = filterPlaylists(myPlaylists, plQuery);
   function filterPlaylists(list, term) {
     if (!list) return null;
@@ -365,9 +365,17 @@
   // query starts again from the top.
   let arLimit = STEP;
   let alLimit = STEP;
+  // « Rechercher un album » : the artists' search on the albums kept, by title
+  // or artist, on the list already in hand (no request).
+  let alQuery = saved?.alQuery ?? "";
+  $: shownAlbums = (() => {
+    if (!albums) return [];
+    const t = fold(alQuery.trim());
+    return t ? albums.filter((a) => fold(a.title).includes(t) || fold(a.artist?.name).includes(t)) : albums;
+  })();
   let arKey, alKey, plKey;
   $: if (arKey !== (arKey = `${tab}\0${arQuery}\0${arSort}`)) arLimit = STEP;
-  $: if (alKey !== (alKey = tab)) alLimit = STEP;
+  $: if (alKey !== (alKey = `${tab}\0${alQuery}`)) alLimit = STEP;
   $: if (plKey !== (plKey = `${tab}\0${plQuery}`)) {
     sectionLimit = SECTIONS_STEP;
     cardLimit = SECTION_STEP;
@@ -466,6 +474,10 @@
 
   function playOffline() {
     if (offline?.length) player.playQueue(offline, 0, { kind: "downloads" });
+  }
+  // « Mélanger »: the favourites' shuffle on the whole leaf, the rows in hand.
+  function shuffleOffline() {
+    if (offline?.length) player.shufflePlay(offline, { kind: "downloads" });
   }
 
   // Asked when the leaf is opened, like Artistes and Albums: the list of
@@ -590,6 +602,9 @@
     .join(" · ");
   function playLocal() {
     if (local?.length) player.playQueue(local, 0, { kind: "local" });
+  }
+  function shuffleLocal() {
+    if (local?.length) player.shufflePlay(local, { kind: "local" });
   }
 
   // Manual "refresh from Deezer" (shared action), then refresh the playlists.
@@ -862,10 +877,22 @@
       <button class="btn btn-primary" on:click={() => push("/search")}><Icon name="search" size={16} /> Parcourir les albums</button>
     </div>
   {:else}
-    <div class="grid">
-      {#each albums.slice(0, alLimit) as a (a.id)}<Card item={a} kind="album" />{/each}
+    <div class="tools">
+      <label class="field search">
+        <Icon name="search" size={16} />
+        <input placeholder="Rechercher un album…" bind:value={alQuery} aria-label="Rechercher un album" />
+      </label>
+      <span class="spacer"></span>
+      <span class="count">{albums.length} album{albums.length > 1 ? "s" : ""}</span>
     </div>
-    {#if albums.length > alLimit}<div class="grow" use:nearEnd={() => (alLimit += STEP)}></div>{/if}
+    {#if !shownAlbums.length}
+      <p class="muted hint">Aucun album ne correspond à « {alQuery} ».</p>
+    {:else}
+      <div class="grid">
+        {#each shownAlbums.slice(0, alLimit) as a (a.id)}<Card item={a} kind="album" />{/each}
+      </div>
+      {#if shownAlbums.length > alLimit}<div class="grow" use:nearEnd={() => (alLimit += STEP)}></div>{/if}
+    {/if}
   {/if}
 {:else if tab === "playlists"}
   {#if myPlaylists === null && !$playlistsError}
@@ -1051,6 +1078,7 @@
   {:else}
     <div class="bar">
       <PlayAllButton context={{ kind: "downloads" }} onPlay={playOffline} label="Tout lire" />
+      <button class="btn btn-ghost" on:click={shuffleOffline}><Icon name="shuffle" size={16} /> Mélanger</button>
       <span class="count-line label-mono">{offline.length} titres · hors-ligne</span>
     </div>
     <TrackBrowser tracks={offline} context={{ kind: "downloads" }} downloadable={false} />
@@ -1092,6 +1120,7 @@
   {:else}
     <div class="bar">
       <PlayAllButton context={{ kind: "local" }} onPlay={playLocal} label="Tout lire" />
+      <button class="btn btn-ghost" on:click={shuffleLocal}><Icon name="shuffle" size={16} /> Mélanger</button>
       <span class="count-line label-mono">{local.length} fichiers</span>
     </div>
     <TrackBrowser tracks={local} context={{ kind: "local" }} downloadable={false} />

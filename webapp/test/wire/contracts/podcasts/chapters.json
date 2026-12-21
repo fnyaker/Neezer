@@ -1,0 +1,27 @@
+{
+  "action": "podcasts/chapters",
+  "web": "webapp/src/routes/Show.svelte:678 toggleChapters → lib/chapters.js:84 loadChapters",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/podcast/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/podcast/episode/3b637f3b-4ded-4751-9331-b09cfa1f6cf7/chapters",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

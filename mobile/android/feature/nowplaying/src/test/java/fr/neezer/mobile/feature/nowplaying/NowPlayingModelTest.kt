@@ -350,6 +350,27 @@ class NowPlayingModelTest {
         assertEquals(7L, model.state.value.queueVersion)
     }
 
+    /**
+     * The mini card's swipe back is the title BEFORE, whatever the position (the
+     * cover strip's rule), never « Précédent »'s restart past 3 s; on the first
+     * title it falls back to that rule.
+     */
+    @Test
+    fun a_swipe_back_plays_the_title_before() = runTest {
+        val player = FakePlayerPort()
+        player.position = PositionInfo(42.0, 180.0, 180.0, true)
+        val (model, _) = model(player, scope = this)
+        model.refresh()
+        model.previousTitle()
+        assertEquals(listOf<PlayerCommand>(PlayerCommand.Jump(0u, "9001")), player.commands)
+
+        player.commands.clear()
+        player.snapshot = FakePlayerPort.snapshot(index = 0u)
+        model.refresh()
+        model.previousTitle()
+        assertEquals(listOf<PlayerCommand>(PlayerCommand.Prev), player.commands)
+    }
+
     /** A jump names the row it plays (the key is the queue's own identity). */
     @Test
     fun a_jump_names_its_row() = runTest {

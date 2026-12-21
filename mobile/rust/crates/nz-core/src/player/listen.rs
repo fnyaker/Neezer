@@ -32,6 +32,10 @@
 //! tap and is ignored; within [`DONE_TAIL_S`] (15 s) of the end the episode is
 //! `finished`, so a completed episode never offers to resume from the credits.
 //!
+//! **A write the server refused** is kept and sent again [`PROGRESS_RETRY`]
+//! (3 s) later, the web's `pushToServer` retry; **the app leaving the
+//! foreground** forces one out at once, the web's `pagehide` (`Player::tick`).
+//!
 //! **Offline, the write goes to `pending_progress`** (`nz-cache`) and is sent on
 //! reconnection, last write wins — the server keeps the authoritative copy, the
 //! phone keeps the instant one. The local mirror is `kv` under
@@ -215,6 +219,11 @@ pub struct Reports {
     /// How many flushes in a row failed, for the back-off.
     flush_failures: u32,
 }
+
+/// How long after a failed position write it is sent again: the web's
+/// `podcastProgress.js#pushToServer`, whose failure leaves the next save 3 s
+/// away instead of a whole `SYNC_MIN_MS`.
+pub const PROGRESS_RETRY: Duration = Duration::from_secs(3);
 
 /// The pause after the n-th failed flush in a row: 2, 4, 8 … capped at 60 s.
 fn flush_backoff(failures: u32) -> Duration {
@@ -416,8 +425,16 @@ impl Reports {
                 }
             }
             Some(Err(error)) => {
-                tracing::debug!(%error, "position refused; kept for the next link");
+                // Kept, and tried again [`PROGRESS_RETRY`] later by the tick's
+                // flush — the web's `lastSync = now - SYNC_MIN_MS + 3000` —
+                // not at the next 1 s tick: a server that just failed is not
+                // asked again at once.
+                tracing::debug!(%error, "position refused; tried again shortly");
                 self.remember_pending(owner, id, &body);
+                let retry = std::time::Instant::now() + PROGRESS_RETRY;
+                if self.flush_after.is_none_or(|at| at < retry) {
+                    self.flush_after = Some(retry);
+                }
             }
             // The player closed under the request: whether the server got it
             // is unknown, so it is kept (resending the same body is harmless).
@@ -705,5 +722,55 @@ mod tests {
             value["next_id"].is_null(),
             "an absent next id is null, never a made-up row: {value}"
         );
+    }
+
+    /// A failed position write is sent again [`PROGRESS_RETRY`] (3 s) later,
+    /// as the web's `pushToServer` does (`lastSync = now - SYNC_MIN_MS +
+    /// 3000`), and once: not at the next 1 s tick, which asked a server that
+    /// had just failed again a second later. Old code: the tick 1 s after the
+    /// failure re-POSTed it (2 attempts at +1 s); new: 1 attempt until +3 s,
+    /// then the retry lands.
+    #[test]
+    fn a_failed_position_is_sent_again_three_seconds_later() {
+        use crate::player::tests::{Bench, TempDir, core_for};
+        let dir = TempDir::new("progress-retry");
+        let bench = Bench::start();
+        let core = Arc::new(core_for(&dir, bench.base()));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (mut reports, _stop) = reports_for(&core, &runtime);
+        let attempts = || {
+            bench
+                .recorded()
+                .iter()
+                .filter(|request| {
+                    request.method == "POST" && request.path == "/api/podcast/progress"
+                })
+                .count()
+        };
+
+        bench.fail_progress(1);
+        let failed_at = std::time::Instant::now();
+        reports.podcast_position("ep-1", 100.0, 600.0, 1_000);
+        assert_eq!(attempts(), 1, "the write is tried once");
+        assert!(bench.progress().is_empty(), "the server refused it");
+
+        for tick in 1..=2u64 {
+            reports.flush_pending_at(failed_at + Duration::from_secs(tick));
+        }
+        let early = attempts();
+        reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_millis(100));
+        reports.flush_pending_at(failed_at + PROGRESS_RETRY + Duration::from_secs(1));
+        println!(
+            "MEASURE failed position: {early} attempt(s) by +2 s, {} by +4 s, accepted {:?}",
+            attempts(),
+            episodes_posted(&bench.progress())
+        );
+        assert_eq!(early, 1, "the ticks before 3 s asked the server again");
+        assert_eq!(attempts(), 2, "one retry, once");
+        assert_eq!(episodes_posted(&bench.progress()), vec!["ep-1"]);
     }
 }

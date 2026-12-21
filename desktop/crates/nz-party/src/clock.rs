@@ -21,6 +21,10 @@ pub const BURST_GAP: Duration = Duration::from_millis(40);
 pub const STEADY: Duration = Duration::from_millis(2_000);
 /// How many agreeing probes an offset needs before anything is placed on it.
 pub const MIN_PROBES: u32 = 4;
+/// A probe gives up after this long (`clock.js#PROBE_TIMEOUT`): a request that
+/// HANGS (a phone that changed network) would hold the loop for good, under the
+/// client's own GET deadline and its retries.
+pub const PROBE_TIMEOUT: Duration = Duration::from_millis(5_000);
 
 /// This process's own monotonic milliseconds, the domain every estimate and
 /// every schedule is in. One origin for the whole process: two threads that
@@ -64,7 +68,13 @@ impl ServerClock {
         while !self.stop.load(Ordering::Acquire) {
             let gap = if burst > 0 { BURST_GAP } else { STEADY };
             let t0 = local_ms();
-            match api.get::<Value>(Lane::User, &format!("{base}/clock")).await {
+            let probed = tokio::time::timeout(
+                PROBE_TIMEOUT,
+                api.get::<Value>(Lane::User, &format!("{base}/clock")),
+            )
+            .await
+            .unwrap_or(Err(nz_api::ApiError::Offline));
+            match probed {
                 Ok(answer) => {
                     let t3 = local_ms();
                     let t1 = answer.value.get("t1").and_then(Value::as_f64);
@@ -83,11 +93,16 @@ impl ServerClock {
                     self.probes.fetch_add(1, Ordering::AcqRel);
                 }
                 Err(error) => {
-                    // A 404 means the party is over: the poll loop is what says
-                    // so, this one just keeps asking less often.
+                    // `clock.js`: a 404 means the party is over (the poll loop
+                    // says so) and the probe asks every 4 s; any other failure
+                    // waits the steady 2 s, and a burst that was cut keeps its
+                    // remaining probes for when the link is back.
                     debug!(%error, "sonde d'horloge de l'écoute partagée");
-                    burst = 0;
-                    tokio::time::sleep(STEADY * 2).await;
+                    let wait = match error {
+                        nz_api::ApiError::Http { status: 404, .. } => STEADY * 2,
+                        _ => STEADY,
+                    };
+                    tokio::time::sleep(wait).await;
                     continue;
                 }
             }

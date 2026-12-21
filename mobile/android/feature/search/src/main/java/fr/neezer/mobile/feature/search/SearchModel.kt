@@ -352,6 +352,31 @@ class SearchModel(
         }
     }
 
+    /**
+     * A long press on ONE chip of « Récents »: that term goes at once, the
+     * others stay in their order (one write, no request), and
+     * [undoForgetRecent] puts the row back as it was — Google's and YouTube
+     * Music's history, without a dialog.
+     */
+    fun forgetRecent(term: String) {
+        val before = _state.value.recent
+        if (before.none { it.equals(term, ignoreCase = true) }) return
+        forgotten = before
+        _state.update { state -> state.copy(recent = state.recent.filterNot { it.equals(term, ignoreCase = true) }) }
+        kv { withContext(io) { runCatching { service.forgetSearch(term) } } }
+    }
+
+    /** « Annuler » after [forgetRecent]: the chips and the device's list as they were. */
+    fun undoForgetRecent() {
+        val previous = forgotten ?: return
+        forgotten = null
+        _state.update { it.copy(recent = previous) }
+        kv { withContext(io) { runCatching { service.keepRecentSearches(previous) } } }
+    }
+
+    /** The row of « Récents » before the last [forgetRecent], for its « Annuler ». */
+    private var forgotten: List<String>? = null
+
     /** « Effacer » — the device forgets them (one write, no request). */
     fun clearRecent() {
         // The chips go at once; the write follows on `io`, and a read still in

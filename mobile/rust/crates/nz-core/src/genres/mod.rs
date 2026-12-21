@@ -439,26 +439,42 @@ impl Studio {
             .put(reference, scores);
     }
 
-    /// `GET /api/genre/track/<id>` — one track's tag and the vocabulary ranked
-    /// for it (`GenreTagSheet.svelte`). One request; its ranking is cached like a
-    /// candidate's, so the sheet's search is local afterwards.
+    /// « Étiqueter le genre… » (`GenreTagSheet.svelte#load`): the vocabulary
+    /// and this track's own tag and ranking, asked TOGETHER — the SPA's
+    /// `Promise.all([genreStatus(), genreTrack(ref).catch(() => null)])`, so 2
+    /// requests in one round trip on every opening. The vocabulary is the
+    /// sheet's: its failure fails the sheet (« Réessayer »). The track's read
+    /// is a nicety: a refused or failed one opens the sheet with no tag and the
+    /// library's own order. The ranking is cached like a candidate's, so the
+    /// sheet's search is local afterwards.
+    ///
+    /// The old phone read the device's copy of the vocabulary instead (0 or 1
+    /// request), then the track AFTER it, and a failing track read closed the
+    /// sheet.
     pub async fn track(&self, reference: &str) -> Result<TrackTagView, CoreError> {
-        // A tag sheet opens from a LIST (MB10's menu), before the studio was ever
-        // visited: the vocabulary it ranks comes from the device's copy, or from
-        // one status read when this process never had it (ZERO requests once the
-        // studio has been opened).
-        if self.lock_tags().is_empty() {
-            if let Some(status) = wire::Snapshot::read(&self.inner.core).status {
-                self.remember_vocabulary(&StudioView::of(&status));
-            } else {
-                self.studio().await?;
-            }
-        }
+        // Another person's vocabulary is dropped before this one lands.
+        drop(self.lock_tags());
         let api = self.inner.core.genres_api()?;
         let before = wire::totals(&api);
-        let answer = wire::track(&api, reference).await;
+        let (status, own) = tokio::join!(wire::status(&api), wire::track(&api, reference));
         self.inner.core.note_genre_traffic(&api, before);
-        let answer = answer?;
+        let status = status?;
+        let view = StudioView::of(&status);
+        self.remember_vocabulary(&view);
+        wire::Snapshot::write(&self.inner.core, |snapshot| {
+            snapshot.status = Some(status);
+        });
+        let Ok(answer) = own else {
+            if let Err(cause) = &own {
+                tracing::debug!(?cause, "a tag sheet opened without its track's own read");
+            }
+            self.remember_scores(reference, Vec::new());
+            return Ok(TrackTagView {
+                reference: reference.to_owned(),
+                tag: None,
+                scores: Vec::new(),
+            });
+        };
         let scores: Vec<Score> = answer
             .scores
             .iter()
@@ -482,6 +498,26 @@ impl Studio {
             tag,
             scores,
         })
+    }
+
+    /// The tag sheet's chip (`GenreTagSheet.svelte#apply`): ONE `POST
+    /// /api/genre/label`, then the verdict the server re-derived with the tag
+    /// in hand (`refreshVerdict`: `GET /api/analysis/<uuid>`, only for a row
+    /// UUID — `verdictId`), kept on the device so the player's genre line
+    /// adopts it now. That re-read is the web's `catch {}`: its failure says
+    /// nothing, the label landed.
+    pub async fn label_from_sheet(
+        &self,
+        reference: &str,
+        tag: Option<i64>,
+    ) -> Result<(), CoreError> {
+        self.label(reference, tag).await?;
+        if is_uuid(reference)
+            && let Err(cause) = self.inner.core.track_style(reference).await
+        {
+            tracing::debug!(?cause, "the verdict was not re-read after a tag");
+        }
+        Ok(())
     }
 
     /// `POST /api/genre/label` — one track, one tag (`None` removes it). One
@@ -1636,6 +1672,16 @@ impl Order {
             Order::Active => Some(SORT_ACTIVE),
         }
     }
+}
+
+/// `lib/analysis.js#verdictId`: only a row UUID names a verdict.
+fn is_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 fn order(sort: &str) -> Order {

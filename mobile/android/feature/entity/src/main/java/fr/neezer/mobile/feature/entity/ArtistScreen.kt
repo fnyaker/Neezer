@@ -122,6 +122,8 @@ data class ArtistActions(
     /** A role chip of the Crédits tab. */
     val creditsRole: (String) -> Unit = {},
     val playCredits: () -> Unit = {},
+    /** « Mélanger » on the credits tab. */
+    val shuffleCredits: () -> Unit = {},
     val playFromCredits: (TrackRow) -> Unit = {},
     /** A sleeve: the album page. */
     val openAlbum: (String) -> Unit = {},
@@ -644,6 +646,7 @@ private fun LazyListScope.artistCredits(
             count = state.creditsSource?.len() ?: 0,
             onRole = actions.creditsRole,
             onPlayAll = actions.playCredits,
+            onShuffle = actions.shuffleCredits,
             modifier = pad.padding(vertical = NzSpacing.s),
         )
     }
@@ -676,7 +679,7 @@ private fun LazyListScope.artistCredits(
     }
 }
 
-/** « Tout lire », the count, and one chip per role (`PersonCredits.svelte`). */
+/** « Tout lire », « Mélanger », the count, and one chip per role (`PersonCredits.svelte`). */
 @Composable
 internal fun PersonCreditsBar(
     page: PersonView,
@@ -685,17 +688,24 @@ internal fun PersonCreditsBar(
     onRole: (String) -> Unit,
     onPlayAll: () -> Unit,
     modifier: Modifier = Modifier,
+    onShuffle: () -> Unit = {},
 ) {
     val colors = Sillon.colors
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(NzSpacing.m),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // A wrapping row (`ActionRow`), as the « Titres » tab's: the two pills and
+        // the count share one line at 360 dp and wrap rather than squeeze at 200 %.
+        ActionRow {
             NzButton(
                 text = "Tout lire",
                 onClick = onPlayAll,
                 glyph = NzGlyph.Play,
+                enabled = count > 0,
+            )
+            NzButton(
+                text = "Mélanger",
+                onClick = onShuffle,
+                glyph = NzGlyph.Shuffle,
+                kind = NzButtonKind.Secondary,
                 enabled = count > 0,
             )
             Text(text = titresLabel(count), style = Sillon.type.mono, color = colors.dim)

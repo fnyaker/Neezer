@@ -138,6 +138,21 @@ class FakeSearchService(
 
     override fun clearRecentSearches() = recents.clear()
 
+    /** Every forget and put-back, in order (`forget:term`, `keep:a,b`). */
+    val recentWrites = mutableListOf<String>()
+
+    override fun forgetSearch(term: String): List<String> {
+        recentWrites += "forget:$term"
+        val before = recents.toList()
+        recents.removeAll { it.equals(term.trim(), ignoreCase = true) }
+        return before
+    }
+
+    override fun keepRecentSearches(terms: List<String>) {
+        recentWrites += "keep:" + terms.joinToString(",")
+        recents = terms.toMutableList()
+    }
+
     override fun youtubeAvailable(): Boolean = youtube
 
     override fun isAdmin(): Boolean = admin

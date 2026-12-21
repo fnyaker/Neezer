@@ -1,0 +1,39 @@
+{
+  "action": "playback/radio",
+  "web": "webapp/src/lib/actions.js:870 startTrackRadio (lib/trackmenu.js « Lancer la radio »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/",
+    "/api/analyses",
+    "/api/lyrics/",
+    "/api/audio/edges/"
+  ],
+  "loose": [
+    "Range"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/radio/track/89e80170-adc3-5d61-9266-df93e520230f",
+      "q": {},
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/stream/89e80170-adc3-5d61-9266-df93e520230f",
+      "q": {},
+      "b": null,
+      "h": {}
+    }
+  ]
+}

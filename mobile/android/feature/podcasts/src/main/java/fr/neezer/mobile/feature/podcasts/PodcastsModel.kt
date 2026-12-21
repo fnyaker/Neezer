@@ -129,7 +129,7 @@ class PodcastsModel(
     fun refreshStale() {
         val before = seen ?: return
         if (before == NzLibrary.version(NzShelf.Podcasts) || loadJob?.isActive == true) return
-        loadJob = scope.launch { reloadAfterSubscribe() }
+        loadJob = scope.launch { reloadShows() }
     }
 
     /** « Réessayer »: one click, one attempt (nothing retries by itself). */
@@ -141,7 +141,9 @@ class PodcastsModel(
 
     /**
      * The search field changed. `onInput`'s rule: one request 300 ms after the
-     * last key; a shorter term clears everything and asks nothing.
+     * last key for ANY non-empty term (one letter included: the SPA sends it,
+     * contract `podcasts/search-one-letter`); an empty field clears everything
+     * and asks nothing.
      */
     fun setQuery(query: String) {
         searchJob?.cancel()
@@ -150,13 +152,13 @@ class PodcastsModel(
             it.copy(
                 query = query,
                 searchFailure = null,
-                results = if (term.length < MIN_CHARACTERS) emptyList() else it.results,
-                searching = term.length >= MIN_CHARACTERS,
-                searchingFor = if (term.length < MIN_CHARACTERS) "" else it.searchingFor,
+                results = if (term.length < SEARCH_MIN) emptyList() else it.results,
+                searching = term.length >= SEARCH_MIN,
+                searchingFor = if (term.length < SEARCH_MIN) "" else it.searchingFor,
                 version = it.version + 1,
             )
         }
-        if (term.length < MIN_CHARACTERS) return
+        if (term.length < SEARCH_MIN) return
         searchJob = scope.launch {
             delay(debounceMs)
             runSearch(term)
@@ -166,7 +168,7 @@ class PodcastsModel(
     /** « Réessayer » of the search: the same term, at once. */
     fun retrySearch() {
         val term = _state.value.trimmedQuery
-        if (term.length < MIN_CHARACTERS) return
+        if (term.length < SEARCH_MIN) return
         searchJob?.cancel()
         searchJob = scope.launch { runSearch(term) }
     }
@@ -209,9 +211,11 @@ class PodcastsModel(
                         version = it.version + 1,
                     )
                 }
-                // A subscribe changes the list: re-read it so the grid is right
-                // even if the person never opens the show.
-                reloadAfterSubscribe()
+                // No re-read of the list here: the SPA opens the show and reads
+                // nothing else (`Podcasts.svelte#onSubmit`,
+                // `actions.js#subscribeToPodcast`). The shelf moved
+                // (`NzLibrary.after`), so the grid re-reads ONCE when it shows
+                // again (`refreshStale`), as the SPA's list does on its mount.
             } catch (error: Throwable) {
                 _state.update {
                     it.copy(
@@ -224,7 +228,7 @@ class PodcastsModel(
         }
     }
 
-    private suspend fun reloadAfterSubscribe() {
+    private suspend fun reloadShows() {
         // This read covers every change made so far, this tab's own included.
         seen = NzLibrary.version(NzShelf.Podcasts)
         runCatching { core { shows() } }.onSuccess { shows ->
@@ -286,8 +290,18 @@ class PodcastsModel(
     }
 
     companion object {
-        /** `Podcasts.svelte#onInput`: a term under two characters asks nothing. */
+        /**
+         * The transcript searches' threshold (`Show.svelte#onSearchInput`,
+         * `TranscriptPanel#onSearchInput`): a term under two characters asks
+         * nothing.
+         */
         const val MIN_CHARACTERS = 2
+
+        /**
+         * The catalogue search's (`Podcasts.svelte#onInput`): any non-empty
+         * term is sent, one letter included.
+         */
+        const val SEARCH_MIN = 1
 
         /** The SPA's own test for "this is a Deezer show link". */
         fun isDeezerUrl(term: String): Boolean =

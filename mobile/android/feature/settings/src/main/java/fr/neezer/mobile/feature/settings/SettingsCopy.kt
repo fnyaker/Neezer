@@ -214,8 +214,9 @@ fun accountStatus(account: AccountData, nowMillis: Long = System.currentTimeMill
 /**
  * The quality card's five rungs, id and label, in the sheet's order.
  *
- * Five, not six: `AUTO` is the player's own default (the card used to show
- * `FLAC` while the player played `Auto`), and `OPUS_256`/`OPUS_192` have no rung
+ * Five, not six: `AUTO` stays a choice (the ladder by measured rate, a native
+ * extra; the default is `FLAC` as on the web, and the card and the player read
+ * the same stored value), and `OPUS_256`/`OPUS_192` have no rung
  * in `nz_audio::Quality` — offering a rate the engine cannot load is the bug,
  * not the simplification (D14a already removed them from the player's menu).
  */
@@ -228,9 +229,8 @@ val QUALITY_CHOICES: List<Pair<String, String>> = listOf(
 )
 
 /**
- * The card's id → the engine's rung. `AUTO` included: the player starts on it,
- * and a card that could not name it would draw nothing selected on a fresh
- * device.
+ * The card's id → the engine's rung. `AUTO` included: a device that stored it
+ * keeps it, and a card that could not name it would draw nothing selected.
  */
 val QUALITY_RUNGS: Map<String, uniffi.nz_ffi.Quality> = mapOf(
     "AUTO" to uniffi.nz_ffi.Quality.AUTO,

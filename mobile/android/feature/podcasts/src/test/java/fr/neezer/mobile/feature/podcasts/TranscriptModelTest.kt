@@ -143,8 +143,108 @@ class TranscriptModelTest {
         advanceTimeBy(TranscriptModel.SEARCH_DELAY_MS + 1)
         runCurrent()
 
-        assertEquals("one request for six keystrokes", 1, service.calls.count { it.startsWith("transcript:ep-0:0:b") })
-        assertEquals(1, service.calls.count { it == "transcript:ep-0:0:bonjou" })
+        assertEquals("one request for six keystrokes", 1, service.calls.count { it.startsWith("transcript:ep-0:-1:b") })
+        // `?limit=100&q=` and no `offset` (`runSearch`); the old model sent `offset=0`.
+        assertEquals(1, service.calls.count { it == "transcript:ep-0:-1:bonjou|at=-" })
+    }
+
+    /**
+     * `openPanel` on a card that says `none`: NO request (the old model asked
+     * the server for a page the card said did not exist, row 30); with a copy
+     * kept on the device, its page is painted and re-read by its offset.
+     */
+    @Test
+    fun `a card without a transcript asks nothing`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-5", "none")
+        runCurrent()
+        assertEquals("no request", 0, service.count("transcript:"))
+        assertFalse(model.state.value.loading)
+
+        val kept = FakePodcastService()
+        kept.cachedTranscriptAnswer = transcriptPage("ep-6", 200, 200)
+        val other = TranscriptModel(kept, backgroundScope)
+        other.open("ep-6", "none")
+        runCurrent()
+        assertEquals("the kept page, re-read by its offset", 1, kept.count("transcript:ep-6:200:|at=-"))
+    }
+
+    /**
+     * `initialTarget`: the episode playing opens on the page of its playhead,
+     * `?limit=200&at=<s>` — `at` alone, never beside an `offset` (row 32).
+     */
+    @Test
+    fun `the episode playing opens on the page of its playhead`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready", 3_010.0)
+        runCurrent()
+        assertEquals(listOf("transcript:ep-0:-1:|at=3010.0"), service.calls.filter { it.startsWith("transcript:") })
+
+        val idle = FakePodcastService()
+        TranscriptModel(idle, backgroundScope).open("ep-0", "ready", null)
+        runCurrent()
+        assertEquals(listOf("transcript:ep-0:0:|at=-"), idle.calls.filter { it.startsWith("transcript:") })
+    }
+
+    /**
+     * `pageTurnAt` while listening: the voice past the page's last line (+2 s)
+     * turns the page with ONE `at=` read, and only once for that page (row 32).
+     */
+    @Test
+    fun `the page turns with the voice once`() = runTest {
+        val service = FakePodcastService()
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-0", "ready")
+        runCurrent()
+        service.calls.clear()
+
+        model.followVoice(1_500.0)
+        runCurrent()
+        assertEquals("inside the page: nothing", 0, service.count("transcript:"))
+
+        // The fake answers the page by offset: the turn lands on page 1 again,
+        // so the second report is the "once per page" rule at work.
+        model.followVoice(3_010.0)
+        runCurrent()
+        model.followVoice(3_011.0)
+        runCurrent()
+        assertEquals(listOf("transcript:ep-0:-1:|at=3010.0"), service.calls.filter { it.startsWith("transcript:") })
+    }
+
+    /**
+     * `poll` (row 33): a job still running whose text has started (`done_ms`)
+     * shows its first lines at the next poll, not « en cours » alone.
+     */
+    @Test
+    fun `a running job with text started shows its first lines`() = runTest {
+        val service = FakePodcastService()
+        val running = transcriptPage("ep-2", 0, 200).copy(status = "running", segments = emptyList(), total = 0u, doneMs = 0uL)
+        service.transcripts["ep-2"] = running
+        val model = TranscriptModel(service, backgroundScope)
+        model.open("ep-2", "running")
+        runCurrent()
+        assertFalse(model.state.value.hasText)
+        service.calls.clear()
+
+        service.transcripts["ep-2"] = transcriptPage("ep-2", 0, 200).copy(status = "running")
+        advanceTimeBy(TranscriptModel.TRANSCRIPT_POLL_MS + 1)
+        runCurrent()
+        assertEquals("the status, then the first page", 2, service.count("transcript:ep-2:0:"))
+        assertTrue(model.state.value.hasText)
+    }
+
+    @Test
+    fun `pageTurnAt is the web's`() {
+        val page = transcriptPage("ep-0", 0, 200).segments
+        assertNull("inside the page", pageTurnAt(page, 0, 240, 1_000.0))
+        assertNull("inside the slack", pageTurnAt(page, 0, 240, 3_001.5))
+        assertEquals(3_003.0, pageTurnAt(page, 0, 240, 3_003.0)!!, 0.0)
+        assertNull("nothing after the last page", pageTurnAt(page, 0, 200, 3_003.0))
+        val tail = transcriptPage("ep-0", 200, 200).segments
+        assertEquals("a seek back", 10.0, pageTurnAt(tail, 200, 240, 10.0)!!, 0.0)
+        assertNull("the first page has nothing before it", pageTurnAt(page, 0, 240, -10.0))
     }
 }
 

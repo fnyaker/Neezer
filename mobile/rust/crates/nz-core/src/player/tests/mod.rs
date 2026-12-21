@@ -167,6 +167,9 @@ pub struct BenchState {
     /// How many of the next `POST /api/gains` the server answers `503` (a
     /// server busy for a moment, a link that dropped one request).
     pub gains_failures: AtomicUsize,
+    /// How many of the next `POST /api/podcast/progress` the server answers
+    /// `503` (the body is not kept: the server did not take it).
+    pub progress_failures: AtomicUsize,
     /// How long `GET /api/audio/edges/<id>` takes to answer, in milliseconds:
     /// the round trip the worker's priming pays on a mobile link.
     pub edges_delay_ms: std::sync::atomic::AtomicU64,
@@ -370,6 +373,11 @@ impl Bench {
     /// The next `count` `POST /api/gains` answer `503`.
     pub fn fail_gains(&self, count: usize) {
         self.state.gains_failures.store(count, Ordering::SeqCst);
+    }
+
+    /// The next `count` `POST /api/podcast/progress` answer `503`.
+    pub fn fail_progress(&self, count: usize) {
+        self.state.progress_failures.store(count, Ordering::SeqCst);
     }
 
     /// `GET /api/audio/edges/<id>` answers after `ms` (a slow link's round trip).
@@ -626,6 +634,15 @@ fn route(
             Answer::Reply(204, String::new(), Vec::new())
         }
         ("POST", "/api/podcast/progress") => {
+            let left = state.progress_failures.load(Ordering::SeqCst);
+            if left > 0
+                && state
+                    .progress_failures
+                    .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return json(503, r#"{"error":"busy"}"#.to_owned());
+            }
             state.progress.lock().unwrap().push(body.to_owned());
             Answer::Reply(204, String::new(), Vec::new())
         }

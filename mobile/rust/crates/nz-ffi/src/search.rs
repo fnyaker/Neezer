@@ -444,6 +444,17 @@ impl Screens {
         self.core().note_search(&term);
     }
 
+    /// A long press on one recent term: forgets it alone. Answers the list
+    /// as it was, for « Annuler ».
+    pub fn forget_search(&self, term: String) -> Vec<String> {
+        self.core().forget_search(&term)
+    }
+
+    /// « Annuler » after [`Screens::forget_search`]: the list back as it was.
+    pub fn keep_recent_searches(&self, terms: Vec<String>) {
+        self.core().keep_recent_searches(terms);
+    }
+
     /// « Effacer » — forgets them, one write.
     pub fn clear_recent_searches(&self) {
         self.core().clear_recent_searches();

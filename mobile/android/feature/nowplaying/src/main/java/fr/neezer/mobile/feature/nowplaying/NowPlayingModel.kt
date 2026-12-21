@@ -106,7 +106,8 @@ class NowPlayingModel(
         val durationS: Double
             get() = position.durationS.takeIf { it > 0.0 }
                 ?: (current?.durationS ?: 0.0)
-        val quality: Quality get() = audio?.quality ?: Quality.AUTO
+        // Not read yet: the core's default, the web's FLAC (`stores.js#quality`).
+        val quality: Quality get() = audio?.quality ?: Quality.FLAC
     }
 
     private val _state = MutableStateFlow(State(snapshot = runCatching { player.snapshot() }.getOrNull()))
@@ -193,6 +194,25 @@ class NowPlayingModel(
 
     fun prev(tapNs: Long = System.nanoTime()) {
         player.command(PlayerCommand.Prev, tapNs)
+    }
+
+    /**
+     * A swipe back on the mini card: the title BEFORE this one, unconditionally,
+     * as the cover strip's swipe does (`CoverStage`, the web's
+     * `MobileNowPlaying#onSettled`: « NOT player.prev() »). The button keeps
+     * [prev]'s rule (past 3 s it restarts the title); a card that slid to the
+     * previous sleeve and then restarted the same title would contradict the
+     * finger. The first title, or a queue that cannot answer, falls back to [prev].
+     */
+    fun previousTitle(tapNs: Long = System.nanoTime()) {
+        val state = _state.value
+        val index = state.index
+        val key = if (index > 0) {
+            runCatching { state.queue?.window(index - 1, 1)?.firstOrNull()?.key }.getOrNull()
+        } else {
+            null
+        }
+        if (key == null) prev(tapNs) else jump(index - 1, key, tapNs)
     }
 
     /**

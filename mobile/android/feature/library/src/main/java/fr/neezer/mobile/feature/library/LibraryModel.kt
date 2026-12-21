@@ -220,6 +220,8 @@ class LibraryModel(
         val artistQuery: String = "",
         val artistSort: ArtistSort = ArtistSort.Plays,
         val albums: ScreenState<List<LibraryAlbum>> = ScreenState.Loading,
+        /** « Rechercher un album » : by title or artist, on the list in hand. */
+        val albumQuery: String = "",
         /** The playlist tree, with the sections the core grouped. */
         val tree: ScreenState<LibraryTree> = ScreenState.Loading,
         val playlistQuery: String = "",
@@ -328,6 +330,14 @@ class LibraryModel(
                 }
                 treeData?.let { parts += plural(it.playlists.size, "playlist", "playlists") }
                 return parts.joinToString(" · ")
+            }
+
+        /** The albums the grid draws: the query applied (title or artist, folded). */
+        val shownAlbums: List<LibraryAlbum>
+            get() {
+                val term = fold(albumQuery.trim())
+                if (term.isEmpty()) return albumRows
+                return albumRows.filter { fold(it.title).contains(term) || fold(it.artist).contains(term) }
             }
 
         /** The artists the grid draws: the query and the sort applied. */
@@ -620,11 +630,18 @@ class LibraryModel(
     fun playFavorites() = playAll(LibraryLeaf.Favorites)
 
     /** « Mélanger »: every favourite, shuffled (`shuffleFavorites`). */
-    fun shuffleFavorites() {
-        val rows = _state.value.favoriteRows ?: return
+    fun shuffleFavorites() = shuffleLeaf(LibraryLeaf.Favorites)
+
+    /**
+     * « Mélanger » on a leaf of titles (favourites, files, downloads): the whole
+     * list, shuffled once, under the leaf's context — what « Tout lire » plays,
+     * in another order. No request: the rows the leaf already holds.
+     */
+    fun shuffleLeaf(leaf: LibraryLeaf = _state.value.leaf) {
+        val (rows, context) = rowsOf(leaf) ?: return
         scope.launch {
             val all = withContext(io) { rows.sourceRows() }
-            if (all.isNotEmpty()) player.playShuffled(all, CONTEXT_FAVORITES, CONTEXT_FAVORITES)
+            if (all.isNotEmpty()) player.playShuffled(all, context, context)
         }
     }
 
@@ -681,6 +698,9 @@ class LibraryModel(
     }
 
     fun filterArtists(query: String) = _state.update { it.copy(artistQuery = query) }
+
+    /** « Rechercher un album » : zero requests, the grid narrows as one types. */
+    fun filterAlbums(query: String) = _state.update { it.copy(albumQuery = query) }
 
     fun sortArtists(sort: ArtistSort) = _state.update { it.copy(artistSort = sort) }
 

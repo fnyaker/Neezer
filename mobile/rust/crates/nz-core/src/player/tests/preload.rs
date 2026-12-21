@@ -74,6 +74,10 @@ fn a_preloaded_voice_reads_its_cap_over_thirty_seconds_and_then_stops() {
     bench.track("next", &file);
 
     let (core, player) = core_and_player(&dir, bench.base());
+    // The voice's own cost, from the row's start: the shipped player opens it
+    // `PRELOAD_LEAD_S` before the end (or from the warmer's copy), see
+    // `the_next_voice_waits_for_the_end_of_the_row_or_its_copy`.
+    player.preload_eagerly();
     // This measures the ENGINE's preload alone: the warmer (`warm.rs`), which
     // keeps the next title whole on purpose, is the person's « Précharger »
     // setting, turned off here.
@@ -163,6 +167,72 @@ fn a_preloaded_voice_reads_its_cap_over_thirty_seconds_and_then_stops() {
         Some("playing"),
         "the queue did not stay on the row the person was hearing"
     );
+    player.shutdown();
+}
+
+/// **The next row's voice waits for its time** (docs/parity/04-playback.md
+/// A16/A18). The web asks nothing for the next title at the start of the one
+/// tapped but its head and whole file 3 s later; the phone used to open the
+/// next row's stream (background) at the very start of the tapped one — on
+/// the real server, BEFORE the tapped title's own stream (`wire_playback.rs`).
+/// With « Précharger » off (no copy will come), the voice opens
+/// `PRELOAD_LEAD_S` before the end: none in the first 2 s of a 45 s row, one
+/// right after a seek to 30 s (15 s left), at once.
+#[test]
+fn the_next_voice_waits_for_the_end_of_the_row_or_its_copy() {
+    let dir = TempDir::new("preload-due");
+    let bench = Bench::start();
+    let file = Fixture::Noise45.write(dir.path());
+    bench.track("playing", &file);
+    bench.track("next", &file);
+    let (core, player) = core_and_player(&dir, bench.base());
+    core.cache()
+        .kv()
+        .set("cache.prefetch", &false)
+        .expect("the setting");
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![track_ref_of("playing", 45), track_ref_of("next", 45)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.05);
+    let _ = pump(&mut sink, 2.0);
+    let streams = |bench: &Bench| {
+        bench
+            .recorded()
+            .iter()
+            .filter(|r| r.path.starts_with("/api/stream/next"))
+            .count()
+    };
+    assert_eq!(
+        player.engine.preloaded_id(),
+        None,
+        "no voice at the row's start"
+    );
+    assert_eq!(player.engine.preloading_id(), None);
+    assert_eq!(streams(&bench), 0, "the next row is asked nothing yet");
+
+    player.command(Command::Seek { s: 30.0 }, 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while player.engine.preloaded_id().as_deref() != Some("next") && Instant::now() < deadline {
+        let _ = pump(&mut sink, 0.01);
+    }
+    println!(
+        "MEASURE preload due: voice {:?} at {:.2} s of 45, {} request(s) for it",
+        player.engine.preloaded_id(),
+        player.position().position_s,
+        streams(&bench)
+    );
+    assert_eq!(
+        player.engine.preloaded_id().as_deref(),
+        Some("next"),
+        "15 s before the end the next voice is opened"
+    );
+    assert_eq!(streams(&bench), 1, "once");
     player.shutdown();
 }
 

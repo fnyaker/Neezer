@@ -423,14 +423,11 @@ impl Party {
         // `Guest::start` would otherwise stop the old loops and forget its
         // `lid` without the `POST /leave`: the room counted a ghost.
         self.leave_guest();
-        let Some(state) = guest::peek(&api, id).await? else {
-            lock(&self.inner.phase).clone_from(&Phase::Missing);
-            self.publish_now();
-            return Err(CoreError::Invalid {
-                detail: "Cette party n'existe plus".to_owned(),
-            });
-        };
-        store::save_peek(self.inner.core.cache(), &state);
+        // The seat straight away, as the SPA joins (`guest.js#joinParty`): the
+        // landing card already read the party, and a second `GET` before the
+        // `POST /join` was one more round trip on a bad link between the tap
+        // and the music (the `party/join-leave` wire contract). A party gone
+        // meanwhile answers the join itself with a 404.
         match guest::take_seat(&api, id, &name).await {
             Ok(lid) => {
                 let prefs = self.prefs();
@@ -452,6 +449,13 @@ impl Party {
                 lock(&self.inner.error).take();
                 self.publish_now();
                 Ok(self.view())
+            }
+            Err(nz_api::ApiError::Http { status: 404, .. }) => {
+                lock(&self.inner.phase).clone_from(&Phase::Missing);
+                self.publish_now();
+                Err(CoreError::Invalid {
+                    detail: "Cette party n'existe plus".to_owned(),
+                })
             }
             Err(error) => {
                 let cause = guest::join_cause(&error);

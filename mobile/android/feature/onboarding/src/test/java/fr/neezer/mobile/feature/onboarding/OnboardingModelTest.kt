@@ -471,6 +471,30 @@ class OnboardingModelTest {
         assertNull(model.state.value.actionError)
     }
 
+    /**
+     * A visit that opened on the account step reads no list (the core asks
+     * `/onboarding/artists` only on the artists step, as `Onboarding.svelte#load`
+     * does): sent back to the artists, the model reads the visit again instead
+     * of showing an empty grid.
+     */
+    @Test
+    fun back_to_artists_from_an_account_visit_reads_the_list() = runTest {
+        val service = FakeOnboardingService()
+        service.loadValue = OnboardingFixtures.data(
+            state = OnboardingFixtures.state(step = OnboardingStep.ACCOUNT),
+            page = OnboardingFixtures.page(items = emptyList()),
+        )
+        val model = model(service)
+        model.start()
+        runCurrent()
+        assertEquals(1, service.calls.count { it == "load" })
+        service.loadValue = OnboardingFixtures.data()
+        model.gotoArtists()
+        runCurrent()
+        assertEquals("the list is read on the artists step", 2, service.calls.count { it == "load" })
+        assertTrue(model.state.value.tiles.isNotEmpty())
+    }
+
     @Test
     fun skipping_a_card_hides_it_until_it_is_unskipped() = runTest {
         val model = model()

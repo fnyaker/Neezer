@@ -1028,6 +1028,30 @@ class SettingsModelTest {
     }
 
     /**
+     * « Importer maintenant » is the SPA's `importNow`: `{}` (no `kinds`), then
+     * `schedule(true)` — ONE read 1.5 s later even when the answer already says
+     * the import is over (an import refused at once, the real bench's case: no
+     * ARL). The old code sent the account's whole `kinds` list and never read
+     * again (contract `settings/accounts-import`: 2 requests).
+     */
+    @Test
+    fun an_import_is_followed_once_even_when_it_ended_at_once() = runTest {
+        val service = FakeSettingsService()
+        service.importRuns = false
+        val model = model(service)
+        model.open("sources")
+        service.calls.clear()
+        model.importNow(model.state.accounts.data!!.accounts.first())
+        assertEquals(listOf(emptyList<String>()), service.importKinds)
+        assertEquals(0, service.calls.count { it == "accounts" })
+
+        advanceTimeBy(SettingsModel.IMPORT_POLL_MS + 100)
+        assertEquals("the one follow-up read", 1, service.calls.count { it == "accounts" })
+        advanceTimeBy(60_000)
+        assertEquals("nothing runs: no more reads", 1, service.calls.count { it == "accounts" })
+    }
+
+    /**
      * ONE loop for the imports: a second start joins the running one. Before,
      * each `pollImports()` launched its own loop (measured on the old code: 2
      * reads per tick after two starts; now 1).

@@ -513,6 +513,60 @@ fn an_episode_position_is_kept_offline_and_sent_on_reconnection() {
     player.shutdown();
 }
 
+/// The app leaving the foreground writes the episode's position at once — the
+/// web's `pagehide` (`Player.svelte#onPageHide` → `savePodcastProgress(true)`),
+/// the last moment the system surely runs the process. Old code: nothing until
+/// the next 15 s push (none within 3 s of leaving); new: one POST within the
+/// next tick, at the position heard.
+#[test]
+fn leaving_the_foreground_writes_the_episode_position_at_once() {
+    let dir = TempDir::new("podcast-hide");
+    let bench = Bench::start();
+    let cos = Fixture::Silence40.write(dir.path());
+    bench.track("ep", &cos);
+    let (core, player) = core_and_player(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    core.set_foreground(true);
+    player.command(
+        Command::PlayQueue {
+            tracks: vec![episode_ref("ep", 40)],
+            start: 0,
+            context: None,
+        },
+        1,
+    );
+    let _ = pump_until_audio(&mut sink, &player, 30.0, 0.2);
+    // Past the 8 s noise floor, inside the 15 s throttle of the first push.
+    pump(&mut sink, 9.0);
+    let before = bench.progress().len();
+    core.set_foreground(false);
+    let mut waited = 0.0;
+    while bench.progress().len() == before && waited < 3.0 {
+        let _ = pump(&mut sink, 0.05);
+        waited += 0.05;
+    }
+    let progress = bench.progress();
+    println!(
+        "MEASURE background: {} position write(s) before, {} after {waited:.2} s, last {:?}",
+        before,
+        progress.len(),
+        progress.last()
+    );
+    assert_eq!(
+        progress.len(),
+        before + 1,
+        "leaving the app wrote no position"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(progress.last().expect("a write")).expect("json");
+    assert_eq!(body["episode_id"], "ep");
+    assert!(
+        body["position"].as_u64().unwrap_or(0) >= 9,
+        "the position heard: {body}"
+    );
+    player.shutdown();
+}
+
 /// The queue is written and comes back PAUSED at the same row and the same
 /// position — the phone does not start talking in a pocket.
 #[test]
@@ -683,6 +737,11 @@ fn three_slow_streams_step_the_quality_down_to_64() {
     }
     let player = player_for(&dir, bench.base());
     let (_, mut sink) = player.take_sink().expect("the sink");
+    // The ladder is Auto's (the default is the web's FLAC).
+    player.set_audio(crate::player::AudioSettings {
+        quality: crate::player::Quality::Auto,
+        ..player.audio()
+    });
 
     for (at, id) in ["s1", "s2", "s3"].iter().enumerate() {
         let started = bench.requests();
@@ -898,6 +957,114 @@ fn the_flow_asks_one_title_at_a_time_and_refills_once() {
         settled,
         "a transport command never asks the Flow for anything"
     );
+    player.shutdown();
+}
+
+/// **A Flow start of three: two queued, the third is the reserve**
+/// (`flow.js#startFlow`: `playQueue(tracks.slice(0, 2))`, `reserve = tracks[2]`),
+/// and a refill that answers nothing queues the reserve so the music goes on
+/// (`pickNext`'s catch). The home's start asks `n=3` (zone 5); before, a start
+/// that got three titles queued all three and no refill could fall back.
+#[test]
+fn a_flow_start_keeps_its_third_title_as_the_reserve() {
+    let dir = TempDir::new("flow-reserve");
+    let bench = Bench::start();
+    let cos = Fixture::Tone440.write(dir.path());
+    for id in ["f1", "f2", "f3"] {
+        bench.track(id, &cos);
+    }
+    bench.flow_batch(&["f1", "f2", "f3"]);
+    let player = player_for(&dir, bench.base());
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(Command::StartFlow { style: None }, 1);
+    let started = pump_until(&mut sink, &player, 10.0, |snapshot| {
+        snapshot.state == PlayState::Playing && snapshot.current.is_some()
+    });
+    assert_eq!(started.len, 2, "two queued, the third held back");
+    // The refill (the second row became the last) answers nothing: the
+    // reserve is what comes next.
+    let extended = pump_until(&mut sink, &player, 25.0, |snapshot| snapshot.len == 3);
+    let keys: Vec<String> = player
+        .queue_rows()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    println!(
+        "MEASURE flow reserve: {keys:?}, {} flow calls",
+        bench.flow_calls()
+    );
+    assert_eq!(extended.len, 3);
+    assert_eq!(
+        keys.last().map(String::as_str),
+        Some("f3"),
+        "the reserve, queued"
+    );
+    player.shutdown();
+}
+
+/// **A Flow the HOME started keeps its reserve for the player's refill.**
+/// « Lancer le Flow » on the home asks `n: 3` itself (`Core::start_flow`): two
+/// titles reach the queue through the screen, the third stays in the home's
+/// session. The refill that answers nothing used to find no reserve there (the
+/// player read only its own) and the music stopped after the second title.
+#[test]
+fn a_flow_the_home_started_queues_the_homes_reserve() {
+    let dir = TempDir::new("flow-home-reserve");
+    let bench = Bench::start();
+    let cos = Fixture::Tone440.write(dir.path());
+    for id in ["h1", "h2", "h3"] {
+        bench.track(id, &cos);
+    }
+    bench.flow_batch(&["h1", "h2", "h3"]);
+    let (core, player) = core_and_player(&dir, bench.base());
+    let start = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(core.start_flow())
+        .expect("the home's start");
+    assert_eq!(start.tracks.len(), 2, "two for the queue, one held back");
+    let tracks = start
+        .tracks
+        .iter()
+        .map(|card| TrackRef {
+            key: card.key.clone(),
+            id: card.id.clone(),
+            title: card.title.clone(),
+            duration_s: card.duration_s,
+            ..TrackRef::default()
+        })
+        .collect();
+    let (_, mut sink) = player.take_sink().expect("the sink");
+    player.command(
+        Command::PlayQueue {
+            tracks,
+            start: 0,
+            context: Some(nz_player::Context {
+                kind: "flow".to_owned(),
+                id: Some(start.sid.clone()),
+                title: None,
+            }),
+        },
+        1,
+    );
+    let extended = pump_until(&mut sink, &player, 25.0, |snapshot| snapshot.len == 3);
+    let keys: Vec<String> = player
+        .queue_rows()
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    println!(
+        "MEASURE home flow reserve: {keys:?}, {} flow calls",
+        bench.flow_calls()
+    );
+    assert_eq!(extended.len, 3);
+    assert_eq!(
+        keys.last().map(String::as_str),
+        Some("h3"),
+        "the home's reserve, queued by the player's refill"
+    );
+    assert!(core.take_flow_reserve(&start.sid).is_none(), "taken once");
     player.shutdown();
 }
 
