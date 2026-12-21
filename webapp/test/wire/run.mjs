@@ -174,8 +174,10 @@ for (const action of actions) {
     await page.reload();
     await warmed();
     await quiet();
+    // The server wrote `[]` there when it started (wirelog.Faults): one read,
+    // no existence check first (a check-then-read is a race for nothing).
     const fault = (rule) => {
-      const rules = existsSync(faults) ? JSON.parse(readFileSync(faults, "utf8") || "[]") : [];
+      const rules = JSON.parse(readFileSync(faults, "utf8") || "[]");
       writeFileSync(faults, JSON.stringify([...rules, rule]));
     };
     const ctx = { page, base: srv.base, ids: srv.ids, fault };
