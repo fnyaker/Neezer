@@ -697,7 +697,7 @@ async fn the_zip_export_is_the_persons_request_like_the_web() {
 
     let mark = bench.wire_mark();
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let export = core.export_archive("playlist", &id, "mp3_320", dir.join("export.zip"), cancel);
+    let export = core.export_archive("playlist", &id, "flac", dir.join("export.zip"), cancel);
     // The body's fate (ffmpeg, the seed's audio) is not this contract's: the
     // request as it left is.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(60), export).await;

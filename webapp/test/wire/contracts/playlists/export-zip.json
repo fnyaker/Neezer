@@ -20,7 +20,7 @@
       "p": "/api/export/playlist/906ba251-93b8-4404-8b14-61b0366513ad",
       "q": {
         "fmt": [
-          "mp3_320"
+          "flac"
         ]
       },
       "b": null,

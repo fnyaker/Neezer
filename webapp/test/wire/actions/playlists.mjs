@@ -622,7 +622,12 @@ export const actions = [
       await openPlaylist(page, base, ids.small);
       await playlistActions(page).click();
       await menuItem(page, "Exporter").click();
-      await page.getByRole("dialog", { name: "Exporter" }).getByRole("button", { name: "Télécharger le ZIP" }).waitFor();
+      const sheet = page.getByRole("dialog", { name: "Exporter" });
+      await sheet.getByRole("button", { name: "Télécharger le ZIP" }).waitFor();
+      // FLAC, picked by hand: the sheet's default is the server's, and a server
+      // without ffmpeg (the CI's phone-bench job) offers FLAC alone — a copy of
+      // the archive, the one format every server has.
+      await sheet.getByRole("button", { name: /^FLAC/ }).click();
       await page.waitForLoadState("networkidle");
     },
     async run({ page, ids }) {
