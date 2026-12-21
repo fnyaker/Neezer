@@ -290,6 +290,17 @@ fn first_sound_and_hole_ms(frames: &[f32]) -> (f64, f64) {
 
 #[test]
 fn the_head_is_prefetched_and_a_cold_tap_sounds_from_it_on_the_real_server() {
+    // The head and its `?start=` rest are TRANSCODES: without ffmpeg the server
+    // answers `500` and the waits below would time out with no cause. Fail at
+    // once with it (the repo's NS_REQUIRE_FFMPEG rule: fail, never skip).
+    let ffmpeg = std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    assert!(
+        ffmpeg,
+        "ffmpeg is not on PATH: the server cannot transcode the head"
+    );
     let audio = common::repo_root()
         .join("mobile/rust/crates/nz-core/src/player/tests/fixtures/noise45.flac");
     // 14 titles: the first twelve archived with that FLAC, the last two not.
@@ -392,13 +403,26 @@ fn the_head_is_prefetched_and_a_cold_tap_sounds_from_it_on_the_real_server() {
     // -- 3. a title the server has not archived: one 503, nothing kept -------
     let e = ids[4].as_str();
     play(&player, &[e, &cold]);
-    let _ = pump_until(&mut sink, 60.0, "the cold row's whole-file ask", || {
-        wire.audio(&cold)
-            .iter()
-            .filter(|s| !s.target().ends_with("/head"))
-            .count()
-            >= 2
-    });
+    // The warmer's sequence, head THEN whole file: what is waited for. Counting
+    // whole-file asks alone raced it — the engine's voice preload retries its
+    // own 503 a second later, so « two asks » could land before the warmer's
+    // 3 s delay was over and no head had been asked yet (CI run 50721227231,
+    // then reproduced here: `[stream (bg), stream (bg)]`, 0 head).
+    let _ = pump_until(
+        &mut sink,
+        60.0,
+        "the cold row's head, then its whole-file ask",
+        || {
+            let asks = wire.audio(&cold);
+            asks.iter()
+                .position(|s| s.target().ends_with("/head"))
+                .is_some_and(|at| {
+                    asks[at + 1..]
+                        .iter()
+                        .any(|s| !s.target().ends_with("/head"))
+                })
+        },
+    );
     let refused = wire.audio(&cold);
     println!("MEASURE unarchived next row: {:?}", lines(&refused));
     assert_eq!(
