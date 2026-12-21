@@ -338,3 +338,21 @@ left PAUSED by the last click of Réglages): 4/4 hung on Playwright 1.55's headl
 in a plain script never hung either. The workflow's pin moved to 1.63.0. The diagnosis stays
 behind `BUGHUNT_TRACE` (network in flight, load stages, service worker, fresh tabs, CDP evaluate,
 same-tab navigation): it is what told a hung renderer from a stuck server or service worker.
+
+## The walker's own gestures must not fake a « rien » (2026-12-21)
+
+Two `bloquant` rows of the first full pass on Chromium 153 were the walker's, not the app's:
+
+- **Escape clears a `type=search` field.** The walker typed `zzz` and then pressed Escape (to
+  close a suggestion popup). On a search input the browser clears the value on Escape, so the
+  snapshot saw the screen unchanged and « Chercher un réglage » (Réglages) read as « rien ». A
+  search field now keeps its value: no Escape (`clickAndObserve`). Rerun: `state-changed`.
+- **`page.reload()` + `page.goto(sameUrl)` adds a history entry.** It loads the document a second
+  time onto a NEW entry with the same hash (measured: `history.length` 7 → 8, the page's hooks
+  gone). The next in-app back button (`canGoBack()` → `history.back()`) only popped that twin, so
+  « Retour aux nouveautés » read as « rien ». It works for a person: the same clicks made by hand
+  go back. Every reload path goes through `reloadAt(page, url)`, which replaces the hash in place.
+  Rerun of `#/releases/artists`: `navigated`, 0 bloquant.
+
+Rule: before calling a back button or a field broken, replay the gesture by hand in a throwaway
+Playwright script and log `history.length` / `history.state` around it.

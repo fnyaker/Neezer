@@ -965,6 +965,21 @@ function logElement(mark, row, el, ms) {
   console.log(`  ${mark} ${row.outcome.padEnd(18)} ${String(ms).padStart(5)} ms  ${el.role} ${JSON.stringify(el.name).slice(0, 60)}${slow}`);
 }
 
+/**
+ * Reload the document, then land on `url` WITHOUT a new history entry.
+ *
+ * `page.reload()` then `page.goto(sameUrl)` loaded the document a second time
+ * onto a NEW entry with the same hash (measured: history.length 7 → 8, the
+ * page's hooks gone). The next back button only popped that twin: « Retour aux
+ * nouveautés » read as « rien » although it works for a person. A hash that
+ * differs is replaced in place, the way the reload found it.
+ */
+export async function reloadAt(page, url) {
+  await page.reload();
+  if (page.url() === url) return;
+  await page.evaluate((u) => location.replace(u), url).catch(() => {});
+}
+
 /** Open a screen by hash, wait for its marker; reload once if it never paints. */
 export async function openScreen(page, base, screen, ids, timeout = 8000) {
   const hash = screen.concreteHash || idsInto(screen, ids);
@@ -974,8 +989,7 @@ export async function openScreen(page, base, screen, ids, timeout = 8000) {
   }, hash);
   let ok = await page.waitForSelector(screen.ready, { timeout, state: "attached" }).then(() => true).catch(() => false);
   if (!ok) {
-    await page.reload();
-    await page.goto(base + "/app/" + hash);
+    await reloadAt(page, base + "/app/" + hash);
     ok = await page.waitForSelector(screen.ready, { timeout, state: "attached" }).then(() => true).catch(() => false);
   }
   await quiet(page, 200, 1500);
@@ -1205,8 +1219,7 @@ async function restore(page, screen, ctx) {
   let ok = await page.waitForSelector(screen.ready, { timeout: 4000, state: "attached" }).then(() => true).catch(() => false);
   if (!ok) {
     ctx.reloads += 1;
-    await page.reload();
-    await page.goto(ctx.base + "/app/" + want);
+    await reloadAt(page, ctx.base + "/app/" + want);
     ok = await page.waitForSelector(screen.ready, { timeout: 8000, state: "attached" }).then(() => true).catch(() => false);
   }
   await quiet(page, 150, 1200);
@@ -1296,10 +1309,7 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
             trace(el, "reload");
             try {
               await bounded(
-                (async () => {
-                  await page.reload();
-                  await page.goto(ctx.base + "/app/" + screen.concreteHash);
-                })(),
+                reloadAt(page, ctx.base + "/app/" + screen.concreteHash),
                 45000,
                 "rechargement"
               );
@@ -1357,7 +1367,10 @@ export async function clickAndObserve(page, el, screen, ctx, { scope = null, ind
         // the same hostile value on that input (`zzz` made it a false bug).
         const inputType = await r.loc.evaluate((n) => n.getAttribute("type") || "").catch(() => "");
         await r.loc.fill(inputType === "color" ? "#123456" : "zzz", { timeout: 4000 });
-        await page.keyboard.press("Escape");
+        // Escape closes a suggestion popup, but on a `type=search` field the
+        // browser itself clears the value on Escape: the typed `zzz` was gone
+        // before the snapshot, and « Chercher un réglage » read as « rien ».
+        if (inputType !== "search") await page.keyboard.press("Escape");
         action = "type";
       } else if (el.role === "combobox") {
         // The 2nd option: the 1st is usually the current state.
