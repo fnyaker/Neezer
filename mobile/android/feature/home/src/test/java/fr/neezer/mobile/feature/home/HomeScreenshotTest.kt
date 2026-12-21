@@ -20,6 +20,8 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import fr.neezer.mobile.bridge.ScreenState
 import fr.neezer.mobile.designsystem.NzDur
 import fr.neezer.mobile.designsystem.NzMotion

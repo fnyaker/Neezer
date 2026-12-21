@@ -440,7 +440,7 @@ class EntityModelTest {
         val shuffled = harness.player.shuffled.single()
         assertEquals(3, shuffled.keys.size)
         assertEquals("credits", shuffled.kind)
-        assertEquals("Nina Simone", shuffled.id)
+        assertEquals("the page's artist, as a tapped credits row says it", "Ascenseur", shuffled.id)
         assertEquals("no request", 1, credits.personCalls)
         assertEquals("no request", 1, credits.roleCalls)
     }
