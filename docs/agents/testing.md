@@ -297,3 +297,12 @@ fails every time (2 for 3), the new one passes.
 - **Compter ce qu'un banc a vérifié** (`state.checked`) et échouer à zéro.
 - **Une sonde qui n'enregistre qu'à la reprise lit 0 quand la reprise ne vient jamais** : replier l'intervalle ouvert à la lecture.
 - **Mesurer les restes temporaires** en lançant le module avec `TMPDIR` sur un dossier vide ; SQLite WAL laisse `-wal`/`-shm` tant que la base n'est pas relâchée.
+
+## A fake server logs a request BEFORE it answers (2026-12-21)
+
+A hand-written HTTP fake that pushes its hit into the log after `write_all` races its own test: the
+client reads the answer, the call returns, and the assertion on `server.routes()` sees the log still
+empty. `party::tests::the_party_costs_the_pages_requests_and_never_more` failed that way in CI (run
+50700675522, `routes = []` right after `party.leave()`'s DELETE) on a commit that touched no Rust.
+Every fake in `nz-core` now logs first (`lan/harness.rs` learned it on 2026-11-25, `party/tests.rs`
+on 2026-12-21). A new fake does the same; never a sleep in the test.

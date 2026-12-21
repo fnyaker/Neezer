@@ -378,15 +378,18 @@ fn serve(
         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}\r\nConnection: close\r\n\r\n",
         answer.len()
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(answer.as_bytes());
-    let _ = stream.flush();
+    // Logged BEFORE the answer leaves: a caller that read the answer must find
+    // its request in the log. Logged after, `leave()` returned and the log was
+    // still empty (CI run 50700675522: `routes = []` right after the DELETE).
     log.lock().unwrap_or_else(|err| err.into_inner()).push(Hit {
         method,
         path,
         body,
         answer: answer.len(),
     });
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(answer.as_bytes());
+    let _ = stream.flush();
 }
 
 /// The whole lot, in ONE test because the service is one per process on purpose
