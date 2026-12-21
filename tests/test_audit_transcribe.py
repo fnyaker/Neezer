@@ -79,6 +79,7 @@ class RecentBacklogTestCase(_Base):
         # The summary names what was skipped and why: CI once saw 22 left instead
         # of 15 (run 50913191806) with nothing to say which half went wrong.
         self.assertEqual(first["queued"], 10, first)
+        self.assertEqual(PodcastTranscript.select().count(), 10)
         _ready_all()
         self.assertEqual(job.resume_auto(self.config), 15)
         self.assertEqual(PodcastTranscript.select().count(), 25)
