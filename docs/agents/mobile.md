@@ -10706,3 +10706,15 @@ envoyait `{}` là où la page n'envoie rien.
 **Tests.** `nz-core --lib genres` (7 tests : méthode, chemin, corps et nombre par geste),
 `nz-core --test real_genres` (le vrai serveur), `nz-api --test upload` (la partie `files` sur sa
 route), `GenresModelTest` (12 tests JVM : succès, échec avec sa cause, nombre de requêtes).
+
+## La porte de performance nocturne : compiler, PUIS mesurer (2026-12-21)
+
+Trois nuits de suite (runs 50467706292, 50604890922, 50700675522), la porte est morte au 5e test
+sur 5 : « The runner has received a shutdown signal », MemAvailable 89 Mo. Ce n'était pas l'app.
+`connectedBenchmarkReleaseAndroidTest` compilait l'app release (R8 compris) dans le JVM de Gradle,
+qui restait ensuite à ~5 Go pendant les 25 min de mesure. Pendant ce temps, qemu grossissait de
+~1,1 Go par classe de bench (4,3 → 9,9 Go, rendu côté hôte), alors que l'invité est plafonné à
+3 Go. `perf-benches.sh` compile maintenant `:app:packageRelease
+:baselineprofile:packageBenchmarkRelease` dans un Gradle à part, avec le compilateur Kotlin en
+process (aucun démon ne lui survit). Ce Gradle se termine et rend sa mémoire avant la mesure.
+Règle : un job qui garde un émulateur longtemps ne compile pas dans le JVM qui attend les tests.
