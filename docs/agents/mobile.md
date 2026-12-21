@@ -10763,6 +10763,12 @@ de `perf-benches.sh` ne trouve plus rien à faire. La limite passe à 60 min : l
 seuls prennent 29 min (run 50304776145 : 5 + 5 + 3,5 + 4 + 11 min). Règle : ne compiler que les
 variantes que le graphe de la mesure installe, et vérifier ce graphe dans le log (`Task :app:…`)
 plutôt que dans un commentaire.
+Vérifié par le run 50717454463 (dispatch) : `perf_gate=ok gates=4`, job en 47 min (l'ancienne
+limite de 45 min l'aurait coupé). Le détail : compilation à froid 10 min 9 s (une seule passe R8 pour
+l'app au lieu de deux), `prebuild` de `perf-benches.sh` 30 s (tout était à jour), puis 30 min 30 s
+pour les cinq benches. Au pire moment, qemu occupait 12,2 Go et il restait **1,3 Go** de
+MemAvailable : la marge est mince. Si un bench s'ajoute, il faudra d'abord libérer de la mémoire
+(par exemple un émulateur relancé entre les classes), pas monter la limite.
 
 ## Le « Lire » d'une liste met en pause la liste qui joue déjà (2026-12-21, port du web)
 
