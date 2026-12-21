@@ -5,10 +5,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import uniffi.nz_ffi.NzException
 import org.junit.Test
 
 /** The import sheet's state machine (audit MOBILEKT06-U): « Enregistrer » is followed to « saved ». */
@@ -61,6 +67,130 @@ class ImportModelTest {
         assertEquals(listOf(listOf("t0", "t1")), service.archived)
         assertEquals(listOf("Téléchargement de 2 titres lancé"), toasts)
         assertEquals(false, model.state.value.archiving)
+        scope.cancel()
+    }
+
+    // -- the polls (row 47: `Import.svelte#poll`, `lib/pollbackoff.js`) -----------
+
+    private fun TestScope.at(ms: Long) {
+        advanceTimeBy(ms - testScheduler.currentTime)
+        runCurrent()
+    }
+
+    private fun FakePlaylistService.polls() = calls.count { it == "importStatus" }
+
+    private fun running() = PlaylistFixtures.importDone().copy(state = "matching", running = true)
+
+    /**
+     * A dead link: the web waits 2 s, 4 s, 8 s, 16 s then 30 s between failed
+     * polls, and says why from the second one. The old model retried every
+     * 2.1 s for ever (29 requests in the first minute instead of 6).
+     */
+    @Test
+    fun failed_polls_back_off_like_the_web_and_say_why_from_the_second() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        service.importStatus = running()
+        repeat(6) { service.importStatusFailures.add(NzException.Offline()) }
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        model.onLink("https://open.spotify.com/playlist/abc")
+        model.submit()
+        runCurrent()
+        assertEquals("the first poll leaves at once", 1, service.polls())
+        assertNull("one failure is a blip", model.state.value.pollCause)
+
+        at(1_999)
+        assertEquals(1, service.polls())
+        at(2_000)
+        assertEquals(2, service.polls())
+        assertNotNull("two failures in a row are said", model.state.value.pollCause)
+        at(5_999)
+        assertEquals(2, service.polls())
+        at(6_000)
+        assertEquals(3, service.polls())
+        at(14_000)
+        assertEquals(4, service.polls())
+        at(30_000)
+        assertEquals(5, service.polls())
+        at(60_000)
+        assertEquals("6 polls in the first minute of a dead link", 6, service.polls())
+        at(89_999)
+        assertEquals("the wait is capped at 30 s", 6, service.polls())
+        at(90_000)
+        assertEquals(7, service.polls())
+        assertNull("an answer clears the cause", model.state.value.pollCause)
+        at(90_700)
+        assertEquals("answers again: back to 700 ms", 8, service.polls())
+        scope.cancel()
+    }
+
+    /** `document.hidden`: no poll while the app is in the background, one at once on return. */
+    @Test
+    fun no_poll_leaves_while_the_screen_is_not_seen() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        service.importStatus = running()
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        model.setVisible(true)
+        model.onLink("https://open.spotify.com/playlist/abc")
+        model.submit()
+        runCurrent()
+        assertEquals(1, service.polls())
+        at(700)
+        assertEquals(2, service.polls())
+
+        model.setVisible(false)
+        at(60_000)
+        assertEquals("nothing is sent in the background", 2, service.polls())
+
+        model.setVisible(true)
+        runCurrent()
+        assertEquals("back in front: one poll at once", 3, service.polls())
+        at(60_700)
+        assertEquals(4, service.polls())
+        scope.cancel()
+    }
+
+    /** « Réessayer » under « Suivi interrompu »: one poll now, the count starts over. */
+    @Test
+    fun retry_polls_at_once_and_starts_the_count_over() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        service.importStatus = running()
+        repeat(3) { service.importStatusFailures.add(NzException.Offline()) }
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        model.onLink("https://open.spotify.com/playlist/abc")
+        model.submit()
+        runCurrent()
+        at(2_000)
+        assertEquals(2, service.polls())
+        assertNotNull(model.state.value.pollCause)
+
+        model.retryPoll()
+        runCurrent()
+        assertEquals("one poll at once", 3, service.polls())
+        assertNull("the count started over: one failure says nothing", model.state.value.pollCause)
+        at(2_000 + 1_999)
+        assertEquals(3, service.polls())
+        at(2_000 + 2_000)
+        assertEquals("the first wait again, not the third", 4, service.polls())
+        scope.cancel()
+    }
+
+    /** A `404`: the job is gone, the screen says so, and nothing more is sent. */
+    @Test
+    fun an_expired_job_stops_the_polls() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        service.importStatusFailures.add(NzException.Server(404u, "introuvable"))
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) {}
+        model.onLink("https://open.spotify.com/playlist/abc")
+        model.submit()
+        runCurrent()
+        at(120_000)
+        assertEquals(1, service.polls())
+        assertNull(model.state.value.job)
+        assertEquals("Cet import a expiré : relancez-le.", model.state.value.failure)
         scope.cancel()
     }
 }

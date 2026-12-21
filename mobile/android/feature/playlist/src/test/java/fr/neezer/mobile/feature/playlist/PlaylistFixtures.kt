@@ -331,6 +331,16 @@ class FakePlaylistService(
 
     /** What `importSave` answers; the server answers `saving` without items. */
     var importSaveAnswer: PlaylistImportStatus? = null
+
+    /**
+     * The core's rows in their natural order, when a test needs them apart from
+     * the handle on screen (which the search and the sort project): `rows()`
+     * then answers a FRESH handle on them, as `Screens.playlistRows` does.
+     */
+    var naturalRows: List<TrackRow>? = null
+
+    /** Failures `importStatus` throws first, in order (a dead link); empty = it answers. */
+    val importStatusFailures = ArrayDeque<Exception>()
     var searchHits: List<TrackRow> = listOf(PlaylistFixtures.track(500))
     val likes = mutableListOf<Pair<String, Boolean>>()
     var likeFails = false
@@ -427,7 +437,7 @@ class FakePlaylistService(
 
     override suspend fun rows(id: String): PlaylistRows? {
         note("rows")
-        return page?.rows
+        return naturalRows?.let(::FakeRows) ?: page?.rows
     }
 
     override suspend fun append(id: String, tracks: List<TrackRow>): PlaylistReordered {
@@ -590,6 +600,7 @@ class FakePlaylistService(
 
     override suspend fun importStatus(job: String): PlaylistImportStatus {
         note("importStatus")
+        importStatusFailures.removeFirstOrNull()?.let { throw it }
         return importStatusQueue.removeFirstOrNull() ?: importStatus
     }
 
@@ -646,12 +657,17 @@ class FakePlaylistService(
 class FakePlayer : PlaylistPlayer {
     val played = mutableListOf<Pair<Int, String>>()
 
+    /** The keys of every queue handed over, in order. */
+    val queues = mutableListOf<List<String>>()
+
     override fun play(tracks: List<TrackRow>, contextKind: String, contextId: String, start: Int) {
         played += tracks.size to contextId
+        queues += tracks.map { it.key }
     }
 
     override fun shuffle(tracks: List<TrackRow>, contextKind: String, contextId: String) {
         played += tracks.size to "shuffle:$contextId"
+        queues += tracks.map { it.key }
     }
 }
 

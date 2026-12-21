@@ -1,0 +1,18 @@
+{
+  "action": "playlists/members-open",
+  "web": "webapp/src/routes/Playlist.svelte:997 members-stack → PlaylistMembersSheet.svelte (request on open: none)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": []
+}

@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.bridge.NzErrors
 import fr.neezer.mobile.bridge.NzNavigator
@@ -52,6 +53,7 @@ import fr.neezer.mobile.designsystem.NzChip
 import fr.neezer.mobile.designsystem.NzGlyph
 import fr.neezer.mobile.designsystem.NzMinTouchTarget
 import fr.neezer.mobile.designsystem.NzSpacing
+import fr.neezer.mobile.designsystem.NzAppear
 import fr.neezer.mobile.designsystem.NzSwap
 import fr.neezer.mobile.designsystem.Sillon
 import fr.neezer.mobile.designsystem.nzDuration
@@ -105,6 +107,12 @@ fun ImportEntry(url: String?, nav: NzNavigator, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(model, url) { model.start(url) }
+    // `Import.svelte`'s `document.hidden`: no poll while nobody sees the screen
+    // (the app in the background), one at once on the way back.
+    LifecycleStartEffect(model) {
+        model.setVisible(true)
+        onStopOrDispose { model.setVisible(false) }
+    }
     val state by model.state.collectAsState()
 
     // The shell's own top bar names the route; a second one would double it.
@@ -125,6 +133,7 @@ fun ImportEntry(url: String?, nav: NzNavigator, modifier: Modifier = Modifier) {
         onSearch = { line -> nav.go(uniffi.nz_ffi.AppLink.Search(q = line)) },
         onOpen = { id -> nav.go(uniffi.nz_ffi.AppLink.Playlist(id)) },
         onArchive = model::archiveAll,
+        onRetryPoll = model::retryPoll,
     )
 }
 
@@ -162,6 +171,7 @@ internal fun ImportPhases(
     onSearch: (String) -> Unit = {},
     onOpen: (String) -> Unit = {},
     onArchive: () -> Unit = {},
+    onRetryPoll: () -> Unit = {},
 ) {
     Column(modifier = modifier) {
         NzSwap(targetState = importPhase(state), label = "import") { phase ->
@@ -184,6 +194,7 @@ internal fun ImportPhases(
                     onSearch = onSearch,
                     onOpen = onOpen,
                     onArchive = onArchive,
+                    onRetryPoll = onRetryPoll,
                 )
             }
         }
@@ -273,6 +284,7 @@ private fun ImportBody(
     onSearch: (String) -> Unit,
     onOpen: (String) -> Unit,
     onArchive: () -> Unit,
+    onRetryPoll: () -> Unit,
 ) {
     val colors = Sillon.colors
     val job = state.job ?: return
@@ -309,6 +321,23 @@ private fun ImportBody(
                         style = Sillon.type.bodySmall,
                         color = colors.dim,
                     )
+                }
+                // `Import.svelte`'s `pollCause`: from the second failed poll in a
+                // row, why the progress stopped moving, and « Réessayer ».
+                NzAppear(visible = state.pollCause != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(glyph = NzGlyph.Alert, size = 15.dp, tint = colors.hrt)
+                        Text(
+                            text = "Suivi interrompu : ${state.pollCause.orEmpty()}",
+                            style = Sillon.type.bodySmall,
+                            color = colors.hrt,
+                            modifier = Modifier.weight(1f),
+                        )
+                        NzButton(text = "Réessayer", onClick = onRetryPoll, kind = NzButtonKind.Ghost)
+                    }
                 }
                 // The row WRAPS: at 360 dp the three labelled buttons are wider
                 // than the page, and a plain `Row` squeezed the third to 111.5 dp,
@@ -577,6 +606,8 @@ class ImportModel(
         val title: String = "",
         /** « Télécharger la liste » is sending its lots (`TrackBrowser`'s `dlBusy`). */
         val archiving: Boolean = false,
+        /** Why the polls stopped answering, from the second failure in a row (`pollCause`). */
+        val pollCause: String? = null,
     ) {
         /** The source a recognised link names, when it is one (`linkimport.js`). */
         val detected: String? get() = detectSource(link)
@@ -586,6 +617,12 @@ class ImportModel(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var pollJob: Job? = null
+
+    /** The screen is seen (`!document.hidden`): only then does a poll leave. */
+    private var visible = true
+
+    /** Status polls that failed in a row (`Import.svelte#pollFailures`). */
+    private var pollFailures = 0
 
     /** A link handed over by the shell (the search box, an app link): start at once. */
     fun start(url: String?) {
@@ -600,7 +637,27 @@ class ImportModel(
 
     fun clear() {
         pollJob?.cancel()
+        pollFailures = 0
         _state.value = State()
+    }
+
+    /**
+     * The screen came in front (or left it): `Import.svelte#onVisible`. Hidden,
+     * the poll in its wait sends nothing when it wakes; back in front, a job
+     * still running is read at once.
+     */
+    fun setVisible(visible: Boolean) {
+        this.visible = visible
+        val job = _state.value.job ?: return
+        if (visible && job.running) poll(job.id)
+    }
+
+    /** « Réessayer » under « Suivi interrompu »: the count starts over, one poll now. */
+    fun retryPoll() {
+        val job = _state.value.job ?: return
+        pollFailures = 0
+        _state.update { it.copy(pollCause = null) }
+        poll(job.id)
     }
 
     /** « Importer »: the server reads and matches it as a job. */
@@ -608,7 +665,8 @@ class ImportModel(
         val state = _state.value
         val url = state.link.trim()
         if (url.isEmpty() || state.starting) return
-        _state.update { it.copy(starting = true, failure = null, job = null, keeping = false) }
+        _state.update { it.copy(starting = true, failure = null, job = null, keeping = false, pollCause = null) }
+        pollFailures = 0
         scope.launch {
             try {
                 val job = withContext(io) { service.importStart(url) }
@@ -627,30 +685,45 @@ class ImportModel(
         }
     }
 
+    /**
+     * `Import.svelte#poll`: every [POLL_MS] while the job runs; a failed poll
+     * waits [failureDelay] (2 s doubling to 30 s) instead, and from the second
+     * one in a row the screen says why; a `404` means the job is gone. Nothing
+     * is sent while the screen is not seen ([setVisible]).
+     */
     private fun poll(job: String) {
         pollJob?.cancel()
         pollJob = scope.launch {
             while (true) {
-                val answer = runCatching { withContext(io) { service.importStatus(job) } }
-                val status = answer.getOrNull()
-                if (status == null) {
-                    val cause = answer.exceptionOrNull()
-                    val expired = cause is NzException.Server && cause.status.toInt() == 404
+                // Nobody is looking: no request. `setVisible(true)` picks the job up again.
+                if (!visible) return@launch
+                val status = try {
+                    withContext(io) { service.importStatus(job) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val expired = e is NzException.Server && e.status.toInt() == 404
                     if (expired) {
                         // The server restarted, or the import sat unsaved for
                         // hours: the SPA says so and asks for another link.
+                        pollFailures = 0
                         _state.update {
-                            it.copy(job = null, failure = "Cet import a expiré : relancez-le.")
+                            it.copy(job = null, pollCause = null, failure = "Cet import a expiré : relancez-le.")
                         }
                         return@launch
                     }
-                    delay(POLL_MS * 3)
+                    pollFailures += 1
+                    val cause = if (pollFailures >= SAY_AFTER) NzErrors.text(e) else null
+                    _state.update { it.copy(pollCause = cause) }
+                    delay(failureDelay(pollFailures))
                     continue
                 }
+                pollFailures = 0
                 _state.update {
                     it.copy(
                         job = keepItems(status, it.job),
                         failure = null,
+                        pollCause = null,
                         // A save's polls carry no item list: keep the one on screen.
                         keeping = it.keeping || status.state == "saving",
                     )
@@ -774,6 +847,19 @@ class ImportModel(
     companion object {
         /** `Import.svelte#POLL_MS`. */
         const val POLL_MS = 700L
+
+        /** `lib/pollbackoff.js#failureDelay`'s base and cap. */
+        const val FAILURE_BASE_MS = 2_000L
+        const val FAILURE_CAP_MS = 30_000L
+
+        /** `lib/pollbackoff.js#shouldSay`: one failed poll is a blip, two are worth a sentence. */
+        const val SAY_AFTER = 2
+
+        /** `lib/pollbackoff.js#failureDelay`: 2 s, 4 s, 8 s, 16 s, then 30 s. */
+        fun failureDelay(failures: Int): Long {
+            val n = failures.coerceAtLeast(1)
+            return minOf(FAILURE_CAP_MS, FAILURE_BASE_MS shl minOf(n - 1, 10))
+        }
     }
 }
 

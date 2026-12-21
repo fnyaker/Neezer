@@ -279,6 +279,13 @@ third-party source that fails to fetch is set aside by name (a warning annotatio
 the update runs once more; an Ubuntu archive that fails stays a failure. A new workflow step that
 needs `apt-get` calls the script, never a bare `sudo apt-get update`.
 
+**The image ships `ffmpeg` alone, never `ffprobe`** (the Dockerfile leaves its 141 MB out: the server
+never calls it), and `Python 3.13 (image)` runs the suite there. A Python test that inspects an
+encoded file reads it with **mutagen** (the server's tag library: codec, bitrate, length, ID3 frames,
+APIC cover, Ogg Opus) — four share tests called `ffprobe` and failed there on 2026-12-21 while every
+dev machine had it. A browser bench may use `ffprobe`: the webapp phone-benches job copies it from
+the same static image.
+
 ## A log that is read in slices keeps its seam (2026-12-20)
 
 A bench that empties its sample log (`read()` = `splice(0)`) and then acts loses any change that

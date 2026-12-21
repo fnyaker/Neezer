@@ -31,6 +31,12 @@ const RECOMMENDATIONS: u32 = 12;
 /// list of playlists read once (the shell's first Library read), and the warm
 /// that read set off finished — waited on the wire log, not on a clock.
 async fn warmed(bench: &Bench) -> (Core, PathBuf, LibraryTree) {
+    warmed_with(bench, 2).await
+}
+
+/// [`warmed`] on a seed with `playlists` in bench's list (`--member-playlist`
+/// adds one it is only a member of).
+async fn warmed_with(bench: &Bench, playlists: usize) -> (Core, PathBuf, LibraryTree) {
     let (core, dir) = bench.device("bench", "phone").await;
     let from = bench.wire_mark();
     let tree = core
@@ -38,7 +44,7 @@ async fn warmed(bench: &Bench) -> (Core, PathBuf, LibraryTree) {
         .await
         .expect("the list of playlists");
     let ids: Vec<String> = tree.playlists.iter().map(|card| card.id.clone()).collect();
-    assert_eq!(ids.len(), 2, "the seed made two playlists");
+    assert_eq!(ids.len(), playlists, "the seed's playlists");
     bench.wait_warm(from, &ids);
     // Nothing of the boot is left armed (no write happened, nothing to refresh).
     core.playlists_settled().await;
@@ -218,6 +224,112 @@ async fn remove_track_sends_what_the_web_sends() {
     let write = core.playlist_save_cut(&id, &[0]).await.expect("removed");
     assert!(write.conflict.is_none());
     bench.assert_wire(mark, "playlists/remove-track");
+    done(core, dir);
+}
+
+/// The title « Ajouter des titres » looks for: the first of « Playlist 1 » that
+/// « Playlist 0 » lacks, read by another client — the web action's own rule
+/// (`webapp/test/wire/actions/playlists.mjs`, `add-tracks-sheet`).
+async fn title_to_add(bench: &Bench) -> String {
+    let api = common::raw_client(bench, "bench").await;
+    let held: Vec<_> = api
+        .playlist(&bench.big_playlist())
+        .await
+        .expect("Playlist 0")
+        .tracks
+        .into_iter()
+        .map(|track| track.deezer_id)
+        .collect();
+    api.playlist(&bench.small_playlist())
+        .await
+        .expect("Playlist 1")
+        .tracks
+        .into_iter()
+        .find(|track| !held.contains(&track.deezer_id))
+        .expect("a title Playlist 0 lacks")
+        .title
+}
+
+/// [15] « Ajouter des titres » on « Playlist 0 », a title it lacks typed, its
+/// row tapped: `PlaylistModel.openAddTracks` (the page's keys from memory, 0
+/// requests), `onAddTerm` → 280 ms → `searchTracks` (`Screens.search`, library
+/// scope, no fallback), then `addFromSheet` → `addTracks`: the instant append
+/// and ONE `POST …/tracks {tracks, version}` for THAT title, and the list's
+/// refresh. The old sheet gathered the picks behind « Ajouter » (one POST for
+/// all of them); the web adds at each tap, and so does the phone now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_tap_in_the_add_sheet_is_one_post_like_the_web() {
+    let bench = Bench::start(&["--audio-all"]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.big_playlist();
+    let page = open_playlist(&core, &id).await;
+    let term = title_to_add(&bench).await;
+
+    let mark = bench.wire_mark();
+    let held: Vec<String> = core
+        .playlist_rows(&id)
+        .expect("the open page")
+        .iter()
+        .map(|row| row.key.clone())
+        .collect();
+    assert_eq!(held.len(), page.rows.len());
+    let found = core
+        .search(&term, nz_core::search::Scope::Library, false)
+        .await
+        .expect("the sheet's search");
+    let row = found
+        .tracks
+        .iter()
+        .find(|row| row.title == term && !held.contains(&row.key))
+        .cloned()
+        .unwrap_or_else(|| panic!("« {term} » is among the hits"));
+    core.playlist_append(&id, &[row]).expect("the instant add");
+    let write = core.playlist_save_append(&id).await.expect("added");
+    assert!(write.conflict.is_none());
+    bench.assert_wire(mark, "playlists/add-tracks-sheet");
+    done(core, dir);
+}
+
+/// [19] Edit mode, « Descendre le titre » then, inside the 400 ms debounce,
+/// « Retirer de la playlist » on the new first row: `PlaylistModel.move` (the
+/// rows move in memory, `armOrderSave`), then `removeAt` (the core's `cut`
+/// takes the unsent order with it, `saveCut`), then the armed `saveOrder` if it
+/// still fires (nothing left to send). The web sends the PUT FIRST
+/// (`queueOrder()` in `removeAt`): the server resolves the index against its
+/// own order. The old core sent the DELETE alone, then the PUT 400 ms later,
+/// and the server removed the title the person had NOT tapped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_remove_during_a_reorder_sends_the_order_first_like_the_web() {
+    let bench = Bench::start(&[]);
+    let (core, dir, _) = warmed(&bench).await;
+    let id = bench.small_playlist();
+    let page = open_playlist(&core, &id).await;
+    let before: Vec<String> = page.rows.iter().map(|row| row.id.clone()).collect();
+
+    let mark = bench.wire_mark();
+    core.playlist_move(&id, 0, 1).expect("the instant move");
+    core.playlist_cut(&id, &[0]).expect("the instant cut");
+    let write = core.playlist_save_cut(&id, &[0]).await.expect("removed");
+    assert!(write.conflict.is_none());
+    let order = core
+        .playlist_save_order(&id)
+        .await
+        .expect("the armed order");
+    assert!(order.conflict.is_none());
+    bench.assert_wire(mark, "playlists/reorder-then-remove");
+
+    // The server's list: the second title (the one moved up and tapped) is gone.
+    let after: Vec<String> = core
+        .playlist(&id)
+        .await
+        .expect("re-read")
+        .rows
+        .iter()
+        .map(|row| row.id.clone())
+        .collect();
+    let mut want = before.clone();
+    want.remove(1);
+    assert_eq!(after, want, "the title the person removed is the one gone");
     done(core, dir);
 }
 
@@ -661,6 +773,58 @@ async fn leaving_the_library_sends_the_armed_order_at_once() {
         started.elapsed()
     );
     bench.assert_wire(mark, "playlists/folder-reorder-burst");
+    done(core, dir);
+}
+
+// -- a playlist bench is only a member of (rows 37-41) --------------------------
+
+/// `perf_api.py --member-playlist`'s « Playlist partagée »: owned by
+/// `proprio`, bench an editor.
+fn member_playlist(bench: &Bench) -> String {
+    bench.ids["member"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the bench printed no member playlist: {}", bench.ids))
+        .to_owned()
+}
+
+/// [37] « Voir les collaborateurs (2) »: `PlaylistModel.openMembers`
+/// (PlaylistModel.kt:839) paints the sheet from the page it holds — no core
+/// call, so nothing leaves; the web's sheet reads nothing either. (The
+/// `GET …/members` `real_playlists.rs` counts is the probe's re-read when the
+/// members moved, row 22 — not the sheet.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_the_members_sheet_sends_nothing_like_the_web() {
+    let bench = Bench::start(&["--member-playlist"]);
+    let (core, dir, _) = warmed_with(&bench, 3).await;
+    let id = member_playlist(&bench);
+    let page = open_playlist(&core, &id).await;
+    assert_eq!(page.members.len(), 2, "the sheet's list is in the page");
+    assert_eq!(page.role, nz_core::playlist::Role::Editor);
+
+    let mark = bench.wire_mark();
+    bench.assert_wire(mark, "playlists/members-open");
+    done(core, dir);
+}
+
+/// [41] ⋯ → « Quitter la playlist » → « Quitter »: `PlaylistModel.leave`
+/// (PlaylistModel.kt:907) → `service.leave` → `Core::playlist_leave`: ONE
+/// `POST …/leave {}`, then the list's debounced refresh (`onLeft` →
+/// `invalidatePlaylists()`). The page goes away (`gone`): nothing is re-read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_shared_playlist_sends_what_the_web_sends() {
+    let bench = Bench::start(&["--member-playlist"]);
+    let (core, dir, _) = warmed_with(&bench, 3).await;
+    let id = member_playlist(&bench);
+    open_playlist(&core, &id).await;
+
+    let mark = bench.wire_mark();
+    core.playlist_leave(&id).await.expect("left");
+    bench.assert_wire(mark, "playlists/leave");
+    let tree = core.library_playlists().await.expect("the list");
+    assert!(
+        !tree.playlists.iter().any(|card| card.id == id),
+        "the playlist left the person's list"
+    );
     done(core, dir);
 }
 

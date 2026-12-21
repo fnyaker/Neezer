@@ -1,0 +1,49 @@
+{
+  "action": "playlists/add-tracks-sheet",
+  "web": "webapp/src/components/AddTracksSheet.svelte:64 add → Playlist.svelte:748 onAdded",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/search",
+      "q": {
+        "q": [
+          "Amour ombre"
+        ]
+      },
+      "b": null,
+      "h": {}
+    },
+    {
+      "m": "POST",
+      "p": "/api/playlist/ebf64706-967a-4ae7-954a-9c569f3d3c68/tracks",
+      "q": {},
+      "b": [
+        "tracks",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

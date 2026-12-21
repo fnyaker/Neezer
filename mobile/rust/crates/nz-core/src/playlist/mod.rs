@@ -56,7 +56,7 @@
 mod testing;
 mod wire;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -571,6 +571,10 @@ pub struct Playlist {
     reads: tokio::sync::watch::Sender<usize>,
     /// Bumped on every in-memory change; a screen re-windows when it moves.
     epoch: AtomicU64,
+    /// A move changed the rows and its order has not been sent
+    /// (`Playlist.svelte`'s `pendingOrder`): a cut takes it with it, a save
+    /// sends it, and a save with nothing moved sends nothing.
+    unsaved_order: AtomicBool,
 }
 
 /// The list as it was before a write in flight, so a failure is an exact undo
@@ -586,6 +590,12 @@ enum Undo {
     Cut {
         /// The rows removed, with the index each occupied.
         removed: Vec<(usize, Row)>,
+        /// The order a move left unsent when the cut was made: it is sent
+        /// FIRST (`Playlist.svelte#removeAt` → `queueOrder()`), because the
+        /// server resolves the index against its own order, which must be the
+        /// one the person saw. Taken at the cut, never at send time: an order
+        /// read later would already miss the removed row.
+        order: Option<Vec<Row>>,
     },
 }
 
@@ -699,6 +709,7 @@ impl Playlist {
             undo: Mutex::new(Pending::default()),
             reads: tokio::sync::watch::Sender::new(0),
             epoch: AtomicU64::new(1),
+            unsaved_order: AtomicBool::new(false),
         }
     }
 
@@ -837,7 +848,20 @@ impl Playlist {
                     *len = rows.len();
                     rows.extend(added.iter().cloned());
                 }
-                Undo::Cut { removed } => {
+                Undo::Cut { removed, order } => {
+                    // The order queued before the cut is replayed first: the
+                    // indexes were read on it. A fresh list that does not hold
+                    // the same titles cannot take it.
+                    if let Some(order) = order.as_ref() {
+                        match permuted(&rows, order) {
+                            Some(reordered) => rows = reordered,
+                            None => {
+                                moved = true;
+                                entry.dead = Some(Dead::Moved);
+                                continue;
+                            }
+                        }
+                    }
                     let still = removed
                         .iter()
                         .all(|(index, row)| rows.get(*index).is_some_and(|at| at.key == row.key));
@@ -890,9 +914,22 @@ impl Playlist {
             rows.insert(to, row);
             reindex(&mut rows);
             *self.rows.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(rows);
+            self.unsaved_order.store(true, Ordering::SeqCst);
             self.bump();
         }
         self.rows()
+    }
+
+    /// The order the oldest pending write (a cut) must send before itself, if
+    /// a move left one: taken out, so it is sent once.
+    fn take_queued_order(&self) -> Option<Vec<Row>> {
+        match self.pending().writes.front_mut() {
+            Some(Entry {
+                undo: Undo::Cut { order, .. },
+                dead: None,
+            }) => order.take(),
+            _ => None,
+        }
     }
 
     fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
@@ -936,7 +973,7 @@ impl Playlist {
         let mut confirmed = Vec::clone(&self.confirmed());
         match entry.undo {
             Undo::Appended { rows, .. } => confirmed.extend(rows),
-            Undo::Cut { removed } => {
+            Undo::Cut { removed, .. } => {
                 for (index, _) in removed.iter().rev() {
                     if *index < confirmed.len() {
                         confirmed.remove(*index);
@@ -974,6 +1011,7 @@ impl Playlist {
     /// `restoreConfirmed()`: the rows are the server's last known list — every
     /// optimistic edit after it, unsaved moves included, goes.
     fn restore(&self) {
+        self.unsaved_order.store(false, Ordering::SeqCst);
         let mut rows = Vec::clone(&self.confirmed());
         reindex(&mut rows);
         self.set_rows(rows);
@@ -1061,6 +1099,25 @@ pub fn open_pages() -> usize {
 }
 
 /// The rows of a tracklist, numbered in its own order.
+/// `base`'s rows in `order`'s order (by key), or `None` when the two do not
+/// hold the same titles — an order made on another list.
+fn permuted(base: &[Row], order: &[Row]) -> Option<Vec<Row>> {
+    if base.len() != order.len() {
+        return None;
+    }
+    let mut by_key: std::collections::HashMap<&str, std::collections::VecDeque<&Row>> =
+        std::collections::HashMap::new();
+    for row in base {
+        by_key.entry(row.key.as_str()).or_default().push_back(row);
+    }
+    let mut out = Vec::with_capacity(order.len());
+    for row in order {
+        out.push(by_key.get_mut(row.key.as_str())?.pop_front()?.clone());
+    }
+    reindex(&mut out);
+    Some(out)
+}
+
 fn reindex(rows: &mut [Row]) {
     for (position, row) in rows.iter_mut().enumerate() {
         row.position = position as u32;
@@ -1562,6 +1619,16 @@ impl Core {
     pub async fn playlist_save_order(&self, id: &str) -> Result<Order, CoreError> {
         let state = open_state(self, id)?;
         state.ready().await;
+        // Nothing moved since the last order left (a remove took it with it,
+        // or none was made): nothing to send (`queueOrder` with no
+        // `pendingOrder`).
+        if !state.unsaved_order.swap(false, Ordering::SeqCst) {
+            return Ok(Order {
+                rows: state.rows(),
+                version: state.version(),
+                conflict: None,
+            });
+        }
         let sent = state.rows();
         let refs: Vec<String> = sent.iter().map(|row| row.id.clone()).collect();
         if refs.is_empty() {
@@ -1695,8 +1762,14 @@ impl Core {
             rows.remove(*index);
         }
         reindex(&mut rows);
+        // `queueOrder()` before the remove: a move still in its debounce is
+        // sent first, in the order the person saw when they tapped.
+        let order = state
+            .unsaved_order
+            .swap(false, Ordering::SeqCst)
+            .then(|| Vec::clone(&before));
         state.set_rows(rows);
-        state.remember_undo(Undo::Cut { removed });
+        state.remember_undo(Undo::Cut { removed, order });
         // `removeAt` → `forgetRecommendations`: they were computed with it.
         forget_recommendations(self, id);
         Ok(Order {
@@ -1723,6 +1796,20 @@ impl Core {
             return Err(CoreError::Invalid {
                 detail: "aucun titre à retirer".to_owned(),
             });
+        }
+        // The order a move left unsent leaves first, in its own `PUT`: the
+        // index below names a row of THAT order.
+        if let Some(order) = state.take_queued_order() {
+            let refs: Vec<String> = order.iter().map(|row| row.id.clone()).collect();
+            match wire::put_order(self, id, &refs, state.version()).await {
+                Ok(counters) => {
+                    state.adopt_counters(counters.version, None);
+                    state.landed_order(&order);
+                }
+                // Refused: the cut it carried is refused with it (the web's
+                // queue drops what was behind a failed write).
+                Err(failure) => return self.write_failed(&state, failure).await,
+            }
         }
         match wire::delete_indexes(self, id, &sorted, state.version()).await {
             Ok(counters) => {
@@ -2361,6 +2448,40 @@ mod tests {
             6,
             "the appended rows are gone"
         );
+    }
+
+    /// Row 19: a remove tapped while a move waits in its debounce sends the
+    /// move's order FIRST (`Playlist.svelte#removeAt` → `queueOrder()`), so the
+    /// server resolves the index against the order the person saw. The old
+    /// core sent the `DELETE` alone and the server removed ANOTHER title.
+    #[tokio::test]
+    async fn a_remove_during_a_pending_move_sends_the_order_first() {
+        let server = PlaylistServer::start(6);
+        let core = server.core("move-then-remove").await;
+        core.playlist(server.id()).await.expect("the page");
+
+        core.playlist_move(server.id(), 0, 1).expect("the move");
+        let order = core.playlist_cut(server.id(), &[0]).expect("cut");
+        assert_eq!(order.rows[0].title, "Titre 0", "Titre 1 left the screen");
+        let write = core
+            .playlist_save_cut(server.id(), &[0])
+            .await
+            .expect("saved");
+        assert!(write.conflict.is_none());
+        assert_eq!(
+            server.mutations("PUT", &server.path()),
+            1,
+            "the order, once"
+        );
+        assert_eq!(server.mutations("DELETE", &server.path()), 1);
+        assert_eq!(
+            server.order(),
+            ["t0", "t2", "t3", "t4", "t5"],
+            "the title the person removed is the one gone"
+        );
+        // The order armed by the move fires later: it has nothing left to send.
+        core.playlist_save_order(server.id()).await.expect("no-op");
+        assert_eq!(server.mutations("PUT", &server.path()), 1, "no second PUT");
     }
 
     /// A remove is by the index the person tapped, instantaneous in memory, and a
