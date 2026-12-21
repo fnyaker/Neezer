@@ -92,6 +92,10 @@ class LibraryActions(
     val filterFavorites: (String) -> Unit = {},
     val sortFavorites: (FavoriteSort) -> Unit = {},
     val reverseFavorites: () -> Unit = {},
+    /** « Téléchargés » / « Mes fichiers »: `TrackBrowser`'s search, sort and order. */
+    val filterLeaf: (LibraryLeaf, String) -> Unit = { _, _ -> },
+    val sortLeaf: (LibraryLeaf, FavoriteSort) -> Unit = { _, _ -> },
+    val reverseLeaf: (LibraryLeaf) -> Unit = {},
     val playLeaf: (LibraryLeaf) -> Unit = {},
     val shuffleFavorites: () -> Unit = {},
     /** « Exporter » of the favourites: the export sheet on `favorites:me` (`Library.svelte`). */
@@ -189,7 +193,8 @@ fun LibraryScreen(
     var sectionMenu by remember { mutableStateOf<SectionView?>(null) }
     var addMenu by remember { mutableStateOf(false) }
     var newPlaylistSheet by remember { mutableStateOf(false) }
-    var sortSheet by remember { mutableStateOf(false) }
+    // The leaf whose sort sheet is open: the favourites', or a `TrackBrowser` leaf's.
+    var sortSheet by remember { mutableStateOf<LibraryLeaf?>(null) }
     val openSectionMenu: (SectionView) -> Unit = { sectionMenu = it }
 
     // A leaf is a new pane: land at its top, as the SPA's panel does.
@@ -199,6 +204,10 @@ fun LibraryScreen(
     // au milieu d'une liste qui vient de changer sous ses yeux (Apple/Spotify).
     LaunchedEffect(state.favoriteSort, state.favoriteDescending) {
         if (state.leaf == LibraryLeaf.Favorites) listState.scrollToItem(0)
+    }
+    val leafTools = state.toolsOf(state.leaf)
+    LaunchedEffect(state.leaf, leafTools.sort, leafTools.descending) {
+        if (state.leaf == LibraryLeaf.Local || state.leaf == LibraryLeaf.Downloaded) listState.scrollToItem(0)
     }
 
     val favoritesRows = state.favoriteRows
@@ -294,7 +303,7 @@ fun LibraryScreen(
                 }
                 item(key = "leaves") { LeafBar(state, actions.selectLeaf) }
                 item(key = "tools") {
-                    LeafTools(state, actions, openSort = { sortSheet = true })
+                    LeafTools(state, actions, openSort = { sortSheet = state.leaf })
                 }
                 when (state.leaf) {
                     LibraryLeaf.History -> historyItems?.invoke(this)
@@ -340,14 +349,26 @@ fun LibraryScreen(
                     onCreate = { name -> newPlaylistSheet = false; actions.newPlaylist(name) },
                 )
             }
-            if (sortSheet) {
-                SortSheet(
+            when (val sorting = sortSheet) {
+                null -> Unit
+                LibraryLeaf.Favorites -> SortSheet(
                     sort = state.favoriteSort,
                     descending = state.favoriteDescending,
-                    onPick = { sort -> actions.sortFavorites(sort); sortSheet = false },
+                    onPick = { sort -> actions.sortFavorites(sort); sortSheet = null },
                     onReverse = actions.reverseFavorites,
-                    onDismiss = { sortSheet = false },
+                    onDismiss = { sortSheet = null },
                 )
+                else -> {
+                    val tools = state.toolsOf(sorting)
+                    SortSheet(
+                        sort = tools.sort,
+                        descending = tools.descending,
+                        onPick = { sort -> actions.sortLeaf(sorting, sort); sortSheet = null },
+                        onReverse = { actions.reverseLeaf(sorting) },
+                        onDismiss = { sortSheet = null },
+                        title = "Trier ${sortSubject(sorting)}",
+                    )
+                }
             }
             if (export != null) {
                 ExportSheet(export = export, actions = exportActions, archive = archive)
@@ -550,6 +571,41 @@ private fun LeafBar(state: LibraryModel.State, onPick: (LibraryLeaf) -> Unit) {
     }
 }
 
+/**
+ * `TrackBrowser.svelte`'s toolbar on a list `Library.svelte` draws through it
+ * (« Téléchargés », « Mes fichiers », `downloadable={false}`): the search box,
+ * then the sort door the favourites already use (one sheet for the order and
+ * its direction). No « Télécharger la liste »: these titles are already there.
+ */
+@Composable
+private fun BrowserTools(
+    leaf: LibraryLeaf,
+    state: LibraryModel.State,
+    actions: LibraryActions,
+    openSort: () -> Unit,
+) {
+    val tools = state.toolsOf(leaf)
+    NzSearchField(
+        value = tools.filter,
+        onValueChange = { actions.filterLeaf(leaf, it) },
+        placeholder = "Rechercher dans cette liste…",
+        label = "Filtrer dans cette liste",
+    )
+    SortDoor(
+        sort = tools.sort,
+        descending = tools.descending,
+        onClick = openSort,
+        subject = sortSubject(leaf),
+    )
+}
+
+/** What a sort door and its sheet name: « Trier les téléchargements ». */
+internal fun sortSubject(leaf: LibraryLeaf): String = when (leaf) {
+    LibraryLeaf.Downloaded -> "les téléchargements"
+    LibraryLeaf.Local -> "mes fichiers"
+    else -> "les favoris"
+}
+
 /** The toolbar of the leaf on screen: its tools, and its stale note. */
 @Composable
 private fun LeafTools(
@@ -647,8 +703,9 @@ private fun LeafTools(
             }
             LibraryLeaf.Local -> if (state.localRows != null) {
                 // `{#if !local.length}` draws the empty state alone: « Tout lire »
-                // over « 0 fichier » played nothing.
-                val count = state.localRows?.len() ?: 0
+                // over « 0 fichier » played nothing. The count is the list's, not
+                // the search's (`{local.length} fichiers`).
+                val count = state.totalOf(LibraryLeaf.Local)
                 if (count > 0) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -663,9 +720,10 @@ private fun LeafTools(
                     }
                 }
                 state.usage?.let { usage -> QuotaBar(usage) }
+                if (count > 0) BrowserTools(LibraryLeaf.Local, state, actions, openSort)
             }
             LibraryLeaf.Downloaded -> {
-                val count = state.downloadedRows?.len() ?: 0
+                val count = state.totalOf(LibraryLeaf.Downloaded)
                 if (count > 0) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
@@ -678,6 +736,7 @@ private fun LeafTools(
                         )
                         MonoLine("${plural(count, "titre", "titres")} · hors-ligne")
                     }
+                    BrowserTools(LibraryLeaf.Downloaded, state, actions, openSort)
                 }
             }
             LibraryLeaf.Unavailable, LibraryLeaf.Dislikes, LibraryLeaf.History -> Unit
@@ -861,6 +920,14 @@ private fun LazyListScope.leaf(
                 rows == null -> item(key = "skeleton") {
                     Skeleton(kind = NzSkeletonKind.List, count = 6, modifier = side)
                 }
+                rows.len() == 0 && state.toolsOf(LibraryLeaf.Local).filter.isNotBlank() -> item(key = "none") {
+                    Text(
+                        text = "Aucun titre ne correspond à « ${state.toolsOf(LibraryLeaf.Local).filter} ».",
+                        style = Sillon.type.bodySmall,
+                        color = Sillon.colors.dim,
+                        modifier = side,
+                    )
+                }
                 rows.len() == 0 -> item(key = "empty") {
                     EmptyState(
                         title = "Aucun fichier à toi",
@@ -902,6 +969,14 @@ private fun LazyListScope.leaf(
                 }
                 rows == null -> item(key = "skeleton") {
                     Skeleton(kind = NzSkeletonKind.List, count = 6, modifier = side)
+                }
+                rows.len() == 0 && state.toolsOf(LibraryLeaf.Downloaded).filter.isNotBlank() -> item(key = "none") {
+                    Text(
+                        text = "Aucun titre ne correspond à « ${state.toolsOf(LibraryLeaf.Downloaded).filter} ».",
+                        style = Sillon.type.bodySmall,
+                        color = Sillon.colors.dim,
+                        modifier = side,
+                    )
                 }
                 rows.len() == 0 -> item(key = "empty") {
                     EmptyState(

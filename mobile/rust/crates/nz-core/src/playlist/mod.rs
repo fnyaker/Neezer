@@ -19,6 +19,7 @@
 //! | [`Core::export_formats`], [`Core::export_services`], [`Core::export_to_service`], [`Core::export_job`] | `ExportSheet.svelte`, tabs « Audio (ZIP) », « Service », « Liste » |
 //! | [`Core::playlist_import_start`], [`Core::playlist_import_status`], [`Core::playlist_import_save`] | `routes/Import.svelte`, `neezer/webui/playlist_import.py` |
 //! | [`Core::shared_playlist`] | `routes/SharedPlaylist.svelte` (the public page) |
+//! | [`archive_refs`], [`Core::playlist_archive_refs`], [`Core::archive_tracks`] | `components/TrackBrowser.svelte#downloadAll` (« Télécharger la liste ») |
 //!
 //! # The request budget (rule 3)
 //!
@@ -77,6 +78,35 @@ pub const OPEN_MAX: usize = 2;
 /// The longest title or description the server accepts (`Playlist.svelte`'s
 /// `maxlength="256"`, `_playlist_title`).
 pub const TEXT_MAX: usize = 256;
+
+/// How many ids one `POST /api/download` carries: the server's own cap
+/// (`_DOWNLOAD_BATCH_MAX`; it dropped the rest without a word), which is
+/// `TrackBrowser.svelte`'s `LOT`. A longer list is sent in lots, one after the
+/// other — the screen's loop, so a partial failure can say what was queued.
+pub const ARCHIVE_LOT: usize = 2_000;
+
+/// What ONE `POST /api/download` lot answered (`{queued, dropped, busy}`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArchiveLot {
+    pub queued: u32,
+    /// Ids the server's full archive queue refused.
+    pub dropped: u32,
+    /// The queue is full: the next lot would be refused too.
+    pub busy: bool,
+}
+
+/// The ids « Télécharger la liste » sends, in the list's order
+/// (`TrackBrowser.svelte#downloadAll`): every Deezer title, by the ref a
+/// request names it with (`trackkey.js#trackRef`, the row's `id`). An upload,
+/// a local file, a podcast episode or a YouTube fallback is already on the
+/// server's disk — sending them made the server queue nothing and the toast
+/// say « 0 titres ».
+pub fn archive_refs(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .filter(|row| row.source == "deezer" && !row.id.is_empty())
+        .map(|row| row.id.clone())
+        .collect()
+}
 
 /// Who the caller is on this playlist, as the server named it (`role_for`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1517,6 +1547,32 @@ impl Core {
             .map_err(cause_of)
     }
 
+    /// The ids « Télécharger la liste » archives for an open playlist: the
+    /// WHOLE list as it stands in memory, never the filtered view on screen
+    /// (the web sends `data.tracks`) — **0 requests**. `None` when the page is
+    /// not open.
+    pub fn playlist_archive_refs(&self, id: &str) -> Option<Vec<String>> {
+        held(self, id).map(|state| archive_refs(&state.rows()))
+    }
+
+    /// `POST /api/download {ids, why: "bulk"}` — ONE lot of
+    /// « Télécharger la liste » (`api.js#download`). Queueing is instant, which
+    /// is why it rides the `User` lane: what it QUEUES is the server's
+    /// background work (rule 1). More than [`ARCHIVE_LOT`] ids is the caller's
+    /// mistake and is refused here rather than silently cut by the server; an
+    /// empty lot costs no request.
+    pub async fn archive_tracks(&self, ids: &[String]) -> Result<ArchiveLot, CoreError> {
+        if ids.is_empty() {
+            return Ok(ArchiveLot::default());
+        }
+        if ids.len() > ARCHIVE_LOT {
+            return Err(CoreError::Invalid {
+                detail: format!("au plus {ARCHIVE_LOT} titres par envoi"),
+            });
+        }
+        wire::archive(self, ids).await.map_err(cause_of)
+    }
+
     /// `GET /api/shared/playlist/<token>` — the public, read-only page. No
     /// session is needed; the token IS the capability.
     pub async fn shared_playlist(&self, token: &str) -> Result<SharedData, CoreError> {
@@ -1538,6 +1594,24 @@ mod tests {
     /// (`playlist_import.py`), and the progress bar polls `percent()` all
     /// along: it is 0, never a division by zero (a panic, which UniFFI hands
     /// the poll back as an `InternalException` every 800 ms).
+    /// « Télécharger la liste » sends the Deezer titles only, by their row ref,
+    /// in the list's order (`TrackBrowser.svelte#downloadAll`'s filter): an
+    /// upload, a local file or a YouTube fallback is already on the server.
+    #[test]
+    fn the_archive_refs_are_the_deezer_titles_in_order() {
+        let mut rows: Vec<Row> = (1..=5)
+            .map(|n| Row::test_row(n, &format!("titre {n}")))
+            .collect();
+        rows[1].source = "upload".to_owned();
+        rows[2].source = "youtube".to_owned();
+        rows[3].source = "local".to_owned();
+        let mut nameless = Row::test_row(6, "sans id");
+        nameless.id = String::new();
+        rows.push(nameless);
+        assert_eq!(archive_refs(&rows), vec!["1".to_owned(), "5".to_owned()]);
+        assert!(archive_refs(&[]).is_empty());
+    }
+
     #[test]
     fn a_job_with_no_total_yet_is_at_zero_percent() {
         let reading = ImportStatus {

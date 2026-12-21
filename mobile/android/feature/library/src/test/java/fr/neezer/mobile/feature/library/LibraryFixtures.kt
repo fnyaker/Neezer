@@ -76,6 +76,15 @@ class FakeRows(initial: List<TrackRow>, private val versionOf: ULong = 1uL) : Li
 
     override fun version(): ULong = versionOf
 
+    // The real handle's `source_window`: the rows as opened, search and sort ignored.
+    override fun sourceLen(): Int = items.size
+
+    override fun sourceWindow(start: Int, count: Int): List<TrackRow> {
+        windows++
+        if (start >= items.size || count <= 0) return emptyList()
+        return items.subList(start, minOf(start + count, items.size))
+    }
+
     fun keys(): List<String> = visible.map { it.key }
 }
 

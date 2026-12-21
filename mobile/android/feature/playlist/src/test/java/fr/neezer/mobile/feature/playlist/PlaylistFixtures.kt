@@ -607,6 +607,39 @@ class FakePlaylistService(
         note("cachedShared")
         return null
     }
+
+    /** What `archiveRefs` answers: the page's own Deezer titles by default. */
+    var archiveRefsAnswer: List<String>? = null
+
+    /** Every lot `archiveTracks` was sent, in order: one entry per request. */
+    val archived = mutableListOf<List<String>>()
+
+    /** The answer of each lot, in order; past the end, everything is queued. */
+    val archiveAnswers = ArrayDeque<uniffi.nz_ffi.ArchiveLot>()
+
+    /** Thrown by the lot whose index (0-based) it names. */
+    var archiveFailureAt: Pair<Int, Exception>? = null
+
+    /** Holds every lot until a test completes it (the busy state is visible). */
+    var archiveGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override fun archiveRefs(id: String): List<String> {
+        note("archiveRefs")
+        archiveRefsAnswer?.let { return it }
+        // The core reads its own memory: the whole list, whatever the search shows.
+        val all = (page?.rows as? FakeRows)?.all ?: return emptyList()
+        return archiveRefsOf(all)
+    }
+
+    override suspend fun archiveTracks(ids: List<String>): uniffi.nz_ffi.ArchiveLot {
+        note("archiveTracks")
+        archiveGate?.await()
+        val index = archived.size
+        archived += ids.toList()
+        archiveFailureAt?.let { (at, failure) -> if (at == index) throw failure }
+        return archiveAnswers.removeFirstOrNull()
+            ?: uniffi.nz_ffi.ArchiveLot(queued = ids.size.toUInt(), dropped = 0u, busy = false)
+    }
 }
 
 /** A player that records what it was asked to play. */

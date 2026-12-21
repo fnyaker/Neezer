@@ -3,6 +3,7 @@ package fr.neezer.mobile.feature.playlist
 import fr.neezer.mobile.bridge.NzBridge
 import fr.neezer.mobile.designsystem.NzRowSource
 import fr.neezer.mobile.designsystem.asRowSource
+import uniffi.nz_ffi.ArchiveLot
 import uniffi.nz_ffi.ListHandle
 import uniffi.nz_ffi.PlayContext
 import uniffi.nz_ffi.PlaylistConflict
@@ -241,6 +242,25 @@ interface PlaylistService : ExportService {
     suspend fun sharedPlaylist(token: String): PlaylistSharedData
 
     fun cachedSharedPlaylist(token: String): PlaylistSharedData?
+
+    /**
+     * The ids « Télécharger la liste » archives for an open playlist: its WHOLE
+     * list (the web sends `data.tracks`, never the filtered view), Deezer titles
+     * only — **0 requests**, the core's memory.
+     */
+    fun archiveRefs(id: String): List<String> = emptyList()
+
+    /**
+     * The same rule over rows this screen holds (an import's matches):
+     * `TrackBrowser.svelte`'s filter — no upload, local file, episode or
+     * YouTube fallback, which the server already has on disk.
+     */
+    fun archiveRefsOf(rows: List<TrackRow>): List<String> =
+        rows.filter { it.source == "deezer" && it.id.isNotEmpty() }.map { it.id }
+
+    /** ONE lot of `POST /api/download {ids, why: "bulk"}` (≤ [ARCHIVE_LOT] ids). */
+    suspend fun archiveTracks(ids: List<String>): ArchiveLot =
+        ArchiveLot(queued = 0u, dropped = 0u, busy = false)
 }
 
 /** The one real implementation: this lot's `nz-ffi` methods, converted. */
@@ -352,6 +372,12 @@ class NZPlaylistService(private val screens: Screens) : PlaylistService {
 
     override fun cachedSharedPlaylist(token: String): PlaylistSharedData? =
         screens.cachedSharedPlaylist(token)
+
+    override fun archiveRefs(id: String): List<String> = screens.playlistArchiveRefs(id)
+
+    override fun archiveRefsOf(rows: List<TrackRow>): List<String> = screens.archiveRefs(rows)
+
+    override suspend fun archiveTracks(ids: List<String>): ArchiveLot = screens.archiveTracks(ids)
 }
 
 /**

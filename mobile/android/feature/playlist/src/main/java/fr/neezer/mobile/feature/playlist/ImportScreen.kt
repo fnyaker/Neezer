@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
@@ -123,6 +124,7 @@ fun ImportEntry(url: String?, nav: NzNavigator, modifier: Modifier = Modifier) {
         onAnother = model::clear,
         onSearch = { line -> nav.go(uniffi.nz_ffi.AppLink.Search(q = line)) },
         onOpen = { id -> nav.go(uniffi.nz_ffi.AppLink.Playlist(id)) },
+        onArchive = model::archiveAll,
     )
 }
 
@@ -159,6 +161,7 @@ internal fun ImportPhases(
     onAnother: () -> Unit = {},
     onSearch: (String) -> Unit = {},
     onOpen: (String) -> Unit = {},
+    onArchive: () -> Unit = {},
 ) {
     Column(modifier = modifier) {
         NzSwap(targetState = importPhase(state), label = "import") { phase ->
@@ -180,6 +183,7 @@ internal fun ImportPhases(
                     onAnother = onAnother,
                     onSearch = onSearch,
                     onOpen = onOpen,
+                    onArchive = onArchive,
                 )
             }
         }
@@ -268,6 +272,7 @@ private fun ImportBody(
     onAnother: () -> Unit,
     onSearch: (String) -> Unit,
     onOpen: (String) -> Unit,
+    onArchive: () -> Unit,
 ) {
     val colors = Sillon.colors
     val job = state.job ?: return
@@ -315,6 +320,7 @@ private fun ImportBody(
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(NzSpacing.s),
                     verticalArrangement = Arrangement.spacedBy(NzSpacing.xs),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     NzButton(text = "Lire", onClick = onPlay, glyph = NzGlyph.Play, enabled = job.percent > 0u)
                     NzButton(
@@ -331,6 +337,23 @@ private fun ImportBody(
                         )
                     } else if (job.state == "done" && !state.keeping) {
                         NzButton(text = "Enregistrer", onClick = onKeep, glyph = NzGlyph.Plus, kind = NzButtonKind.Secondary)
+                    }
+                    // `TrackBrowser`'s « Télécharger la liste » over the matched
+                    // titles (`{#if tracks.length}`), dimmed while its lots fly.
+                    if (!job.running && job.items.any { it.track != null }) {
+                        val dim by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (state.archiving) 0.5f else 1f,
+                            animationSpec = Sillon.motion.tween(fr.neezer.mobile.designsystem.NzDur.Fast),
+                            label = "import-archive-busy",
+                        )
+                        fr.neezer.mobile.designsystem.NzIconButton(
+                            glyph = NzGlyph.Download,
+                            contentDescription = "Télécharger la liste",
+                            outlined = true,
+                            enabled = !state.archiving,
+                            onClick = onArchive,
+                            modifier = Modifier.alpha(dim),
+                        )
                     }
                 }
                 if (state.keeping) {
@@ -552,6 +575,8 @@ class ImportModel(
         val keeping: Boolean = false,
         val saving: Boolean = false,
         val title: String = "",
+        /** « Télécharger la liste » is sending its lots (`TrackBrowser`'s `dlBusy`). */
+        val archiving: Boolean = false,
     ) {
         /** The source a recognised link names, when it is one (`linkimport.js`). */
         val detected: String? get() = detectSource(link)
@@ -682,6 +707,32 @@ class ImportModel(
     private fun onSaved(status: PlaylistImportStatus) {
         toast("Playlist enregistrée dans ta bibliothèque")
         _state.update { it.copy(job = keepItems(status, it.job), keeping = false) }
+    }
+
+    /**
+     * « Télécharger la liste » over the matched titles (`Import.svelte` draws them
+     * through `TrackBrowser`): the server archives the Deezer ones, in lots of
+     * [ARCHIVE_LOT] — the web's requests and toasts ([archiveInLots]).
+     */
+    fun archiveAll() {
+        val state = _state.value
+        val job = state.job ?: return
+        if (state.archiving) return
+        val rows = job.tracks()
+        _state.update { it.copy(archiving = true) }
+        scope.launch {
+            try {
+                val ids = withContext(io) { service.archiveRefsOf(rows) }
+                val outcome = archiveInLots(
+                    ids = ids,
+                    send = { lot -> withContext(io) { service.archiveTracks(lot) } },
+                    cause = { NzErrors.text(it) },
+                )
+                toast(outcome.text)
+            } finally {
+                _state.update { it.copy(archiving = false) }
+            }
+        }
     }
 
     fun playAll() {

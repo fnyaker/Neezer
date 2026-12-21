@@ -131,6 +131,21 @@ where
 
 // -- the page -----------------------------------------------------------------
 
+/// `POST /api/download` — one lot of « Télécharger la liste », `why: "bulk"`.
+pub(super) async fn archive(core: &Core, ids: &[String]) -> Result<super::ArchiveLot, Failure> {
+    let answer = counted(core, |api| async move {
+        api.download(ids.iter(), "bulk")
+            .await
+            .map_err(Failure::from)
+    })
+    .await?;
+    Ok(super::ArchiveLot {
+        queued: answer.queued,
+        dropped: answer.dropped,
+        busy: answer.busy,
+    })
+}
+
 /// `GET /api/playlist/<id>` — ONE request, the whole 4 000-row tracklist.
 pub(super) async fn read_page(core: &Core, id: &str) -> Result<PlaylistPage, Failure> {
     let page = counted(core, |api| async move {

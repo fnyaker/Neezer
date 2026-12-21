@@ -553,6 +553,39 @@ The rules that make a download's error unable to crash anything:
   copy below the asked quality is skipped only while the server is online
   (`source::plays_the_copy`; an equal or better copy never reads the setting).
 
+### A list the person only reads carries the web's `TrackBrowser` toolbar (2026-12-21)
+
+The web draws `components/TrackBrowser.svelte` (search, sort, order, « Télécharger la liste ») on a
+playlist the person cannot edit, on « Téléchargés » and « Mes fichiers » (`downloadable={false}`)
+and on an import's matches. The phone drew a toolbar on the EDITABLE playlist only: a public,
+shared or Deezer playlist had no search, no sort and no way to ask the server to archive it, and the
+two library leaves had no search or sort at all.
+
+- **« Télécharger la liste » is the SERVER's archive, not the device's download** (that is MB15's
+  `DownloadButton`, kept beside it as on the web). Same request as the web: `POST /api/download
+  {ids, why: "bulk"}`, ONE lot of `ARCHIVE_LOT` = 2 000 ids at a time (the server's
+  `_DOWNLOAD_BATCH_MAX`; it drops the rest silently), a `busy` answer stops the loop and counts every
+  id left as refused, and the toasts are the web's words (`ListArchive.kt#archiveInLots`).
+- **The ids are the whole list, never the search's view** (`data.tracks`): `Core::
+  playlist_archive_refs` reads the open page in memory (0 requests), and `nz_core::playlist::
+  archive_refs` keeps the web's filter — Deezer titles only, by row ref; uploads, local files and
+  YouTube fallbacks are on the server already (the web's « 0 titres » bug). One rule, in Rust.
+- `Core::archive_tracks` sends nothing for an empty lot and refuses a lot over 2 000 before the
+  network. On the bench (no Deezer) one lot is ONE request answered `deezer-disabled`, which the
+  toast turns into « Téléchargement impossible : Deezer est désactivé sur le serveur » with
+  « Réessayer » (`tests/real_archive.rs`, measured: refs 12 of 12 rows, 1 request, 503).
+- The library leaves keep their search per leaf (`TrackTools`, not persisted: the web's component
+  state), re-apply it when the store is re-read (a download landed), and the count line says the
+  list's length before the search (`{offline.length} titres`), never the filtered one.
+- **« Tout lire » and « Mélanger » play the list itself, a tap plays what is shown.** The web hands
+  `offline`, `local` and `favorites` to `playQueue` and never the toolbar's projection; the phone read
+  the filtered, sorted handle, so a search for one artist turned « Tout lire » into « lire ces trois
+  titres ». `ListHandle::source_window` / `source_len` answer the rows in the order the list was
+  opened, search and sort ignored (`lists::tests::the_source_window_ignores_the_filter_and_the_sort`,
+  `LibraryModelTest#playAllIgnoresTheSearchAndTheSortLikeTheWeb`: 6 rows queued with 3 shown).
+- Still missing: the import's search and sort (its rows are a plain list, not a `ListHandle`; the
+  « Télécharger la liste » button is there).
+
 ### Auth, security, data
 
 - `POST /api/login`, cookie jar `SessionJar::at(filesDir/neezer/session.json)` (app-private).
@@ -10719,6 +10752,24 @@ qui restait ensuite à ~5 Go pendant les 25 min de mesure. Pendant ce temps, qem
 process (aucun démon ne lui survit). Ce Gradle se termine et rend sa mémoire avant la mesure.
 Règle : un job qui garde un émulateur longtemps ne compile pas dans le JVM qui attend les tests.
 
+Le premier run avec ce correctif (50709783277) n'a plus manqué de mémoire (Gradle à 1,2 Go, qemu
+5,1 → 11,7 Go, 1,4 Go encore libres au 5e test), mais il a atteint la limite de 45 min pendant le
+5e test. L'étape « The benchmark APK » compilait aussi le type de build `benchmark`, une troisième
+passe R8 (7 min 38 s) pour un APK que les benches n'installent jamais : le graphe de
+`connectedBenchmarkReleaseAndroidTest` ne contient que `:app:packageRelease`. Cette étape compile
+maintenant exactement ce que la mesure installe, et la connexion pilote ce même APK release. Le
+`install -r` du bench retrouve donc la même app, la même clé et la même session, et le `prebuild`
+de `perf-benches.sh` ne trouve plus rien à faire. La limite passe à 60 min : les cinq benches
+seuls prennent 29 min (run 50304776145 : 5 + 5 + 3,5 + 4 + 11 min). Règle : ne compiler que les
+variantes que le graphe de la mesure installe, et vérifier ce graphe dans le log (`Task :app:…`)
+plutôt que dans un commentaire.
+Vérifié par le run 50717454463 (dispatch) : `perf_gate=ok gates=4`, job en 47 min (l'ancienne
+limite de 45 min l'aurait coupé). Le détail : compilation à froid 10 min 9 s (une seule passe R8 pour
+l'app au lieu de deux), `prebuild` de `perf-benches.sh` 30 s (tout était à jour), puis 30 min 30 s
+pour les cinq benches. Au pire moment, qemu occupait 12,2 Go et il restait **1,3 Go** de
+MemAvailable : la marge est mince. Si un bench s'ajoute, il faudra d'abord libérer de la mémoire
+(par exemple un émulateur relancé entre les classes), pas monter la limite.
+
 ## Le « Lire » d'une liste met en pause la liste qui joue déjà (2026-12-21, port du web)
 
 Même règle que `PlayAllButton.svelte` (dernière section de [webapp.md](webapp.md)) : quand le
@@ -10752,3 +10803,51 @@ depuis le début, comme avant. Avant, un appui relançait le premier titre et se
 - **Tests** : `nz-core --lib player::tests::rules::the_snapshot_names_the_context_kind_and_id`,
   `PlayAllButtonTest` (décision, appui compté, largeur identique en dp entre « Lire » et « Pause »,
   suffixe gardé, bouton simple sans lecteur), et 4 tests `GenresModelTest` sur « Recharger ».
+
+## Un tap sonne depuis la tête du titre (2026-12-21, port du web)
+
+Même comportement que `playcache.js#prefetchHead` et `Player.svelte#startHeadHandover` (le
+paragraphe « A tap on a track whose head is on the device… » de [playback.md](playback.md)), avec
+les mêmes requêtes. Sur un lien mobile lent, le titre SUIVANT ne peut souvent pas arriver en entier
+avant qu'on le touche (FLAC de 20 à 60 Mo), alors que ses six premières secondes en Opus 64 kb/s
+(~48 Ko, un fichier fini) arrivent en moins d'une seconde.
+
+- **Préchargement** (`player/warm.rs`, `player/head.rs`) : pour la place 0 de la fenêtre seulement
+  (le titre suivant), le warmer demande `GET /api/stream/<id>/head` sur la voie `Prefetch`, donc avec
+  `X-NS-Background: 1` et cédant à la voie `User`, AVANT son fichier entier. Rien n'est demandé pour
+  un titre téléchargé ou déjà en cache, ni pour un local, un YouTube, ou une tête déjà gardée. Un 503
+  (pas encore archivé) ou toute autre erreur est sauté en silence et n'est pas redemandé pour cette
+  fenêtre ; un corps qui n'est pas de l'Ogg n'est jamais gardé (borne 512 Kio). La tête vit dans le
+  play cache sous la clé `head:<id>` en `Opus64`, une clé qui n'est jamais le nom d'une ligne : comme
+  le `HEAD:q:6` du web, elle ne peut pas passer pour le titre entier.
+- **Le tap** (`Player::load_from_head`, `nz_audio::Engine::load_head`) : un tap qui part du silence
+  (autoplay, pas une promotion de la voix déjà prête, rien de mieux sur l'appareil : `load_head`
+  refuse si le titre est en mémoire ou en fichier local) joue la tête comme une voix en mémoire, avec
+  une fin de lecture (`end_s`) à 5,7 s et sans fondu. Le reste s'ouvre aussitôt en tranche directe
+  `?start=5.700` (l'URL exacte du web) sur la voie `User`, sans `/ready` puisqu'une tête prouve que
+  l'archive existe, et se pose comme voix SUIVANTE du mixeur. La passation est donc le passage sans
+  blanc du mixeur à la fin de lecture, à l'échantillon près, sans minuterie de bascule.
+- **Pourquoi ce mécanisme** : le moteur savait déjà jouer une voix en mémoire, couper à une fin de
+  lecture, passer sans blanc à la voix suivante et ouvrir une tranche `?start=`. Une source d'octets
+  qui enchaîne deux Ogg a été écartée : la qualité FLAC du reste, les numéros de piste de symphonia
+  et la publication dans le cache auraient chacun demandé un cas à part.
+- **Toutes les sorties** : pas de reste dans les 8 s (`HANDOVER_WAIT`) → la tête joue jusqu'au bout
+  et `Ended` rouvre le titre au même point (`load_from`, `start=5.700`) ; un seek au-delà de 5,5 s
+  quitte la tête aussitôt (`start=<cible>`) ; un seek dans la tête relit la tête en mémoire, sans
+  requête ; un autre titre annule la tête et son reste. Une entrée de fondu enchaîné ne prend jamais
+  la tête, aucune précharge de voix suivante n'est posée pendant la tête, et la durée affichée reste
+  la vraie (`Started` du reste ne la remplace pas).
+- **Écarts voulus** : pas de tête pour un titre de 6 s ou moins (ou de durée inconnue), ni pour un
+  chargement en pause (rien à faire sonner). Le warmer attend pendant la tête : c'est l'équivalent du
+  `needLink` du web. La précharge de voix du moteur (déjà là avant) apparaît encore sur le fil avant
+  la tête : `[stream (bg), head (bg), stream (bg)]`.
+- **Mesuré** sur le vrai serveur (`nz-core --test real_head`, perf_api `--audio` 45 s, ffmpeg) : tête
+  réelle **48 461 o**, demandée une fois, en arrière-plan, avant le fichier entier du warmer ; titre
+  sur l'appareil 0 requête, place 1 sans tête ; titre non archivé : tête demandée une fois, rien de
+  gardé ; tap à froid depuis le silence : **1** requête `start=5.700`, aucune demande du fichier
+  entier, reste demandé **3–5 ms** après le tap, premier son après **10 ms** d'audio rendu, plus long
+  silence ensuite **0,0 ms**, durée affichée 45 s.
+- **Tests** : `nz-core --lib player::tests::head` (8 : prefetch une fois en arrière-plan, titre sur
+  l'appareil, 503, tap à froid, tête épuisée, seek au-delà, seek dedans, nouveau titre ; 7 échouent
+  sur l'ancien code), `player::head` (2 unitaires), `nz-core --test real_head`, et
+  `nz-api` `the_head_url_matches_api_stream_head_url`.

@@ -251,6 +251,9 @@ class LibraryGoldenTest {
         render(state)
         rule.composeRule.onNodeWithText("Tout lire").assertExists()
         rule.composeRule.onNodeWithText("5 titres · hors-ligne").assertExists()
+        // `TrackBrowser`'s search and sort, as the web draws them over the list.
+        rule.composeRule.onNodeWithText("Rechercher dans cette liste…").assertExists()
+        rule.composeRule.onNodeWithContentDescription("Trier les téléchargements — Ordre d'origine, croissant").assertExists()
         rule.capture("library-telecharges-360dp-f1.0.png")
     }
 

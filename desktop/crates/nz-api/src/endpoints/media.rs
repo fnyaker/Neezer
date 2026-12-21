@@ -22,6 +22,12 @@ impl Api {
         self.url(&crate::client::stream_path(id, quality, start))
     }
 
+    /// `/api/stream/<id>/head` — the SPA's `api.streamHeadUrl`: the track's
+    /// first six seconds, Opus 64, as one finished file.
+    pub fn stream_head_url(&self, id: &TrackId) -> String {
+        self.url(&crate::client::stream_head_path(id))
+    }
+
     /// `/api/cover/<id>` — the archived sleeve, same origin.
     pub fn cover_url(&self, id: &str) -> String {
         self.url(&format!("/cover/{}", encode(id)))
@@ -162,6 +168,20 @@ mod tests {
         assert_eq!(
             api.stream_url(&hostile, Quality::Flac, None),
             "http://127.0.0.1:5000/api/stream/a%2Fb%3Fc"
+        );
+    }
+
+    /// `api.streamHeadUrl`: `/stream/<encodeURIComponent(id)>/head`, no query.
+    #[test]
+    fn the_head_url_matches_api_stream_head_url() {
+        let api = api();
+        assert_eq!(
+            api.stream_head_url(&TrackId::from("3000168")),
+            "http://127.0.0.1:5000/api/stream/3000168/head"
+        );
+        assert_eq!(
+            api.stream_head_url(&TrackId::from("a/b?c")),
+            "http://127.0.0.1:5000/api/stream/a%2Fb%3Fc/head"
         );
     }
 

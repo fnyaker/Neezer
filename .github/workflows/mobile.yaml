@@ -149,6 +149,15 @@ jobs:
           python-version: "3.12"
       - name: Install the server the tests start
         run: pip install --disable-pip-version-check -e .
+      # `tests/real_head.rs` plays the head and its `?start=` rest, which the
+      # server TRANSCODES: without ffmpeg every Opus answer is a `500` and the
+      # warmer never keeps the next row (run 50721227231: « ffmpeg is not on
+      # PATH », the test waited 120 s for a file that could not come).
+      - name: The real server's ffmpeg
+        uses: ./.github/actions/cached-apt
+        with:
+          line: mobile
+          packages: ffmpeg
 
       - name: Tests
         working-directory: mobile/rust
@@ -1172,10 +1181,12 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: apk
-    # Bounded in time: apk's p90 24.9 min, then the emulator and the four
-    # benchmarks — the plan's estimate is 20-30 min of bench (the measured run is
-    # named in the job's log by `perf_gate=` and in docs/agents/mobile.md).
-    timeout-minutes: 45
+    # Bounded in time: the five benches alone took 29 min on 2026-12-18 (run
+    # 50304776145, the last one to finish: 5 + 5 + 3.5 + 4 + 11 min) and 28 min
+    # for the first four on 12-21; with the build (5-8 min cold) and the
+    # emulator that is ~45 min, which a 45-min bound cut on the fifth bench.
+    # 60 leaves the fifth bench its 11 minutes on a slow runner.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1250,15 +1261,24 @@ jobs:
       - name: Install the bench server
         run: pip install -e .
 
-      # `:app`'s `benchmark` build type is what `:baselineprofile` instruments
-      # (`targetProjectPath`), and its APK is the one the sign-in below drives.
-      # The universal split is the one that installs on the emulator's x86_64.
+      # What `connectedBenchmarkReleaseAndroidTest` installs is `:app`'s RELEASE
+      # variant (the plugin's `benchmarkRelease` falls back to it — the measuring
+      # run's own graph holds `:app:packageRelease`, never `:app:packageBenchmark`),
+      # so that one APK is built here, with the test APK, and it is the one the
+      # sign-in below drives: the bench's `install -r` then finds the same app, the
+      # same key and the session. The `benchmark` build type used to be built here
+      # as well, a THIRD R8 pass the benches never installed (7 min 38 s of run
+      # 50709783277, which then ran out of its 45 min on the fifth bench). Built
+      # in a Gradle of its own that exits, so its heap is back before qemu grows
+      # (`perf-benches.sh#prebuild`, which then finds every task up to date). The
+      # universal split is the one that installs on the emulator's x86_64.
       - name: The benchmark APK
         run: |
           set -euo pipefail
-          gradle -p mobile/android :app:assembleBenchmark -PskipRust --no-daemon
-          ls -l mobile/android/app/build/outputs/apk/benchmark
-          test -f mobile/android/app/build/outputs/apk/benchmark/app-universal-benchmark.apk
+          gradle -p mobile/android :app:packageRelease :baselineprofile:packageBenchmarkRelease \
+            -PskipRust --no-daemon -Pkotlin.compiler.execution.strategy=in-process
+          ls -l mobile/android/app/build/outputs/apk/release
+          test -f mobile/android/app/build/outputs/apk/release/app-universal-release.apk
 
       - name: Start the emulator
         run: |
@@ -1313,7 +1333,7 @@ jobs:
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true; NEEZER_PERF_STATE="$work/perf-state" mobile/tools/perf-server.sh stop >/dev/null 2>&1 || true' EXIT
 
-          adb_dev install -r -g mobile/android/app/build/outputs/apk/benchmark/app-universal-benchmark.apk
+          adb_dev install -r -g mobile/android/app/build/outputs/apk/release/app-universal-release.apk
           adb_dev shell pm clear "$ui_package" >/dev/null
           adb_dev logcat -c -b crash >/dev/null 2>&1 || true
           adb_dev shell am start -W -n "$(nz_launcher_component "$serial")" >/dev/null

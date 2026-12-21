@@ -159,6 +159,43 @@ struct Adopt {
     row_mark: u64,
 }
 
+/// The HEAD of the current row ([`Engine::load_head`]): the track's first
+/// seconds, as one finished file the app already holds, played while the rest of
+/// the row opens behind it (`Player.svelte#startHeadHandover`).
+struct Head {
+    id: String,
+    quality: Quality,
+    bytes: Arc<[u8]>,
+    /// Where the head hands over: each voice built from it stops here (its
+    /// trim end), and the rest of the row is opened from here (`?start=`).
+    at: f64,
+    /// The row generation [`Engine::load_head`] took: the rest is wanted while
+    /// THIS head is the engine's, whatever else moved the row counter (a next
+    /// row dropped is not this row changing).
+    token: u64,
+    /// The rest must be queued by then, or it is abandoned and the head plays
+    /// to its end (the web's 8 s).
+    deadline: Instant,
+    /// Every voice built from the head: its load, and each seek inside it.
+    voices: Vec<u64>,
+    /// The rest's voice, once queued behind the head.
+    rest: Option<u64>,
+}
+
+/// What a voice built from a head is: its row, the quality the row plays at,
+/// and where the head hands over (the point its rest opens at).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeadVoice {
+    pub id: String,
+    pub quality: Quality,
+    pub at_s: f64,
+}
+
+/// A head is not used when the row starts (its silence trim) this close to, or
+/// past, the hand-over: the web's `resumeAt < HEAD_SECONDS - 0.5` with its
+/// hand-over at `HEAD_SECONDS - 0.3`.
+const HEAD_START_MARGIN_S: f64 = 0.2;
+
 /// How long an adopted preload may take to land before the row is opened on
 /// the User lane after all: the 1.5 s `nz-lan` gives a peer that does not
 /// answer a tapped track's head (`nz_lan::opener::STALL`). An open already in
@@ -247,6 +284,8 @@ struct Inner {
     /// ([`Engine::adopt_preloading`]): that open becomes the row's load when it
     /// lands, instead of being dropped for a second request.
     adopt: Mutex<Option<Adopt>>,
+    /// The current row's head and the rest queued behind it ([`Engine::load_head`]).
+    head: Mutex<Option<Head>>,
     /// Asked to drop what the platform's device buffer still holds, on a manual
     /// change ([`Engine::flush_output`]). `None` on every output that does not
     /// queue audio far ahead of the mixer (the desktop's cpal, the tests).
@@ -476,6 +515,7 @@ impl Engine {
                 row_gen: AtomicU64::new(0),
                 preloading: Mutex::new(None),
                 adopt: Mutex::new(None),
+                head: Mutex::new(None),
                 flush: Mutex::new(None),
                 gen_seq: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
@@ -550,6 +590,7 @@ impl Engine {
                 row_gen: AtomicU64::new(0),
                 preloading: Mutex::new(None),
                 adopt: Mutex::new(None),
+                head: Mutex::new(None),
                 flush: Mutex::new(None),
                 gen_seq: AtomicU64::new(0),
                 playing: AtomicBool::new(false),
@@ -572,7 +613,139 @@ impl Engine {
         let inner = &self.inner;
         let mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let row = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.drop_head();
         inner.spawn_load(mark, id.to_string(), quality, start, Some(row));
+    }
+
+    /// Load a row from its HEAD — the track's first seconds as one finished
+    /// file the app already holds (`GET /api/stream/<id>/head`) — and hand over
+    /// to the rest of it before the head runs out: `Player.svelte#startHeadHandover`.
+    ///
+    /// The head's voice plays at once and stops at `at_s` (its trim end, so it
+    /// never fades: a head is not the end of a track). The rest is opened at
+    /// the same moment on the User lane as a `?start=<at_s>` slice — directly,
+    /// no `/ready` first: the server only has a head for a title it archived,
+    /// which is exactly when it can slice — and queued as the mixer's NEXT
+    /// voice, so the hand-over is the gapless handover the mixer already makes
+    /// at a trim end, in the same buffer. It is not a preload: no skip may
+    /// promote it ([`Engine::preloaded_voice`] never names it).
+    ///
+    /// Every way out is the web's:
+    /// - the rest not queued within `wait`: abandoned, the head plays to its
+    ///   end, and that end is an `Ended` of a voice [`Engine::head_voice`]
+    ///   names — the app continues at `at_s` with [`Engine::load_from`];
+    /// - a seek INSIDE the head is answered from its bytes (no request), and
+    ///   the rest stays queued; a seek past it is the app's
+    ///   [`Engine::load_from`];
+    /// - a new load, a stop or a skip drops the head and its rest.
+    ///
+    /// `false`, with nothing done, when something better is on the device (the
+    /// row's whole file in memory or on disk: the engine's own order wins), or
+    /// when the row starts (its silence trim) too close to `at_s`. The caller
+    /// then loads the row as usual.
+    pub fn load_head(
+        &self,
+        id: &str,
+        quality: Quality,
+        head: Arc<[u8]>,
+        at_s: f64,
+        wait: Duration,
+    ) -> bool {
+        let inner = &self.inner;
+        if !(at_s.is_finite() && at_s > 0.0) || head.is_empty() {
+            return false;
+        }
+        if inner.opener.memory(id, quality).is_some() || local_path(inner, id, quality).is_some() {
+            return false;
+        }
+        let start = inner.start_of(id, None);
+        if start >= at_s - HEAD_START_MARGIN_S {
+            return false;
+        }
+        let mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let row = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *inner.head.lock().expect("head poisoned") = Some(Head {
+            id: id.to_string(),
+            quality,
+            bytes: Arc::clone(&head),
+            at: at_s,
+            token: row,
+            deadline: Instant::now() + wait,
+            voices: Vec::new(),
+            rest: None,
+        });
+        let loading = Arc::clone(inner);
+        let id = id.to_string();
+        inner.spawn_loader(format!("nz-head-{mark}"), move || {
+            loading.run_head(mark, row, &id, quality, &head, at_s, start);
+        });
+        true
+    }
+
+    /// Load the row from `start_s` as a `?start=` slice opened DIRECTLY (no
+    /// `/ready` first), as a new row: what follows a head — its end reached with
+    /// no rest queued (`Player.svelte#finishHead`), or a seek past it
+    /// (`performSeek`'s head branch). The head and any rest queued behind it are
+    /// dropped at once, so the mixer cannot hand over to a rest opened for
+    /// another point while this opens. A finished file on the device (the row
+    /// fetched whole meanwhile) is still read first.
+    pub fn load_from(&self, id: &str, quality: Quality, start_s: f64) {
+        let inner = &self.inner;
+        let mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let row = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if inner.drop_head() {
+            let slot = inner.preloaded.lock().expect("preloaded poisoned");
+            if slot.is_none() {
+                inner.send(MixerCmd::InstallNext(None));
+            }
+        }
+        let loading = Arc::clone(inner);
+        let id = id.to_string();
+        let start_s = start_s.max(0.0);
+        inner.spawn_loader(format!("nz-from-{mark}"), move || {
+            let wanted = || {
+                !loading.stopped.load(Ordering::Relaxed)
+                    && mark == loading.load_gen.load(Ordering::SeqCst)
+            };
+            if !wanted() {
+                return;
+            }
+            match guarded_slice(&loading, &id, quality, start_s, &wanted) {
+                Ok(mut built) => {
+                    // A window of the track: its own length is not the track's,
+                    // which the app already shows.
+                    built.duration_s = None;
+                    loading.install_current(mark, &id, quality, built, Some(row));
+                }
+                Err(e) => {
+                    if mark == loading.load_gen.load(Ordering::SeqCst) {
+                        loading.fail(Some(&id), e);
+                    }
+                }
+            }
+        });
+    }
+
+    /// The voice `generation` was built from the current row's head (its load,
+    /// or a seek inside it): its `Ended` is the head running out, never the end
+    /// of the track.
+    pub fn head_voice(&self, generation: u64) -> Option<HeadVoice> {
+        let head = self.inner.head.lock().expect("head poisoned");
+        head.as_ref()
+            .filter(|head| head.voices.contains(&generation))
+            .map(|head| HeadVoice {
+                id: head.id.clone(),
+                quality: head.quality,
+                at_s: head.at,
+            })
+    }
+
+    /// The voice `generation` is the REST queued behind the current row's head:
+    /// its `Started` is the hand-over, not a new start of the row.
+    pub fn is_head_rest(&self, generation: u64) -> bool {
+        let head = self.inner.head.lock().expect("head poisoned");
+        head.as_ref()
+            .is_some_and(|head| head.rest == Some(generation))
     }
 
     /// Silences and drops every voice the mixer holds — the row it was playing,
@@ -588,6 +761,7 @@ impl Engine {
     /// (before the transport resumes the old voice) and again in `play_rows`.
     pub fn stop_current(&self) {
         self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
+        self.inner.drop_head();
         self.inner.clear_preloaded();
         self.inner.send(MixerCmd::InstallCurrent(None));
     }
@@ -603,6 +777,7 @@ impl Engine {
     /// setting (or for an episode) the mixer cuts as [`Engine::stop_current`].
     pub fn fade_out_current(&self) {
         self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
+        self.inner.drop_head();
         // The fading voice belongs to the MIXER now (it stops it when its ramp
         // ends, or when anything drops it): the next load must not stop its
         // decoder, or the ramp starves after the half second its ring holds.
@@ -755,6 +930,7 @@ impl Engine {
         };
         let load_mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let row_mark = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.drop_head();
         *inner.adopt.lock().expect("adopt poisoned") = Some(Adopt {
             id: id.to_string(),
             quality,
@@ -834,6 +1010,7 @@ impl Engine {
         // so the speaker played the old row while the queue named this one.
         self.inner.load_gen.fetch_add(1, Ordering::SeqCst);
         self.inner.row_gen.fetch_add(1, Ordering::SeqCst);
+        self.inner.drop_head();
         {
             // The voice left behind is NOT stopped here: the mixer keeps it as
             // its outgoing voice for the skip's ramp and stops it when the ramp
@@ -1002,7 +1179,10 @@ impl Engine {
         self.inner.store_meta(id, meta);
         if let Some((current, _)) = self.inner.now_playing()
             && current == id
+            && !self.inner.head_is_playing()
         {
+            // A head's voice keeps its own end (the hand-over point): moving
+            // it would play past the point its rest starts at.
             let end = trim::trim_for(meta.edges, None, meta.duration_s).end;
             self.inner.send(MixerCmd::SetCurrentEnd(end));
         }
@@ -1498,6 +1678,23 @@ impl Inner {
     fn run_seek(&self, mark: u64, id: &str, quality: Quality, target: f64) {
         let cancelled =
             || self.stopped.load(Ordering::Relaxed) || mark != self.load_gen.load(Ordering::SeqCst);
+        // Inside the head the row is playing from: its own bytes answer, no
+        // request, and the rest queued behind it stays queued (the web seeks
+        // the head's element in place).
+        if let Some((bytes, at, token)) = self.head_for_seek(id, target) {
+            match guarded_head(self, id, &bytes, target, at) {
+                Ok(built) if !cancelled() && self.note_head_voice(token, built.generation) => {
+                    self.land_seek(mark, id, quality, built);
+                }
+                Ok(built) => built.stop(),
+                Err(e) => {
+                    if !cancelled() {
+                        self.fail(Some(id), e);
+                    }
+                }
+            }
+            return;
+        }
         // A complete local file (the play cache, or a finished spool) is seeked
         // in place: no request at all.
         if local_path(self, id, quality).is_some() {
@@ -1639,6 +1836,169 @@ impl Inner {
                 }
             }
         });
+    }
+
+    /// Where a voice of `id` asked at `start` begins: the audio's own
+    /// beginning (its silence trim) when the person is not seeking past it
+    /// (`Player.svelte#loadTrack`: `e.start > 0.25 ? e.start : 0`).
+    fn start_of(&self, id: &str, start: Option<f64>) -> f64 {
+        let meta = self.meta_of(id);
+        let trim_start = meta
+            .edges
+            .and_then(|edges| edges.accepted(meta.duration_s))
+            .map(Edges::start_offset)
+            .unwrap_or(0.0);
+        let requested = start.unwrap_or(0.0).max(0.0);
+        if requested <= trim::MIN_TRIM_START_S {
+            requested.max(trim_start)
+        } else {
+            requested
+        }
+    }
+
+    /// Forgets the current row's head (a new row, a stop): its rest is no
+    /// longer wanted. `true` when there was one.
+    fn drop_head(&self) -> bool {
+        self.head.lock().expect("head poisoned").take().is_some()
+    }
+
+    /// The mixer is playing a voice built from the head right now.
+    fn head_is_playing(&self) -> bool {
+        let playing = self.shared.current_generation();
+        self.head
+            .lock()
+            .expect("head poisoned")
+            .as_ref()
+            .is_some_and(|head| head.voices.contains(&playing))
+    }
+
+    /// A seek of `id` to `target` that the head answers: the row is on its head
+    /// (the voice playing is one of the head's) and the target is before the
+    /// hand-over. The head's bytes, its hand-over point and its token.
+    fn head_for_seek(&self, id: &str, target: f64) -> Option<(Arc<[u8]>, f64, u64)> {
+        let playing = self.shared.current_generation();
+        let head = self.head.lock().expect("head poisoned");
+        head.as_ref()
+            .filter(|head| head.id == id && head.voices.contains(&playing) && target < head.at)
+            .map(|head| (Arc::clone(&head.bytes), head.at, head.token))
+    }
+
+    /// Records `generation` as a voice of the head `token`, BEFORE it is
+    /// installed (its `Started` and `Ended` are read against this). `false`
+    /// when that head is no longer the engine's.
+    fn note_head_voice(&self, token: u64, generation: u64) -> bool {
+        let mut head = self.head.lock().expect("head poisoned");
+        match head.as_mut() {
+            Some(head) if head.token == token => {
+                head.voices.push(generation);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The head `token` is still the engine's, its rest not queued yet, and
+    /// within its wait.
+    fn wants_rest(&self, token: u64) -> bool {
+        !self.stopped.load(Ordering::Relaxed)
+            && self
+                .head
+                .lock()
+                .expect("head poisoned")
+                .as_ref()
+                .is_some_and(|head| {
+                    head.token == token && head.rest.is_none() && Instant::now() < head.deadline
+                })
+    }
+
+    /// The loader of [`Engine::load_head`]: the head's voice, installed as the
+    /// row's own, then the rest of the row opened at the hand-over and queued
+    /// behind it.
+    #[allow(clippy::too_many_arguments)]
+    fn run_head(
+        &self,
+        mark: u64,
+        token: u64,
+        id: &str,
+        quality: Quality,
+        bytes: &Arc<[u8]>,
+        at: f64,
+        start: f64,
+    ) {
+        let wanted = || {
+            !self.stopped.load(Ordering::Relaxed) && mark == self.load_gen.load(Ordering::SeqCst)
+        };
+        if !wanted() {
+            return;
+        }
+        match guarded_head(self, id, bytes, start, at) {
+            Ok(built) => {
+                if !self.note_head_voice(token, built.generation) {
+                    built.stop();
+                    return;
+                }
+                self.install_current(mark, id, quality, built, Some(token));
+            }
+            Err(error) => {
+                // A head is only ever a shortcut: one the decoder refuses is
+                // dropped, and the row opens as it would have.
+                tracing::debug!(id, %error, "the head did not decode: opening the row");
+                self.drop_head();
+                match guarded_build(self, id, quality, None, Lane::User, true, &wanted) {
+                    Ok(built) => self.install_current(mark, id, quality, built, Some(token)),
+                    Err(e) => {
+                        if mark == self.load_gen.load(Ordering::SeqCst) {
+                            self.fail(Some(id), e);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        // The rest of the row, opened NOW at the point the head hands over: the
+        // person's own next sound, on the User lane.
+        let wants = || self.wants_rest(token);
+        if !wants() {
+            return;
+        }
+        match guarded_slice(self, id, quality, at, &wants) {
+            Ok(built) => self.queue_rest(token, id, quality, built),
+            // Not a verdict on the row: the head plays to its end, and that end
+            // continues at the same point (the app's `load_from`).
+            Err(error) => tracing::debug!(id, %error, "the rest behind the head did not open"),
+        }
+    }
+
+    /// Queues the rest as the mixer's next voice, so it takes over in the
+    /// buffer the head's voice reaches its end in. Under the preload record's
+    /// lock, like every change of the mixer's next voice ([`Inner::install_next`]),
+    /// but never recorded there: it is not a row a skip may promote.
+    fn queue_rest(&self, token: u64, id: &str, quality: Quality, built: Built) {
+        let _slot = self.preloaded.lock().expect("preloaded poisoned");
+        let mut head = self.head.lock().expect("head poisoned");
+        let wanted = !self.stopped.load(Ordering::Relaxed)
+            && head.as_ref().is_some_and(|head| {
+                head.token == token && head.rest.is_none() && Instant::now() < head.deadline
+            });
+        let Some(head) = head.as_mut().filter(|_| wanted) else {
+            // Too late (the web's 8 s), or the row moved on: the head keeps
+            // playing to its end, which continues at the same point.
+            tracing::debug!(id, "the rest behind the head was abandoned");
+            built.stop();
+            return;
+        };
+        head.rest = Some(built.generation);
+        self.info.insert(
+            built.generation,
+            VoiceInfoEntry {
+                id: id.to_string(),
+                quality,
+                start_s: built.position_s,
+                // A window of the track: the app keeps the track's own length.
+                duration_s: None,
+            },
+        );
+        self.send(MixerCmd::InstallNext(Some(built.consumer)));
     }
 
     fn poll_wait(&self, total: Duration) -> bool {
@@ -1821,6 +2181,60 @@ fn guarded_build(
     })
 }
 
+/// [`guarded_build`] of a `?start=` slice opened directly on the User lane
+/// ([`build_at_mode`]'s `direct`), with a panic turned into an error.
+fn guarded_slice(
+    inner: &Inner,
+    id: &str,
+    quality: Quality,
+    start_s: f64,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Built, EngineError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        build_at_mode(
+            inner,
+            id,
+            quality,
+            Some(start_s),
+            Lane::User,
+            true,
+            wanted,
+            true,
+        )
+    }))
+    .unwrap_or_else(|_| {
+        Err(EngineError::Decode(
+            "ouverture interrompue : fichier abîmé".into(),
+        ))
+    })
+}
+
+/// A voice from a head's bytes at `start_s`, stopping at `at_s`, with a panic
+/// turned into an error (the bytes are a file the engine did not write).
+fn guarded_head(
+    inner: &Inner,
+    id: &str,
+    bytes: &Arc<[u8]>,
+    start_s: f64,
+    at_s: f64,
+) -> Result<Built, EngineError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let prepared = decode::prepare(
+            Box::new(std::io::Cursor::new(Arc::clone(bytes))),
+            start_s,
+            inner.mix_rate(),
+            None,
+            true,
+        )?;
+        finish_as(inner, prepared, id, start_s, false, Some(at_s))
+    }))
+    .unwrap_or_else(|_| {
+        Err(EngineError::Decode(
+            "ouverture interrompue : fichier abîmé".into(),
+        ))
+    })
+}
+
 /// Open the best source for this request and prepare the decoder. `wait` makes
 /// a source that cannot answer a seek yet be awaited (the seek policy); a
 /// prefetch never waits.
@@ -1833,23 +2247,25 @@ fn build_at(
     wait: bool,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Built, EngineError> {
-    // The trim start is the audio's own beginning when the person is not
-    // seeking past it (`Player.svelte#loadTrack`: `e.start > 0.25 ? e.start : 0`).
-    let meta = inner.meta_of(id);
-    let trim = trim::Trim {
-        start: meta
-            .edges
-            .and_then(|edges| edges.accepted(meta.duration_s))
-            .map(Edges::start_offset)
-            .unwrap_or(0.0),
-        end: None,
-    };
-    let requested = start.unwrap_or(0.0).max(0.0);
-    let begin = if requested <= trim::MIN_TRIM_START_S {
-        requested.max(trim.start)
-    } else {
-        requested
-    };
+    build_at_mode(inner, id, quality, start, lane, wait, wanted, false)
+}
+
+/// [`build_at`], with `direct` opening a network body at `start` as a
+/// `?start=` slice straight away — no `/ready` first. Only for a caller that
+/// KNOWS the server can slice the title: the rest of a head, whose existence
+/// proves the archive ([`Engine::load_head`], [`Engine::load_from`]).
+#[allow(clippy::too_many_arguments)]
+fn build_at_mode(
+    inner: &Inner,
+    id: &str,
+    quality: Quality,
+    start: Option<f64>,
+    lane: Lane,
+    wait: bool,
+    wanted: &dyn Fn() -> bool,
+    direct: bool,
+) -> Result<Built, EngineError> {
+    let begin = inner.start_of(id, start);
     let target = (begin > 0.001).then_some(begin);
     // 0. The whole track, already in memory (the phone's next row): neither the
     // disk nor the link, and a seek is a seek in the same bytes.
@@ -1902,7 +2318,13 @@ fn build_at(
         // the title the person resumed. The whole body starts the server's
         // download; its head is decoded away up to the target below.
         let mut whole_then_skip = false;
-        let ready = if target.is_some() {
+        let ready = if direct && target.is_some() {
+            // The caller knows the server slices this title (`?start=`).
+            Some(crate::source::StreamReady {
+                offset: true,
+                ..Default::default()
+            })
+        } else if target.is_some() {
             let ready = inner.opener.ready(id, quality)?;
             if !ready.ready && !ready.offset && !ready.streaming && wait {
                 whole_then_skip = true;
@@ -2040,6 +2462,21 @@ fn finish(
     position_s: f64,
     sliced: bool,
 ) -> Result<Built, EngineError> {
+    finish_as(inner, prepared, id, position_s, sliced, None)
+}
+
+/// [`finish`]; `head_end` makes the voice a HEAD's ([`Engine::load_head`]):
+/// it stops at that point whatever the track's own bounds say, never fades
+/// (its end is a hand-over, not the end of a track), and reports no length of
+/// its own — six seconds are not the track's.
+fn finish_as(
+    inner: &Inner,
+    prepared: decode::Prepared,
+    id: &str,
+    position_s: f64,
+    sliced: bool,
+    head_end: Option<f64>,
+) -> Result<Built, EngineError> {
     let duration_s = prepared.duration_s;
     let meta = inner.meta_of(id);
     // The bounds this voice may skip: a trim end only when the file plays past
@@ -2057,14 +2494,15 @@ fn finish(
         Arc::clone(&inner.settings),
         meta.podcast,
     )?;
+    let head = head_end.is_some();
     consumer.set_meta(VoiceMeta {
-        end_s: trim.end,
+        end_s: head_end.or(trim.end),
         // A slice: the track's own length (the slice is shorter, and the
         // trim's window is measured in the track's media time). A whole file:
-        // its own length (`voice_duration`).
-        duration_s: voice_duration(sliced, meta.duration_s, duration_s),
+        // its own length (`voice_duration`). A head: the track's.
+        duration_s: voice_duration(sliced || head, meta.duration_s, duration_s),
         loudness: meta.loudness,
-        allows_fade: !meta.podcast,
+        allows_fade: !meta.podcast && !head,
         allows_speed: meta.podcast,
         file_s: duration_s,
     });
@@ -2077,7 +2515,7 @@ fn finish(
         status,
         generation,
         position_s,
-        duration_s,
+        duration_s: if head { None } else { duration_s },
     })
 }
 

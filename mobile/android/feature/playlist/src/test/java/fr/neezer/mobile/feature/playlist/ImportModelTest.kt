@@ -43,4 +43,24 @@ class ImportModelTest {
         assertTrue(toasts.toString(), toasts.any { it.startsWith("Playlist enregistrée") })
         scope.cancel()
     }
+
+    /** « Télécharger la liste » over the matched titles: the web's one request, its toast. */
+    @Test
+    fun the_matched_titles_are_archived_in_one_lot() = runTest {
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val service = FakePlaylistService()
+        val toasts = mutableListOf<String>()
+        val model = ImportModel(service, FakePlayer(), scope, Dispatchers.Unconfined) { toasts += it }
+        model.onLink("https://open.spotify.com/playlist/abc")
+        model.submit()
+        advanceUntilIdle()
+
+        model.archiveAll()
+        model.archiveAll() // a double tap sends once
+        advanceUntilIdle()
+        assertEquals(listOf(listOf("t0", "t1")), service.archived)
+        assertEquals(listOf("Téléchargement de 2 titres lancé"), toasts)
+        assertEquals(false, model.state.value.archiving)
+        scope.cancel()
+    }
 }

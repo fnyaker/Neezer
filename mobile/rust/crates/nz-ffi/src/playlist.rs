@@ -242,6 +242,26 @@ pub struct PlaylistMembersWrite {
     pub denied: bool,
 }
 
+/// What ONE lot of « Télécharger la liste » answered (`POST /api/download`).
+#[derive(uniffi::Record, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ArchiveLot {
+    pub queued: u32,
+    /// Ids the server's full archive queue refused.
+    pub dropped: u32,
+    /// The queue is full: the next lot would be refused too.
+    pub busy: bool,
+}
+
+impl From<core::ArchiveLot> for ArchiveLot {
+    fn from(lot: core::ArchiveLot) -> Self {
+        ArchiveLot {
+            queued: lot.queued,
+            dropped: lot.dropped,
+            busy: lot.busy,
+        }
+    }
+}
+
 /// What changed on the server since the page was read (`/playlist/<id>/version`).
 #[derive(uniffi::Record, Debug, Clone, PartialEq)]
 pub struct PlaylistVersionProbe {
@@ -565,6 +585,31 @@ fn order(core: &Arc<core_type::Core>, answer: core::Order) -> PlaylistOrder {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Screens {
+    /// The ids « Télécharger la liste » sends for an open playlist: its whole
+    /// list (never the filtered view), Deezer titles only — **0 requests**.
+    /// Empty when the page is not open.
+    pub fn playlist_archive_refs(&self, id: String) -> Vec<String> {
+        self.core().playlist_archive_refs(&id).unwrap_or_default()
+    }
+
+    /// The same rule over rows the screen holds (an import's matches).
+    pub fn archive_refs(&self, rows: Vec<TrackRow>) -> Vec<String> {
+        let rows: Vec<nz_core::lists::Row> = rows.into_iter().map(Into::into).collect();
+        core::archive_refs(&rows)
+    }
+
+    /// `POST /api/download {ids, why: "bulk"}` — ONE lot (at most
+    /// `nz_core::playlist::ARCHIVE_LOT` ids, Kotlin's `ARCHIVE_LOT`). An empty
+    /// lot costs no request.
+    pub async fn archive_tracks(&self, ids: Vec<String>) -> Result<ArchiveLot, NzError> {
+        let lot = self
+            .core()
+            .archive_tracks(&ids)
+            .await
+            .map_err(NzError::from)?;
+        Ok(lot.into())
+    }
+
     /// The page this device kept for `id` — disk only, **0 requests**. `None` the
     /// first time, which is the one moment the screen has nothing to paint.
     pub fn cached_playlist(&self, id: String) -> Option<PlaylistData> {

@@ -51,6 +51,7 @@
 
 mod fault;
 mod flow;
+mod head;
 mod listen;
 mod persist;
 mod quality;
@@ -658,6 +659,15 @@ pub struct Player {
     warmer: warm::Warmer,
     /// The next row's encoded bytes, in memory (`ram.rs`).
     ram: Arc<ram::NextInRam>,
+    /// The row playing from its HEAD, until the rest takes over (`head.rs`).
+    /// While it is set the engine's second voice is that rest, so the next
+    /// row is neither preloaded nor warmed (the web: the hand-over owns the
+    /// idle element, and `needLink` makes every preload step aside).
+    head: Mutex<Option<HeadPlay>>,
+    /// Rows started from their head, and heads handed over to their rest: a
+    /// test's counts, never reset.
+    heads_played: AtomicU64,
+    heads_handed_over: AtomicU64,
     /// The listens, sent off the skip's path (`listen.rs`).
     listens: Arc<ListenOutbox>,
     /// Queue documents written to the database, and the periodic checks that
@@ -668,6 +678,14 @@ pub struct Player {
     /// the worker may still be finishing its own save, and an older document
     /// written last would be what the next launch restores.
     persisting: Mutex<()>,
+}
+
+/// The row whose HEAD is playing (`Player::load`, `head.rs`), and the rung its
+/// rest opens at.
+#[derive(Clone, Debug)]
+struct HeadPlay {
+    id: String,
+    quality: nz_audio::Quality,
 }
 
 /// The locked state: the machine, its settings and what the snapshot carries.
@@ -1093,6 +1111,9 @@ impl Player {
             rebuffers: AtomicU64::new(0),
             route: Mutex::new(AudioRoute::default()),
             start: Instant::now(),
+            head: Mutex::new(None),
+            heads_played: AtomicU64::new(0),
+            heads_handed_over: AtomicU64::new(0),
             warmer: {
                 let jobs = warm_jobs;
                 warm::Warmer::new(
@@ -2020,8 +2041,30 @@ impl Player {
                 machine.pending_load = Some(reference.clone());
                 machine.pending_start = position;
             }
-            self.engine.seek(position);
+            let on_head = self
+                .lock_head()
+                .as_ref()
+                .filter(|head| head.id == reference)
+                .cloned();
+            match on_head {
+                // The head only holds the first seconds: a seek past it leaves
+                // for the stream AT the target, in one request (`?start=`), no
+                // chase (`Player.svelte#performSeek`). The head's voice and its
+                // rest are dropped; their late events are below the floor.
+                Some(head) if position > head::SEEK_LEAVES_S => {
+                    *self.lock_head() = None;
+                    self.stop_generation
+                        .store(self.engine.max_generation(), Ordering::SeqCst);
+                    self.engine.load_from(&reference, head.quality, position);
+                }
+                // Inside the head (or not on one): the engine's plan — inside
+                // the head, its own bytes answer and the rest stays queued.
+                _ => self.engine.seek(position),
+            }
         } else {
+            // A new open of a row: whatever head was playing belongs to the
+            // row left behind (`cancelHeadHandover`), the engine drops it too.
+            *self.lock_head() = None;
             let quality = self.effective_quality();
             {
                 let mut machine = self.lock();
@@ -2107,7 +2150,16 @@ impl Player {
                 tracing::debug!(id = %reference, "superseded while priming: not opened");
                 return;
             }
-            if !promoted {
+            // A cold tap that starts from silence on a row whose HEAD is on the
+            // device, nothing better being there: it sounds from the head at
+            // once and the engine opens the rest behind it. Never a paused load
+            // (nothing is heard; the stream opens as before), never a resume
+            // past the start, never a crossfade's incoming (those are preloads).
+            let headed = !promoted
+                && autoplay
+                && start
+                && self.load_from_head(entry, &reference, audio_quality);
+            if !promoted && !headed {
                 self.engine.load(
                     &reference,
                     audio_quality,
@@ -2132,6 +2184,62 @@ impl Player {
         tracing::debug!(id = %reference, autoplay, position, at = now, "load");
     }
 
+    /// Starts `entry` from its head (`head.rs`) when one is on the device and
+    /// the engine has nothing better for it. `false` (nothing done) otherwise:
+    /// the caller loads the row as usual.
+    ///
+    /// Only a catalogue title longer than its head: an upload, an episode or a
+    /// YouTube hit has no head (`playcache.js#streamable`), and a title shorter
+    /// than six seconds is all head — it would hand over to a slice past its
+    /// end.
+    fn load_from_head(&self, entry: &Entry, reference: &str, quality: nz_audio::Quality) -> bool {
+        if entry.is_podcast() || entry.is_local() || entry.is_youtube() {
+            return false;
+        }
+        if f64::from(entry.duration) <= head::HEAD_SECONDS {
+            return false;
+        }
+        let Some(bytes) = head::read(self.core.cache(), reference) else {
+            return false;
+        };
+        let size = bytes.len();
+        if !self.engine.load_head(
+            reference,
+            quality,
+            bytes,
+            head::HANDOVER_S,
+            head::HANDOVER_WAIT,
+        ) {
+            return false;
+        }
+        *self.lock_head() = Some(HeadPlay {
+            id: reference.to_owned(),
+            quality,
+        });
+        self.heads_played.fetch_add(1, Ordering::SeqCst);
+        tracing::debug!(id = %reference, bytes = size, "the row starts on its head");
+        true
+    }
+
+    /// The row playing is on its head, its rest not heard yet.
+    fn on_head(&self) -> bool {
+        self.lock_head().is_some()
+    }
+
+    /// Rows started from their head and heads handed over to their rest (a
+    /// test's counts).
+    #[cfg(test)]
+    pub(crate) fn head_counts(&self) -> (u64, u64) {
+        (
+            self.heads_played.load(Ordering::SeqCst),
+            self.heads_handed_over.load(Ordering::SeqCst),
+        )
+    }
+
+    fn lock_head(&self) -> MutexGuard<'_, Option<HeadPlay>> {
+        self.head.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     /// Offers the rows after the one being heard to the warmer: cheap when the
     /// plan did not change, which is every job but a track change or an edit.
     fn offer_warm(&self) {
@@ -2148,8 +2256,13 @@ impl Player {
                     .skip(index as usize + 1)
                     .take(crate::settings::PREFETCH_MAX as usize)
                     .filter(|entry| !entry.is_podcast())
-                    .filter_map(|entry| entry.reference().map(str::to_owned))
-                    .map(|id| warm::Wanted { id })
+                    .filter_map(|entry| {
+                        let head = !entry.is_local() && !entry.is_youtube();
+                        entry.reference().map(|id| warm::Wanted {
+                            id: id.to_owned(),
+                            head,
+                        })
+                    })
                     .collect()
             };
             let current = machine
@@ -2159,8 +2272,10 @@ impl Player {
                 .map(str::to_owned);
             (rows, current, self.quality_locked(&machine))
         };
-        // The SPA's `get(playable)`: the row being heard has its voice.
-        let playable = current.is_some() && self.engine.current_id() == current;
+        // The SPA's `get(playable)`: the row being heard has its voice — and is
+        // not on its head, whose rest is the person's own next sound
+        // (`netyield#needLink`: a preload steps aside until the swap).
+        let playable = current.is_some() && self.engine.current_id() == current && !self.on_head();
         self.warmer.offer(
             rows,
             api_quality(to_audio_quality(quality)),
@@ -2234,8 +2349,12 @@ impl Player {
             .is_some_and(|sleep| sleep.at_end_of_track())
     }
 
-    /// Lets the engine's second voice go, if it holds one.
+    /// Lets the engine's second voice go, if it holds one. Not while the row
+    /// is on its head: that voice is the rest of THIS row.
     fn drop_next_voice(&self) {
+        if self.on_head() {
+            return;
+        }
         if self.engine.preloaded_id().is_some() || self.engine.preloading_id().is_some() {
             self.engine.clear_next();
         }
@@ -2265,6 +2384,11 @@ impl Player {
     /// before they land plays the silence the trim exists to remove — D6's own
     /// measured rule).
     fn preload(&self, next: Option<&Entry>, work: &mut Work) {
+        // On its head the engine's second voice is the rest of the row: the
+        // next row is preloaded once the rest takes over (`ensure_preload`).
+        if self.on_head() {
+            return;
+        }
         // No next row any more (« Vider la file », the last row), or a sleep
         // timer that stops at the end of this one (`sleepStopsAtTrackEnd`): the
         // voice queued for the next row must go, or the mixer hands over to it —
@@ -2746,6 +2870,31 @@ impl Player {
                     );
                     return;
                 }
+                // The rest behind a head took over, in the buffer the head
+                // ended in: the same row, going on — not a restart, not a new
+                // first sound (`startHeadHandover`'s swap).
+                if self.engine.is_head_rest(generation) {
+                    *self.lock_head() = None;
+                    self.heads_handed_over.fetch_add(1, Ordering::SeqCst);
+                    self.target.store(NO_TARGET, Ordering::SeqCst);
+                    self.playing.store(true, Ordering::SeqCst);
+                    {
+                        let mut machine = self.lock();
+                        machine.state.set_position(position_s);
+                        machine.bump();
+                    }
+                    tracing::debug!(id = %id, position_s, "head handed over to the stream");
+                    self.ensure_preload(work);
+                    self.emit_change();
+                    return;
+                }
+                // The engine opened the row without its head after all (the
+                // head did not decode): nothing is waiting for a hand-over.
+                if self.lock_head().as_ref().is_some_and(|head| head.id == id)
+                    && self.engine.head_voice(generation).is_none()
+                {
+                    *self.lock_head() = None;
+                }
                 if let Some(duration) = duration_s {
                     self.duration.store(duration.to_bits(), Ordering::SeqCst);
                 }
@@ -2782,6 +2931,27 @@ impl Player {
                 };
                 if current.as_deref() != Some(id.as_str()) {
                     tracing::debug!(id = %id, "an end for a row the machine no longer names");
+                    return;
+                }
+                // The HEAD ran out with no rest queued behind it (it did not
+                // open in time): not the end of the track — it goes on from
+                // where the head stops, through `?start=` (`finishHead`).
+                if let Some(head) = self.engine.head_voice(generation)
+                    && head.id == id
+                {
+                    *self.lock_head() = None;
+                    self.stop_generation
+                        .store(self.engine.max_generation(), Ordering::SeqCst);
+                    {
+                        let mut machine = self.lock();
+                        machine.pending_load = Some(id.clone());
+                        machine.pending_start = head.at_s;
+                        machine.state.set_position(head.at_s);
+                        machine.bump();
+                    }
+                    self.target.store(head.at_s.to_bits(), Ordering::SeqCst);
+                    tracing::debug!(id = %id, at = head.at_s, "head kept to its end: the stream goes on from it");
+                    self.engine.load_from(&id, head.quality, head.at_s);
                     return;
                 }
                 self.playing.store(false, Ordering::SeqCst);

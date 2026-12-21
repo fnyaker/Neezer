@@ -66,4 +66,28 @@ class LibrarySortSheetTest {
         assertEquals(listOf(FavoriteSort.Added), picked)
         rule.onNodeWithText("Trier les favoris").assertDoesNotExist()
     }
+
+    /**
+     * « Téléchargés » sorts through the same door and the same sheet, named for
+     * what it sorts, and the choice goes to THAT leaf (`TrackBrowser`'s select).
+     */
+    @Test
+    fun theDownloadsDoorSortsTheDownloads() {
+        val picked = mutableListOf<Pair<LibraryLeaf, FavoriteSort>>()
+        rule.setContent {
+            NzTheme {
+                LibraryScreen(
+                    state = LibraryModel.State(
+                        leaf = LibraryLeaf.Downloaded,
+                        downloaded = ScreenState.Ready(FakeRows(LibraryFixtures.rows(5))),
+                    ),
+                    actions = LibraryActions(sortLeaf = { leaf, sort -> picked += leaf to sort }),
+                )
+            }
+        }
+        rule.onNodeWithContentDescription("Trier les téléchargements — Ordre d'origine, croissant").performClick()
+        rule.onNodeWithText("Trier les téléchargements").assertIsDisplayed()
+        rule.onNode(hasText("Titre") and hasClickAction()).performClick()
+        assertEquals(listOf(LibraryLeaf.Downloaded to FavoriteSort.Title), picked)
+    }
 }
