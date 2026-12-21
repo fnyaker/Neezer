@@ -919,7 +919,8 @@ system caller, so AOSP's `LockTaskController` enters PINNED with no prompt and r
 `canMoveTaskToBack` and the root's finish), checks `mLockTaskModeState=PINNED` in `dumpsys activity
 activities` before the crawl, and lifts it after. `hw.mainKeys=yes` on the AVD was tried first and
 does nothing on this image (run 50727683523: `qemu.hw.mainkeys` empty, the five presses still there,
-red). A crawl that leaves names the bar presses in its cause. A run is
+red). Pinned, run 50731057856 is `monkey=ok events=3000 crashes=0 anrs=0`, 247 s. `am task lock`'s own
+line says « not in lockTaskMode »: it answers before the pin lands, so `dumpsys` is the check. A crawl that leaves names the bar presses in its cause. A run is
 red on ANY record the crash buffer attributes to our process (`FATAL EXCEPTION`, `Fatal signal`,
 `UnsatisfiedLinkError`, `dlopen failed`), any `ANR in fr.neezer.mobile`, Monkey's own `// CRASH:` /
 `// NOT RESPONDING:`, a `pidof` that came back empty, or a resumed activity that is not the app — and

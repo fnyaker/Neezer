@@ -1581,7 +1581,6 @@ dependencies = [
  "symphonia",
  "symphonia-adapter-libopus",
  "tokio",
- "tracing",
  "trainer",
 ]
 
@@ -1659,7 +1658,6 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1684,7 +1682,6 @@ dependencies = [
  "nz-droid-audio",
  "nz-lan",
  "rustls-platform-verifier",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uniffi",
@@ -1727,10 +1724,7 @@ version = "0.1.0"
 dependencies = [
  "nz-api",
  "nz-cache",
- "nz-model",
  "serde",
- "serde_json",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -1747,7 +1741,6 @@ dependencies = [
  "nz-player",
  "reqwest",
  "rubato",
- "serde",
  "serde_json",
  "symphonia",
  "symphonia-adapter-libopus",

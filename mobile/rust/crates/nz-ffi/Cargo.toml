@@ -28,7 +28,6 @@ nz-lan = { workspace = true }
 nz-droid-audio = { path = "../nz-droid-audio" }
 uniffi = { workspace = true }
 tokio = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

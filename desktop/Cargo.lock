@@ -4673,7 +4673,6 @@ dependencies = [
  "symphonia",
  "symphonia-adapter-libopus",
  "tokio",
- "tracing",
  "trainer",
 ]
 
@@ -4772,10 +4771,7 @@ dependencies = [
  "nz-api",
  "nz-audio",
  "nz-cache",
- "nz-model",
  "serde",
- "serde_json",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -4792,7 +4788,6 @@ dependencies = [
  "nz-player",
  "reqwest",
  "rubato",
- "serde",
  "serde_json",
  "symphonia",
  "symphonia-adapter-libopus",

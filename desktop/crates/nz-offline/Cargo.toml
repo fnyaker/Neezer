@@ -20,16 +20,10 @@ publish.workspace = true
 [dependencies]
 nz-api = { path = "../nz-api" }
 nz-cache = { path = "../nz-cache" }
-# SC0's four "for later" entries. `serde` is the labels' own derive; `nz-model`,
-# `serde_json` and `thiserror` are still unused after SC4 and are kept on
-# purpose: removing one rewrites this package's entry in the shared
-# `desktop/Cargo.lock`, and that file belongs to no lot (`mobile.md`, "Worker
-# rules" 2 and 3). Trimming them is a lockfile change for a later lot.
-nz-model = { path = "../nz-model" }
+# `serde` is the labels' own derive. SC0's other "for later" entries
+# (`nz-model`, `serde_json`, `thiserror`) were never used and are gone.
 tokio = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

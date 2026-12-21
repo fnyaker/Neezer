@@ -26,7 +26,6 @@ nz-cache = { path = "../nz-cache" }
 nz-model = { path = "../nz-model" }
 nz-player = { path = "../nz-player" }
 tokio = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 symphonia = { workspace = true }
 # The guest's chunk decoder registers symphonia's Opus decoder by its
