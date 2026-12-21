@@ -36,7 +36,6 @@ symphonia = { workspace = true }
 symphonia-adapter-libopus = { workspace = true }
 rubato = { workspace = true }
 tokio = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 # Only the acceptance bench (`analysis.rs`, its test module) plays through the

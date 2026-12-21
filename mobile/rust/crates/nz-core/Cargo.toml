@@ -34,7 +34,6 @@ rhythm = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 # The journal's level filter (`core::platform::journal_filter`). The same crate
 # and the same two features `paranoid-android` already builds into the `.so`
