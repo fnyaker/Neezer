@@ -7,6 +7,7 @@
 
 import collections
 import contextlib
+import threading
 import unittest
 import uuid
 
@@ -31,11 +32,19 @@ from .apitestbase import ApiTestBase
 
 @contextlib.contextmanager
 def count_statements():
+    """The statements THIS thread runs (the test client answers in it).
+
+    A background worker's write landing in the window is not the route's: on a
+    loaded CI runner one added `INSERT ×2, UPDATE ×1` to the 4 000-title read
+    (run of f7d82414, 14 > 12), the same guard as test_admin_users.
+    """
     counts = collections.Counter()
     original = peewee.Database.execute_sql
+    mine = threading.get_ident()
 
     def execute_sql(self, sql, *args, **kwargs):
-        counts[sql.split(None, 1)[0].upper()] += 1
+        if threading.get_ident() == mine:
+            counts[sql.split(None, 1)[0].upper()] += 1
         return original(self, sql, *args, **kwargs)
 
     peewee.Database.execute_sql = execute_sql
