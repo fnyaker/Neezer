@@ -70,6 +70,9 @@ data class ClipSelection(
     fun centred(fraction: Double): ClipSelection =
         copy(viewStart = fraction.coerceIn(0.0, 1.0) * total - visSpan / 2).clampedView()
 
+    /** The window dragged by [delta] seconds from where it was grabbed (« Fichier complet », zoomed in). */
+    fun panned(from: Double, delta: Double): ClipSelection = copy(viewStart = from - delta).clampedView()
+
     /** What a press at [t] holds: an edge within [slop] seconds, the inside, or nothing. */
     fun grab(t: Double, slop: Double): Grab {
         val toStart = abs(t - start)

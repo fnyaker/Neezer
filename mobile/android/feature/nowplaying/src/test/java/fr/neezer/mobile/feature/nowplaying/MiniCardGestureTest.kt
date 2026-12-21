@@ -11,6 +11,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -67,6 +69,7 @@ class MiniCardGestureTest {
                                 .fillMaxWidth()
                                 .height(64.dp)
                                 .testTag(CARD)
+                                .semantics { contentDescription = "Lecteur" }
                                 .clickable { taps++ }
                                 .miniCardGestures(
                                     swipe = swipe,
@@ -93,11 +96,11 @@ class MiniCardGestureTest {
             val sx = if (dxDp == 0f) 0f else Math.signum(dxDp) * slop
             val sy = if (dyDp == 0f) 0f else Math.signum(dyDp) * slop
             down(center)
-            advanceEventTime(stepMs)
-            moveBy(Offset(sx, sy))
+            // `moveBy` itself advances the clock: `delayMillis` IS the step (an
+            // `advanceEventTime` beside it made a "flick" three times slower).
+            moveBy(Offset(sx, sy), delayMillis = stepMs)
             repeat(steps) {
-                advanceEventTime(stepMs)
-                moveBy(Offset(dxDp.dp.toPx() / steps, dyDp.dp.toPx() / steps))
+                moveBy(Offset(dxDp.dp.toPx() / steps, dyDp.dp.toPx() / steps), delayMillis = stepMs)
             }
             up()
         }

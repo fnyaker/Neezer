@@ -344,7 +344,7 @@ private fun FullPane(
     ) {
         // The web's « Fichier complet » draws the timeline too, and previews the
         // whole title from the playhead.
-        WaveCard(clip = state.clip, actions = actions, wide = wide)
+        WaveCard(clip = state.clip, actions = actions, wide = wide, inClip = false)
         val what = if (state.podcast) "Épisode complet" else "Titre complet"
         val length = model.row.durationS.toInt()
         Text(

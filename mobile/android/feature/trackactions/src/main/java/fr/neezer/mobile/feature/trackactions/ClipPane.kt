@@ -83,7 +83,7 @@ internal fun ClipPane(
 ) {
     val selection = clip.selection
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NzSpacing.s)) {
-        WaveCard(clip = clip, actions = actions, wide = wide)
+        WaveCard(clip = clip, actions = actions, wide = wide, inClip = true)
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -114,10 +114,11 @@ internal fun ClipPane(
  * The timeline card both previewing tabs draw (`ShareSheet.svelte`'s
  * `.wave-wrap` and `.wave-tools`, shown for « Extrait » AND « Fichier
  * complet »): the waveform, the overview strip, « Pré-écoute », the playhead's
- * time, zoom and « Ajuster à la sélection ».
+ * time and zoom. The clip itself (the shade, its handles, « Ajuster à la
+ * sélection ») is drawn and dragged [inClip] only: the whole file has none.
  */
 @Composable
-internal fun WaveCard(clip: ShareSheetModel.Clip, actions: ShareSheetActions, wide: Boolean) {
+internal fun WaveCard(clip: ShareSheetModel.Clip, actions: ShareSheetActions, wide: Boolean, inClip: Boolean) {
     val colors = Sillon.colors
     val selection = clip.selection
     Column(
@@ -129,13 +130,13 @@ internal fun WaveCard(clip: ShareSheetModel.Clip, actions: ShareSheetActions, wi
         verticalArrangement = Arrangement.spacedBy(NzSpacing.s),
     ) {
         Box {
-            Timeline(clip = clip, onSelection = actions.setSelection, onCursor = actions.setCursor)
+            Timeline(clip = clip, inClip = inClip, onSelection = actions.setSelection, onCursor = actions.setCursor)
             when {
                 clip.waveLoading -> WaveNote("Analyse de l'audio…")
                 clip.waveError -> WaveNote("Forme d'onde indisponible.")
             }
         }
-        Overview(clip = clip, onSelection = actions.setSelection)
+        Overview(clip = clip, inClip = inClip, onSelection = actions.setSelection)
         Row(verticalAlignment = Alignment.CenterVertically) {
             NzIconButton(
                 glyph = if (clip.previewing) NzGlyph.Pause else NzGlyph.Play,
@@ -145,7 +146,7 @@ internal fun WaveCard(clip: ShareSheetModel.Clip, actions: ShareSheetActions, wi
                 size = 18.dp,
             )
             Text(
-                nzDuration((clip.cursor ?: selection.start).roundToInt()),
+                nzDuration((clip.cursor ?: if (inClip) selection.start else 0.0).roundToInt()),
                 style = Sillon.type.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.dim,
             )
@@ -164,7 +165,7 @@ internal fun WaveCard(clip: ShareSheetModel.Clip, actions: ShareSheetActions, wi
                 enabled = selection.canZoomIn,
                 size = 18.dp,
             )
-            Box(
+            if (inClip) Box(
                 modifier = Modifier
                     .sizeIn(minHeight = NzMinTouchTarget)
                     .clickable(role = Role.Button) { actions.setSelection(selection.fitted()) }
@@ -239,6 +240,7 @@ private fun androidx.compose.foundation.layout.RowScope.Bound(
 @Composable
 private fun Timeline(
     clip: ShareSheetModel.Clip,
+    inClip: Boolean,
     onSelection: (ClipSelection) -> Unit,
     onCursor: (Double) -> Unit,
 ) {
@@ -257,10 +259,10 @@ private fun Timeline(
             .height(WAVE_HEIGHT)
             .alpha(if (clip.waveLoading) 0.25f else 1f)
             .semantics {
-                contentDescription = "Extrait"
-                stateDescription = "de ${nzDuration(selection.start.roundToInt())} à ${nzDuration(selection.end.roundToInt())}"
+                contentDescription = if (inClip) "Extrait" else "Forme d'onde"
+                if (inClip) stateDescription = "de ${nzDuration(selection.start.roundToInt())} à ${nzDuration(selection.end.roundToInt())}"
             }
-            .pointerInput(Unit) {
+            .pointerInput(inClip) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val width = size.width.toFloat().coerceAtLeast(1f)
@@ -301,6 +303,12 @@ private fun Timeline(
                         moved = true
                         change.consume()
                         val view = current
+                        if (!inClip) {
+                            // The whole file: a drag moves the window, once zoomed in.
+                            val dragged = (change.position.x - down.position.x) / width * start.visSpan
+                            select(view.panned(start.viewStart, dragged))
+                            continue
+                        }
                         select(
                             when (grab) {
                                 ClipSelection.Grab.Start -> view.withStart(t)
@@ -333,7 +341,7 @@ private fun Timeline(
             }
             val h = (p * waveH * 0.86f).coerceAtLeast(2.dp.toPx())
             val tc = (t0 + t1) / 2
-            val inside = tc >= selection.start && tc <= selection.end
+            val inside = !inClip || (tc >= selection.start && tc <= selection.end)
             val color = when {
                 !inside -> colors.tx.copy(alpha = 0.16f)
                 played != null && tc <= played -> colors.acMark
@@ -368,10 +376,10 @@ private fun Timeline(
         val xe = (selection.fraction(selection.end) * w).toFloat()
         val left = xs.coerceAtLeast(0f)
         val right = xe.coerceAtMost(w)
-        if (right > left) drawRect(colors.tx.copy(alpha = 0.06f), Offset(left, 0f), Size(right - left, waveH))
+        if (inClip && right > left) drawRect(colors.tx.copy(alpha = 0.06f), Offset(left, 0f), Size(right - left, waveH))
         val grip = 10.dp.toPx()
         val gripH = 28.dp.toPx()
-        listOf(xs to true, xe to false).forEach { (hx, isStart) ->
+        if (inClip) listOf(xs to true, xe to false).forEach { (hx, isStart) ->
             if (hx < -grip || hx > w + grip) return@forEach
             drawRect(colors.tx, Offset(hx - 1.dp.toPx(), 0f), Size(2.dp.toPx(), waveH))
             val gx = if (isStart) hx - grip + 1.dp.toPx() else hx - 1.dp.toPx()
@@ -420,7 +428,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRuler(
 
 /** The whole file, the clip on it, and the visible window: drag to move the window. */
 @Composable
-private fun Overview(clip: ShareSheetModel.Clip, onSelection: (ClipSelection) -> Unit) {
+private fun Overview(clip: ShareSheetModel.Clip, inClip: Boolean, onSelection: (ClipSelection) -> Unit) {
     val colors = Sillon.colors
     val current by rememberUpdatedState(clip.selection)
     val select by rememberUpdatedState(onSelection)
@@ -470,7 +478,7 @@ private fun Overview(clip: ShareSheetModel.Clip, onSelection: (ClipSelection) ->
         if (selection.duration > 0) {
             val xs = (selection.start / selection.duration * w).toFloat()
             val xe = (selection.end / selection.duration * w).toFloat()
-            drawRect(colors.acMark.copy(alpha = 0.45f), Offset(xs, 0f), Size(xe - xs, h))
+            if (inClip) drawRect(colors.acMark.copy(alpha = 0.45f), Offset(xs, 0f), Size(xe - xs, h))
             val vs = (selection.viewStart / selection.duration * w).toFloat()
             val ve = ((selection.viewStart + selection.visSpan) / selection.duration * w).toFloat()
             val stroke = 1.5.dp.toPx()

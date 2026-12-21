@@ -75,7 +75,10 @@ class RecentBacklogTestCase(_Base):
 
     def test_everything_still_means_everything(self):
         channel, _rows = self._show(25, "all")
-        job.queue_backlog(channel=channel, backlog="all", app=self.config, limit=10)
+        first = job.queue_backlog(channel=channel, backlog="all", app=self.config, limit=10)
+        # The summary names what was skipped and why: CI once saw 22 left instead
+        # of 15 (run 50913191806) with nothing to say which half went wrong.
+        self.assertEqual(first["queued"], 10, first)
         _ready_all()
         self.assertEqual(job.resume_auto(self.config), 15)
         self.assertEqual(PodcastTranscript.select().count(), 25)
