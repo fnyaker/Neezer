@@ -114,6 +114,16 @@ interface SearchService {
     /** Whether the shows tab exists for this account (an admin's). */
     fun isAdmin(): Boolean
 
+    /**
+     * `GET /api/transcribe/status`'s `queue.ready`: how many episodes have a
+     * text. A member is offered « Podcasts » only when there is one
+     * (`Search.svelte#canPodcastMode`), and the SPA asks it once per screen.
+     */
+    suspend fun transcriptsReady(): Int
+
+    /** The transcript pages this device holds: searchable offline (`cacheStats().pages`). */
+    fun cachedTranscriptPages(): Int
+
     /** The playlist link in [text], if the box holds one (an import, not a query). */
     fun importOffer(text: String): ImportOffer?
 
@@ -161,6 +171,10 @@ class NzSearchService(private val screens: Screens) : SearchService {
     override fun youtubeAvailable(): Boolean = screens.youtubeAvailable()
 
     override fun isAdmin(): Boolean = screens.searchIsAdmin()
+
+    override suspend fun transcriptsReady(): Int = screens.podcastTranscribeStatus().ready.toInt()
+
+    override fun cachedTranscriptPages(): Int = screens.podcastTranscriptCache().pages.toInt()
 
     override fun importOffer(text: String): ImportOffer? = screens.searchImportOffer(text)
 

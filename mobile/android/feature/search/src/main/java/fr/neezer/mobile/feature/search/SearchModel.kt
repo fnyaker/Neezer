@@ -89,6 +89,13 @@ class SearchModel(
         val showsAvailable: Boolean = false,
         /** The transcripts route answered `Unsupported` (rule 7): the scope is hidden. */
         val podcastsAvailable: Boolean = true,
+        /**
+         * « Podcasts » is offered (`Search.svelte#canPodcastMode`): an admin, a
+         * server with a ready transcript, or a device holding transcript pages.
+         * `false` until the session says so: a member's chip comes with the
+         * answer of `/api/transcribe/status`, never offered then withdrawn.
+         */
+        val podcastMode: Boolean = false,
         /** « Récents » — the terms this account searched, newest first. */
         val recent: List<String> = emptyList(),
         /** A pasted playlist link: an import offer, not a query. */
@@ -206,20 +213,52 @@ class SearchModel(
         // vanishes under the first answer. Disk and the core's locks: on `io`.
         kv {
             val known = withContext(io) {
-                Triple(
-                    runCatching { service.recentSearches() }.getOrDefault(emptyList()),
-                    runCatching { service.isAdmin() }.getOrDefault(false),
-                    runCatching { service.youtubeAvailable() }.getOrDefault(false),
+                Known(
+                    recent = runCatching { service.recentSearches() }.getOrDefault(emptyList()),
+                    admin = runCatching { service.isAdmin() }.getOrDefault(false),
+                    youtube = runCatching { service.youtubeAvailable() }.getOrDefault(false),
+                    cachedPages = runCatching { service.cachedTranscriptPages() }.getOrDefault(0),
                 )
             }
             _state.update {
-                it.copy(recent = known.first, showsAvailable = known.second, youtubeAvailable = known.third)
+                it.copy(
+                    recent = known.recent,
+                    showsAvailable = known.admin,
+                    youtubeAvailable = known.youtube,
+                    podcastMode = known.admin || known.cachedPages > 0,
+                )
             }
+            // A member: ONE status read per screen, the SPA's (`onMount`), off the
+            // terms' lane so a slow link never holds the recent chips.
+            if (!known.admin) scope.launch { readTranscriptsReady(known.cachedPages) }
         }
         val initial = term?.trim().orEmpty()
         if (initial.length >= service.minTerm) {
             _state.update { it.copy(query = initial) }
             submit()
+        }
+    }
+
+    /** What the session knows before any search (read once, on `io`). */
+    private data class Known(val recent: List<String>, val admin: Boolean, val youtube: Boolean, val cachedPages: Int)
+
+    /**
+     * `Search.svelte`: a failed status read counts as known with nothing ready,
+     * and a scope left on « Podcasts » that is not offered goes back to the
+     * library.
+     */
+    private suspend fun readTranscriptsReady(cachedPages: Int) {
+        val ready = try {
+            withContext(io) { service.transcriptsReady() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            0
+        }
+        val offered = ready > 0 || cachedPages > 0
+        _state.update { it.copy(podcastMode = it.podcastMode || offered) }
+        if (!_state.value.podcastMode && _state.value.scope == SearchScope.PODCASTS) {
+            chooseScope(SearchScope.LIBRARY)
         }
     }
 
@@ -646,6 +685,7 @@ class SearchModel(
                 loading = false,
                 failure = null,
                 showsAvailable = it.showsAvailable || admin,
+                podcastMode = it.podcastMode || admin,
                 youtubeAvailable = it.youtubeAvailable || answer.youtubeAvailable,
                 youtube = when {
                     answer.youtubeFailure != null -> YoutubeUi.Failed(answer.youtubeFailure)

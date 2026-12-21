@@ -10563,3 +10563,14 @@ cause et offre « Réessayer ». Les écrans du bureau ignorent l'indice (`.map(
 dix par artiste ; 12 titres pour 20 artistes ne donnaient à personne un troisième titre). Pas d'indice
 aux 1er et 2e titres, `count = 3` au 3e, le mute est accepté avec ce que l'indice nomme, l'artiste
 écarté n'est plus offert au 4e, et une annulation n'offre rien. Une requête par geste, le compte du web.
+
+## Rechercher : « Podcasts » n'est offert que comme sur le web (2026-12-21)
+
+`Search.svelte#canPodcastMode` n'offre la portée « Podcasts » qu'à un admin, à un serveur qui tient au
+moins une transcription prête (`GET /api/transcribe/status` → `queue.ready`, lu UNE fois à l'ouverture,
+pour un membre seulement), ou à un appareil qui garde des pages de transcription (cherchables hors
+ligne). Le natif l'offrait à tout le monde et n'envoyait jamais ce `GET` (port `transcribeStatus` sans
+appelant). `SearchModel.start` lit maintenant le statut hors de la file des termes récents ; une lecture
+en échec compte « rien de prêt » (pas de nouvel essai) ; une portée restée sur « Podcasts » repart sur
+la bibliothèque. La puce n'apparaît qu'avec la réponse (jamais offerte puis retirée).
+`SearchModelTest.podcastsAreOfferedLikeTheWeb` : 1 lecture pour un membre, 0 pour un admin.

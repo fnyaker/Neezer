@@ -543,6 +543,65 @@ class SearchModelTest {
         assertEquals("daft punk", bench.model.state.value.query)
     }
 
+    /**
+     * `Search.svelte#canPodcastMode`: a member asks `/api/transcribe/status` ONCE
+     * when the screen opens, and « Podcasts » is offered only when the server
+     * holds a ready transcript or the device holds transcript pages. A failed
+     * read offers nothing; an admin asks nothing and is always offered it.
+     */
+    @Test
+    fun podcastsAreOfferedLikeTheWeb() = runTest {
+        suspend fun opened(configure: FakeSearchService.() -> Unit): Pair<FakeSearchService, SearchModel> {
+            val service = FakeSearchService().apply(configure)
+            val model = SearchModel(
+                service = service,
+                player = FakeSearchPlayer(),
+                scope = this,
+                io = StandardTestDispatcher(testScheduler),
+                toast = {},
+            )
+            model.start(null)
+            advanceUntilIdle()
+            return service to model
+        }
+        opened { readyCount = 0 }.let { (service, model) ->
+            assertEquals(1, service.statusReads)
+            assertFalse("nothing ready, nothing held", model.state.value.podcastMode)
+        }
+        opened { readyCount = 2 }.let { (service, model) ->
+            assertEquals(1, service.statusReads)
+            assertTrue(model.state.value.podcastMode)
+        }
+        opened { readyCount = 0; cachedPages = 4 }.let { (_, model) ->
+            assertTrue("pages held are searchable offline", model.state.value.podcastMode)
+        }
+        opened { statusFailure = IllegalStateException("hors ligne") }.let { (service, model) ->
+            assertEquals("one read, never retried in a storm", 1, service.statusReads)
+            assertFalse(model.state.value.podcastMode)
+        }
+        opened { admin = true; readyCount = 0 }.let { (service, model) ->
+            assertEquals("an admin asks nothing", 0, service.statusReads)
+            assertTrue(model.state.value.podcastMode)
+        }
+    }
+
+    /** A scope left on « Podcasts » that the status withdraws goes back to the library. */
+    @Test
+    fun aWithdrawnPodcastsScopeFallsBackToTheLibrary() = runTest {
+        val service = FakeSearchService().apply { readyCount = 0 }
+        val model = SearchModel(
+            service = service,
+            player = FakeSearchPlayer(),
+            scope = this,
+            io = StandardTestDispatcher(testScheduler),
+            toast = {},
+        )
+        model.chooseScope(SearchScope.PODCASTS)
+        model.start(null)
+        advanceUntilIdle()
+        assertEquals(SearchScope.LIBRARY, model.state.value.scope)
+    }
+
     /** A refused launch is a toast, never a dead button. */
     @Test
     fun aRefusedLaunchIsAToast() = bench { bench ->

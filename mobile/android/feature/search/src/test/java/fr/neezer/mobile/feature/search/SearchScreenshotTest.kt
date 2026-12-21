@@ -69,6 +69,8 @@ class SearchGoldenTest {
     private fun longHighlightState(): SearchModel.State {
         val base = SearchModel.State(
             query = "sirènes",
+            // A server with transcripts: « Podcasts » is offered (`canPodcastMode`).
+            podcastMode = true,
             answer = SearchFixtures.answer(term = "sirènes", trackCount = 3),
         )
         val answer = base.answer ?: return base
