@@ -152,6 +152,12 @@ class LibraryModelTest {
             return freshTree
         }
 
+        var flushes = 0
+
+        override fun flushFolderOrders() {
+            flushes += 1
+        }
+
         override suspend fun movePlaylistTo(playlistId: String, folder: String?): LibraryTree {
             failMove?.let { throw it }
             freshTree = moveLocally(freshTree, playlistId, folder, listOf(playlistId))
@@ -1130,12 +1136,14 @@ class LibraryModelTest {
     }
 
     /**
-     * Three presses on « Monter » while ONE write is in flight are TWO requests:
-     * the SPA's 400 ms debounce, restated as one write in flight plus the latest
-     * order — never a storm of PUTs.
+     * Three presses on « Monter » are three calls to the core, each with the
+     * order as it then stands: the core debounces them into ONE `PUT`
+     * (`library/order.rs`, proven by `wire_playlists.rs`'s
+     * `a_folder_reorder_burst_is_one_put_like_the_web`), so the screen no longer
+     * holds a write back itself.
      */
     @Test
-    fun threeOrdersInARowAreTwoRequests() {
+    fun everyOrderGoesToTheCoreWithTheLatestOrder() {
         val service = FakeLibrary()
         val gate = CompletableDeferred<Unit>()
         service.gateOrder = gate
@@ -1143,26 +1151,21 @@ class LibraryModelTest {
         harness.model.selectLeaf(LibraryLeaf.Playlists)
         harness.model.openOrganizer()
 
-        // The first press starts a write that is held; the next two only move the
-        // tree (the SPA's debounce).
         harness.model.organizeMove(1, -1)
         harness.model.organizeMove(1, -1)
         harness.model.organizeMove(1, -1)
-        assertEquals("one write in flight", 1, service.orders.size)
+        assertEquals("each gesture reaches the core at once", 3, service.orders.size)
         assertTrue(harness.state.organizeStatus, harness.state.organizeStatus.contains("position 1 sur 2"))
-
-        // The gate opens: the pending order goes out once, with the LAST order.
-        service.gateOrder = null
-        gate.complete(Unit)
-        assertEquals(2, service.orders.size)
         assertEquals(
-            "the latest order wins",
+            "the last call carries the order drawn",
             harness.state.treeData!!.folders.map { it.id },
             service.orders.last(),
         )
+        service.gateOrder = null
+        gate.complete(Unit)
     }
 
-    /** MOBILEKT05-01: the answer to the first write must not replace the order asked since. */
+    /** MOBILEKT05-01: the answer to an earlier write must not replace the order asked since. */
     @Test
     fun theAnswerOfTheFirstWriteDoesNotOverwriteTheLatestGesture() {
         val service = FakeLibrary()
@@ -1181,6 +1184,22 @@ class LibraryModelTest {
         assertEquals(2, service.orders.size)
         assertEquals("the second write carries the latest gesture", original, service.orders.last())
         assertEquals(original, harness.state.treeData!!.folders.map { it.id })
+    }
+
+    /** « Terminer » and leaving the library send the armed orders now (`flushPlaylistFolderOrders`). */
+    @Test
+    fun closingTheOrganizerOrLeavingFlushesTheOrders() {
+        val service = FakeLibrary()
+        val harness = Harness(service = service).loaded()
+        harness.model.selectLeaf(LibraryLeaf.Playlists)
+        harness.model.openOrganizer()
+        harness.model.organizeMove(1, -1)
+        assertEquals(0, service.flushes)
+
+        harness.model.closeOrganizer()
+        assertEquals(1, service.flushes)
+        harness.model.leave()
+        assertEquals(2, service.flushes)
     }
 
     /** « Organiser » shows the folders, then a container's playlists. */

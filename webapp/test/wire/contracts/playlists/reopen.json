@@ -1,0 +1,28 @@
+{
+  "action": "playlists/reopen",
+  "web": "webapp/src/routes/Playlist.svelte:473 loadRecommendations (recsCache hit)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/playlist/ea45ece4-787e-4643-987a-5785901ff880",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

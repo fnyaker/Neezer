@@ -247,7 +247,7 @@ artifact in a form CI never ran.
 | Workflow | What ships | What the workflow does on the shipped form |
 |---|---|---|
 | `tests` | the Python server (inside the image and the packages) | `tools/partest.py` on two Python versions (image + minimal), and the migrations replayed on a real PostgreSQL 16 and MySQL 8 (`NS_REQUIRE_DATABASE=1`, so an absent engine fails instead of skipping). Providers' real endpoints are the weekly `network` run. |
-| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. Its `phone benches` job runs, on the built SPA and the bench server, `test/{queue,import}/run.mjs --phone`, `test/player`, `test/flow`, `test/remote` (5/34 red on master before the audit of 2026-12: nothing ran it) and `test/flowfade` with the image's ffmpeg. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
+| `webapp` | the SPA build (`neezer/webui/dist`, bundled into the server and the image) | `npm test` (node, the shipped WebAssembly analyser) then `npm run build` — the dist the server serves. Its `phone benches` job runs, on the built SPA and the bench server, `test/{queue,import}/run.mjs --phone`, `test/player`, `test/flow`, `test/remote` (5/34 red on master before the audit of 2026-12: nothing ran it) and `test/flowfade` with the image's ffmpeg. Its `wire contracts` job runs `test/wire/run.mjs` alone (~13 s an action, ~10 min for 27): inside the phone benches it pushed that job past its 20 min. `test/{clicks,ui,requests}/run.mjs` stay by hand. |
 | `docker` | `ghcr.io/fnyaker/neezer` (amd64 + arm64) | builds amd64 and runs `docker/smoke.sh` (boot, admin bootstrap, `/app/` serves the SPA, a real `/rest/ping` login, a wrong password refused); then **pulls the published tag back (linux/amd64) and re-runs the same smoke**, so the manifest a person pulls is proven, not a lookalike. |
 | `android` | `neezer.apk` (the WebView app) | release-variant unit tests, lint, the structural verify (signature v1/v2/v3, 4-byte alignment, package id), and now **the release APK installed and driven on a headless emulator**: setup screen → point it at `tools/perf_api.py` over the emulator's `10.0.2.2` bridge → « Se connecter » → MainActivity → the WebView fetches the SPA (a `/app/*.js` request in the server's log), empty crash buffer. The bench server is plain HTTP: this app carries no verifier of its own, so the TLS path is `mobile`'s. |
 | `desktop` | the four release binaries (packaged by `release`) | fmt, clippy, `cargo test --workspace`, the **debug window** under Xvfb + lavapipe, the **release binary's window** (`--self-test-quit-after-first-frame`), and the CPU floors on the engine children those binaries run. |
@@ -338,6 +338,19 @@ browser's did. So a parity claim is a CONTRACT:
   the Library's `/me/favorites` and `/upload/usage`). A contract is a sequence, so the recorder
   holds one in the browser over CDP `Fetch` (`holdUntil`); `page.route` would switch the page's
   HTTP cache off and erase every `If-None-Match`.
+- **A refusal is forced, never waited for** (2026-12-21, lot 1b). `perf_api.py --fault-file FILE`
+  (only with `--serve --request-log`; `tools/wirelog.py#Faults`, the file emptied at start) answers
+  the next request of an exact method + path with a given status, `before` the app runs (a 403 that
+  changed nothing) or `after` it (a 503 on a write that LANDED — the case a client cannot know),
+  once, and logs it with `"fault"`. Both halves use the same rule (`ctx.fault(rule)` in an action,
+  `Bench::fault(method, path, status, after)`), so web and native meet the same refusal. A rule
+  for another method or path never fires (`tests/test_wirelog.py::FaultTest`).
+- **What another device does is done OUTSIDE the page** — Playwright's `page.request` (it shares
+  the cookie, not the HTTP cache), natively `common::raw_client`. A `fetch` from the page that
+  PATCHes or DELETEs `/api/playlist/<id>` makes the browser drop its cached copy of that URL, so
+  the page's next GET carries no `If-None-Match` and the contract records a cold read the person
+  would never cause (measured: `remove-conflict` recorded its resync GET without `If-None-Match`
+  until the setup moved to `page.request`).
 - A test under tokio's paused clock that talks to a socket server pauses AFTER the server holds the
   request (`after_receipt`): paused from the start, the idle client jumps to its 30 s deadline
   before the server thread has even accepted, and every test reads « 0 requests ».

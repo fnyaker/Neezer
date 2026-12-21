@@ -1,0 +1,48 @@
+{
+  "action": "playlists/rename-before-fresh",
+  "web": "webapp/src/routes/Playlist.svelte:104 enqueue (awaits readyPromise) + saveMeta",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/playlist/db8ae6af-501e-4b60-adab-705aea20e102",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    },
+    {
+      "m": "PATCH",
+      "p": "/api/playlist/db8ae6af-501e-4b60-adab-705aea20e102",
+      "q": {},
+      "b": [
+        "description",
+        "title",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

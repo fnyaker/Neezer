@@ -992,7 +992,11 @@ export const api = {
       method: "PUT",
       body: body(version == null ? { tracks } : { tracks, version }),
     }),
-  playlistVersion: (id) => req("/playlist/" + id + "/version"),
+  // The 30 s probe of a collaborative page: nobody waits for its answer, so it
+  // says so (X-NS-Background) and the server may answer « busy » to keep its
+  // threads for a person — the next tick asks again (Playlist.svelte#probe).
+  // The native core sends it on its background lane too (docs/parity row 22).
+  playlistVersion: (id) => req("/playlist/" + id + "/version", { headers: { "X-NS-Background": "1" } }),
   playlistMembers: (id) => req("/playlist/" + id + "/members"),
   invitePlaylistMember: (id, username, role, membersVersion = null) =>
     req("/playlist/" + id + "/members", {

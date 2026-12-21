@@ -802,7 +802,8 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
 - Invalidate after exactly the writes where the web calls `invalidatePlaylists()` (create, picker
   add incl. its 409, append, rename, remove, delete and leave incl. their 404, import save, track
   replace/delete, sync end): ONE `GET /me/playlists` 600 ms after the LAST one. Reorder and folder
-  writes patch the memo instead (`keep_tree`, `RestoreTree`), as the web patches its store.
+  writes patch the memo instead (`keep_tree`; `RestoreTree` rolls back a refused create, rename,
+  delete or move — never a reorder, see lot 1b below), as the web patches its store.
 - The warm (`warmPlaylists`) starts after the first non-empty list: 10 s, then `/me/favorites` and the
   first 25 pages on the Bulk lane (`X-NS-Background`, 1 s of User quiet), 1.5 s apart (5 s after a
   503), copies younger than 24 h skipped. A background task holds a `Ctx` (`Arc<Api>`, meter, cache,
@@ -814,6 +815,40 @@ refresh after five writes, no warm (so the opened page carried no `If-None-Match
 - A wire test waits for the warm on the wire log (`Bench::wait_warm`) before its mark, and
   `assert_wire` waits for 1.5 s of quiet past the expected count (the recorder's `QUIET_MS`): a
   request that leaves 600 ms late is counted, not missed. The 15 tests take 69 s.
+
+### A playlist write follows the web's ledger, gate and refusal plan (2026-12-21, lot 1b)
+
+`nz-core/src/playlist/mod.rs` now holds `Playlist.svelte`'s write discipline; the old core failed
+8 of the 12 new contracts (`tests/wire_playlists.rs`) and 3 of the 3 new unit tests.
+- **Confirmed ≠ the page before the write.** `Playlist.confirmed` is the server's last list plus
+  the writes it ACCEPTED since (`landed`); a refusal restores THAT (`restore`), so an earlier write
+  that landed is never undone by a later one's failure.
+- **The gate** (`reading`/`ready`): every write waits for a page read in flight and carries the
+  version that read adopted (row 26; the old core sent the cached version: a guaranteed 409).
+- **A fresh read rebases the pending writes** (`rebase`): an append is replayed on the fresh rows;
+  a cut is replayed only if the rows at its indexes are still the same titles, otherwise it is
+  dropped unsent (`Dead::Moved`). Measured on the old core: a cut tapped on the stale copy, sent
+  after the fresh read, removed ANOTHER title with a version the server accepted
+  (`a_remove_whose_row_moved_under_the_fresh_copy_is_never_sent`: `conflict None`, wrong row gone).
+  Same race left open on both sides: a fresh read that already includes an in-flight write replays
+  it once more locally (the next read corrects it).
+- **The refusal plan** (`refused`, `Refusal::of`): 403 → restore + `GET …/members`; 404 → the
+  playlist leaves the device's list + one debounced `GET /me/playlists`; offline, timeout, dead
+  session, certificate → restore, NO request; anything else → restore + ONE `GET /playlist/<id>`
+  (the write may have landed). A 409 drops the queue and re-reads the scope, as before.
+- **Session memos in the core, keyed `data_dir|account|playlist`**: the suggestions (`RECS`, 64
+  playlists, dropped by an add or a remove, never a failure) — a reopen is 1 request, not 2.
+- **Folder orders are debounced in the core** (`library/order.rs`, 400 ms per `folders` / `root` /
+  folder id, the timer on the runtime, `flush_folder_orders` on « Terminer » and on leaving): 3
+  gestures = 1 PUT (old: Kotlin sent 2, the core 3 for 3 calls). Kotlin hands every gesture over
+  and never applies an order write's answer (a replaced call answers with an older tree).
+- **Which lane says « background » to the SERVER is a separate question from the device's lane.**
+  `X-NS-Background` takes one of the server's 1–4 background slots for the whole response; for a
+  streamed ZIP that is minutes of refused preloads. A file the person asked for rides `Lane::Bulk`
+  on the device but goes through `Api::download_asked_to` (no header); a periodic probe nobody
+  waits for keeps the header (the web's `playlistVersion` now sends it too).
+- The JVM tests of this lot (`LibraryModelTest`) could not run in the cloud container (no Gradle
+  cache, no SDK): CI's `mobile` workflow is their first run.
 
 ### Where things run
 

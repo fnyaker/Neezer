@@ -89,6 +89,54 @@ async function openLinkTab(page) {
   return sheet;
 }
 
+/** What ANOTHER device does on the server, signed in as the same person:
+ *  Playwright's request context shares the session cookie but not the page's
+ *  HTTP cache (a `fetch` from the page would drop the browser's copy of the
+ *  URL it writes, and with it the `If-None-Match` the page then sends — the
+ *  native side's other device is a raw client too). Setup only. */
+async function elsewhere(page, method, path, data) {
+  const r = await page.request.fetch(new URL(path, page.url()).href, { method, data });
+  if (!r.ok()) throw new Error(`the other device's ${method} ${path} answered ${r.status()}`);
+}
+
+/** Another device changes the playlist (its description): the copy this page
+ *  holds is one version behind. */
+const editElsewhere = (page, id) => elsewhere(page, "PATCH", `/api/playlist/${id}`, { description: "Changée ailleurs" });
+
+/** Edit mode on a playlist page, its « Retirer » buttons drawn. */
+async function openEditMode(page, base, id) {
+  await openPlaylist(page, base, id);
+  await page.getByRole("main").getByRole("button", { name: "Modifier" }).click();
+  await page.getByRole("button", { name: "Retirer de la playlist" }).first().waitFor();
+}
+
+/** « Retirer de la playlist » on the first row, ending on the DELETE's answer. */
+async function removeFirst(page, id) {
+  const removed = answered(page, "DELETE", `/playlist/${id}/tracks`);
+  await page.getByRole("button", { name: "Retirer de la playlist" }).first().click();
+  await removed;
+}
+
+/** The Library's « Organiser les playlists » panel, on one container's chip. */
+async function openOrganizer(page, chip) {
+  await page.getByRole("main").getByRole("button", { name: "Ajouter à la bibliothèque" }).click();
+  await menuItem(page, "Organiser les playlists").click();
+  await page.getByRole("heading", { level: 2, name: "Organiser les playlists" }).waitFor();
+  await page.getByRole("group", { name: "Conteneur à organiser" }).getByRole("button", { name: chip, exact: true }).click();
+}
+
+/** Three moves in a burst, from the keyboard (`organizerKey`: ↓ ↑ ↓ on the row
+ *  that has the focus, a few ms apart — inside the 400 ms of
+ *  FOLDER_ORDER_DELAY), ending on the ONE PUT they cost. */
+async function burst(page, button, path) {
+  await button.focus();
+  const saved = answered(page, "PUT", path);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await saved;
+}
+
 export const actions = [
   {
     name: "create",
@@ -349,6 +397,245 @@ export const actions = [
       const gone = answered(page, "DELETE", `/playlist/${ids.small}/share`);
       await sheet.getByRole("button", { name: "Confirmer la révocation" }).click();
       await gone;
+    },
+  },
+  {
+    // [25] A remove the server APPLIED and then failed to confirm (a 503 after
+    // the write: tools/wirelog.py « after »). Nothing says whether it landed:
+    // the page goes back to the confirmed list and reads the playlist ONCE
+    // (Playlist.svelte#failed → refusalPlan « refused » → pullFresh).
+    name: "remove-refused",
+    web: "webapp/src/routes/Playlist.svelte:220 failed (refusalPlan: refused → restore + resyncOnce content)",
+    // A 5xx also wakes the Deezer health watcher (lib/deezerhealth.js, at most
+    // once a minute): the settings area's own check (docs/parity/07), not the
+    // playlist's. The sleeves of the re-read rows are the image layer's.
+    ignore: ["/api/deezer/", "/api/cover/"],
+    async setup({ page, base, ids, fault }) {
+      await openEditMode(page, base, ids.small);
+      fault({ m: "DELETE", p: `/api/playlist/${ids.small}/tracks`, status: 503, when: "after" });
+    },
+    async run({ page, ids }) {
+      const reread = answered(page, "GET", `/playlist/${ids.small}`);
+      await removeFirst(page, ids.small);
+      await reread;
+    },
+  },
+  {
+    // [25] A remove refused 403 (the right went away): the list is put back and
+    // ONE read of the members says what the person may do now (onForbidden).
+    name: "remove-forbidden",
+    web: "webapp/src/routes/Playlist.svelte:206 onForbidden (restore + resyncOnce members)",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids, fault }) {
+      await openEditMode(page, base, ids.small);
+      fault({ m: "DELETE", p: `/api/playlist/${ids.small}/tracks`, status: 403, when: "before" });
+    },
+    async run({ page, ids }) {
+      const members = answered(page, "GET", `/playlist/${ids.small}/members`);
+      await removeFirst(page, ids.small);
+      await members;
+    },
+  },
+  {
+    // [25] The playlist was deleted on another device while its page was open:
+    // the remove answers a REAL 404. The page drops it from the lists, which
+    // refetch (markGone → removePlaylistLocal + invalidatePlaylists), and
+    // leaves for the Library.
+    name: "remove-gone",
+    web: "webapp/src/routes/Playlist.svelte:191 markGone (removePlaylistLocal, invalidatePlaylists, push /library)",
+    // The Library's mount reads are the « open the Library » contract's (lot 4),
+    // as in « delete »; the sleeves are the image layer's.
+    ignore: ["/api/me/favorites", "/api/upload/usage", "/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openEditMode(page, base, ids.small);
+      await elsewhere(page, "DELETE", `/api/playlist/${ids.small}`);
+    },
+    async run({ page, ids }) {
+      const refetch = answered(page, "GET", "/me/playlists");
+      await removeFirst(page, ids.small);
+      await refetch;
+    },
+  },
+  {
+    // [25] Offline (no link at all): the list goes back and NOTHING is sent —
+    // no re-read into a dead network (onNetworkError).
+    name: "remove-offline",
+    web: "webapp/src/routes/Playlist.svelte:213 onNetworkError (restore, no request)",
+    async setup({ page, base, ids }) {
+      await openEditMode(page, base, ids.small);
+      await page.context().setOffline(true);
+    },
+    async run({ page }) {
+      await page.getByRole("button", { name: "Retirer de la playlist" }).first().click();
+      await page.getByText("Hors ligne : la modification n'a pas été enregistrée.").waitFor();
+    },
+  },
+  {
+    // [24] Another device changed the playlist after this page read it: the
+    // remove carries the old version, the server answers 409 and the page
+    // reads the playlist ONCE, never replaying the remove (onConflict).
+    name: "remove-conflict",
+    web: "webapp/src/routes/Playlist.svelte:175 onConflict (dropQueue + resyncOnce content)",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openEditMode(page, base, ids.small);
+      await editElsewhere(page, ids.small);
+    },
+    async run({ page, ids }) {
+      const reread = answered(page, "GET", `/playlist/${ids.small}`);
+      await removeFirst(page, ids.small);
+      await reread;
+    },
+  },
+  {
+    // [26] The page opens from its kept copy, one version behind (another
+    // device renamed nothing but changed the description), and the person
+    // renames it before the fresh copy is in. The rename waits for that copy
+    // (Playlist.svelte#enqueue awaits readyPromise) and carries ITS version:
+    // no 409. The fresh read is held in the browser until the click, so the
+    // race is the same every run.
+    name: "rename-before-fresh",
+    web: "webapp/src/routes/Playlist.svelte:104 enqueue (awaits readyPromise) + saveMeta",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      await openLibrary(page, base);
+      await editElsewhere(page, ids.small);
+    },
+    async run({ page, ids }) {
+      let release = () => {};
+      const clicked = new Promise((resolve) => (release = resolve));
+      await holdUntil(page, `/api/playlist/${ids.small}`, clicked);
+      const fresh = answered(page, "GET", `/playlist/${ids.small}`);
+      const saved = answered(page, "PATCH", `/playlist/${ids.small}`);
+      await page.getByRole("tabpanel", { name: "Playlists" }).getByRole("button", { name: /^Playlist 1 / }).click();
+      await page.getByRole("heading", { level: 1, name: /^Playlist 1 / }).waitFor();
+      await playlistActions(page).click();
+      await menuItem(page, "Renommer").click();
+      await page.getByRole("main").getByRole("textbox", { name: "Nom de la playlist" }).fill("Renommée");
+      await page.getByRole("main").getByRole("button", { name: "Enregistrer" }).click();
+      release();
+      await fresh;
+      await saved;
+    },
+  },
+  {
+    // [6] Back to a playlist opened earlier in the session: the page is read
+    // again (revalidated), its suggestions are NOT (`recsCache`, one read per
+    // playlist per session).
+    name: "reopen",
+    web: "webapp/src/routes/Playlist.svelte:473 loadRecommendations (recsCache hit)",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openLibrary(page, base);
+      const recs = answered(page, "GET", `/playlist/${ids.small}/recommendations`);
+      await page.getByRole("tabpanel", { name: "Playlists" }).getByRole("button", { name: /^Playlist 1 / }).click();
+      await recs;
+      await openLibrary(page, base);
+    },
+    async run({ page, ids }) {
+      const fresh = answered(page, "GET", `/playlist/${ids.small}`);
+      await page.getByRole("tabpanel", { name: "Playlists" }).getByRole("button", { name: /^Playlist 1 / }).click();
+      await fresh;
+    },
+  },
+  {
+    // [6] The same, after a remove on that playlist: the remove dropped its
+    // suggestions (`forgetRecommendations`), so this open reads them again.
+    name: "reopen-after-remove",
+    web: "webapp/src/routes/Playlist.svelte:13 forgetRecommendations (removeAt) → loadRecommendations",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openLibrary(page, base);
+      const recs = answered(page, "GET", `/playlist/${ids.small}/recommendations`);
+      await page.getByRole("tabpanel", { name: "Playlists" }).getByRole("button", { name: /^Playlist 1 / }).click();
+      await recs;
+      await page.getByRole("main").getByRole("button", { name: "Modifier" }).click();
+      const refetch = answered(page, "GET", "/me/playlists");
+      await removeFirst(page, ids.small);
+      await refetch;
+      await openLibrary(page, base);
+    },
+    async run({ page, ids }) {
+      const recs = answered(page, "GET", `/playlist/${ids.small}/recommendations`);
+      await page.getByRole("tabpanel", { name: "Playlists" }).getByRole("button", { name: /^Playlist 1 / }).click();
+      await recs;
+    },
+  },
+  {
+    // [32] « Organiser les playlists » → « Dossiers », three moves in a burst:
+    // debounced 400 ms per key, the last order wins, ONE PUT.
+    name: "folder-reorder-burst",
+    web: "webapp/src/lib/actions.js:492 reorderFolders → scheduleOrder (Library.svelte:294 organizeMove)",
+    async setup({ page, base }) {
+      await openLibrary(page, base);
+      await createFolderInLibrary(page, "Premier");
+      await createFolderInLibrary(page, "Second");
+      await openOrganizer(page, "Dossiers");
+    },
+    async run({ page }) {
+      await burst(page, page.getByRole("button", { name: "Descendre le dossier Premier" }), "/playlist-folders/order");
+    },
+  },
+  {
+    // [33] The same on « Sans dossier »: three moves of a playlist, ONE PUT of
+    // the root container's order.
+    name: "container-reorder-burst",
+    web: "webapp/src/lib/actions.js:501 reorderContainer → scheduleOrder (Library.svelte:294 organizeMove)",
+    ignore: ["/api/cover/"],
+    async setup({ page, base }) {
+      await openLibrary(page, base);
+      await openOrganizer(page, "Sans dossier");
+    },
+    async run({ page }) {
+      const first = page.locator("[data-org-row]").first().locator('[data-move="down"]');
+      await burst(page, first, "/playlist-folders/root/order");
+    },
+  },
+  {
+    // [22] A playlist somebody else is on too: the page probes its version
+    // every 30 s (Playlist.svelte#probeTick). Nobody waits for that answer:
+    // it is a background request (X-NS-Background), like the native one.
+    name: "version-probe",
+    web: "webapp/src/routes/Playlist.svelte:368 probe → api.playlistVersion",
+    server: ["--admin-users", "1"],
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await page.goto(base + "/app/#/");
+      await elsewhere(page, "POST", `/api/playlist/${ids.small}/members`, { username: "membre", role: "editor" });
+      await openPlaylist(page, base, ids.small);
+    },
+    async run({ page, ids }) {
+      await page.waitForResponse(
+        (r) => r.request().method() === "GET" && new URL(r.url()).pathname === `/api/playlist/${ids.small}/version`,
+        { timeout: 45000 },
+      );
+    },
+  },
+  {
+    // [52] ⋯ → « Exporter » → « Télécharger le ZIP »: the browser downloads
+    // the archive through a hidden frame — a plain request, the person's own.
+    name: "export-zip",
+    web: "webapp/src/components/ExportSheet.svelte:171 start → lib/download.js#startDownload",
+    ignore: ["/api/cover/"],
+    async setup({ page, base, ids }) {
+      await openPlaylist(page, base, ids.small);
+      await playlistActions(page).click();
+      await menuItem(page, "Exporter").click();
+      const sheet = page.getByRole("dialog", { name: "Exporter" });
+      await sheet.getByRole("button", { name: "Télécharger le ZIP" }).waitFor();
+      // FLAC, picked by hand: the sheet's default is the server's, and a server
+      // without ffmpeg (the CI's phone-bench job) offers FLAC alone — a copy of
+      // the archive, the one format every server has.
+      await sheet.getByRole("button", { name: /^FLAC/ }).click();
+      await page.waitForLoadState("networkidle");
+    },
+    async run({ page, ids }) {
+      const zip = page.waitForRequest((r) => new URL(r.url()).pathname === `/api/export/playlist/${ids.small}`, {
+        timeout: 20000,
+      });
+      await page.getByRole("dialog", { name: "Exporter" }).getByRole("button", { name: "Télécharger le ZIP" }).click();
+      await zip;
     },
   },
 ];

@@ -237,6 +237,17 @@ impl ListLife {
         }
     }
 
+    /// `removePlaylistLocal(id)`: a playlist found gone leaves the list now,
+    /// before the refetch that follows it.
+    fn remove(&self, id: &str) {
+        let mut state = lock(&self.state);
+        if let Some(memo) = state.memo.as_ref() {
+            let mut list = PlaylistList::clone(memo);
+            list.playlists.retain(|playlist| playlist.id.as_str() != id);
+            state.memo = Some(Arc::new(list));
+        }
+    }
+
     /// The memo before an optimistic write, put back when the write fails.
     fn restore(&self, list: Option<Arc<PlaylistList>>) {
         let mut state = lock(&self.state);
@@ -372,6 +383,12 @@ impl Core {
     /// A folder write changed the list locally; the memo follows it.
     pub(crate) fn patch_playlist_list(&self, list: PlaylistList) {
         self.playlist_list().patch(list);
+    }
+
+    /// `removePlaylistLocal(id)`: the playlist is gone (a write met its `404`);
+    /// every list drops it now, and [`Core::invalidate_playlists`] refetches.
+    pub(crate) fn forget_playlist_locally(&self, id: &str) {
+        self.playlist_list().remove(id);
     }
 
     /// Puts back the memo a refused folder write had patched.

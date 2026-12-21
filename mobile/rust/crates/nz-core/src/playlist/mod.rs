@@ -553,12 +553,22 @@ pub struct Playlist {
     access: RwLock<Access>,
     members: RwLock<Vec<MemberRow>>,
     rows: RwLock<Arc<Vec<Row>>>,
+    /// The order the SERVER is known to hold (`lib/playlistledger.js`): the
+    /// last list it answered, with every write it accepted since replayed on
+    /// it. A refused write puts the rows back on THIS, never on a guess: a
+    /// removal is sent as an index, and a row left painted that the server
+    /// does not hold makes the next index name another title.
+    confirmed: RwLock<Arc<Vec<Row>>>,
     recommendations: RwLock<Recommendations>,
     /// How to put the list back after each write that has not landed yet,
     /// oldest first: a screen applies its instant halves at once and sends the
     /// network halves one after the other, in the same order (`PlaylistModel`'s
     /// `lane`), so several can be pending at a time.
     undo: Mutex<Pending>,
+    /// The page reads in flight ([`Core::playlist`]): a write waits for them
+    /// (`Playlist.svelte#enqueue` awaits `readyPromise`), so an edit made on the
+    /// kept copy is sent with the version of the FRESH one.
+    reads: tokio::sync::watch::Sender<usize>,
     /// Bumped on every in-memory change; a screen re-windows when it moves.
     epoch: AtomicU64,
 }
@@ -570,13 +580,29 @@ enum Undo {
     Appended {
         /// The length before the append.
         len: usize,
-        /// The refs it added, in order: what its `POST` sends.
-        refs: Vec<String>,
+        /// The rows it added, in order: their ids are what its `POST` sends.
+        rows: Vec<Row>,
     },
     Cut {
         /// The rows removed, with the index each occupied.
         removed: Vec<(usize, Row)>,
     },
+}
+
+/// Why a write still in the queue will never be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dead {
+    /// A write before it failed: it named rows of a list that is gone.
+    Dropped,
+    /// A fresh read showed the server moved under it: the row it removed is
+    /// no longer where the person tapped (the server would take another).
+    Moved,
+}
+
+#[derive(Debug)]
+struct Entry {
+    undo: Undo,
+    dead: Option<Dead>,
 }
 
 /// The writes applied in memory whose request has not answered yet.
@@ -585,13 +611,11 @@ enum Undo {
 /// never sent (the first one's success emptied the slot the second had just
 /// filled), and a remove that failed after an earlier one landed was not put
 /// back. When a write fails (or meets a `409`), every write queued behind it is
-/// taken back with it, newest first, and their requests answer with a cause
-/// instead of being sent against a list that no longer holds what they named.
+/// taken back with it, and their requests answer with a cause instead of being
+/// sent against a list that no longer holds what they named.
 #[derive(Debug, Default)]
 struct Pending {
-    writes: std::collections::VecDeque<Undo>,
-    /// Requests still to come for writes a failure already took back.
-    dropped: usize,
+    writes: std::collections::VecDeque<Entry>,
 }
 
 /// The cause a request answers when the write before it failed and took it back.
@@ -608,6 +632,56 @@ struct Access {
     admin: bool,
 }
 
+/// What a refused write calls for, by cause (`playlistledger.js#refusalPlan`,
+/// `Playlist.svelte#failed`). A `409` has its own path (one re-read of the
+/// scope the server named) and never comes here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// `404`: the playlist is gone. It leaves every list, which refetch.
+    Gone,
+    /// `403`: the right went away. The confirmed list, and ONE read of the
+    /// members says what the person may do now.
+    Forbidden,
+    /// No request reached the server (no link, a dead one, a deadline): the
+    /// confirmed list, and nothing sent into a network that just failed.
+    Offline,
+    /// Anything else (`5xx`, `429`, a proxy's answer, a body that would not
+    /// parse): nothing says whether the write landed. The confirmed list, then
+    /// ONE read of the playlist takes the truth.
+    Refused,
+}
+
+impl Refusal {
+    fn of(cause: &CoreError) -> Refusal {
+        match cause {
+            CoreError::Server { status: 404, .. } => Refusal::Gone,
+            CoreError::Server { status: 403, .. } => Refusal::Forbidden,
+            // `{status: 0, offline: true}` on the web: the request never reached
+            // the server, or its answer never came back. A session that ended,
+            // a refused certificate or a check made before any request would
+            // only make the re-read fail the same way.
+            CoreError::Offline
+            | CoreError::Timeout
+            | CoreError::Session
+            | CoreError::RemoteEnded { .. }
+            | CoreError::Certificate { .. }
+            | CoreError::Invalid { .. } => Refusal::Offline,
+            _ => Refusal::Refused,
+        }
+    }
+}
+
+/// Holds one page read open on a [`Playlist`]: writes wait while any is.
+struct Reading<'a>(&'a Playlist);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0
+            .reads
+            .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
 impl Playlist {
     fn new(data: Data) -> Playlist {
         Playlist {
@@ -619,9 +693,11 @@ impl Playlist {
                 admin: data.admin,
             }),
             members: RwLock::new(data.members),
+            confirmed: RwLock::new(Arc::clone(&data.rows)),
             rows: RwLock::new(data.rows),
             recommendations: RwLock::new(data.recommendations),
             undo: Mutex::new(Pending::default()),
+            reads: tokio::sync::watch::Sender::new(0),
             epoch: AtomicU64::new(1),
         }
     }
@@ -669,6 +745,17 @@ impl Playlist {
         Arc::clone(&self.rows.read().unwrap_or_else(|err| err.into_inner()))
     }
 
+    fn confirmed(&self) -> Arc<Vec<Row>> {
+        Arc::clone(&self.confirmed.read().unwrap_or_else(|err| err.into_inner()))
+    }
+
+    fn set_confirmed(&self, rows: Vec<Row>) {
+        *self
+            .confirmed
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = Arc::new(rows);
+    }
+
     fn version(&self) -> u32 {
         self.meta
             .read()
@@ -683,7 +770,25 @@ impl Playlist {
             .members_version
     }
 
-    /// Replaces everything with an authoritative answer (a read or a write).
+    /// A page read starts: every write waits for it until the guard drops.
+    fn reading(&self) -> Reading<'_> {
+        self.reads.send_modify(|count| *count += 1);
+        Reading(self)
+    }
+
+    /// `await readyAt`: no page read in flight, so the version read next is the
+    /// freshest this device can know. A read that fails releases the writes too
+    /// (`settleReady` in the SPA's `catch`): they go with the kept copy's.
+    async fn ready(&self) {
+        let mut reads = self.reads.subscribe();
+        let _ = reads.wait_for(|count| *count == 0).await;
+    }
+
+    /// Replaces everything with an authoritative answer (a read or a write),
+    /// and replays on it the writes still waiting for their answer — the
+    /// person's own edits made on the copy this answer replaces. A removal is
+    /// replayed only where its row still is; otherwise it, and every write
+    /// queued after it, will not be sent (the server moved under the tap).
     fn adopt(&self, data: Data) {
         *self.meta.write().unwrap_or_else(|err| err.into_inner()) = data.meta;
         *self.role.write().unwrap_or_else(|err| err.into_inner()) = data.role;
@@ -693,7 +798,12 @@ impl Playlist {
             admin: data.admin,
         };
         *self.members.write().unwrap_or_else(|err| err.into_inner()) = data.members;
-        *self.rows.write().unwrap_or_else(|err| err.into_inner()) = data.rows;
+        let rows = self.rebase(&data.rows);
+        *self
+            .confirmed
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = data.rows;
+        *self.rows.write().unwrap_or_else(|err| err.into_inner()) = Arc::new(rows);
         {
             let mut held = self
                 .recommendations
@@ -707,6 +817,43 @@ impl Playlist {
             }
         }
         self.bump();
+    }
+
+    /// The pending writes, replayed on `base` (the server's list), in order.
+    fn rebase(&self, base: &Arc<Vec<Row>>) -> Vec<Row> {
+        let mut rows = Vec::clone(base);
+        let mut pending = self.pending();
+        let mut moved = false;
+        for entry in pending.writes.iter_mut() {
+            if entry.dead.is_some() {
+                continue;
+            }
+            if moved {
+                entry.dead = Some(Dead::Moved);
+                continue;
+            }
+            match &mut entry.undo {
+                Undo::Appended { len, rows: added } => {
+                    *len = rows.len();
+                    rows.extend(added.iter().cloned());
+                }
+                Undo::Cut { removed } => {
+                    let still = removed
+                        .iter()
+                        .all(|(index, row)| rows.get(*index).is_some_and(|at| at.key == row.key));
+                    if still {
+                        for (index, _) in removed.iter().rev() {
+                            rows.remove(*index);
+                        }
+                    } else {
+                        moved = true;
+                        entry.dead = Some(Dead::Moved);
+                    }
+                }
+            }
+        }
+        reindex(&mut rows);
+        rows
     }
 
     /// Adopts an answer that only moved the counters (an add, a reorder).
@@ -754,67 +901,80 @@ impl Playlist {
 
     /// Remembers how to undo a write just applied in memory.
     fn remember_undo(&self, undo: Undo) {
-        self.pending().writes.push_back(undo);
+        self.pending().writes.push_back(Entry { undo, dead: None });
     }
 
-    /// The request about to be sent belongs to a write that the failure of an
-    /// earlier one already took back: it must not be sent.
-    fn take_dropped(&self) -> bool {
+    /// The request about to be sent belongs to a write that will never be sent
+    /// (an earlier failure took it back, or a fresh read moved its row): it
+    /// leaves the queue and says why.
+    fn take_dropped(&self) -> Option<Dead> {
         let mut pending = self.pending();
-        if pending.dropped > 0 {
-            pending.dropped -= 1;
-            return true;
-        }
-        false
+        let dead = pending.writes.front().and_then(|entry| entry.dead)?;
+        pending.writes.pop_front();
+        Some(dead)
     }
 
-    /// The refs the oldest pending write added, if it is an append.
-    fn appended_rows(&self) -> Vec<String> {
+    /// The rows the oldest pending write added, if it is an append.
+    fn appended_rows(&self) -> Vec<Row> {
         match self.pending().writes.front() {
-            Some(Undo::Appended { refs, .. }) => refs.clone(),
+            Some(Entry {
+                undo: Undo::Appended { rows, .. },
+                dead: None,
+            }) => rows.clone(),
             _ => Vec::new(),
         }
     }
 
-    /// The oldest pending write landed.
+    /// The oldest pending write landed: the confirmed list takes it too.
     fn landed(&self) {
-        self.pending().writes.pop_front();
-    }
-
-    /// The oldest pending write will never land: it and every write queued
-    /// behind it leave the queue, and the requests of the later ones will
-    /// answer with a cause. Answers them, newest first.
-    fn abandon(&self) -> Vec<Undo> {
-        let mut pending = self.pending();
-        let mut writes: Vec<Undo> = pending.writes.drain(..).collect();
-        pending.dropped += writes.len().saturating_sub(1);
-        writes.reverse();
-        writes
-    }
-
-    /// Puts the list back as it was before the write that failed — and before
-    /// every write applied after it.
-    fn undo(&self) {
-        self.put_back(self.abandon());
-    }
-
-    /// Undoes `writes`, newest first, each against the list as it left it.
-    fn put_back(&self, writes: Vec<Undo>) {
-        if writes.is_empty() {
+        let Some(entry) = self.pending().writes.pop_front() else {
+            return;
+        };
+        if entry.dead.is_some() {
             return;
         }
-        let mut rows = Vec::clone(&self.rows());
-        for undo in writes {
-            match undo {
-                Undo::Appended { len, .. } => rows.truncate(len),
-                Undo::Cut { removed } => {
-                    for (index, row) in removed {
-                        let at = index.min(rows.len());
-                        rows.insert(at, row);
+        let mut confirmed = Vec::clone(&self.confirmed());
+        match entry.undo {
+            Undo::Appended { rows, .. } => confirmed.extend(rows),
+            Undo::Cut { removed } => {
+                for (index, _) in removed.iter().rev() {
+                    if *index < confirmed.len() {
+                        confirmed.remove(*index);
                     }
                 }
             }
         }
+        reindex(&mut confirmed);
+        self.set_confirmed(confirmed);
+    }
+
+    /// An order the server accepted: what the rows were when it was sent.
+    fn landed_order(&self, rows: &[Row]) {
+        self.set_confirmed(rows.to_vec());
+    }
+
+    /// The oldest pending write will never land: it leaves the queue, and every
+    /// write queued behind it will answer with a cause, never sent.
+    fn abandon(&self) {
+        let mut pending = self.pending();
+        pending.writes.pop_front();
+        for entry in pending.writes.iter_mut() {
+            entry.dead.get_or_insert(Dead::Dropped);
+        }
+    }
+
+    /// `dropQueue()` for a write that is not in the queue (an order, a name):
+    /// every queued write will answer with a cause, never sent.
+    fn abandon_all(&self) {
+        for entry in self.pending().writes.iter_mut() {
+            entry.dead.get_or_insert(Dead::Dropped);
+        }
+    }
+
+    /// `restoreConfirmed()`: the rows are the server's last known list — every
+    /// optimistic edit after it, unsaved moves included, goes.
+    fn restore(&self) {
+        let mut rows = Vec::clone(&self.confirmed());
         reindex(&mut rows);
         self.set_rows(rows);
     }
@@ -963,9 +1123,227 @@ async fn resync(core: &Core, state: &Arc<Playlist>, scope: ConflictScope) -> Res
     Ok(())
 }
 
+/// Which writes of the queue a refused request takes back with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Queue {
+    /// The request was the oldest queued write's (an append, a remove).
+    Front,
+    /// The request was not a queued write (an order, a name): all of them go.
+    All,
+}
+
+/// `Playlist.svelte#failed` for every refusal but a `409`: the confirmed list
+/// comes back and the queue is dropped, then what the cause calls for
+/// ([`Refusal`]) — so what the core holds ends equal to what the server holds.
+/// Answers the cause, for the screen to print.
+async fn refused(core: &Core, state: &Arc<Playlist>, cause: CoreError, queue: Queue) -> CoreError {
+    let id = state.id();
+    let plan = Refusal::of(&cause);
+    tracing::debug!(?plan, kind = cause.kind(), "a playlist write was refused");
+    match queue {
+        Queue::Front => state.abandon(),
+        Queue::All => state.abandon_all(),
+    }
+    match plan {
+        Refusal::Gone => {
+            // `markGone`: out of every list now, and the lists refetch.
+            forget(core, &id);
+            core.forget_playlist_locally(&id);
+            core.invalidate_playlists();
+        }
+        Refusal::Forbidden => {
+            state.restore();
+            // `onForbidden` → `resyncOnce(members)`: one small GET says what the
+            // person may do now (the page stops offering the edits).
+            if let Ok(answer) = wire::read_members(core, &id).await {
+                adopt_members(state, &answer);
+            }
+        }
+        Refusal::Offline => state.restore(),
+        Refusal::Refused => {
+            state.restore();
+            // The write may have landed: ONE read takes the truth.
+            if let Ok(page) = wire::read_page(core, &id).await {
+                state.adopt(wire::data(page));
+            }
+        }
+    }
+    cause
+}
+
+/// The answer of a queued write that will never be sent ([`Dead`]).
+fn dead_write(state: &Arc<Playlist>, dead: Dead) -> Result<Write, CoreError> {
+    match dead {
+        Dead::Dropped => Err(dropped_write()),
+        // The fresh read already took the truth: the screen says the list moved.
+        Dead::Moved => Ok(Write {
+            data: state.data(),
+            conflict: Some(ConflictScope::Content),
+        }),
+    }
+}
+
+// -- the suggestions, once per playlist per session ---------------------------
+
+/// The answer a suggestions request in flight shares (`recsInflight`).
+type RecsAnswer = Option<Result<Vec<Row>, CoreError>>;
+
+/// What the session keeps of one playlist's suggestions (`recsCache`,
+/// `recsInflight`, `recsStale`).
+enum RecsEntry {
+    Kept(Vec<Row>),
+    Flight(tokio::sync::watch::Receiver<RecsAnswer>),
+}
+
+#[derive(Default)]
+struct RecsMemo {
+    /// Oldest first; at most [`RECS_KEPT`] playlists.
+    entries: Vec<(String, RecsEntry)>,
+    /// Asked while an add or a remove dropped them: that answer is not kept.
+    stale: std::collections::HashSet<String>,
+}
+
+/// How many playlists' suggestions a session keeps (12 rows each).
+const RECS_KEPT: usize = 64;
+
+static RECS: Mutex<Option<RecsMemo>> = Mutex::new(None);
+
+fn recs_memo() -> std::sync::MutexGuard<'static, Option<RecsMemo>> {
+    RECS.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// `"<data dir>|<account>|<playlist>"`: another account never reads them.
+fn recs_key(core: &Core, id: &str) -> Option<String> {
+    let me = core.me()?;
+    Some(format!(
+        "{}|{}|{id}",
+        core.config().data_dir.display(),
+        me.user.id.as_str()
+    ))
+}
+
+enum RecsStep {
+    Kept(Vec<Row>),
+    Wait(tokio::sync::watch::Receiver<RecsAnswer>),
+    /// This caller sends the request; `Some` shares its answer.
+    Fetch(Option<tokio::sync::watch::Sender<RecsAnswer>>),
+}
+
+fn recs_step(key: &str) -> RecsStep {
+    let mut guard = recs_memo();
+    let memo = guard.get_or_insert_with(RecsMemo::default);
+    match memo.entries.iter().find(|(held, _)| held == key) {
+        Some((_, RecsEntry::Kept(rows))) => return RecsStep::Kept(rows.clone()),
+        Some((_, RecsEntry::Flight(answer))) => return RecsStep::Wait(answer.clone()),
+        None => {}
+    }
+    // This answer will be the fresh one.
+    memo.stale.remove(key);
+    let (sender, answer) = tokio::sync::watch::channel(None);
+    memo.entries
+        .push((key.to_owned(), RecsEntry::Flight(answer)));
+    if memo.entries.len() > RECS_KEPT {
+        memo.entries.remove(0);
+    }
+    RecsStep::Fetch(Some(sender))
+}
+
+fn recs_landed(key: &str, answer: &Result<Vec<Row>, CoreError>) {
+    let mut guard = recs_memo();
+    let memo = guard.get_or_insert_with(RecsMemo::default);
+    memo.entries.retain(|(held, _)| held != key);
+    if let Ok(rows) = answer
+        && !memo.stale.contains(key)
+    {
+        memo.entries
+            .push((key.to_owned(), RecsEntry::Kept(rows.clone())));
+    }
+}
+
+/// A request in flight whose sender went away (its future was dropped): its
+/// entry goes, so the next caller asks.
+fn recs_abandoned(key: &str) {
+    let mut guard = recs_memo();
+    let memo = guard.get_or_insert_with(RecsMemo::default);
+    memo.entries.retain(|(held, entry)| {
+        held != key || !matches!(entry, RecsEntry::Flight(answer) if answer.has_changed().is_err())
+    });
+}
+
+/// `forgetRecommendations(id)`: an add or a remove changed what they were
+/// computed from; the next open asks again, and an answer already on its way
+/// is not kept.
+fn forget_recommendations(core: &Core, id: &str) {
+    let Some(key) = recs_key(core, id) else {
+        return;
+    };
+    let mut guard = recs_memo();
+    let memo = guard.get_or_insert_with(RecsMemo::default);
+    memo.entries
+        .retain(|(held, entry)| held != &key || matches!(entry, RecsEntry::Flight(_)));
+    memo.stale.insert(key);
+}
+
+/// The state's suggestions after their read: `Ready` with the rows, or `Failed`
+/// (the screen's « Réessayer »).
+fn settle_recommendations(
+    state: &Arc<Playlist>,
+    answer: Result<Vec<Row>, CoreError>,
+) -> Result<Recommendations, CoreError> {
+    match answer {
+        Ok(rows) => {
+            let answer = Recommendations {
+                state: RecState::Ready,
+                rows,
+            };
+            *state
+                .recommendations
+                .write()
+                .unwrap_or_else(|err| err.into_inner()) = answer.clone();
+            state.bump();
+            Ok(answer)
+        }
+        Err(cause) => {
+            let mut held = state
+                .recommendations
+                .write()
+                .unwrap_or_else(|err| err.into_inner());
+            held.state = RecState::Failed;
+            drop(held);
+            state.bump();
+            Err(cause)
+        }
+    }
+}
+
 /// A 404 on a delete or a leave: the list was already gone.
 fn is_gone<T>(answer: &Result<T, CoreError>) -> bool {
     matches!(answer, Err(CoreError::Server { status: 404, .. }))
+}
+
+/// The last status read of the import on screen: what a save answers, as
+/// « saving », until the poll reads the next one.
+static LAST_IMPORT: Mutex<Option<ImportStatus>> = Mutex::new(None);
+
+fn remember_import(status: &ImportStatus) {
+    *LAST_IMPORT.lock().unwrap_or_else(|err| err.into_inner()) = Some(status.clone());
+}
+
+/// `{ ...job, state: "saving" }`: the job as last read, now saving.
+fn saving_import(job: &str) -> ImportStatus {
+    let last = LAST_IMPORT
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+        .filter(|status| status.id == job);
+    ImportStatus {
+        state: "saving".to_owned(),
+        error: None,
+        ..last.unwrap_or_else(|| ImportStatus {
+            id: job.to_owned(),
+            ..ImportStatus::default()
+        })
+    }
 }
 
 /// `Import.svelte#onSaved`: a kept import is a new playlist in every list.
@@ -1041,21 +1419,43 @@ impl Core {
     /// `GET /api/playlist/<id>` — the whole page in ONE request (a 4 000-row
     /// playlist is not a page loop), on the `User` lane, counted under
     /// [`TAG_PLAYLIST`].
+    ///
+    /// While it flies, every write on this page waits for it (the SPA's
+    /// `readyPromise`): an edit made on the kept copy is sent with the version
+    /// this answer carries, and the person's pending edits are replayed on it.
     pub async fn playlist(&self, id: &str) -> Result<Data, CoreError> {
-        let page = wire::read_page(self, id).await.map_err(cause_of)?;
-        let data = wire::data(page);
-        match held(self, id) {
-            Some(state) => {
-                state.adopt(data.clone());
-                adopt(self, state);
+        let held_state = held(self, id);
+        let reading = held_state.as_ref().map(|state| state.reading());
+        let page = wire::read_page(self, id).await.map_err(cause_of);
+        let data = match page {
+            Ok(page) => wire::data(page),
+            Err(cause) => {
+                drop(reading);
+                return Err(cause);
             }
-            None => adopt(self, Arc::new(Playlist::new(data.clone()))),
-        }
-        Ok(data)
+        };
+        let answer = match held(self, id).or(held_state.clone()) {
+            Some(state) => {
+                state.adopt(data);
+                let answer = state.data();
+                adopt(self, state);
+                answer
+            }
+            None => {
+                adopt(self, Arc::new(Playlist::new(data.clone())));
+                data
+            }
+        };
+        drop(reading);
+        Ok(answer)
     }
 
     /// `GET /api/playlist/<id>/recommendations?limit=` — the bottom of the page,
-    /// asked AFTER the list is on screen (the SPA's own beat), one request.
+    /// asked AFTER the list is on screen (the SPA's own beat): ONE request per
+    /// playlist per session (`Playlist.svelte`'s `recsCache`), shared by a
+    /// second open while it flies (`recsInflight`). An add or a remove on that
+    /// playlist drops the kept answer, so the next open asks again
+    /// (`forgetRecommendations`); a failure is never kept.
     pub async fn playlist_recommendations(
         &self,
         id: &str,
@@ -1063,35 +1463,68 @@ impl Core {
     ) -> Result<Recommendations, CoreError> {
         let state = open_state(self, id)?;
         let limit = limit.clamp(1, 20);
-        {
-            let mut held = state
-                .recommendations
-                .write()
-                .unwrap_or_else(|err| err.into_inner());
-            held.state = RecState::Loading;
-        }
-        match wire::read_recommendations(self, id, limit).await {
-            Ok(rows) => {
-                let answer = Recommendations {
-                    state: RecState::Ready,
-                    rows,
-                };
-                *state
-                    .recommendations
-                    .write()
-                    .unwrap_or_else(|err| err.into_inner()) = answer.clone();
-                state.bump();
-                Ok(answer)
-            }
-            Err(failure) => {
-                let mut held = state
-                    .recommendations
-                    .write()
-                    .unwrap_or_else(|err| err.into_inner());
-                held.state = RecState::Failed;
-                drop(held);
-                state.bump();
-                Err(failure.cause)
+        let key = recs_key(self, id);
+        loop {
+            let step = key
+                .as_deref()
+                .map(recs_step)
+                .unwrap_or(RecsStep::Fetch(None));
+            match step {
+                RecsStep::Kept(rows) => {
+                    let answer = Recommendations {
+                        state: RecState::Ready,
+                        rows,
+                    };
+                    *state
+                        .recommendations
+                        .write()
+                        .unwrap_or_else(|err| err.into_inner()) = answer.clone();
+                    state.bump();
+                    return Ok(answer);
+                }
+                RecsStep::Wait(mut flight) => {
+                    {
+                        let mut held = state
+                            .recommendations
+                            .write()
+                            .unwrap_or_else(|err| err.into_inner());
+                        held.state = RecState::Loading;
+                    }
+                    let got = flight
+                        .wait_for(Option::is_some)
+                        .await
+                        .ok()
+                        .and_then(|answer| answer.clone());
+                    match got {
+                        Some(answer) => {
+                            return settle_recommendations(&state, answer);
+                        }
+                        // The request died with the screen that sent it: ask again.
+                        None => {
+                            if let Some(key) = key.as_deref() {
+                                recs_abandoned(key);
+                            }
+                            continue;
+                        }
+                    }
+                }
+                RecsStep::Fetch(sender) => {
+                    {
+                        let mut held = state
+                            .recommendations
+                            .write()
+                            .unwrap_or_else(|err| err.into_inner());
+                        held.state = RecState::Loading;
+                    }
+                    let answer = wire::read_recommendations(self, id, limit)
+                        .await
+                        .map_err(|failure| failure.cause);
+                    if let (Some(key), Some(sender)) = (key.as_deref(), sender) {
+                        recs_landed(key, &answer);
+                        let _ = sender.send(Some(answer.clone()));
+                    }
+                    return settle_recommendations(&state, answer);
+                }
             }
         }
     }
@@ -1124,10 +1557,13 @@ impl Core {
     /// The reorder's SECOND beat: ONE `PUT /api/playlist/<id>/order` carrying the
     /// version the screen had. A `409` drops the order, re-reads the page once
     /// (never a replay) and answers the server's order with the cause
-    /// (`Playlist.svelte#onConflict`).
+    /// (`Playlist.svelte#onConflict`); any other refusal goes through
+    /// [`refused`] (`#failed`).
     pub async fn playlist_save_order(&self, id: &str) -> Result<Order, CoreError> {
         let state = open_state(self, id)?;
-        let refs: Vec<String> = state.rows().iter().map(|row| row.id.clone()).collect();
+        state.ready().await;
+        let sent = state.rows();
+        let refs: Vec<String> = sent.iter().map(|row| row.id.clone()).collect();
         if refs.is_empty() {
             return Err(CoreError::Invalid {
                 detail: "aucun ordre à enregistrer".to_owned(),
@@ -1136,6 +1572,7 @@ impl Core {
         match wire::put_order(self, id, &refs, state.version()).await {
             Ok(counters) => {
                 state.adopt_counters(counters.version, None);
+                state.landed_order(&sent);
                 Ok(Order {
                     rows: state.rows(),
                     version: state.version(),
@@ -1146,14 +1583,19 @@ impl Core {
                 Some(scope) => {
                     // One re-read of the scope the server named; the order it holds
                     // replaces ours, and the person drags again from the truth.
-                    resync(self, &state, scope).await?;
+                    // What was queued behind it named rows of a list that is gone.
+                    state.abandon_all();
+                    if let Err(cause) = resync(self, &state, scope).await {
+                        state.restore();
+                        return Err(cause);
+                    }
                     Ok(Order {
                         rows: state.rows(),
                         version: state.version(),
                         conflict: Some(scope),
                     })
                 }
-                None => Err(failure.cause),
+                None => Err(refused(self, &state, failure.cause, Queue::All).await),
             },
         }
     }
@@ -1175,8 +1617,11 @@ impl Core {
         state.set_rows(rows);
         state.remember_undo(Undo::Appended {
             len: before.len(),
-            refs: added.iter().map(|row| row.id.clone()).collect(),
+            rows: added.to_vec(),
         });
+        // `addRecommendation` / `addAllRecommendations`: the suggestions were
+        // computed without these titles.
+        forget_recommendations(self, id);
         Ok(Order {
             rows: state.rows(),
             version: state.version(),
@@ -1185,13 +1630,18 @@ impl Core {
     }
 
     /// `POST /api/playlist/<id>/tracks` — the appended rows in ONE request; a
-    /// failure puts the list back exactly as it was, a `409` re-reads the page.
+    /// `409` re-reads the page, any other refusal goes through [`refused`].
     pub async fn playlist_save_append(&self, id: &str) -> Result<Write, CoreError> {
         let state = open_state(self, id)?;
-        if state.take_dropped() {
-            return Err(dropped_write());
+        state.ready().await;
+        if let Some(dead) = state.take_dropped() {
+            return dead_write(&state, dead);
         }
-        let appended = state.appended_rows();
+        let appended: Vec<String> = state
+            .appended_rows()
+            .iter()
+            .map(|row| row.id.clone())
+            .collect();
         if appended.is_empty() {
             return Err(CoreError::Invalid {
                 detail: "aucun titre à ajouter".to_owned(),
@@ -1201,33 +1651,15 @@ impl Core {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
                 state.landed();
-                // `onAdded` / `removeAt` → `invalidatePlaylists()`: the lists'
-                // track counts follow.
+                // `onAdded` → `invalidatePlaylists()` and `forgetRecommendations`.
                 self.invalidate_playlists();
+                forget_recommendations(self, id);
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
                 })
             }
-            Err(failure) => match failure.conflict {
-                Some(scope) => {
-                    // The server's page replaces ours: what was queued behind
-                    // this write named rows of a list that is gone.
-                    let abandoned = state.abandon();
-                    if let Err(cause) = resync(self, &state, scope).await {
-                        state.put_back(abandoned);
-                        return Err(cause);
-                    }
-                    Ok(Write {
-                        data: state.data(),
-                        conflict: Some(scope),
-                    })
-                }
-                None => {
-                    state.undo();
-                    Err(failure.cause)
-                }
-            },
+            Err(failure) => self.write_failed(&state, failure).await,
         }
     }
 
@@ -1265,6 +1697,8 @@ impl Core {
         reindex(&mut rows);
         state.set_rows(rows);
         state.remember_undo(Undo::Cut { removed });
+        // `removeAt` → `forgetRecommendations`: they were computed with it.
+        forget_recommendations(self, id);
         Ok(Order {
             rows: state.rows(),
             version: state.version(),
@@ -1273,12 +1707,15 @@ impl Core {
     }
 
     /// `DELETE /api/playlist/<id>/tracks` — one request for those indexes; a
-    /// failure puts the removed rows back where they were.
+    /// `409` re-reads the page, any other refusal goes through [`refused`].
     pub async fn playlist_save_cut(&self, id: &str, indexes: &[u32]) -> Result<Write, CoreError> {
         let state = open_state(self, id)?;
-        if state.take_dropped() {
-            return Err(dropped_write());
+        state.ready().await;
+        if let Some(dead) = state.take_dropped() {
+            return dead_write(&state, dead);
         }
+        // A fresh read that landed since the instant half replayed the cut where
+        // its rows still are (the same indexes), or dropped it (`Dead::Moved`).
         let mut sorted: Vec<usize> = indexes.iter().map(|index| *index as usize).collect();
         sorted.sort_unstable();
         sorted.dedup();
@@ -1291,33 +1728,39 @@ impl Core {
             Ok(counters) => {
                 state.adopt_counters(counters.version, counters.nb_tracks);
                 state.landed();
-                // `onAdded` / `removeAt` → `invalidatePlaylists()`: the lists'
-                // track counts follow.
+                // `removeAt` → `invalidatePlaylists()`: the lists' track counts follow.
                 self.invalidate_playlists();
                 Ok(Write {
                     data: state.data(),
                     conflict: None,
                 })
             }
-            Err(failure) => match failure.conflict {
-                Some(scope) => {
-                    // The server's page replaces ours: what was queued behind
-                    // this write named rows of a list that is gone.
-                    let abandoned = state.abandon();
-                    if let Err(cause) = resync(self, &state, scope).await {
-                        state.put_back(abandoned);
-                        return Err(cause);
-                    }
-                    Ok(Write {
-                        data: state.data(),
-                        conflict: Some(scope),
-                    })
+            Err(failure) => self.write_failed(&state, failure).await,
+        }
+    }
+
+    /// A refused append or remove: a `409` drops the queue and re-reads the
+    /// scope the server named (`#onConflict`); any other cause is [`refused`].
+    async fn write_failed(
+        &self,
+        state: &Arc<Playlist>,
+        failure: wire::Failure,
+    ) -> Result<Write, CoreError> {
+        match failure.conflict {
+            Some(scope) => {
+                // The server's page replaces ours: what was queued behind this
+                // write named rows of a list that is gone.
+                state.abandon();
+                if let Err(cause) = resync(self, state, scope).await {
+                    state.restore();
+                    return Err(cause);
                 }
-                None => {
-                    state.undo();
-                    Err(failure.cause)
-                }
-            },
+                Ok(Write {
+                    data: state.data(),
+                    conflict: Some(scope),
+                })
+            }
+            None => Err(refused(self, state, failure.cause, Queue::Front).await),
         }
     }
 
@@ -1329,7 +1772,8 @@ impl Core {
     }
 
     /// `PATCH /api/playlist/<id>` — the title and/or the description, optimistic
-    /// and version-guarded (`Playlist.svelte#saveMeta`).
+    /// and version-guarded (`Playlist.svelte#saveMeta`). It waits for a page
+    /// read in flight and carries ITS version (row 26).
     pub async fn playlist_edit(
         &self,
         id: &str,
@@ -1352,6 +1796,9 @@ impl Core {
                 detail: "nom ou description invalide".to_owned(),
             });
         }
+        // `enqueue` awaits `readyPromise`: the fresh copy first, so the PATCH
+        // carries its version and the name is not overwritten by its answer.
+        state.ready().await;
         let previous = state.meta();
         {
             let mut meta = state.meta.write().unwrap_or_else(|err| err.into_inner());
@@ -1376,6 +1823,8 @@ impl Core {
             }
             Err(failure) => match failure.conflict {
                 Some(scope) => {
+                    // `onConflict` → `dropQueue()`: nothing queued is replayed.
+                    state.abandon_all();
                     resync(self, &state, scope).await?;
                     Ok(Write {
                         data: state.data(),
@@ -1385,7 +1834,7 @@ impl Core {
                 None => {
                     *state.meta.write().unwrap_or_else(|err| err.into_inner()) = previous;
                     state.bump();
-                    Err(failure.cause)
+                    Err(refused(self, &state, failure.cause, Queue::All).await)
                 }
             },
         }
@@ -1563,6 +2012,7 @@ impl Core {
     pub async fn playlist_import_status(&self, job: &str) -> Result<ImportStatus, CoreError> {
         let status = wire::read_import(self, job).await.map_err(cause_of)?;
         saved_import(self, &status);
+        remember_import(&status);
         Ok(status)
     }
 
@@ -1574,11 +2024,13 @@ impl Core {
         title: &str,
         keep: Option<Vec<u32>>,
     ) -> Result<ImportStatus, CoreError> {
-        let status = wire::save_import(self, job, title, keep)
+        wire::save_import(self, job, title, keep)
             .await
             .map_err(cause_of)?;
-        saved_import(self, &status);
-        Ok(status)
+        // `Import.svelte#keep`: `job = { ...job, state: "saving" }`, then the
+        // poll — the next `playlist_import_status` — follows it to « saved »
+        // (which invalidates the lists). No read here: it was the poll's second.
+        Ok(saving_import(job))
     }
 
     /// The ids « Télécharger la liste » archives for an open playlist: the
@@ -2076,6 +2528,112 @@ mod tests {
         assert_eq!(server.order()[0], "t1");
     }
 
+    /// Row 26's ledger: an add made on the kept copy, before the fresh copy
+    /// came in, is REPLAYED on that copy (`Playlist.svelte#reconcilePayload`
+    /// keeps the pending writes) and then sent with the fresh version — one
+    /// `POST`, no `409`.
+    #[tokio::test]
+    async fn an_add_made_before_the_fresh_copy_survives_it_and_carries_its_version() {
+        let server = PlaylistServer::start(4);
+        let core = server.core("rebase-add").await;
+        core.playlist(server.id()).await.expect("the page");
+        server.bump_version();
+        core.playlist_append(server.id(), &[server.row(100)])
+            .expect("appended");
+
+        let fresh = core.playlist(server.id()).await.expect("the fresh copy");
+        assert_eq!(
+            fresh.rows.len(),
+            5,
+            "the pending add is drawn on the fresh copy"
+        );
+        assert_eq!(fresh.rows[4].title, "Titre 100");
+        let write = core.playlist_save_append(server.id()).await.expect("saved");
+        assert!(write.conflict.is_none(), "it carried the fresh version");
+        assert_eq!(server.mutations("POST", &server.path()), 1);
+        assert_eq!(server.order().len(), 5);
+    }
+
+    /// The same for a remove whose row MOVED under the fresh copy (another
+    /// device removed the first title): sending the index would remove the
+    /// wrong row with a version the server accepts, so the remove is never
+    /// sent and the screen hears the list moved.
+    #[tokio::test]
+    async fn a_remove_whose_row_moved_under_the_fresh_copy_is_never_sent() {
+        let server = PlaylistServer::start(6);
+        let core = server.core("rebase-cut").await;
+        let other = server.core("rebase-cut-other").await;
+        core.playlist(server.id()).await.expect("the page");
+        other.playlist(server.id()).await.expect("the other's page");
+        other
+            .playlist_cut(server.id(), &[0])
+            .expect("cut elsewhere");
+        other
+            .playlist_save_cut(server.id(), &[0])
+            .await
+            .expect("removed elsewhere");
+        let deletes = server.mutations("DELETE", &server.path());
+
+        core.playlist_cut(server.id(), &[0])
+            .expect("the instant cut");
+        let fresh = core.playlist(server.id()).await.expect("the fresh copy");
+        assert_eq!(
+            fresh.rows.len(),
+            5,
+            "the server's list, the moved cut dropped"
+        );
+        assert_eq!(fresh.rows[0].title, "Titre 1");
+        let write = core
+            .playlist_save_cut(server.id(), &[0])
+            .await
+            .expect("answered");
+        assert_eq!(write.conflict, Some(ConflictScope::Content));
+        assert_eq!(
+            server.mutations("DELETE", &server.path()),
+            deletes,
+            "index 0 is now another title: nothing is sent"
+        );
+        assert_eq!(server.order().len(), 5);
+    }
+
+    /// Row 6: the suggestions are ONE request per playlist per session — a
+    /// second open reads the kept answer — and an add or a remove drops them
+    /// (`forgetRecommendations`), so the next open asks again.
+    #[tokio::test]
+    async fn the_suggestions_are_asked_once_per_playlist_until_an_edit() {
+        let server = PlaylistServer::start(6);
+        let core = server.core("recs-memo").await;
+        let recs = format!("{}/recommendations", server.path());
+        core.playlist(server.id()).await.expect("the page");
+        core.playlist_recommendations(server.id(), 12)
+            .await
+            .expect("the suggestions");
+        core.playlist_recommendations(server.id(), 12)
+            .await
+            .expect("the suggestions again");
+        assert_eq!(
+            server.gets(&recs),
+            1,
+            "the second open reads the kept answer"
+        );
+
+        core.playlist_cut(server.id(), &[0]).expect("cut");
+        core.playlist_save_cut(server.id(), &[0])
+            .await
+            .expect("removed");
+        core.playlist_recommendations(server.id(), 12)
+            .await
+            .expect("asked again");
+        assert_eq!(server.gets(&recs), 2, "a remove dropped them");
+
+        core.playlist_append(server.id(), &[server.row(100)])
+            .expect("appended");
+        core.playlist_recommendations(server.id(), 12)
+            .await
+            .expect("asked again");
+        assert_eq!(server.gets(&recs), 3, "an add dropped them");
+    }
+
     /// The collaborators: the owner invites by exact name, a stale
     /// `members_version` re-reads the members only (never the page), and a
     /// viewer's invite comes back as a refreshed, denied answer.
@@ -2282,12 +2840,23 @@ mod tests {
         );
         assert_eq!(done.source_label, "Spotify");
 
-        let saved = core
+        // [48] « Enregistrer »: ONE POST, and the poll's ONE GET follows it — the
+        // web's `keep` then `schedule(0)` (the old save read the job itself, and
+        // the screen's poll read it again: two GETs).
+        let job_path = "/api/import/playlist/job-import";
+        let reads = server.gets(job_path);
+        let saving = core
             .playlist_import_save(&job, "Ma playlist importée", None)
             .await
-            .expect("saved");
+            .expect("saving");
+        assert_eq!(saving.state, "saving");
+        assert!(saving.running(), "the screen polls it to the end");
+        assert_eq!(saving.items.len(), 4, "the job as last read, still drawn");
+        assert_eq!(server.gets(job_path), reads, "the save reads nothing");
+        let saved = core.playlist_import_status(&job).await.expect("saved");
         assert_eq!(saved.state, "saved");
         assert_eq!(saved.playlist_id.as_deref(), Some("playlist-importee"));
+        assert_eq!(server.gets(job_path), reads + 1, "one poll, one GET");
     }
 
     /// The counted bytes of what the lot holds, and the LRU's cap: a third page

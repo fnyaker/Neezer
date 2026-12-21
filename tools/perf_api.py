@@ -1197,6 +1197,13 @@ def main():
         "web bench and the native core's real-server tests compare (tools/wirelog.py)",
     )
     ap.add_argument(
+        "--fault-file",
+        metavar="FILE",
+        help="with --serve and --request-log, a JSON list of one-shot failure rules "
+        "({m, p, status, when: before|after}) the wire contracts of a FAILED write use: "
+        "test-only, it exists nowhere but in this bench (tools/wirelog.py#Faults)",
+    )
+    ap.add_argument(
         "--covers",
         metavar="JPEG",
         help="give every album this real JPEG as its cover.jpg, so the client's "
@@ -1321,6 +1328,8 @@ def main():
     args = ap.parse_args()
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key go together")
+    if args.fault_file and not (args.serve and args.request_log):
+        ap.error("--fault-file needs --serve and --request-log")
 
     work = tempfile.mkdtemp(prefix="nsperf-")
     # Every exit this process can see removes the library (SIGTERM included);
@@ -1763,7 +1772,7 @@ def main():
         if args.request_log:
             from wirelog import WireLog
 
-            served = WireLog(app, args.request_log)
+            served = WireLog(app, args.request_log, faults=args.fault_file)
         server = make_server("127.0.0.1", args.port, served, threaded=True, ssl_context=ssl_context)
         print("READY", server.server_port, json.dumps(ids), flush=True)
         try:

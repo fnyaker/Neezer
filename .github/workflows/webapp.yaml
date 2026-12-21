@@ -78,6 +78,69 @@ jobs:
       - name: Build
         run: npm run build
 
+  # The wire contracts in a job of their own: one server per action, ~13 s
+  # each, ~10 min for 27 actions (2026-12-21) — inside the phone benches they
+  # pushed that job past its 20 min. In parallel, each job keeps its budget.
+  wire-contracts:
+    name: wire contracts (what the native core must send too)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: test
+    defaults:
+      run:
+        working-directory: webapp
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      # test/harness.mjs runs `tools/perf_api.py` itself, with the repo's own
+      # python3: what that script imports is the server's runtime, so the job
+      # installs it the way the test job does.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the server's runtime
+        working-directory: .
+        run: pip install -r ci-requirements.txt
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      # measure.wasm is not committed: built here from webapp/measure, as the
+      # test job does, because the SPA build imports it.
+      - name: Build the measures core (WebAssembly)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          node measure/build.mjs
+
+      # test/harness.mjs resolves Playwright through `npm root -g` (the app does
+      # not depend on it), so the browser driver is installed globally here
+      # instead of joining the lockfile.
+      - name: Install Playwright
+        run: |
+          npm install --global playwright
+          npx playwright install --with-deps chromium
+
+      - name: Build
+        run: npm run build
+
+      # The requests each recorded action sends (`test/wire/contracts`): the
+      # native core asserts the same lines (`nz-core/tests/wire_*.rs`), so a
+      # change to the SPA's traffic that is not re-recorded fails here first.
+      - name: Wire contracts (what the native core must send too)
+        run: node test/wire/run.mjs
+
   # The two phone benches, on every SPA change. They were red on master for
   # weeks and nothing said so: `npm test` only picks up `*.test.mjs`, and no
   # workflow referenced `test/**/run.mjs`. One job, two benches — a later lot can
@@ -135,12 +198,6 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      # The requests each recorded action sends (`test/wire/contracts`): the
-      # native core asserts the same lines (`nz-core/tests/wire_*.rs`), so a
-      # change to the SPA's traffic that is not re-recorded fails here first.
-      - name: Wire contracts (what the native core must send too)
-        run: node test/wire/run.mjs
 
       - name: Queue, phone (Escape under a finger, reorder, far end, clear)
         run: node test/queue/run.mjs --phone

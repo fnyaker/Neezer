@@ -74,6 +74,9 @@ pub struct Bench {
     /// Every request the server took, one JSON line each (`tools/wirelog.py`):
     /// the wire contract's native half reads it ([`Bench::wire_since`]).
     pub wire_log: PathBuf,
+    /// The test-only failure rules (`tools/wirelog.py#Faults`, `--fault-file`):
+    /// [`Bench::fault`] arms one, the same way `run.mjs`'s `ctx.fault` does.
+    pub faults: PathBuf,
 }
 
 impl Bench {
@@ -84,6 +87,7 @@ impl Bench {
             std::process::id(),
             WIRE_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        let faults = wire_log.with_extension("faults.json");
         let mut child = Command::new(python())
             .arg(repo_root().join("tools/perf_api.py"))
             .args([
@@ -103,6 +107,8 @@ impl Bench {
                 "--request-log",
             ])
             .arg(&wire_log)
+            .arg("--fault-file")
+            .arg(&faults)
             .args(extra)
             .current_dir(repo_root())
             .stdout(Stdio::piped())
@@ -142,7 +148,26 @@ impl Bench {
             port,
             ids,
             wire_log,
+            faults,
         }
+    }
+
+    /// Makes the server fail the next `method path` with `status`: `after`
+    /// lets the application apply it first (the ambiguous failure, a `503`
+    /// after the write landed), `before` refuses it unseen (`tools/wirelog.py`).
+    pub fn fault(&self, method: &str, path: &str, status: u16, after: bool) {
+        let mut rules: Vec<serde_json::Value> = std::fs::read_to_string(&self.faults)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        rules.push(serde_json::json!({
+            "m": method,
+            "p": path,
+            "status": status,
+            "when": if after { "after" } else { "before" },
+        }));
+        std::fs::write(&self.faults, serde_json::to_string(&rules).expect("rules"))
+            .expect("the fault file");
     }
 
     /// Where the wire log stands now: pass it to [`Bench::wire_since`] after
@@ -308,6 +333,7 @@ impl Drop for Bench {
     fn drop(&mut self) {
         stop(&mut self.child);
         let _ = std::fs::remove_file(&self.wire_log);
+        let _ = std::fs::remove_file(&self.faults);
     }
 }
 

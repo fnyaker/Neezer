@@ -1083,7 +1083,12 @@ fn list_file_path(kind: &str, id: &str, fmt: &str) -> String {
 }
 
 /// `GET /api/export/<kind>/<id>?fmt=` into `destination`, on the `Bulk` lane: an
-/// export is a download, never what the person just asked to hear (rule 1).
+/// export is a download, never what the person just asked to hear, so on the
+/// device it yields the link to what plays (rule 1). It sends NO
+/// `X-NS-Background`, like the SPA's `<a download>`: the person waits for this
+/// file, and the header would hold one of the server's few background slots for
+/// the whole streamed ZIP, refusing the next track's preload meanwhile
+/// (`webui/__init__.py#_admit_by_priority`; parity row 52).
 pub(super) async fn download_export(
     core: &Core,
     kind: &str,
@@ -1107,7 +1112,7 @@ pub(super) async fn download_export(
     );
     let bytes = counted(core, |api| async move {
         let report = api
-            .download_to(Lane::Bulk, &path, &destination, |_done, _total| {}, &cancel)
+            .download_asked_to(Lane::Bulk, &path, &destination, |_done, _total| {}, &cancel)
             .await
             .map_err(Failure::from)?;
         Ok(report.bytes)
@@ -1252,12 +1257,15 @@ fn import_status(value: &serde_json::Value, job: &str) -> ImportStatus {
 
 /// `POST /api/import/playlist/<job>/save` then one poll: the answer is
 /// `{"ok"}` and the job moves to `saving`, exactly as the SPA follows it.
+/// `POST /api/import/playlist/<job>/save` — ONE request; the server saves on a
+/// worker and the screen's poll follows it (`Import.svelte#keep`: the POST,
+/// then `schedule(0)`).
 pub(super) async fn save_import(
     core: &Core,
     job: &str,
     title: &str,
     keep: Option<Vec<u32>>,
-) -> Result<ImportStatus, Failure> {
+) -> Result<(), Failure> {
     let body = match keep {
         Some(indexes) => serde_json::json!({ "title": title, "keep": indexes }),
         None => serde_json::json!({ "title": title }),
@@ -1272,7 +1280,7 @@ pub(super) async fn save_import(
             .map_err(Failure::from)
     })
     .await?;
-    read_import(core, job).await
+    Ok(())
 }
 
 #[cfg(test)]

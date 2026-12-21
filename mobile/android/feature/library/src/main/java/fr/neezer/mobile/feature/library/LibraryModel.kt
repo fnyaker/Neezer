@@ -438,12 +438,6 @@ class LibraryModel(
     private var dislikesJob: Job? = null
     private var foldersProbe: Job? = null
 
-    /** One order write at a time: the SPA's 400 ms debounce, as one in flight. */
-    private var orderJob: Job? = null
-
-    /** The writes asked while one flew, by kind (folders / one container): each runs once, on the LATEST local order. */
-    private val orderPending = LinkedHashMap<String, () -> Unit>()
-
     /**
      * Opens the library on [leaf] (a route's tab, or the SPA's default) and reads
      * that one leaf: one request, and nothing else.
@@ -885,8 +879,14 @@ class LibraryModel(
         }
     }
 
-    /** « Terminer »: what the person left with is already saved. */
-    fun closeOrganizer() = _state.update { it.copy(organizing = false) }
+    /** « Terminer »: the orders still armed leave now (`closeOrganizer` → `flushPlaylistFolderOrders`). */
+    fun closeOrganizer() {
+        _state.update { it.copy(organizing = false) }
+        service.flushFolderOrders()
+    }
+
+    /** The library leaves the screen: the SPA's `onDestroy` → `flushPlaylistFolderOrders()`. */
+    fun leave() = service.flushFolderOrders()
 
     /** A container chip of the organiser (`pickContainer`). */
     fun pickContainer(container: String) {
@@ -973,59 +973,37 @@ class LibraryModel(
         }
     }
 
-    /** One write of the folders' order, the latest order winning. */
+    /**
+     * The folders' order as the tree now stands. Every gesture hands it to the
+     * core, which debounces per container (`library/order.rs`, the SPA's
+     * `scheduleOrder`: ONE `PUT` 400 ms after the last gesture). The answer's
+     * tree is not applied: the screen already drew this order, and a call the
+     * next gesture replaced answers with an older one.
+     */
     private fun writeFolderOrder() {
-        if (orderJob?.isActive == true) {
-            orderPending["folders"] = { writeFolderOrder() }
-            return
-        }
         val ids = _state.value.treeData?.folders?.map { it.id }.orEmpty()
         if (ids.isEmpty()) return
-        orderJob = scope.launch {
-            try {
-                val next = withContext(io) { service.reorderFolders(ids) }
-                // A later gesture waits to be sent: the answer carries the older order.
-                if (orderPending.isEmpty()) _state.update { it.copy(tree = ScreenState.Ready(next)) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                toast("Ordre non enregistré : ${NzErrors.text(e)}. Réessayer.")
-            } finally {
-                // This job is over: the next write must see no write in flight
-                // (checking `isActive` from inside the job's own `finally` would
-                // always be true and the pending order would be lost).
-                orderJob = null
-                runNextPendingOrder()
-            }
-        }
-    }
-
-    private fun runNextPendingOrder() {
-        val key = orderPending.keys.firstOrNull() ?: return
-        orderPending.remove(key)?.invoke()
+        sendOrder { service.reorderFolders(ids) }
     }
 
     /** The same, for one container's playlists. */
     private fun writeContainerOrder(container: String) {
-        if (orderJob?.isActive == true) {
-            orderPending["container:$container"] = { writeContainerOrder(container) }
-            return
-        }
         val tree = _state.value.treeData ?: return
         val folder = if (container == CONTAINER_ROOT) null else container
         val ids = containerPlaylists(tree, folder).map { it.id }
         if (ids.isEmpty()) return
-        orderJob = scope.launch {
+        sendOrder { service.reorderContainer(folder, ids) }
+    }
+
+    /** `putOrder`: a refusal keeps the order drawn and says so, with « Réessayer » (the next gesture sends it all again). */
+    private fun sendOrder(write: suspend () -> LibraryTree) {
+        scope.launch {
             try {
-                val next = withContext(io) { service.reorderContainer(folder, ids) }
-                if (orderPending.isEmpty()) _state.update { it.copy(tree = ScreenState.Ready(next)) }
+                withContext(io) { write() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 toast("Ordre non enregistré : ${NzErrors.text(e)}. Réessayer.")
-            } finally {
-                orderJob = null
-                runNextPendingOrder()
             }
         }
     }

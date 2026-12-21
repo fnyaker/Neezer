@@ -1,0 +1,30 @@
+{
+  "action": "playlists/export-zip",
+  "web": "webapp/src/components/ExportSheet.svelte:171 start → lib/download.js#startDownload",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/export/playlist/906ba251-93b8-4404-8b14-61b0366513ad",
+      "q": {
+        "fmt": [
+          "flac"
+        ]
+      },
+      "b": null,
+      "h": {}
+    }
+  ]
+}

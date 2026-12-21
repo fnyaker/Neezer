@@ -1,0 +1,39 @@
+{
+  "action": "playlists/remove-refused",
+  "web": "webapp/src/routes/Playlist.svelte:220 failed (refusalPlan: refused → restore + resyncOnce content)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/deezer/",
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/b169d7c5-b328-43e0-8e13-32c9d527bb2d/tracks",
+      "q": {},
+      "b": [
+        "indexes",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/b169d7c5-b328-43e0-8e13-32c9d527bb2d",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

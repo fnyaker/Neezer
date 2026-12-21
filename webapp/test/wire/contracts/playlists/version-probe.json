@@ -1,0 +1,28 @@
+{
+  "action": "playlists/version-probe",
+  "web": "webapp/src/routes/Playlist.svelte:368 probe → api.playlistVersion",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "GET",
+      "p": "/api/playlist/8d7ca0d1-5302-416e-a45a-2d1f0b343242/version",
+      "q": {},
+      "b": null,
+      "h": {
+        "X-NS-Background": "1"
+      }
+    }
+  ]
+}

@@ -102,6 +102,9 @@ interface LibraryService {
 
     suspend fun reorderContainer(folder: String?, ids: List<String>): LibraryTree
 
+    /** `flushPlaylistFolderOrders()`: the armed orders leave now. Never blocks. */
+    fun flushFolderOrders()
+
     suspend fun movePlaylistTo(playlistId: String, folder: String?): LibraryTree
 
     /** The favourites this device kept, no request. */
@@ -218,6 +221,8 @@ class NzLibraryService(
 
     override suspend fun reorderContainer(folder: String?, ids: List<String>): LibraryTree =
         screens.reorderContainer(folder, ids)
+
+    override fun flushFolderOrders() = screens.flushFolderOrders()
 
     override suspend fun movePlaylistTo(playlistId: String, folder: String?): LibraryTree =
         screens.movePlaylistTo(playlistId, folder)

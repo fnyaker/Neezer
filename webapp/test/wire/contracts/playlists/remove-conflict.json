@@ -1,0 +1,38 @@
+{
+  "action": "playlists/remove-conflict",
+  "web": "webapp/src/routes/Playlist.svelte:175 onConflict (dropQueue + resyncOnce content)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [
+    "/api/cover/"
+  ],
+  "requests": [
+    {
+      "m": "DELETE",
+      "p": "/api/playlist/3772f6cc-d945-4dac-9e57-98d2ddee749c/tracks",
+      "q": {},
+      "b": [
+        "indexes",
+        "version"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/playlist/3772f6cc-d945-4dac-9e57-98d2ddee749c",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

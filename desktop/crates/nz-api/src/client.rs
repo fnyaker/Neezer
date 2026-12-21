@@ -76,6 +76,11 @@ pub struct DownloadReport {
 struct Target<'a> {
     http: &'a reqwest::Client,
     api: bool,
+    /// Whether a background lane says so to the server (`X-NS-Background`).
+    /// `false` for a file the person asked for ([`Api::download_asked_to`]):
+    /// it still waits behind what plays on the device, but takes no
+    /// background slot on the server.
+    announce: bool,
 }
 
 /// The `<destination>.part` of a download in flight. Dropping it removes the
@@ -1247,6 +1252,43 @@ impl Api {
             Target {
                 http: &self.http,
                 api: true,
+                announce: true,
+            },
+            self.url(path),
+            lane,
+            destination,
+            on_progress,
+            cancel,
+        )
+        .await
+    }
+
+    /// [`download_to`](Api::download_to) for a file the PERSON asked for — « Exporter »
+    /// a playlist's ZIP: on the device it keeps `lane`'s place (a `Lane::Bulk`
+    /// export still yields the link to what plays, rule 1), but it sends no
+    /// `X-NS-Background`, like the SPA's `<a download>`.
+    ///
+    /// The server reads that header as « nobody waits for this » and holds one
+    /// of its few background slots for the whole response — for a streamed ZIP,
+    /// minutes — refusing the next track's preload and the offline warm meanwhile
+    /// (`neezer/api/__init__.py#_admit_by_priority`). A person waits for this
+    /// file: it is not background work on the server's side.
+    pub async fn download_asked_to<F>(
+        &self,
+        lane: Lane,
+        path: &str,
+        destination: &Path,
+        on_progress: F,
+        cancel: &AtomicBool,
+    ) -> Result<DownloadReport, ApiError>
+    where
+        F: FnMut(u64, Option<u64>) + Send,
+    {
+        self.download_from(
+            Target {
+                http: &self.http,
+                api: true,
+                announce: false,
             },
             self.url(path),
             lane,
@@ -1327,6 +1369,7 @@ impl Api {
             Target {
                 http: &self.external,
                 api: false,
+                announce: false,
             },
             parsed.to_string(),
             lane,
@@ -1351,7 +1394,11 @@ impl Api {
     where
         F: FnMut(u64, Option<u64>) + Send,
     {
-        let Target { http, api } = target;
+        let Target {
+            http,
+            api,
+            announce,
+        } = target;
         let partial = destination.with_extension(format!(
             "{}.part",
             destination
@@ -1384,7 +1431,7 @@ impl Api {
                 // name and the byte count would lie.
                 .header(reqwest::header::ACCEPT_ENCODING, "identity")
                 .header(reqwest::header::ACCEPT, "*/*");
-            if api && guard.lane().is_background() {
+            if api && announce && guard.lane().is_background() {
                 request = request.header(BACKGROUND_HEADER, "1");
             }
             if api {
@@ -2619,6 +2666,7 @@ mod tests {
             Target {
                 http: &pinned_client(false).expect("the test client"),
                 api: false,
+                announce: false,
             },
             url.to_owned(),
             Lane::User,
@@ -2893,6 +2941,7 @@ mod tests {
             Target {
                 http: &client,
                 api: false,
+                announce: false,
             },
             format!("{base}/model.bin"),
             Lane::User,

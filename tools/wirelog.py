@@ -20,6 +20,19 @@ that could leak:
 
 Lines are appended under a lock and flushed one by one, so a reader that
 remembers its offset sees each request once, in the order the server took them.
+
+**Faults (test-only).** A contract about a FAILED write needs the real server
+to fail, the same way for the web recorder and the native test. ``--fault-file
+FILE`` (``perf_api.py --serve`` only: this module ships in ``tools/``, never in
+the ``neezer`` package) names a JSON list of rules, each used once:
+
+    {"m": "DELETE", "p": "/api/playlist/<id>/tracks", "status": 503, "when": "after"}
+
+``when: "after"`` lets the application handle the request (the write IS
+applied) and answers ``status`` instead of its response — the ambiguous
+failure a client must re-read after; ``"before"`` answers ``status`` without
+the application ever seeing the request (a refusal). The line logged carries
+the status the client got and ``"fault": when``.
 """
 
 import io
@@ -86,13 +99,68 @@ def _headers(environ):
     return picked
 
 
+class Faults:
+    """The rules of a fault file (see the module's docstring), each taken once."""
+
+    WHEN = ("before", "after")
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        # Emptied at start: a rule never outlives the server it was written for.
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("[]")
+
+    def take(self, method, path):
+        """The first rule for this request, removed from the file; else None."""
+        with self.lock:
+            try:
+                with open(self.path, encoding="utf-8") as handle:
+                    rules = json.load(handle)
+            except (OSError, ValueError):
+                return None
+            if not isinstance(rules, list):
+                return None
+            for at, rule in enumerate(rules):
+                if not isinstance(rule, dict):
+                    continue
+                if rule.get("m") != method or rule.get("p") != path:
+                    continue
+                status = rule.get("status")
+                when = rule.get("when", "before")
+                if not isinstance(status, int) or not 400 <= status <= 599 or when not in self.WHEN:
+                    continue
+                del rules[at]
+                with open(self.path, "w", encoding="utf-8") as handle:
+                    json.dump(rules, handle)
+                return {"status": status, "when": when}
+            return None
+
+
+_REASONS = {403: "FORBIDDEN", 404: "NOT FOUND", 429: "TOO MANY REQUESTS", 500: "INTERNAL SERVER ERROR",
+            502: "BAD GATEWAY", 503: "SERVICE UNAVAILABLE", 504: "GATEWAY TIMEOUT"}
+
+
+def _drain(app, environ):
+    """Runs the application to the end of its answer, which is thrown away."""
+    result = app(environ, lambda status, headers, exc_info=None: (lambda data: None))
+    try:
+        for _chunk in result:
+            pass
+    finally:
+        close = getattr(result, "close", None)
+        if close is not None:
+            close()
+
+
 class WireLog:
     """WSGI middleware: logs each request, then calls the wrapped app."""
 
-    def __init__(self, app, path):
+    def __init__(self, app, path, faults=None):
         self.app = app
         self.path = path
         self.lock = threading.Lock()
+        self.faults = Faults(faults) if faults else None
         # Truncated at start: one file is one server's life.
         with open(path, "w", encoding="utf-8"):
             pass
@@ -105,6 +173,20 @@ class WireLog:
             "b": _body(environ),
             "h": _headers(environ),
         }
+        fault = self.faults.take(line["m"], line["p"]) if self.faults else None
+        if fault is not None:
+            if fault["when"] == "after":
+                _drain(self.app, environ)
+            status = fault["status"]
+            line["s"] = status
+            line["fault"] = fault["when"]
+            self._write(line)
+            body = json.dumps({"error": "fault injected", "fault": fault["when"]}).encode()
+            start_response(
+                f"{status} {_REASONS.get(status, 'ERROR')}",
+                [("Content-Type", "application/json"), ("Content-Length", str(len(body)))],
+            )
+            return [body]
 
         def recording_start_response(status, headers, exc_info=None):
             try:
