@@ -71,11 +71,19 @@ pub struct Bench {
     child: Child,
     pub port: u16,
     pub ids: serde_json::Value,
+    /// Every request the server took, one JSON line each (`tools/wirelog.py`):
+    /// the wire contract's native half reads it ([`Bench::wire_since`]).
+    pub wire_log: PathBuf,
 }
 
 impl Bench {
     /// `extra` is appended to a small seed (12 tracks, 2 playlists).
     pub fn start(extra: &[&str]) -> Self {
+        let wire_log = std::env::temp_dir().join(format!(
+            "nz-core-wire-{}-{}.jsonl",
+            std::process::id(),
+            WIRE_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let mut child = Command::new(python())
             .arg(repo_root().join("tools/perf_api.py"))
             .args([
@@ -92,7 +100,9 @@ impl Bench {
                 "--serve",
                 "--port",
                 "0",
+                "--request-log",
             ])
+            .arg(&wire_log)
             .args(extra)
             .current_dir(repo_root())
             .stdout(Stdio::piped())
@@ -127,7 +137,85 @@ impl Bench {
             }
         }
         let (port, ids) = ready.expect("perf_api.py never printed READY");
-        Self { child, port, ids }
+        Self {
+            child,
+            port,
+            ids,
+            wire_log,
+        }
+    }
+
+    /// Where the wire log stands now: pass it to [`Bench::wire_since`] after
+    /// the action.
+    pub fn wire_mark(&self) -> usize {
+        read_wire(&self.wire_log).len()
+    }
+
+    /// The requests taken since `mark`, waiting (bounded, on the file, never a
+    /// fixed sleep) until there are at least `at_least` of them.
+    pub fn wire_since(&self, mark: usize, at_least: usize) -> Vec<Wire> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let lines = read_wire(&self.wire_log);
+            let new: Vec<Wire> = lines.into_iter().skip(mark).collect();
+            if new.len() >= at_least || Instant::now() >= deadline {
+                return new;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Asserts that the API requests since `mark` are EXACTLY the web's
+    /// recording for `contract` (`webapp/test/wire/contracts/<contract>.json`,
+    /// written by `webapp/test/wire/run.mjs`): same order, same method and
+    /// route, same query, same body keys, same priority headers. Ids are
+    /// compared by shape (`{id}`), since two runs mint their own; the
+    /// contract's `ignore` prefixes (a poll that interleaves) are left out on
+    /// both sides.
+    pub fn assert_wire(&self, mark: usize, contract: &str) {
+        let path = repo_root()
+            .join("webapp/test/wire/contracts")
+            .join(format!("{contract}.json"));
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("no wire contract {}: {error}", path.display()));
+        let parsed: serde_json::Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|error| panic!("{} is not JSON: {error}", path.display()));
+        let expected: Vec<Wire> = serde_json::from_value(parsed["requests"].clone())
+            .unwrap_or_else(|error| panic!("{}: requests: {error}", path.display()));
+        let ignore: Vec<String> = parsed["ignore"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|prefix| prefix.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let counted = |wire: &Wire| {
+            (wire.p.starts_with("/api/") || wire.p.starts_with("/rest/"))
+                && !ignore
+                    .iter()
+                    .any(|prefix| wire.p.starts_with(prefix.as_str()))
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let got = loop {
+            let got: Vec<Wire> = self
+                .wire_since(mark, 0)
+                .into_iter()
+                .filter(counted)
+                .collect();
+            if got.len() >= expected.len() || Instant::now() >= deadline {
+                break got;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let expected: Vec<String> = expected.iter().map(Wire::normalized).collect();
+        let got: Vec<String> = got.iter().map(Wire::normalized).collect();
+        assert_eq!(
+            got,
+            expected,
+            "{contract}: the native core's requests differ from the web's ({})",
+            path.display()
+        );
     }
 
     pub fn base(&self) -> String {
@@ -171,6 +259,7 @@ impl Bench {
 impl Drop for Bench {
     fn drop(&mut self) {
         stop(&mut self.child);
+        let _ = std::fs::remove_file(&self.wire_log);
     }
 }
 
@@ -208,4 +297,71 @@ pub async fn raw_client(bench: &Bench, user: &str) -> nz_api::Api {
         .expect("a client");
     api.login(user, PASSWORD).await.expect("a raw login");
     api
+}
+
+static WIRE_LOGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One request, as `tools/wirelog.py` wrote it.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Wire {
+    pub m: String,
+    pub p: String,
+    #[serde(default)]
+    pub q: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub b: serde_json::Value,
+    #[serde(default)]
+    pub h: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub s: Option<u16>,
+}
+
+impl Wire {
+    /// The comparable form: ids by shape, everything else as sent. The status
+    /// is left out: it is the server's answer, not what the client did.
+    pub fn normalized(&self) -> String {
+        let query: Vec<String> = self
+            .q
+            .iter()
+            .map(|(key, values)| {
+                let values: Vec<String> =
+                    values.iter().map(|value| id_shape(value, false)).collect();
+                format!("{key}={}", values.join(","))
+            })
+            .collect();
+        let path: Vec<String> = self.p.split('/').map(|part| id_shape(part, true)).collect();
+        format!(
+            "{} {}?{} body={} headers={}",
+            self.m,
+            path.join("/"),
+            query.join("&"),
+            self.b,
+            serde_json::to_string(&self.h).unwrap_or_default()
+        )
+    }
+}
+
+/// `{id}` for an id, the text itself otherwise — the same rule as
+/// `webapp/test/wire/normalize.mjs`: a UUID or a long hex anywhere, a number of
+/// 3+ digits only in the path (in the query it is a limit or an offset).
+pub fn id_shape(part: &str, in_path: bool) -> String {
+    let hex = part.len() >= 16
+        && part.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        && part.chars().any(|c| c.is_ascii_digit());
+    let number = in_path && part.len() >= 3 && part.chars().all(|c| c.is_ascii_digit());
+    if hex || number {
+        "{id}".to_owned()
+    } else {
+        part.to_owned()
+    }
+}
+
+fn read_wire(path: &std::path::Path) -> Vec<Wire> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }

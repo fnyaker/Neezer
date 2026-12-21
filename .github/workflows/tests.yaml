@@ -47,6 +47,7 @@ on:
       - opencode.json
       - .opencode/**
       - tools/perf_api.py
+      - tools/wirelog.py
       - webapp/src/lib/entity.js
       - webapp/test/entity.test.mjs
       - docker/entrypoint.sh
@@ -77,6 +78,7 @@ on:
       - opencode.json
       - .opencode/**
       - tools/perf_api.py
+      - tools/wirelog.py
       - webapp/src/lib/entity.js
       - webapp/test/entity.test.mjs
       - docker/entrypoint.sh

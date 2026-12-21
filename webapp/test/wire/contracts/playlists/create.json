@@ -1,0 +1,37 @@
+{
+  "action": "playlists/create",
+  "web": "webapp/src/lib/actions.js#createPlaylistFrom (Sidebar « Nouvelle playlist »)",
+  "seed": [
+    "--tracks",
+    "12",
+    "--playlists",
+    "2",
+    "--favorites",
+    "4",
+    "--big-playlist",
+    "6"
+  ],
+  "ignore": [],
+  "requests": [
+    {
+      "m": "POST",
+      "p": "/api/playlists",
+      "q": {},
+      "b": [
+        "folder",
+        "title",
+        "tracks"
+      ],
+      "h": {}
+    },
+    {
+      "m": "GET",
+      "p": "/api/me/playlists",
+      "q": {},
+      "b": null,
+      "h": {
+        "If-None-Match": true
+      }
+    }
+  ]
+}

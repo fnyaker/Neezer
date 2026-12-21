@@ -1741,10 +1741,10 @@ mod lot_tests {
         let refused = core.youtube_wide("daft punk", true).await;
         assert_eq!(refused.failure, Some(YoutubeFailure::Unavailable));
         assert!(refused.rows.is_empty());
-        // A BARE `503` is `nz-api`'s transient 5xx: its bounded three tries on a
-        // `User` GET, never more (the server's real refusal carries
-        // `X-NS-Error` and is not retried).
-        assert_eq!(server.count(), 3, "nz-api's bounded retry, no storm");
+        // A BARE `503` is `nz-api`'s transient 5xx: the SPA's bounded four
+        // fetches on a `User` GET (`attempt < 3`), never more (the server's real
+        // refusal carries `X-NS-Error` and is not retried).
+        assert_eq!(server.count(), 4, "nz-api's bounded retry, no storm");
 
         server.forget();
         let before = server.accepted();
@@ -1837,8 +1837,8 @@ mod lot_tests {
             })
         );
         // The gone video, the old server and the 403: one request each; the
-        // bare 503: `nz-api`'s bounded three tries.
-        assert_eq!(server.count(), 6, "bounded, no retry storm");
+        // bare 503: `nz-api`'s bounded four fetches, the SPA's.
+        assert_eq!(server.count(), 7, "bounded, no retry storm");
     }
 
     /// The server's own refusal sentence (`X-NS-Error`) is what the person

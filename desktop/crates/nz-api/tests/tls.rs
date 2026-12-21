@@ -387,6 +387,7 @@ async fn the_default_client_keeps_the_platform_verdict_and_its_retries() {
             Hop::ok(b"\"unused\""),
             Hop::ok(b"\"unused\""),
             Hop::ok(b"\"unused\""),
+            Hop::ok(b"\"unused\""),
         ],
     );
     let api = Api::builder(&base).build().expect("a client");
@@ -399,13 +400,13 @@ async fn the_default_client_keeps_the_platform_verdict_and_its_retries() {
         matches!(error, ApiError::Offline),
         "without a pin this is a connection failure, not a certificate verdict: {error:?}"
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert_eq!(seen.recv().expect("a handshake").application_bytes(), 0);
     }
     assert_eq!(
         api.stats()[0].requests,
-        3,
-        "the SPA's three attempts on a connection failure are still what the desktop gets"
+        4,
+        "the SPA's four fetches on a connection failure (`attempt < 3`) are what the desktop gets"
     );
     server.join().expect("the server thread");
 }

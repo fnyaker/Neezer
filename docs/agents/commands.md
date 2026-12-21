@@ -161,6 +161,9 @@ cd webapp && node test/import/run.mjs [--phone]       # a shared playlist link: 
 cd webapp && node test/share/run.mjs                # sharing a TRACK as a link: the sheet opens on Lien (1 GET, 0 waveform,
                                                      # 0 gain, 1 POST), a guest page with OG/oEmbed/twitter tags, 0 audio bytes
                                                      # before play, Opus stream, embed mode, 390 px, Settings revoke (needs a build)
+cd webapp && node test/wire/run.mjs                 # the WIRE CONTRACTS (docs/parity/): each action's requests as the server got them
+                                                     # match test/wire/contracts/<area>/<action>.json; --update re-records,
+                                                     # --only <area>/<action> runs one. The native half: cargo test -p nz-core --test wire_<area>
 cd webapp && node test/requests/run.mjs             # what playing costs in requests: a track the server refuses (Deezer off) is
                                                      # retried at a human pace, not 70 times a second; a missing cover is asked once
 cd webapp && node test/fullscreen/run.mjs           # the desktop full-screen player from 641x900 to 1920x1080: every control on screen,
@@ -428,6 +431,7 @@ second copy of it.
   - `nz-viz-gl` en entier : talon de MB22 ;
   - `appcore`, `symphonia`, `symphonia-adapter-libopus` et `rubato` de `neezer-desktop` : reliés pour D15b ;
   - `rhythm` dans `nz-core` et `nz-analysis` : crate du web liée en natif.
+- **Disque de la session** : `mobile/rust/target` monte à 40 Go (dont 14 Go d'`incremental`), `desktop/target` à 15 Go. Lancer les deux `cargo test --workspace` en même temps a rempli le quota (« No space left on device », puis un `ld` en Bus error). Supprimer `target/debug/incremental` libère sans rien casser. Une suite complète se lance seule, avec `CARGO_INCREMENTAL=0` (2026-12-21).
 - **Tests Kotlin du mode voiture et des palettes** : un test JVM qui touche `android.graphics.Color` doit tourner sous Robolectric (`@RunWith(RobolectricTestRunner::class)`). Le stub JVM simple lève « Method parseColor … not mocked » (`CarStyleFollowTest`, 2026-12-08).
 
 ## Audit complet, lot 5 (suite) et lots 6 et 8 (2026-12-08)

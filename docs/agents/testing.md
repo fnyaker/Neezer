@@ -306,3 +306,27 @@ empty. `party::tests::the_party_costs_the_pages_requests_and_never_more` failed 
 50700675522, `routes = []` right after `party.leave()`'s DELETE) on a commit that touched no Rust.
 Every fake in `nz-core` now logs first (`lan/harness.rs` learned it on 2026-11-25, `party/tests.rs`
 on 2026-12-21). A new fake does the same; never a sleep in the test.
+
+## Parity is proven on the wire, never by reading code (2026-12-21)
+
+The owner's rule: the native app sends the server what the SPA sends, the web being the reference.
+A code-reading inventory said SAME for `/me/playlists` after a create; the first wire contract
+(`playlists/create`) failed at once, because the native GET carried no `If-None-Match` and the
+browser's did. So a parity claim is a CONTRACT:
+
+- `tools/perf_api.py --serve --request-log FILE` (`tools/wirelog.py`) writes one line per request
+  as the SERVER received it: method, path, query (secrets masked), the JSON body's sorted keys,
+  `X-NS-Background`/`Priority`/`Range`/`If-None-Match`, status. Values are never logged.
+- `webapp/test/wire/run.mjs` drives the real SPA (a click, a typed name, never a hand-made fetch)
+  and records `webapp/test/wire/contracts/<area>/<action>.json`; `nz-core/tests/wire_<area>.rs`
+  does the same action through the Rust core and calls `Bench::assert_wire(mark, "<area>/<action>")`.
+- One normaliser on both sides (`normalize.mjs`, `common/mod.rs#id_shape`, pinned by
+  `test/wire.test.mjs` and `tests/wire_shape.rs`): UUIDs and long hex become `{id}` anywhere, a
+  number of 3+ digits only in the PATH — `offset=100` stays literal, or a paging difference hides.
+- Both halves use the same seed (`--tracks 12 --playlists 2 --favorites 4 --big-playlist 6`).
+- A contract test that passes on its first run proves nothing: break the native side once (or run
+  the old code) and see it fail. The transport tests in `nz-api/tests/deadlines.rs` failed 3 of 5
+  on the old client and hung on the fourth; the fifth (body stall) passes on both by design.
+- A test under tokio's paused clock that talks to a socket server pauses AFTER the server holds the
+  request (`after_receipt`): paused from the start, the idle client jumps to its 30 s deadline
+  before the server thread has even accepted, and every test reads « 0 requests ».

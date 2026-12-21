@@ -525,17 +525,14 @@ pub(super) async fn fetch_related(
 }
 
 pub(super) async fn post_artists_done(api: &Api, skip: bool) -> Result<ArtistsDone, CoreError> {
-    let body = if skip {
-        serde_json::json!({ "skip": true })
-    } else {
-        serde_json::json!({})
-    };
+    // The SPA sends `{ skip: true }` for « Passer » and NO body otherwise.
+    let body = skip.then(|| serde_json::json!({ "skip": true }));
     let answer = api
         .send::<Value, Value>(
             Lane::User,
             Method::POST,
             "/onboarding/artists/done",
-            Some(&body),
+            body.as_ref(),
         )
         .await?;
     let answer = answer.unwrap_or(Value::Null);
@@ -546,24 +543,14 @@ pub(super) async fn post_artists_done(api: &Api, skip: bool) -> Result<ArtistsDo
 }
 
 pub(super) async fn post_feed_retry(api: &Api) -> Result<(), CoreError> {
-    api.send::<Value, Value>(
-        Lane::User,
-        Method::POST,
-        "/onboarding/feed/retry",
-        Some(&serde_json::json!({})),
-    )
-    .await?;
+    api.send::<(), Value>(Lane::User, Method::POST, "/onboarding/feed/retry", None)
+        .await?;
     Ok(())
 }
 
 pub(super) async fn post_account_done(api: &Api) -> Result<Step, CoreError> {
     let answer = api
-        .send::<Value, Value>(
-            Lane::User,
-            Method::POST,
-            "/onboarding/account/done",
-            Some(&serde_json::json!({})),
-        )
+        .send::<(), Value>(Lane::User, Method::POST, "/onboarding/account/done", None)
         .await?
         .unwrap_or(Value::Null);
     Ok(Step::parse(&string(&answer, "step")))

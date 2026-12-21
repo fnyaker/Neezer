@@ -2742,9 +2742,9 @@ mod lot_tests {
         assert!(data.cause.is_empty());
     }
 
-    /// A busy server's poll is asked ONCE: the shared client's three tries on a
-    /// 5xx would knock three times on a server that just said it is saturated,
-    /// and hold the panel 1.2 s longer before it says so (MOBILERS02-03).
+    /// A busy server's poll is asked ONCE: the shared client's four tries on a
+    /// 5xx would knock four times on a server that just said it is saturated,
+    /// and hold the panel 2.8 s longer before it says so (MOBILERS02-03).
     #[tokio::test]
     async fn a_busy_poll_is_asked_once() {
         let (server, _dir, core) = testing::configured().await;

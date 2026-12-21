@@ -188,10 +188,64 @@ fn loopback_client() -> reqwest::Result<reqwest::Client> {
 
 /// How long a connection may take to establish (`docs/agents/desktop.md`).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-/// How long an API answer may take, headers and body included. A stream is
-/// deliberately NOT under this timeout: the player's own 15 s byte watchdog
-/// governs it, and a long FLAC must not be cut by an API deadline.
+/// How long a provider's CDN sleeve may take (`Api::bytes_url`), headers and
+/// body included: an image from a host nobody here administers.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(12);
+/// How long a GET to the server may wait for its response HEADERS: the SPA's
+/// `GET_DEADLINE_MS` (`webapp/src/lib/api.js`), the server's own budget for a
+/// Deezer call plus a margin, so a cold page that is merely slow is not cut.
+pub const GET_DEADLINE: Duration = Duration::from_secs(30);
+/// The few GETs the server answers by doing the work inline (walking the whole
+/// archive, asking YouTube): the SPA's `SLOW_GET_MS`.
+pub const SLOW_GET_DEADLINE: Duration = Duration::from_secs(120);
+/// The routes the SPA gives [`SLOW_GET_DEADLINE`] (`api.js`, `SLOW_GET`).
+const SLOW_GETS: [&str; 5] = [
+    "/youtube/search",
+    "/youtube/video",
+    "/archive/cleanup/preview",
+    "/storage",
+    "/replace/candidates/",
+];
+/// How long a response BODY may stay silent. The SPA does not time a body (a
+/// big library on a slow link is progress, not a failure), and neither does
+/// this client: only a body that sends no byte at all for this long — a link
+/// gone dead mid-answer, which a browser would also sit on — is given up.
+pub const BODY_STALL: Duration = Duration::from_secs(30);
+
+/// The deadline on a request's response headers, as the SPA sets it: a GET
+/// [`GET_DEADLINE`] ([`SLOW_GET_DEADLINE`] on its slow routes), a mutation
+/// none at all — an import, a sync or an upload may be long, and aborting one
+/// does not undo it (`api.js`, *HOW LONG A REQUEST MAY STAY SILENT*).
+fn header_deadline(method: &Method, path: &str) -> Option<Duration> {
+    if method != Method::GET {
+        return None;
+    }
+    let route = path.split('?').next().unwrap_or(path);
+    if SLOW_GETS.iter().any(|slow| {
+        route == slow.trim_end_matches('/') || (slow.ends_with('/') && route.starts_with(slow))
+    }) {
+        Some(SLOW_GET_DEADLINE)
+    } else {
+        Some(GET_DEADLINE)
+    }
+}
+
+/// One attempt's failure, and whether a deadline ran out on it: a wait that
+/// already cost the whole deadline is not asked again (`api.js`: « asking three
+/// more times would be two more minutes of the same silence »).
+struct Failed {
+    err: ApiError,
+    timed_out: bool,
+}
+
+impl From<ApiError> for Failed {
+    fn from(err: ApiError) -> Self {
+        Failed {
+            err,
+            timed_out: false,
+        }
+    }
+}
 /// The header the server reads to know a request is nobody's priority.
 pub const BACKGROUND_HEADER: &str = "X-NS-Background";
 /// Sent with [`BACKGROUND_HEADER`] by a download (`Api::stream_wanted`): nobody
@@ -218,7 +272,8 @@ const USER_AGENT: &str = concat!("neezer-desktop/", env!("CARGO_PKG_VERSION"));
 /// chain*). Only a request that carried `If-None-Match` can receive one, so
 /// every other caller maps it to the `Http 304` it always got.
 enum Answer {
-    Body(Vec<u8>),
+    /// The body, and the `ETag` it came with (the next GET's `If-None-Match`).
+    Body(Vec<u8>, Option<String>),
     NotModified,
 }
 
@@ -226,10 +281,11 @@ impl Answer {
     /// The body, for the callers that never send `If-None-Match`.
     fn into_body(self) -> Result<Vec<u8>, ApiError> {
         match self {
-            Answer::Body(bytes) => Ok(bytes),
+            Answer::Body(bytes, _) => Ok(bytes),
             // Unreachable by construction (the header is only set by
-            // `Api::get_conditional`), and a plain `Http` error rather than a
-            // panic if a proxy ever answers a 304 to an unconditional GET.
+            // `Api::get_conditional` and `Api::get`, which both read a `304`
+            // themselves), and a plain `Http` error rather than a panic if a
+            // proxy ever answers a 304 to an unconditional GET.
             Answer::NotModified => Err(ApiError::Http {
                 status: 304,
                 message: "not modified".to_owned(),
@@ -374,6 +430,9 @@ pub struct Api {
     jar: Arc<SessionJar>,
     gates: Arc<Gates>,
     cache: Arc<dyn ResponseCache>,
+    /// The last `ETag` and body of each JSON GET, so the next one revalidates
+    /// like the browser does (`crate::validators`).
+    validators: Arc<crate::validators::Validators>,
     owner: Arc<RwLock<Option<String>>>,
     online: watch::Sender<bool>,
     caching: Arc<AtomicBool>,
@@ -586,14 +645,25 @@ impl Api {
     /// emptied on disk too, and the cache stops being keyed to anybody.
     pub(crate) fn forget_session(&self) {
         self.jar.clear(&self.base_url);
+        self.validators.clear();
         self.set_owner(None);
     }
 
     /// Forget one cached path (an optimistic mutation just invalidated it).
+    ///
+    /// Its validator stays, as the browser's HTTP cache keeps an ETag when the
+    /// SPA drops its own copy: the next GET still says `If-None-Match`, and the
+    /// server answers `200` with the new body since the mutation changed it.
     pub fn forget(&self, path: &str) {
         if let Some(owner) = self.cache_owner(path) {
             self.cache.delete(&owner, path);
         }
+    }
+
+    /// Whose validators a GET reads: the account, or `""` before a sign-in
+    /// (`/version`, `/setup`), which a sign-in never mixes with an account's.
+    fn validator_owner(&self) -> String {
+        self.owner().unwrap_or_default()
     }
 
     fn cache_owner(&self, path: &str) -> Option<String> {
@@ -664,11 +734,8 @@ impl Api {
             });
         }
 
-        match self
-            .fetch_want(Want::Json, lane, Method::GET, path, None, was_online, None)
-            .await
-            .and_then(Answer::into_body)
-        {
+        let fetched = self.revalidating(Want::Json, lane, path, was_online).await;
+        match fetched {
             Ok(body) => {
                 let body = String::from_utf8_lossy(&body).into_owned();
                 if let Some(owner) = owner.as_deref() {
@@ -723,7 +790,7 @@ impl Api {
     ///
     /// Everything else is [`Api::get`]: the same lane slot (so a `Bulk` sync
     /// still yields to the tapped track), the same `X-NS-Background` header, the
-    /// same retry policy (three tries on a `User` GET, two on a background one,
+    /// same retry policy (four tries on a `User` GET, two on a background one,
     /// and only on a connection failure or a transient 5xx), the same
     /// `ApiError::Offline` when the link is dead. A dead link never serves a
     /// cached body here: the caller already holds its own.
@@ -747,7 +814,7 @@ impl Api {
             .await?
         {
             Answer::NotModified => Ok(None),
-            Answer::Body(body) => {
+            Answer::Body(body, _) => {
                 let body = String::from_utf8_lossy(&body);
                 nz_model::decode::from_str::<T>(&body)
                     .map(Some)
@@ -937,13 +1004,65 @@ impl Api {
     /// to ask for one without building its own HTTP client — which is exactly
     /// what this crate exists to prevent (rule 1's lanes, the session cookie
     /// and rule 3's retry policy all live here). It is a plain GET on a lane:
-    /// the same three tries as `get`, the same `Offline`/`Provider` causes, and
+    /// the same four tries as `get`, the same `Offline`/`Provider` causes, and
     /// no offline copy of its own — `nz-cache` keeps sleeves, not this cache.
     pub async fn bytes(&self, lane: Lane, path: &str) -> Result<Vec<u8>, ApiError> {
         let was_online = self.is_online();
-        self.fetch_want(Want::Bytes, lane, Method::GET, path, None, was_online, None)
-            .await?
-            .into_body()
+        self.revalidating(Want::Bytes, lane, path, was_online).await
+    }
+
+    /// A GET the way the browser sends it: the last validator of this path
+    /// goes out as `If-None-Match`, and a `304` is the kept body again for
+    /// 0 bytes. The SPA's every JSON read revalidates like this (the server's
+    /// `private, no-cache`), so a native read that did not would be a different
+    /// request (`webapp/test/wire`, `docs/agents/testing.md`). A refusal drops
+    /// the validator with the copy (`api.js#REFUSED`).
+    async fn revalidating(
+        &self,
+        want: Want,
+        lane: Lane,
+        path: &str,
+        was_online: bool,
+    ) -> Result<Vec<u8>, ApiError> {
+        let owner = self.validator_owner();
+        let kept = self.validators.get(&owner, path);
+        let answer = self
+            .fetch_want(
+                want,
+                lane,
+                Method::GET,
+                path,
+                None,
+                was_online,
+                kept.as_ref().map(|kept| kept.etag.as_str()),
+            )
+            .await;
+        match answer {
+            Ok(Answer::Body(body, etag)) => {
+                match etag {
+                    Some(etag) => self.validators.put(&owner, path, etag, body.clone()),
+                    None => self.validators.forget(&owner, path),
+                }
+                Ok(body)
+            }
+            Ok(Answer::NotModified) => match kept {
+                Some(kept) => Ok(kept.body),
+                None => Answer::NotModified.into_body(),
+            },
+            Err(err) => {
+                if matches!(
+                    err,
+                    ApiError::Unauthorized
+                        | ApiError::Http {
+                            status: 403 | 404,
+                            ..
+                        }
+                ) {
+                    self.validators.forget(&owner, path);
+                }
+                Err(err)
+            }
+        }
     }
 
     /// A GET of an ABSOLUTE sleeve URL that a provider's answer carried
@@ -961,7 +1080,7 @@ impl Api {
     /// the one exception — that is this machine, not a way to scan the LAN), no
     /// URL credentials, and the `external` client with **no cookie jar**, so a
     /// neezer session never leaves its server. The lane gate, the `User` lane's
-    /// three tries and the counters are the API ones: a shelf of sleeves still
+    /// four tries and the counters are the API ones: a shelf of sleeves still
     /// yields to the track the person just tapped (rule 1).
     pub async fn bytes_url(&self, lane: Lane, url: &str) -> Result<Vec<u8>, ApiError> {
         let parsed = reqwest::Url::parse(url).map_err(|error| ApiError::Http {
@@ -1564,7 +1683,7 @@ impl Api {
     ) -> Result<Answer, ApiError> {
         let attempts = if method == Method::GET {
             match lane {
-                // A GET started online gets the SPA's three tries on a
+                // A GET started online gets the SPA's four tries on a
                 // connection failure or a transient 5xx.
                 Lane::User if was_online => MAX_GET_ATTEMPTS,
                 // A background request only ever repeats on the server's own
@@ -1584,8 +1703,9 @@ impl Api {
                 .await
             {
                 Ok(bytes) => return Ok(bytes),
-                Err(err) => {
+                Err(Failed { err, timed_out }) => {
                     let retry_in = match &err {
+                        _ if timed_out => None,
                         ApiError::Busy { retry_after }
                             if lane.is_background() && attempt + 1 < attempts =>
                         {
@@ -1636,8 +1756,9 @@ impl Api {
         path: &str,
         body: Option<&[u8]>,
         etag: Option<&str>,
-    ) -> Result<Answer, ApiError> {
+    ) -> Result<Answer, Failed> {
         let guard = self.gates.acquire(lane).await;
+        let deadline = header_deadline(&method, path);
         let mut url = self.hop(self.endpoint(path))?;
         let mut method = method;
         let mut body = body;
@@ -1645,8 +1766,7 @@ impl Api {
             let mut request = self
                 .http
                 .request(method.clone(), url.clone())
-                .header(reqwest::header::ACCEPT, want.accept())
-                .timeout(ANSWER_TIMEOUT);
+                .header(reqwest::header::ACCEPT, want.accept());
             if guard.lane().is_background() {
                 request = request.header(BACKGROUND_HEADER, "1");
             }
@@ -1661,9 +1781,15 @@ impl Api {
             self.stats
                 .request(&self.tag, body.map_or(0, |bytes| bytes.len() as u64));
             let mark = self.pin.as_ref().map(|pin| pin.mark());
-            let response = send_off_caller(request)
-                .await
-                .map_err(|failure| self.send_failure(failure, mark))?;
+            let sent = send_off_caller(request);
+            let sent = match deadline {
+                Some(deadline) => match tokio::time::timeout(deadline, sent).await {
+                    Ok(sent) => sent,
+                    Err(_) => return Err(self.timed_out()),
+                },
+                None => sent.await,
+            };
+            let mut response = sent.map_err(|failure| self.send_failure(failure, mark))?;
             // Any answer at all — even a 401 — proves the server is reachable.
             self.note_reachable();
             let status = response.status().as_u16();
@@ -1672,7 +1798,8 @@ impl Api {
                 if hop == MAX_REDIRECTS {
                     return Err(ApiError::Invalid(format!(
                         "trop de redirections ({MAX_REDIRECTS} au plus)"
-                    )));
+                    ))
+                    .into());
                 }
                 // The body of a `301`/`302`/`303` is not replayed (a browser
                 // turns the follow-up into a plain `GET`); a `307`/`308` keeps
@@ -1691,34 +1818,79 @@ impl Api {
                 drop(guard);
                 return Ok(Answer::NotModified);
             }
-            let bytes = response.bytes().await.map_err(|err| {
-                if is_network_failure(&err) {
+            let bytes = self.read_body(&mut response, status).await?;
+            self.stats.bytes_in(&self.tag, bytes.len() as u64);
+            drop(guard);
+
+            if (200..300).contains(&status) {
+                // Kept only where a browser would ask again: an `ETag` with
+                // `no-cache` (the server's JSON GETs, `neezer/web.py`
+                // `_validate`). A sleeve's long `max-age` is never re-asked by
+                // a browser, and `nz-cache` keeps those bytes already.
+                let revalidate = headers
+                    .get(reqwest::header::CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.to_ascii_lowercase().contains("no-cache"));
+                let validator = headers
+                    .get(reqwest::header::ETAG)
+                    .and_then(|value| value.to_str().ok())
+                    .filter(|_| revalidate)
+                    .map(str::to_owned);
+                return Ok(Answer::Body(bytes, validator));
+            }
+            // A refusal is written in JSON whatever was asked for; a body that
+            // is not text still yields the server's status and headers.
+            let body = String::from_utf8_lossy(&bytes).into_owned();
+            return Err(self.classify(status, &headers, &body, lane).into());
+        }
+        Err(ApiError::Invalid(format!("trop de redirections ({MAX_REDIRECTS} au plus)")).into())
+    }
+
+    /// A deadline ran out with no answer: the link is as good as dead, the way
+    /// the SPA's `abortAfter` reports it (`reportOffline`), and not retried.
+    fn timed_out(&self) -> Failed {
+        self.note_unreachable();
+        Failed {
+            err: ApiError::Offline,
+            timed_out: true,
+        }
+    }
+
+    /// The whole body, untimed while bytes keep coming, given up only after
+    /// [`BODY_STALL`] of silence.
+    async fn read_body(
+        &self,
+        response: &mut reqwest::Response,
+        status: u16,
+    ) -> Result<Vec<u8>, Failed> {
+        let mut bytes = Vec::with_capacity(
+            response
+                .content_length()
+                .map_or(0, |length| length.min(1 << 20) as usize),
+        );
+        loop {
+            let chunk = match tokio::time::timeout(BODY_STALL, response.chunk()).await {
+                Ok(chunk) => chunk,
+                Err(_) => return Err(self.timed_out()),
+            };
+            match chunk {
+                Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                Ok(None) => return Ok(bytes),
+                Err(err) if is_network_failure(&err) => {
                     self.note_unreachable();
-                    ApiError::Offline
-                } else {
-                    ApiError::Http {
+                    return Err(ApiError::Offline.into());
+                }
+                Err(err) => {
+                    return Err(ApiError::Http {
                         status,
                         message: err.to_string(),
                         code: None,
                         retry_after: None,
                     }
+                    .into());
                 }
-            })?;
-            self.stats.bytes_in(&self.tag, bytes.len() as u64);
-            let bytes = bytes.to_vec();
-            drop(guard);
-
-            if (200..300).contains(&status) {
-                return Ok(Answer::Body(bytes));
             }
-            // A refusal is written in JSON whatever was asked for; a body that
-            // is not text still yields the server's status and headers.
-            let body = String::from_utf8_lossy(&bytes).into_owned();
-            return Err(self.classify(status, &headers, &body, lane));
         }
-        Err(ApiError::Invalid(format!(
-            "trop de redirections ({MAX_REDIRECTS} au plus)"
-        )))
     }
 
     /// `{base}/api{path}` as a parsed URL — the first hop of every request.
@@ -2051,6 +2223,7 @@ impl ApiBuilder {
             jar,
             gates: Arc::new(Gates::new()),
             cache: self.cache.unwrap_or_else(|| Arc::new(NoCache)),
+            validators: Arc::default(),
             owner: Arc::new(RwLock::new(None)),
             online,
             caching: Arc::new(AtomicBool::new(true)),

@@ -122,12 +122,8 @@ impl Api {
     /// `DELETE /api/track-shares/<id>` — cut one of this account's links;
     /// somebody else's reads as not found.
     pub async fn revoke_track_share(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/track-shares/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/track-shares/{}", encode(id)))
+            .await
     }
 }
 

@@ -167,12 +167,8 @@ impl Api {
     /// `DELETE /api/services/<id>` — unlink a service (it cannot touch the
     /// archive).
     pub async fn disconnect_service(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/services/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/services/{}", encode(id)))
+            .await
     }
 
     /// `POST /api/services/<service>/export` — match and create one playlist or

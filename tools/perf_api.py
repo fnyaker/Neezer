@@ -1190,6 +1190,13 @@ def main():
     )
     ap.add_argument("--tls-key", metavar="PEM", help="the private key of --tls-cert")
     ap.add_argument(
+        "--request-log",
+        metavar="FILE",
+        help="with --serve, append one JSON line per request (method, path, query, body KEYS, "
+        "the priority headers, status; credential values redacted): the wire contract the "
+        "web bench and the native core's real-server tests compare (tools/wirelog.py)",
+    )
+    ap.add_argument(
         "--covers",
         metavar="JPEG",
         help="give every album this real JPEG as its cover.jpg, so the client's "
@@ -1752,7 +1759,12 @@ def main():
         from werkzeug.serving import make_server
 
         ssl_context = (args.tls_cert, args.tls_key) if args.tls_cert else None
-        server = make_server("127.0.0.1", args.port, app, threaded=True, ssl_context=ssl_context)
+        served = app
+        if args.request_log:
+            from wirelog import WireLog
+
+            served = WireLog(app, args.request_log)
+        server = make_server("127.0.0.1", args.port, served, threaded=True, ssl_context=ssl_context)
         print("READY", server.server_port, json.dumps(ids), flush=True)
         try:
             server.serve_forever()

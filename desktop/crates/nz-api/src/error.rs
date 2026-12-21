@@ -248,11 +248,12 @@ impl ApiError {
     }
 }
 
-/// The retry budget of a GET: three tries, the note's contract
-/// (`docs/agents/desktop.md`, *Network errors*). `lib/api.js` allows a fourth
-/// fetch (`attempt < 3` after the first); three is the desktop's own cap — a
-/// phone-linked laptop that keeps asking a dead server is what rule 3 forbids.
-pub(crate) const MAX_GET_ATTEMPTS: usize = 3;
+/// The retry budget of a GET: the SPA's, four fetches (`lib/api.js`,
+/// `attempt < 3` after the first), and only for a GET started online that met
+/// a connection failure or a `502`–`504` — never after a deadline ran out, so a
+/// dead link costs one wait, not four (`docs/agents/desktop.md`, *Network
+/// errors*). The same requests as the web, on the wire (`webapp/test/wire`).
+pub(crate) const MAX_GET_ATTEMPTS: usize = 4;
 
 /// `min(400·2^attempt, 6000) ms`, plus `jitter` (0–250 ms) so a fleet of
 /// reconnects does not land on the same instant.

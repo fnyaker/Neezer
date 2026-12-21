@@ -340,12 +340,7 @@ impl Core {
         let api = self.settings_api()?;
         let before = wire::totals(&api);
         let rotated = api
-            .send::<Value, Value>(
-                Lane::User,
-                Method::POST,
-                "/lan/rotate",
-                Some(&serde_json::json!({})),
-            )
+            .send::<(), Value>(Lane::User, Method::POST, "/lan/rotate", None)
             .await;
         let rotated = match rotated {
             Ok(answer) => answer,

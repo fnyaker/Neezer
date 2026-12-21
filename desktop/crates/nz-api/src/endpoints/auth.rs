@@ -89,8 +89,7 @@ impl Api {
     /// `DELETE /api/groups/<id>`.
     pub async fn delete_group(&self, id: &str) -> Result<(), ApiError> {
         let path = format!("/groups/{}", crate::client::encode(id));
-        self.send_none(Method::DELETE, &path, &serde_json::json!({}))
-            .await
+        self.send_empty(Method::DELETE, &path).await
     }
 
     /// `GET /api/version` — the server's build identity (and the Android

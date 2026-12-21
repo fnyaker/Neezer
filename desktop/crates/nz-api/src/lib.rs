@@ -9,9 +9,12 @@
 //! - **the failure shapes of `lib/api.js#req`** ([`ApiError`]): offline, session
 //!   ended, provider refusal (`X-NS-Error`, final), not-ready, conflict, busy,
 //!   HTTP, undecodable;
-//! - **the retry rules**: a GET retries (3 tries, 400·2ⁿ ms + jitter, capped at
-//!   6 s), a mutation NEVER does, and a background request repeats only on the
-//!   server's own `Retry-After`;
+//! - **the retry rules**: a GET retries (4 tries, 400·2ⁿ ms + jitter, capped at
+//!   6 s, never after a deadline ran out), a mutation NEVER does, and a
+//!   background request repeats only on the server's own `Retry-After`;
+//! - **the deadlines** (`api.js`, *HOW LONG A REQUEST MAY STAY SILENT*): a GET's
+//!   headers 30 s (120 s on the SPA's slow routes), a mutation's none, and a
+//!   body untimed while bytes come (given up after 30 s of silence);
 //! - **the offline copy** ([`ResponseCache`], implemented by `nz-cache`): the
 //!   paths `lib/apicache.js` keeps, keyed by account;
 //! - **the session cookie** ([`SessionJar`]): one file, mode 0600, one entry per
@@ -48,6 +51,7 @@ pub mod features;
 pub mod lanes;
 pub mod session;
 pub mod stats;
+mod validators;
 
 pub use cache_trait::{NoCache, ResponseCache, is_cacheable};
 pub use cert::{CertificateInfo, PROBE_TIMEOUT, fingerprint, hex_fingerprint, parse_fingerprint};

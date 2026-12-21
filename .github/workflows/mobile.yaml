@@ -31,6 +31,11 @@ on:
       # (mobile/tools/release-journey.sh → release-signin.sh): a change to it is
       # a change to the smoke.
       - tools/perf_api.py
+      # The wire contracts (`nz-core/tests/wire_*.rs`): the requests the web
+      # app sends, recorded by `webapp/test/wire/run.mjs`, which the native
+      # core must send too, through the same request log.
+      - tools/wirelog.py
+      - webapp/test/wire/**
       - .github/workflows/mobile.yaml
   pull_request:
     paths:
@@ -45,6 +50,11 @@ on:
       # (mobile/tools/release-journey.sh → release-signin.sh): a change to it is
       # a change to the smoke.
       - tools/perf_api.py
+      # The wire contracts (`nz-core/tests/wire_*.rs`): the requests the web
+      # app sends, recorded by `webapp/test/wire/run.mjs`, which the native
+      # core must send too, through the same request log.
+      - tools/wirelog.py
+      - webapp/test/wire/**
       - .github/workflows/mobile.yaml
   # THE NIGHTLY. The crawler (`monkey.sh`, lot T2) and the perf gates are nets,
   # not gates: 15-20 min of emulator each, which no pull request must pay and

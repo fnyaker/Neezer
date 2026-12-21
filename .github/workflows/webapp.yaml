@@ -19,11 +19,17 @@ on:
     paths:
       - webapp/**
       - neezer/deezer/analysis.py
+      # The wire contracts are recorded through the bench's request log.
+      - tools/perf_api.py
+      - tools/wirelog.py
       - .github/workflows/webapp.yaml
   pull_request:
     paths:
       - webapp/**
       - neezer/deezer/analysis.py
+      # The wire contracts are recorded through the bench's request log.
+      - tools/perf_api.py
+      - tools/wirelog.py
       - .github/workflows/webapp.yaml
   workflow_dispatch:
 
@@ -129,6 +135,12 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # The requests each recorded action sends (`test/wire/contracts`): the
+      # native core asserts the same lines (`nz-core/tests/wire_*.rs`), so a
+      # change to the SPA's traffic that is not re-recorded fails here first.
+      - name: Wire contracts (what the native core must send too)
+        run: node test/wire/run.mjs
 
       - name: Queue, phone (Escape under a finger, reorder, far end, clear)
         run: node test/queue/run.mjs --phone

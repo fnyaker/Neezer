@@ -16,6 +16,7 @@ reste de l'installation ; `todo.md` est la liste des fonctions qui manquent enco
 | [`playlist-export.md`](playlist-export.md) | Référence de la fonction d'export (Spotify, YouTube Music, Deezer, fichier), à jour. |
 | [`podcast-media.md`](podcast-media.md) | Guide opérateur du conteneur de transcription : modèle, jeton, compose, limites, dépannage. |
 | [`audit-securite.md`](audit-securite.md) | Instantané daté de la passe offensive de juillet 2026 : causes, correctifs, constats ouverts. |
+| [`parity/`](parity/) | Carte de chantier : la parité web ↔ natif sur le fil, zone par zone, et les contrats qui la prouvent. Supprimée quand tout est prouvé. |
 | [`repro/`](repro/) | Harnais de reproduction (transport, file, pause) ; ils restent exécutables. |
 | [`screenshots/`](screenshots/) | Captures du README, prises sur la bibliothèque fictive de `tools/showcase.py`. |
 

@@ -70,12 +70,8 @@ impl Api {
 
     /// `DELETE /api/podcast/<id>` — unsubscribe (the archive stays).
     pub async fn unsubscribe_podcast(&self, id: &str) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/podcast/{}", encode(id)),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/podcast/{}", encode(id)))
+            .await
     }
 
     /// `POST /api/podcast/<id>/auto_archive` — archive new episodes of this
@@ -180,10 +176,9 @@ impl Api {
 
     /// `DELETE /api/podcast/marker/<id>`.
     pub async fn delete_marker(&self, marker_id: &str) -> Result<(), ApiError> {
-        self.send_none(
+        self.send_empty(
             Method::DELETE,
             &format!("/podcast/marker/{}", encode(marker_id)),
-            &serde_json::json!({}),
         )
         .await
     }
@@ -240,8 +235,7 @@ impl Api {
     /// transcript.
     pub async fn delete_episode_transcript(&self, episode_id: &str) -> Result<(), ApiError> {
         let path = format!("/podcast/episode/{}/transcript", encode(episode_id));
-        self.send_none(Method::DELETE, &path, &serde_json::json!({}))
-            .await
+        self.send_empty(Method::DELETE, &path).await
     }
 
     /// `GET /api/podcast/<id>/transcript/search?q=` — search inside one show.

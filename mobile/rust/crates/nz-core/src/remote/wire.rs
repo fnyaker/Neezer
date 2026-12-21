@@ -148,7 +148,7 @@ pub async fn claim(api: &Api, token: &str) -> Result<Value, CoreError> {
 /// the server restored, which is what the "Contrôle terminé" card names.
 pub async fn leave(api: &Api) -> Result<Left, CoreError> {
     let answer: Option<Value> = api
-        .send::<Value, Value>(Lane::User, Method::POST, "/remote/leave", Some(&json!({})))
+        .send::<(), Value>(Lane::User, Method::POST, "/remote/leave", None)
         .await?;
     let answer = answer.unwrap_or(Value::Null);
     let restored = answer

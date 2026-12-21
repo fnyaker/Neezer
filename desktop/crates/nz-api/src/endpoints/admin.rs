@@ -305,12 +305,8 @@ impl Api {
 
     /// `DELETE /api/genre/tags/<id>`.
     pub async fn genre_tag_delete(&self, id: i64) -> Result<(), ApiError> {
-        self.send_none(
-            Method::DELETE,
-            &format!("/genre/tags/{id}"),
-            &serde_json::json!({}),
-        )
-        .await
+        self.send_empty(Method::DELETE, &format!("/genre/tags/{id}"))
+            .await
     }
 
     /// `POST /api/genre/tags/defaults` — (re)add the engine's own genres as
