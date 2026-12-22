@@ -491,13 +491,13 @@ class FakeSettingsService(
     override fun cachedDislikes(): uniffi.nz_ffi.DislikesData? = null
 
     /** What « Retirer » on an artist answers. */
-    var restored = ArtistDislikeOutcome(HeartState.DONE, false, false, emptyList(), null)
+    var artistAnswer = ArtistDislikeOutcome(HeartState.DONE, false, false, emptyList(), null)
     var restoreGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override suspend fun restoreArtist(id: String): ArtistDislikeOutcome {
         record("restoreArtist:$id")
         restoreGate?.await()
-        return restored
+        return artistAnswer
     }
 
     override suspend fun dislikes(): uniffi.nz_ffi.DislikesData {

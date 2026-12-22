@@ -195,7 +195,7 @@ class SettingsModelTest {
         assertEquals(listOf("restoreArtist:42"), service.calls)
         assertEquals("accepted: it stays out", listOf("42"), model.hiddenArtists.toList())
 
-        service.restored = uniffi.nz_ffi.ArtistDislikeOutcome(
+        service.artistAnswer = uniffi.nz_ffi.ArtistDislikeOutcome(
             uniffi.nz_ffi.HeartState.REFUSED, true, false, emptyList(), "hors ligne",
         )
         model.restoreArtist("43")
