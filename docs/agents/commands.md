@@ -78,7 +78,7 @@ cd webapp && node test/queue/run.mjs [--phone]       # the queue's editing in he
                                                      # events), drag to the far end with the list scrolling under the finger, the keyboard, clear
                                                      # (`--phone` is one of the two benches CI runs: the `phone-benches` job)
 cd webapp && node test/theme/run.mjs                 # the sleeve change is a 600 ms walk, not a cut: accent at 60 Hz, no
-                                                     # uncovered ground on one or two skips, the podcast header tint, reduced-motion;
+                                                     # uncovered ground on one or two skips, reduced-motion;
                                                      # DIST=<dir> serves a build made elsewhere so it never replaces neezer/webui/dist
 cd webapp && node test/glass/run.mjs                # the ONE glass ladder (3 tiers): contrast >= 4.5:1 on 57 surfaces, one
                                                      # backdrop-filter at a time, zero in eco/reduced transparency, cost per surface
@@ -95,6 +95,8 @@ cd webapp && node test/backdrop/run.mjs              # the app's ground behind a
                                                      # under the content, a 640 ms fade on a skip, one cover load, eco (no image,
                                                      # data-eco), contrast over a white sleeve, and a title with NO art taking
                                                      # the ground away with no pageerror; SHOTS=<dir> for PNGs, DIST=<dir> as above
+cd webapp && node test/shell/run.mjs                 # the shell as a person meets it: toasts leaving, header bands, unknown address, menu at the
+                                                     # edge, recovery after a cut… (ONLY=toast,menu SHOTS=<dir> DIST=<dir>)
 cd webapp && node test/volume/run.mjs                # the player bar's volume: 8 px track, 22 px thumb centred (0.00 px), 44 px
                                                      # target, 14 % click -> 0.14, keyboard/mute, 1920/1440/1280/1181/641/390
 cd webapp && node test/gain/run.mjs                  # volume normalization on the graph the browser builds: the first title AND

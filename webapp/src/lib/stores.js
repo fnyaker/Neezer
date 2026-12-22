@@ -480,6 +480,15 @@ function createToasts() {
       if (action) ttl = Math.max(ttl, 6000);
       const t = { id: ++id, message, kind, action };
       update((list) => {
+        // The same sentence already on screen is not said twice (« Suivant »
+        // pressed four times at the end of a queue piled four « Fin de la
+        // file »): the same pill, newest again, with the newest action and its
+        // time started over.
+        const same = list.find((x) => x.message === message && x.kind === kind && !x.action === !action);
+        if (same) {
+          t.id = same.id;
+          return [...list.filter((x) => x !== same), t];
+        }
         const next = [...list, t];
         while (next.length > TOAST_MAX) {
           // The oldest plain toast goes first: an « Annuler » still on screen
@@ -489,7 +498,9 @@ function createToasts() {
         }
         return next;
       });
-      setTimeout(() => update((list) => list.filter((x) => x.id !== t.id)), ttl);
+      // By identity, not by id: a repeated pill has replaced `t`, and the timer
+      // of the one before must not take it away.
+      setTimeout(() => update((list) => (list.includes(t) ? list.filter((x) => x !== t) : list)), ttl);
     },
     dismiss(tid) {
       update((list) => list.filter((x) => x.id !== tid));

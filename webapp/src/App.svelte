@@ -12,6 +12,7 @@
   import { chunkError, lazyRoute, retryPlan } from "./lib/lazychunk.js";
   import LoadFailed from "./components/LoadFailed.svelte";
   import ChunkFailed from "./routes/ChunkFailed.svelte";
+  import NotFound from "./routes/NotFound.svelte";
   import { switchAccount } from "./lib/account.js";
   import { cachePurgeOwner } from "./lib/apicache.js";
   import { initConnectivity, online } from "./lib/net.js";
@@ -190,6 +191,9 @@
     // so the two URLs share the same chunk (fetched the first time one opens).
     "/recap": wrap({ asyncComponent: lazyRoute(() => import("./routes/Recap.svelte"), ChunkFailed) }),
     "/recap/:year": wrap({ asyncComponent: lazyRoute(() => import("./routes/Recap.svelte"), ChunkFailed) }),
+    // An address no screen answers (a mistyped or truncated link): said, never
+    // an empty page between the bars.
+    "*": NotFound,
   };
 
   // The eco contract, put on <html> before the shell renders: `data-eco="1"`
@@ -235,8 +239,12 @@
 
   // Opening a remote-control link (#/rc/<token>): like a party guest, whoever
   // holds it may have no account here, so it renders before the login.
-  $: rcToken = $location.startsWith("/rc/") ? claimToken("#" + $location) : null;
-  $: if (rcToken && !RemoteClaim)
+  // A link cut in half has no token to claim: the same screen says the link is
+  // no longer valid (it used to fall through to the login, as if an account
+  // were missing).
+  $: rcLink = $location.startsWith("/rc/");
+  $: rcToken = rcLink ? claimToken("#" + $location) : null;
+  $: if (rcLink && !RemoteClaim)
     lazyScreen(() => import("./routes/RemoteClaim.svelte"), (c) => (RemoteClaim = c));
   // A public read-only playlist link (#/shared/playlist/<token>): the holder
   // may have no account here. It renders before the login, with no app shell
@@ -268,7 +276,7 @@
   $: screenMissing =
     (isDisplay && !VizScreen) ||
     (partyId && !PartyScreen) ||
-    (rcToken && !RemoteClaim) ||
+    (rcLink && !RemoteClaim) ||
     (sharedPlaylistToken && !SharedPlaylist) ||
     (inviteToken && !Invite) ||
     (onboardingRequired && !Onboarding);
@@ -294,7 +302,7 @@
   $: if (
     $authChecked &&
     !REMOTE &&
-    !(partyId || rcToken || sharedPlaylistToken || inviteToken)
+    !(partyId || rcLink || sharedPlaylistToken || inviteToken)
   )
     adoptAccount($user);
 
@@ -374,7 +382,7 @@
   onMount(async () => {
     // A party guest needs none of the app's own machinery (the library, the
     // offline indexes, the version watch): it is a page, not an install.
-    if (partyId || rcToken || sharedPlaylistToken || inviteToken) {
+    if (partyId || rcLink || sharedPlaylistToken || inviteToken) {
       authChecked.set(true);
       return;
     }
@@ -652,7 +660,7 @@
   {:else}
     <div class="loading">…</div>
   {/if}
-{:else if rcToken}
+{:else if rcLink}
   {#if RemoteClaim}
     <svelte:component this={RemoteClaim} token={rcToken} />
   {:else}

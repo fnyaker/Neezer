@@ -25,12 +25,6 @@
   initial-value: #ff6b4a;
 }
 
-@property --gh-c {
-  syntax: "<color>";
-  inherits: true;
-  initial-value: #3a2a55;
-}
-
 :root {
   transition: --cover-ac 600ms cubic-bezier(0.4, 0, 0.2, 1);
 }
@@ -144,6 +138,7 @@
 :root {
   --text: var(--tx);
   --text-dim: var(--dim);
+  --surface-2: var(--s2);
   /* The legacy alias is the accent used as ink/mark, not the lemon surface:
      on Papier that is the ink, so old panels stop drawing lemon text on cream
      (1.16:1) while their solid accent buttons stay readable with white text. */

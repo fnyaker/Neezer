@@ -17,12 +17,28 @@ export const online = writable(
 // react to "we just reconnected" without polling.
 export const reconnectedAt = writable(0);
 
+// The same moment, for the screens that failed to load while the link was down
+// (LoadFailed.svelte asks again once). Held to one per RECOVER_GAP_MS: a link
+// that flaps every two seconds must not turn each flap into a round of requests;
+// the last recovery is then served when the gap is over, if we are still online.
+export const RECOVER_GAP_MS = 15000;
+export const recoveredAt = writable(0);
+let recoverTimer = null;
+function recovered() {
+  clearTimeout(recoverTimer);
+  const last = get(recoveredAt);
+  const wait = last ? last + RECOVER_GAP_MS - Date.now() : 0;
+  if (wait <= 0) recoveredAt.set(Date.now());
+  else recoverTimer = setTimeout(() => get(online) && recoveredAt.set(Date.now()), wait);
+}
+
 let probeTimer = null;
 
 export function reportOnline() {
   if (!get(online)) {
     online.set(true);
     reconnectedAt.set(Date.now());
+    recovered();
   }
   stopProbe();
 }

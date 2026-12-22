@@ -66,7 +66,7 @@
      page under it. -->
 <div class="notices" class:has={$notices.length > 0} role="status" aria-live="polite" use:measured>
   {#each $notices as n (n.id)}
-    <div class="notice {n.kind}" transition:rise={{ y: isMobile() ? MOVE.m : -MOVE.m }} animate:flipSmall>
+    <div class="notice {n.kind}" transition:rise={{ y: isMobile() ? MOVE.m : -MOVE.m, stacked: true }} animate:flipSmall>
       <span class="ico"><Icon name={ICONS[n.kind] || "info"} size={17} /></span>
       <span class="msg">{n.message}</span>
       {#if n.action}

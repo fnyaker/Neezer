@@ -614,6 +614,7 @@ impl Engine {
         let mark = inner.load_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let row = inner.row_gen.fetch_add(1, Ordering::SeqCst) + 1;
         inner.drop_head();
+        inner.shared.clock.ask(start.unwrap_or(0.0));
         inner.spawn_load(mark, id.to_string(), quality, start, Some(row));
     }
 
@@ -674,6 +675,7 @@ impl Engine {
             voices: Vec::new(),
             rest: None,
         });
+        inner.shared.clock.ask(start);
         let loading = Arc::clone(inner);
         let id = id.to_string();
         inner.spawn_loader(format!("nz-head-{mark}"), move || {
@@ -702,6 +704,7 @@ impl Engine {
         let loading = Arc::clone(inner);
         let id = id.to_string();
         let start_s = start_s.max(0.0);
+        inner.shared.clock.ask(start_s);
         inner.spawn_loader(format!("nz-from-{mark}"), move || {
             let wanted = || {
                 !loading.stopped.load(Ordering::Relaxed)
@@ -947,6 +950,7 @@ impl Engine {
             load_mark,
             row_mark,
         });
+        inner.shared.clock.ask(0.0);
         // A voice queued for ANOTHER row is stale (the silence below drops the
         // mixer's next voice too).
         slot.take();
@@ -1031,6 +1035,7 @@ impl Engine {
                 status: Arc::clone(&preloaded.status),
             });
         }
+        self.inner.shared.clock.ask(0.0);
         self.inner.send(MixerCmd::PromoteNext {
             generation: preloaded.generation,
         });
@@ -1295,6 +1300,21 @@ impl Engine {
     /// Seconds of the current track that have reached the speakers.
     pub fn position(&self) -> f64 {
         self.inner.shared.clock.position()
+    }
+
+    /// Where the row `id` is, read on its OWN voice — playing, stopped or cut
+    /// by a failure. `None` when it has none: still opening, played to its end,
+    /// or another row's voice took over. **What anything written about a row
+    /// reads** (a retry, a saved queue, an episode's progress).
+    pub fn position_of(&self, id: &str) -> Option<f64> {
+        let clock = &self.inner.shared.clock;
+        let voice = clock.voice()?;
+        if self.inner.info.get(voice)?.id != id {
+            return None;
+        }
+        let position = clock.position();
+        // The voice changed under this reading: it is nobody's.
+        (clock.voice() == Some(voice)).then_some(position)
     }
 
     /// What the platform's device really is — its rate, its channel count and,

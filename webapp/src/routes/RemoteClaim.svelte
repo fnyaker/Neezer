@@ -11,12 +11,15 @@
   // as a hung claim (M13).
   import { fadeIn } from "../lib/motion.js";
 
+  // null: the address holds no well-formed token, so there is nothing to ask.
   export let token;
 
-  let phase = "claiming"; // claiming | ok | invalid | offline | busy
+  let phase = token ? "claiming" : "invalid"; // claiming | ok | invalid | offline | busy
   let info = null;
 
-  onMount(claim);
+  onMount(() => {
+    if (token) claim();
+  });
 
   function claimPhase(e) {
     const status = e ? e.status : null;
@@ -87,6 +90,7 @@
     align-items: center;
     text-align: center;
     gap: 14px;
+    padding: 32px 24px;
   }
   .badge {
     width: 64px;

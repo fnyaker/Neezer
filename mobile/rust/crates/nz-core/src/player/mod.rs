@@ -765,6 +765,10 @@ struct Machine {
     /// Where the pending load starts, so a second load of the SAME row at the
     /// SAME position collapses into it instead of stacking a second voice.
     pending_start: f64,
+    /// Which list is playing: moves when another one takes its place, or what
+    /// follows the playing row does — never on an edit. A top-up asked for one
+    /// list is not for the next ([`Player::need_more`]).
+    list: u64,
     /// The presses that open a row, applied here and still on their way to the
     /// worker. While there is one, whatever the engine reports (a start, an end,
     /// a failure) is about the sound from BEFORE that press: it must not move
@@ -778,6 +782,17 @@ struct Machine {
     /// What the person chose on a shared page (`public.rs`): the level,
     /// volume and mute a shared row plays with, never the library's.
     choices: public::PublicChoices,
+}
+
+/// [`Player::playhead`].
+struct Playhead {
+    entry: Entry,
+    /// Seconds: the clock when it is this row's, else where it was asked to
+    /// start (a load or a seek still opening), else 0.
+    at: f64,
+    /// The row's own voice was heard: `at` is a position the person reached or
+    /// chose, not only the one it opens at.
+    heard: bool,
 }
 
 impl Machine {
@@ -797,6 +812,7 @@ impl Machine {
             ducked: false,
             pending_load: None,
             pending_start: 0.0,
+            list: 1,
             presses_waiting: 0,
             retrying: false,
             choices: public::PublicChoices::default(),
@@ -947,6 +963,7 @@ impl Machine {
                     return Action::Effects(Vec::new());
                 }
                 self.push_progress(now);
+                self.list += 1;
                 self.effects(nz_player::Command::shuffle_play(entries, context), now)
             }
             Command::PlayQueue {
@@ -972,6 +989,7 @@ impl Machine {
                     return Action::Effects(Vec::new());
                 }
                 self.push_progress(now);
+                self.list += 1;
                 self.effects(
                     nz_player::Command::play_queue(entries, start as usize, context),
                     now,
@@ -986,6 +1004,7 @@ impl Machine {
                 self.effects(nz_player::Command::play_next(entries), now)
             }
             Command::ReplaceUpcoming { tracks } => {
+                self.list += 1;
                 let effects = self.state.replace_upcoming(entries_of(tracks), now);
                 if !effects.is_empty() {
                     self.bump();
@@ -1168,6 +1187,9 @@ struct Work {
     /// to: the title of a start past [`flow::FLOW_QUEUED`], or the second of a
     /// refill. Never queued until a refill fails or answers nothing.
     flow_reserve: Option<(String, Entry)>,
+    /// The top-up on its way: the choice and the list ([`Machine::list`]) it
+    /// was asked for. One at a time for those.
+    refill: Option<(u64, u64)>,
     /// When the current row may be retried, in milliseconds.
     /// The row and position of the last CUT voice (`nz-audio`'s early-drain
     /// rule): a retry cut again at the same spot means the audio really ends
@@ -1393,6 +1415,7 @@ impl Player {
                 preload_due: None,
                 last_manual_open: None,
                 flow_reserve: None,
+                refill: None,
                 retry_at: None,
                 cut_at: None,
                 sounded: std::collections::VecDeque::new(),
@@ -1712,6 +1735,28 @@ impl Player {
             buffered_s: f64::from_bits(self.buffered.load(Ordering::SeqCst)),
             playing: self.playing.load(Ordering::SeqCst),
         }
+    }
+
+    /// Where the row the machine names is. **The one reading for whatever is
+    /// kept or asked about a ROW** (a retry, an episode's position, the saved
+    /// queue). The engine's clock is the last VOICE's: read bare, a title that
+    /// was slow to open was retried where the previous one had stopped, and an
+    /// episode was given that position, or « Terminé ».
+    fn playhead(&self) -> Option<Playhead> {
+        let machine = self.lock();
+        let entry = machine.state.current()?.clone();
+        let own = entry
+            .reference()
+            .and_then(|row| self.engine.position_of(row));
+        let at = match self.target.load(Ordering::SeqCst) {
+            NO_TARGET => own.unwrap_or(0.0),
+            asked => f64::from_bits(asked),
+        };
+        Some(Playhead {
+            entry,
+            at,
+            heard: own.is_some(),
+        })
     }
 
     /// The queue's own entries: what a lent player publishes (every field the
@@ -2169,6 +2214,7 @@ impl Player {
             preload_due: None,
             last_manual_open: None,
             flow_reserve: None,
+            refill: None,
             retry_at: None,
             cut_at: None,
             sounded: std::collections::VecDeque::new(),
@@ -2522,7 +2568,7 @@ impl Player {
                 }
                 Effect::NeedMore { context } => {
                     if let Some(work) = work.as_deref_mut() {
-                        self.need_more(context, now, work);
+                        self.need_more(context, work);
                     }
                 }
                 Effect::Persist => {
@@ -3546,16 +3592,18 @@ impl Player {
         }
         let current = self.engine.current_id();
         if let Some(current) = current.filter(|current| ids.contains(current)) {
-            let position = self.position();
-            if position.position_s <= GAIN_LATE_GRACE_S {
+            // The voice's own clock: a seek still opening has not moved it.
+            if self.engine.position() <= GAIN_LATE_GRACE_S {
                 let loudness = work.loudness.get(&current).copied().flatten();
                 self.engine.set_current_loudness(&current, loudness);
             }
         }
     }
 
-    /// A Flow or a radio queue ran out: ask for the next title, once.
-    fn need_more(&self, context: Context, now: u64, work: &mut Work) {
+    /// A Flow or a radio queue ran out: ask for the next title, once, off the
+    /// worker ([`Player::ask`]): a seek, a pause or a removal never waits
+    /// behind it.
+    fn need_more(&self, context: Context, work: &mut Work) {
         let Ok(api) = self.core.api() else {
             return;
         };
@@ -3584,80 +3632,93 @@ impl Player {
                 .position(|seen| seen == id)
                 .and_then(|at| artists[at].clone())
         };
-        let heard = work.heard.clone();
-        let last = exclude.last().cloned();
-        let flow_body = if context.kind == "flow" {
+        let asked = (*self.choice.borrow(), self.lock().list);
+        if work.refill == Some(asked) {
+            // On its way: its answer reads whether the queue ran out meanwhile.
+            return;
+        }
+        // The web's `nextBatch` (`Player.svelte`): a radio refills from its
+        // seed, an artist from the artist's radio, a genre station from its
+        // style, and ANY other list from the radio of the title that was
+        // LAST when it first ran out — that seed then KEPT, so the
+        // continuation never wanders a neighbour of a neighbour at a time.
+        // Every refill is `POST /radio/next` (or `/radio/genre/next`) with
+        // what this session heard through, skipped and queued: the station
+        // follows the listener. It used to be the opening `GET` again,
+        // filtered by the queue, so a station ran dry once its first draws
+        // were all queued, and never heard a skip.
+        let flow = context.kind == "flow";
+        let flow_body = if flow {
             self.core
                 .flow_refill_body(context.id.as_deref(), &exclude, flow::FLOW_REFILL_N)
         } else {
             serde_json::Value::Null
         };
-        // Asked on the worker, so it is given up the moment the person chooses
-        // something else (their tap waits behind it); the end of the row asks
-        // again if this queue is still the one playing.
-        let choice = *self.choice.borrow();
-        let runtime = self.runtime_handle();
-        let answer = {
-            let latest = (self.choice.subscribe(), choice);
-            let mut filler = Filler::new(api, runtime, self.opener.gone(), latest);
-            for (id, seconds) in &heard {
-                filler.heard(id, *seconds);
-            }
-            filler.exclude(exclude.clone());
-            // The web's `nextBatch` (`Player.svelte`): a radio refills from its
-            // seed, an artist from the artist's radio, a genre station from its
-            // style, and ANY other list from the radio of the title that was
-            // LAST when it first ran out — that seed then KEPT, so the
-            // continuation never wanders a neighbour of a neighbour at a time.
-            // Every refill is `POST /radio/next` (or `/radio/genre/next`) with
-            // what this session heard through, skipped and queued: the station
-            // follows the listener. It used to be the opening `GET` again,
-            // filtered by the queue, so a station ran dry once its first draws
-            // were all queued, and never heard a skip.
-            if context.kind == "flow" {
-                filler.flow(&flow_body)
-            } else {
-                let key = context_key(Some((context.kind.as_str(), context.id.as_deref())));
-                let session = work.radio.for_key(&key);
-                let seed = match radio_seed(&context) {
-                    Some(seed) => Some(seed),
-                    None => {
-                        if session.seed.is_none() {
-                            session.seed = last.clone().map(Seed::Track);
-                        }
-                        session.seed.clone()
-                    }
-                };
-                let recent = session.heard.clone();
-                let skipped = session.skipped.clone();
-                match seed {
-                    Some(Seed::Genre(style)) => filler.genre_next(&style, &recent, &skipped),
-                    Some(Seed::Artist(id)) => filler.radio_next(
-                        &nz_api::RadioSeed {
-                            kind: "artist".to_owned(),
-                            id,
-                            artist: None,
-                        },
-                        &recent,
-                        &skipped,
-                    ),
-                    Some(Seed::Track(id)) => {
-                        let artist = artist_of(&id);
-                        filler.radio_next(
-                            &nz_api::RadioSeed {
-                                kind: "track".to_owned(),
-                                id,
-                                artist,
-                            },
-                            &recent,
-                            &skipped,
-                        )
-                    }
-                    None => Ok(Vec::new()),
+        let key = context_key(Some((context.kind.as_str(), context.id.as_deref())));
+        let session = work.radio.for_key(&key);
+        let seed = match radio_seed(&context) {
+            _ if flow => None,
+            Some(seed) => Some(seed),
+            None => {
+                if session.seed.is_none() {
+                    session.seed = exclude.last().cloned().map(Seed::Track);
                 }
+                session.seed.clone()
             }
         };
-        if choice != *self.choice.borrow() {
+        let (recent, skipped) = (session.heard.clone(), session.skipped.clone());
+        let station = match &seed {
+            Some(Seed::Artist(id)) => Some(("artist", id.clone(), None)),
+            Some(Seed::Track(id)) => Some(("track", id.clone(), artist_of(id))),
+            _ => None,
+        }
+        .map(|(kind, id, artist)| nz_api::RadioSeed {
+            kind: kind.to_owned(),
+            id,
+            artist,
+        });
+        let heard = work.heard.clone();
+        work.refill = Some(asked);
+        self.ask(
+            api,
+            asked.0,
+            move |filler| {
+                for (id, seconds) in &heard {
+                    filler.heard(id, *seconds);
+                }
+                filler.exclude(exclude);
+                Ok(match (seed, station) {
+                    _ if flow => filler.flow(&flow_body),
+                    (Some(Seed::Genre(style)), _) => filler.genre_next(&style, &recent, &skipped),
+                    (_, Some(station)) => filler.radio_next(&station, &recent, &skipped),
+                    _ => Ok(Vec::new()),
+                })
+            },
+            move |player, answer, work| player.refilled(asked, &context, answer, work),
+        );
+    }
+
+    /// What [`Player::need_more`] asked for came back, `asked` naming the
+    /// choice and the list it was for.
+    fn refilled(
+        &self,
+        asked: (u64, u64),
+        context: &Context,
+        answer: Result<Vec<Entry>, String>,
+        work: &mut Work,
+    ) {
+        if work.refill == Some(asked) {
+            work.refill = None;
+        }
+        // Not a press: what it opens is neither a burst's nor a cut's.
+        work.manual = false;
+        let now = self.now_ms();
+        // Another list plays, or the person emptied this one: its rows would
+        // land behind music they were never meant for.
+        let wanted = |machine: &Machine| {
+            asked == (*self.choice.borrow(), machine.list) && !machine.state.is_empty()
+        };
+        if !wanted(&self.lock()) {
             return;
         }
         // The Flow's refill: the first title is queued, a second one is the new
@@ -3686,7 +3747,7 @@ impl Player {
             Ok(rows) if !rows.is_empty() => {
                 let effects = {
                     let mut machine = self.lock();
-                    if choice != *self.choice.borrow() {
+                    if !wanted(&machine) {
                         return;
                     }
                     machine.queue_version += 1;
@@ -3815,6 +3876,7 @@ impl Player {
                 // The seed is the title being heard: it goes on, and the
                 // station replaces what was coming after it.
                 machine.queue_version += 1;
+                machine.list += 1;
                 let mut effects = machine.state.replace_upcoming(rows, now);
                 effects.extend(machine.state.set_context(Some(context), now));
                 drop(machine);
@@ -3987,6 +4049,7 @@ impl Player {
                 return;
             }
             machine.queue_version += 1;
+            machine.list += 1;
             machine.bump();
             let command = if shuffle {
                 nz_player::Command::shuffle_play(rows, Some(context))
@@ -4110,7 +4173,14 @@ impl Player {
                     return;
                 }
                 self.playing.store(false, Ordering::SeqCst);
-                self.report_progress(now, work, true);
+                let over = {
+                    let machine = self.lock();
+                    // `repeat=one` restarts it: not over.
+                    (machine.state.repeat() != Repeat::One)
+                        .then(|| machine.state.current().cloned())
+                        .flatten()
+                };
+                self.episode_over(over.as_ref(), now, work);
                 let effects = {
                     let mut machine = self.lock();
                     if machine.outdated(&id) {
@@ -4201,7 +4271,7 @@ impl Player {
         let engine_current = self.engine.current_id();
         // Read and applied under ONE lock: a press between the two would be
         // moved on from as if the engine had answered it.
-        let (entry, was_current, advance) = {
+        let (entry, was_current, advance, over) = {
             let mut machine = self.lock();
             if machine.outdated(id) {
                 tracing::debug!(id = %id, "a start from before the press on its way");
@@ -4233,6 +4303,7 @@ impl Player {
                 );
                 return;
             }
+            let over = (!is_current).then(|| machine.state.current().cloned());
             let entry = if is_current {
                 machine.state.current().cloned()
             } else {
@@ -4264,8 +4335,9 @@ impl Player {
             } else {
                 None
             };
-            (entry, is_current, advance)
+            (entry, is_current, advance, over.flatten())
         };
+        self.episode_over(over.as_ref(), now, work);
         if let Some(duration) = duration_s {
             self.duration.store(duration.to_bits(), Ordering::SeqCst);
         }
@@ -4327,21 +4399,19 @@ impl Player {
     ) {
         let Some(id) = id else {
             // A failure with no row (the output device): a cause, never a skip.
-            self.target.store(NO_TARGET, Ordering::SeqCst);
             self.publish_fault(Faults::cause_text(cause.as_ref()));
             return;
         };
         // Is this row still the one the MACHINE names? The engine's own
         // `current_id` is empty for a row that never opened (a 404, a dead
         // link), which is exactly the failure the policy must act on.
+        //
+        // `target` stays: a row that did not open is still where it was asked,
+        // not where the voice before it stopped (the bar, the retry).
         let still_current = {
             let mut machine = self.lock();
-            let still = !machine.outdated(&id)
-                && machine.state.current().and_then(|entry| entry.reference()) == Some(id.as_str());
-            if still {
-                self.target.store(NO_TARGET, Ordering::SeqCst);
-            }
-            still
+            !machine.outdated(&id)
+                && machine.state.current().and_then(|entry| entry.reference()) == Some(id.as_str())
         };
         if !still_current {
             // A late failure for a row that is no longer current: the person's
@@ -4390,7 +4460,7 @@ impl Player {
         if let Some(nz_audio::SourceError::Message(message)) = cause.as_ref()
             && message.contains(fault::CUT_SENTENCE)
         {
-            let position = self.engine.position();
+            let position = self.playhead().map_or(0.0, |playhead| playhead.at);
             let again = work
                 .cut_at
                 .as_ref()
@@ -4748,53 +4818,66 @@ impl Player {
     }
 
     fn retry_current(&self, now: u64, work: &mut Work) {
-        let entry = {
-            let machine = self.lock();
-            machine.state.current().cloned()
-        };
-        if let Some(entry) = entry {
+        if let Some(Playhead { entry, at, .. }) = self.playhead() {
             // A retry reopens the row as the person left it: paused while it
             // was in flight, it stays paused (autoplay used to restart the
             // audio under a "Paused" transport).
             let playing = self.lock().state.playing();
-            let position = self.engine.position();
-            self.load(&entry, playing, position, now, Some(work));
+            self.load(&entry, playing, at, now, Some(work));
         }
     }
 
     /// An episode's position: every 15 s while it plays, on a pause, at a track
     /// change and at quit (`savePodcastProgress`).
     fn report_progress(&self, now: u64, work: &mut Work, force: bool) {
-        let (entry, meant) = {
-            let machine = self.lock();
-            (machine.state.current().cloned(), machine.state.playing())
-        };
-        let Some(entry) = entry else {
+        let Some(Playhead { entry, at, heard }) = self.playhead() else {
             return;
         };
         if !entry.is_podcast() {
             return;
         }
+        let meant = self.lock().state.playing();
         let Some(reference) = entry.reference().map(str::to_owned) else {
             return;
         };
         work.reports.follow(&reference, meant);
+        // Not heard yet: the position kept is the person's last one, and where
+        // this opens says nothing new.
+        if !heard {
+            return;
+        }
         let playing = self.playing.load(Ordering::SeqCst);
         if !force && (!playing || now.saturating_sub(work.progress_at) < listen::SYNC_EVERY_MS) {
             return;
         }
         work.progress_at = now;
-        let position = self.engine.position();
         let duration = f64::from(entry.duration);
         // A clip shorter than the done tail would be "finished" at its first
         // second: only a real episode length can be near its end.
-        let finished = duration > listen::DONE_TAIL_S && position >= duration - listen::DONE_TAIL_S;
+        let finished = duration > listen::DONE_TAIL_S && at >= duration - listen::DONE_TAIL_S;
         work.reports.for_listener(|reports| {
             if finished {
                 reports.podcast_finished(&reference, duration, now);
             } else {
-                reports.podcast_position(&reference, position, duration, now);
+                reports.podcast_position(&reference, at, duration, now);
             }
+        });
+    }
+
+    /// An episode played to its end, whatever its listed length
+    /// (`Player.svelte#onEnded` → `markEpisodeFinished`).
+    fn episode_over(&self, entry: Option<&Entry>, now: u64, work: &mut Work) {
+        let Some(entry) = entry.filter(|entry| entry.is_podcast()) else {
+            return;
+        };
+        let Some(reference) = entry.reference() else {
+            return;
+        };
+        let playing = self.playing.load(Ordering::SeqCst);
+        work.progress_at = now;
+        work.reports.follow(reference, playing);
+        work.reports.for_listener(|reports| {
+            reports.podcast_finished(reference, f64::from(entry.duration), now);
         });
     }
 
@@ -4812,14 +4895,12 @@ impl Player {
             .persisting
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        let position = self.engine.position();
-        // The engine's clock belongs to the row IT names. At a handover the
-        // machine can already name the next row while the outgoing voice still
-        // reports its end (44.5 s of a 45 s title), and saving that pair made the
-        // next launch resume the NEXT row at the PREVIOUS row's end — a phone
-        // that reopened on "Reprendre" skipped 44 s of a title. A position from
-        // another row is no position: it is 0.
-        let engine_row = self.engine.current_id();
+        // A row whose clock is another's is where it was asked to start, else at
+        // 0: at a handover the machine can already name the next row while the
+        // outgoing voice still reports its end (44.5 s of a 45 s title), and
+        // that pair made the next launch resume the NEXT row at the PREVIOUS
+        // row's end.
+        let playhead = self.playhead();
         work.persist_at = self.now_ms();
         let record = {
             let mut machine = self.lock();
@@ -4833,13 +4914,10 @@ impl Player {
             {
                 return;
             }
-            if let Some(current) = machine.state.current() {
-                let machine_row = current.reference().map(str::to_owned);
-                let at = if engine_row.is_some() && engine_row == machine_row {
-                    position
-                } else {
-                    0.0
-                };
+            // Read before this lock: a press since then names another row.
+            if let Some(Playhead { entry, at, .. }) = playhead
+                && machine.state.current().map(Entry::key) == Some(entry.key())
+            {
                 machine.state.set_position(at);
             }
             let mark = (

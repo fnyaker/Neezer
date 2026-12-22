@@ -14,6 +14,9 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+/// No voice (generations count up from 1).
+const NONE: u64 = u64::MAX;
+
 /// Position of the sound now leaving the speakers, in seconds.
 #[derive(Debug)]
 pub struct Clock {
@@ -21,6 +24,15 @@ pub struct Clock {
     base_bits: AtomicU64,
     frames: AtomicU64,
     latency_frames: AtomicU64,
+    /// The generation of the voice the three above are about (0: none yet). It
+    /// outlives that voice: a stop or a failure leaves the clock where it was.
+    voice: AtomicU64,
+    /// The voice whose reading is VOID, because another row was asked since:
+    /// until that row's own voice starts, the position is `asked_bits`.
+    void: AtomicU64,
+    asked_bits: AtomicU64,
+    /// The voice that played to its end: it has no position any more.
+    over: AtomicU64,
     /// Frames handed to the device since the stream opened. Unlike `frames` it is
     /// never reset by a voice: it is the OUTPUT clock's own timeline, which is
     /// what a listen-party guest schedules on (see [`Clock::output_anchor`]).
@@ -49,6 +61,10 @@ impl Clock {
             base_bits: AtomicU64::new(0.0f64.to_bits()),
             frames: AtomicU64::new(0),
             latency_frames: AtomicU64::new(0),
+            voice: AtomicU64::new(0),
+            void: AtomicU64::new(NONE),
+            asked_bits: AtomicU64::new(0.0f64.to_bits()),
+            over: AtomicU64::new(NONE),
             stream_frames: AtomicU64::new(0),
             anchor_gen: AtomicU64::new(0),
             anchor_at_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -126,11 +142,39 @@ impl Clock {
         self.sample_rate
     }
 
-    /// A voice starts being heard at `start_s` seconds into its track.
-    pub fn start_at(&self, start_s: f64) {
+    /// The voice `generation` starts being heard at `start_s` seconds into its
+    /// track.
+    pub fn start_at(&self, start_s: f64, generation: u64) {
         self.base_bits
             .store(start_s.max(0.0).to_bits(), Ordering::Release);
         self.frames.store(0, Ordering::Release);
+        self.voice.store(generation, Ordering::Release);
+    }
+
+    /// Another row was asked, from `start_s`: what the clock counts is the row
+    /// left behind, and a bar, a saved queue or a retry that read it put the new
+    /// title where the old one was, for as long as it took to open.
+    pub fn ask(&self, start_s: f64) {
+        self.asked_bits
+            .store(start_s.max(0.0).to_bits(), Ordering::Release);
+        self.void
+            .store(self.voice.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// The current voice played to its end.
+    pub fn end(&self) {
+        self.over
+            .store(self.voice.load(Ordering::Acquire), Ordering::Release);
+    }
+
+    /// The voice whose position this is, `None` while the row asked has not
+    /// started and once a voice has ended.
+    pub fn voice(&self) -> Option<u64> {
+        let voice = self.voice.load(Ordering::Acquire);
+        let counts = voice != 0
+            && voice != self.void.load(Ordering::Acquire)
+            && voice != self.over.load(Ordering::Acquire);
+        counts.then_some(voice)
     }
 
     /// The output callback consumed `frames` more frames of the current voice.
@@ -148,8 +192,12 @@ impl Clock {
         self.latency_frames.load(Ordering::Acquire)
     }
 
-    /// Seconds of the current track that have left the mixer.
+    /// Seconds of the current track that have left the mixer; where the row
+    /// asked will start, while its voice has not.
     pub fn position(&self) -> f64 {
+        if self.void.load(Ordering::Acquire) == self.voice.load(Ordering::Acquire) {
+            return f64::from_bits(self.asked_bits.load(Ordering::Acquire));
+        }
         let base = f64::from_bits(self.base_bits.load(Ordering::Acquire));
         let frames = self.frames.load(Ordering::Acquire);
         let mixed = base + frames as f64 / f64::from(self.sample_rate);
@@ -188,12 +236,30 @@ mod tests {
     #[test]
     fn position_is_base_plus_mixed_minus_latency() {
         let clock = Clock::new(48_000);
-        clock.start_at(6.0);
+        clock.start_at(6.0, 1);
         clock.advance(4_800); // 100 ms
         assert!((clock.position() - 6.1).abs() < 1e-9);
         // The device still holds 480 frames (10 ms) that nobody has heard.
         clock.set_latency_frames(480);
         assert!((clock.position() - 6.09).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_position_is_the_asked_rows_until_its_voice_starts() {
+        let clock = Clock::new(48_000);
+        assert_eq!((clock.position(), clock.voice()), (0.0, None));
+        clock.start_at(0.0, 1);
+        clock.advance(48_000 * 150);
+        assert_eq!((clock.position(), clock.voice()), (150.0, Some(1)));
+        // Another row, resumed at 40 s, takes its time to open.
+        clock.ask(40.0);
+        clock.advance(48_000);
+        assert_eq!((clock.position(), clock.voice()), (40.0, None));
+        clock.start_at(40.0, 2);
+        clock.advance(48_000);
+        assert_eq!((clock.position(), clock.voice()), (41.0, Some(2)));
+        clock.end();
+        assert_eq!((clock.position(), clock.voice()), (41.0, None));
     }
 
     #[test]
@@ -206,9 +272,9 @@ mod tests {
     #[test]
     fn starting_a_voice_resets_the_frame_count() {
         let clock = Clock::new(48_000);
-        clock.start_at(0.0);
+        clock.start_at(0.0, 1);
         clock.advance(48_000);
-        clock.start_at(12.5);
+        clock.start_at(12.5, 2);
         assert_eq!(clock.position(), 12.5);
         assert_eq!(clock.base(), 12.5);
     }
@@ -216,12 +282,12 @@ mod tests {
     #[test]
     fn the_stream_timeline_outlives_every_voice() {
         let clock = Clock::new(48_000);
-        clock.start_at(0.0);
+        clock.start_at(0.0, 1);
         clock.advance(48_000);
         clock.advance_stream(48_000);
         // A new track resets the media position, never the output timeline: a
         // party guest schedules on the stream, not on whatever track plays.
-        clock.start_at(200.0);
+        clock.start_at(200.0, 1);
         assert_eq!(clock.position(), 200.0);
         assert!((clock.stream_position() - 1.0).abs() < 1e-9);
         clock.advance_stream(24_000);

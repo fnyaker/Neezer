@@ -10421,6 +10421,15 @@ entrant) :
   l'archive). Avant : deux demandes dans la même seconde pour un titre déjà sur l'appareil, et deux de
   plus à chaque déplacement dans le titre (3 déplacements : 6 requêtes → 0). Un test qui coupe le
   réseau attend `preloaded_id()`, pas la seule RAM : la voix demande ses bornes juste après.
+- **Une position appartient à une LIGNE** (`Player::playhead`, sur `Engine::position_of`) : l'horloge du
+  moteur est celle de la dernière voix, et le titre suivant met des secondes à s'ouvrir sur un mauvais
+  lien. Lue nue, elle relançait B à 30 s parce que A y était, et envoyait un épisode pas encore ouvert
+  comme « Terminé » (`position: 40`). Tout ce qui s'ÉCRIT ou se REDEMANDE pour une ligne passe par
+  `playhead` ; un épisode pas encore entendu (`heard: false`) ne rapporte rien, et un échec garde la
+  cible demandée. Un épisode enchaîné sur la ligne suivante est terminé (`episode_over`, comme le web).
+- **La suite d'une station se demande hors du worker** (`need_more` → `ask` → `refilled`), une à la
+  fois, et sa réponse est jetée si la liste a changé (`Machine.list`) ou a été vidée : un déplacement
+  attendait la réponse du serveur, et la musique repartait dans une file que la personne avait vidée.
 - **Un téléchargement se cherche par UUID, puis par l'alias de son ensemble**
   (`offline.alias.<contexte>`) : les titres téléchargés avec une playlist étaient relus en
   streaming (1 requête `/api/stream/<uuid>` → 0), et le préchauffeur les re-téléchargeait.
