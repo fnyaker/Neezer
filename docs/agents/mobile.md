@@ -7361,6 +7361,12 @@ lien), `mobile/android/app/build.gradle.kts` (splits), `mobile/tools/size-guard.
 `mobile/tools/{ci-emulator,measure}.sh` (l'APK universel), `.github/workflows/mobile.yaml` (les quatre
 APK vérifiés, la garde), cette section et la ligne *APK* du tableau *Measures*.
 
+**A generic `async fn` holds only its decoding (2026-12-22).** `Api::get<T>` had taken in the whole
+« serve the copy when the link is slow » logic; the compiler repeated it for every type a screen
+reads, and again inside each UniFFI wrapper: +45 KB in `get<T>`, +37 KB of `async_compat`. The logic is
+now `get_into(&mut dyn FnMut(&str))`, compiled once: 197 KB less on x86_64. To find such a case, build
+twice with `CARGO_PROFILE_RELEASE_STRIP=false` and compare `nm --print-size --size-sort --demangle`.
+
 ### MQ2-follow-up — l'écran éteint enchaîne (delivered 2026-11-24)
 
 **Le besoin.** Écouter le téléphone en poche : écran éteint, Doze forcé, une file qui s'enchaîne
