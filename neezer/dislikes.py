@@ -47,11 +47,11 @@ import threading
 import time
 import uuid
 
-from peewee import fn
+from peewee import JOIN, fn
 
 from .db import (
     Artist, ArtistLink, ArtistMute, ArtistRelease, ArtistTop, EntityRef, StarredArtist, Track,
-    TrackDislike, TrackNeighbor, now,
+    TrackDislike, TrackNeighbor, User, now,
 )
 
 #: A neighbour at least this similar and among the first ``VERY_CLOSE_RANK``
@@ -201,13 +201,42 @@ def _named(names):
 
 
 def _mutes(user):
-    return [
-        (str(p), str(r)) for p, r in ArtistMute.select(ArtistMute.provider, ArtistMute.ref)
-        .where(ArtistMute.user == user)
+    return _mutes_and(user, TrackDislike.select(TrackDislike.track).where(TrackDislike.user == user))[0]
+
+
+def _mutes_and(user, question):
+    """The artists ``user`` dislikes, newest first, and whether ``question``
+    (a query) finds a row: ONE statement, so asking about artists costs nothing
+    to somebody who dislikes none."""
+    rows = list(
+        User.select(ArtistMute.provider, ArtistMute.ref, fn.EXISTS(question))
+        .join(ArtistMute, JOIN.LEFT_OUTER, on=(ArtistMute.user == User.id))
+        .where(User.id == user)
         .order_by(ArtistMute.created.desc(), ArtistMute.provider, ArtistMute.ref)
         .limit(MAX)
         .tuples()
-    ]
+    )
+    return [(str(p), str(r)) for p, r, _yes in rows if p is not None], bool(rows and rows[0][2])
+
+
+def artist_state(user, artist=None, ref=None, name=None):
+    """``(followed, disliked)`` for an artist page: its row, or the Deezer id
+    and name of one the library does not hold. One statement unless the person
+    dislikes some artist."""
+    from .deezer import ids as dz_ids
+
+    entity = artist.id if artist is not None else dz_ids.artist_uuid(ref)
+    pairs, follows = _mutes_and(
+        user,
+        StarredArtist.select(StarredArtist.starred)
+        .where((StarredArtist.user == user) & (StarredArtist.starred == entity)),
+    )
+    if not pairs:
+        return follows, False
+    who = _Identity(pairs)
+    if artist is not None:
+        return follows, artist.id in who.rows
+    return follows, _names_one(ref, name, who.refs, who.names)
 
 
 def rank_factor(rank) -> float:
@@ -255,7 +284,9 @@ def _build(user) -> Dislikes:
     from .matching import match_key
 
     d = Dislikes()
-    pairs = _mutes(user)
+    pairs, titles = _mutes_and(
+        user, TrackDislike.select(TrackDislike.track).where(TrackDislike.user == user)
+    )
     if pairs:
         who = _Identity(pairs)
         d.artists, d.artist_refs, d.artist_names = set(who.rows), who.refs, who.names
@@ -268,6 +299,8 @@ def _build(user) -> Dislikes:
                 d.artist_tracks[tid] = aid
                 if dz:
                     d.deezer.add(str(dz))
+    if not titles:
+        return d
     rows = list(
         Track.select(Track.id, Track.artist, Track.title, Track.deezer_id, Artist.name)
         .join(TrackDislike, on=(TrackDislike.track == Track.id))

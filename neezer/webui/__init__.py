@@ -1656,6 +1656,7 @@ def _db_artist_response(ar: Artist) -> dict:
         .order_by(Track.play_count.desc())
         .limit(15)
     )
+    favorite, disliked = dislikes.artist_state(request.webuser, artist=ar)
     return {
         "artist": {
             "id": str(ar.id),
@@ -1665,8 +1666,8 @@ def _db_artist_response(ar: Artist) -> dict:
             # artist with no Deezer id has none.
             "picture": f"/api/cover/{ar.id}" if ar.deezer_id else None,
             "nb_fan": None,
-            "is_favorite": _starred("artist", row=ar),
-            "is_disliked": ar.id in dislikes.load(request.webuser).artists,
+            "is_favorite": favorite,
+            "is_disliked": disliked,
         },
         "bio": None,
         "top": _db_tracks(top_q),
@@ -2541,9 +2542,8 @@ def artist(artist_id):
             _log_deezer_failure("artist %s lookup failed", artist_id, exc=exc)
         if info and info.get("id"):
             artist_out = _artist_api(info)
-            artist_out["is_favorite"] = _starred("artist", deezer_id=artist_id)
-            artist_out["is_disliked"] = dislikes.load(request.webuser).artist_out(
-                artist_id, artist_out["name"])
+            artist_out["is_favorite"], artist_out["is_disliked"] = dislikes.artist_state(
+                request.webuser, ref=artist_id, name=artist_out["name"])
             return jsonify(
                 {
                     "artist": artist_out,

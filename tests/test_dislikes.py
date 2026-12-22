@@ -124,7 +124,7 @@ class DislikesTestCase(_Disliked):
     def test_loading_costs_five_statements_at_most(self):
         dislikes.set_disliked(self.user, self.bad, True)
         n = count_statements(lambda: dislikes.load(self.user, fresh=True))
-        self.assertLessEqual(n, 5)  # 4, plus the disliked artists
+        self.assertLessEqual(n, 5)  # 4, plus one that also asks for the disliked artists
 
 
 class RoutesTestCase(_Disliked):

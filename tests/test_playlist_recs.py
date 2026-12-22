@@ -226,9 +226,9 @@ class PlaylistRecommendationsTestCase(_AppCase):
             body = self.get()
         self.assertEqual(len(body["tracks"]), 12)
         # One playlist lookup, the seed list, the radio's own reads (neighbours,
-        # two hops, history, dislikes (titles, artists), the candidate rows), then the standard
+        # two hops, history, dislikes, the candidate rows), then the standard
         # serialisation. Nothing is counted per suggested row.
-        self.assertEqual(sum(counts.values()), 13, dict(counts))
+        self.assertEqual(sum(counts.values()), 12, dict(counts))
 
 
 if __name__ == "__main__":
