@@ -227,7 +227,7 @@ def star_when_there(app, user, deezer_id, title, provider=None, still=None) -> N
         except OperationalError:
             if not left:
                 raise
-            logger.debug("Playlist %s: the database is busy, once more", deezer_id)
+            logger.debug("Favourite import: the database is busy, once more")
     if still is not None and not still():
         return
     if not StarredPlaylist.select().where(

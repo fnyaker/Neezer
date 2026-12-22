@@ -158,7 +158,7 @@ def publish(archive_dir, episode, staged) -> str:
             if _claimed(path, episode):
                 continue
             try:
-                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             except FileExistsError:
                 continue
             try:
