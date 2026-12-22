@@ -264,7 +264,7 @@
   </div>
 {:else}
   <div in:fadeIn>
-    <GradientHeader cover={job.cover}>
+    <GradientHeader>
       <div class="art"><Cover src={job.cover || tracks[0]?.album?.cover} alt={job.name} kind="playlist" eager /></div>
       <div class="meta">
         <span class="kind">

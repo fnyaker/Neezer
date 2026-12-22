@@ -744,7 +744,7 @@
   <LoadFailed error={loadError} notFound="Podcast introuvable." on:retry={() => load(id)} />
 {:else}
   <div in:fadeIn>
-    <GradientHeader cover={data.cover}>
+    <GradientHeader>
       <div class="art"><Cover src={data.cover} alt={data.title} kind="podcast" fallbackId={data.id} eager /></div>
       <div class="meta">
         <span class="kind">Podcast{#if data.local} · Local{/if}</span>

@@ -305,14 +305,20 @@ export function createMotion({ eco = null, still = null, reduceMq = null } = {})
       });
   }
 
-  /** opacity + translateY(y → 0). Negative y comes from above. */
+  /**
+   * opacity + translateY(y → 0). Negative y comes from above.
+   * `stacked`: the item also carries `animate:` — Svelte pins a leaving item
+   * with an INLINE transform, which a `transform` keyframe overrules (the toast
+   * jumped 40 px down as it left), so the move goes through `translate` there.
+   */
   function rise(node, params = {}) {
     const y = NUMBER(params.y, MOVE.m);
+    const move = params.stacked ? (u) => `translate: 0 ${PX(u * y)}` : (u) => `transform: translateY(${PX(u * y)})`;
     return ({ direction }) =>
       run(direction, {
         enter: params.duration,
         exit: params.out,
-        css: (t, u) => `opacity: ${t}; transform: translateY(${PX(u * y)})`,
+        css: (t, u) => `opacity: ${t}; ${move(u)}`,
         reduced: (t) => `opacity: ${t}`,
       });
   }

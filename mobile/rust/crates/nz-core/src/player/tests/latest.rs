@@ -10,7 +10,7 @@ use crate::player::{Command, Normalization};
 
 const START: Duration = Duration::from_secs(12);
 
-fn play(ids: &[&str]) -> Command {
+pub(super) fn play(ids: &[&str]) -> Command {
     Command::PlayQueue {
         tracks: ids.iter().map(|id| track_ref_of(id, 45)).collect(),
         start: 0,
@@ -18,11 +18,11 @@ fn play(ids: &[&str]) -> Command {
     }
 }
 
-fn keys(player: &Player) -> Vec<String> {
+pub(super) fn keys(player: &Player) -> Vec<String> {
     player.queue_rows().into_iter().map(|row| row.key).collect()
 }
 
-fn asked(bench: &Bench, path: &str) -> usize {
+pub(super) fn asked(bench: &Bench, path: &str) -> usize {
     bench
         .recorded()
         .iter()
@@ -31,7 +31,11 @@ fn asked(bench: &Bench, path: &str) -> usize {
 }
 
 /// Pumps until `done`, or panics naming `what`.
-fn pump_while(sink: &mut nz_audio::ExternalSink, what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn pump_while(
+    sink: &mut nz_audio::ExternalSink,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
     let deadline = Instant::now() + START;
     while !done() {
         assert!(Instant::now() < deadline, "never happened: {what}");
@@ -39,7 +43,7 @@ fn pump_while(sink: &mut nz_audio::ExternalSink, what: &str, mut done: impl FnMu
     }
 }
 
-fn sounds(player: &Player, id: &str) -> bool {
+pub(super) fn sounds(player: &Player, id: &str) -> bool {
     player.engine.current_id().as_deref() == Some(id)
         && (0.02..2.0).contains(&player.position().position_s)
 }

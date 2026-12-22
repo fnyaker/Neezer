@@ -33,7 +33,7 @@
   // Where the toast comes from: the side it sits on (`anchorTop` is the top of
   // the screen, so −8 px), and never a `duration: 0` branch of its own — the
   // level in lib/motion.js already gives eco the instant path.
-  const slide = () => ({ y: anchorTop ? -MOVE.m : MOVE.m });
+  const slide = () => ({ y: anchorTop ? -MOVE.m : MOVE.m, stacked: true });
 
   function act(t) {
     toasts.dismiss(t.id);
@@ -97,11 +97,13 @@
     bottom: auto;
   }
   /* The flip's box: no width, height, gap or margin of its own, so the stack
-     lays out exactly as the pills did. */
+     lays out exactly as the pills did. Bounded in SCREEN units: a leaving slot is
+     pinned out of the flow, the stack's own width falls to 0, and a percentage of
+     it squeezed the pill to one letter per line for the whole exit. */
   .tslot {
     display: flex;
     justify-content: center;
-    max-width: 100%;
+    max-width: min(92vw, 520px);
   }
   .toast {
     pointer-events: auto;
@@ -167,6 +169,9 @@
   @media (max-width: 640px) {
     .toasts {
       bottom: calc(var(--mini-h) + var(--tabbar-h) + var(--safe-bottom) + 16px);
+      max-width: calc(100vw - 24px);
+    }
+    .tslot {
       max-width: calc(100vw - 24px);
     }
     /* Over the page, a notice stands there: the toast goes above it. The full

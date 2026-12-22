@@ -501,15 +501,17 @@ impl AppState {
 
     /// `player.current_time` (and therefore the listen ledger) follows the
     /// engine's mixer clock. Called before every command and by the 4 Hz tick;
-    /// a paused player has nothing to sync (the clock does not move).
+    /// a paused player has nothing to sync (the clock does not move). Only on
+    /// the row's OWN voice: until it starts, the row is where `load` put it.
     fn sync_playhead_from_engine(&mut self) {
         if let Some(audio) = &self.audio
             && self.player.playing()
+            && let Some(row) = self.player.current().and_then(Entry::reference)
+            && let Some(position) = audio.engine.position_of(row)
+            && position.is_finite()
+            && (position - self.player.current_time()).abs() > 0.05
         {
-            let position = audio.position();
-            if position.is_finite() && (position - self.player.current_time()).abs() > 0.05 {
-                self.player.set_position(position);
-            }
+            self.player.set_position(position);
         }
     }
 
@@ -2021,6 +2023,109 @@ mod tests {
         fn local(&self, id: &str, _quality: nz_audio::Quality) -> Option<PathBuf> {
             self.0.get(id).cloned()
         }
+    }
+
+    /// **The bar belongs to the title it names.** « a » is at 1 s when « b » is
+    /// tapped, and « b » is slow to open (a phone's link). Before: the shell's
+    /// tick wrote « a »'s position back onto « b », so the bar, the saved queue
+    /// and « Réessayer » all had « b » where « a » was, until its voice started.
+    #[gpui::test]
+    async fn a_title_still_opening_is_not_where_the_last_one_was(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        /// « a » is a file; « b » never opens.
+        struct SlowB(Files);
+        impl nz_audio::StreamOpener for SlowB {
+            fn open(
+                &self,
+                _id: &str,
+                _quality: nz_audio::Quality,
+                _start: Option<f64>,
+                _from_byte: Option<u64>,
+                _lane: nz_audio::Lane,
+            ) -> Result<Box<dyn nz_audio::ByteStream>, nz_audio::SourceError> {
+                Err(nz_audio::SourceError::Message("fermé".to_owned()))
+            }
+            fn ready(
+                &self,
+                _id: &str,
+                _quality: nz_audio::Quality,
+            ) -> Result<nz_audio::StreamReady, nz_audio::SourceError> {
+                Err(nz_audio::SourceError::Message("fermé".to_owned()))
+            }
+            fn local(&self, id: &str, quality: nz_audio::Quality) -> Option<PathBuf> {
+                self.0.local(id, quality)
+            }
+        }
+
+        let dir = temp_dir("playhead");
+        let tone = dir.join("a.flac");
+        silence_tone_silence(&tone, 0.0, 5.0, 0.0);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (tx, _rx) = event_channel();
+        let config = AppConfig {
+            server: Some(net::DEFAULT_SERVER.to_owned()),
+            start_audio: false,
+            start_mpris: false,
+            ..AppConfig::for_test(&dir)
+        };
+        let state = {
+            let handle = runtime.handle().clone();
+            cx.update(move |cx| cx.new(move |_| AppState::new(config, handle, tx, None)))
+        };
+        let files = Files(std::collections::HashMap::from([("a".to_owned(), tone)]));
+        let (engine, mut sink) = nz_audio::Engine::new_offline(
+            nz_audio::EngineConfig {
+                spool_dir: dir.join("spool"),
+                ..Default::default()
+            },
+            std::sync::Arc::new(SlowB(files)),
+        );
+        let audio = Audio {
+            engine: engine.clone(),
+            sample_rate: 48_000.,
+        };
+        let entry = |id: &str| Entry {
+            id: id.into(),
+            title: id.into(),
+            duration: 100,
+            ..Entry::default()
+        };
+        let args = nz_player::QueueArgs {
+            tracks: vec![entry("a"), entry("b")],
+            start: 0,
+            context: None,
+        };
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.audio = Some(audio);
+                state.command(Command::PlayQueue { args }, cx);
+            });
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while engine.position_of("a").is_none_or(|at| at < 1.0) {
+            assert!(std::time::Instant::now() < deadline, "« a » never played");
+            sink.render(&mut [0.0; 960]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (left, shown) = cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.sync_playhead_from_engine();
+                let left = state.player.current_time();
+                state.command(Command::next(), cx);
+                // The shell's 4 Hz tick, before « b » has a voice.
+                state.sync_playhead_from_engine();
+                (left, state.player.current_time())
+            })
+        });
+        assert!(left >= 1.0, "« a » was at {left:.2} s");
+        assert_eq!(shown, 0.0, "« b » shown where « a » was");
+        assert_eq!(engine.position(), 0.0, "every reader of the clock");
+        engine.shutdown();
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// **The trim, end to end**: the app asks the server where a track's audio

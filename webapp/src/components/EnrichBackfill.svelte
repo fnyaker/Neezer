@@ -121,7 +121,7 @@
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-    background: var(--surface-2, #1b1d21);
+    background: var(--surface-2);
     border-radius: 12px;
     padding: 10px 12px;
     margin: 14px 0;

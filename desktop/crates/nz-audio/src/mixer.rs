@@ -850,7 +850,9 @@ impl Mixer {
             playing.fx.fade_to(1.0, cut_ms);
             self.outgoing.hurry(cut_ms, self.sample_rate);
         }
-        self.shared.clock.start_at(playing.voice.start_s);
+        self.shared
+            .clock
+            .start_at(playing.voice.start_s, playing.voice.generation);
         self.shared.note_current(playing.voice.generation);
         self.started = false;
         self.ended_gen = None;
@@ -922,7 +924,9 @@ impl Mixer {
         // ramps have the same length, so the pair holds the power constant.
         incoming.fx.fade_to(0.0, 0.0);
         incoming.fx.fade_to(1.0, ms);
-        self.shared.clock.start_at(incoming.voice.start_s);
+        self.shared
+            .clock
+            .start_at(incoming.voice.start_s, incoming.voice.generation);
         self.shared.note_current(incoming.voice.generation);
         self.reported_media = 0;
         self.started = true;
@@ -978,7 +982,9 @@ impl Mixer {
         }
         incoming.fx.fade_to(0.0, 0.0);
         incoming.fx.fade_to(1.0, ms);
-        self.shared.clock.start_at(incoming.voice.start_s);
+        self.shared
+            .clock
+            .start_at(incoming.voice.start_s, incoming.voice.generation);
         self.shared.note_current(incoming.voice.generation);
         self.started = false;
         self.ended_gen = None;
@@ -1092,6 +1098,7 @@ impl Mixer {
             && self.ended_gen != Some(generation)
         {
             self.ended_gen = Some(generation);
+            self.shared.clock.end();
             let _ = self.notes.push(MixerNote::Ended { generation });
         }
     }

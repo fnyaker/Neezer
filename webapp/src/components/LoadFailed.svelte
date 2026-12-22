@@ -3,6 +3,7 @@
   import { isDeezerDenied, isDeezerUnreachable, failureCause } from "../lib/api.js";
   import Icon from "./Icon.svelte";
   import { withCause } from "../lib/failtext.js";
+  import { recoveredAt } from "../lib/net.js";
 
   // F6: the block arrives with a 140 ms fade and a 4 px rise (see the `.failed`
   // rule below), and it replaces whatever was in the flow at once (M7: no
@@ -33,6 +34,14 @@
   $: refused = !down && status === 403;
   $: cause = failureCause(error);
   $: retry = () => dispatch("retry");
+  // The link is back: a screen that failed because it was down asks again by
+  // itself, once per recovery (lib/net.js spaces them). It used to stay on
+  // « Hors ligne » after the banner had gone.
+  let recovery = $recoveredAt;
+  $: if ($recoveredAt !== recovery) {
+    recovery = $recoveredAt;
+    if (offline) retry();
+  }
   $: verdict = /introuvable\.?$/i.test(String(notFound || "").trim());
   $: detail = verdict
     ? offline

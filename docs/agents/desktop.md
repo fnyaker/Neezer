@@ -1311,6 +1311,10 @@ Shared with the phone (`nz-core`); the bug report was « les sons se skip tout s
   (`Player.svelte#adoptIncoming`). The old voice is only *stopped* when its ramp reaches zero (or it
   ends), and a transport action during the ramp wins at once: the new track is current in the next
   buffer and the overlap is cut in the web player's 60 ms (`crossfade::SKIP_CUT_SECONDS`).
+- **The clock answers for the row that was ASKED** (`Clock::ask`, 2026-12-22): from `load` until that
+  row's own voice starts, `position()` is where it was asked to start, never where the row before it
+  stopped (the bar, the saved queue and « Réessayer » had « b » at « a »'s 1.0 s, now 0). Anything
+  WRITTEN about a row reads `position_of(id)`: `None` means its voice has not started, or is over.
 - **The rule, a failure is not an end**: a voice that FAILED (`VoiceStatus::failed`, set by
   `decode::fail` next to `ended`) is retired **without** handing the output to the preloaded next
   voice and without an `Ended`: the mixer goes silent and the app's own fault policy decides

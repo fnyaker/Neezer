@@ -83,11 +83,14 @@
       focusAt(0);
       return;
     }
-    const r = el.getBoundingClientRect();
+    // The LAYOUT size, never the painted one: the entrance is at scale 0.96 when
+    // this runs, and a rect read then left the last entry 12–16 px off screen.
+    const w = el.offsetWidth;
+    const h = el.offsetHeight;
     let x = menu.x;
     let y = menu.y;
-    if (x + r.width + PAD > window.innerWidth) x = window.innerWidth - r.width - PAD;
-    if (y + r.height + PAD > window.innerHeight) y = window.innerHeight - r.height - PAD;
+    if (x + w + PAD > window.innerWidth) x = window.innerWidth - w - PAD;
+    if (y + h + PAD > window.innerHeight) y = window.innerHeight - h - PAD;
     pos = { x: Math.max(PAD, x), y: Math.max(PAD, y) };
     await tick();
     focusAt(0);

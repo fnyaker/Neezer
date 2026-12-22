@@ -298,6 +298,7 @@ test("screenKey collapses the four in-screen routes on every route the shell dec
     "/credits/x": "/credits/x",
     "/recap": "/recap",
     "/recap/x": "/recap/x",
+    "*": "/*", // the « Page introuvable » screen: any unknown path, its own page
   };
 
   const routes = APP_SVELTE.slice(APP_SVELTE.indexOf("const routes = {"));
@@ -659,8 +660,6 @@ const WALKS = [
     "the eco guard's remnant (M13): 0.01 ms, never 0 s, so a transitionend can still fire"],
   ["app.css", "animation-duration", "0.01ms",
     "the same guard, for keyframes"],
-  ["components/GradientHeader.svelte", "transition", "--gh-c 600ms",
-    "the header tint's 600 ms walk (webapp.md)"],
   ["components/GlobalBackdrop.svelte", "transition", "var(--gb-in, 420ms)",
     "the ground's fade-in duration comes from the script (IN_MS); the literal is its CSS fallback (webapp.md: 420/220 ms)"],
   ["components/GlobalBackdrop.svelte", "transition-duration", "var(--gb-out, 220ms)",

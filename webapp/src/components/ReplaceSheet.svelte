@@ -237,7 +237,7 @@
         <div class="ttl">
           <h2>Remplacer le titre</h2>
           <p class="muted">
-            « {target.title} » — {artistLine(target)} n'est plus lisible.
+            {[target.title, artistLine(target)].filter(Boolean).join(" · ")}
           </p>
         </div>
         <button class="close" on:click={closeReplace} aria-label="Fermer"><Icon name="close" size={20} /></button>

@@ -318,15 +318,9 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   (its tint is not comparable, so only its contrast is asserted), and headless SwiftShader drops a
   `backdrop-filter` layer for a few frames now and then (measured: three opens in a row out of
   sixteen), so a sample that cannot be the material is re-taken.
-- **The sleeve-derived header gradient fades too** (`components/GradientHeader.svelte`, used by a
-  show, an import job and the credits page): `--gh-c` is the second registered `<color>`, and the
-  gradient is built from it with `color-mix` — 90 % of the sleeve at 0 %, 45 % of it mixed with black
-  at 55 %, `--bg` at 100 %, the stops the old inline gradient had — so a colour ARRIVING is a 600 ms
-  walk instead of the cut `transition: background` never could animate. No cover keeps the fallback
-  `#3a2a55` (the old FALLBACK purple within 3 units, checked on Papier) and skips the fade entirely.
-  Measured on the show page: 32 distinct gradient values while arriving, the teal reached in ~600 ms,
-  no intermediate under reduced motion, no frame over 120 ms. The album, playlist and artist pages
-  have no cover tint at all (a flat `--s2` band): the tint lives on those three pages only.
+- **One header band for every entity page** (`components/GradientHeader.svelte`, a show, an import job,
+  a credits page): the album page's flat `--s2` and hairline. Its sleeve/violet gradient mixed with
+  black stayed dark on Papier under ink (title 1.5:1, second line 1.11:1; now 14.5 and 5.2).
 - **The bar's level speaks the faders' language** (`components/PlayerBar.svelte`): an 8 px track
   inset by the thumb's radius, a 22 px thumb whose centre rides the track's ends, a 44 px hit box,
   the fill inside the track, and the value (`14 %`, mono 10 px) under it. The native range is
@@ -341,8 +335,8 @@ pages, sheets, menus, rows, lists, the player's chrome — is [transitions.md](t
   name (Avatar's initials). Deterministic: a placeholder that changes colour on reload reads as a
   loading state.
 - **The page margin is a pair of tokens**, `--page-y` / `--page-x` (32/32, 20/20 ≤ 640 px). Anything
-  that bleeds to the screen's edge reads THEM (`components/GradientHeader.svelte` did not, and the
-  day the top padding moved it left a 4 px band of background above itself).
+  that bleeds to the screen's edge reads THEM (a header that repeated the
+  numbers left a 4 px band of background above itself the day the top padding moved).
 - **Controls and surfaces**: `.btn` (+ `-primary`, `-ghost`, `-sm`, `-icon`), `.chip` (+ `-active`),
   `.card`, `.field`, `.section-title`, `.page-title`, `.mono`, `.label-mono`, `.kbd`; `.pill` is now
   a solid `--btn` pill (the purple gradient and its glow are gone). 40 px high on a mouse, 44 under a
@@ -1347,3 +1341,15 @@ Enter in a lone field runs the button beside it and Escape empties a page's filt
 (`lib/fieldkeys.js`); a sheet reopens on the last choice through `lib/lastchoice.js`, a list on its
 order through `lib/listsort.js`. Never for what lends or publishes something: a remote link's rights
 start again from the careful default.
+
+## The shell bench, and what the 2026-12 web audit taught (2026-12-22)
+
+`node test/shell/run.mjs` (`ONLY=toast,menu`, `SHOTS=`, `DIST=`) holds these, `test/webaudit.test.mjs` the pure half.
+
+- **An item with `animate:` AND a transition leaves pinned `position: absolute`.** Bound it in screen
+  units, not in % of a parent whose width falls to 0 (the pill went 148 → 36 px), and move it with
+  `rise({ stacked: true })` (`translate`): a `transform` keyframe overrules the pin (47 px jump).
+- **A menu is measured with `offsetWidth/Height`**: a rect read during its entrance is scaled 0.96.
+- **`LoadFailed` asks again by itself when the link is back** (`net.js#recoveredAt`, at most one per 15 s).
+- **A token used outside the file that defines it is declared in `app.css`, with no literal fallback**:
+  the fallback is a dark colour, invisible until somebody uses Papier (1.10:1).

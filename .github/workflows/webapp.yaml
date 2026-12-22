@@ -253,6 +253,11 @@ jobs:
       # for weeks (5 checks, 2026-12-21) because nothing in CI ran it.
       - name: Contextual menu (items, keyboard, focus, 0 request to open)
         run: node test/menu/run.mjs
+      # The shell as a person meets it (web audit 2026-12): toasts leaving at
+      # their own size, header bands on the three themes, an unknown address, a
+      # menu at the bottom edge, a screen recovering after a cut (22/35 red).
+      - name: Shell (toasts, bands, unknown address, menu edge, recovery)
+        run: node test/shell/run.mjs
       # What is HEARD at a pause and at a change of title, measured on the
       # graph's output: a softened pause/play is a ramp, a skip in the middle
       # of a fade never steps a title's gain, a burst of « Suivant » fetches

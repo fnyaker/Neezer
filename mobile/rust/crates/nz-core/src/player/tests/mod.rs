@@ -23,6 +23,7 @@ mod fade;
 mod head;
 mod latest;
 mod offline_only;
+mod playhead;
 mod preload;
 mod rules;
 mod shared;

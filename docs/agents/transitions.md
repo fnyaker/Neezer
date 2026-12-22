@@ -172,7 +172,7 @@ animates the overlay's `background-color` alpha instead of its opacity (rule M8)
   `in:`/`out:`/`transition:`/`animate:` directive — carries a literal duration (only the level's own
   `duration: 0` instant path). `test/motion.test.mjs` fails on an import anywhere (T0's 19-file
   allowlist was emptied by T7) and on a literal outside two named sets: the **walks** whose number IS
-  the contract (the 600 ms `--cover-ac`/`--gh-c` colour walks, the backdrop's 600/420/220 ms, the
+  the contract (the 600 ms `--cover-ac` colour walk, the backdrop's 600/420/220 ms, the
   visualizer's own canvas fade, the party ground's 420 ms half of the same walk) and the **keyframes**
   that must keep running in eco (M13's status indicators, F7's skeletons, L7/P20's decorative
   `eq`/`flash`). A status/skeleton loop cannot ride a `--dur-*` token: the tokens are 0 ms in eco, which
@@ -682,7 +682,7 @@ inherited flakes honest. What it found, and what it changed:
   (2) No `transition:`/`animation:` declaration carries a literal duration, and no
   `in:`/`out:`/`transition:`/`animate:` directive does either (only the level's `duration: 0` instant
   path). What remains is named, with the number it carries and why: **9 declarations** (the 600 ms
-  `--cover-ac`/`--gh-c` registered-colour walks, the ground's 600/420/220 ms and its two CSS fallbacks,
+  `--cover-ac` registered-colour walk, the ground's 600/420/220 ms and its two CSS fallbacks,
   the halo's 600 ms colour walk, the visualizer's own 0.6 s/0.2 s fades, the eco guard's 0.01 ms), **1
   directive** (the party ground's 420 ms half of that same shell walk) and **20 keyframes** that must keep
   running in eco (M13's spinners/bars/pulse, F7's skeletons, L7's `eq`, P20's `flash`, P9's
