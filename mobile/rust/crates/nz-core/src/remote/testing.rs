@@ -111,6 +111,8 @@ struct World {
     next_seq: u64,
     /// `POST /remote/leave` answers a 500 (the server could not hand the loan back).
     fail_leave: bool,
+    /// `GET /remote/queue` answers a 500 (a long queue that does not get through).
+    fail_queue: bool,
 }
 
 /// A loopback server that answers the remote-control routes.
@@ -192,6 +194,11 @@ impl FakeServer {
     }
 
     /// From now on `POST /remote/leave` answers a 500 and ends nothing.
+    /// `GET /remote/queue` fails, or works again.
+    pub fn fail_queue(&self, fail: bool) {
+        lock(&self.world).fail_queue = fail;
+    }
+
     pub fn fail_leave(&self) {
         lock(&self.world).fail_leave = true;
     }
@@ -797,6 +804,9 @@ fn route(
                 answer["settings"] = channel.settings.clone();
             }
             json(200, None, &answer)
+        }
+        ("GET", "/remote/queue") if world.fail_queue => {
+            json(500, None, &serde_json::json!({"error": "unavailable"}))
         }
         ("GET", "/remote/queue") => {
             let Some(session) = session(world, sid) else {

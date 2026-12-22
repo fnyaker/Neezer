@@ -105,6 +105,10 @@ pub const CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 /// runtime must be allowed to stop anyway.
 pub const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long leaving waits for a peer to have the goodbye. Long enough for a lost
+/// datagram to be sent again (~3 round trips), short enough for a quit.
+const GOODBYE: Duration = Duration::from_millis(500);
+
 /// What this device is on the LAN: its key and the credential that proves the
 /// key belongs to a person.
 ///
@@ -555,7 +559,7 @@ impl Endpoint {
         };
         // Every connection this endpoint made goes away with code 0, and the table
         // is emptied so a later `connections()` cannot report a peer that is gone.
-        self.table.close_all(0);
+        leave_all(self.table.drain()).await;
         inner.close(VarInt::from_u32(0), b"");
         // The connections say their goodbye here. A peer that will not answer the
         // close must not hold the app's shutdown for ever, hence the deadline.
@@ -673,15 +677,10 @@ impl ConnTable {
         }
     }
 
-    /// Closes and forgets every connection (the endpoint is going away).
-    fn close_all(&self, code: u32) {
-        let drained: Vec<PeerConn> = {
-            let mut live = self.lock();
-            live.drain().map(|(_, entry)| entry.conn).collect()
-        };
-        for conn in drained {
-            conn.close(code);
-        }
+    /// Forgets every connection and hands them over to be left (the endpoint is going away).
+    fn drain(&self) -> Vec<PeerConn> {
+        let mut live = self.lock();
+        live.drain().map(|(_, entry)| entry.conn).collect()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<DevicePub, Entry>> {
@@ -858,6 +857,24 @@ impl PeerConn {
         codec::write_frame(&mut send, &c).await.map(|_written| ())
     }
 
+    /// Says `Bye` and closes, once the peer has it or after [`GOODBYE`].
+    ///
+    /// QUIC's own close is ONE datagram, never sent again to a peer that only
+    /// listens: lost among the megabyte of a transfer, it left that peer waiting for
+    /// its 30 s idle timeout. `Bye` travels on the control stream, which is resent
+    /// until it is acknowledged.
+    async fn leave(&self) {
+        let said = async {
+            let mut send = self.control_out.lock().await;
+            codec::write_frame(&mut send, &proto::Control::Bye).await?;
+            let _ = send.finish();
+            let _ = send.stopped().await;
+            Ok::<_, LanError>(())
+        };
+        let _ = timeout(GOODBYE, said).await;
+        self.close(0);
+    }
+
     /// The next control frame from this peer. `None` once the control stream is
     /// closed.
     pub async fn next_control(&self) -> Option<proto::Control> {
@@ -888,6 +905,15 @@ impl PeerConn {
             table.remove(self.info.device_pub, self.stable_id);
         }
     }
+}
+
+/// Leaves every peer at once: the slowest costs [`GOODBYE`], not their sum.
+pub(crate) async fn leave_all(conns: Vec<PeerConn>) {
+    let mut leaving = tokio::task::JoinSet::new();
+    for conn in conns {
+        leaving.spawn(async move { conn.leave().await });
+    }
+    while leaving.join_next().await.is_some() {}
 }
 
 /// One answer's head, and the bytes that follow it when the answer carries a body.

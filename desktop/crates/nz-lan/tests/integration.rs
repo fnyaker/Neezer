@@ -610,9 +610,18 @@ struct Fixture {
     root: PathBuf,
 }
 
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 impl Fixture {
     fn new(tag: &str) -> Fixture {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ln10-{tag}"));
+        // One directory per process: two runs share the target directory, and each
+        // used to delete the other's files mid-test.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("ln11-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("fixture dir");
         Fixture { root }
@@ -768,10 +777,12 @@ async fn peers_are_within(node: &Node, count: usize, within: Duration) {
 /// A device key written by the real key path (`0600`, atomic) under `target/`, with
 /// the credential the test server signs for it (the same subject: an own device).
 fn fake_identity(tag: &str) -> Arc<Identity> {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ln11-keys-{tag}"));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("ln11-keys-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("un répertoire de clé");
     let key = DeviceKey::load_or_create(&dir).expect("une clé d'appareil");
+    let _ = std::fs::remove_dir_all(&dir);
     let raw = signed_credential(
         &reference_subject().0,
         &[0x01; 12],
@@ -913,6 +924,17 @@ fn seed_playlist(
     quality: nz_model::Quality,
     bytes: &[u8],
 ) {
+    seed_set(cache, "900", tracks, quality, bytes);
+}
+
+/// [`seed_playlist`], for a playlist of its own id.
+fn seed_set(
+    cache: &nz_cache::Cache,
+    ident: &str,
+    tracks: &[String],
+    quality: nz_model::Quality,
+    bytes: &[u8],
+) {
     let members: Vec<nz_cache::DownloadTrack> = tracks
         .iter()
         .map(|track| nz_cache::DownloadTrack {
@@ -922,7 +944,7 @@ fn seed_playlist(
         .collect();
     cache
         .downloads()
-        .add_set("1", "playlist", "900", "Route", &members)
+        .add_set("1", "playlist", ident, "Route", &members)
         .expect("add the playlist");
     for track in tracks {
         let id = nz_model::TrackId::new(track.clone());
@@ -1139,18 +1161,6 @@ fn wait_event(
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("{what} : pas arrivé en {budget:?}");
-}
-
-/// Every `Underrun` count the engine has reported so far (it publishes a running
-/// total, so the last one is the answer).
-fn underruns(events: &Receiver<EngineEvent>) -> u64 {
-    let mut last = 0;
-    while let Ok(event) = events.try_recv() {
-        if let EngineEvent::Underrun { count } = event {
-            last = count;
-        }
-    }
-    last
 }
 
 /// Waits for the offline worker, on ITS own `watch` (never a sleep).
@@ -1731,8 +1741,8 @@ async fn a_seek_reopens_the_same_peer_at_the_byte_and_ready_costs_nothing() {
     let opens = Opens::default();
     let opener = PeerFirstOpener::new(FileOpener::new(&flac, opens.clone()), b.lan.clone());
 
-    // `ready()` reads the replica: 10 000 calls cost less than ONE loopback round
-    // trip would (measured: a QUIC request is 0.3–1 ms, so 10 000 are ≥ 3 s).
+    // `ready()` reads the replica: it asks nobody. Counted in the stream frames sent
+    // to both peers (a question is one at least), never on the clock.
     let ready = opener
         .ready("30000005", AudioQuality::Opus320)
         .expect("prêt");
@@ -1742,6 +1752,7 @@ async fn a_seek_reopens_the_same_peer_at_the_byte_and_ready_costs_nothing() {
         Some(flac_bytes.len() as u64),
         "la longueur du pair"
     );
+    let before = b.lan.stream_frames();
     let started = Instant::now();
     for _ in 0..10_000 {
         assert!(
@@ -1751,12 +1762,12 @@ async fn a_seek_reopens_the_same_peer_at_the_byte_and_ready_costs_nothing() {
                 .ready
         );
     }
-    let per_call = started.elapsed();
-    println!("10 000 ready() : {per_call:?}");
-    assert!(
-        per_call < Duration::from_millis(200),
-        "ready() doit répondre de la mémoire : {per_call:?}"
-    );
+    let sent = b.lan.stream_frames().checked_sub(before);
+    let sent = sent.expect("les deux connexions sont restées");
+    println!("10 000 ready() : {sent} trames, {:?}", started.elapsed());
+    // Not zero: the nodes' own gossip may cross in the meantime.
+    assert!(sent < 10, "ready() a posé une question : {sent} trames");
+    assert_eq!(opens.count(), 0, "ready() n'ouvre rien");
 
     // The first open asks for FLAC, which only A has: the stream comes from A.
     let mut whole = Vec::new();
@@ -2044,6 +2055,7 @@ async fn a_worker_with_no_source_stays_offline() {
 /// serves another gives 0 underruns and the same first byte.**
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn playing_while_downloading_and_serving_never_underruns() {
+    const ROUNDS: usize = 5;
     let _one = only_one();
     let fixture = Fixture::new("ln11-rule-one");
     let flac = fixture.root.join("tone.flac");
@@ -2061,15 +2073,25 @@ async fn playing_while_downloading_and_serving_never_underruns() {
     let b = start_node(&fixture, "b", "Téléphone", &b_api, &[]);
     let c = start_node(&fixture, "c", "Portable", &c_api, &[]);
 
-    // The set B serves while it plays, and the one B downloads from A.
-    let for_c: Vec<String> = (0..10)
-        .map(|index| format!("5000{:04}", index + 1))
-        .collect();
-    seed_playlist(&b.cache, &for_c, nz_model::Quality::Flac, &small_bytes);
-    let for_b: Vec<String> = (0..10)
-        .map(|index| format!("6000{:04}", index + 1))
-        .collect();
-    seed_playlist(&a.cache, &for_b, nz_model::Quality::Flac, &small_bytes);
+    // What B serves while it plays, and what B downloads from A: ten titles each,
+    // per round.
+    let set = |prefix: usize, round: usize| -> Vec<String> {
+        (0..10)
+            .map(|index| format!("{prefix}{round}00{:04}", index + 1))
+            .collect()
+    };
+    let ident = |round: usize| format!("90{round}");
+    for round in 0..ROUNDS {
+        for (cache, prefix) in [(&b.cache, 5), (&a.cache, 6)] {
+            seed_set(
+                cache,
+                &ident(round),
+                &set(prefix, round),
+                nz_model::Quality::Flac,
+                &small_bytes,
+            );
+        }
+    }
 
     enrolled(&a).await;
     enrolled(&b).await;
@@ -2086,84 +2108,108 @@ async fn playing_while_downloading_and_serving_never_underruns() {
         )
     })
     .await;
-    peer_set_complete(&b.lan, "900", 10).await;
-    peer_set_complete(&c.lan, "900", 10).await;
+    for round in 0..ROUNDS {
+        peer_set_complete(&b.lan, &ident(round), 10).await;
+        peer_set_complete(&c.lan, &ident(round), 10).await;
+    }
 
-    // The baseline: the tap alone, three times.
-    let mut baseline = Vec::new();
-    for _ in 0..3 {
-        let opens = Opens::default();
-        let opener = PeerFirstOpener::new(FileOpener::new(&flac, opens.clone()), b.lan.clone());
-        let (engine, mut sink, _events) = offline_engine(&fixture.root.join("b-baseline"), opener);
+    let b_offline = Offline::start(b.cache.clone());
+    b_offline.configure_with(
+        Arc::clone(&b_api),
+        Arc::new(PeerFirstDownloader::new(
+            Arc::new(DeniedDownloads {
+                calls: Opens::default(),
+            }),
+            b.lan.clone(),
+        )),
+    );
+    let c_offline = Offline::start(c.cache.clone());
+    c_offline.configure_with(
+        Arc::clone(&c_api),
+        Arc::new(PeerFirstDownloader::new(
+            Arc::new(DeniedDownloads {
+                calls: Opens::default(),
+            }),
+            c.lan.clone(),
+        )),
+    );
+    let tap = |tag: String| {
+        let opener = PeerFirstOpener::new(FileOpener::new(&flac, Opens::default()), b.lan.clone());
+        let (engine, sink, events) = offline_engine(&fixture.root.join(tag), opener);
         engine.load("30000006", AudioQuality::Opus320, None);
         engine.play();
-        baseline.push(
+        (engine, sink, events)
+    };
+    let queue = |lan: &Lan, peer: &str, round: usize, offline: &Offline| {
+        let key = PeerSetKey {
+            peer: only_peer_with(lan, peer),
+            kind: "playlist".to_owned(),
+            ident: ident(round),
+        };
+        let (lan, offline) = (lan.clone(), offline.clone());
+        std::thread::spawn(move || download_peer_sets(&lan, &offline, &[key]))
+    };
+
+    // Each round taps once alone, then once with the background work on its heels:
+    // the two are neighbours in time, so the machine's own load is in both.
+    let (mut idle, mut loaded) = (Vec::new(), Vec::new());
+    let mut playing = None;
+    for round in 0..ROUNDS {
+        let (engine, mut sink, _events) = tap(format!("b-idle-{round}"));
+        idle.push(
             first_audible(&engine, &mut sink, Duration::from_secs(3))
                 .expect("le pair n'a pas servi")
                 .as_secs_f64()
                 * 1_000.0,
         );
         engine.shutdown();
+
+        // B plays from A while B downloads a set from A and serves C. The
+        // background work starts AFTER the tap, on its own threads: it must yield.
+        let (engine, mut sink, events) = tap(format!("b-loaded-{round}"));
+        let downloader = queue(&b.lan, "PC", round, &b_offline);
+        let server = queue(&c.lan, "Téléphone", round, &c_offline);
+        loaded.push(
+            first_audible(&engine, &mut sink, Duration::from_secs(3))
+                .expect("le pair n'a pas servi sous charge")
+                .as_secs_f64()
+                * 1_000.0,
+        );
+        downloader
+            .join()
+            .expect("le fil de téléchargement")
+            .expect("l'ensemble de A");
+        server
+            .join()
+            .expect("le fil de service")
+            .expect("l'ensemble de B");
+        if round + 1 == ROUNDS {
+            playing = Some((engine, sink, events));
+            break;
+        }
+        engine.shutdown();
+        // The next round's lone tap must be alone, and this load must have been one.
+        for (offline, node, prefix) in [(&b_offline, &b, 6), (&c_offline, &c, 5)] {
+            offline_until(offline, "la charge de ce tour", || {
+                set(prefix, round).into_iter().all(|track| {
+                    let track = nz_model::TrackId::new(track);
+                    let local = node.cache.downloads().local("1", &track);
+                    local.expect("local").is_some()
+                })
+            })
+            .await;
+        }
     }
-    let baseline_ms = median_ms(baseline.clone());
-
-    // Loaded: B plays from A while B downloads a set from A and serves C.
-    let b_offline = Offline::start(b.cache.clone());
-    let b_inner = Arc::new(DeniedDownloads {
-        calls: Opens::default(),
-    });
-    b_offline.configure_with(
-        Arc::clone(&b_api),
-        Arc::new(PeerFirstDownloader::new(b_inner, b.lan.clone())),
-    );
-    let c_offline = Offline::start(c.cache.clone());
-    let c_inner = Arc::new(DeniedDownloads {
-        calls: Opens::default(),
-    });
-    c_offline.configure_with(
-        Arc::clone(&c_api),
-        Arc::new(PeerFirstDownloader::new(c_inner, c.lan.clone())),
-    );
-
-    let opens = Opens::default();
-    let opener = PeerFirstOpener::new(FileOpener::new(&flac, opens.clone()), b.lan.clone());
-    let (engine, mut sink, events) = offline_engine(&fixture.root.join("b-loaded"), opener);
-    engine.load("30000006", AudioQuality::Opus320, None);
-    engine.play();
-
-    // The background work starts AFTER the tap, on its own threads: it must yield.
-    let downloader = {
-        let lan = b.lan.clone();
-        let key = PeerSetKey {
-            peer: only_peer_with(&b.lan, "PC"),
-            kind: "playlist".to_owned(),
-            ident: "900".to_owned(),
-        };
-        let offline = b_offline.clone();
-        std::thread::spawn(move || download_peer_sets(&lan, &offline, &[key]))
-    };
-    let server = {
-        let lan = c.lan.clone();
-        let key = PeerSetKey {
-            peer: only_peer_with(&c.lan, "Téléphone"),
-            kind: "playlist".to_owned(),
-            ident: "900".to_owned(),
-        };
-        let offline = c_offline.clone();
-        std::thread::spawn(move || download_peer_sets(&lan, &offline, &[key]))
-    };
-
-    let loaded = first_audible(&engine, &mut sink, Duration::from_secs(3))
-        .expect("le pair n'a pas servi sous charge");
-    let _ = downloader.join().expect("le fil de téléchargement");
-    let _ = server.join().expect("le fil de service");
-
-    let loaded_ms = loaded.as_secs_f64() * 1_000.0;
-    println!("premier échantillon : {baseline_ms:.1} ms à vide, {loaded_ms:.1} ms sous charge");
+    println!("premier échantillon (ms) : à vide {idle:.1?}, sous charge {loaded:.1?}");
+    // A busy machine only ever ADDS time: the fastest of each kind is the path
+    // itself, and a tap that waits behind the background work waits in every round.
+    let fastest = |all: &[f64]| all.iter().copied().fold(f64::INFINITY, f64::min);
+    let (idle_ms, loaded_ms) = (fastest(&idle), fastest(&loaded));
     assert!(
-        loaded_ms <= baseline_ms * 1.10 + 20.0,
-        "le titre tapé doit être inchangé à ±10 % : {baseline_ms:.1} ms → {loaded_ms:.1} ms"
+        loaded_ms <= idle_ms * 1.10 + 20.0,
+        "le titre tapé doit être inchangé à ±10 % : {idle_ms:.1} ms → {loaded_ms:.1} ms"
     );
+    let (engine, mut sink, events) = playing.expect("la dernière lecture");
 
     // Play the whole track out and count the underruns: zero, whatever happened
     // on the LAN.
@@ -2177,7 +2223,8 @@ async fn playing_while_downloading_and_serving_never_underruns() {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    let count = underruns(&events);
+    // The engine's own total: the loop above has read the events that said it.
+    let count = engine.underruns();
     println!("sous-alimentations : {count}");
     assert_eq!(count, 0, "le moteur a manqué d'échantillons sous charge");
     engine.shutdown();

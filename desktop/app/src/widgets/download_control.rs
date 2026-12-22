@@ -226,6 +226,19 @@ pub fn set<'a>(snapshot: &'a Snapshot, kind: &str, ident: &str) -> Option<&'a Do
 /// telling a failure of this collection from another's, because the snapshot's
 /// failures are per track and a set's row carries no ids.
 pub fn collection(snapshot: &Snapshot, kind: &str, ident: &str, tracks: &[String]) -> State {
+    collection_of(snapshot, kind, ident, |want| {
+        tracks.iter().any(|track| track == want)
+    })
+}
+
+/// [`collection`] for a screen that does not hold its ids in a list: `holds` is
+/// asked only about a failure or the track being written.
+pub fn collection_of(
+    snapshot: &Snapshot,
+    kind: &str,
+    ident: &str,
+    holds: impl Fn(&str) -> bool,
+) -> State {
     let Some(set) = set(snapshot, kind, ident) else {
         return State::Idle;
     };
@@ -233,7 +246,7 @@ pub fn collection(snapshot: &Snapshot, kind: &str, ident: &str, tracks: &[String
         .failures
         .iter()
         .map(|failure| failure.track.as_str())
-        .filter(|track| tracks.iter().any(|want| want == track))
+        .filter(|track| holds(track))
         .collect();
     if !failed.is_empty() {
         let cause = snapshot
@@ -254,7 +267,7 @@ pub fn collection(snapshot: &Snapshot, kind: &str, ident: &str, tracks: &[String
     // The worker writes one track at a time and publishes which one: a set with
     // something in flight is RUNNING, one that is only waiting is QUEUED.
     if let Some(running) = &snapshot.running
-        && tracks.iter().any(|track| track == &running.track)
+        && holds(&running.track)
     {
         return State::Running {
             done: set.done,

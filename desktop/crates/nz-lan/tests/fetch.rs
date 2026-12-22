@@ -189,7 +189,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str) -> Fixture {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ln9-{tag}"));
+        // One directory per process: two runs share the target directory, and each
+        // used to delete the other's files mid-test.
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("ln9-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("fixture dir");
         let cache = nz_cache::Cache::open_with_cache_dir(root.join("data"), root.join("cache"))

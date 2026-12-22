@@ -55,11 +55,23 @@ pub(crate) struct Loan {
     /// The owner's player as this device sees it. Replaced wholesale by every
     /// read (`nz_remote::controller::adopt`), never mutated in place.
     view: Mutex<PlayerState>,
-    /// The queue `/remote/queue` last answered, and the version it belongs to.
-    queue: Mutex<(String, u64, Vec<Row>)>,
+    /// The rows the screen draws.
+    queue: Mutex<Rows>,
     /// The owner's mirrored settings as its last read published them: the
     /// owner's, held apart from this device's own store.
     owner_settings: Mutex<Option<serde_json::Value>>,
+}
+
+/// The owner's queue as the screen draws it.
+#[derive(Default)]
+struct Rows {
+    /// The `qv` of the queue the controller held when these were taken.
+    qv: String,
+    /// Moves with every change of the rows.
+    version: u64,
+    rows: Vec<Row>,
+    /// Taken from the view while a queue could not be downloaded.
+    stand_in: bool,
 }
 
 impl Loan {
@@ -73,7 +85,7 @@ impl Loan {
             core,
             api: super::wire::Follow::new(api),
             view: Mutex::new(PlayerState::new()),
-            queue: Mutex::new((String::new(), 0, Vec::new())),
+            queue: Mutex::new(Rows::default()),
             owner_settings: Mutex::new(None),
         }
     }
@@ -166,10 +178,10 @@ impl Loan {
                 "paused".to_owned()
             },
             online,
-            queue_version: if read.0 == qv {
-                read.1
+            queue_version: if read.qv == qv {
+                read.version
             } else {
-                read.1.wrapping_add(1)
+                read.version.wrapping_add(1)
             },
         }
     }
@@ -177,7 +189,7 @@ impl Loan {
     /// The owner's queue, as the rows a windowed list draws — read once per `qv`
     /// the server reports (`controller.js#loadQueue`).
     pub(crate) fn queue(&self) -> Vec<Row> {
-        lock(&self.queue).2.clone()
+        lock(&self.queue).rows.clone()
     }
 
     /// One transport command from the loan's screen: applied at ONCE, then sent.
@@ -269,19 +281,37 @@ impl Loan {
             return false;
         };
         let now = controller::now_ms().max(0) as u64;
-        let outcome = controller.take_read(&mut lock(&self.view), now);
+        let (outcome, stand_in) = {
+            let mut view = lock(&self.view);
+            let outcome = controller.take_read(&mut view, now);
+            // The queue did not load: the rows are the view's, so that its index
+            // names one of them (`controller.js#applyState`).
+            let stand_in: Option<Vec<Row>> = outcome
+                .queue_missing
+                .then(|| view.queue().iter().map(|entry| row_of(entry)).collect());
+            (outcome, stand_in)
+        };
         if let Some(settings) = outcome.settings.filter(serde_json::Value::is_object) {
             *lock(&self.owner_settings) = Some(settings);
         }
         // The queue only when its version moved: 4 000 rows are cloned once per
         // change, never once per read.
         let qv = controller.queue_version();
-        if lock(&self.queue).0 != qv {
-            let rows: Vec<Row> = controller.queue().iter().map(row_of).collect();
+        let landed = {
+            let held = lock(&self.queue);
+            held.qv != qv || (held.stand_in && outcome.adopted)
+        };
+        let rows = match stand_in {
+            Some(rows) => Some((rows, true)),
+            None if landed => Some((controller.queue().iter().map(row_of).collect(), false)),
+            None => None,
+        };
+        if let Some((rows, stand_in)) = rows {
             let mut held = lock(&self.queue);
-            held.0 = qv.clone();
-            held.1 = held.1.wrapping_add(1);
-            held.2 = rows;
+            held.qv = qv;
+            held.version = held.version.wrapping_add(1);
+            held.rows = rows;
+            held.stand_in = stand_in;
         }
         outcome.adopted
     }

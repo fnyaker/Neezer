@@ -729,6 +729,7 @@ impl Controller {
                     let playing = read.anchor.map(|anchor| anchor.playing).unwrap_or(false);
                     adopt(player, snapshot, playing, now_ms);
                     outcome.adopted = true;
+                    outcome.queue_missing = !held;
                 }
             }
             outcome.settings = read.settings.clone();
@@ -1159,6 +1160,10 @@ pub enum Posted {
 pub struct ReadOutcome {
     /// The owner's state replaced the local player.
     pub adopted: bool,
+    /// It was adopted without its queue, whose download failed: the player holds
+    /// the rows it already showed, or the playing title alone. A screen that keeps
+    /// rows of its own takes them from there.
+    pub queue_missing: bool,
     /// The owner's settings, for the caller to apply (it holds the store and its
     /// player's own rung).
     pub settings: Option<Value>,

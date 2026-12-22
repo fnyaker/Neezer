@@ -345,8 +345,9 @@ fn a_measured_head_and_tail_of_silence_are_both_skipped() {
 /// played. The same file, played without bounds, runs to its end — so the
 /// difference is the trim, not the fixture.
 ///
-/// Measured: with the bounds the voice ends at **2.000 s** and the clock stops
-/// there; without them the clock reads **2.60 s** and nothing has ended.
+/// Judged on the file's own clock and on the sound that came out, never on the
+/// wall: with the bounds the track ends with its clock at **2.000 s**; without them
+/// the clock goes past **2.60 s** and nothing has ended.
 #[test]
 fn a_measured_tail_of_silence_is_never_played() {
     let dir = scratch("trim-tail");
@@ -358,7 +359,12 @@ fn a_measured_tail_of_silence_is_never_played() {
         primed(&dir, TestOpener::default().with_file("t", &file), "t", None);
     plain.set_track_meta("t", meta(5.0));
     plain.play();
-    pump_seconds(&mut plain_sink, 2.6);
+    // Until the clock is well inside the tail: a loaded machine takes longer to
+    // decode as much, and that is not the subject.
+    let started = Instant::now();
+    while plain.position() < 2.6 && started.elapsed() < Duration::from_secs(20) {
+        pump_seconds(&mut plain_sink, 0.02);
+    }
     let plain_position = plain.position();
     let ended_without = plain_events
         .try_iter()
@@ -384,36 +390,34 @@ fn a_measured_tail_of_silence_is_never_played() {
     );
     let started = Instant::now();
     trimmed.play();
-    let mut ended_after = None;
-    while started.elapsed() < Duration::from_secs(5) {
-        while let Ok(event) = trimmed_events.try_recv() {
-            if matches!(event, EngineEvent::Ended { .. }) {
-                ended_after = Some(started.elapsed().as_secs_f64());
-            }
-        }
-        if ended_after.is_some() {
-            break;
-        }
-        pump_seconds(&mut trimmed_sink, 0.02);
+    let mut ended = false;
+    let mut heard = 0usize;
+    while !ended && started.elapsed() < Duration::from_secs(20) {
+        // Blocks of 1 ms with sound in them: the tone, however late it came.
+        let block = pump_seconds(&mut trimmed_sink, 0.02);
+        heard += block.chunks(96).filter(|ms| rms(ms) > 0.01).count();
+        ended = trimmed_events
+            .try_iter()
+            .any(|event| matches!(event, EngineEvent::Ended { .. }));
     }
     let trimmed_position = trimmed.position();
     trimmed.pause();
     println!(
         "without bounds: position {plain_position:.3} s, ended {ended_without}; \
-         with bounds: position {trimmed_position:.3} s, ended after {ended_after:?}"
+         with bounds: position {trimmed_position:.3} s, ended {ended}, {heard} ms heard"
     );
     assert!(
         !ended_without,
         "the untrimmed file must still be playing at 2.6 s"
     );
     assert!(
-        (plain_position - 2.6).abs() < 0.05,
-        "the clock must follow the file, got {plain_position:.3}"
+        plain_position >= 2.6,
+        "the untrimmed file must reach its silence, got {plain_position:.3}"
     );
-    let ended_after = ended_after.expect("the trimmed track must end");
+    assert!(ended, "the trimmed track must end");
     assert!(
-        (ended_after - 2.0).abs() < 0.15,
-        "the trim must end the track at 2.0 s, ended after {ended_after:.3}"
+        (1_900..=2_050).contains(&heard),
+        "the trim must keep the whole tone, {heard} ms heard"
     );
     assert!(
         (trimmed_position - 2.0).abs() < 0.1,

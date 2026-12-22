@@ -1334,6 +1334,92 @@ async fn queue_edits_from_this_phone_reach_the_desktop_named_by_their_row_async(
     );
 }
 
+/// The owner's state arrives and its queue does not: the screen never points at a
+/// row of another queue. The rows stay while they still name the playing title,
+/// else the title shows alone, and the queue is there as soon as it lands
+/// (`controller.js#applyState`, `nz_remote`'s `take_read`).
+#[test]
+fn a_loan_whose_queue_does_not_load_never_points_at_the_wrong_row() {
+    rt().block_on(async {
+        let _bench = bench();
+        let fake = FakeServer::start();
+        let dir = TempDir::new("queue-missing");
+        let core = phone(&fake, &dir, "friend").await;
+        let link = fake.create_link("read", "deskdev1", "Salon", None);
+        let remote = service(&core);
+        remote.attach_player(FakePlayer::with_queue(&[("own", "Mine")]));
+        remote.claim(&link.token).await.expect("the claim");
+        remote.open_loan().await.expect("the loan");
+
+        let owner = client(&fake, "owner").await;
+        let mut session = Session::new("deskdev1", host::page_id());
+        let first: Value = owner
+            .get::<Value>(Lane::User, &session.poll_path())
+            .await
+            .expect("a poll")
+            .value;
+        session.absorb_poll(&first);
+        let playing = |ids: &[&str], index: usize| {
+            let rows = ids
+                .iter()
+                .map(|id| {
+                    let mut entry = nz_player::Entry::new(*id);
+                    entry.title = id.to_uppercase();
+                    entry.duration = 40;
+                    entry
+                })
+                .collect();
+            let mut player = nz_player::PlayerState::new();
+            player.apply(Command::play_queue(rows, index, None), 0);
+            player
+        };
+        let mut version = 0;
+        let mut held = String::new();
+        // Each step: the queue the owner has, whether it loads, and what the
+        // screen draws (its rows, and the row it marks).
+        for (step, (queue, index, loads, rows, marked)) in [
+            (vec!["a", "b", "c"], 2, false, vec!["C"], 0),
+            (vec!["a", "b", "c"], 2, true, vec!["A", "B", "C"], 2),
+            (vec!["a", "b", "c", "d"], 2, false, vec!["A", "B", "C"], 2),
+            (vec!["x", "y"], 1, false, vec!["Y"], 0),
+            (vec!["x", "y"], 1, true, vec!["X", "Y"], 1),
+            (vec!["v", "w"], 0, false, vec!["V"], 0),
+            // Back under the version it already holds: nothing to download.
+            (vec!["x", "y"], 0, true, vec!["X", "Y"], 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fake.fail_queue(!loads);
+            if step == 6 {
+                session.qv = held.clone();
+            } else if !loads {
+                // A queue that moved has a version of its own.
+                session.bump_queue();
+            } else {
+                held = session.qv.clone();
+            }
+            publish(&owner, &session, &playing(&queue, index)).await;
+            remote.step_loan().await.expect("une lecture");
+            let drawn: Vec<String> = remote
+                .queue_rows()
+                .into_iter()
+                .map(|row| row.title)
+                .collect();
+            let now = remote.now();
+            assert_eq!(
+                (drawn, now.index),
+                (rows.iter().map(|row| (*row).to_owned()).collect(), marked),
+                "step {step}"
+            );
+            if step != 2 {
+                assert_ne!(now.queue_version, version, "step {step}: a repaint");
+            }
+            version = now.queue_version;
+        }
+    });
+}
+
 /// A `queue` link plays and pauses; it does not edit the owner's queue, and the
 /// refusal leaves this screen's view as it was (the crate's own sentence).
 #[test]
